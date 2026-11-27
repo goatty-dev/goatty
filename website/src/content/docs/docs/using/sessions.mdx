@@ -1,70 +1,108 @@
 ---
-title: Sessions & detaching
-description: How goatty keeps your shells running when you close the window, and how to detach, reattach and end them on purpose.
+title: Sessions & resuming
+description: Keep shells running when you close the window or lose SSH, detach and reattach tabs, and automatically reopen tabs, programs, and coding agents after a reboot.
 ---
 
-import { Aside } from "@astrojs/starlight/components";
+import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 
-Your shells don't live in the window. They live in **goattyd**, a small background program that starts automatically with goatty. The window is just a client that shows them. That's why closing it, or losing an SSH connection, doesn't kill what you were running.
+Your shells don't live inside the window — they live in **goattyd**, a lightweight background daemon that starts automatically. Because of this, goatty protects your work in two layers:
+
+<CardGrid>
+  <Card title="Live persistence" icon="rocket">
+    Closing windows, dropping SSH, or updating goatty on Linux never stops your processes. Everything keeps running in `goattyd`.
+  </Card>
+  <Card title="Reboot & crash recovery" icon="approve-check-circle">
+    When processes *do* end (a reboot, crash, logout, or `goattyd stop`), the next `goattyd` reopens every tab in its folder and resumes your coding agents and safe tools.
+  </Card>
+</CardGrid>
 
 ## Close vs. detach
 
-| You do | What happens to the shell |
+| Action | What happens to the shell |
 | --- | --- |
-| Close the window | **Detached.** It keeps running. |
-| Close a pane or tab (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>) | **Ended.** goatty asks first if a program is running in it. |
-| Detach a pane, tab or host | **Detached** on purpose, with the tab saved in its workspace. |
+| Close the window | **Detached.** Shells keep running in `goattyd`. |
+| Close a pane or tab (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd>) | **Ended.** Asks first if a program is running, with a **Detach** (<kbd>D</kbd>) option. |
+| Detach a pane, tab, or host | **Detached** on purpose and saved in its workspace. |
 
-Start goatty again and everything comes back: windows, tabs, splits and running programs, on this computer and on your remote hosts. [When goatty starts](goatty://settings/workspace?setting=workspace.on_launch) controls how much is restored.
-
-If a program is running when you close a pane or tab, the dialog offers **Close** (ends it), **Detach** (<kbd>D</kbd>, keeps it running) and **Cancel**. You can switch the question off with [Ask before closing a running program](goatty://settings/workspace?setting=panes.confirm_close).
+Reopen goatty and your windows, tabs, splits, and running programs come right back (controlled by [When goatty starts](goatty://settings/workspace?setting=workspace.on_launch)). You can turn off the close warning under [Ask before closing a running program](goatty://settings/workspace?setting=panes.confirm_close).
 
 ## Detach and reattach
 
-Detach from the right-click menu of a pane or tab, from the close dialog, or from the palette: **Detach the pane**, **Detach the tab**, **Detach the other tabs**, **Detach from this host**.
+Detach from any pane or tab's right-click menu, the close dialog, or the command palette (**Detach the pane / tab / other tabs / from this host**). Tabs detached together come back together.
 
-Detached tabs stay in their workspace, and tabs detached together come back together. To bring them back:
+To bring detached tabs back:
 
-- press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> to reattach what you detached last on this host,
-- click **Undo** on the toast that appears when you detach,
-- or open the **Sessions** list (palette: **Sessions on this host**, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> and pick a host). It lists the host's workspaces, detached tabs and every session. <kbd>Enter</kbd> opens one. <kbd>Shift</kbd>+<kbd>Delete</kbd> ends one.
+- Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> to reattach what you detached last on this host.
+- Click **Undo** on the detach toast.
+- Open **Sessions on this host** in the palette (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> and pick a host). Press <kbd>Enter</kbd> to open a session, or <kbd>Shift</kbd>+<kbd>Delete</kbd> to end one.
 
 ## What survives
 
-| Event | Your shells |
-| --- | --- |
-| Closing the window, losing the SSH link | Keep running. goatty reconnects by itself and shows *reconnecting* in the title. |
-| Updating goatty (Linux) | Keep running. goatty restarts an outdated local goattyd and hands the sessions over. For a remote host it offers **Update and restart**. |
-| Updating goatty (Windows) | The installer stops goattyd, which ends its sessions. Close long jobs first. |
-| `goattyd stop` | Ends every session. |
-| Rebooting the machine | Ends every shell. Processes can't be resumed. |
+| Event | Processes | Tabs, folders & agents |
+| --- | --- | --- |
+| Closing the window or dropping SSH | **Keep running** <Badge text="Live" variant="success" /> | Instant reconnect (`reconnecting…` in title) |
+| Updating goatty (Linux / Unix) | **Keep running** <Badge text="Live" variant="success" /> | `goattyd` restarts and hands live sessions over automatically |
+| Updating goatty (Windows) | Stopped by installer | Tabs & agents resume when `goattyd` starts again |
+| Reboot, crash, logout, or `goattyd stop` | Ended by OS | **Reopened & resumed** <Badge text="Auto-resumed" variant="tip" /> |
 
-## Keep goattyd running across logouts
+## How tabs & commands are resumed
 
-goattyd starts on demand. To have it managed by your system, install it as a user service (systemd on Linux, launchd on macOS, a Scheduled Task on Windows):
+When `goattyd` starts fresh without live sessions to take over (after a reboot, crash, logout, or `goattyd stop`), it restores your workspace from a lightweight snapshot kept in `$XDG_STATE_HOME/goatty/sessions/`.
+
+<Steps>
+1. **Continuous snapshot.**
+
+   Every 5 seconds, `goattyd` records each open session's ID, working directory, size, workspace layout, and foreground program. Tabs you close yourself are removed immediately; shells that exit on their own stay in the record for a 15-second grace period so an OS shutdown tearing down processes doesn't erase your tabs.
+
+2. **Reopen shells in place.**
+
+   On next start, `goattyd` spawns a new shell for each saved session with the **same session ID** in the **same folder**, so every workspace, tab, and split layout fits right back together.
+
+3. **Wait for the first prompt, then type the command.**
+
+   Once a shell signals its first prompt (`OSC 133`), `goattyd` safely single-quotes the resume command and types it directly into the prompt. That way the command lands in your shell history, and when the program exits you're back at a normal shell prompt.
+</Steps>
+
+### What starts again — and what doesn't
+
+goatty **never** blindly re-runs arbitrary commands. What gets restarted is strictly opt-in by category under [Settings → Shell → After a restart](goatty://settings/shell?setting=restore.sessions):
+
+- **Tabs & folders** ([Reopen tabs](goatty://settings/shell?setting=restore.sessions), on by default): every tab and split reopens in its directory.
+- **Coding agents** ([Resume coding agents](goatty://settings/shell?setting=restore.agents), on by default): Claude Code, Codex, OpenCode, Copilot CLI, and Antigravity resume their conversation. Two tabs never resume the same conversation, and an agent whose directory no longer exists isn't started. For exact conversation tracking across every OS and multi-tab repos, install [agent session hooks](/docs/using/coding-agents#agent-session-hooks).
+- **Safe interactive programs** ([Programs to start again](goatty://settings/shell?setting=restore.programs)): restarted with their original arguments. Defaults to read-only/interactive TUI tools: `btop`, `gitui`, `htop`, `k9s`, `lazydocker`, `lazygit`, `tig`, `yazi`. Add or remove names any time.
+- **Everything else stays stopped:** a build, deploy script, database migration, or training run is **never** automatically restarted — you just get your shell back in that directory.
+
+<Aside type="note" title="Built-in safety guards">
+  Command arguments containing unsafe quotes or shell escapes are skipped rather than guessed. A newly restored tab also holds onto its pending command for up to 20 seconds while starting up, so an immediate second reboot won't lose it. Previous terminal scrollback isn't replayed yet.
+</Aside>
+
+## Keep `goattyd` running across logouts
+
+`goattyd` starts on demand, or you can run it as a system user service (systemd on Linux, launchd on macOS, Scheduled Task on Windows):
 
 ```bash
 goattyd service install
 goattyd service status
 ```
 
-On a Linux server, also run `loginctl enable-linger $USER`. Without it systemd stops your user services when your last login ends. `goattyd service install` tells you if it's missing.
+On a Linux server, also run `loginctl enable-linger $USER` so systemd doesn't stop your user service when your last SSH login ends (`goattyd service install` warns if lingering is off).
 
-## Without goattyd
+## Without `goattyd`
 
-`goatty --local` skips the daemon. The window owns its shell, which ends when the window closes, and detaching isn't available. It's a debugging fallback, not the normal mode.
+`goatty --local` skips the daemon — the window owns its shell directly, which ends when the window closes and can't detach. Intended as a debugging fallback.
 
 ## From the command line
 
 ```bash
-goattyd list            # sessions on this host
-goattyd workspaces      # workspaces, their tabs and the windows showing them
+goattyd list            # list sessions on this host
+goattyd workspaces      # list workspaces, tabs, and attached windows
 goattyd kill 3          # end session 3
-goatty --attach 3       # open session 3
-goattyd send 3 'ls\r'   # type into a session (\r is Enter)
-goattyd restart         # restart the daemon; sessions keep running
+goatty --attach 3       # attach to session 3
+goattyd send 3 'ls\r'   # type into session 3 (\r = Enter)
+goattyd restart         # upgrade/restart daemon while keeping live sessions
+goattyd stop            # stop daemon (tabs still resume on next start)
 ```
 
 <Aside type="note">
-  Only one goattyd runs per user and host. Several windows, and even several goatty processes, share it.
+  Only one `goattyd` runs per user and host. Multiple windows — and even separate `goatty` processes — share it.
 </Aside>

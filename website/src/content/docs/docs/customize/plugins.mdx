@@ -1,89 +1,80 @@
 ---
 title: Plugins
-description: One-click setups for command-line tools, with plain-words settings and a review before anything is installed. Works on Linux and Windows.
+description: One-click setups for CLI tools on Linux and Windows with plain-English settings, explicit permission reviews, and automatic missing-tool recovery.
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components";
 
-A goatty plugin packages a command-line tool so that someone who has never used it gets a good setup in one click. goatty downloads the tool into its own folder, shows the most useful options on the [Plugins page](goatty://settings/plugins) with explanations, and wires it into your [managed shell](/docs/using/managed-zsh), zsh on Linux and PowerShell on Windows.
+A goatty plugin packages a command-line tool into a one-click setup: goatty downloads the tool into its own folder, exposes its most useful options with plain-English controls on [Settings → Plugins](goatty://settings/plugins), and wires it into your [managed shell](/docs/using/managed-zsh) (zsh on Linux, PowerShell on Windows). Nothing outside goatty's folders changes and nothing runs as root.
 
-Nothing outside goatty's own folders changes, and nothing runs as root.
+## Built-in plugins
 
-## Built in
+Included with goatty and enabled by default:
 
-These come with goatty and are on by default:
-
-| Plugin | What it does |
+| Plugin | What it provides |
 | --- | --- |
-| `autosuggestions` | Ghost-text suggestions as you type |
-| `syntax-highlighting` | Colors valid and invalid commands |
-| `fzf` and `fzf-tab` | Fuzzy search for history, files and completion |
-| `starship` | The prompt |
-| `basics` | The built-in [snippets and expansions](/docs/using/snippets) |
+| `autosuggestions` | Ghost-text history suggestions as you type |
+| `syntax-highlighting` | Live command coloring |
+| `fzf` & `fzf-tab` | Fuzzy search for history, files, and Tab completion |
+| `starship` | Configurable prompt |
+| `basics` | Everyday [snippets and expansions](/docs/using/snippets) |
 
-Each has its own page under **Settings → Plugins**, where you can switch it off or change its options. Updates to their tools come with goatty releases.
+Each has its own settings page under [Settings → Plugins](goatty://settings/plugins), where you can tweak options or turn it off. Built-in tool versions update alongside goatty releases.
 
-## Install a plugin
+## Install from the registry
 
 <Steps>
-1. Open [**Settings → Plugins**](goatty://settings/plugins), or the palette: **Plugins: browse, install and configure**.
-
-2. Pick a plugin from the registry.
-
-   Permission badges show what each one can do.
-
-3. Choose **Review & install…**.
-
-   goatty shows the full plan: what is downloaded (with checksums), the permissions it asks for and why, the aliases and environment variables it adds, and a **Read the code** link for any shell code. If the plugin needs other plugins, their plans are included.
-
-4. Choose **Install**.
-
-   You can watch progress and cancel until it's activated.
+1. Open [Settings → Plugins](goatty://settings/plugins) (or [browse the catalog](goatty://plugins)).
+2. Pick a plugin — permission badges summarize what it asks to do.
+3. Click **Review & install…** to inspect the exact plan: downloads with SHA-256 checksums, permissions with reasons, aliases, environment variables, palette/key commands, and a **Read the code** view for any shell code. Required dependency plugins are included in the same review.
+4. Click **Install** (cancellable right up until activation).
 </Steps>
 
-Installed plugins show their settings as normal controls with help text. Their edits go through the same [Preview / Apply](/docs/customize/settings#preview-then-apply) draft as your other shell settings, and, when you edit under *All synced hosts*, they [sync to your other hosts](/docs/customize/sync).
+Plugin settings stage through the same [Preview → Apply](/docs/customize/settings#preview-apply--roll-back) workflow as other shell settings, and sync across hosts when edited under *All synced hosts*.
 
-### Examples from the official registry
+### Popular plugins
 
 | Plugin | Sets up |
 | --- | --- |
-| [**eza**](goatty://plugins/eza) | A modern `ls`, with icons, grouping, git column and tree depth options |
-| [**zoxide**](goatty://plugins/zoxide) | Jump to directories you use often, with `z` |
-| [**bat**](goatty://plugins/bat) | `cat` with syntax highlighting and goatty's colors, also used for man pages |
-| [**atuin**](goatty://plugins/atuin) | A searchable history database on <kbd>Ctrl</kbd>+<kbd>R</kbd> |
+| [**eza**](goatty://plugins/eza) | Modern `ls` with icons, grouping, git status, and tree views |
+| [**zoxide**](goatty://plugins/zoxide) | Smart directory jumping with `z` |
+| [**bat**](goatty://plugins/bat) | Syntax-highlighted `cat` (and man pages on Unix) matching goatty's colors |
+| [**atuin**](goatty://plugins/atuin) | Searchable SQLite shell history on <kbd>Ctrl</kbd>+<kbd>R</kbd> |
 
-[Browse them all](goatty://plugins), or run `goattyd plugin search`. A plugin can also add commands to the palette and your own shortcuts.
+Plugins can also add commands to the command palette, right-click menu, and [Shortcuts](goatty://settings/shortcuts?setting=commands.open_in) — including commands that open in a split/tab or send keystrokes to a running program.
 
-## Keep plugins up to date
+## Updates & repairing missing tools
 
-goatty checks for new versions in the background and tells you, but never installs anything on its own. An update shows only what *changed* from the version you have, and asks for a fresh review when the new version can do something the old one couldn't. You can turn the notices off with [Tell me about plugin updates](goatty://settings/plugins?setting=plugins.notify_updates).
+- **Updates:** goatty checks registries in the background and notifies you, never auto-installing. Minor tool bumps install in one click; updates that add new permissions or change shell code open a changes-only review. Toggle notices with [Tell me about plugin updates](goatty://settings/plugins?setting=plugins.notify_updates).
+- **Missing tools:** if an installed plugin's binary goes missing or becomes outdated (for example after uninstalling a system package or syncing across hosts), [Settings → Plugins](goatty://settings/plugins) and [Diagnostics](goatty://settings/diagnostics) flag it and offer **Install missing tool** — or run `goattyd plugin repair` on the host.
 
-## Permissions and trust
+## Permissions & trust
 
-Plugins ask for specific permissions: install programs, add aliases, set environment variables, write config files, add palette commands, add snippets. The ones that run code (`binaries`, `shell-code`) must explain why.
+Plugins declare concrete permissions (`binaries`, `shell-code`, `aliases`, `env`, `config-files`, `commands`, `snippets`, `snippet-sources`, `network`), derived directly from their manifest — those that run code must explain why.
 
-<Aside type="caution" title="A signature isn't a safety guarantee">
-  The official registry is signed, and goatty only accepts it with its pinned key, so you know where a plugin came from and that it wasn't changed. That doesn't make a program harmless. Read the plan before you install, especially anything that runs shell code.
+<Aside type="caution" title="Signatures verify origin, not safety">
+  The official registry is signed and verified against goatty's pinned public key, and goatty refuses to install if a plan changes after you review it. Still, read the plan — especially any shell code — before approving. Extra registries require an explicit public key (`goattyd plugin registry add`); there is no trust on first use.
 </Aside>
 
-What you approve is exactly what is installed: if the plan changes between review and install, goatty refuses. Other registries can be added, but only together with their public key (`goattyd plugin registry add`). There is no trust on first use.
+## Linux & Windows support
+
+One plugin manifest can serve both Linux (zsh) and Windows (PowerShell), automatically filtering OS- or shell-specific settings, aliases, and completions on each host. When synced across mixed-OS hosts, unsupported plugins are skipped cleanly on hosts they don't apply to.
 
 ## From the command line
 
-On the host:
+Run on the host:
 
 ```bash
-goattyd plugin search eza     # what registries offer
-goattyd plugin info eza       # settings, permissions
-goattyd plugin install eza    # prints the plan, then asks [y/N]
-goattyd plugin list           # installed, with updates and problems
-goattyd plugin update         # newer versions, same review
-goattyd plugin set eza KEY VALUE
-goattyd plugin disable eza    # keep it installed, out of the shell
+goattyd plugin search eza            # browse registries
+goattyd plugin info eza              # settings and permissions
+goattyd plugin install eza           # prints the plan, asks [y/N]
+goattyd plugin list                  # installed plugins, updates, problems
+goattyd plugin update                # install newer versions (same review)
+goattyd plugin repair                # download missing/outdated tools for installed plugins
+goattyd plugin set eza KEY VALUE     # change a plugin setting
+goattyd plugin disable eza           # keep installed, exclude from shell
 ```
 
 ## Write your own
 
-Plugins are plain TOML manifests. The [plugin template](https://github.com/goatty-dev/goatty-plugin-template) is a complete, commented example and includes a Claude Code skill to help you write one. Test a local plugin with `goattyd plugin install --path ./my-plugin`. To get one into the official registry, see [goatty-registry](https://github.com/goatty-dev/goatty-registry).
-
-A plugin can limit itself to some systems or shells (`os`, `shells`), so one plugin can support zsh and PowerShell. The full manifest format is in the [plugin technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/plugins.md).
+Plugins are plain TOML manifests. Start from the [plugin template](https://github.com/goatty-dev/goatty-plugin-template) (includes a Claude Code skill), test locally with `goattyd plugin install --path ./my-plugin`, and submit to [goatty-registry](https://github.com/goatty-dev/goatty-registry). Full manifest reference: [plugins technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/plugins.md).

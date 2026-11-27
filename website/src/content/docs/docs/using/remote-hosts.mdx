@@ -1,35 +1,31 @@
 ---
 title: Remote hosts
-description: Open servers and other computers over SSH or Tailscale, keep their sessions alive, and get the same shell there.
+description: Open servers and other computers over SSH or Tailscale, keep their sessions alive, and share the same shell setup everywhere.
 ---
 
-import { Aside, Steps } from "@astrojs/starlight/components";
+import { Aside, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
 
-A **host** is any computer running `goattyd`. goatty can open tabs on other hosts next to your local ones, and each remote tab behaves like a local one: its shells keep running when you disconnect, and you can detach, reattach and use [workspaces](/docs/using/tabs-workspaces) there too.
-
-Rendering stays on your GPU. Only the terminal stream travels, so it stays usable on slow links.
+A **host** is any computer running `goattyd`. You can open remote tabs right alongside your local ones — with the same persistence, [workspaces](/docs/using/tabs-workspaces), inline images, and [managed shell](/docs/using/managed-zsh). Rendering stays on your local GPU so slow links stay responsive.
 
 ## Connect over SSH
 
-Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>, then pick a host or type `user@host`. From a terminal: `goatty --ssh myserver`.
+Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> to pick a host or type `user@host` (or run `goatty --ssh myserver`). When a host is empty or has just one workspace with nothing to choose between, goatty opens it right away without showing the picker.
 
-goatty uses your normal `ssh`, so your `~/.ssh/config`, keys, agent, `ProxyJump` and Tailscale SSH all work. Passphrase and host key prompts show up in a small goatty dialog.
+goatty invokes your normal `ssh`, so `~/.ssh/config`, keys, `ssh-agent`, `ProxyJump`, and Tailscale SSH all work. Passphrase and host-key prompts appear in a clean dialog.
 
-**The first time**, if the host has no goattyd, goatty offers to install it. It's copied to `~/.local/share/goatty/bin` after you confirm, needs no `sudo`, and changes nothing else on the host. Windows hosts work too (goattyd goes to `%LOCALAPPDATA%\goatty\bin`). goatty also offers **Update and restart** when the host's goattyd is too old.
+- **First connection:** if `goattyd` isn't installed on the host yet, goatty offers to copy it into `~/.local/share/goatty/bin` (`%LOCALAPPDATA%\goatty\bin` on Windows) — no `sudo`, nothing else touched.
+- **Automatic updates:** when a Unix host runs an older `goattyd` that can hand sessions over cleanly, goatty updates and restarts it automatically without interrupting your running shells. Otherwise it offers **Update and restart**.
 
-Manage hosts under [Settings → Hosts](goatty://settings/hosts):
+Configure saved hosts under [Settings → Hosts](goatty://settings/hosts):
 
-- add a host as `user@host` or a name from your `~/.ssh/config`, with an optional display name and a [tab color](goatty://settings/hosts?setting=ssh.hosts);
-- [list the hosts](goatty://settings/hosts?setting=ssh.discover) already in your `~/.ssh/config`;
-- choose whether a host [opens in a new window or a new tab](goatty://settings/hosts?setting=ssh.open_in). In the session list, <kbd>Shift</kbd>+<kbd>Enter</kbd> does the other one.
+- Add hosts with display names and [tab colors](goatty://settings/hosts?setting=ssh.hosts).
+- [Include hosts from `~/.ssh/config`](goatty://settings/hosts?setting=ssh.discover).
+- Choose whether hosts [open in a new tab or window](goatty://settings/hosts?setting=ssh.open_in) (<kbd>Shift</kbd>+<kbd>Enter</kbd> in the picker uses the other).
 
-### Plain SSH
+### Plain SSH & custom transports (`--via`)
 
-If you don't want anything installed on a host, choose **Plain SSH** (or `goatty --ssh host --plain`). It's just `ssh host` inside a local session. The session survives closing the window, but not a network drop, and none of goatty's shell setup reaches the host. You can set it per host on the Hosts page.
-
-### Other ways in
-
-Anything that can run `goattyd proxy` works:
+- **Plain SSH:** don't want `goattyd` on a server? Pick **Plain SSH** (or `goatty --ssh host --plain`). It runs normal `ssh` in a local session — survives window closes, but not network drops, and uses the server's own shell.
+- **Containers, WSL & custom transports:** anything that can run `goattyd proxy` over stdio works:
 
 ```bash
 goatty --via 'docker exec -i devbox goattyd proxy'
@@ -38,39 +34,44 @@ goatty --via 'wsl.exe -d Ubuntu -- goattyd proxy'     # Windows → WSL
 
 ## Connect over Tailscale
 
-Tailscale pairing connects two computers on your tailnet without SSH. goatty uses the Tailscale you already installed and logged in to. It never installs it, logs in, or runs `sudo`, and goattyd opens no network port of its own.
+Pair two machines on your tailnet without SSH. goatty uses your existing Tailscale installation — it never installs Tailscale, logs in, runs `sudo`, or opens its own network port.
 
-<Steps>
-1. **Make the other computer available.**
+<Tabs>
+  <TabItem label="Two computers with screens" icon="laptop">
+    <Steps>
+    1. On the host you want to reach, enable [Settings → Network → Make this computer available](goatty://settings/network) and click **Allow a new device** (opens a 5-minute window).
+    2. On your other machine, press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>, select the host, and confirm the matching 6-digit code on both screens.
+    </Steps>
+  </TabItem>
 
-   On the computer you want to reach: [Settings → Network → Make this computer available](goatty://settings/network). On a server without a screen, run `goattyd net enable`.
+  <TabItem label="Headless server / VPS" icon="seti:shell">
+    <Steps>
+    1. On the server, run `goattyd net enable` then `goattyd net pair` to print a one-time pairing code.
+    2. On your computer, paste the code into [Settings → Network](goatty://settings/network) or run `goatty net pair <code>`.
+    </Steps>
+  </TabItem>
 
-2. **Pair.** Pick the situation that fits:
+  <TabItem label="Already reachable over SSH" icon="rocket">
+    Set up Tailscale Serve and pair in a single command (or click **Pair over Tailscale** on [Settings → Network](goatty://settings/network)):
 
-   - **Two computers with screens:** on the host, choose **Allow a new device** (it opens a 5-minute window). On the other computer press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>, pick the host, and confirm the 6-digit code on both screens.
-   - **Headless server or VPS:** run `goattyd net pair` there. It prints a one-time code. Paste it into [Settings → Network](goatty://settings/network), or run `goatty net pair <code>` on your computer.
-   - **A host you can reach over SSH right now:** `goatty net pair --ssh myserver` sets everything up over that connection. Or use **Pair over Tailscale** on the Network page.
-</Steps>
+    ```bash
+    goatty net pair --ssh myserver
+    ```
+  </TabItem>
+</Tabs>
 
-From then on the host appears like any other, by its Tailscale name. Connect with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> or `goatty --tailnet myserver`.
+Once paired, connect via <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> or `goatty --tailnet myserver`. Inspect or revoke paired devices under [Settings → Network](goatty://settings/network) (`goatty net list` / `goattyd net status`).
 
-[**Network**](goatty://settings/network) shows Tailscale's state, the devices paired with this computer (you can revoke them) and the hosts it paired with. `goatty net list` and `goattyd net status` show the same in a terminal.
-
-<Aside type="note" title="If Tailscale asks for permission">
-  Making a computer available adds one `tailscale serve` route. If Tailscale doesn't allow your user to do that yet, goatty shows the single command that fixes it (on Linux: `sudo tailscale set --operator=$USER`). It never runs it for you.
+<Aside type="note" title="If Tailscale asks for operator permission">
+  Sharing a machine adds one `tailscale serve` route. If Tailscale doesn't allow your user to manage routes yet, goatty shows the exact command to run once (on Linux: `sudo tailscale set --operator=$USER`) without running it itself.
 </Aside>
 
-## Staying connected
+## Staying connected & working remotely
 
-- **Reconnect.** If the link drops, goatty retries by itself and the title shows *reconnecting*. Your shells kept running on the host.
-- **Slow links.** goatty can show what you type before the host echoes it back. The [setting](goatty://settings/hosts?setting=ssh.local_echo) is *auto* by default: it turns on when the host is slow enough to notice.
-- **Several hosts at once.** One window can hold tabs on many hosts. New tabs and splits open on the same host as the one you're in. Tabs are grouped under each host's name.
+- **Auto-reconnect:** if the network drops, goatty reconnects automatically (*reconnecting…* in the title) while your remote shells keep running.
+- **Local echo on laggy links:** [Show typing before the host echoes it](goatty://settings/hosts?setting=ssh.local_echo) is *auto* by default and kicks in automatically on high-latency connections.
+- **Context-aware settings:** shell settings pages (Prompt, Aliases, Plugins, Shell…) follow the active tab's host. Window settings (fonts, theme, shortcuts) stay local.
+- **Clipboard, images & files:** use `copy` to write to your local clipboard, `icat` to view remote images, and <kbd>Ctrl</kbd>+click to open remote files locally or in your editor ([Remote files](goatty://settings/terminal?setting=links.remote_files)).
+- **Shared shell config:** keep the same prompt, aliases, snippets, and plugins across every host with [Sync across hosts](/docs/customize/sync).
 
-## Working on a remote host
-
-- **Settings follow the tab.** The shell pages (Prompt, Aliases, Plugins …) edit the host of the tab you're in. The scope picker at the top shows which. Window settings such as fonts and shortcuts stay on your computer.
-- **Clipboard:** use `copy` to put text on *your* clipboard, see [Terminal basics](/docs/using/terminal#copy-from-a-remote-host).
-- **Files:** Ctrl+click on a remote file opens a read-only copy, or opens it in your editor over SSH. See [Open remote files with](goatty://settings/terminal?setting=links.remote_file_opener).
-- **Same shell everywhere:** goatty can keep your prompt, aliases and plugins in sync across hosts. See [Sync across hosts](/docs/customize/sync).
-
-For the design behind this, see the technical docs on GitHub: [tailnet](https://github.com/goatty-dev/goatty/blob/main/docs/tailnet.md) and [remote architecture](https://github.com/goatty-dev/goatty/blob/main/docs/remote-architecture.md).
+See the technical docs on GitHub for [remote architecture](https://github.com/goatty-dev/goatty/blob/main/docs/remote-architecture.md) and [tailnet design](https://github.com/goatty-dev/goatty/blob/main/docs/tailnet.md).

@@ -1,0 +1,96 @@
+---
+import { Code, TabItem, Tabs } from "@astrojs/starlight/components";
+
+const site =
+  Astro.site ?? new URL("https://goatty-website.goatty-dev.workers.dev");
+const installSh = new URL("/install.sh", site).href;
+const installPs1 = new URL("/install.ps1", site).href;
+---
+
+<Tabs syncKey="install-platform">
+  <TabItem label="Linux (one command)" icon="linux">
+    <p>
+      Any x86_64 distro with glibc 2.35+, no root required. Downloads the latest
+      release, verifies <code>SHA256SUMS</code>, and installs into{" "}
+      <code>~/.local</code>. Run it again to upgrade.
+    </p>
+    <Code code={`curl -fsSL ${installSh} | sh`} lang="bash" />
+    <p>
+      Pin a specific release with{" "}
+      <code>{`curl -fsSL ${installSh} | sh -s -- --version 0.4.0`}</code>.
+    </p>
+  </TabItem>
+
+  <TabItem label="Windows (one command)" icon="seti:windows">
+    <p>
+      Windows 10/11 in PowerShell, no administrator rights required. Verifies{" "}
+      <code>SHA256SUMS</code>, installs into{" "}
+      <code>%LOCALAPPDATA%\Programs\goatty</code>, and adds goatty to{" "}
+      <code>PATH</code> and the Start Menu. Run it again to upgrade.
+    </p>
+    <Code code={`irm ${installPs1} | iex`} lang="powershell" />
+    <p>
+      Prefer a manual download? Grab the <code>.msi</code> installer or portable{" "}
+      <code>.zip</code> from{" "}
+      <a
+        href="https://github.com/goatty-dev/goatty/releases/latest"
+        target="_blank"
+        rel="noopener"
+      >
+        GitHub Releases
+      </a>{" "}
+      (unsigned builds may show a SmartScreen warning: choose{" "}
+      <em>More info → Run anyway</em>).
+    </p>
+  </TabItem>
+
+  <TabItem label="Arch Linux" icon="linux">
+    <p>From the AUR:</p>
+    <Code code="paru -S goatty-bin    # or: yay -S goatty-bin" lang="bash" />
+  </TabItem>
+
+  <TabItem label="Ubuntu / Debian" icon="linux">
+    <p>
+      Ubuntu 22.04+ and Debian 12+. Download the <code>.deb</code> from{" "}
+      <a
+        href="https://github.com/goatty-dev/goatty/releases/latest"
+        target="_blank"
+        rel="noopener"
+      >
+        GitHub Releases
+      </a>
+      :
+    </p>
+    <Code code="sudo apt install ./goatty_<version>-1_amd64.deb" lang="bash" />
+  </TabItem>
+
+  <TabItem label="Fedora" icon="linux">
+    <p>
+      Download the <code>.rpm</code> from{" "}
+      <a
+        href="https://github.com/goatty-dev/goatty/releases/latest"
+        target="_blank"
+        rel="noopener"
+      >
+        GitHub Releases
+      </a>
+      :
+    </p>
+    <Code code="sudo dnf install ./goatty-<version>-1.x86_64.rpm" lang="bash" />
+  </TabItem>
+
+  <TabItem label="Tarball" icon="seti:zip">
+    <p>
+      Works on any Linux distro without root. Installs into{" "}
+      <code>~/.local/bin</code> and adds a desktop launcher:
+    </p>
+    <Code
+      code="tar -xzf goatty-<version>-x86_64-linux.tar.gz && ./install.sh"
+      lang="bash"
+    />
+    <p>
+      Add <code>~/.local/bin</code> to your <code>PATH</code> to start goatty
+      from a terminal.
+    </p>
+  </TabItem>
+</Tabs>

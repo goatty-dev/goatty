@@ -1,66 +1,93 @@
 ---
 title: Terminal basics
-description: Copy and paste, clickable links, searching output, jumping between commands, and the command palette.
+description: Copy and paste, inline images and icat, clickable links, searching output, editing prompts, and custom commands.
 ---
 
-import { Aside } from "@astrojs/starlight/components";
+import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 
 ## Command palette
 
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> searches every action, host, session and plugin command. If you only remember what something does, start there. Shortcuts are shown next to each entry.
+Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> to search every action, host, session, and plugin command. Shortcuts are shown next to each entry, so if you only remember what something does, start here.
 
 ## Copy and paste
 
 - <kbd>Ctrl</kbd>+<kbd>C</kbd> copies when text is selected and sends an interrupt otherwise. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> always copies.
 - <kbd>Ctrl</kbd>+<kbd>V</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> paste.
-- On Linux, selecting text also fills the primary selection, and a middle click pastes it. [Change this](goatty://settings/terminal?setting=selection.primary).
-- To copy as soon as you select, turn on [Copy when you select](goatty://settings/terminal?setting=selection.auto_copy).
-- **Right click** opens goatty's menu. Programs that use the mouse (vim, tmux) get the click instead, unless you hold <kbd>Shift</kbd>. Prefer Windows Terminal style (copy or paste)? [Change the right click](goatty://settings/terminal?setting=mouse.right_click).
+- On Linux, selecting text fills the primary selection and middle click pastes it ([change this](goatty://settings/terminal?setting=selection.primary)).
+- Want to copy automatically on select? Turn on [Copy when you select](goatty://settings/terminal?setting=selection.auto_copy) (and optionally [Unselect after copying](goatty://settings/terminal?setting=selection.clear_after_copy)).
+- **Right click** opens goatty's menu (hold <kbd>Shift</kbd> in mouse-aware apps like vim or tmux). Prefer Windows Terminal style copy/paste? [Change right click](goatty://settings/terminal?setting=mouse.right_click).
 
 ### Paste protection
 
-goatty asks before pasting something risky: text that would run commands right away, hidden control characters, `curl … | sh`, or a huge paste. You can make it also ask for every multi-line paste, or never. See [Ask before pasting](goatty://settings/terminal?setting=paste.confirm).
+goatty asks before pasting risky text: commands that would execute immediately, hidden control characters, `curl … | sh`, or huge pastes. Adjust this under [Ask before pasting](goatty://settings/terminal?setting=paste.confirm).
 
-### Copy from a remote host
+### Copy from any host
 
-`xclip` and `wl-copy` can't reach your local clipboard from an SSH session. goatty's zsh has a `copy` command that can:
+`xclip` and `wl-copy` can't reach your local clipboard from an SSH session. goatty's managed shell includes a `copy` helper that works on every host:
 
 ```bash
 cat build.log | copy
 copy notes.txt
+copy -p notes.txt   # Linux primary selection
 ```
 
-It works on every host, because the text travels with the terminal output. Programs like vim and tmux can set your clipboard the same way (OSC 52). goatty shows a toast when one does, and never lets a program *read* the clipboard. Adjust it under [When a program copies](goatty://settings/terminal?setting=clipboard.programs).
+Programs like vim and tmux can write to your clipboard the same way (OSC 52). goatty shows a toast when one does, and **never** allows programs to read your clipboard. Configure it under [When a program copies](goatty://settings/terminal?setting=clipboard.programs).
 
-## Links
+## Images & `icat`
 
-<kbd>Ctrl</kbd>+click opens URLs, files and directories shown in the terminal (a plain click still selects). You can make [a plain click open them](goatty://settings/terminal?setting=links.open_on), and choose the program for files with [Open files with](goatty://settings/terminal?setting=links.file_opener), for example `code --goto {path}:{line}:{column}`.
+goatty renders images directly inside the terminal, supporting **Kitty graphics** (direct placements and Unicode placeholders — so tools like `yazi` preview images out of the box), **Sixel**, and **iTerm2** inline images. Because `goattyd` inlines image payloads, images also work over SSH and survive reattaching.
 
-Files on a remote host open as a read-only local copy, or directly in your editor with [Open remote files with](goatty://settings/terminal?setting=links.remote_file_opener).
+Use the built-in `icat` command (no kitty tools required) in goatty's shell — or `goattyd icat` / `goatty icat` anywhere:
 
-## Find, and read the last output
+```bash
+icat photo.jpg                  # display an image, scaled down to fit
+icat -W 40 -H 20 diagram.png    # constrain to 40 columns × 20 rows
+curl -s https://example.com/chart.png | icat -
+```
+
+Supports PNG, JPEG, GIF (first frame), WebP, BMP, TIFF, ICO, and PNM, with automatic EXIF rotation.
+
+## Clickable links
+
+<kbd>Ctrl</kbd>+click opens URLs, files, and folders printed in the terminal (a plain click still selects).
+
+- Switch to plain click under [Open links](goatty://settings/terminal?setting=links.open_on).
+- Pick your editor with [Open files with](goatty://settings/terminal?setting=links.file_opener), e.g. `code --goto {path}:{line}:{column}`.
+- Files on a [remote host](/docs/using/remote-hosts) open as a read-only local copy by default, or directly in your remote editor via [Remote files](goatty://settings/terminal?setting=links.remote_files) and [Open remote files with](goatty://settings/terminal?setting=links.remote_file_opener).
+
+## Search & command navigation
 
 | Keys | Does |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search the pane's whole output |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | Open the last command's output on its own |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search the pane's entire scrollback |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | Open the last command's output in its own viewer |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | Jump to the previous or next command |
-| <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Scroll by a screen |
+| <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Scroll by one screen |
 
-Splitting output by command, and jumping between prompts, needs [shell integration](/docs/using/managed-zsh), which the managed shell has. Without it, only searching all output works.
+Jumping between prompts and isolating the last command's output require [shell integration](goatty://settings/shell?setting=shell.zsh.integration), enabled by default in the [managed shell](/docs/using/managed-zsh).
 
 ## Edit the command you're typing
 
-With the managed shell, the right-click menu and the palette can act on the command at your prompt, even in the middle of typing: copy it, [save it as a snippet](/docs/using/snippets), put `sudo` in front (or remove it), clear it, or open it in `$EDITOR`. Bind any of these to keys on the [Shortcuts page](goatty://settings/shortcuts).
+In the managed shell, the right-click menu and command palette can act on your current prompt mid-edit:
 
-## Text size
+<CardGrid>
+  <Card title="Quick edits" icon="pencil">
+    Toggle `sudo` in front of the command, copy the line, clear it, or open it in `$EDITOR`.
+  </Card>
+  <Card title="Save as snippet" icon="add-document">
+    Turn any command you're typing into a reusable [snippet](/docs/using/snippets) with fillable blanks.
+  </Card>
+</CardGrid>
 
-<kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>Ctrl</kbd>+<kbd>-</kbd> zoom, <kbd>Ctrl</kbd>+<kbd>0</kbd> resets. This works on US and German layouts, with or without <kbd>Shift</kbd>. The default size is under [Appearance](goatty://settings/appearance?setting=font.size).
+Bind any of these actions to keys on [Settings → Shortcuts](goatty://settings/shortcuts).
 
-## Your own commands
+## Text size, scrolling & keyboard tweaks
 
-On the [Shortcuts page](goatty://settings/shortcuts?setting=commands.custom) you can add custom commands: a title, the program to run (say `lazygit`) and where it opens (the current pane, a split, or a tab). They appear in the palette and can have a shortcut.
+- **Zoom:** <kbd>Ctrl</kbd>+<kbd>+</kbd>, <kbd>Ctrl</kbd>+<kbd>-</kbd>, and <kbd>Ctrl</kbd>+<kbd>0</kbd> reset (works on US and German layouts, with or without <kbd>Shift</kbd>). Change the default under [Appearance → Size](goatty://settings/appearance?setting=font.size).
+- **Scroll speed:** Adjust lines per wheel notch under [Wheel scrolls](goatty://settings/terminal?setting=mouse.scroll_lines).
+- **Word deletion:** Tune what [Ctrl+Backspace](goatty://settings/terminal?setting=keyboard.ctrl_backspace) and [Ctrl+Delete](goatty://settings/terminal?setting=keyboard.ctrl_delete) send for remote shells or editors.
+- **Custom commands:** Add your own actions (like `lazygit` in a split or tab) under [Settings → Shortcuts → Custom commands](goatty://settings/shortcuts?setting=commands.custom). They appear in the palette and can have a shortcut.
 
 <Aside type="note">
-  Links that look like <a href="goatty://settings/terminal">this one</a> open a setting in your running goatty. See [goatty:// links](/docs/reference/links).
+  Dotted links like [Open links](goatty://settings/terminal?setting=links.open_on) jump straight to that setting in your running goatty. See [goatty:// links](/docs/reference/links).
 </Aside>

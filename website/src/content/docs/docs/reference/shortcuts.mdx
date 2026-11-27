@@ -1,11 +1,11 @@
 ---
 title: Keyboard shortcuts
-description: The default keys for copying, tabs, panes, workspaces, search and more, and how to change them.
+description: Default shortcuts for copying, tabs, panes, workspaces, search, and Settings — all rebindable.
 ---
 
-Every shortcut is an action you can rebind on the [Shortcuts page](goatty://settings/shortcuts): search, press the new keys, reset. goatty warns you if a key you record replaces another action's key, or one your shell uses. Actions without a default key are still in the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
+Every shortcut can be rebound on [Settings → Shortcuts](goatty://settings/shortcuts): search an action, press new keys, or reset. goatty warns when a binding collides with another action or a common shell shortcut. Actions with no default key are always reachable from the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
 
-Keys that a full-screen program needs (vim, htop) are left alone where it makes sense: <kbd>Alt</kbd>+digit and <kbd>Alt</kbd>+arrow only act when there's such a tab or pane.
+Full-screen apps (vim, htop, tmux) keep their keys wherever possible: <kbd>Alt</kbd>+digit and <kbd>Alt</kbd>+arrow only trigger when that tab or pane exists, and <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> pass through when a host has only one workspace.
 
 ## Everyday
 
@@ -15,20 +15,20 @@ Keys that a full-screen program needs (vim, htop) are left alone where it makes 
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | [Snippets](/docs/using/snippets) |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | Connect to a host, or pick a session |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy if text is selected, otherwise interrupt |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy if text is selected, interrupt otherwise |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | Paste |
-| <kbd>Menu</kbd> / <kbd>Shift</kbd>+<kbd>F10</kbd> | Open the context menu from the keyboard |
+| <kbd>Menu</kbd> / <kbd>Shift</kbd>+<kbd>F10</kbd> | Open context menu from keyboard |
 
 ## Output and scrolling
 
 | Keys | Does |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Find in the output |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Find in output |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | View the last command's output |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | Previous / next command |
-| <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Scroll a screen |
-| <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | Bigger / smaller / reset text |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | Jump to previous / next command |
+| <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Scroll back / forward one screen |
+| <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | Bigger / smaller / reset text size |
 
 ## Tabs and windows
 
@@ -36,14 +36,14 @@ Keys that a full-screen program needs (vim, htop) are left alone where it makes 
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | New tab |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New window (same workspace) |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | Close the pane, and the tab with its last pane |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | Close pane (and tab with its last pane) |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | Reattach what you detached last on this host |
 | <kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> | Next tab |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> | Previous tab |
-| <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>8</kbd> | Go to tab 1 to 8 |
+| <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>8</kbd> | Go to tab 1–8 |
 | <kbd>Alt</kbd>+<kbd>9</kbd> | Go to the last tab |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Move the tab left / right |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Fold or unfold the tab sidebar (vertical tabs) |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Move tab left / right |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Fold or unfold the vertical tab sidebar |
 
 ## Panes
 
@@ -51,9 +51,9 @@ Keys that a full-screen program needs (vim, htop) are left alone where it makes 
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | Split right |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | Split down |
-| <kbd>Alt</kbd>+<kbd>←↑↓→</kbd> | Focus the pane in that direction |
-| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | Resize |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Zoom the pane, and back |
+| <kbd>Alt</kbd>+<kbd>←↑↓→</kbd> | Focus pane in that direction |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | Resize pane |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Zoom pane to fill tab, and back |
 
 ## Workspaces
 
@@ -62,13 +62,21 @@ Keys that a full-screen program needs (vim, htop) are left alone where it makes 
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | Switch workspace |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous workspace |
 
-## In settings
+## Inside Settings
 
 | Keys | Does |
 | --- | --- |
 | <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search settings |
-| <kbd>Esc</kbd> | Leave the search |
+| <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous settings page |
+| <kbd>Ctrl</kbd>+<kbd>W</kbd> or <kbd>Ctrl</kbd>+<kbd>,</kbd> | Close Settings |
+| <kbd>Esc</kbd> | Leave search |
 
-## Available without a key
+## Bindable actions without a default key
 
-Bind these yourself if you use them often: detach a pane, tab or host, rename or duplicate a tab, split left or up, swap, rotate, move and merge panes, new, rename and close workspace, toggle vertical tabs, put `sudo` in front of the command, copy or clear the command line, open it in `$EDITOR`, and the notification actions. You can also bind [your own commands and plugin commands](goatty://settings/shortcuts?setting=commands.custom).
+Bind any of these on [Settings → Shortcuts](goatty://settings/shortcuts) if you use them often:
+
+- **Tabs & hosts:** detach pane/tab/other tabs/host, rename or duplicate tab, toggle vertical tabs, switch between host groups.
+- **Panes:** split left or up, swap, rotate, equalize, move pane to a new or existing tab, merge tab, take session size.
+- **Workspaces:** new, rename, or close workspace.
+- **Command line:** toggle `sudo`, copy/clear/save prompt line, open prompt in `$EDITOR`.
+- **Notifications & custom commands:** dismiss or act on notifications, plus [your own custom commands](goatty://settings/shortcuts?setting=commands.custom) and plugin commands.

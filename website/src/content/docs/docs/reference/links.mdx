@@ -1,50 +1,56 @@
 ---
 title: goatty:// links
-description: Links that open a settings page, a single setting or a plugin review in your running goatty. Used throughout these docs.
+description: Deep links that jump straight to a settings page, highlight a single setting row, or open a plugin review in your running goatty.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
 
-A `goatty://` link opens a specific place in goatty. These docs and the plugin registry use them, so you can go from "turn on X" to the setting itself in one click.
+A `goatty://` link navigates straight to a specific place inside goatty. These docs and the plugin registry use them so you can jump from an explanation to the exact setting in one click.
 
-Try one: [Settings → Terminal → Open links](goatty://settings/terminal?setting=links.open_on)
+Try one: [Settings → Terminal → Open links](goatty://settings/terminal?setting=links.open_on) or [Settings → Shell → Resume coding agents](goatty://settings/shell?setting=restore.agents).
 
-If goatty is running, the link opens in it. If not, goatty starts and then opens it.
+If goatty is already running, the link opens in the most recently focused window. Otherwise goatty starts and navigates once ready.
 
-## Link format
+## Link formats
 
 | Link | Opens |
 | --- | --- |
-| `goatty://settings` | The settings window |
-| `goatty://settings/<page>` | A page, for example `goatty://settings/prompt` |
-| `goatty://settings/<page>?setting=<key>` | The page, scrolled to a row and highlighting it, for example `goatty://settings/terminal?setting=links.open_on` |
+| `goatty://settings` | Settings window |
+| `goatty://settings/<page>` | Specific page, e.g. `goatty://settings/prompt` |
+| `goatty://settings/<page>?setting=<key>` | Page scrolled to and highlighting that row, e.g. `goatty://settings/shell?setting=restore.programs` |
+| `goatty://settings?setting=<key>` | Automatically finds the page for `<key>` and highlights it, e.g. `goatty://settings?setting=font.size` |
 | `goatty://plugins` | Settings → Plugins → Browse |
-| `goatty://plugins/<id>` | The plugin's install review, or its page if it's installed |
+| `goatty://plugins/<id>` | Install review for `<id>`, or its detail page if already installed |
+| `goatty://plugins/<id>?version=<v>&registry=<name>` | Review for a specific version/registry |
 
-Pages: `appearance`, `terminal`, `workspace`, `shortcuts`, `hosts`, `network`, `shell`, `dotfiles`, `path`, `prompt`, `history`, `aliases`, `snippets`, `plugins`, `diagnostics`, `profile`, `about`. Some aliases work too (`ssh` for hosts, `tailscale` for network, `theme` for appearance).
+### Pages & aliases
 
-The `setting` is the dotted key as it appears in `settings.json` or `host.json`, such as `font.size` or `history.size`. `goatty settings show --all` (window settings) and `goattyd settings show --all` (shell settings) print them as JSON, where nested names are joined with dots (`font` → `size` is `font.size`). Plugin links can also carry `?version=1.2.3&registry=name`.
+Valid `<page>` names (case-insensitive):
 
-If a link names something this goatty doesn't know, for example because the docs are newer than your install, it lands on the closest page and shows a toast saying so.
+`appearance`, `terminal`, `workspace`, `shortcuts`, `hosts`, `network`, `shell`, `dotfiles`, `path`, `prompt`, `history`, `aliases`, `snippets`, `plugins`, `diagnostics`, `profile`, `about`
 
-## Links are safe: they only navigate
+Handy aliases also work: `theme`/`colors`/`font` → `appearance`, `tabs`/`panes` → `workspace`, `keys`/`keybindings` → `shortcuts`, `ssh` → `hosts`, `tailscale`/`tailnet`/`pair` → `network`, `zshrc`/`bashrc`/`import` → `dotfiles`, `env` → `path`, `doctor`/`status` → `diagnostics`.
 
-A web page can trigger a `goatty://` link, so goatty treats them as untrusted:
+The `setting` parameter uses the dotted key from `settings.json` or `host.json` (`goatty settings show --all` and `goattyd settings show --all` print every key). If a link names a page, key, or plugin newer than your installed build, goatty lands on the closest valid page and shows a toast.
 
-- A link **never changes a setting**, types or runs a command, connects to a host, or adds a registry.
-- A plugin link only opens the normal review, with its permissions and shell code shown. Installing still needs your explicit confirmation.
-- Plugins are looked up only in registries you already have. A link can't add one.
-- Plugin links apply to the host the settings window is on (the host of your active tab), and the review names it.
+## Safety: links only navigate
 
-## Opening a link from a terminal
+Because any web page can trigger a `goatty://` link, goatty treats all incoming links as untrusted:
+
+- **Never mutates anything:** a link never changes a setting, runs a command, connects to a host, or switches hosts.
+- **Explicit plugin confirmation:** `goatty://plugins/<id>` only opens the normal install review with permissions and shell code shown — nothing installs without your confirmation.
+- **Configured registries only:** a link cannot add a new registry; unknown `registry=` values are rejected with a toast.
+- **Active host only:** plugin links always target the active tab's host, which is named in the review.
+
+## Opening links from a terminal
 
 ```bash
-goatty open "goatty://settings/prompt"
-goatty goatty://plugins/eza       # shorthand
+goatty open "goatty://settings/shell?setting=restore.agents"
+goatty "goatty://plugins/eza"        # shorthand
 ```
 
-The Linux packages and `install.sh` register the `goatty://` scheme with your desktop, so clicking one in a browser opens goatty. The Windows installer doesn't register it yet. There, use `goatty open` from a terminal.
+Linux packages and the one-line installer register the `goatty://` URL scheme automatically so browser clicks work out of the box. On Windows, scheme registration isn't in the installer yet — use `goatty open` from PowerShell.
 
 <Aside type="note">
-  Your browser may ask before opening goatty. That's expected for any app link.
+  Your browser may ask for confirmation before opening goatty. That's standard for custom desktop app links.
 </Aside>

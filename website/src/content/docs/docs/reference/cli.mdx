@@ -3,111 +3,104 @@ title: Command line
 description: Every goatty and goattyd command, grouped by what you want to do.
 ---
 
-Two programs ship with goatty:
+Two binaries ship with goatty:
 
-- **`goatty`** is the window (and a few commands that work without one). It works on *this* computer.
-- **`goattyd`** is the background daemon that owns your shells. Its subcommands manage the **host** they run on, which is handy over SSH.
+- **`goatty`** is the desktop window plus client-side commands (`settings`, `theme`, `net`, `sync`, `open`, `icat`).
+- **`goattyd`** is the background daemon on each host — handy locally and over SSH.
 
-Run either with `--help` for details. goatty's managed shell has completions for both.
+Run either with `--help` for full flags. goatty's managed shell includes completions for both, and `goatty completions <shell>` / `goattyd completions <shell>` generate scripts for zsh, bash, fish, elvish, and PowerShell.
 
-## Start goatty
-
-```bash
-goatty                       # restore your windows (or start fresh), starts goattyd if needed
-goatty --new                 # a fresh tab in your most recent workspace
-goatty --attach 3            # open session 3 (see goattyd list)
-goatty --settings            # also open settings (or --settings prompt for a page)
-goatty --local               # no daemon: the window owns its shell
-```
-
-### Another host
+## Start goatty & connect
 
 ```bash
-goatty --ssh myserver                        # goattyd over SSH (goatty offers to install it)
-goatty --ssh myserver --plain                # plain ssh in a local session, nothing installed
-goatty --ssh myserver --remote-daemon PATH   # goattyd isn't in PATH there
-goatty --tailnet myserver                    # a paired Tailscale host
-goatty --via 'docker exec -i box goattyd proxy'    # any command that runs goattyd proxy
+goatty                                             # restore windows (or start fresh), auto-starts goattyd
+goatty --new                                       # fresh tab in your most recent workspace
+goatty --attach 3                                  # attach to session 3 (see goattyd list)
+goatty --settings [PAGE]                           # open settings (e.g. --settings prompt)
+goatty --local                                     # no daemon: window owns its shell directly
+
+goatty --ssh myserver                              # goattyd over SSH (offers to install if missing)
+goatty --ssh myserver --plain                      # plain ssh inside a local session
+goatty --ssh myserver --remote-daemon PATH         # custom goattyd path on the remote
+goatty --tailnet myserver                          # connect to a paired Tailscale host
+goatty --via 'docker exec -i box goattyd proxy'    # any stdio command running goattyd proxy
 ```
 
-See [Remote hosts](/docs/using/remote-hosts).
+## Images & deep links
 
-## Settings and themes (this computer)
+```bash
+goatty icat photo.jpg                              # show image inline (same as `goattyd icat` / `icat`)
+goatty icat -W 60 -H 24 chart.png                  # cap width/height in terminal cells
+cat diagram.png | goatty icat -                    # read image from stdin (--force skips probe)
+
+goatty open "goatty://settings/prompt"             # open a goatty:// link in the running app
+goatty "goatty://plugins/eza"                      # shorthand
+```
+
+## Settings, themes, tailnet & sync (this computer)
 
 ```bash
 goatty settings path | show [KEY] [--all] | validate [FILE]
-goatty settings set KEY VALUE        # e.g. font.size 15
+goatty settings set KEY VALUE                      # e.g. font.size 15 (picked up live)
 goatty settings unset KEY
 goatty settings export FILE|- [--ssh HOST | --via CMD]
 goatty settings import FILE|- [--yes] [--ssh HOST | --via CMD]
 
-goatty theme list | import FILE… | export ID [FILE] | set ID [--for light|dark] | delete ID
-```
+goatty theme list | import FILE… [--name NAME] | export ID [FILE]
+goatty theme set ID [--for light|dark] | delete ID
 
-`set` reads values as JSON when it can (`true`, `5000`, `"#ff00ff"`), otherwise as text. A running goatty picks the change up within a moment. See [Settings & profiles](/docs/customize/settings).
-
-## Tailnet and sync
-
-```bash
-goatty net list [--all]                 # Tailscale state, paired and discovered hosts
-goatty net pair CODE|HOST[:PORT]        # pair using a code from `goattyd net pair`
-goatty net pair --ssh myserver          # pair a host you can reach over SSH
+goatty net list [--all] [--no-discover]
+goatty net pair CODE|HOST[:PORT] | --ssh myserver
 goatty net forget HOST
 
 goatty sync HOST… [--join [--keep] | --separate] [--trust DEVICE]
 ```
 
-See [Remote hosts](/docs/using/remote-hosts#connect-over-tailscale) and [Sync across hosts](/docs/customize/sync).
+`set` parses JSON values when possible (`true`, `5000`, `"#ff5a00"`), otherwise treats them as text.
 
-## Links
+## `goattyd`: sessions, daemon & agent hooks
 
 ```bash
-goatty open goatty://settings/prompt
+goattyd list                                       # list sessions on this host
+goattyd workspaces                                 # workspaces, tabs, and attached windows
+goattyd kill ID                                    # end a session
+goattyd send ID 'ls\r'                             # type into a session (\r = Enter)
+goattyd restart [--force]                          # restart daemon (keeps live sessions)
+goattyd stop [--force]                             # stop daemon (tabs resume on next start)
+goattyd service install | uninstall | status       # manage user service (systemd / launchd / Task)
+
+goattyd agent-hooks status                         # detected coding agents and hook status
+goattyd agent-hooks install [AGENT] [--yes]        # add session hook (claude|codex|copilot|agy|opencode)
+goattyd agent-hooks remove [AGENT]                 # remove goatty's hook cleanly
 ```
 
-See [goatty:// links](/docs/reference/links).
-
-## goattyd: sessions and the daemon
+## `goattyd`: shell, settings, aliases & snippets
 
 ```bash
-goattyd list                 # sessions
-goattyd workspaces           # workspaces, their tabs and windows
-goattyd kill ID              # end a session
-goattyd send ID 'ls\r'       # type into a session (\r = Enter)
-goattyd restart              # restart with the installed version; sessions keep running
-goattyd stop                 # stop the daemon and end all sessions
-goattyd service install | uninstall | status   # run as a user service
-```
-
-See [Sessions & detaching](/docs/using/sessions).
-
-## goattyd: the shell on this host
-
-```bash
-goattyd shell status                     # what the shell loads, what's missing, startup time
+goattyd shell status                               # loaded tools, missing tools, startup time
 goattyd shell install | update | uninstall [TOOL…]
 goattyd shell generations | diff [N] | name N NAME… | rollback [N]
-goattyd shell reload                     # restart running managed shells with the new setup
-goattyd shell import [--refresh]         # what goatty imports from your own shell
+goattyd shell reload                               # reload running managed shells
+goattyd shell import [--refresh]                   # inspect or re-harvest imported shell setup
 goattyd shell everywhere on | off | status
 
-goattyd settings path | show [KEY] [--all] | validate
+goattyd settings path | show [KEY] [--all] | validate [FILE]
 goattyd settings set KEY VALUE [--shared | --host]
 goattyd settings unset KEY [--shared | --host]
 
-goattyd alias list | add NAME COMMAND… | edit NAME | remove NAME… | enable | disable
-goattyd snippet list | show ID | add TITLE LINE | remove ID… | export | import FILE
+goattyd alias list | add NAME CMD… | edit NAME | rm NAME… | enable | disable
+goattyd snippet list | show ID | add TITLE LINE | rm ID… | export [FILE] | import FILE
 ```
 
-`--shared` and `--host` matter on a host that [follows the shared config](/docs/customize/sync). `--host` (the default) sets an override for that host only.
+Use `--shared` to change a setting for all [synced hosts](/docs/customize/sync), or `--host` (default) for a per-host override.
 
-## goattyd: plugins, sync and network
+## `goattyd`: plugins, sync & tailnet
 
 ```bash
-goattyd plugin search [QUERY] | info ID | list
-goattyd plugin install ID[@VERSION]… [--yes] | update | uninstall ID…
+goattyd plugin search [QUERY] [--refresh] | info ID | list
+goattyd plugin install ID[@VERSION]… [--yes] | install --path DIR
+goattyd plugin update [ID…] [--yes] | repair [ID…] [--yes] | uninstall ID… [--yes]
 goattyd plugin enable ID | disable ID | set ID KEY VALUE | unset ID KEY
-goattyd plugin install --path DIR                 # a local plugin
 goattyd plugin registry list | refresh | add NAME URL --key HEX | remove NAME
 
 goattyd sync status [--json] | apply
@@ -115,17 +108,21 @@ goattyd sync status [--json] | apply
 goattyd net status | enable | disable | pair | devices | revoke KEY | leave
 ```
 
-See [Plugins](/docs/customize/plugins) and [Remote hosts](/docs/using/remote-hosts).
-
-## Inside the managed shell
+## Helpers inside the managed shell
 
 | Command | Does |
 | --- | --- |
-| `goatty-status` | Prints which tools are loaded or missing |
-| `goatty-setup` | Installs missing tools |
-| `goatty-reload` | Restarts this shell with the latest configuration |
-| `copy` | Copies stdin or files to your clipboard, even on a remote host (zsh) |
+| `goatty-status` | Prints loaded/missing tools and startup time |
+| `goatty-setup` | Installs missing or outdated built-in tools |
+| `goatty-reload` | Restarts the current shell with the latest generation |
+| `copy` | Copies stdin or files to your local clipboard, even over SSH (`-p` for primary selection) |
+| `icat` | Renders images inline in the terminal (local or remote) |
 
 ## Environment variables
 
-Variables starting with `GOATTY_` override a setting for one run (they're never saved). The common ones: `GOATTY_FONT`, `GOATTY_FONT_SIZE`, `GOATTY_SHELL`, and `GOATTY_SOCKET` (which daemon to talk to). `GOATTY_SHELL_MANAGED=0` starts a single shell without goatty's configuration.
+Variables starting with `GOATTY_` override settings for a single run without saving:
+
+- `GOATTY_FONT`, `GOATTY_FONT_SIZE`, `GOATTY_SHELL`, `GOATTY_RENDER=shaped`
+- `GOATTY_SOCKET` — choose which daemon socket to connect to
+- `GOATTY_SHELL_MANAGED=0` — start one plain shell without goatty's managed config
+- `GOATTY_STATS=1` — print per-second frame stats to stderr
