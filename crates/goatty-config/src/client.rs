@@ -972,8 +972,9 @@ pub struct PasteSettings {
 pub struct SelectionSettings {
     /// Copy to the clipboard as soon as a mouse selection ends, and say so.
     pub auto_copy: bool,
-    /// After an auto-copy, unselect the text, as Ctrl+C does. Off keeps it
-    /// highlighted.
+    /// With `auto_copy`, unselect the text after copying it (on select or
+    /// with Ctrl+C). Off keeps it highlighted. Without `auto_copy` copying
+    /// never unselects.
     pub clear_after_copy: bool,
     /// Also put selected text in the primary selection, which middle click
     /// pastes in any app (Linux, FreeBSD; ignored elsewhere).
