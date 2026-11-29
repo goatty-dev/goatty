@@ -647,8 +647,11 @@ impl Render for SettingsWindow {
 
 impl SettingsWindow {
     fn content(&mut self, ui: Ui, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        // goatty draws the title bar (GNOME): its close button replaces the page's.
-        let own_title_bar = window.window_decorations() != gpui::Decorations::Server;
+        // The page's own close button is only for desktops that draw no
+        // window buttons at all (niri, Hyprland). On Windows the system's or
+        // goatty's caption buttons are always there, and where goatty draws
+        // the title bar (GNOME) its close button replaces the page's.
+        let own_title_bar = cfg!(target_os = "windows") || window.window_decorations() != gpui::Decorations::Server;
         if std::mem::take(&mut self.focus_search_on_open) && f32::from(window.viewport_size().width) >= RAIL_BELOW {
             let search = self.search.focus_handle(cx);
             window.focus(&search, cx);

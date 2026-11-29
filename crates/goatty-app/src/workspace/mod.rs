@@ -349,7 +349,7 @@ impl Workspace {
         });
         let button_layout = cx.observe_button_layout_changed(window, |_, _, cx| cx.notify());
         let mut title_bar = cx.global::<AppSettings>().client.window.title_bar;
-        let windows_custom_title_bar = cfg!(target_os = "windows") && title_bar == goatty_config::TitleBar::Goatty;
+        let windows_custom_title_bar = chrome::windows_title_bar(title_bar);
         // `terminal.opacity` / `terminal.blur`, live.
         let mut background = background_appearance(&cx.global::<AppSettings>().client.terminal);
         window.set_background_appearance(background);
