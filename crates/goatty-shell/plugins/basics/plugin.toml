@@ -5,9 +5,9 @@ schema = 1
 id = "basics"
 name = "Basics"
 version = "1.0.0"
-summary = "Everyday commands as snippets, and plain-words expansions like | first 20 lines"
+summary = "Everyday commands as snippets, and expansions like | top 20"
 description = """
-Snippets for the everyday things you'd otherwise look up: find big files, extract an archive, stop a program, see what uses a port. Pick one with Ctrl+Shift+S, fill in the blanks, and goatty puts the finished command on your prompt to read and run. The expansions turn plain words into commands while you type: `| first 20 lines` followed by Space becomes `| head -n 20`."""
+Snippets for the everyday things you'd otherwise look up: find big files, extract an archive, stop a program, see what uses a port. Pick one with Ctrl+Shift+S, fill in the blanks, and goatty puts the finished command on your prompt to read and run. The expansions turn short words into commands while you type: `| top 20` followed by Space becomes `| head -n 20`, `2null` becomes `2>/dev/null`."""
 publisher = "goatty"
 license = "MIT"
 keywords = ["snippets", "beginner", "cheatsheet", "expansions", "help"]
@@ -632,66 +632,77 @@ keywords = ["uname", "os-release", "distribution", "kernel", "version"]
 safety = "safe"
 line = "uname -a"
 
-# --- Expansions: plain words that become commands as you type --------------------
+# --- Expansions: short words that become commands as you type ----------------
+# Each one must be shorter to type or easier to remember than what it becomes.
+# All of them expand anywhere on the line; shortcuts that only make sense at
+# the start of a command (gc, dcu) are the user's to add.
 
 [[expansion]]
-say = "| first {n} lines"
+id = "top"
+say = "| top {n}"
 to = "| head -n {n}"
-description = "Keep only the first lines of the output"
+description = "Keep only the first n lines"
 input.n.type = "integer"
 
 [[expansion]]
-say = "| last {n} lines"
+id = "bottom"
+say = "| bottom {n}"
 to = "| tail -n {n}"
-description = "Keep only the last lines of the output"
+description = "Keep only the last n lines"
 input.n.type = "integer"
 
 [[expansion]]
-say = "| count lines"
+id = "lines"
+say = "| lines"
 to = "| wc -l"
 description = "Count the lines of the output"
 
 [[expansion]]
-say = "| only lines with {text}"
-to = "| grep -- {text}"
-description = "Keep the lines that contain a word"
-
-[[expansion]]
-say = "| without lines with {text}"
+id = "without"
+say = "| without {text}"
 to = "| grep -v -- {text}"
 description = "Drop the lines that contain a word"
 
 [[expansion]]
-say = "| sorted"
-to = "| sort"
-description = "Sort the lines alphabetically"
-
-[[expansion]]
-say = "| biggest first"
+id = "biggest"
+say = "| biggest"
 to = "| sort -rh"
-description = "Sort sizes and numbers, largest first (works with du -h's 4K, 2M, 1G)"
+description = "Sort sizes and numbers, largest first (du -h's 4K, 2M, 1G too)"
 
 [[expansion]]
-say = "| without duplicates"
+id = "unique"
+say = "| unique"
 to = "| sort -u"
 description = "Sort and drop repeated lines"
 
 [[expansion]]
-say = "| count each line"
+id = "freq"
+say = "| freq"
 to = "| sort | uniq -c | sort -rn"
 description = "How often each line appears, most common first"
 
 [[expansion]]
-say = "| page by page"
-to = "| less"
-description = "Read long output one screen at a time (q quits)"
-
-[[expansion]]
-say = "| as json"
+id = "json"
+say = "| json"
 to = "| jq ."
 description = "Show JSON readable and colored (needs jq)"
 
 [[expansion]]
-say = "| save to {file}"
+id = "save"
+say = "| save {file}"
 to = "| tee {file}"
 description = "Show the output and also write it to a file"
+
+[[expansion]]
+id = "noerr"
+say = "2null"
+to = "2>/dev/null"
+description = "Hide error messages"
+shells = ["zsh"]
+
+[[expansion]]
+id = "noerr"
+say = "2null"
+to = "2>$null"
+description = "Hide error messages"
+shells = ["powershell"]

@@ -1,20 +1,22 @@
-# Snippets and expansions (#89)
+# Snippets and expansions (#89, #380)
 
 A guided command helper for people who don't know a command by heart yet.
 
 - **Snippets**: you search for what you want to do ("find big files", "extract", "stop a program"), goatty asks for the missing values one at a time (with suggestions such as your running programs or the repository's branches), shows the finished command and puts it on your prompt to read and run. Nothing runs until you press Enter.
-- **Expansions**: plain words turn into a command while you type. `| first 20 lines` followed by Space becomes `| head -n 20`.
+- **Expansions**: short words turn into a command while you type, like fish's abbreviations. `| top 20` followed by Space becomes `| head -n 20`; `gc` at the start of a command can become `git commit -m "▏"` with the cursor between the quotes.
 
-Plugins ship both as data (`[[snippet]]`, `[[expansion]]`); the user keeps their own in `host.json`. goatty comes with the **Basics** pack (`crates/goatty-shell/plugins/basics/plugin.toml`): about 35 everyday snippets and a dozen expansions, on by default, turned off like any built-in plugin.
+Plugins ship both as data (`[[snippet]]`, `[[expansion]]`); the user keeps their own in `host.json`. goatty comes with the **Basics** pack (`crates/goatty-shell/plugins/basics/plugin.toml`): about 35 everyday snippets and ten expansions, on by default, turned off like any built-in plugin; each of its expansions can be switched off on its own.
 
 ## Using it
 
 - **Ctrl+Shift+S** (action `snippets`; palette: "Snippets: Find and fill in a command") opens the picker over the panes: fuzzy search over titles (highlighted), descriptions, tags, keywords and the command itself; topic chips (Tab / Shift+Tab step through them); recently used snippets first; snippets whose program the host doesn't have go last, dimmed ("Needs ip, which this host doesn't have"). A row is the title and one line of description; a plugin's snippets name the plugin on the right (yours say "Yours", the Basics nothing), and a snippet that deletes data has a small red trash icon (its tooltip says what that means). Topic tags and the "Makes changes" safety level aren't shown in the list: tags are the chips above it, and nearly every snippet changes something. The selected one's command is shown below with its blanks (`ping -c 4 ‹Computer or website›`, defaults filled in), where it comes from, how many blanks are left and, for a destructive one, "Deletes data, there's no undo".
 - **Enter** fills it in, in the command palette's input mode (#91): one field per blank, the finished line above the fields updating as you type (the blank being asked highlighted), Enter next, Esc back (on the first field: back to the picker, where you were), Tab fills in a suggestion. The last Enter puts the line on the prompt of the focused pane, at the cursor, without pressing Enter. It goes through the paste check like any paste, so a `curl … | sh` still asks first. When another program runs in the pane or the tab is on another host than the snippet's, goatty offers to copy the line instead (`typing.rs`, shared with plugin palette commands).
-- **Settings → Snippets**: your snippets (edit, delete), the plugins' grouped and folded ("Make my own copy" opens one in the editor), the expansions with the `shell.expansions` switch, a live "Try it" field, and yours to add, edit, switch off or delete. Edits are host settings: they go into the draft and are applied with Preview/Apply like the other shell pages.
+- **Settings → Snippets**: your snippets (edit, delete), the plugins' grouped and folded (the pencil, "Customize a copy", opens one in the editor). Edits are host settings: they go into the draft and are applied with Preview/Apply like the other shell pages.
+- **Settings → Expansions** (between Aliases and Snippets): the `shell.expansions` switch and a "Try it" prompt in one card (the line as Space would leave it, the cursor drawn as `▏`, and which rule did it); then search, All / Mine / From plugins chips, your expansions by group and each plugin's in a folded card, like the Aliases page. Every row, yours or a plugin's, has its switch; a group header switches the whole group and says how many are used ("6 of 7"). A row shows what you type (placeholders as pills, where it expands under it) and what it expands to (`{cursor}` as `▏`), its description and why it isn't used ("Switched off", "Replaced by yours", "Replaces the one from Basics"). With none of your own, starter chips open the dialog filled in (`git a`, `gc`, `dcu`, `serve {port}`, `| line {n}`).
+- **The expansion dialog**: You type, Expands to (with "+ Cursor" and "+ {name}" to insert the syntax), a type for each placeholder ("Any word" or "Whole number", guessed from the name: `{n}`, `{count}`, `{port}` … take a number), where it expands ("Start of a command" or "Anywhere", guessed from the words until you pick: words starting with `|`, `-`, `>`, `.` or a digit go anywhere), group (completes yours) and description. A preview shows what Space does in a likely place (`ls -la | top 20` → `ls -la | head -n 20`, `gc` on its own). Problems show under the field they're about; a single plain word set to "Anywhere" gets a warning (it would also expand in `echo test`), not a refusal. The pencil on a plugin's row opens it as "Customize expansion": saving makes it yours, and yours replaces the plugin's.
 - **The editor**: title, the command line (typing `{name}` into it adds an input row: question, type, starting value, choices / "yes adds" / a suggestions command, optional), description, tags, and what running it does (goatty's guess, or yours). The finished line with its blanks is shown as you type; problems (a placeholder inside quotes, an unused input) show before saving.
 - **"Snippets: Save the last command as a snippet…"** (palette) takes the focused pane's last command line (from the OSC 133 prompt marks, prompt stripped) into a new snippet in the editor, where `{name}`s turn parts of it into blanks.
-- **CLI** on the host: `goattyd snippet list | show ID [--plugin P] | add TITLE LINE [-d DESC] [-t TAG]… | rm ID… | export [FILE] | import FILE [--force]`. Export/import use the manifest's format (`[[snippet]]`, `[[expansion]]`), so a pack moves between hosts and into a plugin unchanged. Profile export and the shared shell config (#313) carry `snippets` and `expansions` with the other host settings (each one an entry of its own).
+- **CLI** on the host: `goattyd snippet list | show ID [--plugin P] | add TITLE LINE [-d DESC] [-t TAG]… | rm ID… | export [FILE] | import FILE [--force]`, and `goattyd expansion list | add SAY TO [--command|--anywhere] [--number N]… [-g GROUP] [-d DESC] | rm ID… | enable|disable [KEY…] [--plugin P]` (a plugin's expansion by its key: its `id`, else its words). Export/import use the manifest's format (`[[snippet]]`, `[[expansion]]`), so a pack moves between hosts and into a plugin unchanged. Profile export and the shared shell config (#313) carry `snippets` and `expansions` with the other host settings (each one an entry of its own).
 
 ## The format
 
@@ -47,13 +49,16 @@ on_fail = "Not in a git repository"        # under the field when it fails or pr
 # timeout = 2                              # seconds (default 2, at most 10)
 
 [[expansion]]
-say         = "| first {n} lines"          # at least two words; {name} is one word you type
-to          = "| head -n {n}"
-description = "Keep only the first lines of the output"
+id          = "top"                        # optional: the key users switch it off by (default: the words of say)
+say         = "| top {n}"                  # words and {name} placeholders; starts and ends with a word (or one placeholder last)
+to          = "| head -n {n}"              # {cursor}: where the cursor goes (at most once)
+description = "Keep only the first n lines"
+position    = "anywhere"                   # anywhere (default) | command
 input.n.type = "integer"                   # word (default: anything without spaces) | integer
+# os / shells = […]                        # only there, like a snippet's
 ```
 
-Your own in `host.json` have the same shape without `id` (the key is the id): `"snippets": {"find-big": {"title": …, "line": …, "input": [ … ]}}`, `"expansions": {"first": {"say": …, "to": …, "enabled": false}}`. They may use a shell pipeline as a source, `source = { sh = "git branch | cut -c3-" }` (you wrote it); plugins can't.
+Your own in `host.json` have the same shape without `id` (the key is the id), plus a `group` heading: `"snippets": {"find-big": {"title": …, "line": …, "input": [ … ]}}`, `"expansions": {"gc": {"say": "gc", "to": "git commit -m \"{cursor}\"", "position": "command", "group": "Git", "enabled": false}}`. A plugin's expansion you switched off is `plugins.<id>.disabled_expansions` (its key). They may use a shell pipeline as a source, `source = { sh = "git branch | cut -c3-" }` (you wrote it); plugins can't.
 
 ### Rendering a line (`goatty_plugin::snippets`)
 
@@ -79,9 +84,15 @@ picker field ── Request::Suggest { owner, snippet, input, values, cwd } ─�
 
 ### Expansions in the shell
 
-- `snippets::compile` turns each rule into data: an ERE for the end of the text left of the cursor (`(^|[[:space:]])` + the escaped literal words joined by `[[:space:]]+`, `([0-9]+)` / `([^[:space:]]+)` per placeholder, `$`) and `to` with each placeholder as `\x01N\x01` (its group). `render_table` writes `expansions.zsh` into the generation: arrays of quoted strings, indexed by each rule's last word (and, for a rule ending in a placeholder, the word before it). No author-written regex or code reaches zsh; hostile `say`/`to` text stays data (`snippets::tests::the_table_is_quoted_data`).
-- `goatty-shell/zsh/expand.zsh` (static) binds Space, Enter and Backspace in the emacs and viins keymaps, sourced right after `compinit` (so autosuggestions and syntax highlighting wrap the widgets, and your own `.zshrc` or additions can still rebind the keys). Space looks up the last word (one hash lookup), tries those rules only, replaces the matched words and inserts the space. Enter on a line that ends in a rule expands it and stops: the command is shown before it runs; Enter again runs it. Backspace right after an expansion undoes it (`zle undo` to the change before), bringing back what you typed. `zle -M` shows `| first 20 lines → | head -n 20 (Backspace: undo)`. Never inside quotes (quote parity of the text left of the cursor), never right after a paste. With no rules the keys stay unbound.
-- The user's enabled expansions come first, then the plugins' in load order; the same words twice: the first wins. `shell.expansions` (default on) leaves the table empty; `goatty-status` shows `expansions ok <n> rules` or `off`.
+- **Where a rule expands** (`position`). `anywhere` (the default, and what every rule did before #380) matches after the start of the line or a space: pipe helpers (`| top {n}`), redirections (`2null`), flags. `command` matches only where a command starts: at the start of the line (after spaces), after `|`, `;`, `&` (so `&&`), `(` (so `$(`) or `{`, and after `sudo`, `doas`, `env`, `time`, `nohup`, `nice`, `command`, `exec`, `builtin`, `noglob`, `xargs`, `watch`. So `gc` expands in `gc`, `sudo gc` and `make && gc`, never in `echo gc` or `vim gc.rs`. That's what lets a rule be one word: the old "at least two words" rule is gone. A single plain lowercase word set to `anywhere` is allowed for your own (the dialog warns), refused in plugins.
+- **The cursor and the space.** `{cursor}` in `to` is where the cursor ends up (`git a` → `git add -A && git commit -m "▏"`). Space then adds no space, and neither does a rule whose `to` ends where you go on typing: inside an open quote, after `=` or `/` (`Compiled::no_space`).
+- `snippets::compile` turns each rule into data: an ERE for the end of the text left of the cursor and `to` with each placeholder as `\x01N\x01` (its group) and the cursor as `\x02`. Group 1 is what comes before the words and stays as it is: `(^|[[:space:]])` for `anywhere`; for `command` `((^|[;&|({])[[:space:]]*((sudo|doas|…)[[:space:]]+)*)`, whose inner groups push the placeholders to group 5 on. Then the escaped literal words joined by `[[:space:]]+`, `([0-9]+)` / `([^[:space:]]+)` per placeholder, `$`. `render_table` writes `expansions.zsh` into the generation: arrays of quoted strings (`_goatty_exp_re`, `_to`, `_say`, `_nospace`), indexed by each rule's last word (and, for a rule ending in a placeholder, the word before it). No author-written regex or code reaches zsh; hostile `say`/`to` text stays data (`snippets::tests::the_table_is_quoted_data`). `render_table_powershell` writes the same for PowerShell (`[[:space:]]` as `\s`; .NET numbers groups the same way).
+- Errors say which field they're about (`ExpansionError { field: Say | To | Input(name) | Id, message }`): the dialog shows the message under "You type" or "Expands to"; manifests and the CLI print `say: …`.
+- `goatty-shell/zsh/expand.zsh` (static) binds Space, Enter and Backspace in the emacs and viins keymaps, sourced right after `compinit` (so autosuggestions and syntax highlighting wrap the widgets, and your own `.zshrc` or additions can still rebind the keys). Space looks up the last word (one hash lookup), tries those rules only, replaces the matched words (the text after a cursor mark goes right of the cursor, `RBUFFER`) and inserts the space unless the rule says not to. Enter on a line that ends in a rule expands it and stops with the cursor in place: the command is shown before it runs; Enter again runs it. Backspace right after an expansion undoes it (`zle undo` to the change before), bringing back what you typed on both sides of the cursor. `zle -M` shows `| top 20 → | head -n 20 (Backspace: undo)`. Never inside quotes (quote parity of the text left of the cursor), never right after a paste, never in the middle of a word. With no rules the keys stay unbound. `pwsh/expand.ps1` does the same with PSReadLine (`Replace`, `SetCursorPosition`; its undo keeps the whole line and cursor).
+- **One table** (`goatty_shell::expansions::table`, like `aliases::table`): the user's groups, then each plugin's expansions in load order; every row has its key, switch (`enabled`), whether new shells use it (`active`) and a note. The user's enabled expansions come first (by id), then the plugins' in load order; the same words twice (`Compiled::key`, placeholders as `{}`): the first wins, and both rows say so. `shell.expansions` (default on) leaves the table empty; `goatty-status` shows `expansions ok <n> rules` or `off`. The settings window and `goattyd expansion list` show this table; `expansions.zsh`/`.ps1` are its active rows.
+- **Older clients.** A client older than #380 refuses unknown fields in an expansion, so the host's snippet list sends each rule twice: `expansion` with only the fields those clients know, and `full` with everything (`HostExpansion::rule`).
+
+**Basics.** Each built-in expansion must be shorter to type or easier to remember than what it becomes: `| top {n}` / `| bottom {n}` (head/tail), `| lines` (`wc -l`), `| without {text}` (`grep -v --`), `| biggest` (`sort -rh`), `| unique` (`sort -u`), `| freq` (`sort | uniq -c | sort -rn`), `| json` (`jq .`), `| save {file}` (`tee`), `2null` (`2>/dev/null`; `2>$null` in PowerShell). Shortcuts for the start of a command (`gc`, `dcu`) are the user's to add (the starter chips), so goatty never takes over a short name someone already uses.
 
 ## Permissions
 
@@ -100,6 +111,17 @@ picker field ── Request::Suggest { owner, snippet, input, values, cwd } ─�
 | Sourcing `expand.zsh` + `expansions.zsh` at startup | 0 / 12 (Basics) / 300 | 0.32 / 0.56 / 1.67 ms |
 
 Measured by calling `_goatty_exp_apply` 20 000 times in `zsh -f` with tables generated by `goatty-plugin render` (300 rules over 40 last words), and sourcing the files 200 times. A keypress costs less than a millisecond even with hundreds of rules; plain typing pays one function call.
+
+2026-11-29, same machine but busy (load average ≈ 8, so absolute numbers are about twice the ones above), the #380 widget against the one before it, same two-rule table (`| top {n}` anywhere, `gc` at the start of a command with `{cursor}`), 20 000 calls each:
+
+| What | Before | #380 |
+|------|--------|------|
+| Space on a plain word | 83 µs | 87 µs |
+| Space when the last word is a rule's key but nothing matches (`echo gc`) | 0.28 ms | 0.31 ms |
+| Space that expands anywhere (`ls \| top 20`) | 0.43 ms | 0.46 ms |
+| Space that expands at the start of a command, with the cursor (`sudo gc`) | 0.49 ms (no cursor) | 0.55 ms |
+
+The cursor split and the longer start-of-command expression add a few percent to an expansion; plain typing is unchanged.
 
 ## Later
 

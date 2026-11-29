@@ -49,7 +49,7 @@ pub fn render(cfg: &PowerShellConfig<'_>) -> Vec<GeneratedFile> {
         GeneratedFile::new("entry.ps1", ENTRY),
         GeneratedFile::new("integration.ps1", INTEGRATION),
         GeneratedFile::new("expand.ps1", EXPAND),
-        GeneratedFile::new("expansions.ps1", crate::snippets::render_expansions_powershell(cfg.settings, cfg.plugins).0),
+        GeneratedFile::new("expansions.ps1", crate::expansions::render_powershell(cfg.settings, cfg.plugins).0),
         GeneratedFile::new("starship.toml", crate::starship::render(cfg.settings)),
         GeneratedFile::new("starship-plain.toml", crate::starship::render(&plain_prompt(cfg.settings))),
         GeneratedFile::new("aliases.ps1", crate::aliases::render_powershell(cfg.settings)),

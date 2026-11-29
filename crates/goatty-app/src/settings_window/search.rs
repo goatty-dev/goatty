@@ -199,8 +199,8 @@ pub const INDEX: &[Entry] = &[
         super::everywhere::LABEL,
         "every terminal everywhere vscode ide editor tmux ssh zshenv profile hook other terminals",
     ),
-    e(Page::Snippets, "Expansions", "Expand plain words while typing", "expansion abbreviation space first lines head rewrite")
-        .keys(&["shell.expansions", "expansions"]),
+    e(Page::Expansions, "", "Expand as you type", "expansion abbreviation abbr space rewrite shortcut phrase").keys(&["shell.expansions"]),
+    e(Page::Expansions, "My expansions", "My expansions", "expansion abbreviation abbr shortcut gc git cursor").keys(&["expansions"]),
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),
     e(Page::Shell, "Program", "Shell", "program zsh bash fish powershell pwsh cmd login shell").keys(&["shell.program"]),
     e(Page::Shell, "Your dotfiles", "Dotfiles", "zshrc bashrc dotfiles import oh-my-zsh existing config").unix(),

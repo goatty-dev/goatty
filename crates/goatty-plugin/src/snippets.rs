@@ -30,10 +30,11 @@
 //! quotes, so a value can never turn into shell syntax. Only `choice` and
 //! `flag` values, which come from the author's own list, go in as written.
 //!
-//! An **expansion** rewrites plain words while you type: `| first 200
-//! lines` + Space becomes `| head -n 200`. Expansions compile to a data
-//! table of regular expressions ([`compile`], [`render_table`]) that a
-//! static zsh widget reads; no author-written regex or code reaches zsh.
+//! An **expansion** rewrites words while you type: `| top 200` + Space
+//! becomes `| head -n 200`, `gc` at the start of a command `git commit -m
+//! "▏"`. Expansions compile to a data table of regular expressions
+//! ([`compile`], [`render_table`]) that a static zsh widget reads; no
+//! author-written regex or code reaches zsh (`snippets/expansion.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1463,246 +1464,6 @@ fn check_source_common(src: &Source, earlier: &[&str], all: &[&str], at: &str, o
     }
 }
 
-// ---- expansions ----------------------------------------------------------------
-
-/// Words you type that turn into a command while you type (on Space).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Expansion {
-    /// What you type: words and `{name}` placeholders, ending in a word
-    /// (`| first {n} lines`).
-    pub say: String,
-    /// What it becomes, with the placeholders' text (`| head -n {n}`).
-    pub to: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub description: String,
-    /// The placeholders' types (default `word`).
-    #[serde(default, rename = "input", skip_serializing_if = "BTreeMap::is_empty")]
-    pub inputs: BTreeMap<String, ExpansionInput>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExpansionInput {
-    #[serde(default, rename = "type")]
-    pub kind: ExpansionKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ExpansionKind {
-    /// Anything without spaces, as typed (quotes included).
-    #[default]
-    Word,
-    /// Digits.
-    Integer,
-}
-
-/// An expansion as the zsh widget uses it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Compiled {
-    /// A POSIX extended regular expression matching the end of the text
-    /// left of the cursor: `(^|[[:space:]])` (group 1), then the words.
-    pub re: String,
-    /// `to` with each placeholder as `\x01N\x01` (N: its group, from 2).
-    pub to: String,
-    /// The last plain word of `say`: the widget only tries rules whose
-    /// last word (or, with `trailing`, the word before it) was just typed.
-    pub last: String,
-    /// `say` ends with one placeholder after `last` (`| only lines with {text}`).
-    pub trailing: bool,
-    /// `say`, for the message under the prompt.
-    pub say: String,
-}
-
-/// Separates `to`'s literal text from group numbers in [`Compiled::to`].
-pub const GROUP_MARK: char = '\u{1}';
-
-fn ere_escape(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        if "\\^$.|?*+()[]{}".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Compile an expansion, or say what's wrong with it.
-pub fn compile(e: &Expansion) -> Result<Compiled, String> {
-    let bad = |s: &str| s.chars().any(|c| c.is_control()) || s.contains(['\'', '"', '\\', '`']);
-    let words: Vec<&str> = e.say.split_whitespace().collect();
-    if words.len() < 2 {
-        return Err("`say` needs at least two words, so ordinary commands never expand".into());
-    }
-    if e.say.len() > 200 || e.to.len() > 500 {
-        return Err("too long".into());
-    }
-    let mut names: Vec<&str> = Vec::new();
-    let mut re = String::from("(^|[[:space:]])");
-    let mut last = String::new();
-    for (i, w) in words.iter().enumerate() {
-        if i > 0 {
-            re.push_str("[[:space:]]+");
-        }
-        let ps = parts(w).map_err(|e| format!("say: {e}"))?;
-        match ps.as_slice() {
-            [Part::Var(v)] => {
-                if !is_input_id(v) {
-                    return Err(format!("say: {{{v}}} is not a placeholder name (lowercase letters, digits, _)"));
-                }
-                if names.contains(v) {
-                    return Err(format!("say: {{{v}}} appears twice"));
-                }
-                names.push(v);
-                let kind = e.inputs.get(*v).map(|i| i.kind).unwrap_or_default();
-                re.push_str(match kind {
-                    ExpansionKind::Word => "([^[:space:]]+)",
-                    ExpansionKind::Integer => "([0-9]+)",
-                });
-                last.clear();
-            }
-            ps if ps.iter().any(|p| matches!(p, Part::Var(_))) => {
-                return Err(format!("say: {w:?}: a placeholder is a word of its own"));
-            }
-            _ => {
-                let text: String = ps.iter().map(|p| if let Part::Text(t) = p { t.as_str() } else { "" }).collect();
-                if bad(&text) {
-                    return Err(format!("say: {w:?}: no quotes, backslashes or control characters"));
-                }
-                re.push_str(&ere_escape(&text));
-                last = text;
-            }
-        }
-    }
-    let trailing = last.is_empty();
-    if trailing {
-        // One placeholder may come last; the word before it is the key.
-        last = match words.len().checked_sub(2).map(|i| words[i]) {
-            Some(w) if !(w.starts_with('{') && w.ends_with('}')) => w.replace("{{", "{").replace("}}", "}"),
-            _ => return Err("`say` ends with at most one placeholder, after a word".into()),
-        };
-    }
-    re.push('$');
-    for k in e.inputs.keys() {
-        if !names.contains(&k.as_str()) {
-            return Err(format!("input.{k}: not a placeholder in `say`"));
-        }
-    }
-    if e.to.trim().is_empty() {
-        return Err("`to` is empty".into());
-    }
-    if e.to.chars().any(|c| c.is_control()) {
-        return Err("`to`: no control characters".into());
-    }
-    let mut to = String::new();
-    for p in parts(&e.to).map_err(|e| format!("to: {e}"))? {
-        match p {
-            Part::Text(t) => to.push_str(&t),
-            Part::Var(v) => {
-                let k = names.iter().position(|n| *n == v).ok_or_else(|| format!("to: {{{v}}} isn't in `say`"))?;
-                to.push(GROUP_MARK);
-                to.push_str(&(k + 2).to_string());
-                to.push(GROUP_MARK);
-            }
-        }
-    }
-    Ok(Compiled { re, to, last, trailing, say: words.join(" ") })
-}
-
-impl Compiled {
-    /// What the widget does to `left` (the text left of the cursor), done
-    /// in Rust: the same regular expression and replacement. `None` when
-    /// it doesn't match. For tests and the settings window's "try it".
-    pub fn apply(&self, left: &str) -> Option<String> {
-        let re = regex::Regex::new(&self.re).ok()?;
-        let caps = re.captures(left)?;
-        let whole = caps.get(0)?;
-        let mut out = left[..whole.start()].to_string();
-        out.push_str(caps.get(1).map_or("", |m| m.as_str()));
-        for (i, chunk) in self.to.split(GROUP_MARK).enumerate() {
-            if i % 2 == 0 {
-                out.push_str(chunk);
-            } else {
-                let n: usize = chunk.parse().ok()?;
-                out.push_str(caps.get(n).map_or("", |m| m.as_str()));
-            }
-        }
-        Some(out)
-    }
-}
-
-/// zsh's `$'…'` quoting: control characters as `\xNN`.
-fn ansi_c(s: &str) -> String {
-    let mut out = String::from("$'");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
-}
-
-/// `expansions.zsh`: the table the widget (`goatty-shell/zsh/expand.zsh`)
-/// reads, in priority order (the first matching rule wins). Data only:
-/// every string is quoted.
-pub fn render_table(rules: &[Compiled]) -> String {
-    let mut out = String::from(
-        "# goatty expansions: generated from the plugins' [[expansion]] and host.json's expansions.\n# Change them in goatty's settings window (Snippets).\n",
-    );
-    let list = |f: &dyn Fn(&Compiled) -> String| rules.iter().map(f).collect::<Vec<_>>().join(" ");
-    out.push_str(&format!("typeset -ga _goatty_exp_re=({})\n", list(&|r| crate::zsh::quote(&r.re))));
-    out.push_str(&format!("typeset -ga _goatty_exp_to=({})\n", list(&|r| ansi_c(&r.to))));
-    out.push_str(&format!("typeset -ga _goatty_exp_say=({})\n", list(&|r| crate::zsh::quote(&r.say))));
-    // Rules by their last word, and (ending in a placeholder) by the word before.
-    for (name, trailing) in [("_goatty_exp_last", false), ("_goatty_exp_last2", true)] {
-        let mut by: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for (i, r) in rules.iter().enumerate().filter(|(_, r)| r.trailing == trailing) {
-            by.entry(r.last.as_str()).or_default().push((i + 1).to_string());
-        }
-        let pairs: Vec<String> = by.iter().map(|(k, v)| format!("{} {}", crate::zsh::quote(k), crate::zsh::quote(&v.join(" ")))).collect();
-        out.push_str(&format!("typeset -gA {name}=({})\n", pairs.join(" ")));
-    }
-    out
-}
-
-/// Convert a [`Compiled::re`] POSIX ERE into an equivalent .NET regex for PowerShell.
-fn dotnet_regex(re: &str) -> String {
-    re.replace("[^[:space:]]", r"\S").replace("[[:space:]]", r"\s")
-}
-
-/// `expansions.ps1`: the table goatty's PowerShell expansion handlers
-/// (`goatty-shell/pwsh/expand.ps1`) read, in priority order. Data only:
-/// every string is quoted with [`crate::powershell::quote`].
-pub fn render_table_powershell(rules: &[Compiled]) -> String {
-    let mut out = String::from(
-        "# goatty expansions: generated from the plugins' [[expansion]] and host.json's expansions.\n# Change them in goatty's settings window (Snippets).\n",
-    );
-    let list = |f: &dyn Fn(&Compiled) -> String| rules.iter().map(f).collect::<Vec<_>>().join(", ");
-    out.push_str(&format!("$global:_goatty_exp_re = @({})\n", list(&|r| crate::powershell::quote(&dotnet_regex(&r.re)))));
-    out.push_str(&format!("$global:_goatty_exp_to = @({})\n", list(&|r| crate::powershell::quote(&r.to))));
-    out.push_str(&format!("$global:_goatty_exp_say = @({})\n", list(&|r| crate::powershell::quote(&r.say))));
-    // 0-based indices for PowerShell arrays. Use Ordinal (case-sensitive)
-    // Hashtables so rules differing only by case (e.g. `done` vs `DONE`)
-    // never collide as duplicate literal hashtable keys.
-    for (name, trailing) in [("_goatty_exp_last", false), ("_goatty_exp_last2", true)] {
-        let mut by: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for (i, r) in rules.iter().enumerate().filter(|(_, r)| r.trailing == trailing) {
-            by.entry(r.last.as_str()).or_default().push(i.to_string());
-        }
-        out.push_str(&format!("$global:{name} = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)\n"));
-        for (k, v) in by {
-            out.push_str(&format!("$global:{name}[{}] = @({})\n", crate::powershell::quote(k), v.join(", ")));
-        }
-    }
-    out
-}
-
 /// Problems with a plugin's `[[snippet]]`s and `[[expansion]]`s.
 pub(crate) fn check(m: &crate::manifest::Manifest, programs: &BTreeSet<&str>) -> Vec<Problem> {
     let mut out = Vec::new();
@@ -1723,20 +1484,12 @@ pub(crate) fn check(m: &crate::manifest::Manifest, programs: &BTreeSet<&str>) ->
             out.push(Problem { path: format!("{at}.line"), message: e });
         }
     }
-    let mut says = BTreeSet::new();
-    for (i, e) in m.expansions.iter().enumerate() {
-        let at = format!("expansion[{i}]");
-        match compile(e) {
-            Err(msg) => out.push(Problem { path: at, message: msg }),
-            Ok(c) => {
-                if !says.insert(c.say) {
-                    out.push(Problem { path: format!("{at}.say"), message: "the same words twice".into() });
-                }
-            }
-        }
-    }
+    expansion::check(m, &mut out);
     out
 }
+
+mod expansion;
+pub use expansion::*;
 
 #[cfg(test)]
 mod tests;

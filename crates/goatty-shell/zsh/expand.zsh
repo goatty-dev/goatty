@@ -1,5 +1,7 @@
-# goatty expansions (#89, shell.expansions): plain words that turn into a
-# command while you type. `| first 20 lines` + Space becomes `| head -n 20`.
+# goatty expansions (#89, #380, shell.expansions): words that turn into a
+# command while you type. `| top 20` + Space becomes `| head -n 20`; `gc`
+# at the start of a command can become `git commit -m "▏"` with the cursor
+# between the quotes.
 #
 # The rules are data (expansions.zsh, generated from the plugins'
 # [[expansion]] tables and host.json's expansions): for each, a regular
@@ -8,17 +10,21 @@
 #
 # * Space expands the rule that matches what's left of the cursor. Only
 #   rules whose last word was just typed are tried (a hash lookup), so a
-#   Space costs next to nothing.
+#   Space costs next to nothing. A rule whose text has a cursor mark (\x02)
+#   puts the rest right of the cursor; it and a rule ending where you go on
+#   typing (an open quote, `=`, `/`) add no space (_goatty_exp_nospace).
 # * Enter on a line that ends in a rule expands it and stops, so you see
 #   the command before it runs. Enter again runs it.
-# * Backspace right after an expansion brings back what you typed.
+# * Backspace right after an expansion brings back what you typed (both
+#   sides of the cursor).
 # * Never inside quotes, and never in pasted text (a paste doesn't go
 #   through these widgets).
 
-typeset -ga _goatty_exp_re _goatty_exp_to _goatty_exp_say
+typeset -ga _goatty_exp_re _goatty_exp_to _goatty_exp_say _goatty_exp_nospace
 typeset -gA _goatty_exp_last _goatty_exp_last2
 builtin source -- "$_goatty_dir/expansions.zsh" || return 1
-typeset -g _goatty_exp_undo='' _goatty_exp_after=''
+typeset -g _goatty_exp_undo='' _goatty_exp_after='' _goatty_exp_after_r=''
+integer -g _goatty_exp_nosp=0
 
 # Whether the end of $1 is inside quotes.
 _goatty_exp_quoted() {
@@ -53,7 +59,7 @@ _goatty_exp_apply() {
   local ids=${_goatty_exp_last[$w1]-}
   [[ -n $w2 ]] && ids+=" ${_goatty_exp_last2[$w2]-}"
   [[ -n ${ids// /} ]] || return 1
-  local sep=$'\x01' out i
+  local sep=$'\x01' cur=$'\x02' out lout rout i
   integer k
   local -a parts match mbegin mend
   local MATCH MBEGIN MEND
@@ -69,10 +75,16 @@ _goatty_exp_apply() {
         out+=$match[$parts[k]]
       fi
     done
+    lout=$out rout=''
+    if [[ $out == *$cur* ]]; then
+      lout=${out%%$cur*} rout=${out#*$cur}
+    fi
     _goatty_exp_undo=$UNDO_CHANGE_NO
-    LBUFFER=${left[1,MBEGIN-1]}$match[1]$out
-    _goatty_exp_after=$LBUFFER
-    zle -M "${MATCH#$match[1]}  →  $out    (Backspace: undo)"
+    LBUFFER=${left[1,MBEGIN-1]}$match[1]$lout
+    RBUFFER=$rout$RBUFFER
+    _goatty_exp_after=$LBUFFER _goatty_exp_after_r=$RBUFFER
+    _goatty_exp_nosp=${_goatty_exp_nospace[i]:-0}
+    zle -M "${MATCH[$#match[1]+1,-1]}  →  $lout$rout    (Backspace: undo)"
     return 0
   done
   return 1
@@ -82,7 +94,10 @@ _goatty_exp_apply() {
 _goatty_exp_pasted() { [[ $LASTWIDGET == *bracketed-paste* ]] }
 
 goatty-expand-space() {
-  _goatty_exp_pasted || [[ -n $RBUFFER && $RBUFFER != [[:space:]]* ]] || _goatty_exp_apply
+  # Not after a paste, and not in the middle of a word.
+  if ! _goatty_exp_pasted && [[ -z $RBUFFER || $RBUFFER == [[:space:]]* ]] && _goatty_exp_apply; then
+    (( _goatty_exp_nosp )) && return 0
+  fi
   zle self-insert
 }
 
@@ -95,7 +110,7 @@ goatty-expand-accept() {
 }
 
 goatty-expand-backspace() {
-  if [[ -n $_goatty_exp_undo && $LASTWIDGET == goatty-expand-(space|accept) \
+  if [[ -n $_goatty_exp_undo && $LASTWIDGET == goatty-expand-(space|accept) && $RBUFFER == "$_goatty_exp_after_r" \
      && ( $LBUFFER == "$_goatty_exp_after" || $LBUFFER == "$_goatty_exp_after " ) ]]; then
     zle undo $_goatty_exp_undo
     _goatty_exp_undo=''

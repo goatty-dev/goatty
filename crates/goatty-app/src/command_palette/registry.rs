@@ -229,11 +229,12 @@ pub fn builtins() -> Vec<Command> {
             &["alias", "abbreviations", "commands", "shorthand"],
         ),
         page(
-            "settings.snippets",
-            "Snippets: add and edit snippets and expansions",
-            Page::Snippets,
-            &["snippet", "expansion", "cheatsheet", "template", "abbreviation"],
+            "settings.expansions",
+            "Expansions: words that expand as you type",
+            Page::Expansions,
+            &["expansion", "abbreviation", "abbr", "shortcut", "space"],
         ),
+        page("settings.snippets", "Snippets: add and edit snippets", Page::Snippets, &["snippet", "cheatsheet", "template"]),
         page(
             "plugins.open",
             "Plugins: browse, install and configure",

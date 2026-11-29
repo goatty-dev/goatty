@@ -172,6 +172,20 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Put `text` at the cursor (in place of the selection), as if typed:
+    /// emits `Changed`.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<'_, Self>) {
+        let range = self.selected_range.start.min(self.content.len())..self.selected_range.end.min(self.content.len());
+        let mut s = self.content.to_string();
+        s.replace_range(range.clone(), text);
+        self.content = s.into();
+        let end = range.start + text.len();
+        self.selected_range = end..end;
+        self.marked_range = None;
+        self.changed(cx);
+        cx.notify();
+    }
+
     fn changed(&mut self, cx: &mut Context<'_, Self>) {
         cx.emit(TextInputEvent::Changed(self.content.to_string()));
     }

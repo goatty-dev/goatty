@@ -437,8 +437,8 @@ zstyle ':completion:*:-command-:*' tag-order '!parameters'
 zstyle ':completion:*:-command-:*:functions' ignored-patterns '[_.]*'
 
 # --- Expansions (shell.expansions) -------------------------------------------
-# Plain words that turn into a command on Space (`| first 20 lines` →
-# `| head -n 20`; expand.zsh). Bound here, before the line editor plugins,
+# Words that turn into a command on Space (`| top 20` → `| head -n 20`;
+# expand.zsh). Bound here, before the line editor plugins,
 # so autosuggestions and syntax highlighting wrap these widgets, and your
 # own .zshrc or additions can still bind Space, Enter or Backspace.
 if _goatty_on expansions && builtin source -- "$_goatty_dir/expand.zsh"; then

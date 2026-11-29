@@ -765,6 +765,7 @@ impl Manifest {
         m.files.retain_mut(|f| keep(&mut f.os, &mut f.shells, &f.when));
         m.commands.retain_mut(|c| keep(&mut c.os, &mut c.shells, &c.when));
         m.snippets.retain_mut(|s| keep(&mut s.os, &mut s.shells, &None));
+        m.expansions.retain_mut(|e| keep(&mut e.os, &mut e.shells, &None));
         m.packages.retain(|pk| pk.applies_to_shell(p.shell));
         for pk in &mut m.packages {
             pk.completions = Completions::Command(pk.completions.for_shell(p.shell).unwrap_or_default());
@@ -1299,6 +1300,9 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
     out.extend(crate::snippets::check(m, &commands));
     for (i, sn) in m.snippets.iter().enumerate() {
         scope(&format!("snippet[{i}]"), &sn.os, &sn.shells, &mut out);
+    }
+    for (i, e) in m.expansions.iter().enumerate() {
+        scope(&format!("expansion[{i}]"), &e.os, &e.shells, &mut out);
     }
     for p in crate::permissions::check(m) {
         out.push(p);
