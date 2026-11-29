@@ -275,7 +275,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 fn dirs_of(svc: &HostService) -> Result<&Dirs> {
-    svc.launcher.dirs().context("$HOME is not set, so goatty has nowhere to keep its shell environment")
+    svc.launcher.dirs().context("no home directory on this host, so goatty has nowhere to keep its shell environment")
 }
 
 impl HostService {

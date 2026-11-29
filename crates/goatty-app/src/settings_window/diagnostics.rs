@@ -257,6 +257,7 @@ impl SettingsWindow {
     }
 
     fn diag_features(&self, ui: Ui, s: &Status, st: &goatty_shell::setup::Startup, cx: &Context<'_, Self>) -> AnyElement {
+        let windows = self.host_is_windows();
         let installing = self.diag.progress.as_ref().is_some_and(|p| !p.finished);
         let rows = st.features.iter().map(|f| {
             let r = row(ui, f.name.clone());
@@ -287,12 +288,20 @@ impl SettingsWindow {
                     r.desc(format!("Optional: {} · {detail}", helper_use(&f.id))).control(badge("Found", Tone::Success, ui))
                 }
                 FeatureState::Loaded { detail, managed: None } => r.desc(detail.clone()).control(badge("Loaded", Tone::Success, ui)),
-                FeatureState::Off if f.is_rc_skipped() => {
-                    r.desc("Your .zshrc loads it; goatty's shell skips it and uses its own").control(badge("Skipped", Tone::Neutral, ui))
-                }
+                FeatureState::Off if f.is_rc_skipped() => r
+                    .desc(if windows {
+                        "Your profile loads it; goatty's shell skips it and uses its own"
+                    } else {
+                        "Your .zshrc loads it; goatty's shell skips it and uses its own"
+                    })
+                    .control(badge("Skipped", Tone::Neutral, ui)),
                 FeatureState::Off => r.desc("Turned off in the settings").control(badge("Off", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_import() => r
-                    .desc("Nothing imported from your .zshrc or .bashrc: Dotfiles says why")
+                    .desc(if windows {
+                        "Nothing imported from your PowerShell profile: Dotfiles says why"
+                    } else {
+                        "Nothing imported from your .zshrc or .bashrc: Dotfiles says why"
+                    })
                     .control(badge("Nothing yet", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_helper() => r
                     .desc(format!("Optional: {}. Install the {} plugin, or your distribution's package", helper_use(&f.id), f.name))
@@ -336,7 +345,11 @@ impl SettingsWindow {
         section(ui, "Features")
             .desc("What the shell loaded, and where from")
             .children(rows)
-            .footer("goatty prefers a copy installed on the system; its own copies live in ~/.local/share/goatty.")
+            .footer(if windows {
+                r"goatty prefers a copy installed on the system; its own copies live in %LOCALAPPDATA%\goatty."
+            } else {
+                "goatty prefers a copy installed on the system; its own copies live in ~/.local/share/goatty."
+            })
             .into_any_element()
     }
 

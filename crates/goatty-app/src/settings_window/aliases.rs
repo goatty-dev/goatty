@@ -309,15 +309,17 @@ impl SettingsWindow {
     // ---- Rendering ----------------------------------------------------------
 
     pub(super) fn aliases_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let windows = self.host_is_windows();
+        let shell_name = crate::shell_path::managed_shell_name(windows);
         let (notes, h) = self.host_status(ui);
         let mut page = div().flex().flex_col().gap(px(20.)).children(notes);
         let Some(h) = h else { return page.into_any_element() };
-        if !h.shell.managed {
+        if !crate::shell_path::managed_shell(&h, windows) {
             page = page.child(banner(
                 ui,
                 Tone::Warning,
                 "None of these are loaded",
-                vec!["goatty's managed zsh is off on this host. Turn it on in Shell.".into()],
+                vec![format!("goatty's managed {shell_name} is off on this host. Turn it on in Shell.")],
             ));
         }
         let groups = self.alias_table();

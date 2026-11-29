@@ -103,15 +103,17 @@ impl SettingsWindow {
     }
 
     pub(super) fn path_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let windows = self.host_is_windows();
+        let shell_name = crate::shell_path::managed_shell_name(windows);
         let (notes, h) = self.host_status(ui);
         let mut page = div().flex().flex_col().gap(px(28.)).children(notes);
         let Some(h) = h else { return page.into_any_element() };
-        if !crate::shell_path::managed_zsh(&h) {
+        if !crate::shell_path::managed_shell(&h, windows) {
             page = page.child(div().flex().flex_col().gap(px(10.)).child(banner(
                 ui,
                 Tone::Warning,
                 "Your folders aren't added",
-                vec!["Only goatty's managed zsh adds them, and it isn't used on this host. Turn it on in Shell.".into()],
+                vec![format!("Only goatty's managed {shell_name} adds them, and it isn't used on this host. Turn it on in Shell.")],
             )));
         }
         page = page.child(self.path_folders(ui, &h, cx));

@@ -202,6 +202,42 @@ function global:_goatty_append_path([string]$dir) {
     }
 }
 
+# --- Imported environment & PATH (shell.import) -----------------------------
+if ($_goatty_import_enabled) {
+    if (-not [string]::IsNullOrEmpty($_goatty_import_file) -and (Test-Path -LiteralPath $_goatty_import_file -PathType Leaf)) {
+        try {
+            . $_goatty_import_file
+            $_goatty_imp_count = 0
+            if ($global:_goatty_imported_vars) {
+                foreach ($_kv in $global:_goatty_imported_vars.GetEnumerator()) {
+                    if ($global:_goatty_import_skip_vars -notcontains $_kv.Key) {
+                        Set-Item -LiteralPath ("Env:" + $_kv.Key) -Value $_kv.Value -ErrorAction SilentlyContinue
+                        $_goatty_imp_count++
+                    }
+                }
+            }
+            if ($global:_goatty_imported_path -and ($global:_goatty_import_skip_vars -notcontains 'PATH')) {
+                foreach ($_d in $global:_goatty_imported_path) {
+                    _goatty_append_path $_d
+                    $_goatty_imp_count++
+                }
+            }
+            if ($_goatty_imp_count -gt 0) {
+                _goatty_ok 'import' $global:_goatty_imported_from
+            } else {
+                $global:_goatty_state['import'] = 'missing'
+            }
+        } catch {
+            $global:_goatty_state['import'] = 'missing'
+        }
+    } else {
+        $global:_goatty_state['import'] = 'missing'
+    }
+} else {
+    $global:_goatty_state['import'] = 'off'
+}
+$global:_goatty_path_marks.Add("imported`t$env:PATH")
+
 foreach ($_d in $_goatty_path) {
     _goatty_append_path $_d
 }
@@ -332,7 +368,7 @@ if ((_goatty_on 'expansions') -and (Test-Path -LiteralPath (Join-Path $_goatty_d
 }
 
 # --- Optional user $PROFILE (shell.powershell.user_profile) -----------------
-if ($_goatty_user_profile -and -not [string]::IsNullOrEmpty($PROFILE) -and (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
+if (-not $global:_goatty_hooked -and $_goatty_user_profile -and -not [string]::IsNullOrEmpty($PROFILE) -and (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
     try {
         $resolvedProfile = (Resolve-Path -LiteralPath $PROFILE).Path
         $resolvedDir = (Resolve-Path -LiteralPath $_goatty_dir).Path
