@@ -414,8 +414,8 @@ impl Page {
         }
     }
 
-    /// One line under the page title.
-    pub fn summary(self) -> &'static str {
+    /// One line under the page title, adapted to the connected host's OS.
+    pub fn summary_for(self, windows: bool) -> &'static str {
         match self {
             Page::Appearance => "Theme, font, cursor and window",
             Page::Terminal => "Links, selection, pasting and keys",
@@ -424,6 +424,7 @@ impl Page {
             Page::Hosts => "Machines to open sessions on over SSH",
             Page::Network => "Your computers over Tailscale, without SSH",
             Page::Shell => "The shell goatty starts",
+            Page::Dotfiles if windows => "What goatty uses from your PowerShell profile",
             Page::Dotfiles => "What goatty uses from your .zshrc or .bashrc",
             Page::Path => "Where the shell looks for programs",
             Page::Prompt => "What the prompt shows",
@@ -468,7 +469,7 @@ impl Page {
             "ssh" => Some(Page::Hosts),
             "tailscale" | "tailnet" | "pair" | "pairing" => Some(Page::Network),
             "path" | "env" | "environment" => Some(Page::Path),
-            "import" | "zshrc" | "bashrc" | "rc" => Some(Page::Dotfiles),
+            "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell_profile" => Some(Page::Dotfiles),
             "profiles" | "files" => Some(Page::Profile),
             "doctor" | "status" | "setup" => Some(Page::Diagnostics),
             "snippet" | "expansions" | "cheatsheet" => Some(Page::Snippets),

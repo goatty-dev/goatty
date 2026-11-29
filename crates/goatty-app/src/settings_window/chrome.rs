@@ -32,11 +32,25 @@ impl SettingsWindow {
         let plugin = |id: &str| d.plugins.get(id) != h.plugins.get(id);
         match page {
             Page::Shell => {
-                (&d.shell.program, d.shell.managed, d.shell.zsh.integration, d.shell.zsh.highlight_paste, &d.restore)
-                    != (&h.shell.program, h.shell.managed, h.shell.zsh.integration, h.shell.zsh.highlight_paste, &h.restore)
+                (
+                    &d.shell.program,
+                    d.shell.managed,
+                    d.shell.zsh.integration,
+                    d.shell.zsh.highlight_paste,
+                    d.shell.powershell.integration,
+                    &d.restore,
+                ) != (
+                    &h.shell.program,
+                    h.shell.managed,
+                    h.shell.zsh.integration,
+                    h.shell.zsh.highlight_paste,
+                    h.shell.powershell.integration,
+                    &h.restore,
+                )
             }
             Page::Dotfiles => {
-                (&d.shell.import, d.shell.zsh.user_env, d.shell.zsh.user_rc) != (&h.shell.import, h.shell.zsh.user_env, h.shell.zsh.user_rc)
+                (&d.shell.import, d.shell.zsh.user_env, d.shell.zsh.user_rc, d.shell.powershell.user_profile)
+                    != (&h.shell.import, h.shell.zsh.user_env, h.shell.zsh.user_rc, h.shell.powershell.user_profile)
             }
             Page::Path => d.shell.path != h.shell.path,
             Page::Prompt => d.prompt != h.prompt || plugin("starship"),
@@ -57,6 +71,11 @@ impl SettingsWindow {
     /// The host the shell pages edit, for labels.
     pub(super) fn host_label(&self) -> String {
         self.link.as_ref().map(|l| l.label()).unwrap_or_else(|| "no host".into())
+    }
+
+    /// Whether the connected host runs Windows (managed PowerShell instead of zsh).
+    pub(super) fn host_is_windows(&self) -> bool {
+        self.link.as_ref().map_or(cfg!(windows), super::HostLink::is_windows)
     }
 
     /// Up and Down on the sidebar (a single tab stop) change the page.
@@ -340,7 +359,7 @@ impl SettingsWindow {
         } else if let Some((title, summary)) = self.sub_view_title() {
             (title, summary)
         } else {
-            (self.page.title().into(), self.page.summary().into())
+            (self.page.title().into(), self.page.summary_for(self.host_is_windows()).into())
         };
         let back = !searching && self.sub_view_title().is_some();
         div()

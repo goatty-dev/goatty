@@ -1166,7 +1166,7 @@ impl OutputView {
             } else {
                 (
                     "goatty can't tell where the last command's output starts",
-                    "That needs goatty's shell integration (on in goatty's managed zsh). All output works anywhere.",
+                    "That needs goatty's shell integration (on in goatty's managed shell). All output works anywhere.",
                     true,
                 )
             });

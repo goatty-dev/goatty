@@ -115,7 +115,11 @@ impl SettingsWindow {
                     .text_center()
                     .text_size(px(text::SMALL))
                     .text_color(ui.faint)
-                    .child("MIT or Apache-2.0 · built with GPUI, rio's VT parser and zsh"),
+                    .child(if cfg!(windows) {
+                        "MIT or Apache-2.0 · built with GPUI, rio's VT parser and PowerShell"
+                    } else {
+                        "MIT or Apache-2.0 · built with GPUI, rio's VT parser and zsh"
+                    }),
             )
             .into_any_element()
     }

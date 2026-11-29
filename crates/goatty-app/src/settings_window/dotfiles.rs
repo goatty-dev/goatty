@@ -218,52 +218,67 @@ impl SettingsWindow {
     }
 
     pub(super) fn dotfiles_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let windows = self.host_is_windows();
         self.host_page(ui, |h| {
-            let managed = crate::shell_path::managed_zsh(h);
+            let managed = crate::shell_path::managed_shell(h, windows);
             vec![
-                self.import_section(ui, h, managed, cx),
+                self.import_section(ui, h, managed, windows, cx),
                 self.imported_list(ui, h, window, cx),
                 self.aliases_offer(ui, h, cx),
-                self.startup_files_section(ui, h, managed, cx),
+                self.startup_files_section(ui, h, managed, windows, cx),
             ]
         })
     }
 
-    fn import_section(&self, ui: Ui, h: &HostSettings, managed: bool, cx: &Context<'_, Self>) -> AnyElement {
+    fn import_section(&self, ui: Ui, h: &HostSettings, managed: bool, windows: bool, cx: &Context<'_, Self>) -> AnyElement {
         let imp = &h.shell.import;
+        let shell_name = crate::shell_path::managed_shell_name(windows);
         let this = cx.entity().downgrade();
         let files = |kind: &str| match kind {
             "zsh" => "~/.zshenv, ~/.zprofile, ~/.zshrc",
             _ => "~/.profile, ~/.bash_profile, ~/.bashrc",
         };
         section(ui, "Import from your shell")
-            .desc("Tools you installed and variables you set, without running your startup files in goatty's shell")
+            .desc(if windows {
+                "Tools you installed and variables you set, without running your PowerShell profile in goatty's shell"
+            } else {
+                "Tools you installed and variables you set, without running your startup files in goatty's shell"
+            })
             .child(
                 row(ui, "Use what your shell sets up")
                     .icon(Icon::Download)
                     .desc(if managed {
-                        "New shells get the PATH folders and variables listed below"
+                        "New shells get the PATH folders and variables listed below".to_string()
                     } else {
-                        "Only with goatty's managed zsh: turn it on in Shell"
+                        format!("Only with goatty's managed {shell_name}: turn it on in Shell")
                     })
                     .disabled(!managed)
                     .control(toggle("import-on", imp.enabled, ui, self.host(cx, |h| h.shell.import.enabled = !h.shell.import.enabled))),
             )
-            .child(row(ui, "Read from").disabled(!managed).control(self.select(
-                "import-from",
-                "Read from",
-                vec![
-                    opt(ImportFrom::Auto, "Automatic").desc("Your login shell's files: zsh's, or bash's when zsh has none"),
-                    opt(ImportFrom::Zsh, "zsh").desc(files("zsh")),
-                    opt(ImportFrom::Bash, "bash").desc(files("bash")),
-                ],
-                &imp.from,
-                cx,
-                move |from, _, cx| {
-                    let _ = this.update(cx, |v, cx| v.edit_host(cx, |h| h.shell.import.from = from));
-                },
-            )))
-            .footer("goatty runs your shell without a terminal and notes the PATH folders and variables it adds; your prompt and plugin frameworks never run in goatty's shell. It checks again when your startup files change.")
+            .when_some_child((!windows).then_some(()), |_| {
+                row(ui, "Read from")
+                    .disabled(!managed)
+                    .control(self.select(
+                        "import-from",
+                        "Read from",
+                        vec![
+                            opt(ImportFrom::Auto, "Automatic").desc("Your login shell's files: zsh's, or bash's when zsh has none"),
+                            opt(ImportFrom::Zsh, "zsh").desc(files("zsh")),
+                            opt(ImportFrom::Bash, "bash").desc(files("bash")),
+                        ],
+                        &imp.from,
+                        cx,
+                        move |from, _, cx| {
+                            let _ = this.update(cx, |v, cx| v.edit_host(cx, |h| h.shell.import.from = from));
+                        },
+                    ))
+                    .into_any_element()
+            })
+            .footer(if windows {
+                "goatty runs PowerShell without a terminal and notes the PATH folders and variables your profile adds; your prompt and modules never run in goatty's shell. It checks again when your profile changes."
+            } else {
+                "goatty runs your shell without a terminal and notes the PATH folders and variables it adds; your prompt and plugin frameworks never run in goatty's shell. It checks again when your startup files change."
+            })
             .into_any_element()
     }
 
@@ -508,7 +523,30 @@ impl SettingsWindow {
 
     /// Running the user's files in goatty's shell itself (advanced: the
     /// import covers what most people need).
-    fn startup_files_section(&self, ui: Ui, h: &HostSettings, managed: bool, cx: &Context<'_, Self>) -> AnyElement {
+    fn startup_files_section(&self, ui: Ui, h: &HostSettings, managed: bool, windows: bool, cx: &Context<'_, Self>) -> AnyElement {
+        let shell_name = crate::shell_path::managed_shell_name(windows);
+        if windows {
+            let ps = &h.shell.powershell;
+            return section(ui, "Run your profile in goatty's shell")
+                .desc(if managed {
+                    "Advanced: most setups only need the import above".to_string()
+                } else {
+                    format!("Only with goatty's managed {shell_name}")
+                })
+                .child(
+                    row(ui, "Also run your PowerShell $PROFILE")
+                        .desc("For functions and key bindings the import can't bring. Off by default because most profiles load their own prompt")
+                        .disabled(!managed)
+                        .control(toggle(
+                            "user-profile",
+                            ps.user_profile,
+                            ui,
+                            self.host(cx, |h| h.shell.powershell.user_profile = !h.shell.powershell.user_profile),
+                        )),
+                )
+                .footer(r"Your own additions for goatty's PowerShell go in %APPDATA%\goatty\profile.ps1.")
+                .into_any_element();
+        }
         let z = &h.shell.zsh;
         section(ui, "Run your files in goatty's shell")
             .desc(if managed {

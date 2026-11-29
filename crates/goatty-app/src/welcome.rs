@@ -457,11 +457,15 @@ impl Welcome {
                 row.desc(why.clone()).disabled(true).control(toggle("welcome-everywhere", false, ui, |_, _| {}).aria_label(LABEL))
             }
             (state, _) => {
+                let windows = self.link.as_ref().map_or(cfg!(windows), HostLink::is_windows);
+                let shell_name = crate::shell_path::managed_shell_name(windows);
                 if on {
                     notes.extend(s.changed.iter().map(|c| format!("Also a goatty line edited by hand: {c}")));
                 }
                 let desc = if *state == State::On {
-                    format!("{} {} goatty's shell in every new interactive zsh", s.files_text(), starts(s))
+                    format!("{} {} goatty's shell in every new interactive {shell_name}", s.files_text(), starts(s))
+                } else if windows {
+                    "VS Code and other editors, Windows Terminal and SSH logins get this shell too".to_owned()
                 } else {
                     "VS Code and other editors, other terminals, tmux and SSH logins get this shell too".to_owned()
                 };
@@ -510,12 +514,17 @@ impl Welcome {
         if !notes.is_empty() || self.everywhere_error.is_some() {
             sec = sec.child(extra);
         }
+        let windows = self.link.as_ref().map_or(cfg!(windows), HostLink::is_windows);
         let user_rc = self.host.as_ref().is_some_and(|h| h.shell.zsh.user_rc);
         let import = self.import.as_ref().map_or_else(|| self.host.as_ref().is_none_or(|h| h.shell.import.enabled), |i| i.enabled);
-        let rc = match (user_rc, import) {
-            (true, _) => "Your ~/.zshrc runs guarded there, as in goatty's tabs.",
-            (false, true) => "Your ~/.zshrc won't run there (its PATH folders and variables still come along).",
-            (false, false) => "Your ~/.zshrc won't run there, and with the import off its PATH folders and variables stay out too.",
+        let rc = if windows {
+            "Your PowerShell profile stays yours; goatty loads at its end."
+        } else {
+            match (user_rc, import) {
+                (true, _) => "Your ~/.zshrc runs guarded there, as in goatty's tabs.",
+                (false, true) => "Your ~/.zshrc won't run there (its PATH folders and variables still come along).",
+                (false, false) => "Your ~/.zshrc won't run there, and with the import off its PATH folders and variables stay out too.",
+            }
         };
         let icons = match self.host.as_ref().map(|h| h.prompt.elsewhere()) {
             Some(goatty_config::IconsElsewhere::Auto) => " Prompt icons show where the terminal has a Nerd Font, text elsewhere.",
@@ -863,15 +872,18 @@ impl Welcome {
     }
 
     fn shell(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let windows = self.link.as_ref().map_or(cfg!(windows), HostLink::is_windows);
+        let shell_name = crate::shell_path::managed_shell_name(windows);
         let host = match &self.link {
             Some(l) if !l.is_local() => format!(" on {}", l.label()),
             _ => String::new(),
         };
-        let mut page = div().flex().flex_col().gap(px(24.)).child(Self::title(
-            ui,
-            format!("Your shell{host}"),
-            "goatty runs zsh with suggestions as you type, syntax colors, a clear prompt and searchable history. It doesn't change your dotfiles unless you ask it to.",
-        ));
+        let subtitle = if windows {
+            "goatty runs PowerShell with suggestions as you type, syntax colors, a clear prompt and searchable history. It doesn't change your profile unless you ask it to."
+        } else {
+            "goatty runs zsh with suggestions as you type, syntax colors, a clear prompt and searchable history. It doesn't change your dotfiles unless you ask it to."
+        };
+        let mut page = div().flex().flex_col().gap(px(24.)).child(Self::title(ui, format!("Your shell{host}"), subtitle));
         if self.link.is_none() {
             return page.child(loading_card(ui, "Waiting for the terminal window to connect…"));
         }
@@ -897,7 +909,7 @@ impl Welcome {
                 format!("{} starts as is", status.program),
                 vec![
                     why.clone(),
-                    "goatty's shell setup is for zsh. Install zsh to get it; everything else in goatty works either way.".into(),
+                    format!("goatty's shell setup is for {shell_name}. Install {shell_name} to get it; everything else in goatty works either way."),
                 ],
             ));
         }

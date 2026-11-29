@@ -207,9 +207,13 @@ impl Dirs {
     pub fn import_record(&self) -> PathBuf {
         self.import_dir().join("harvest.json")
     }
-    /// The harvest as zsh, sourced by the managed `.zshrc`.
+    /// The harvest as a shell script (`import.ps1` on Windows, `import.zsh` on Unix).
     pub fn import_file(&self) -> PathBuf {
-        self.import_dir().join("import.zsh")
+        self.import_file_for(cfg!(windows))
+    }
+    /// The harvest script for `windows` (`import.ps1`) or Unix (`import.zsh`).
+    pub fn import_file_for(&self, windows: bool) -> PathBuf {
+        self.import_dir().join(if windows { "import.ps1" } else { "import.zsh" })
     }
     /// Exists once the user dismissed the "tools missing" hint.
     pub fn hint_marker(&self) -> PathBuf {

@@ -37,8 +37,11 @@ use crate::dirs::Dirs;
 use crate::service::HostService;
 use crate::zsh::quote;
 
-/// The comment goatty writes above its line.
+/// The comment goatty writes above its line in `.zshenv`.
 pub const COMMENT: &str = "# goatty: use goatty's managed zsh in every terminal (Settings → Shell). Delete these 2 lines to stop.";
+
+/// The comment goatty writes above its line in PowerShell `$PROFILE`.
+pub const PS_COMMENT: &str = "# goatty: use goatty's managed PowerShell in every terminal (Settings → Shell). Delete these 2 lines to stop.";
 
 /// Backups of `.zshenv` files kept (all files together).
 const BACKUPS_KEPT: usize = 10;
@@ -115,10 +118,10 @@ pub struct Status {
 }
 
 impl Status {
-    /// `~/.zshenv`, or `~/.zshenv and ~/.config/zsh/.zshenv`.
+    /// `~/.zshenv`, or `~/.zshenv and ~/.config/zsh/.zshenv` (or PowerShell profile paths on Windows).
     pub fn files_text(&self) -> String {
         match self.files.as_slice() {
-            [] => "~/.zshenv".to_owned(),
+            [] => "your shell profile".to_owned(),
             [one] => one.clone(),
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
         }
@@ -135,6 +138,28 @@ pub fn lines(entry: &Path, home: &Path) -> [String; 2] {
         _ => quote(&entry.to_string_lossy()),
     };
     [COMMENT.to_owned(), format!("[[ -r {shown} ]] && source {shown}")]
+}
+
+/// goatty's two lines for `entry` (the `entry.ps1` of the `current` generation)
+/// in a PowerShell `$PROFILE`.
+pub fn lines_powershell(entry: &Path) -> [String; 2] {
+    let q = goatty_plugin::powershell::quote(&entry.to_string_lossy());
+    [PS_COMMENT.to_owned(), format!("if (Test-Path -LiteralPath {q}) {{ . {q} }}")]
+}
+
+/// The PowerShell `$PROFILE` (`CurrentUserCurrentHost`) files on Windows.
+pub fn ps_profile_files(home: &Path, has_pwsh7: bool, has_ps5: bool) -> Vec<PathBuf> {
+    let docs = home.join("Documents");
+    let ps7 = docs.join("PowerShell").join("Microsoft.PowerShell_profile.ps1");
+    let ps5 = docs.join("WindowsPowerShell").join("Microsoft.PowerShell_profile.ps1");
+    let mut files = Vec::new();
+    if has_pwsh7 || ps7.is_file() {
+        files.push(ps7);
+    }
+    if has_ps5 || ps5.is_file() || files.is_empty() {
+        files.push(ps5);
+    }
+    files
 }
 
 const MARK: &str = "goatty-zdotdir:";
@@ -239,12 +264,16 @@ fn sets_zdotdir(line: &str) -> bool {
 
 /// What one file's `text` says about goatty's `lines`: whether goatty's line
 /// is there, the changed goatty lines (line, text), and the lines after
-/// goatty's that set `ZDOTDIR`.
-fn scan(text: &str, lines: &[String; 2]) -> (bool, Vec<(usize, String)>, Vec<usize>) {
+/// goatty's that set `ZDOTDIR` (zsh only).
+fn scan_for(text: &str, lines: &[String; 2], powershell: bool) -> (bool, Vec<(usize, String)>, Vec<usize>) {
     let hook = lines[1].as_str();
-    // goatty's entry.zsh as the line spells it (a data folder without
-    // "goatty" in its path still counts).
-    let entry = hook.strip_prefix("[[ -r ").and_then(|r| r.split(" ]]").next()).unwrap_or("entry.zsh");
+    let entry = if powershell {
+        "entry.ps1"
+    } else {
+        // goatty's entry.zsh as the line spells it (a data folder without
+        // "goatty" in its path still counts).
+        hook.strip_prefix("[[ -r ").and_then(|r| r.split(" ]]").next()).unwrap_or("entry.zsh")
+    };
     let mut on = false;
     let mut changed = Vec::new();
     let mut late_zdotdir = Vec::new();
@@ -252,13 +281,20 @@ fn scan(text: &str, lines: &[String; 2]) -> (bool, Vec<(usize, String)>, Vec<usi
         let t = line.trim_end();
         if t == hook {
             on = true;
-        } else if t.contains(entry) || (t.contains("goatty") && t.contains("entry.zsh")) {
+        } else if (powershell && t.contains("goatty") && t.contains("entry.ps1"))
+            || (!powershell && (t.contains(entry) || (t.contains("goatty") && t.contains("entry.zsh"))))
+        {
             changed.push((i + 1, t.to_owned()));
-        } else if on && sets_zdotdir(t) {
+        } else if !powershell && on && sets_zdotdir(t) {
             late_zdotdir.push(i + 1);
         }
     }
     (on, changed, late_zdotdir)
+}
+
+#[cfg(all(test, unix))]
+fn scan(text: &str, lines: &[String; 2]) -> (bool, Vec<(usize, String)>, Vec<usize>) {
+    scan_for(text, lines, false)
 }
 
 /// `text` with goatty's line added at the end (after everything else, so a
@@ -312,7 +348,7 @@ fn backup(dirs: &Dirs, file: &Path, text: &str, shown: &str) -> Result<Option<Pa
     #[cfg(unix)]
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let name: String = shown.chars().map(|c| if c == '/' { '%' } else { c }).collect();
+    let name: String = shown.chars().map(|c| if matches!(c, '/' | '\\' | ':') { '%' } else { c }).collect();
     let path = dir.join(format!("{:010}.{:09}-{:010}-{:06}.{name}", now.as_secs(), now.subsec_nanos(), std::process::id(), unique()));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -386,10 +422,10 @@ fn unchanged(file: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// For people: `~/…` under `home`.
+/// For people: `~/…` (or `~\…` on Windows) under `home`.
 fn shown(p: &Path, home: &Path) -> String {
     match p.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => p.display().to_string(),
     }
 }
@@ -403,18 +439,25 @@ fn read(path: &Path) -> Result<String> {
     }
 }
 
-/// Where the hook lives on one host: its `.zshenv` files, goatty's lines.
+/// Where the hook lives on one host: its `.zshenv` (or PowerShell `$PROFILE`)
+/// files and goatty's lines.
 pub struct Hook<'a> {
     pub dirs: &'a Dirs,
     pub home: &'a Path,
     pub files: Vec<PathBuf>,
     pub lines: [String; 2],
+    pub powershell: bool,
 }
 
 impl<'a> Hook<'a> {
     pub fn new(dirs: &'a Dirs, home: &'a Path, files: Vec<PathBuf>) -> Self {
         let lines = lines(&dirs.zsh_dir().join("entry.zsh"), home);
-        Self { dirs, home, files, lines }
+        Self { dirs, home, files, lines, powershell: false }
+    }
+
+    pub fn new_powershell(dirs: &'a Dirs, home: &'a Path, files: Vec<PathBuf>) -> Self {
+        let lines = lines_powershell(&dirs.pwsh_dir().join("entry.ps1"));
+        Self { dirs, home, files, lines, powershell: true }
     }
 
     /// Serializes changes to the files (the GUI, the CLI and goattyd's
@@ -449,7 +492,7 @@ impl<'a> Hook<'a> {
                     String::new()
                 }
             };
-            let (on, ch, late) = scan(&text, &self.lines);
+            let (on, ch, late) = scan_for(&text, &self.lines, self.powershell);
             all_on &= on;
             any_on |= on;
             changed_only |= !on && !ch.is_empty();
@@ -498,7 +541,7 @@ impl<'a> Hook<'a> {
         let mut todo = Vec::new();
         for f in &self.files {
             let text = read(f)?;
-            let (on, changed, _) = scan(&text, &self.lines);
+            let (on, changed, _) = scan_for(&text, &self.lines, self.powershell);
             if on {
                 continue;
             }
@@ -538,7 +581,7 @@ impl<'a> Hook<'a> {
         let mut changed = None;
         for f in &self.files {
             let text = read(f)?;
-            let (on, ch, _) = scan(&text, &self.lines);
+            let (on, ch, _) = scan_for(&text, &self.lines, self.powershell);
             // A file whose goatty line was edited by hand stays as it is,
             // goatty's comment above it included.
             if !on && !ch.is_empty() {
@@ -560,7 +603,7 @@ impl<'a> Hook<'a> {
             write(f, &new).map_err(|e| self.manual(f, e, "remove these lines from it"))?;
         }
         // Files that still have goatty's line, or can't be read now, stay noted.
-        self.record(|r| r.retain(|f| read(f).map_or(true, |t| scan(&t, &self.lines).0)))?;
+        self.record(|r| r.retain(|f| read(f).map_or(true, |t| scan_for(&t, &self.lines, self.powershell).0)))?;
         Ok(())
     }
 
@@ -605,65 +648,107 @@ impl HostService {
     /// question): when the files to change are others now, nothing is
     /// written.
     pub fn everywhere(&self, action: Action, shown_files: Option<&[String]>) -> Result<Status> {
-        let dirs = self.launcher.dirs().context("$HOME is not set, so goatty has nowhere to keep its shell environment")?;
-        let ctx = self.launcher.import_context().context("no home directory on this host")?;
+        let dirs = self.launcher.dirs().context("no home directory on this host, so goatty has nowhere to keep its shell environment")?;
         let started = SystemTime::now();
         let host = self.settings();
-        let zsh = host
-            .value
-            .shell
-            .program
-            .clone()
-            .filter(|p| crate::launch::is_zsh(p) && Path::new(p).is_file())
-            .or_else(|| ctx.which("zsh"))
-            .or_else(|| ctx.login_shell.clone().filter(|s| crate::launch::is_zsh(s) && Path::new(s).is_file()));
-        let known = crate::import::Record::load(dirs).harvest.and_then(|h| h.zdotdir);
-        let mut files = zshenv_files(zsh.as_deref(), &ctx.home, &ctx.env, &dirs.zsh_dir(), known.as_deref());
-        // Where goatty put its line before and it's still there: shown, and removed when off.
-        let lines = lines(&dirs.zsh_dir().join("entry.zsh"), &ctx.home);
-        for f in recorded(dirs) {
-            // One that can't be read stays in: status says so, and off fails
-            // rather than claim it's gone.
-            if !files.contains(&f) && read(&f).map_or(true, |t| scan(&t, &lines).0) {
-                files.push(f);
+        #[cfg(windows)]
+        let home = self.launcher.import_context().map(|c| c.home).or_else(Dirs::home_dir).context("no home directory on this host")?;
+        #[cfg(windows)]
+        let (hook, active, unavailable) = {
+            let ps = host
+                .value
+                .shell
+                .program
+                .clone()
+                .filter(|p| crate::launch::is_powershell(p) && Path::new(p).is_file())
+                .or_else(crate::launch::find_powershell);
+            let has_pwsh7 = crate::launch::which("pwsh.exe").is_some()
+                || ps.as_deref().is_some_and(|p| !crate::launch::is_windows_powershell(p));
+            let has_ps5 = crate::launch::which("powershell.exe").is_some()
+                || ps.as_deref().is_some_and(crate::launch::is_windows_powershell);
+            let mut files = ps_profile_files(&home, has_pwsh7, has_ps5);
+            let ps_lines = lines_powershell(&dirs.pwsh_dir().join("entry.ps1"));
+            for f in recorded(dirs) {
+                if !files.contains(&f) && read(&f).map_or(true, |t| scan_for(&t, &ps_lines, true).0) {
+                    files.push(f);
+                }
             }
-        }
-        let hook = Hook::new(dirs, &ctx.home, files);
+            let hook = Hook::new_powershell(dirs, &home, files);
+            let active = crate::powershell::hook_active(&host.value);
+            let unavailable = if ps.is_none() {
+                Some("PowerShell isn't installed on this host.".to_owned())
+            } else if !host.value.shell.managed {
+                Some("Needs goatty's managed PowerShell, which is off".to_owned())
+            } else if !active {
+                Some("goatty's shell here isn't PowerShell".to_owned())
+            } else {
+                None
+            };
+            (hook, active, unavailable)
+        };
+        #[cfg(not(windows))]
+        let ctx = self.launcher.import_context().context("no home directory on this host")?;
+        #[cfg(not(windows))]
+        let home = ctx.home.clone();
+        #[cfg(not(windows))]
+        let (hook, active, unavailable) = {
+            let zsh = host
+                .value
+                .shell
+                .program
+                .clone()
+                .filter(|p| crate::launch::is_zsh(p) && Path::new(p).is_file())
+                .or_else(|| ctx.which("zsh"))
+                .or_else(|| ctx.login_shell.clone().filter(|s| crate::launch::is_zsh(s) && Path::new(s).is_file()));
+            let known = crate::import::Record::load(dirs).harvest.and_then(|h| h.zdotdir);
+            let mut files = zshenv_files(zsh.as_deref(), &home, &ctx.env, &dirs.zsh_dir(), known.as_deref());
+            // Where goatty put its line before and it's still there: shown, and removed when off.
+            let zsh_lines = lines(&dirs.zsh_dir().join("entry.zsh"), &home);
+            for f in recorded(dirs) {
+                // One that can't be read stays in: status says so, and off fails
+                // rather than claim it's gone.
+                if !files.contains(&f) && read(&f).map_or(true, |t| scan_for(&t, &zsh_lines, false).0) {
+                    files.push(f);
+                }
+            }
+            let hook = Hook::new(dirs, &home, files);
+            let active = crate::zsh::hook_active(&host.value);
+            let unavailable = if zsh.is_none() {
+                Some(format!("zsh isn't installed on this host. {}", crate::launch::zsh_install_hint()))
+            } else if !host.value.shell.managed {
+                Some("Needs goatty's managed zsh, which is off".to_owned())
+            } else if !active {
+                Some("goatty's shell here isn't zsh".to_owned())
+            } else {
+                None
+            };
+            (hook, active, unavailable)
+        };
         if action == Action::On
             && let Some(agreed) = shown_files
         {
-            let now: Vec<String> = hook.files.iter().map(|f| shown(f, &ctx.home)).collect();
+            let now: Vec<String> = hook.files.iter().map(|f| shown(f, &home)).collect();
             if now != agreed {
                 bail!("The files to change are {} now, not the ones shown. Nothing was written; look again", now.join(" and "));
             }
         }
-        let active = crate::zsh::hook_active(&host.value);
-        let unavailable = if zsh.is_none() {
-            Some(format!("zsh isn't installed on this host. {}", crate::launch::zsh_install_hint()))
-        } else if !host.value.shell.managed {
-            Some("Needs goatty's managed zsh, which is off".to_owned())
-        } else if !active {
-            Some("goatty's shell here isn't zsh".to_owned())
-        } else {
-            None
-        };
         match action {
             Action::Status => {}
             Action::On => {
                 if let Some(why) = &unavailable {
                     bail!("{why}");
                 }
-                // entry.zsh comes with the generation: make sure it's there.
+                // entry script comes with the generation: make sure it's there.
                 self.launcher.apply(&host).context("couldn't build goatty's shell configuration")?;
                 hook.enable()?;
             }
             Action::Off => hook.disable()?,
         }
         if action != Action::Status {
-            // The .zshenv changed: bring the import up to date now (and note
+            // The startup file changed: bring the import up to date now (and note
             // it), so the next terminal doesn't stop to ask for a refresh.
             if let Err(e) = self.launcher.refresh(&host, started) {
-                log::warn!("after changing .zshenv: {e:#}");
+                log::warn!("after changing shell profile: {e:#}");
             }
         }
         Ok(hook.status(active, unavailable))
@@ -969,5 +1054,36 @@ mod tests {
             std::fs::write(h.join(".zshenv"), "echo noise\nexport ZDOTDIR=$HOME/.config/zsh\n").unwrap();
             assert_eq!(zshenv_files(Some(&zsh), h, &[], goatty, None), [h.join(".zshenv"), h.join(".config/zsh/.zshenv")]);
         }
+    }
+
+    #[test]
+    fn powershell_everywhere_hook_round_trip() {
+        let (_tmp, home, dirs) = sandbox();
+        let files = ps_profile_files(&home, true, true);
+        assert_eq!(files.len(), 2);
+        assert!(files[0].ends_with("PowerShell/Microsoft.PowerShell_profile.ps1") || files[0].ends_with(r"PowerShell\Microsoft.PowerShell_profile.ps1"));
+        assert!(files[1].ends_with("WindowsPowerShell/Microsoft.PowerShell_profile.ps1") || files[1].ends_with(r"WindowsPowerShell\Microsoft.PowerShell_profile.ps1"));
+
+        let hook = Hook::new_powershell(&dirs, &home, files.clone());
+        assert_eq!(hook.lines[0], PS_COMMENT);
+        assert!(hook.lines[1].contains("entry.ps1"), "{}", hook.lines[1]);
+        assert_eq!(hook.status(true, None).state, State::Off);
+
+        hook.enable().unwrap();
+        assert_eq!(hook.status(true, None).state, State::On);
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            assert!(text.contains(&hook.lines[0]) && text.contains(&hook.lines[1]), "{text}");
+            let (on, changed, late) = scan_for(&text, &hook.lines, true);
+            assert!(on && changed.is_empty() && late.is_empty());
+        }
+
+        // Edited entry.ps1 line is detected as changed.
+        let edited = format!("{}\nif (Test-Path 'C:\\other\\goatty\\entry.ps1') {{ . 'C:\\other\\goatty\\entry.ps1' }}\n", hook.lines[0]);
+        let (on, changed, _) = scan_for(&edited, &hook.lines, true);
+        assert!(!on && changed.len() == 1);
+
+        hook.disable().unwrap();
+        assert_eq!(hook.status(true, None).state, State::Off);
     }
 }

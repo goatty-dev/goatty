@@ -267,12 +267,15 @@ impl Default for ImportSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportFrom {
-    /// The login shell (zsh or bash). A zsh without any startup files of
-    /// the user's falls back to bash's when those exist.
+    /// The login shell (zsh or bash on Unix; PowerShell on Windows). A zsh
+    /// without any startup files of the user's falls back to bash's when
+    /// those exist.
     #[default]
     Auto,
     Zsh,
     Bash,
+    #[serde(rename = "powershell")]
+    PowerShell,
 }
 
 /// Whether `dir` starts with a Windows drive root (`C:\…` or `C:/…`) or UNC prefix (`\\…`).

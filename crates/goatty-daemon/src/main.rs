@@ -85,7 +85,7 @@ enum Cmd {
     /// What an agent's session hook runs (reads the agent's JSON on stdin).
     #[command(hide = true)]
     AgentHook { agent: String },
-    /// Print the completion script for SHELL (goatty's managed zsh has it already).
+    /// Print the completion script for SHELL (goatty's managed shell has it already).
     Completions {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
@@ -431,16 +431,17 @@ enum ShellCmd {
     /// Ask the daemon's running managed shells to restart with the active
     /// configuration (idle ones now, busy ones at their next prompt).
     Reload,
-    /// What goatty imports from your own shell (PATH folders and variables
-    /// from .zshrc or .bashrc), and the aliases it can copy into goatty's.
+    /// What goatty imports from your own shell's startup files (PATH folders
+    /// and variables), and the aliases it can copy into goatty's.
     Import {
         /// Run your shell now to see what it sets up (also while the import is off).
         #[arg(long)]
         refresh: bool,
     },
-    /// goatty's shell in every terminal: one line in your .zshenv makes every
-    /// interactive zsh on this host (IDE terminals, other terminals, tmux, SSH
-    /// logins) run goatty's shell. Without an argument: whether it's on.
+    /// goatty's shell in every terminal: one line in your shell startup file
+    /// makes every interactive shell on this host (IDE terminals, other
+    /// terminals, SSH logins) run goatty's shell. Without an argument: whether
+    /// it's on.
     Everywhere {
         #[arg(value_enum, default_value_t = Everywhere::Status)]
         action: Everywhere,

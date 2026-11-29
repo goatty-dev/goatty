@@ -71,6 +71,8 @@ const STDERR_LIMIT: usize = 4000;
 pub enum Kind {
     Zsh,
     Bash,
+    #[serde(rename = "powershell")]
+    PowerShell,
 }
 
 impl Kind {
@@ -78,10 +80,14 @@ impl Kind {
         match self {
             Kind::Zsh => "zsh",
             Kind::Bash => "bash",
+            Kind::PowerShell => "PowerShell",
         }
     }
 
     fn of(program: &str) -> Option<Kind> {
+        if crate::launch::is_powershell(program) {
+            return Some(Kind::PowerShell);
+        }
         let name = Path::new(program).file_name()?.to_str()?;
         if name == "zsh" || name.starts_with("zsh-") {
             Some(Kind::Zsh)
@@ -146,17 +152,20 @@ pub struct Context {
 
 impl Context {
     /// This process: a clean login-shell baseline built from its environment,
-    /// `$HOME` and the passwd login shell. `zsh_dir`: goatty's own ZDOTDIR,
-    /// never handed on as the user's.
+    /// the user's home directory, and the login shell (PowerShell on Windows).
+    /// `zsh_dir`: goatty's own ZDOTDIR, never handed on as the user's.
     pub fn from_env(zsh_dir: &Path) -> Option<Self> {
-        let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+        let home = Dirs::home_dir()?;
+        #[cfg(windows)]
+        let login_shell = crate::launch::find_powershell();
+        #[cfg(not(windows))]
         let login_shell = passwd_shell().or_else(|| std::env::var("SHELL").ok()).filter(|s| !s.is_empty());
         Some(Self::from_process_env(home, login_shell, std::env::vars(), zsh_dir))
     }
 
     /// Build a harvest context from a caller's process environment, stripping
-    /// it down to a clean login-shell baseline so PATH entries and variables
-    /// inherited from an interactive shell (or IDE / venv / `nix develop`)
+    /// it down to a clean login-shell baseline on Unix so PATH entries and
+    /// variables inherited from an interactive shell (or IDE / venv / `nix develop`)
     /// aren't treated as the baseline and subtracted out of the import.
     pub fn from_process_env(
         home: PathBuf,
@@ -164,6 +173,19 @@ impl Context {
         vars: impl IntoIterator<Item = (String, String)>,
         zsh_dir: &Path,
     ) -> Self {
+        if cfg!(windows) {
+            let mut search_path = None;
+            let mut base = Vec::new();
+            for (k, v) in vars {
+                if k.eq_ignore_ascii_case("PATH") && !v.is_empty() {
+                    search_path = Some(v.clone());
+                }
+                base.push((k, v));
+            }
+            let mut ctx = Self::new(home, login_shell, base, zsh_dir);
+            ctx.search_path = search_path;
+            return ctx;
+        }
         let mut search_path = None;
         let mut base = Vec::new();
         for (k, v) in vars {
@@ -270,6 +292,10 @@ fn user_files(kind: Kind, home: &Path, zdotdir: &Path) -> Vec<PathBuf> {
     match kind {
         Kind::Zsh => [".zshenv", ".zprofile", ".zshrc", ".zlogin"].iter().map(|f| zdotdir.join(f)).collect(),
         Kind::Bash => [".bash_profile", ".bash_login", ".profile", ".bashrc"].iter().map(|f| home.join(f)).collect(),
+        Kind::PowerShell => vec![
+            home.join("Documents").join("PowerShell").join("Microsoft.PowerShell_profile.ps1"),
+            home.join("Documents").join("WindowsPowerShell").join("Microsoft.PowerShell_profile.ps1"),
+        ],
     }
 }
 
@@ -289,6 +315,7 @@ fn system_files(kind: Kind) -> &'static [&'static str] {
             "/etc/profile.d",
         ],
         Kind::Bash => &["/etc/profile", "/etc/profile.d", "/etc/bash.bashrc", "/etc/bashrc"],
+        Kind::PowerShell => &[],
     }
 }
 
@@ -302,6 +329,11 @@ pub fn source(from: ImportFrom, ctx: &Context) -> std::result::Result<Source, St
     let login_kind = login.and_then(Kind::of);
     let program_for = |kind: Kind| match (login, login_kind) {
         (Some(l), Some(k)) if k == kind && Path::new(l).is_file() => Some(l.to_owned()),
+        _ if kind == Kind::PowerShell => ctx
+            .which("pwsh.exe")
+            .or_else(|| ctx.which("pwsh"))
+            .or_else(|| ctx.which("powershell.exe"))
+            .or_else(crate::launch::find_powershell),
         _ => ctx.which(kind.name()),
     };
     let zsh_files = any_exists(&user_files(Kind::Zsh, &ctx.home, &ctx.zdotdir(None)));
@@ -309,11 +341,14 @@ pub fn source(from: ImportFrom, ctx: &Context) -> std::result::Result<Source, St
     let (kind, why) = match from {
         ImportFrom::Zsh => (Kind::Zsh, "chosen in the settings".to_owned()),
         ImportFrom::Bash => (Kind::Bash, "chosen in the settings".to_owned()),
+        ImportFrom::PowerShell => (Kind::PowerShell, "chosen in the settings".to_owned()),
         ImportFrom::Auto => match login_kind {
+            Some(Kind::PowerShell) => (Kind::PowerShell, "your PowerShell profile".to_owned()),
             Some(Kind::Zsh) if !zsh_files && bash_files => {
                 (Kind::Bash, "your login shell is zsh, but your startup files are bash's".to_owned())
             }
             Some(k) => (k, "your login shell".to_owned()),
+            None if cfg!(windows) => (Kind::PowerShell, "your PowerShell profile".to_owned()),
             None if zsh_files => (Kind::Zsh, "you have zsh startup files".to_owned()),
             None if bash_files => (Kind::Bash, "you have bash startup files".to_owned()),
             None => {
@@ -418,6 +453,9 @@ pub fn offer_aliases<'a>(h: &'a Harvest, settings: &HostSettings) -> Vec<&'a Ali
 /// the usual alias files, oh-my-zsh's and prezto's custom folders.
 fn own_alias_files(kind: Kind, home: &Path, zdotdir: &Path) -> Vec<PathBuf> {
     let mut files = user_files(kind, home, zdotdir);
+    if kind == Kind::PowerShell {
+        return files;
+    }
     for f in [".bash_aliases", ".aliases", ".zsh_aliases", ".zshrc.local", ".bashrc.local", ".config/zsh/aliases.zsh"] {
         files.push(home.join(f));
     }
@@ -427,6 +465,41 @@ fn own_alias_files(kind: Kind, home: &Path, zdotdir: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+/// Names that PowerShell `Set-Alias` / `New-Alias` / `sal` lines in `text` define.
+fn ps_alias_names_in(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        for part in line.split(';').map(str::trim) {
+            let mut words = part.split_whitespace();
+            let Some(cmd) = words.next() else { continue };
+            if !matches!(cmd.to_ascii_lowercase().as_str(), "set-alias" | "new-alias" | "sal" | "nal") {
+                continue;
+            }
+            let mut expect_name = false;
+            for w in words {
+                let low = w.to_ascii_lowercase();
+                if low == "-name" {
+                    expect_name = true;
+                    continue;
+                }
+                if low.starts_with('-') {
+                    expect_name = false;
+                    continue;
+                }
+                let name = w.trim_matches(|c| c == '\'' || c == '"');
+                if !name.is_empty() {
+                    out.push(name.to_owned());
+                }
+                if expect_name || !low.starts_with('-') {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Names that `alias` lines in `text` define (`alias ll='ls -l' la=…`,
@@ -458,7 +531,8 @@ fn alias_names_in(text: &str) -> Vec<String> {
 }
 
 fn own_alias_names(kind: Kind, home: &Path, zdotdir: &Path) -> std::collections::HashSet<String> {
-    own_alias_files(kind, home, zdotdir).iter().filter_map(|f| std::fs::read_to_string(f).ok()).flat_map(|t| alias_names_in(&t)).collect()
+    let parse = if kind == Kind::PowerShell { ps_alias_names_in } else { alias_names_in };
+    own_alias_files(kind, home, zdotdir).iter().filter_map(|f| std::fs::read_to_string(f).ok()).flat_map(|t| parse(&t)).collect()
 }
 
 /// A harvest that didn't work out.
@@ -613,7 +687,7 @@ pub fn startup_files(source: &Source, ctx: &Context, zdotdir: Option<&str>) -> V
 fn tilde_in(p: &Path, home: &Path) -> String {
     match p.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => p.display().to_string(),
     }
 }
@@ -623,8 +697,29 @@ fn tilde_in(p: &Path, home: &Path) -> String {
 /// NUL-separated records. Alias expansion is off first (the startup files'
 /// aliases would otherwise apply to this code).
 fn script(kind: Kind, out: &Path, ctx: &Context) -> String {
+    if kind == Kind::PowerShell {
+        let out = goatty_plugin::powershell::quote(&out.to_string_lossy());
+        return format!(
+            "$ErrorActionPreference = 'SilentlyContinue'; \
+             $_sb = New-Object System.Text.StringBuilder; \
+             [void]$_sb.Append('{MAGIC}').Append([char]0).Append('1').Append([char]0); \
+             foreach ($_e in (Get-ChildItem -Path Env:)) {{ \
+               [void]$_sb.Append('E').Append($_e.Name).Append('=').Append($_e.Value).Append([char]0) \
+             }}; \
+             foreach ($_a in (Get-Alias)) {{ \
+               if (-not ($_a.Options -band [System.Management.Automation.ScopedItemOptions]::ReadOnly) \
+                   -and -not ($_a.Options -band [System.Management.Automation.ScopedItemOptions]::Constant)) {{ \
+                 [void]$_sb.Append('A').Append($_a.Name).Append('=').Append($_a.Definition).Append([char]0) \
+               }} \
+             }}; \
+             [void]$_sb.Append('{END}').Append([char]0); \
+             $_utf8 = New-Object System.Text.UTF8Encoding($false); \
+             [System.IO.File]::WriteAllText({out}, $_sb.ToString(), $_utf8)"
+        );
+    }
     let out = quote(&out.to_string_lossy());
     match kind {
+        Kind::PowerShell => unreachable!(),
         Kind::Zsh => {
             let body = format!(
                 r#"builtin emulate -L zsh
@@ -823,9 +918,9 @@ fn parse_dump(bytes: &[u8]) -> Option<Dump> {
     ended.then_some(dump)
 }
 
-fn split_path(p: Option<&str>) -> Vec<String> {
+fn split_path(p: Option<&str>, sep: char) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
-    p.unwrap_or_default().split(':').filter(|d| !d.is_empty() && seen.insert(*d)).map(str::to_owned).collect()
+    p.unwrap_or_default().split(sep).filter(|d| !d.is_empty() && seen.insert(*d)).map(str::to_owned).collect()
 }
 
 /// Lines of stderr worth showing: without bash's complaints about running
@@ -886,19 +981,33 @@ pub fn harvest(
     let own = own_alias_names(source.kind, &ctx.home, &ctx.zdotdir(dump.zdotdir.as_deref()));
     let aliases = dump.aliases.into_iter().map(|a| Alias { own: own.contains(&a.name), ..a }).collect();
     let base: BTreeMap<&str, &str> = ctx.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let is_ps = source.kind == Kind::PowerShell;
+    let sep = if is_ps { ';' } else { ':' };
+    let base_val = |k: &str| {
+        if is_ps {
+            ctx.env.iter().find(|(bk, _)| bk.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
+        } else {
+            base.get(k).copied()
+        }
+    };
     let vars = dump
         .env
         .iter()
-        .filter(|(k, v)| *k != "PATH" && is_var_name(k) && !is_shell_state(k) && base.get(k.as_str()) != Some(&v.as_str()))
+        .filter(|(k, v)| !k.eq_ignore_ascii_case("PATH") && is_var_name(k) && !is_shell_state(k) && base_val(k) != Some(v.as_str()))
         .map(|(k, v)| Var { name: k.clone(), value: v.clone() })
         .collect();
+    let dump_path = if is_ps {
+        dump.env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.as_str())
+    } else {
+        dump.env.get("PATH").map(String::as_str)
+    };
     Ok(Harvest {
         source: source.clone(),
         at: now(),
         ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         vars,
-        path: split_path(dump.env.get("PATH").map(String::as_str)),
-        base_path: split_path(ctx.var("PATH")),
+        path: split_path(dump_path, sep),
+        base_path: split_path(base_val("PATH"), sep),
         aliases,
         // The fingerprint for later checks takes the ZDOTDIR the startup left.
         fingerprint: if changed { fp.clone() } else { fingerprint(source, ctx, dump.zdotdir.as_deref()) },
@@ -913,8 +1022,13 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
     let stderr = private_file(err)?;
     let start = Instant::now();
     let mut cmd = Command::new(&source.program);
-    cmd.args(["-l", "-i", "-c", &script(source.kind, out, ctx)])
-        .env_clear()
+    let body = script(source.kind, out, ctx);
+    if source.kind == Kind::PowerShell {
+        cmd.args(["-NoLogo", "-ExecutionPolicy", "Bypass", "-Command", &body]);
+    } else {
+        cmd.args(["-l", "-i", "-c", &body]);
+    }
+    cmd.env_clear()
         .envs(ctx.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&ctx.home)
         .stdin(Stdio::null())
@@ -1010,6 +1124,54 @@ pub fn render(record: &Record, ctx: Option<&Context>) -> String {
     out
 }
 
+/// `import.ps1`: the harvest as PowerShell variables, which goatty's `init.ps1`
+/// applies with the settings (`shell.import.enabled`, `skip_vars`).
+pub fn render_powershell(record: &Record, ctx: Option<&Context>) -> String {
+    use goatty_plugin::powershell as ps;
+    let mut out = String::from(
+        "# goatty: what your own PowerShell profile sets up, imported (shell.import).\n\
+         # Rewritten by goatty: change what's imported in goatty's settings (Shell -> Dotfiles).\n",
+    );
+    let Some(h) = &record.harvest else {
+        out.push_str("# Nothing imported yet.\n");
+        if let Some(f) = &record.failure {
+            out.push_str(&format!("# {}\n", f.message.replace('\n', " ")));
+        }
+        out.push_str("$global:_goatty_imported_vars = [ordered]@{}\n$global:_goatty_imported_path = @()\n$global:_goatty_imported_from = ''\n");
+        return out;
+    };
+    let from = ctx.map_or_else(
+        || h.source.kind.name().to_owned(),
+        |c| {
+            startup_files(&h.source, c, h.zdotdir.as_deref())
+                .into_iter()
+                .filter(|f| f.exists)
+                .map(|f| f.path)
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+    );
+    let from = if from.is_empty() { h.source.kind.name().to_owned() } else { from };
+    out.push_str(&format!("# From {} ({}).\n", h.source.program, from));
+    out.push_str(&format!("$global:_goatty_imported_from = {}\n", ps::quote(&from)));
+    if h.vars.is_empty() {
+        out.push_str("$global:_goatty_imported_vars = [ordered]@{}\n");
+    } else {
+        out.push_str("$global:_goatty_imported_vars = [ordered]@{\n");
+        for v in &h.vars {
+            out.push_str(&format!("    {} = {}\n", ps::quote(&v.name), ps::quote(&v.value)));
+        }
+        out.push_str("}\n");
+    }
+    let dirs: Vec<String> = h.added_path().into_iter().map(ps::quote).collect();
+    out.push_str(&format!("$global:_goatty_imported_path = @({})\n", dirs.join(", ")));
+    out
+}
+
+fn render_for_host(record: &Record, ctx: Option<&Context>) -> String {
+    if cfg!(windows) { render_powershell(record, ctx) } else { render(record, ctx) }
+}
+
 /// Only one background harvest per process at a time.
 static BACKGROUND: AtomicBool = AtomicBool::new(false);
 
@@ -1069,12 +1231,12 @@ pub fn prepare(dirs: &Dirs, settings: &HostSettings, ctx: &Context) -> Result<Pr
     Ok(outcome)
 }
 
-/// Write `import.zsh` from `record`, unless a harvest holds the lock (it
-/// writes the file itself when it's done, and newer).
+/// Write `import.zsh` (or `import.ps1` on Windows) from `record`, unless a
+/// harvest holds the lock (it writes the file itself when it's done, and newer).
 fn publish(dirs: &Dirs, record: &Record, ctx: &Context) -> Result<()> {
     let lock = lock_file(dirs)?;
     if lock_within(&lock, Duration::ZERO)? {
-        write_atomic(&dirs.import_file(), &render(record, Some(ctx)))?;
+        write_atomic(&dirs.import_file(), &render_for_host(record, Some(ctx)))?;
     }
     Ok(())
 }
@@ -1140,7 +1302,7 @@ pub fn refresh(dirs: &Dirs, from: ImportFrom, ctx: &Context, deadline: Deadline,
         }
     };
     record.save(dirs)?;
-    write_atomic(&dirs.import_file(), &render(&record, Some(ctx)))?;
+    write_atomic(&dirs.import_file(), &render_for_host(&record, Some(ctx)))?;
     drop(lock);
     Ok(Some((ok, record)))
 }
@@ -1163,20 +1325,25 @@ pub fn refresh_in_background(dirs: Dirs, from: ImportFrom, ctx: Context) {
 }
 
 /// Where a PATH folder imported from the user's shell came from, for the
-/// PATH page: their `.zshrc` or `.bashrc` (the file installers write to).
+/// PATH page: their `.zshrc`, `.bashrc`, or PowerShell profile.
 pub fn path_origin(dirs: &Dirs) -> String {
     let record = Record::load(dirs);
     let file = match record.harvest.as_ref().map(|h| h.source.kind) {
-        Some(Kind::Bash) => std::env::var_os("HOME").map(|h| tilde(&Path::new(&h).join(".bashrc"))),
+        Some(Kind::Bash) => Dirs::home_dir().map(|h| tilde(&h.join(".bashrc"))),
         Some(Kind::Zsh) => {
             let zdotdir = record
                 .harvest
                 .as_ref()
                 .and_then(|h| h.zdotdir.clone())
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+                .or_else(Dirs::home_dir);
             zdotdir.map(|z| tilde(&z.join(".zshrc")))
         }
+        Some(Kind::PowerShell) => Dirs::home_dir().map(|h| {
+            let ps7 = h.join("Documents").join("PowerShell").join("Microsoft.PowerShell_profile.ps1");
+            let ps5 = h.join("Documents").join("WindowsPowerShell").join("Microsoft.PowerShell_profile.ps1");
+            tilde(if ps7.is_file() || !ps5.is_file() { &ps7 } else { &ps5 })
+        }),
         None => None,
     };
     format!("{} (imported)", file.unwrap_or_else(|| "your shell's startup files".into()))
@@ -1504,5 +1671,29 @@ mod tests {
         assert_ne!(b, fingerprint(&src, &c, Some(&tmp.path().join("z").to_string_lossy())), "a ZDOTDIR the startup set counts");
         let bash = Source { kind: Kind::Bash, ..src };
         assert_ne!(b, fingerprint(&bash, &c, None));
+    }
+
+    #[test]
+    fn powershell_import_aliases_and_rendering() {
+        assert_eq!(Kind::of("pwsh.exe"), Some(Kind::PowerShell));
+        assert_eq!(Kind::of(r"C:\Program Files\PowerShell\7\pwsh.exe"), Some(Kind::PowerShell));
+        assert_eq!(Kind::of("powershell.exe"), Some(Kind::PowerShell));
+        assert_eq!(split_path(Some(r"C:\bin;D:\tools;C:\bin;"), ';'), [r"C:\bin", r"D:\tools"]);
+
+        let ps_profile = "Set-Alias -Name ll -Value Get-ChildItem\nsal g git # comment\nNew-Alias 'k' kubectl\n# Set-Alias nope foo\n";
+        assert_eq!(ps_alias_names_in(ps_profile), ["ll", "g", "k"]);
+
+        let mut h = sample();
+        h.source = Source { kind: Kind::PowerShell, program: "pwsh.exe".into(), why: "your PowerShell profile".into() };
+        h.path = vec![r"C:\tools\bin".into(), r"C:\Windows\System32".into()];
+        h.base_path = vec![r"C:\Windows\System32".into()];
+        let rendered = render_powershell(&Record { harvest: Some(h), failure: None }, None);
+        assert!(rendered.contains("$global:_goatty_imported_vars = [ordered]@{"), "{rendered}");
+        assert!(rendered.contains("'EDITOR' = 'it''s vim'"), "{rendered}");
+        assert!(rendered.contains(r"$global:_goatty_imported_path = @('C:\tools\bin')"), "{rendered}");
+
+        let empty = render_powershell(&Record::default(), None);
+        assert!(empty.contains("$global:_goatty_imported_vars = [ordered]@{}"), "{empty}");
+        assert!(empty.contains("$global:_goatty_imported_path = @()"), "{empty}");
     }
 }

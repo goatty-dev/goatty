@@ -144,9 +144,15 @@ pub fn starts(s: &Status) -> &'static str {
     if s.files.len() == 1 { "starts" } else { "start" }
 }
 
-/// What happens to the user's `~/.zshrc` in those shells, as (title, text),
-/// from their settings: run guarded or not, imported or not.
-pub fn zshrc_note(user_rc: bool, import: bool) -> (&'static str, &'static str) {
+/// What happens to the user's own profile / `~/.zshrc` in those shells, as
+/// (title, text), from their settings: run or not, imported or not.
+pub fn profile_note(windows: bool, user_rc: bool, import: bool) -> (&'static str, &'static str) {
+    if windows {
+        return (
+            "Your PowerShell profile stays yours",
+            r"goatty loads at the end of your $PROFILE without replacing what's already there. Put goatty-only additions in %APPDATA%\goatty\profile.ps1.",
+        );
+    }
     match (user_rc, import) {
         (true, _) => (
             "Your ~/.zshrc runs guarded there",
@@ -228,6 +234,7 @@ impl SettingsWindow {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let label = link.label();
+            let shell_name = crate::shell_path::managed_shell_name(link.is_windows());
             let result = cx.background_executor().spawn(async move { link.everywhere(action, shown) }).await;
             let _ = this.update(cx, |v, cx| {
                 if v.everywhere.request != request {
@@ -239,7 +246,7 @@ impl SettingsWindow {
                         let t = match (action, s.state) {
                             (Action::On, State::On) => Toast::success(format!("goatty's shell is now on in every terminal on {label}"))
                                 .body(format!("Added the lines to {}. New terminals use it; open ones don't change.", s.files_text())),
-                            (_, State::Off) => Toast::success(format!("Back to plain zsh outside goatty on {label}")).body(format!(
+                            (_, State::Off) => Toast::success(format!("Back to plain {shell_name} outside goatty on {label}")).body(format!(
                                 "Removed goatty's lines from {}. Open shells keep goatty's until they exit.",
                                 s.files_text()
                             )),
@@ -287,9 +294,11 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// The switch on the Shell page. `zsh_managed`: goatty's managed zsh is
-    /// on (in the draft) and the shell is zsh.
-    pub(super) fn everywhere_row(&self, ui: Ui, zsh_managed: bool, cx: &Context<'_, Self>) -> Row {
+    /// The switch on the Shell page. `shell_managed`: goatty's managed shell is
+    /// on (in the draft) and the shell is the managed one.
+    pub(super) fn everywhere_row(&self, ui: Ui, shell_managed: bool, cx: &Context<'_, Self>) -> Row {
+        let windows = self.host_is_windows();
+        let shell_name = crate::shell_path::managed_shell_name(windows);
         let e = &self.everywhere;
         let r = row(ui, LABEL).icon(Icon::SquareTerminal);
         let check_again = || {
@@ -306,7 +315,11 @@ impl SettingsWindow {
             return match &e.error {
                 Some(err) => r.desc(format!("Couldn't check: {err}")).control(check_again()),
                 None => r
-                    .desc("IDE terminals, other terminals, tmux and SSH logins too · checking…")
+                    .desc(if windows {
+                        "IDE terminals, Windows Terminal and SSH logins too · checking…"
+                    } else {
+                        "IDE terminals, other terminals, tmux and SSH logins too · checking…"
+                    })
                     .disabled(true)
                     .control(toggle("everywhere", false, ui, |_, _| {}).aria_label(LABEL)),
             };
@@ -325,18 +338,22 @@ impl SettingsWindow {
             };
         }
         let (desc, can_toggle) = match s.state {
-            State::On if s.active && zsh_managed => {
-                (format!("{} {} goatty's shell in every new interactive zsh", s.files_text(), starts(s)), true)
+            State::On if s.active && shell_managed => {
+                (format!("{} {} goatty's shell in every new interactive {shell_name}", s.files_text(), starts(s)), true)
             }
             State::On => {
-                let why = s.unavailable.clone().unwrap_or_else(|| "goatty's managed zsh is off".to_owned());
+                let why = s.unavailable.clone().unwrap_or_else(|| format!("goatty's managed {shell_name} is off"));
                 (format!("Inactive ({why}) · switch this off to remove the lines from {}", s.files_text()), true)
             }
             _ => match &s.unavailable {
                 Some(why) => (why.clone(), false),
-                None if !zsh_managed => ("Needs goatty's managed zsh".to_owned(), false),
+                None if !shell_managed => (format!("Needs goatty's managed {shell_name}"), false),
                 None => (
-                    format!("Use this shell in IDE terminals, other terminals, tmux and SSH logins · adds 2 lines to {}", s.files_text()),
+                    if windows {
+                        format!("Use this shell in IDE terminals, Windows Terminal and SSH logins · adds 2 lines to {}", s.files_text())
+                    } else {
+                        format!("Use this shell in IDE terminals, other terminals, tmux and SSH logins · adds 2 lines to {}", s.files_text())
+                    },
                     true,
                 ),
             },
@@ -380,13 +397,10 @@ impl SettingsWindow {
         // The applied settings, not the draft: those are what new terminals get.
         let h = &self.host.as_ref()?.loaded.value;
         let host = self.host_label();
+        let windows = self.host_is_windows();
         let mono = kit::mono(cx);
-        let mut points = div().flex().flex_col().gap(px(14.)).child(point(
-            ui,
-            Icon::FileText,
-            zshrc_note(h.shell.zsh.user_rc, h.shell.import.enabled).0,
-            zshrc_note(h.shell.zsh.user_rc, h.shell.import.enabled).1,
-        ));
+        let (note_title, note_body) = profile_note(windows, h.shell.zsh.user_rc, h.shell.import.enabled);
+        let mut points = div().flex().flex_col().gap(px(14.)).child(point(ui, Icon::FileText, note_title, note_body));
         let icons = match h.prompt.elsewhere() {
             goatty_config::IconsElsewhere::Always => None,
             goatty_config::IconsElsewhere::Auto => Some((
@@ -405,15 +419,26 @@ impl SettingsWindow {
             ui,
             Icon::RotateCcw,
             "Easy to undo",
-            "Turn this off and goatty removes exactly these lines, keeping a backup. Plain zsh for one shell: GOATTY_SHELL_MANAGED=0 zsh",
+            if windows {
+                "Turn this off and goatty removes exactly these lines, keeping a backup. Plain PowerShell for one shell: $env:GOATTY_SHELL_MANAGED='0'; pwsh"
+            } else {
+                "Turn this off and goatty removes exactly these lines, keeping a backup. Plain zsh for one shell: GOATTY_SHELL_MANAGED=0 zsh"
+            },
         ));
+        let intro = if windows {
+            format!(
+                "Every new interactive PowerShell on {host} runs goatty's shell, with your prompt, plugins and history: VS Code and other editors, Windows Terminal, SSH logins."
+            )
+        } else {
+            format!(
+                "Every new interactive zsh on {host} runs goatty's shell, with your prompt, plugins and history: VS Code and other editors, other terminals, tmux, SSH logins. Scripts and zsh -c stay plain, and your login shell doesn't change."
+            )
+        };
         let body = div()
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(div().text_size(px(text::BODY)).text_color(ui.text).child(SharedString::from(format!(
-                "Every new interactive zsh on {host} runs goatty's shell, with your prompt, plugins and history: VS Code and other editors, other terminals, tmux, SSH logins. Scripts and zsh -c stay plain, and your login shell doesn't change."
-            ))))
+            .child(div().text_size(px(text::BODY)).text_color(ui.text).child(SharedString::from(intro)))
             .child(
                 div()
                     .flex()
