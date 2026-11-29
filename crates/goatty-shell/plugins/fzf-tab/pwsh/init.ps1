@@ -35,7 +35,7 @@ $global:_goatty_fzftab_cfg = @{
 if ($global:_goatty_psreadline) {
     Set-PSReadLineKeyHandler -Key Tab -BriefDescription 'goatty fzf-tab completion' -ScriptBlock {
         param($key, $arg)
-        if (-not (Get-Command -Name 'fzf' -CommandType Application -ErrorAction SilentlyContinue)) {
+        if (-not (_goatty_fzf_path)) {
             [Microsoft.PowerShell.PSConsoleReadLine]::MenuComplete()
             return
         }
@@ -73,16 +73,18 @@ if ($global:_goatty_psreadline) {
         $fzfArgs = New-Object System.Collections.Generic.List[string]
         $fzfArgs.Add("--delimiter=`t")
         $fzfArgs.Add('--with-nth=2')
+        # Tab and Shift+Tab move through the matches, as in zsh's fzf-tab.
+        $fzfArgs.Add('--bind=tab:down,btab:up,change:top')
         if ($cfg.previews) {
             if ($allDirs -and (-not [string]::IsNullOrEmpty($cfg.eza))) {
-                $fzfArgs.Add((_goatty_ps_native_arg "--preview=`"$($cfg.eza)`" -1 --icons=always --color=always --group-directories-first -- {3}"))
+                $fzfArgs.Add("--preview=`"$($cfg.eza)`" -1 --icons=always --color=always --group-directories-first -- {3}")
             } elseif ($allFiles -and (-not [string]::IsNullOrEmpty($cfg.bat))) {
                 $theme = if ([string]::IsNullOrEmpty($env:BAT_THEME)) { 'ansi' } else { $env:BAT_THEME }
-                $fzfArgs.Add((_goatty_ps_native_arg "--preview=`"$($cfg.bat)`" --color=always --style=numbers --line-range=:200 --theme=$theme -- {3}"))
+                $fzfArgs.Add("--preview=`"$($cfg.bat)`" --color=always --style=numbers --line-range=:200 --theme=$theme -- {3}")
             }
         }
 
-        $selected = $entries | & fzf @fzfArgs
+        $selected = _goatty_fzf_invoke -Arguments $fzfArgs -InputLines $entries
         if (-not [string]::IsNullOrEmpty($selected)) {
             $first = @($selected)[0]
             $tabIdx = $first.IndexOf("`t")
