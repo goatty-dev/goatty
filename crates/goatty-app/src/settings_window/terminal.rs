@@ -201,9 +201,21 @@ impl SettingsWindow {
                         "keyboard-ctrl-backspace",
                         "Ctrl+Backspace",
                         opts(&[
-                            (CtrlBackspace::EscBackspace, "Delete word (Esc+Backspace)", "Works in bash, zsh, fish and over SSH"),
+                            (
+                                CtrlBackspace::EscBackspace,
+                                "Delete word (Esc+Backspace)",
+                                if cfg!(windows) {
+                                    "Works in PowerShell, bash, fish and over SSH"
+                                } else {
+                                    "Works in bash, zsh, fish and over SSH"
+                                },
+                            ),
                             (CtrlBackspace::CtrlW, "Delete word (Ctrl+W)", "Deletes to the previous space in shells, vim and raw input"),
-                            (CtrlBackspace::CtrlH, "Standard (^H)", "xterm default; deletes a word in goatty's zsh, one character in bash"),
+                            (
+                                CtrlBackspace::CtrlH,
+                                "Standard (^H)",
+                                "xterm default; deletes a word in goatty's managed shell, one character in bash",
+                            ),
                         ]),
                         &s.keyboard.ctrl_backspace,
                         cx,
@@ -217,8 +229,20 @@ impl SettingsWindow {
                         "keyboard-ctrl-delete",
                         "Ctrl+Delete",
                         opts(&[
-                            (CtrlDelete::Standard, "Standard (CSI 3;5~)", "xterm default; works in goatty's zsh, fish and most TUIs"),
-                            (CtrlDelete::AltD, "Delete word (Alt+D)", "Works in bash and plain zsh without extra config"),
+                            (
+                                CtrlDelete::Standard,
+                                "Standard (CSI 3;5~)",
+                                "xterm default; works in goatty's managed shell, fish and most TUIs",
+                            ),
+                            (
+                                CtrlDelete::AltD,
+                                "Delete word (Alt+D)",
+                                if cfg!(windows) {
+                                    "Works in PowerShell and bash without extra config"
+                                } else {
+                                    "Works in bash and plain zsh without extra config"
+                                },
+                            ),
                         ]),
                         &s.keyboard.ctrl_delete,
                         cx,
@@ -261,8 +285,10 @@ impl SettingsWindow {
                 .child(div().text_color(h(t.ansi[2])).child("❯"))
                 .child(div().text_color(fg).child("nvim"))
         };
-        let modern_bar = div().h(px(30.)).bg(bar).flex().items_end().px(px(8.)).gap(px(2.)).children([("zsh", true), ("nvim", false)].map(
-            |(name, on)| {
+        let preview_shell = if cfg!(windows) { "pwsh" } else { "zsh" };
+        let preview_shell_1 = if cfg!(windows) { "1 pwsh" } else { "1 zsh" };
+        let modern_bar = div().h(px(30.)).bg(bar).flex().items_end().px(px(8.)).gap(px(2.)).children(
+            [(preview_shell, true), ("nvim", false)].map(|(name, on)| {
                 div()
                     .flex()
                     .items_center()
@@ -276,10 +302,10 @@ impl SettingsWindow {
                     .child(Icon::Terminal.svg().size(px(11.)).text_color(if on { ui.accent } else { fg.opacity(0.5) }))
                     .child(name)
                     .child(Icon::Close.svg().size(px(9.)).text_color(fg.opacity(0.5)))
-            },
-        ));
+            }),
+        );
         let compact_bar = div().h(px(18.)).bg(bar).flex().items_center().gap(px(10.)).px(px(10.)).text_size(px(10.)).children(
-            [("1 zsh", true), ("2 nvim", false)].map(|(name, on)| {
+            [(preview_shell_1, true), ("2 nvim", false)].map(|(name, on)| {
                 div().text_color(if on { fg } else { fg.opacity(0.55) }).when(on, |d| d.font_weight(FontWeight::BOLD)).child(name)
             }),
         );
@@ -312,7 +338,7 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(px(2.))
                     .p(px(4.))
-                    .child(side_row("zsh", true))
+                    .child(side_row(preview_shell, true))
                     .child(side_row("nvim", false)),
             )
             .child(div().flex_1().flex().py(px(4.)).pr(px(4.)).child(screen().rounded(px(5.)).pt(px(5.))));

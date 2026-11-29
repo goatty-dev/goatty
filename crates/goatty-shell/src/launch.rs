@@ -138,7 +138,7 @@ impl Launcher {
     /// settings, without environment overrides, so a rollback restores
     /// exactly what was saved.
     pub fn apply(&self, host: &Effective<HostSettings>) -> Result<Activated> {
-        let dirs = self.dirs.as_ref().context("no $HOME")?;
+        let dirs = self.dirs.as_ref().context("no home directory")?;
         let files = self.render(dirs, &host.value);
         generation::activate(dirs, &files, &store::to_json(&host.file.value, &host.file.unknown))
     }
@@ -174,6 +174,7 @@ impl Launcher {
             if let Err(e) = self.apply(host) {
                 log::warn!("couldn't build the PowerShell configuration: {e:#}");
             }
+            self.prepare_import(&host.value);
             touch_stamp(dirs, started);
             let init = dirs.pwsh_dir().join("init.ps1");
             if !init.is_file() {
@@ -232,8 +233,8 @@ impl Launcher {
     /// a change to `host.json` after that still counts as newer. May run the
     /// user's shell: off the UI thread.
     pub fn refresh(&self, host: &Effective<HostSettings>, started: SystemTime) -> Result<()> {
-        let dirs = self.dirs.as_ref().context("$HOME is not set, so goatty has nowhere to keep its shell environment")?;
-        // Also with goatty's zsh off: entry.zsh then says so.
+        let dirs = self.dirs.as_ref().context("no home directory on this host, so goatty has nowhere to keep its shell environment")?;
+        // Also with goatty's managed shell off: entry script then says so.
         let built = self.apply(host).map(|_| ());
         self.prepare_import(&host.value);
         touch_stamp(dirs, started);

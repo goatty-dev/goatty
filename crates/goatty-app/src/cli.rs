@@ -109,7 +109,7 @@ pub enum Command {
     /// Show images in the terminal (PNG, JPEG, GIF, WebP, BMP, TIFF, …): `icat` in goatty's shell.
     /// Uses the kitty graphics protocol, so it works in goatty, kitty, WezTerm and Ghostty.
     Icat(IcatArgs),
-    /// Print the completion script for SHELL (goatty's managed zsh has it already).
+    /// Print the completion script for SHELL (goatty's managed shell has it already).
     Completions {
         #[arg(value_enum)]
         shell: clap_complete::Shell,

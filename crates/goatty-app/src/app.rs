@@ -192,7 +192,7 @@ pub fn reload_shells_on(link: settings_window::HostLink, cx: &mut App) {
 
 fn reload_result(result: anyhow::Result<u32>, link: settings_window::HostLink) -> Toast {
     match result {
-        Ok(0) => Toast::info("No goatty shells to reload").body("Only managed shells (goatty's zsh) can reload; none are running."),
+        Ok(0) => Toast::info("No goatty shells to reload").body("Only managed shells can reload; none are running."),
         Ok(n) => Toast::success(if n == 1 { "Asked 1 shell to reload".to_string() } else { format!("Asked {n} shells to reload") })
             .body("Idle prompts restart now, busy shells after their current command."),
         Err(e) => Toast::error("Couldn't reload shells")

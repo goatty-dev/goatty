@@ -219,7 +219,7 @@ pub fn builtins() -> Vec<Command> {
         Command::action("settings.open", "Settings", "Open settings", "open_settings").keywords(&["preferences", "options", "config"]),
         page("settings.shortcuts", "Keyboard shortcuts", Page::Shortcuts, &["keybindings", "keys", "hotkeys", "bind"]),
         page("settings.appearance", "Appearance and themes", Page::Appearance, &["theme", "colors", "font", "cursor"]),
-        page("settings.shell", "Shell", Page::Shell, &["zsh", "managed", "dotfiles", "zshrc"]),
+        page("settings.shell", "Shell", Page::Shell, &["zsh", "powershell", "pwsh", "managed", "dotfiles", "profile", "zshrc"]),
         page("settings.prompt", "Prompt", Page::Prompt, &["starship"]),
         page("settings.history", "History", Page::History, &["fzf", "ctrl+r", "fzf-tab", "completion", "atuin"]),
         page(
@@ -372,12 +372,19 @@ pub fn builtins() -> Vec<Command> {
             "plain ssh",
             "name",
         ]),
-        Command::action("shell.reload", "Shell", "Reload running shells", "reload_shells")
-            .keywords(&["restart", "refresh", "zsh", "apply", "source"]),
+        Command::action("shell.reload", "Shell", "Reload running shells", "reload_shells").keywords(&[
+            "restart",
+            "refresh",
+            "zsh",
+            "powershell",
+            "pwsh",
+            "apply",
+            "source",
+        ]),
         Command::handler("shell.everywhere", "Shell", "Use goatty's shell in every terminal…", |_, cx| {
             settings_window::open_everywhere(cx)
         })
-        .keywords(&["vscode", "ide", "editor", "tmux", "ssh", "zshenv", "everywhere", "other terminals"]),
+        .keywords(&["vscode", "ide", "editor", "tmux", "ssh", "zshenv", "profile", "powershell", "everywhere", "other terminals"]),
         Command::handler("shell.add_to_path", "Shell", "Add a folder to PATH…", crate::shell_path::ask_add).keywords(&[
             "path",
             "bin",
