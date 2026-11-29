@@ -273,7 +273,7 @@ fn passwd_shell() -> Option<String> {
     Some(shell.to_string_lossy().into_owned())
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(windows)))]
 fn passwd_shell() -> Option<String> {
     None
 }
@@ -984,11 +984,7 @@ pub fn harvest(
     let is_ps = source.kind == Kind::PowerShell;
     let sep = if is_ps { ';' } else { ':' };
     let base_val = |k: &str| {
-        if is_ps {
-            ctx.env.iter().find(|(bk, _)| bk.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
-        } else {
-            base.get(k).copied()
-        }
+        if is_ps { ctx.env.iter().find(|(bk, _)| bk.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str()) } else { base.get(k).copied() }
     };
     let vars = dump
         .env
@@ -1137,7 +1133,9 @@ pub fn render_powershell(record: &Record, ctx: Option<&Context>) -> String {
         if let Some(f) = &record.failure {
             out.push_str(&format!("# {}\n", f.message.replace('\n', " ")));
         }
-        out.push_str("$global:_goatty_imported_vars = [ordered]@{}\n$global:_goatty_imported_path = @()\n$global:_goatty_imported_from = ''\n");
+        out.push_str(
+            "$global:_goatty_imported_vars = [ordered]@{}\n$global:_goatty_imported_path = @()\n$global:_goatty_imported_from = ''\n",
+        );
         return out;
     };
     let from = ctx.map_or_else(
@@ -1331,12 +1329,7 @@ pub fn path_origin(dirs: &Dirs) -> String {
     let file = match record.harvest.as_ref().map(|h| h.source.kind) {
         Some(Kind::Bash) => Dirs::home_dir().map(|h| tilde(&h.join(".bashrc"))),
         Some(Kind::Zsh) => {
-            let zdotdir = record
-                .harvest
-                .as_ref()
-                .and_then(|h| h.zdotdir.clone())
-                .map(PathBuf::from)
-                .or_else(Dirs::home_dir);
+            let zdotdir = record.harvest.as_ref().and_then(|h| h.zdotdir.clone()).map(PathBuf::from).or_else(Dirs::home_dir);
             zdotdir.map(|z| tilde(&z.join(".zshrc")))
         }
         Some(Kind::PowerShell) => Dirs::home_dir().map(|h| {

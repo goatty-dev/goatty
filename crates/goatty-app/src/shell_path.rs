@@ -138,13 +138,9 @@ fn apply(link: &HostLink, change: &Change) -> Result<Done> {
 /// Whether `program` (`None` = automatic default) is the shell goatty manages
 /// on `windows` (PowerShell) or Unix (zsh).
 pub(crate) fn is_managed_program(program: Option<&str>, windows: bool) -> bool {
-    program.filter(|p| !p.trim().is_empty()).is_none_or(|p| {
-        if windows {
-            goatty_shell::launch::is_powershell(p)
-        } else {
-            goatty_shell::launch::is_zsh(p)
-        }
-    })
+    program
+        .filter(|p| !p.trim().is_empty())
+        .is_none_or(|p| if windows { goatty_shell::launch::is_powershell(p) } else { goatty_shell::launch::is_zsh(p) })
 }
 
 /// `shell.path` only reaches goatty's managed shell (PowerShell on Windows,

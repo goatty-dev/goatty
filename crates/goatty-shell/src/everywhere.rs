@@ -41,7 +41,8 @@ use crate::zsh::quote;
 pub const COMMENT: &str = "# goatty: use goatty's managed zsh in every terminal (Settings → Shell). Delete these 2 lines to stop.";
 
 /// The comment goatty writes above its line in PowerShell `$PROFILE`.
-pub const PS_COMMENT: &str = "# goatty: use goatty's managed PowerShell in every terminal (Settings → Shell). Delete these 2 lines to stop.";
+pub const PS_COMMENT: &str =
+    "# goatty: use goatty's managed PowerShell in every terminal (Settings → Shell). Delete these 2 lines to stop.";
 
 /// Backups of `.zshenv` files kept (all files together).
 const BACKUPS_KEPT: usize = 10;
@@ -662,10 +663,10 @@ impl HostService {
                 .clone()
                 .filter(|p| crate::launch::is_powershell(p) && Path::new(p).is_file())
                 .or_else(crate::launch::find_powershell);
-            let has_pwsh7 = crate::launch::which("pwsh.exe").is_some()
-                || ps.as_deref().is_some_and(|p| !crate::launch::is_windows_powershell(p));
-            let has_ps5 = crate::launch::which("powershell.exe").is_some()
-                || ps.as_deref().is_some_and(crate::launch::is_windows_powershell);
+            let has_pwsh7 =
+                crate::launch::which("pwsh.exe").is_some() || ps.as_deref().is_some_and(|p| !crate::launch::is_windows_powershell(p));
+            let has_ps5 =
+                crate::launch::which("powershell.exe").is_some() || ps.as_deref().is_some_and(crate::launch::is_windows_powershell);
             let mut files = ps_profile_files(&home, has_pwsh7, has_ps5);
             let ps_lines = lines_powershell(&dirs.pwsh_dir().join("entry.ps1"));
             for f in recorded(dirs) {
@@ -1061,8 +1062,14 @@ mod tests {
         let (_tmp, home, dirs) = sandbox();
         let files = ps_profile_files(&home, true, true);
         assert_eq!(files.len(), 2);
-        assert!(files[0].ends_with("PowerShell/Microsoft.PowerShell_profile.ps1") || files[0].ends_with(r"PowerShell\Microsoft.PowerShell_profile.ps1"));
-        assert!(files[1].ends_with("WindowsPowerShell/Microsoft.PowerShell_profile.ps1") || files[1].ends_with(r"WindowsPowerShell\Microsoft.PowerShell_profile.ps1"));
+        assert!(
+            files[0].ends_with("PowerShell/Microsoft.PowerShell_profile.ps1")
+                || files[0].ends_with(r"PowerShell\Microsoft.PowerShell_profile.ps1")
+        );
+        assert!(
+            files[1].ends_with("WindowsPowerShell/Microsoft.PowerShell_profile.ps1")
+                || files[1].ends_with(r"WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
+        );
 
         let hook = Hook::new_powershell(&dirs, &home, files.clone());
         assert_eq!(hook.lines[0], PS_COMMENT);

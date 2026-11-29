@@ -246,10 +246,9 @@ impl SettingsWindow {
                         let t = match (action, s.state) {
                             (Action::On, State::On) => Toast::success(format!("goatty's shell is now on in every terminal on {label}"))
                                 .body(format!("Added the lines to {}. New terminals use it; open ones don't change.", s.files_text())),
-                            (_, State::Off) => Toast::success(format!("Back to plain {shell_name} outside goatty on {label}")).body(format!(
-                                "Removed goatty's lines from {}. Open shells keep goatty's until they exit.",
-                                s.files_text()
-                            )),
+                            (_, State::Off) => Toast::success(format!("Back to plain {shell_name} outside goatty on {label}")).body(
+                                format!("Removed goatty's lines from {}. Open shells keep goatty's until they exit.", s.files_text()),
+                            ),
                             _ => Toast::info(format!("{} didn't change", s.files_text())),
                         };
                         toast::show(cx, t.key("shell.everywhere"));
@@ -352,7 +351,10 @@ impl SettingsWindow {
                     if windows {
                         format!("Use this shell in IDE terminals, Windows Terminal and SSH logins · adds 2 lines to {}", s.files_text())
                     } else {
-                        format!("Use this shell in IDE terminals, other terminals, tmux and SSH logins · adds 2 lines to {}", s.files_text())
+                        format!(
+                            "Use this shell in IDE terminals, other terminals, tmux and SSH logins · adds 2 lines to {}",
+                            s.files_text()
+                        )
                     },
                     true,
                 ),
@@ -444,9 +446,13 @@ impl SettingsWindow {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(div().text_size(px(text::LABEL)).font_weight(FontWeight::MEDIUM).text_color(ui.text).child(SharedString::from(
-                        format!("goatty adds these lines to the end of {}", s.files_text()),
-                    )))
+                    .child(
+                        div()
+                            .text_size(px(text::LABEL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.text)
+                            .child(SharedString::from(format!("goatty adds these lines to the end of {}", s.files_text()))),
+                    )
                     .child(code_lines(ui, "everywhere-lines", mono, &s.lines, false, |_, cx| {
                         toast::show(cx, Toast::success("Copied the lines").key("shell.everywhere.copy"));
                     })),

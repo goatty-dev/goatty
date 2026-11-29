@@ -372,8 +372,15 @@ pub fn builtins() -> Vec<Command> {
             "plain ssh",
             "name",
         ]),
-        Command::action("shell.reload", "Shell", "Reload running shells", "reload_shells")
-            .keywords(&["restart", "refresh", "zsh", "powershell", "pwsh", "apply", "source"]),
+        Command::action("shell.reload", "Shell", "Reload running shells", "reload_shells").keywords(&[
+            "restart",
+            "refresh",
+            "zsh",
+            "powershell",
+            "pwsh",
+            "apply",
+            "source",
+        ]),
         Command::handler("shell.everywhere", "Shell", "Use goatty's shell in every terminal…", |_, cx| {
             settings_window::open_everywhere(cx)
         })

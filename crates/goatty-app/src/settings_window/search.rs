@@ -193,7 +193,12 @@ pub const INDEX: &[Entry] = &[
     e(Page::Shortcuts, "Plugins", "Plugin command placement", "open in split tab current pane plugin command").keys(&["commands.open_in"]),
     e(Page::Shell, "", "goatty's managed zsh", "zsh managed dotfiles").keys(&["shell.managed"]).unix(),
     e(Page::Shell, "", "goatty's managed PowerShell", "powershell pwsh managed profile").keys(&["shell.managed"]).windows(),
-    e(Page::Shell, "", super::everywhere::LABEL, "every terminal everywhere vscode ide editor tmux ssh zshenv profile hook other terminals"),
+    e(
+        Page::Shell,
+        "",
+        super::everywhere::LABEL,
+        "every terminal everywhere vscode ide editor tmux ssh zshenv profile hook other terminals",
+    ),
     e(Page::Snippets, "Expansions", "Expand plain words while typing", "expansion abbreviation space first lines head rewrite")
         .keys(&["shell.expansions", "expansions"]),
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),
