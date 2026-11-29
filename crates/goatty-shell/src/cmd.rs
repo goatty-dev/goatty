@@ -734,7 +734,7 @@ fn apply_edit(
         }
         let shared_before = doc.resolve(None, &trust, &before).value;
         let shared_after = edit(&store::to_json(&shared_before, &[]))?.value;
-        let n = svc.publish(|_, _, hlc, device| shared::shared_entries(&shared_before, &shared_after, hlc, device))?;
+        let n = svc.publish(|doc, trust, hlc, device| shared::shared_entries_in(doc, trust, &shared_before, &shared_after, hlc, device))?;
         println!("{key} = {value} (in the shared config; {n} change(s))");
         if !svc.shared_doc()?.2.contains(&me) {
             println!(
@@ -816,6 +816,9 @@ pub fn sync_status(svc: &crate::HostService, json: bool) -> Result<()> {
     }
     for r in &st.needs_review {
         println!("review      {}: {}", r.id, r.reason);
+    }
+    if st.conflicts > 0 {
+        println!("conflicts   {} unresolved setting conflict(s) (review under Settings → Hosts)", st.conflicts);
     }
     if let Some(a) = &st.last_apply {
         println!("last apply  {} ({})", if a.ok { "ok" } else { "failed" }, a.lines.join("; "));

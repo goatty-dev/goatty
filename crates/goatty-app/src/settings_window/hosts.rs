@@ -30,6 +30,10 @@ pub struct HostsPage {
     editing: Option<String>,
     /// A custom color shown but not saved yet (the picker is being dragged).
     pending: Option<(String, Color)>,
+    /// Inline direction prompt expanded under a host row when opting into sync (#382).
+    pending_direction: Option<crate::shared_sync::DirectionChoice>,
+    /// Host id currently being inspected for sync differences.
+    checking_direction: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -62,7 +66,17 @@ impl HostsPage {
         }));
         // Closing the window right after a change must not lose it.
         subs.push(cx.on_release(|view, cx| view.flush_host_color(cx)));
-        Self { host, name, error: None, picker, editing: None, pending: None, _subs: subs }
+        Self {
+            host,
+            name,
+            error: None,
+            picker,
+            editing: None,
+            pending: None,
+            pending_direction: None,
+            checking_direction: None,
+            _subs: subs,
+        }
     }
 }
 
@@ -322,30 +336,362 @@ impl SettingsWindow {
         div().flex().flex_col().child(row).children(editor).into_any_element()
     }
 
-    /// The shared shell config (#313): every host goatty met or the shared
-    /// config names, whether it follows it, how it stands; devices waiting
-    /// to be trusted; changes made on a host without a GUI.
+    /// Start opting `host` into sync: inspects whether both sides differ and
+    /// either syncs right away or expands an inline direction choice (#382).
+    fn request_sync_host(&mut self, host: String, cx: &mut Context<'_, Self>) {
+        self.hosts.checking_direction = Some(host.clone());
+        self.hosts.pending_direction = None;
+        cx.notify();
+        let this = cx.entity().downgrade();
+        crate::shared_sync::inspect_direction_for_host(host, cx, move |res, cx| {
+            let _ = this.update(cx, |v, cx| {
+                v.hosts.checking_direction = None;
+                match res {
+                    Ok(crate::shared_sync::DirectionChoice::Immediate) => {
+                        v.hosts.pending_direction = None;
+                    }
+                    Ok(choice) => {
+                        v.hosts.pending_direction = Some(choice);
+                    }
+                    Err(e) => {
+                        crate::toast::show(cx, crate::toast::Toast::error("Couldn't compare host settings").body(format!("{e:#}")));
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    /// Flat conflict resolution rows inside `Shared shell config` (#382).
+    fn conflict_rows(&self, ui: Ui, state: &crate::shared_sync::Shared, now: u64, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        use goatty_config::shared::Key;
+
+        let conflicts = state.conflicts();
+        if conflicts.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+
+        // Collect distinct devices across conflicts for bulk "Keep all from X" buttons.
+        let mut devices: Vec<(String, String)> = Vec::new();
+        for c in &conflicts {
+            for e in &c.entries {
+                if !devices.iter().any(|(d, _)| d == &e.device) {
+                    devices.push((e.device.clone(), state.label(&e.device)));
+                }
+            }
+        }
+        let bulk = (conflicts.len() >= 2 && devices.len() >= 2).then(|| {
+            div().flex().flex_wrap().gap(px(8.)).children(devices.iter().map(|(dev_id, dev_name)| {
+                let d = dev_id.clone();
+                button_with(
+                    ("conflict-keep-all", hash(dev_id)),
+                    None,
+                    format!("Keep all from {dev_name}"),
+                    ButtonKind::Normal,
+                    ui,
+                    self.act_window(cx, move |v, window, cx| {
+                        focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+                        crate::shared_sync::resolve_all_conflicts_for(d.clone(), cx);
+                    }),
+                )
+            }))
+        });
+        let header_title = if conflicts.len() == 1 {
+            "1 setting conflict to resolve".to_string()
+        } else {
+            format!("{} setting conflicts to resolve", conflicts.len())
+        };
+        let mut header = row(ui, header_title)
+            .icon(Icon::TriangleAlert)
+            .desc("Concurrent changes on different devices. Each host keeps its current value until you choose.");
+        if let Some(b) = bulk {
+            header = header.below(b);
+        }
+        out.push(header.into_any_element());
+
+        for c in conflicts {
+            let key_label = crate::shared_sync::conflict_key_label(&c.key);
+            let sides: Vec<String> = c
+                .entries
+                .iter()
+                .map(|e| {
+                    let val = format_conflict_value(e);
+                    let dev = state.label(&e.device);
+                    let secs = now.saturating_sub(e.hlc.ms / 1000);
+                    format!("{val} ({dev}, {})", ago(secs))
+                })
+                .collect();
+
+            let mut buttons = div().flex().flex_wrap().gap(px(8.));
+            for (idx, entry) in c.entries.iter().enumerate() {
+                let val = format_conflict_value(entry);
+                let c_clone = c.clone();
+                let e_clone = entry.clone();
+                let kind = if idx == 0 { ButtonKind::Primary } else { ButtonKind::Normal };
+                buttons = buttons.child(button_with(
+                    ("conflict-keep", hash(&format!("{}:{}", c.key, entry.device))),
+                    None,
+                    format!("Keep {val}"),
+                    kind,
+                    ui,
+                    self.act_window(cx, move |v, window, cx| {
+                        focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+                        crate::shared_sync::resolve_conflict(c_clone.clone(), e_clone.clone(), None, cx);
+                    }),
+                ));
+            }
+
+            // For a 2-way `set/<path>` conflict, offer "<val_a> shared, <val_b> only on <host_b>".
+            if matches!(Key::parse(&c.key), Some(Key::Setting(_))) && c.entries.len() == 2 {
+                let (shared_e, override_e) = if state.me.as_deref() == Some(c.entries[1].device.as_str()) {
+                    (&c.entries[1], &c.entries[0])
+                } else {
+                    (&c.entries[0], &c.entries[1])
+                };
+                let shared_val = format_conflict_value(shared_e);
+                let ov_val = format_conflict_value(override_e);
+                let ov_dev = state.label(&override_e.device);
+                let c_clone = c.clone();
+                let keep_e = shared_e.clone();
+                let ov_pair = (override_e.device.clone(), override_e.clone());
+                buttons = buttons.child(button_with(
+                    ("conflict-split", hash(&c.key)),
+                    None,
+                    format!("{shared_val} shared, {ov_val} only on {ov_dev}"),
+                    ButtonKind::Normal,
+                    ui,
+                    self.act_window(cx, move |v, window, cx| {
+                        focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+                        crate::shared_sync::resolve_conflict(c_clone.clone(), keep_e.clone(), Some(ov_pair.clone()), cx);
+                    }),
+                ));
+            }
+
+            out.push(row(ui, key_label).desc(sides.join("  vs  ")).below(buttons).into_any_element());
+        }
+        out
+    }
+
+    /// Inline direction choice expanded under a host row when enabling sync (#382).
+    fn direction_panel(&self, ui: Ui, host_id: &str, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        use crate::shared_sync::DirectionChoice;
+
+        let choice = self.hosts.pending_direction.as_ref()?;
+        let panel = match choice {
+            DirectionChoice::Immediate => return None,
+            DirectionChoice::AdoptShared { host_id: hid, label, signers, local_summary } if hid == host_id => {
+                let (h1, h2) = (hid.clone(), hid.clone());
+                let intro = if signers.is_empty() || signers == label {
+                    format!("Your local changes here: {local_summary}.")
+                } else {
+                    format!("{label} follows a shared config (from {signers}). Your local changes here: {local_summary}.")
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(intro)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(button_with(
+                                ("dir-adopt-replace", hash(hid)),
+                                None,
+                                "Replace local",
+                                ButtonKind::Primary,
+                                ui,
+                                self.act(cx, move |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    crate::shared_sync::adopt_shared(h1.clone(), false, cx);
+                                }),
+                            ))
+                            .child(button_with(
+                                ("dir-adopt-keep", hash(hid)),
+                                None,
+                                "Keep local as overrides",
+                                ButtonKind::Normal,
+                                ui,
+                                self.act(cx, move |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    crate::shared_sync::adopt_shared(h2.clone(), true, cx);
+                                }),
+                            ))
+                            .child(button_with(
+                                ("dir-cancel", hash(hid)),
+                                None,
+                                "Cancel",
+                                ButtonKind::Ghost,
+                                ui,
+                                self.act(cx, |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+            }
+            DirectionChoice::JoinRemote { host_id: hid, label, remote_summary } if hid == host_id => {
+                let (h1, h2) = (hid.clone(), hid.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(text::SMALL))
+                            .text_color(ui.muted)
+                            .child(SharedString::from(format!("{label} has its own changes: {remote_summary}."))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(button_with(
+                                ("dir-join-keep", hash(hid)),
+                                None,
+                                format!("Keep {label}'s differences"),
+                                ButtonKind::Primary,
+                                ui,
+                                self.act(cx, move |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    crate::shared_sync::join_by_id(h1.clone(), true, cx);
+                                }),
+                            ))
+                            .child(button_with(
+                                ("dir-join-replace", hash(hid)),
+                                None,
+                                format!("Replace {label}"),
+                                ButtonKind::Normal,
+                                ui,
+                                self.act(cx, move |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    crate::shared_sync::join_by_id(h2.clone(), false, cx);
+                                }),
+                            ))
+                            .child(button_with(
+                                ("dir-cancel", hash(hid)),
+                                None,
+                                "Cancel",
+                                ButtonKind::Ghost,
+                                ui,
+                                self.act(cx, |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+            }
+            DirectionChoice::FirstSync { host_id: hid, label, local_summary, remote_summary } if hid == host_id => {
+                let (h1, h2) = (hid.clone(), hid.clone());
+                let (desc, primary_remote) = match local_summary {
+                    Some(local_s) => {
+                        (format!("This computer ({local_s}) and {label} ({remote_summary}) both have custom settings."), false)
+                    }
+                    None => (format!("{label} has custom settings: {remote_summary}."), true),
+                };
+                let (first_label, second_label, first_remote) = if primary_remote {
+                    (format!("Use {label}'s config here"), "Use This computer's".to_string(), true)
+                } else {
+                    ("Use This computer's".to_string(), format!("Use {label}'s"), false)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(desc)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(button_with(
+                                ("dir-first-1", hash(hid)),
+                                None,
+                                first_label,
+                                ButtonKind::Primary,
+                                ui,
+                                self.act(cx, move |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    crate::shared_sync::start_sync_between(h1.clone(), first_remote, cx);
+                                }),
+                            ))
+                            .child(button_with(
+                                ("dir-first-2", hash(hid)),
+                                None,
+                                second_label,
+                                ButtonKind::Normal,
+                                ui,
+                                self.act(cx, move |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    crate::shared_sync::start_sync_between(h2.clone(), !first_remote, cx);
+                                }),
+                            ))
+                            .child(button_with(
+                                ("dir-cancel", hash(hid)),
+                                None,
+                                "Cancel",
+                                ButtonKind::Ghost,
+                                ui,
+                                self.act(cx, |v, cx| {
+                                    v.hosts.pending_direction = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+            }
+            _ => return None,
+        };
+        Some(panel.into_any_element())
+    }
+
+    /// The shared shell config (#313, #382): conflict resolution, every host
+    /// goatty met or the shared config names with honest standing badges and
+    /// inline opt-in choices, devices waiting to be trusted, and changes made
+    /// on a host without a GUI.
     fn shared_section(&self, ui: Ui, cx: &Context<'_, Self>) -> kit::Section {
         use crate::shared_sync::{self, Standing};
         let mut sec =
-            section(ui, "Shared shell config").desc("One shell config on every host that follows it, with per-host overrides").action(
+            section(ui, "Shared shell config").desc("Opt-in shell config synced across hosts you choose, with per-host overrides").action(
                 button_with("shared-sync-now", Some(Icon::Refresh), "Sync now", ButtonKind::Normal, ui, |_, cx| shared_sync::sync_now(cx)),
             );
         let Some(state) = shared_sync::state(cx) else {
             return sec
-                .child(kit::empty(ui, Icon::Loader, "Not synced yet", "goatty syncs the shared config with each host it connects to."))
+                .child(kit::empty(ui, Icon::Loader, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
                 .footer(SHARED_FOOTER);
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+
+        // Flat conflict resolution list at the top when concurrent edits exist (#382).
+        for el in self.conflict_rows(ui, state, now, cx) {
+            sec = sec.child(el);
+        }
+
         for id in state.listed() {
             let known = state.hosts.get(&id);
             let standing = state.standing(&id);
             let member = state.member(&id) == Some(true);
-            let mut detail = vec![standing.label().to_string()];
-            if let Some(t) = known.and_then(|k| k.synced_unix) {
+            let avail = state.remote_shared_available(&id);
+            let checking = self.hosts.checking_direction.as_deref() == Some(id.as_str());
+            let mut detail = Vec::new();
+            if let Some(a) = &avail {
+                let signers = a.signer_names();
+                if signers.is_empty() || signers == a.label {
+                    detail.push("has a shared shell config".into());
+                } else {
+                    detail.push(format!("follows a shared config from {signers}"));
+                }
+            } else {
+                detail.push(standing.label().to_lowercase());
+            }
+            if let Some(t) = known.and_then(|k| k.synced_unix)
+                && member
+            {
                 detail.push(format!("last sync {}", ago(now.saturating_sub(t))));
             }
-            if let Some(st) = known.and_then(|k| k.status.as_ref()) {
+            if member && let Some(st) = known.and_then(|k| k.status.as_ref()) {
                 let pending = state.doc.newer_than(&st.have).len();
                 if pending > 0 {
                     detail.push(format!("{pending} change(s) waiting"));
@@ -361,34 +707,89 @@ impl SettingsWindow {
             if let Some(e) = known.and_then(|k| k.error.as_ref()) {
                 detail.push(format!("couldn't sync: {e}"));
             }
-            let overrides = state.doc.overrides(&id, &state.trust).len();
-            if overrides > 0 {
-                detail.push(format!("{overrides} override(s)"));
+            if state.is_local_member() {
+                let overrides = state.doc.overrides(&id, &state.trust).len();
+                if overrides > 0 {
+                    detail.push(format!("{overrides} override(s)"));
+                }
             }
             let label = state.label(&id);
-            let local = state.doc.local_changes(&id, &state.trust);
+            let local = if state.is_local_member() { state.doc.local_changes(&id, &state.trust) } else { Vec::new() };
             let tone = match standing {
                 Standing::Synced => Tone::Success,
-                Standing::Waiting => Tone::Warning,
-                Standing::NotSynced | Standing::Offline => Tone::Neutral,
+                Standing::Available | Standing::Waiting => Tone::Warning,
+                Standing::Separate | Standing::NotSynced | Standing::Offline => Tone::Neutral,
             };
             let host = id.clone();
-            // Joining keeps a host's own differences only when goatty can read them.
             let offline_join = !member && known.and_then(|k| k.link.as_ref()).is_none() && state.me.as_deref() != Some(id.as_str());
             if offline_join {
-                detail.push("connect to it to make it follow".into());
+                detail.push("connect to it to sync".into());
             }
+            if checking {
+                detail.push("checking differences…".into());
+            }
+
+            let control = if standing == Standing::Available
+                && let Some(a) = &avail
+            {
+                let use_host = id.clone();
+                let decline_host = id.clone();
+                let decline_signers = a.signer_ids();
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(badge(standing.label(), tone, ui))
+                    .child(button_with(
+                        ("shared-use-avail", hash(&id)),
+                        None,
+                        "Use config",
+                        ButtonKind::Primary,
+                        ui,
+                        self.act(cx, move |v, cx| v.request_sync_host(use_host.clone(), cx)),
+                    ))
+                    .child(button_with(
+                        ("shared-decline-avail", hash(&id)),
+                        None,
+                        "Keep separate",
+                        ButtonKind::Normal,
+                        ui,
+                        self.act_window(cx, move |v, window, cx| {
+                            focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+                            v.hosts.pending_direction = None;
+                            shared_sync::decline_remote(decline_host.clone(), decline_signers.clone(), cx);
+                        }),
+                    ))
+            } else {
+                let host_toggle = host.clone();
+                div().flex().items_center().gap(px(10.)).child(badge(standing.label(), tone, ui)).child(
+                    toggle(
+                        ("shared-member", hash(&id)),
+                        member,
+                        ui,
+                        self.act(cx, move |v, cx| {
+                            if member {
+                                v.hosts.pending_direction = None;
+                                shared_sync::set_member(host_toggle.clone(), false, cx);
+                            } else {
+                                v.request_sync_host(host_toggle.clone(), cx);
+                            }
+                        }),
+                    )
+                    .aria_label(SharedString::from(format!("{label} follows the shared config"))),
+                )
+            };
+
             let mut r = row(ui, label.clone())
-                .disabled(offline_join)
+                .disabled(offline_join || checking)
                 .icon(if state.me.as_deref() == Some(id.as_str()) { Icon::Monitor } else { Icon::Server })
                 .desc(detail.join(" · "))
-                .control(
-                    div().flex().items_center().gap(px(10.)).child(badge(standing.label(), tone, ui)).child(
-                        toggle(("shared-member", hash(&id)), member, ui, move |_, cx| shared_sync::set_member(host.clone(), !member, cx))
-                            .aria_label(SharedString::from(format!("{label} follows the shared config"))),
-                    ),
-                );
-            if !local.is_empty() {
+                .control(control);
+
+            if let Some(panel) = self.direction_panel(ui, &id, cx) {
+                r = r.below(panel);
+            } else if !local.is_empty() {
                 let paths: Vec<String> = local.iter().map(|p| goatty_config::shared::display_path(p)).collect();
                 let (h1, h2) = (id.clone(), id.clone());
                 r = r.below(
@@ -422,56 +823,56 @@ impl SettingsWindow {
             }
             sec = sec.child(r);
         }
-        // Devices whose changes wait to be trusted (this computer's view).
-        let me = state.me.clone().unwrap_or_default();
-        let untrusted = state.hosts.get(&me).and_then(|k| k.status.as_ref()).map(|s| s.untrusted.clone()).unwrap_or_default();
-        for u in untrusted {
-            let name = u.name.clone().unwrap_or_else(|| goatty_config::shared::short_id(&u.device).to_owned());
-            let (d1, d2) = (u.device.clone(), u.device.clone());
-            let ignored = state.ignored.contains(&u.device);
-            sec = sec.child(
-                row(ui, format!("Changes from {name}"))
-                    .icon(Icon::TriangleAlert)
-                    .desc(format!(
-                        "{} change(s) signed by {} ({}) don't apply until you trust it{}",
-                        u.entries,
-                        name,
-                        goatty_config::shared::short_id(&u.device),
-                        if ignored { " · ignored: goatty doesn't ask about it" } else { "" }
-                    ))
-                    .control(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(button_with(
-                                ("shared-trust", hash(&u.device)),
-                                None,
-                                "Trust",
-                                ButtonKind::Primary,
-                                ui,
-                                self.act_window(cx, move |v, window, cx| {
-                                    // The row goes once the device is trusted.
-                                    focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
-                                    shared_sync::trust_device(d1.clone(), true, cx)
-                                }),
-                            ))
-                            .children((!ignored).then(|| {
-                                let trust_id = ("shared-trust", hash(&u.device));
-                                button_with(
-                                    ("shared-ignore", hash(&u.device)),
+        // Devices whose changes wait to be trusted (only when this computer already follows a shared config).
+        if state.is_local_member() {
+            let me = state.me.clone().unwrap_or_default();
+            let untrusted = state.hosts.get(&me).and_then(|k| k.status.as_ref()).map(|s| s.untrusted.clone()).unwrap_or_default();
+            for u in untrusted {
+                let name = u.name.clone().unwrap_or_else(|| goatty_config::shared::short_id(&u.device).to_owned());
+                let (d1, d2) = (u.device.clone(), u.device.clone());
+                let ignored = state.ignored.contains(&u.device);
+                sec = sec.child(
+                    row(ui, format!("Changes from {name}"))
+                        .icon(Icon::TriangleAlert)
+                        .desc(format!(
+                            "{} change(s) signed by {} ({}) don't apply until you trust it{}",
+                            u.entries,
+                            name,
+                            goatty_config::shared::short_id(&u.device),
+                            if ignored { " · ignored: goatty doesn't ask about it" } else { "" }
+                        ))
+                        .control(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .child(button_with(
+                                    ("shared-trust", hash(&u.device)),
                                     None,
-                                    "Ignore",
-                                    ButtonKind::Normal,
+                                    "Trust",
+                                    ButtonKind::Primary,
                                     ui,
                                     self.act_window(cx, move |v, window, cx| {
-                                        // The button goes once the device is ignored.
-                                        focus::hand_over(&v.focus, focus::Handover::Control(trust_id.into()), window, cx);
-                                        shared_sync::ignore_device(d2.clone(), cx)
+                                        focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+                                        shared_sync::trust_device(d1.clone(), true, cx)
                                     }),
-                                )
-                            })),
-                    ),
-            );
+                                ))
+                                .children((!ignored).then(|| {
+                                    let trust_id = ("shared-trust", hash(&u.device));
+                                    button_with(
+                                        ("shared-ignore", hash(&u.device)),
+                                        None,
+                                        "Ignore",
+                                        ButtonKind::Normal,
+                                        ui,
+                                        self.act_window(cx, move |v, window, cx| {
+                                            focus::hand_over(&v.focus, focus::Handover::Control(trust_id.into()), window, cx);
+                                            shared_sync::ignore_device(d2.clone(), cx)
+                                        }),
+                                    )
+                                })),
+                        ),
+                );
+            }
         }
         sec.footer(SHARED_FOOTER)
     }
@@ -597,6 +998,36 @@ const SHARED_FOOTER: &str = "Hosts that follow get your prompt, aliases, plugins
      computer that made them, and a host only accepts them from devices you trust, so a server can't change this computer's \
      shell.";
 
+/// Short display text for one side of a causal conflict (#382).
+fn format_conflict_value(entry: &goatty_config::shared::Entry) -> String {
+    match entry.value() {
+        None => "default".into(),
+        Some(serde_json::Value::Bool(b)) => if *b { "on" } else { "off" }.into(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::String(s)) => truncate_label(s, 28),
+        Some(serde_json::Value::Object(m)) => {
+            if let Some(cmd) = m.get("command").and_then(serde_json::Value::as_str) {
+                truncate_label(cmd, 28)
+            } else if let Some(ver) = m.get("version").and_then(serde_json::Value::as_str) {
+                ver.to_owned()
+            } else {
+                truncate_label(&serde_json::Value::Object(m.clone()).to_string(), 28)
+            }
+        }
+        Some(v) => truncate_label(&v.to_string(), 28),
+    }
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
 /// "5 min ago".
 fn ago(secs: u64) -> String {
     match secs {
@@ -644,5 +1075,17 @@ mod tests {
         ];
         assert_eq!(skipped_hosts(&issues), ["box is listed twice; the first entry counts"]);
         assert!(skipped_hosts(&issues[2..]).is_empty());
+    }
+
+    #[test]
+    fn conflict_values_format_concisely() {
+        let s = goatty_config::shared::KeySigner::from_seed([1; 32]);
+        let hlc = goatty_config::shared::Hlc { ms: 1, n: 0 };
+        let k = goatty_config::shared::Key::Setting("history.size".into());
+        assert_eq!(format_conflict_value(&goatty_config::shared::Entry::new(&k, Some(5000.into()), hlc, &s)), "5000");
+        assert_eq!(format_conflict_value(&goatty_config::shared::Entry::new(&k, None, hlc, &s)), "default");
+        assert_eq!(format_conflict_value(&goatty_config::shared::Entry::new(&k, Some(true.into()), hlc, &s)), "on");
+        let alias = goatty_config::shared::Entry::new(&k, Some(serde_json::json!({"command": "git status"})), hlc, &s);
+        assert_eq!(format_conflict_value(&alias), "git status");
     }
 }
