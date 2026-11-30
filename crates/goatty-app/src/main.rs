@@ -38,6 +38,7 @@ mod toast;
 mod typing;
 mod ui;
 mod welcome;
+mod window_effects;
 mod workspace;
 
 use anyhow::Result;

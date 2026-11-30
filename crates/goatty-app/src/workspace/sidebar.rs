@@ -96,11 +96,12 @@ impl Workspace {
         self.sidebar(cx).drawn_width(f32::from(window.viewport_size().width) - super::chrome::frame_width(window))
     }
 
-    /// The window's root in the vertical style: a row in the sidebar's
-    /// color that follows a drag of the sidebar's edge.
+    /// The window's root in the vertical style: a row that follows a drag of
+    /// the sidebar's edge. Left uncolored so the panes card can stay
+    /// transparent behind translucent terminals (#377); the sidebar and card
+    /// frame paint `c.bar` around the panes instead.
     pub(super) fn sidebar_frame(&self, root: gpui::Stateful<gpui::Div>, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
         root.flex_row()
-            .bg(Colors::get(cx).bar)
             .on_drag_move(cx.listener(Self::on_sidebar_drag))
             .on_drop(cx.listener(|this, _: &SidebarDrag, _, cx| this.finish_sidebar_drag(cx)))
     }
@@ -155,6 +156,7 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
+            .bg(c.bar)
             .font_family(ui_font)
             .text_color(c.ui.text)
             .on_scroll(cx.listener(Self::on_tabs_scroll));
@@ -542,6 +544,11 @@ impl Workspace {
             .pt(px(MARGIN))
             .pr(px(MARGIN))
             .pb(px(MARGIN))
+            // Paint only the outer MARGIN strips (never behind the panes) so
+            // translucent terminals show through the card (#377).
+            .child(div().absolute().top_0().left_0().right_0().h(px(MARGIN)).bg(c.bar))
+            .child(div().absolute().top_0().bottom_0().right_0().w(px(MARGIN)).bg(c.bar))
+            .child(div().absolute().bottom_0().left_0().right_0().h(px(MARGIN)).bg(c.bar))
             .child(self.render_panes(cx))
             // The corners: see the module docs. The ring reaches left over
             // the sidebar's padding, which is the same color.

@@ -308,6 +308,7 @@ pub fn open_for_host(cx: &mut App, page: Option<Page>, host: String) {
 }
 
 pub fn open_at(cx: &mut App, page: Option<Page>) {
+    crate::window_effects::refresh(cx);
     if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
         && handle
             .update(cx, |view, window, cx| {
@@ -859,6 +860,7 @@ impl SettingsWindow {
             chrome: Default::default(),
             _subs: {
                 subs.extend(crate::workspace::observe_chrome(window, cx));
+                subs.push(cx.observe_global::<crate::window_effects::WindowEffects>(|_, cx| cx.notify()));
                 subs.push(cx.observe_global::<crate::tailnet::TailnetList>(|_, cx| cx.notify()));
                 // An exchange brought news: pick or reconcile the scope, show what changed.
                 subs.push(cx.observe_global::<crate::shared_sync::Shared>(|this, cx| {

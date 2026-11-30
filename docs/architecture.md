@@ -77,7 +77,7 @@ Design and startup sequence: [`managed-zsh.md`](managed-zsh.md). The zsh behavio
 | `toast/` | notifications: per-window stacks, a layer, a history of the last 50 |
 | `ui/` | widgets: controls, text input, color picker, context menu, icons, theme-derived colors, the prompt preview |
 | `snippets/`, `plugin_commands.rs`, `custom_commands.rs`, `typing.rs` | snippets picker, plugin and user commands, and which pane goatty may type a command into |
-| `shell_setup.rs`, `shared_sync.rs`, `shell_sync.rs`, `shell_path.rs`, `welcome.rs`, `pickers.rs`, `close_confirm.rs`, `paste_confirm.rs`, `agent/`, `fonts.rs` | first-run setup and tool installs, the shared shell config (exchanges, membership and trust questions), the push sync for older goattyds, PATH commands, the welcome window, pick-from-list commands, the two confirmation dialogs, coding agents, the bundled Nerd Font |
+| `shell_setup.rs`, `shared_sync.rs`, `shell_sync.rs`, `shell_path.rs`, `welcome.rs`, `window_effects.rs`, `pickers.rs`, `close_confirm.rs`, `paste_confirm.rs`, `agent/`, `fonts.rs` | first-run setup and tool installs, the shared shell config (exchanges, membership and trust questions), the push sync for older goattyds, PATH commands, the welcome window, platform/compositor transparency and blur detection, pick-from-list commands, the two confirmation dialogs, coding agents, the bundled Nerd Font |
 
 View tree: `Workspace` → tab bar (or, vertical, the sidebar beside the panes card) + the active tab's panes (`TerminalView`s, absolutely positioned from `layout::Node::layout`). A `TerminalView` never touches the window directly: it emits `TerminalEvent`s and the workspace decides what they mean.
 

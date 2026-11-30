@@ -49,6 +49,7 @@ pub fn run(initial: Initial, more: Vec<Initial>, initial_links: Vec<Link>) {
         // Before anything can save settings.json without the old sync choices (#313).
         crate::shared_sync::migrate_once();
         AppSettings::init(cx);
+        crate::window_effects::init(cx);
         crate::agent::notify::init(cx);
         crate::workspace::reopen::init(cx);
         links::init_active_writer(cx);
@@ -154,7 +155,8 @@ fn open_terminal_window_with(cx: &mut App, initial: Initial, initial_links: Vec<
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("dev.goatty.goatty".into()),
             titlebar: Some(crate::workspace::titlebar_options(title_bar)),
-            window_background: crate::workspace::background_appearance(&cx.global::<AppSettings>().client.terminal),
+            window_background: crate::window_effects::WindowEffects::current(cx)
+                .background_appearance(&cx.global::<AppSettings>().client.terminal),
             window_decorations: Some(crate::workspace::requested_decorations(title_bar)),
             ..Default::default()
         },
