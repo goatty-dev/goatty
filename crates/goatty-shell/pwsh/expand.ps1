@@ -98,6 +98,7 @@ try {
             [void](_goatty_exp_apply)
         }
         [Microsoft.PowerShell.PSConsoleReadLine]::Insert(' ')
+        if ($global:_goatty_hl_on) { _goatty_hl_refresh }
     } -ErrorAction SilentlyContinue
 
     # Enter is handled by the shared `_goatty_enter_handler` in init.ps1 so
@@ -114,11 +115,13 @@ try {
                 $global:_goatty_exp_undo_before = $null
                 $global:_goatty_exp_undo_after = $null
                 [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $cursor, $restore)
+                if ($global:_goatty_hl_on) { _goatty_hl_refresh }
                 return
             }
         }
         $global:_goatty_exp_undo_before = $null
         $global:_goatty_exp_undo_after = $null
         [Microsoft.PowerShell.PSConsoleReadLine]::BackwardDeleteChar()
+        if ($global:_goatty_hl_on) { _goatty_hl_refresh }
     } -ErrorAction SilentlyContinue
 } catch {}
