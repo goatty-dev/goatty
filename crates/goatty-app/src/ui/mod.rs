@@ -7,6 +7,7 @@ pub mod context_menu;
 pub mod controls;
 pub mod focus;
 pub mod icons;
+pub mod previews;
 pub mod prompt_preview;
 pub mod style;
 pub mod text_input;

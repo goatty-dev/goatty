@@ -9,7 +9,9 @@
 //! chose "Don't ask again" (the host's `goatty-setup --dismiss` marker).
 //! Showing it also tells the host, so the hint in new shells stays quiet.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use goatty_shell::setup::{self, Status, Tool};
 use gpui::{App, AsyncApp, Global};
@@ -58,6 +60,14 @@ impl Progress {
         match self.current() {
             Some((i, name)) => format!("Installing {name}… ({i} of {})", self.tools.len()),
             None => "Installing…".into(),
+        }
+    }
+
+    /// "Installing fzf (2/3)…".
+    pub fn compact_status(&self) -> String {
+        match self.current() {
+            Some((i, name)) => format!("Installing {name} ({i}/{})…", self.tools.len()),
+            None => "Finishing install…".into(),
         }
     }
 }
@@ -163,13 +173,14 @@ fn show_offer(link: HostLink, status: &Status, cx: &mut App) {
     let missing_names: Vec<&str> = missing.iter().map(|t| t.name.as_str()).collect();
     let update_names: Vec<&str> = updates.iter().map(|t| t.name.as_str()).collect();
     let bytes: u64 = tools.iter().map(|t| t.download).sum();
+    let priv_note = if link.is_windows() { "no administrator rights needed" } else { "no sudo" };
     let (title, body, action) = match (missing.is_empty(), updates.is_empty()) {
         (false, true) => {
             let title =
                 if link.is_local() { "Finish setting up your shell".to_string() } else { format!("Set up the shell on {}", link.label()) };
             let verb = if missing.len() == 1 { "isn't" } else { "aren't" };
             let body = format!(
-                "{} {verb} installed yet. goatty can add them: {}, no sudo, nothing outside goatty's folder.",
+                "{} {verb} installed yet. goatty can add them: {}, {priv_note}, nothing outside goatty's folder.",
                 names(&missing_names),
                 setup::size(bytes)
             );
@@ -184,7 +195,7 @@ fn show_offer(link: HostLink, status: &Status, cx: &mut App) {
             let verb = if updates.len() == 1 { "has" } else { "have" };
             let obj = if updates.len() == 1 { "it" } else { "them" };
             let body = format!(
-                "{} {verb} an update in goatty. goatty can update {obj}: {}, no sudo, nothing outside goatty's folder.",
+                "{} {verb} an update in goatty. goatty can update {obj}: {}, {priv_note}, nothing outside goatty's folder.",
                 names(&update_names),
                 setup::size(bytes)
             );
@@ -196,7 +207,7 @@ fn show_offer(link: HostLink, status: &Status, cx: &mut App) {
             let miss_verb = if missing.len() == 1 { "isn't" } else { "aren't" };
             let upd_verb = if updates.len() == 1 { "has" } else { "have" };
             let body = format!(
-                "{} {miss_verb} installed yet, and {} {upd_verb} an update: {}, no sudo, nothing outside goatty's folder.",
+                "{} {miss_verb} installed yet, and {} {upd_verb} an update: {}, {priv_note}, nothing outside goatty's folder.",
                 names(&missing_names),
                 names(&update_names),
                 setup::size(bytes)
@@ -234,6 +245,157 @@ pub fn dismiss(link: HostLink, cx: &mut App) {
     .detach();
 }
 
+fn refresh_if_active(link: &HostLink, cx: &mut App) {
+    if cx.try_global::<crate::settings_window::HostLinkGlobal>().and_then(|g| g.0.as_ref()).is_some_and(|g| g.same(link)) {
+        crate::plugin_commands::refresh(cx);
+        crate::snippets::refresh(cx);
+    }
+}
+
+fn finish_install_toast(link: HostLink, tools: &[Tool], only_updates: bool, p: &Progress) -> Toast {
+    let key = toast_key(&link);
+    let failures = p.failures();
+    let done: Vec<&str> = p.tools.iter().filter(|t| t.2 == Step::Done).map(|t| t.1.as_str()).collect();
+    let past = if only_updates { "Updated" } else { "Installed" };
+    let t = if failures.is_empty() {
+        Toast::success(format!("{past} {}", names(&done)))
+            .body("Your shells reload with them at their next idle prompt; new tabs have them right away.")
+    } else {
+        let retry: Vec<Tool> = tools.iter().filter(|t| p.tools.iter().any(|(id, _, s)| id == &t.id && *s != Step::Done)).cloned().collect();
+        Toast::error(if done.is_empty() {
+            if only_updates { "Couldn't update the tools".to_string() } else { "Couldn't install the tools".to_string() }
+        } else {
+            format!("{past} {}, but not everything", names(&done))
+        })
+        .body(failures.join("\n"))
+        .action("Retry", move |_, cx| start_install(link.clone(), retry.clone(), cx))
+    };
+    t.key(key).action("Diagnostics", |_, cx| settings_window::open_at(cx, Some(Page::Diagnostics)))
+}
+
+struct ManagedInstall {
+    link: HostLink,
+    tools: Vec<Tool>,
+    only_updates: bool,
+    progress: Progress,
+    toast: Option<toast::ToastId>,
+    draining: bool,
+}
+
+/// Background shell-tool install that reports into onboarding and can hand off
+/// progress to a workspace toast if onboarding closes mid-install.
+#[derive(Clone)]
+pub struct InstallTask {
+    state: Rc<RefCell<ManagedInstall>>,
+}
+
+impl InstallTask {
+    /// Start installing `tools` in the background, reporting progress to `on_update`.
+    pub fn start_managed(link: HostLink, tools: Vec<Tool>, cx: &mut App, on_update: impl Fn(&Progress, &mut App) + 'static) -> Self {
+        let only_updates = !tools.is_empty() && tools.iter().all(|t| t.outdated().is_some());
+        let progress = Progress::new(&tools);
+        let state = Rc::new(RefCell::new(ManagedInstall { link, tools, only_updates, progress, toast: None, draining: false }));
+        let task = Self { state: state.clone() };
+        cx.spawn(async move |cx| {
+            loop {
+                let next = cx.update(|cx| {
+                    let next_idx = state.borrow().progress.tools.iter().position(|t| t.2 == Step::Waiting);
+                    let (snap, toast, key, next) = {
+                        let mut s = state.borrow_mut();
+                        let next = match next_idx {
+                            Some(idx) => {
+                                s.progress.tools[idx].2 = Step::Running;
+                                Some((idx, s.link.clone(), s.progress.tools[idx].0.clone()))
+                            }
+                            None => {
+                                s.draining = true;
+                                None
+                            }
+                        };
+                        (s.progress.clone(), s.toast, toast_key(&s.link), next)
+                    };
+                    on_update(&snap, cx);
+                    if let Some(tid) = toast {
+                        toast::update(cx, tid, Toast::loading(snap.status_line()).key(key));
+                    }
+                    next
+                });
+                let Some((idx, link, id)) = next else { break };
+                let result = cx.background_executor().spawn(async move { link.shell(setup::Request::Install { tools: vec![id] }) }).await;
+                let step = match result {
+                    Ok(setup::Reply::Installed(r)) if r.failed == 0 => Step::Done,
+                    Ok(setup::Reply::Installed(r)) => Step::Failed(r.lines.join(" ")),
+                    Ok(other) => Step::Failed(format!("unexpected reply from the host: {other:?}")),
+                    Err(e) => Step::Failed(format!("{e:#}")),
+                };
+                state.borrow_mut().progress.tools[idx].2 = step;
+            }
+            let (link, any_done) = {
+                let s = state.borrow();
+                (s.link.clone(), s.progress.done() > 0)
+            };
+            if any_done && let Err(e) = cx.background_executor().spawn(async move { link.reload_shells() }).await {
+                log::warn!("installed shell tools, but couldn't reload the shells: {e:#}");
+            }
+            cx.update(|cx| {
+                let (link, tools, only_updates, snap, toast) = {
+                    let mut s = state.borrow_mut();
+                    s.progress.finished = true;
+                    (s.link.clone(), s.tools.clone(), s.only_updates, s.progress.clone(), s.toast)
+                };
+                on_update(&snap, cx);
+                if snap.done() > 0 {
+                    refresh_if_active(&link, cx);
+                }
+                if let Some(tid) = toast {
+                    toast::update(cx, tid, finish_install_toast(link, &tools, only_updates, &snap));
+                }
+            });
+        })
+        .detach();
+        task
+    }
+
+    pub fn progress(&self) -> Progress {
+        self.state.borrow().progress.clone()
+    }
+
+    /// Queue extra tools onto an active install before it finishes.
+    /// Returns `false` if the task is already finalizing or finished.
+    pub fn enqueue(&self, extra: Vec<Tool>, cx: &mut App) -> bool {
+        let mut s = self.state.borrow_mut();
+        if s.draining || s.progress.finished {
+            return false;
+        }
+        for t in extra {
+            if !s.progress.tools.iter().any(|(id, _, _)| id == &t.id) {
+                if t.outdated().is_none() {
+                    s.only_updates = false;
+                }
+                s.progress.tools.push((t.id.clone(), t.name.clone(), Step::Waiting));
+                s.tools.push(t);
+            }
+        }
+        if let Some(tid) = s.toast {
+            toast::update(cx, tid, Toast::loading(s.progress.status_line()).key(toast_key(&s.link)));
+        }
+        true
+    }
+
+    /// Hand off ongoing install progress to a workspace toast.
+    pub fn handoff_to_toast(&self, cx: &mut App) {
+        let (link, status, finished, has_toast) = {
+            let s = self.state.borrow();
+            (s.link.clone(), s.progress.status_line(), s.progress.finished, s.toast.is_some())
+        };
+        if finished || has_toast {
+            return;
+        }
+        let tid = toast::show(cx, Toast::loading(status).key(toast_key(&link)));
+        self.state.borrow_mut().toast = Some(tid);
+    }
+}
+
 /// Install `tools` with a toast showing the progress and the result.
 pub fn start_install(link: HostLink, tools: Vec<Tool>, cx: &mut App) {
     let key = toast_key(&link);
@@ -242,42 +404,18 @@ pub fn start_install(link: HostLink, tools: Vec<Tool>, cx: &mut App) {
     let id = toast::show(cx, Toast::loading(progress.status_line()).key(key.clone()));
     cx.spawn(async move |cx| {
         let k = key.clone();
-        let retry_link = link.clone();
         let active_link = link.clone();
-        let p = install(link, progress, cx, move |p, cx| {
+        let p = install(link.clone(), progress, cx, move |p, cx| {
             if !p.finished {
                 toast::update(cx, id, Toast::loading(p.status_line()).key(k.clone()));
             }
         })
         .await;
         cx.update(|cx| {
-            let failures = p.failures();
-            let done: Vec<&str> = p.tools.iter().filter(|t| t.2 == Step::Done).map(|t| t.1.as_str()).collect();
-            if !done.is_empty()
-                && cx
-                    .try_global::<crate::settings_window::HostLinkGlobal>()
-                    .and_then(|g| g.0.as_ref())
-                    .is_some_and(|g| g.same(&active_link))
-            {
-                crate::plugin_commands::refresh(cx);
-                crate::snippets::refresh(cx);
+            if p.done() > 0 {
+                refresh_if_active(&active_link, cx);
             }
-            let past = if only_updates { "Updated" } else { "Installed" };
-            let t = if failures.is_empty() {
-                Toast::success(format!("{past} {}", names(&done)))
-                    .body("Your shells reload with them at their next idle prompt; new tabs have them right away.")
-            } else {
-                let retry: Vec<Tool> =
-                    tools.iter().filter(|t| p.tools.iter().any(|(id, _, s)| id == &t.id && *s != Step::Done)).cloned().collect();
-                Toast::error(if done.is_empty() {
-                    if only_updates { "Couldn't update the tools".to_string() } else { "Couldn't install the tools".to_string() }
-                } else {
-                    format!("{past} {}, but not everything", names(&done))
-                })
-                .body(failures.join("\n"))
-                .action("Retry", move |_, cx| start_install(retry_link.clone(), retry.clone(), cx))
-            };
-            toast::update(cx, id, t.key(key).action("Diagnostics", |_, cx| settings_window::open_at(cx, Some(Page::Diagnostics))));
+            toast::update(cx, id, finish_install_toast(link, &tools, only_updates, &p));
         });
     })
     .detach();
@@ -314,6 +452,7 @@ mod tests {
         p.tools[0].2 = Step::Done;
         p.tools[1].2 = Step::Running;
         assert_eq!(p.status_line(), "Installing B… (2 of 2)");
+        assert_eq!(p.compact_status(), "Installing B (2/2)…");
         p.tools[1].2 = Step::Failed("no network".into());
         assert_eq!((p.done(), p.failures()), (1, vec!["no network".to_string()]));
     }

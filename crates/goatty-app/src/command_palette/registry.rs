@@ -287,7 +287,7 @@ pub fn builtins() -> Vec<Command> {
         ]),
         page("settings.about", "About goatty", Page::About, &["version", "info", "bug report", "license"]),
         page("shell.diagnostics", "Shell diagnostics", Page::Diagnostics, &["doctor", "status", "startup", "slow", "missing", "tools"]),
-        Command::handler("app.welcome", "goatty", "Welcome and setup", |_, cx| crate::welcome::open(cx)).keywords(&[
+        Command::handler("app.welcome", "goatty", "Welcome and setup", crate::welcome::open).keywords(&[
             "first run",
             "onboarding",
             "install tools",
