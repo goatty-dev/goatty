@@ -15,6 +15,7 @@ use crate::ui::controls::{
 };
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
+use crate::ui::previews;
 use crate::ui::style::{Ui, radius, text};
 use crate::ui::text_input::TextInput;
 
@@ -29,10 +30,6 @@ pub(super) fn snap_opacity(v: f32) -> f32 {
 
 /// A run of preview text in one color.
 type Span = (&'static str, Hsla);
-
-/// Theme card outer radius and border width; the preview and name strip round to the difference.
-pub(crate) const THEME_CARD_RADIUS: f32 = 12.;
-pub(crate) const THEME_CARD_BORDER: f32 = 2.;
 
 impl SettingsWindow {
     pub(super) fn appearance(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
@@ -120,84 +117,9 @@ impl SettingsWindow {
     // ---- Theme -------------------------------------------------------------------
 
     fn theme_card(&self, ui: Ui, t: ThemeEntry, selected: bool, tags: Vec<&'static str>, cx: &Context<'_, Self>) -> impl IntoElement {
-        let col = t.colors;
         let id = t.id.clone();
-        let mono = kit::mono(cx);
         let eid: gpui::ElementId = SharedString::from(format!("theme-{}", t.id)).into();
-        let el = div()
-            .id(eid.clone())
-            .role(gpui::Role::RadioButton)
-            .aria_label(SharedString::from(t.name.clone()))
-            .aria_selected(selected)
-            .flex()
-            .flex_col()
-            .rounded(px(THEME_CARD_RADIUS))
-            .overflow_hidden()
-            .border_2()
-            .border_color(if selected { ui.accent } else { ui.divider })
-            .cursor_pointer()
-            .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
-            .child(
-                div()
-                    .relative()
-                    .h(px(52.))
-                    // `overflow_hidden` clips to a rectangle, so the children round their own outer corners.
-                    .rounded_t(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
-                    .bg(c(col.background))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .font_family(mono)
-                    .text_size(px(11.))
-                    .child(
-                        div()
-                            .flex()
-                            .child(div().text_color(c(col.ansi[4])).child("~ "))
-                            .child(div().text_color(c(col.ansi[2])).child("❯ "))
-                            .child(div().text_color(c(col.foreground)).child("ls")),
-                    )
-                    .child(div().flex().gap(px(3.)).children(col.ansi[1..7].iter().map(|x| div().size(px(10.)).rounded_full().bg(c(*x)))))
-                    .when(selected, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(6.))
-                                .right(px(6.))
-                                .size(px(18.))
-                                .rounded_full()
-                                .bg(ui.accent)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(Icon::Check.svg().size(px(12.)).text_color(ui.on_accent)),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(30.))
-                    .px(px(10.))
-                    .rounded_b(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
-                    .bg(ui.card)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(text::SMALL))
-                            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(ui.text)
-                            .child(SharedString::from(t.name.clone())),
-                    )
-                    .children(tags.into_iter().map(|tag| badge(tag, Tone::Neutral, ui).h(px(18.)).px(px(6.)))),
-            )
-            .on_click(cx.listener(move |v, _, _, cx| v.choose_theme(id.clone(), cx)));
-        focus::tab(el, &eid, ui, Ring::Inner, Scroller::Page)
+        previews::theme_card(ui, eid, t, selected, tags, kit::mono(cx), cx.listener(move |v, _, _, cx| v.choose_theme(id.clone(), cx)))
     }
 
     fn theme_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {

@@ -7,10 +7,12 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyView, App, Bounds, Context, DispatchPhase, Div, ElementId, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*, px, relative,
+    Animation, AnimationExt as _, AnyView, App, Bounds, Context, DispatchPhase, Div, ElementId, FontWeight, Hsla, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString, Stateful, Toggled,
+    Transformation, Window, canvas, div, percentage, prelude::*, px, relative,
 };
 
 use super::focus::{self, Ring, Scroller};
@@ -324,6 +326,13 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, ui: Ui) -> Div {
         .child(label.into())
 }
 
+/// An animated loading spinner.
+pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> impl IntoElement {
+    Icon::Loader.svg().size(px(size)).text_color(color).with_animation(id, Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
+        s.with_transformation(Transformation::rotate(percentage(t)))
+    })
+}
+
 /// A thin progress bar: `Some(fraction)` of 0..=1, or `None` while the
 /// total isn't known (a short bar then marks that something is going on).
 pub fn progress_bar(id: impl Into<ElementId>, value: Option<f32>, label: impl Into<SharedString>, ui: Ui) -> Stateful<Div> {
@@ -551,6 +560,10 @@ impl Render for Tooltip {
 
 /// The parts of a keystroke as shown on keycaps: `ctrl-shift--` → Ctrl, Shift, -.
 pub fn key_parts(k: &str) -> Vec<String> {
+    key_parts_for(k, cfg!(target_os = "macos"), cfg!(target_os = "windows"))
+}
+
+fn key_parts_for(k: &str, macos: bool, windows: bool) -> Vec<String> {
     let parts: Vec<&str> = match k.strip_suffix("--") {
         Some(rest) => {
             let mut p: Vec<&str> = rest.split('-').collect();
@@ -564,8 +577,15 @@ pub fn key_parts(k: &str) -> Vec<String> {
         .map(|p| match *p {
             "ctrl" => "Ctrl".to_string(),
             "shift" => "Shift".to_string(),
-            "alt" => "Alt".to_string(),
-            "super" | "cmd" | "platform" => "Super".to_string(),
+            "alt" => if macos { "Option" } else { "Alt" }.to_string(),
+            "super" | "cmd" | "platform" => if macos {
+                "Cmd"
+            } else if windows {
+                "Win"
+            } else {
+                "Super"
+            }
+            .to_string(),
             "pageup" => "PageUp".to_string(),
             "pagedown" => "PageDown".to_string(),
             "escape" => "Esc".to_string(),
@@ -593,6 +613,11 @@ mod tests {
         assert_eq!(pretty_keys("ctrl-shift--"), "Ctrl+Shift+-");
         assert_eq!(pretty_keys("shift-pageup"), "Shift+PageUp");
         assert_eq!(pretty_keys("ctrl-,"), "Ctrl+,");
-        assert_eq!(key_parts("alt-shift-left"), ["Alt", "Shift", "Left"]);
+        assert_eq!(key_parts_for("alt-shift-left", false, false), ["Alt", "Shift", "Left"]);
+        assert_eq!(key_parts_for("alt-shift-left", false, true), ["Alt", "Shift", "Left"]);
+        assert_eq!(key_parts_for("alt-shift-left", true, false), ["Option", "Shift", "Left"]);
+        assert_eq!(key_parts_for("super-c", false, false), ["Super", "C"]);
+        assert_eq!(key_parts_for("super-c", false, true), ["Win", "C"]);
+        assert_eq!(key_parts_for("cmd-=", true, false), ["Cmd", "="]);
     }
 }

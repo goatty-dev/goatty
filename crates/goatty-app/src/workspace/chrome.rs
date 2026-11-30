@@ -24,8 +24,8 @@
 //!   corners, and resize borders automatically when `appears_transparent` is
 //!   set on `TitlebarOptions`.
 //!
-//! The settings and welcome windows get the same ([`secondary_window`]): a
-//! slim header with their title and the window buttons, in the same frame on
+//! The settings window gets the same ([`secondary_window`]): a
+//! slim header with its title and the window buttons, in the same frame on
 //! Linux, and with the caption buttons on Windows. On macOS the system draws
 //! theirs.
 //!
@@ -88,7 +88,7 @@ fn titlebar_options_for(title_bar: TitleBar, windows: bool) -> TitlebarOptions {
     TitlebarOptions { title: Some("goatty".into()), appears_transparent: windows && title_bar == TitleBar::Goatty, ..Default::default() }
 }
 
-/// Options for a secondary window (settings, welcome): the decorations
+/// Options for a secondary window (settings): the decorations
 /// `window.title_bar` asks for. On macOS the system draws its title bar; on
 /// Windows, [`secondary_window`] draws one when `window.title_bar` is
 /// `goatty`; on Linux, where the desktop leaves that to goatty.
@@ -287,7 +287,7 @@ pub(super) fn round_top<E: Styled>(el: E, window: &Window) -> E {
 }
 
 /// What goatty's title bar and frame keep between frames, in any window
-/// that draws them (the terminal window, the settings and welcome windows).
+/// that draws them (the terminal window and the settings window).
 #[derive(Default)]
 pub(crate) struct ChromeState {
     /// The left button went down on the title bar's empty space: the next
@@ -368,7 +368,7 @@ pub(crate) fn title_bar_area<V: Chromed>(
         })
 }
 
-/// A secondary window's (settings, welcome) decorations when goatty draws
+/// A secondary window's (settings) decorations when goatty draws
 /// them: a slim header with `title` and the window buttons above `content`,
 /// in goatty's frame. `content` as is when the desktop decorates the window.
 pub(crate) fn secondary_window<V: Chromed>(
@@ -429,7 +429,13 @@ impl Workspace {
     /// buttons around the active tab's title.
     pub(super) fn render_title_header(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let c = Colors::get(cx);
-        let title = self.active_tab().map(|t| self.tab_label(t, cx)).unwrap_or_default();
+        let onboarding = self.welcome.is_some();
+        let title = if onboarding {
+            crate::welcome::TITLE.to_string()
+        } else {
+            self.active_tab().map(|t| self.tab_label(t, cx)).unwrap_or_default()
+        };
+        let bg = if onboarding { c.ui.bg } else { c.bar };
         let win_bar = self.windows_custom_title_bar;
         let area = div()
             .id("title-header-drag")
@@ -450,7 +456,7 @@ impl Workspace {
             .w_full()
             .h(px(HEADER_HEIGHT))
             .flex()
-            .bg(c.bar)
+            .bg(bg)
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .children(window_buttons(Side::Left, 22., win_bar, c, window, cx))
             .child(area)

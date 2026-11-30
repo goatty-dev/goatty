@@ -1,47 +1,43 @@
-//! The welcome window: goatty's first-run setup (#40). Three short steps,
-//! only what matters on day one; everything else has good defaults and
-//! lives in the settings window:
+//! First-run onboarding and setup, embedded inside [`crate::workspace::Workspace`].
 //!
-//! 1. **Look**: a theme (or follow the desktop's light/dark) and the text size.
-//! 2. **Shell**: goatty's built-in tools on the window's host, preselected
-//!    when missing, installed with progress (no sudo, pinned checksums),
-//!    whether to import the PATH folders and variables the user's own
-//!    `.zshrc`/`.bashrc` sets up (on by default; shown when they have one,
-//!    with what it brings), whether to use goatty's shell in every terminal
-//!    (off by default; the exact line and file are shown, so the switch is
-//!    the consent), and the prompt style.
-//! 3. **Ready**: the few shortcuts worth knowing, links onward.
+//! Four cohesive steps in causal order:
+//! 1. **Welcome**: fast orientation while `goattyd` and host probing warm up in the background.
+//! 2. **Shell**: OS-aware managed shell tools (with optional disclosure) and dotfile import;
+//!    clicking "Install & continue" runs downloads in the background and advances immediately.
+//! 3. **Look & Feel**: unified live terminal preview above Theme, Prompt style, Tab style,
+//!    and Text size, plus a non-blocking footer install status pill.
+//! 4. **Ready**: personalized summary and the high-leverage shortcuts worth knowing on day one.
 //!
-//! It opens by itself once, on the very first start (no client settings
-//! file and no "shown" marker in goatty's state directory), as a dialog
-//! in front of the terminal window, and again from the command palette
-//! ("Welcome and setup"). While it's open, a tab connecting doesn't show the
-//! install toast (`crate::shell_setup`): this window asks instead.
+//! Re-openable anytime via Command Palette → "Welcome and setup" without disturbing open tabs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+use std::time::Duration;
 
-use goatty_config::{HostSettings, PromptStyle, ThemeEntry, store};
-use goatty_shell::setup::{self, Status, ToolLocation};
+use goatty_config::{HostSettings, PromptStyle, TabStyle, ThemeEntry, store};
+use goatty_shell::setup::{self, Status, Tool, ToolLocation};
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, ElementId, FocusHandle, Focusable, FontWeight, Global, IntoElement, KeyBinding,
-    ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, actions, canvas, div, prelude::*, px, rgb, size,
+    AnyElement, App, ClipboardItem, Context, ElementId, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global, IntoElement,
+    KeyBinding, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, Window, actions, canvas, div,
+    prelude::*, px,
 };
 
 use crate::settings::AppSettings;
-// The settings window's building blocks, so this window looks the same.
 use crate::settings_window::kit::{self, choice_card as choice, row as settings_row, section as settings_section};
-use crate::settings_window::{self, HostLink, HostLinkGlobal, Page};
-use crate::settings_window::{THEME_CARD_BORDER, THEME_CARD_RADIUS};
-use crate::shell_setup::{self, Progress};
+use crate::settings_window::{self, HostLink, HostLinkGlobal, Page, ThemeTarget};
+use crate::shell_setup::{self, InstallTask, Progress};
 use crate::ui::brand;
-use crate::ui::controls::{ButtonKind, Tone, badge, banner, button, button_with, keycaps, stepper, toggle};
+use crate::ui::controls::{
+    ButtonKind, Tone, badge, banner, button, button_with, keycaps, pretty_keys, segmented, spinner, stepper, toggle,
+};
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
+use crate::ui::previews;
 use crate::ui::style::{Ui, radius, text};
 
 const CONTEXT: &str = "Welcome";
-const TITLE: &str = "Welcome to goatty";
+pub const TITLE: &str = "Welcome to goatty";
+const POWERSHELL_7_WINGET: &str = "winget install Microsoft.PowerShell";
 
 actions!(welcome, [CloseWelcome, FocusNext, FocusPrev]);
 
@@ -55,171 +51,130 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
-struct OpenWindow(Option<WindowHandle<Welcome>>);
-
-impl Global for OpenWindow {}
-
-/// Set between deciding this is the first run and opening the window, so
-/// the terminal window's tab (which connects first) doesn't offer the
-/// setup in a toast as well.
-struct FirstRun;
-
-impl Global for FirstRun {}
-
-/// The welcome window is open (or about to open on the first run).
-pub fn is_open(cx: &App) -> bool {
-    cx.has_global::<FirstRun>() || cx.try_global::<OpenWindow>().and_then(|w| w.0).is_some_and(|h| h.read(cx).is_ok())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WelcomeEvent {
+    Done,
+    OpenSettings(Option<Page>),
 }
 
-/// Before the first terminal window opens: is this the very first start?
-/// Then [`open_if_first_run`] opens the welcome window. Someone who already
-/// has a settings file isn't new; either way it's decided only once (a
-/// marker in goatty's state directory).
-pub fn check_first_run(cx: &mut App) {
+/// Active embedded `Welcome` entity ids, checked by `shell_setup::offer`
+/// without borrowing any `Workspace` entity.
+#[derive(Default)]
+struct ActiveWelcomes(HashSet<EntityId>);
+
+impl Global for ActiveWelcomes {}
+
+/// Onboarding is currently open inside a window.
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<ActiveWelcomes>().is_some_and(|w| !w.0.is_empty())
+}
+
+/// Should this launch open first-run onboarding? Does not write the marker yet:
+/// the owning [`Workspace`] writes [`mark_shown`] when onboarding finishes, is
+/// skipped, or its window closes, so explicit CLI overrides defer onboarding to
+/// the next plain launch.
+pub fn should_show_first_run(allow_auto: bool) -> bool {
+    let marker = goatty_config::welcome_marker();
+    let client = goatty_config::client_file();
+    let show = should_show_first_run_with(allow_auto, marker.as_deref(), client.as_deref());
+    if allow_auto && !show && marker.as_deref().is_some_and(|m| !m.exists()) && client.as_deref().is_some_and(Path::exists) {
+        mark_shown();
+    }
+    show
+}
+
+fn should_show_first_run_with(allow_auto: bool, marker: Option<&Path>, client_file: Option<&Path>) -> bool {
+    if !allow_auto {
+        return false;
+    }
+    let Some(marker) = marker else { return false };
+    if marker.exists() {
+        return false;
+    }
+    client_file.is_none_or(|f| !f.exists())
+}
+
+/// Record that first-run onboarding was shown (or dismissed).
+pub fn mark_shown() {
     let Some(marker) = goatty_config::welcome_marker() else { return };
     if marker.exists() {
         return;
     }
-    let new = goatty_config::client_file().is_none_or(|f| !f.exists());
     if let Err(e) = marker.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&marker, "")) {
-        // Without the marker it would open on every start: don't open it.
-        log::warn!("couldn't write {}: {e}; not showing the welcome window", marker.display());
+        log::warn!("couldn't write {}: {e}", marker.display());
+    }
+}
+
+/// Open onboarding inside the active workspace window (from Command Palette).
+pub fn open(window: &mut Window, cx: &mut App) {
+    if let Some(Some(ws)) = window.root::<crate::workspace::Workspace>() {
+        ws.update(cx, |ws, cx| ws.open_welcome(false, window, cx));
         return;
     }
-    if new {
-        cx.set_global(FirstRun);
-    }
-}
-
-/// Waiting for the terminal window to become active, to open the welcome
-/// window attached to it.
-struct WaitForTerminal {
-    _activation: Subscription,
-}
-
-impl Global for WaitForTerminal {}
-
-/// How long to wait for the terminal window to become active before the
-/// welcome window opens on its own.
-const ACTIVATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// After the terminal window opened: show the welcome window on the first
-/// run, as a dialog attached to the terminal window and in front of it
-/// until it's closed (#351). The desktop parents a dialog to the focused
-/// window, so this waits until the terminal window is active.
-pub fn open_if_first_run(cx: &mut App) {
-    if !cx.has_global::<FirstRun>() {
-        return;
-    }
-    let terminal = cx.windows().into_iter().find_map(|w| w.downcast::<crate::workspace::Workspace>());
-    let waiting = terminal.and_then(|t| {
-        t.update(cx, |_, window, cx| {
-            (!window.is_window_active()).then(|| {
-                cx.observe_window_activation(window, |_, window, cx| {
-                    if window.is_window_active() {
-                        cx.defer(open_first_run);
-                    }
-                })
-            })
-        })
-        .ok()
-        .flatten()
-    });
-    let Some(waiting) = waiting else {
-        open_first_run(cx);
-        return;
-    };
-    cx.set_global(WaitForTerminal { _activation: waiting });
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(ACTIVATION_TIMEOUT).await;
-        cx.update(open_first_run);
-    })
-    .detach();
-}
-
-fn open_first_run(cx: &mut App) {
-    if cx.has_global::<WaitForTerminal>() {
-        cx.remove_global::<WaitForTerminal>();
-    }
-    if cx.has_global::<FirstRun>() {
-        // macOS shows a dialog as a sheet inside its parent: too small for this.
-        open_as(cx, if cfg!(target_os = "macos") { WindowKind::Normal } else { WindowKind::Dialog });
-        cx.remove_global::<FirstRun>();
-    }
-}
-
-/// Open the welcome window at its first step, or bring it to the front.
-pub fn open(cx: &mut App) {
-    open_as(cx, WindowKind::Normal);
-}
-
-fn open_as(cx: &mut App, kind: WindowKind) {
-    if let Some(h) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
-        && h.update(cx, |_, window, _| window.activate_window()).is_ok()
-    {
-        return;
-    }
-    let bounds = Bounds::centered(None, size(px(780.), px(660.)), cx);
-    let opened = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(640.), px(540.))),
-            kind,
-            ..crate::workspace::secondary_window_options(TITLE, cx)
-        },
-        |window, cx| {
-            window.set_window_title(TITLE);
-            cx.new(|cx| Welcome::new(window, cx))
-        },
-    );
-    match opened {
-        Ok(h) => cx.set_global(OpenWindow(Some(h))),
-        Err(e) => log::error!("couldn't open the welcome window: {e:#}"),
+    if let Some(handle) = cx.try_global::<crate::hosts::LastWorkspace>().map(|w| w.0) {
+        let _ = handle.update(cx, |root, window, cx| {
+            if let Ok(ws) = root.downcast::<crate::workspace::Workspace>() {
+                ws.update(cx, |ws, cx| ws.open_welcome(false, window, cx));
+                window.activate_window();
+            }
+        });
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
-    Look,
+    Welcome,
     Shell,
+    LookAndFeel,
     Ready,
 }
 
 impl Step {
-    const ALL: [Step; 3] = [Step::Look, Step::Shell, Step::Ready];
+    const ALL: [Step; 4] = [Step::Welcome, Step::Shell, Step::LookAndFeel, Step::Ready];
 
     fn label(self) -> &'static str {
         match self {
-            Step::Look => "Look",
+            Step::Welcome => "Welcome",
             Step::Shell => "Shell",
+            Step::LookAndFeel => "Look & Feel",
             Step::Ready => "Ready",
         }
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StarshipState {
+    Available { installing: bool },
+    Skipped { tool: Option<Tool> },
+    Unavailable(String),
+}
+
 pub struct Welcome {
+    id: EntityId,
     focus: FocusHandle,
     /// The page's scroll area: a control reached with Tab scrolls into view.
     scroll: ScrollHandle,
     /// No dropdowns here, but the focus pool wants one.
     menu_scroll: ScrollHandle,
     step: Step,
-    /// The host whose shell step 2 sets up (the terminal window's).
+    /// The host whose shell Step 2 & Step 3 configure.
     link: Option<HostLink>,
     status: Option<Status>,
     loading: bool,
     error: Option<String>,
-    /// Tools to install (ids); starts as what's missing.
+    /// Tools selected to install or update (ids); starts as missing defaults + updates.
     chosen: BTreeSet<String>,
+    /// Whether the per-tool toggles disclosure on Step 2 is expanded.
+    customize_tools: bool,
     progress: Option<Progress>,
-    /// The host's settings, for the prompt style.
+    install_task: Option<InstallTask>,
+    /// The host's settings, for prompt style and dotfile import.
     host: Option<HostSettings>,
-    /// Saving the host settings this window changes (prompt style, import),
+    /// Saving the host settings this view changes (prompt style, import),
     /// one save at a time; `save_again`: changed meanwhile, save once more.
     saving: bool,
     save_again: bool,
-    /// The values the host has (loaded, or saved last), to go back to when
-    /// a save fails.
+    /// The values the host has (loaded, or saved last), to revert when a save fails.
     committed: Option<(PromptStyle, bool)>,
     prompt_error: Option<String>,
     /// What importing the user's shell setup would bring (`None`: not asked yet).
@@ -227,22 +182,15 @@ pub struct Welcome {
     /// The host runs the user's shell to see what it sets up.
     import_checking: bool,
     import_error: Option<String>,
-    /// goatty's shell in every terminal: the line in the host's `.zshenv`.
-    everywhere: Option<goatty_shell::everywhere::Status>,
-    everywhere_busy: bool,
-    everywhere_error: Option<String>,
-    /// The lines were copied (the Copy button shows a check).
-    everywhere_copied: bool,
-    /// goatty's title bar and frame, when it draws them (GNOME).
-    chrome: crate::workspace::ChromeState,
+    /// Visual feedback after copying the PowerShell 7 winget command.
+    ps7_copied: bool,
+    /// Which theme slot is being edited when `theme.follow_system` is enabled.
+    theme_target: ThemeTarget,
+    closed: bool,
     _subs: Vec<Subscription>,
 }
 
-impl crate::workspace::Chromed for Welcome {
-    fn chrome(&mut self) -> &mut crate::workspace::ChromeState {
-        &mut self.chrome
-    }
-}
+impl EventEmitter<WelcomeEvent> for Welcome {}
 
 impl Focusable for Welcome {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -251,34 +199,52 @@ impl Focusable for Welcome {
 }
 
 impl Welcome {
-    fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let id = cx.entity_id();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut subs = crate::workspace::observe_chrome(window, cx);
-        subs.extend([
+        focus::autofocus("welcome-next".into());
+        cx.default_global::<ActiveWelcomes>().0.insert(id);
+
+        let app = cx.global::<AppSettings>();
+        let theme_target = if app.file.value.theme.follow_system {
+            if app.system_dark { ThemeTarget::Dark } else { ThemeTarget::Light }
+        } else {
+            ThemeTarget::Fixed
+        };
+
+        let link = cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.clone());
+        let subs = vec![
             cx.observe_global::<AppSettings>(|_, cx| cx.notify()),
-            // The terminal window connects after this opens: pick its host up.
+            // Start prefetching host shell status & settings as soon as the host connects,
+            // even while the user is still reading Step 1.
             cx.observe_global::<HostLinkGlobal>(|this, cx| {
                 if this.link.is_none() {
                     this.link = cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.clone());
-                    if this.link.is_some() && this.step == Step::Shell {
+                    if this.link.is_some() && this.status.is_none() && !this.loading {
                         this.load(cx);
                     }
                     cx.notify();
                 }
             }),
-        ]);
-        Self {
+            cx.on_release(|this: &mut Self, cx| {
+                this.on_close(cx);
+            }),
+        ];
+        let mut this = Self {
+            id,
             focus,
             scroll: ScrollHandle::new(),
             menu_scroll: ScrollHandle::new(),
-            step: Step::Look,
-            link: cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.clone()),
+            step: Step::Welcome,
+            link,
             status: None,
             loading: false,
             error: None,
             chosen: BTreeSet::new(),
+            customize_tools: false,
             progress: None,
+            install_task: None,
             host: None,
             saving: false,
             save_again: false,
@@ -287,17 +253,34 @@ impl Welcome {
             import: None,
             import_checking: false,
             import_error: None,
-            everywhere: None,
-            everywhere_busy: false,
-            everywhere_error: None,
-            everywhere_copied: false,
-            chrome: Default::default(),
+            ps7_copied: false,
+            theme_target,
+            closed: false,
             _subs: subs,
+        };
+        if this.link.is_some() {
+            this.load(cx);
+        }
+        this
+    }
+
+    /// Clean up global registration and hand off any running background install
+    /// to the workspace progress toast.
+    pub fn on_close(&mut self, cx: &mut App) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        if cx.has_global::<ActiveWelcomes>() {
+            cx.global_mut::<ActiveWelcomes>().0.remove(&self.id);
+        }
+        if let Some(task) = self.install_task.take() {
+            task.handoff_to_toast(cx);
         }
     }
 
-    fn close(&mut self, _: &CloseWelcome, window: &mut Window, _cx: &mut Context<'_, Self>) {
-        window.remove_window();
+    fn close(&mut self, _: &CloseWelcome, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.emit(WelcomeEvent::Done);
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -308,20 +291,54 @@ impl Welcome {
         window.focus_prev(cx);
     }
 
-    fn go(&mut self, step: Step, cx: &mut Context<'_, Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.focus.is_focused(window) && ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified() {
+            cx.stop_propagation();
+            self.primary_action(window, cx);
+        }
+    }
+
+    fn primary_action(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match self.step {
+            Step::Welcome => self.go(Step::Shell, window, cx),
+            Step::Shell => {
+                let selected = self.selected_tools();
+                if !selected.is_empty() && !self.installing() && self.status.as_ref().is_some_and(|s| s.managed) {
+                    self.start_install(selected, cx);
+                }
+                self.go(Step::LookAndFeel, window, cx);
+            }
+            Step::LookAndFeel => self.go(Step::Ready, window, cx),
+            Step::Ready => cx.emit(WelcomeEvent::Done),
+        }
+    }
+
+    fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.step == step {
+            return;
+        }
         self.step = step;
-        if step == Step::Shell && self.status.is_none() && !self.loading {
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        if step == Step::Shell && self.status.is_none() && !self.loading && self.link.is_some() {
             self.load(cx);
+        }
+        match step {
+            Step::Welcome | Step::Ready => {
+                focus::hand_over(&self.focus, focus::Handover::Control("welcome-next".into()), window, cx);
+            }
+            Step::Shell | Step::LookAndFeel => {
+                window.focus(&self.focus, cx);
+            }
         }
         cx.notify();
     }
 
-    /// Ask the host what its shell has (and its settings, for the prompt).
+    /// Probe the host's shell setup, tools, and settings.
     fn load(&mut self, cx: &mut Context<'_, Self>) {
         let Some(link) = self.link.clone() else { return };
         self.loading = true;
         self.error = None;
-        // This window asks: no toast for the same host later in this run.
+        // Onboarding handles setup for this host: suppress the duplicate install toast.
         shell_setup::mark_asked(&link, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -330,7 +347,7 @@ impl Welcome {
                 .spawn(async move {
                     let status = link.shell_status()?;
                     if status.should_offer() && !status.offered {
-                        // The hint in new shells stays quiet: this window asks.
+                        // Keep the in-shell missing-tools hint quiet while onboarding asks.
                         if let Err(e) = link.shell(setup::Request::Offered) {
                             log::warn!("couldn't tell the host the setup was offered: {e:#}");
                         }
@@ -350,7 +367,6 @@ impl Welcome {
                         v.host = host;
                         if managed {
                             v.load_import(cx);
-                            v.everywhere(goatty_shell::everywhere::Action::Status, cx);
                         }
                     }
                     Err(e) => v.error = Some(format!("{e:#}")),
@@ -361,8 +377,8 @@ impl Welcome {
         .detach();
     }
 
-    /// What the user's own startup files set up: asked first, then (when
-    /// nothing was checked yet) the host runs their shell once to find out.
+    /// Ask what the user's own startup files set up; if nothing was harvested yet,
+    /// run their login shell once off the UI thread.
     fn load_import(&mut self, cx: &mut Context<'_, Self>) {
         let Some(link) = self.link.clone() else { return };
         self.import_checking = true;
@@ -380,7 +396,7 @@ impl Welcome {
                 let status = cx.background_executor().spawn(async move { link.import_status(true) }).await;
                 let _ = this.update(cx, |v, cx| {
                     if let Ok(mut s) = status {
-                        // A choice made while the check ran is newer than what it read.
+                        // Keep a toggle choice made while the harvest ran.
                         if let Some(old) = &v.import {
                             s.enabled = old.enabled;
                         }
@@ -394,157 +410,23 @@ impl Welcome {
         .detach();
     }
 
-    /// Ask the host about the line in its `.zshenv`, or add or remove it.
-    fn everywhere(&mut self, action: goatty_shell::everywhere::Action, cx: &mut Context<'_, Self>) {
-        let Some(link) = self.link.clone() else { return };
-        if self.everywhere_busy {
-            return;
-        }
-        self.everywhere_busy = true;
-        // A status check after a failed change keeps its error on screen.
-        if action != goatty_shell::everywhere::Action::Status {
-            self.everywhere_error = None;
-        }
-        // The files shown with the switch: nothing is written when they're others now.
-        let shown = self.everywhere.as_ref().map(|s| s.files.clone()).filter(|_| action == goatty_shell::everywhere::Action::On);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { link.everywhere(action, shown) }).await;
-            let _ = this.update(cx, |v, cx| {
-                v.everywhere_busy = false;
-                match result {
-                    Ok(s) => v.everywhere = Some(s),
-                    // An older goattyd: no question about it.
-                    Err(e) if action == goatty_shell::everywhere::Action::Status => log::info!("every terminal: {e:#}"),
-                    Err(e) => {
-                        v.everywhere_error = Some(format!("{e:#}"));
-                        // Show what the host has now (the files may have changed).
-                        v.everywhere(goatty_shell::everywhere::Action::Status, cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// "Use goatty's shell in every terminal", with the exact lines and
-    /// files shown with the switch: turning it on is the consent.
-    fn everywhere_section(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
-        use goatty_shell::everywhere::{Action, State};
-        use settings_window::everywhere::{LABEL, code_lines, error_lines, starts, warning_line};
-        let s = self.everywhere.as_ref()?;
-        let on = s.state == State::On;
-        let busy = self.everywhere_busy;
-        let row = settings_row(ui, LABEL);
-        let mut notes: Vec<String> = s.warnings.clone();
-        let row = match (&s.state, &s.unavailable) {
-            (State::Changed, _) => {
-                let at = s.changed.first().map_or_else(|| s.files_text(), ToString::to_string);
-                notes.extend(s.changed.iter().skip(1).map(|c| format!("Also edited by hand: {c}")));
-                row.desc(format!("A goatty line was edited by hand ({at}). Remove or fix it in the file, then check again")).control(
-                    button_with(
-                        "welcome-everywhere-check",
-                        Some(Icon::Refresh),
-                        "Check again",
-                        ButtonKind::Ghost,
-                        ui,
-                        self.act(cx, |v, cx| v.everywhere(Action::Status, cx)),
-                    ),
-                )
-            }
-            (State::Off, Some(why)) => {
-                row.desc(why.clone()).disabled(true).control(toggle("welcome-everywhere", false, ui, |_, _| {}).aria_label(LABEL))
-            }
-            (state, _) => {
-                let windows = self.link.as_ref().map_or(cfg!(windows), HostLink::is_windows);
-                let shell_name = crate::shell_path::managed_shell_name(windows);
-                if on {
-                    notes.extend(s.changed.iter().map(|c| format!("Also a goatty line edited by hand: {c}")));
-                }
-                let desc = if *state == State::On {
-                    format!("{} {} goatty's shell in every new interactive {shell_name}", s.files_text(), starts(s))
-                } else if windows {
-                    "VS Code and other editors, Windows Terminal and SSH logins get this shell too".to_owned()
-                } else {
-                    "VS Code and other editors, other terminals, tmux and SSH logins get this shell too".to_owned()
-                };
-                let copied = self.everywhere_copied;
-                let lines = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(format!(
-                        "{} {}:",
-                        if on { "goatty added these lines to the end of" } else { "Turning it on adds these lines to the end of" },
-                        s.files_text()
-                    ))))
-                    .child(code_lines(
-                        ui,
-                        "welcome-everywhere-lines",
-                        crate_mono(cx),
-                        &s.lines,
-                        copied,
-                        self.act(cx, |v, cx| {
-                            v.everywhere_copied = true;
-                            cx.notify();
-                        }),
-                    ));
-                row.desc(desc)
-                    .disabled(busy)
-                    .control(
-                        toggle(
-                            "welcome-everywhere",
-                            on,
-                            ui,
-                            self.act(cx, move |v, cx| v.everywhere(if on { Action::Off } else { Action::On }, cx)),
-                        )
-                        .aria_label(LABEL),
-                    )
-                    .below(lines)
-            }
-        };
-        // Warnings and errors outside the row, so a disabled row doesn't fade them.
-        let mut extra =
-            div().flex().flex_col().gap(px(6.)).px(px(16.)).pb(px(12.)).children(notes.iter().map(|w| warning_line(ui, w.clone())));
-        if let Some(e) = &self.everywhere_error {
-            extra = extra.child(banner(ui, Tone::Danger, format!("Couldn't update {}", s.files_text()), error_lines(e, s)));
-        }
-        let mut sec = settings_section(ui, "Every terminal").child(row);
-        if !notes.is_empty() || self.everywhere_error.is_some() {
-            sec = sec.child(extra);
-        }
-        let windows = self.link.as_ref().map_or(cfg!(windows), HostLink::is_windows);
-        let user_rc = self.host.as_ref().is_some_and(|h| h.shell.zsh.user_rc);
-        let import = self.import.as_ref().map_or_else(|| self.host.as_ref().is_none_or(|h| h.shell.import.enabled), |i| i.enabled);
-        let rc = if windows {
-            "Your PowerShell profile stays yours; goatty loads at its end."
-        } else {
-            match (user_rc, import) {
-                (true, _) => "Your ~/.zshrc runs guarded there, as in goatty's tabs.",
-                (false, true) => "Your ~/.zshrc won't run there (its PATH folders and variables still come along).",
-                (false, false) => "Your ~/.zshrc won't run there, and with the import off its PATH folders and variables stay out too.",
-            }
-        };
-        let icons = match self.host.as_ref().map(|h| h.prompt.elsewhere()) {
-            Some(goatty_config::IconsElsewhere::Auto) => " Prompt icons show where the terminal has a Nerd Font, text elsewhere.",
-            Some(goatty_config::IconsElsewhere::Never) => " Prompt icons fall back to text there.",
-            _ => "",
-        };
-        Some(sec.footer(format!("{rc}{icons} Change it any time under Settings → Shell.")))
-    }
-
-    /// Turn the import on or off on the host.
     fn set_import(&mut self, on: bool, cx: &mut Context<'_, Self>) {
         let Some(s) = self.import.as_mut() else { return };
         s.enabled = on;
         self.save(cx);
     }
 
-    /// Save the prompt style and the import choice shown here to the host
-    /// (a new generation; running shells reload). Both go in one
-    /// read-modify-write, one save at a time, so quick changes to either
-    /// don't undo each other.
+    fn set_prompt(&mut self, style: PromptStyle, cx: &mut Context<'_, Self>) {
+        let Some(host) = self.host.as_mut() else { return };
+        if host.prompt.style == style {
+            return;
+        }
+        host.prompt.style = style;
+        self.save(cx);
+    }
+
+    /// Save `prompt.style` and `shell.import.enabled` to the host in one serialized
+    /// read-modify-write so quick edits to either don't clobber each other.
     fn save(&mut self, cx: &mut Context<'_, Self>) {
         if self.saving {
             self.save_again = true;
@@ -561,7 +443,6 @@ impl Welcome {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    // Edit what the host has now, keeping keys this build doesn't know.
                     let loaded = store::parse::<HostSettings>(&link.get()?.json);
                     let mut value = loaded.value;
                     if let Some(style) = style {
@@ -572,7 +453,6 @@ impl Welcome {
                     }
                     let committed = (value.prompt.style, value.shell.import.enabled);
                     let applied = link.set(store::to_json(&value, &loaded.unknown), true)?;
-                    // Saved: a shell reload that fails doesn't undo it.
                     let reload = if applied.applied && !applied.diff.is_empty() { link.reload_shells().err() } else { None };
                     anyhow::Ok((committed, reload))
                 })
@@ -592,7 +472,6 @@ impl Welcome {
                         let e = format!("{e:#}");
                         v.prompt_error = Some(e.clone());
                         v.import_error = Some(e);
-                        // Show what the host has.
                         if let Some((style, on)) = v.committed {
                             if let Some(h) = v.host.as_mut() {
                                 h.prompt.style = style;
@@ -612,98 +491,94 @@ impl Welcome {
         .detach();
     }
 
-    /// The question about the user's own startup files, when they have some.
-    fn import_section(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
-        let s = self.import.as_ref()?;
-        s.source.as_ref()?;
-        let found: Vec<&str> = s.files.iter().filter(|f| f.exists).map(|f| f.path.as_str()).collect();
-        let main = *found.iter().find(|f| f.ends_with("rc")).or(found.last())?;
-        let desc = match (&s.harvest, &s.failure) {
-            (Some(h), _) => {
-                let mut parts = Vec::new();
-                let path = h.added_path().len();
-                if path > 0 {
-                    parts.push(format!("{path} PATH {}", if path == 1 { "folder" } else { "folders" }));
-                }
-                let n = h.vars.len();
-                if n > 0 {
-                    let word = if n == 1 { "variable" } else { "variables" };
-                    parts.push(match h.vars.iter().find(|v| v.name == "EDITOR") {
-                        Some(e) => format!("{n} {word} (EDITOR={})", e.value),
-                        None => format!("{n} {word}"),
-                    });
-                }
-                if parts.is_empty() {
-                    "It sets nothing up that goatty's shell doesn't have already".to_string()
-                } else {
-                    format!("Brings {} into goatty's shell", shell_setup::names(&parts.iter().map(String::as_str).collect::<Vec<_>>()))
-                }
-            }
-            (None, Some(f)) => format!("Couldn't check it: {}", f.message),
-            (None, None) if self.import_checking => "Checking what it sets up…".to_string(),
-            (None, None) => "The PATH folders and variables it sets up".to_string(),
-        };
-        let on = s.enabled;
-        let mut sec = settings_section(ui, "Your dotfiles").desc(format!("goatty found {}", found.join(", "))).child(
-            settings_row(ui, format!("Use what {main} sets up")).desc(desc).control(toggle(
-                "welcome-import",
-                on,
-                ui,
-                self.act(cx, move |v, cx| v.set_import(!on, cx)),
-            )),
-        );
-        sec = match &self.import_error {
-            Some(e) if e.starts_with("Saved") => sec.footer(e.clone()),
-            Some(e) => sec.footer(format!("Couldn't change it: {e}")),
-            None => {
-                let own = s.harvest.as_ref().map_or(0, |h| h.aliases.iter().filter(|a| a.own).count());
-                sec.footer(if own > 0 {
-                    format!("Your prompt and plugin frameworks in it stay out of goatty's shell. Your {own} aliases: copy them under Settings → Aliases.")
-                } else {
-                    "Your prompt and plugin frameworks in it stay out of goatty's shell. Change it later under Settings → Dotfiles.".to_string()
-                })
-            }
-        };
-        Some(sec)
+    fn selected_tools(&self) -> Vec<Tool> {
+        let Some(status) = &self.status else { return Vec::new() };
+        status.tools.iter().filter(|t| self.chosen.contains(&t.id) && (t.installable() || t.updatable())).cloned().collect()
     }
 
-    fn install(&mut self, cx: &mut Context<'_, Self>) {
-        let (Some(link), Some(status)) = (self.link.clone(), self.status.as_ref()) else { return };
-        let progress = Progress::new(status.tools.iter().filter(|t| self.chosen.contains(&t.id)));
-        self.progress = Some(progress.clone());
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let weak = this.clone();
-            let report = move |p: &Progress, cx: &mut App| {
-                let _ = weak.update(cx, |v, cx| {
-                    v.progress = Some(p.clone());
-                    cx.notify();
-                });
-            };
-            shell_setup::install(link, progress, cx, report).await;
-        })
-        .detach();
+    fn failed_tools(&self) -> Vec<Tool> {
+        let (Some(status), Some(progress)) = (&self.status, &self.progress) else { return Vec::new() };
+        status
+            .tools
+            .iter()
+            .filter(|t| progress.tools.iter().any(|(id, _, s)| id == &t.id && matches!(s, shell_setup::Step::Failed(_))))
+            .cloned()
+            .collect()
     }
 
-    /// Set the host's prompt style.
-    fn set_prompt(&mut self, style: PromptStyle, cx: &mut Context<'_, Self>) {
-        let Some(host) = self.host.as_mut() else { return };
-        if host.prompt.style == style {
+    fn start_install(&mut self, tools: Vec<Tool>, cx: &mut Context<'_, Self>) {
+        let Some(link) = self.link.clone() else { return };
+        if tools.is_empty() {
             return;
         }
-        host.prompt.style = style;
-        self.save(cx);
+        if let Some(existing) = &self.install_task
+            && existing.enqueue(tools.clone(), cx)
+        {
+            self.progress = Some(existing.progress());
+            cx.notify();
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let task = InstallTask::start_managed(link, tools, cx, move |p, cx| {
+            let _ = weak.update(cx, |v, cx| {
+                v.apply_install_progress(p);
+                cx.notify();
+            });
+        });
+        self.progress = Some(task.progress());
+        self.install_task = Some(task);
+        cx.notify();
+    }
+
+    fn retry_failed(&mut self, cx: &mut Context<'_, Self>) {
+        let tools = self.failed_tools();
+        self.start_install(tools, cx);
+    }
+
+    fn apply_install_progress(&mut self, p: &Progress) {
+        self.progress = Some(p.clone());
+        for (id, _, step) in &p.tools {
+            if *step == shell_setup::Step::Done {
+                self.chosen.remove(id);
+                if let Some(status) = &mut self.status
+                    && let Some(tool) = status.tools.iter_mut().find(|t| t.id == *id)
+                {
+                    tool.location = ToolLocation::Managed { version: tool.version.clone() };
+                    tool.download = 0;
+                }
+            }
+        }
     }
 
     fn installing(&self) -> bool {
         self.progress.as_ref().is_some_and(|p| !p.finished)
     }
 
-    fn installed(&self) -> bool {
-        self.progress.as_ref().is_some_and(|p| p.finished)
+    fn is_windows(&self) -> bool {
+        if let Some(s) = &self.status {
+            return s.is_windows || self.link.as_ref().is_some_and(HostLink::is_windows);
+        }
+        self.link.as_ref().map_or(cfg!(windows), HostLink::is_windows)
     }
 
-    /// Callback acting on this view.
+    fn shell_name(&self) -> &'static str {
+        if let Some(s) = &self.status
+            && !s.managed_shell.is_empty()
+        {
+            return if s.managed_shell == "powershell" { "PowerShell" } else { "zsh" };
+        }
+        crate::shell_path::managed_shell_name(self.is_windows())
+    }
+
+    fn data_dir(&self) -> String {
+        if let Some(s) = &self.status
+            && !s.data_dir.is_empty()
+        {
+            return s.data_dir.clone();
+        }
+        default_data_dir(self.is_windows())
+    }
+
     fn act(
         &self,
         cx: &Context<'_, Self>,
@@ -715,11 +590,54 @@ impl Welcome {
         }
     }
 
+    fn act_window(
+        &self,
+        cx: &Context<'_, Self>,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<'_, Self>) + 'static,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        let this = cx.entity().downgrade();
+        move |window, cx| {
+            let _ = this.update(cx, |v, cx| f(v, window, cx));
+        }
+    }
+
     // ---- Rendering ------------------------------------------------------------
 
-    fn steps(&self, ui: Ui) -> impl IntoElement {
-        div().flex().items_center().gap(px(8.)).children(Step::ALL.into_iter().enumerate().map(|(i, s)| {
+    fn header(&self, ui: Ui, vw: f32, cx: &Context<'_, Self>) -> impl IntoElement {
+        let colors = &cx.global::<AppSettings>().colors;
+        if self.step == Step::Welcome {
+            // Keep the hero uncluttered on Step 1: subtle progress dots centered at the top.
+            return div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(28.))
+                .pt(px(20.))
+                .pb(px(8.))
+                .child(div().flex().items_center().gap(px(8.)).children(Step::ALL.into_iter().map(|s| {
+                    let active = s == self.step;
+                    div().h(px(6.)).w(px(if active { 22. } else { 6. })).rounded_full().bg(if active { ui.accent } else { ui.divider })
+                })))
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(28.))
+            .pt(px(18.))
+            .pb(px(12.))
+            .child(brand::logo(32., colors))
+            .child(div().flex_1())
+            .child(self.steps_indicator(ui, vw, cx))
+            .into_any_element()
+    }
+
+    fn steps_indicator(&self, ui: Ui, vw: f32, cx: &Context<'_, Self>) -> impl IntoElement {
+        let compact = vw < 640.;
+        div().flex().items_center().gap(px(6.)).children(Step::ALL.into_iter().enumerate().map(|(i, s)| {
             let (current, past) = (s == self.step, s < self.step);
+            let show_label = current || !compact;
             let dot =
                 div()
                     .size(px(22.))
@@ -739,21 +657,44 @@ impl Welcome {
                             d.child((i + 1).to_string())
                         }
                     });
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .when(i > 0, |d| {
-                    d.child(div().w(px(28.)).h(px(2.)).rounded_full().bg(if current || past { ui.accent_soft } else { ui.divider }))
-                })
-                .child(dot)
-                .child(
+            let pill = div().flex().items_center().gap(px(7.)).child(dot).when(show_label, |d| {
+                d.child(
                     div()
                         .text_size(px(text::LABEL))
                         .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                         .text_color(if current { ui.text } else { ui.muted })
                         .child(s.label()),
                 )
+            });
+            let step_item = if past {
+                let id: ElementId = SharedString::from(format!("welcome-step-{}", s.label())).into();
+                let btn = div()
+                    .id(id.clone())
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("Go back to {}", s.label())))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|st| st.bg(ui.field))
+                    .child(pill)
+                    .on_click(cx.listener(move |v, _, window, cx| v.go(s, window, cx)));
+                focus::tab(btn, &id, ui, Ring::Outer, Scroller::Page).into_any_element()
+            } else {
+                pill.px(px(4.)).into_any_element()
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when(i > 0, |d| {
+                    d.child(div().w(px(if compact { 14. } else { 22. })).h(px(2.)).rounded_full().bg(if current || past {
+                        ui.accent_soft
+                    } else {
+                        ui.divider
+                    }))
+                })
+                .child(step_item)
         }))
     }
 
@@ -766,126 +707,91 @@ impl Welcome {
             .child(div().text_size(px(text::BODY)).text_color(ui.muted).child(subtitle.into()))
     }
 
-    fn look(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
-        let app = cx.global::<AppSettings>();
-        let theme = app.file.value.theme.clone();
-        let font_size = app.file.value.font.size;
-        let themes = app.themes.all();
-        let cards = themes.into_iter().map(|t| {
-            let selected = if theme.follow_system { t.id == theme.light || t.id == theme.dark } else { t.id == theme.name };
-            self.theme_card(ui, t, selected, cx)
+    // ---- Step 1: Welcome ------------------------------------------------------
+
+    fn step_welcome(&self, ui: Ui, vw: f32, cx: &Context<'_, Self>) -> impl IntoElement {
+        let colors = &cx.global::<AppSettings>().colors;
+        let shell_desc = if self.is_windows() {
+            "Autosuggestions, syntax colors, smart prompt, and fuzzy history without editing your profile."
+        } else {
+            "Autosuggestions, syntax colors, smart prompt, and fuzzy history without editing dotfiles."
+        };
+        let highlights = [
+            (Icon::Shell, "Ready-to-use shell", shell_desc),
+            (
+                Icon::AppWindow,
+                "Sessions that survive",
+                "Close the window anytime; your tabs, splits, and running commands come right back.",
+            ),
+            (Icon::Globe, "Local and remote, same feel", "Connect over SSH or your tailnet with the same persistent tabs and shell setup."),
+        ];
+        let cards = highlights.into_iter().map(|(icon, heading, desc)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(18.))
+                .rounded(px(radius::CARD))
+                .bg(ui.card)
+                .border_1()
+                .border_color(ui.divider)
+                .child(
+                    div()
+                        .size(px(36.))
+                        .rounded(px(radius::CONTROL))
+                        .bg(ui.accent_soft)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon.svg().size(px(18.)).text_color(ui.accent_text)),
+                )
+                .child(div().text_size(px(text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(heading))
+                .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(desc))
         });
+        let grid = if vw >= 640. {
+            div().grid().grid_cols(3).gap(px(12.)).children(cards)
+        } else {
+            div().flex().flex_col().gap(px(12.)).children(cards)
+        };
         div()
             .flex()
             .flex_col()
-            .gap(px(24.))
-            .child(Self::title(
-                ui,
-                "Welcome to goatty",
-                "A fast terminal with a shell that's ready to go. Two quick choices, then you're set.",
-            ))
-            .child(
-                settings_section(ui, "Theme")
-                    .child(
-                        settings_row(ui, "Follow the system")
-                            .desc("A light theme by day, a dark one by night, as your desktop switches")
-                            .control(toggle("welcome-follow-system", theme.follow_system, ui, |_, cx| {
-                                AppSettings::update(cx, |s| s.theme.follow_system = !s.theme.follow_system)
-                            })),
-                    )
-                    .child(div().flex().flex_wrap().gap(px(10.)).p(px(14.)).children(cards)),
-            )
-            .child(settings_section(ui, "Text").child(settings_row(ui, "Size").desc("Ctrl+= and Ctrl+- change it in any window").control(
-                stepper(
-                    "welcome-font-size",
-                    format!("{font_size:.0} px"),
-                    ui,
-                    |_, cx| AppSettings::update(cx, |s| s.font.size = (s.font.size - 1.0).max(goatty_config::FontSettings::MIN_SIZE)),
-                    |_, cx| AppSettings::update(cx, |s| s.font.size = (s.font.size + 1.0).min(goatty_config::FontSettings::MAX_SIZE)),
-                ),
-            )))
-    }
-
-    fn theme_card(&self, ui: Ui, t: ThemeEntry, selected: bool, cx: &Context<'_, Self>) -> impl IntoElement {
-        let col = t.colors;
-        let c = |x: goatty_config::Color| -> gpui::Hsla { rgb(x.0).into() };
-        let (id, dark) = (t.id.clone(), col.is_dark());
-        let el_id = ElementId::from(SharedString::from(format!("welcome-theme-{}", t.id)));
-        let el = div()
-            .id(el_id.clone())
-            .role(Role::RadioButton)
-            .aria_selected(selected)
-            .aria_label(SharedString::from(t.name.clone()))
-            .w(px(128.))
-            .flex()
-            .flex_col()
-            .rounded(px(THEME_CARD_RADIUS))
-            .overflow_hidden()
-            .border(px(THEME_CARD_BORDER))
-            .border_color(if selected { ui.accent } else { ui.divider })
-            .cursor_pointer()
-            .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
+            .gap(px(28.))
+            .pt(px(8.))
             .child(
                 div()
-                    .h(px(46.))
-                    // `overflow_hidden` clips to a rectangle, so the children round their own outer corners.
-                    .rounded_t(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
-                    .bg(c(col.background))
-                    .px(px(10.))
-                    .py(px(8.))
                     .flex()
                     .flex_col()
-                    .justify_between()
-                    .font_family(crate_mono(cx))
-                    .text_size(px(11.))
+                    .items_center()
+                    .text_center()
+                    .gap(px(12.))
+                    .child(brand::logo(60., colors))
+                    .child(div().text_size(px(text::TITLE)).font_weight(FontWeight::SEMIBOLD).child("Welcome to goatty"))
                     .child(
                         div()
-                            .flex()
-                            .child(div().text_color(c(col.ansi[2])).child("❯ "))
-                            .child(div().text_color(c(col.foreground)).child("ls")),
-                    )
-                    .child(div().flex().gap(px(3.)).children(col.ansi[1..7].iter().map(|x| div().size(px(9.)).rounded_full().bg(c(*x))))),
+                            .max_w(px(480.))
+                            .text_size(px(text::BODY))
+                            .text_color(ui.muted)
+                            .child("A fast terminal with a ready-to-go shell and sessions that stick around."),
+                    ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(28.))
-                    .px(px(9.))
-                    .rounded_b(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
-                    .bg(ui.card)
-                    .text_size(px(text::CAPTION))
-                    .text_color(if selected { ui.accent_text } else { ui.text })
-                    .when(selected, |d| d.child(Icon::Check.svg().size(px(12.)).text_color(ui.accent_text)))
-                    .child(div().truncate().child(SharedString::from(t.name.clone()))),
-            )
-            .on_click(move |_, _, cx| {
-                let id = id.clone();
-                AppSettings::update(cx, move |s| match (s.theme.follow_system, dark) {
-                    (false, _) => s.theme.name = id.clone(),
-                    (true, true) => s.theme.dark = id.clone(),
-                    (true, false) => s.theme.light = id.clone(),
-                });
-            });
-        focus::tab(el, &el_id, ui, Ring::Inner, Scroller::Page)
+            .child(grid)
     }
 
-    fn shell(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
-        let windows = self.link.as_ref().map_or(cfg!(windows), HostLink::is_windows);
-        let shell_name = crate::shell_path::managed_shell_name(windows);
-        let host = match &self.link {
+    // ---- Step 2: Shell --------------------------------------------------------
+
+    fn step_shell(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let windows = self.is_windows();
+        let shell_name = self.shell_name();
+        let host_suffix = match &self.link {
             Some(l) if !l.is_local() => format!(" on {}", l.label()),
             _ => String::new(),
         };
-        let subtitle = if windows {
-            "goatty runs PowerShell with suggestions as you type, syntax colors, a clear prompt and searchable history. It doesn't change your profile unless you ask it to."
-        } else {
-            "goatty runs zsh with suggestions as you type, syntax colors, a clear prompt and searchable history. It doesn't change your dotfiles unless you ask it to."
-        };
-        let mut page = div().flex().flex_col().gap(px(24.)).child(Self::title(ui, format!("Your shell{host}"), subtitle));
+        let (title, subtitle) = shell_header(shell_name, &host_suffix, windows);
+        let mut page = div().flex().flex_col().gap(px(22.)).child(Self::title(ui, title, subtitle));
+
         if self.link.is_none() {
-            return page.child(loading_card(ui, "Waiting for the terminal window to connect…"));
+            return page.child(loading_card("welcome-wait-host", ui, "Waiting for the local host to connect…"));
         }
         let Some(status) = &self.status else {
             return match &self.error {
@@ -899,59 +805,197 @@ impl Welcome {
                         self.act(cx, |v, cx| v.load(cx)),
                     ),
                 )),
-                None => page.child(loading_card(ui, "Checking what's installed…")),
+                None => page.child(loading_card("welcome-check-shell", ui, "Checking what's installed…")),
             };
         };
+
         if let Some(why) = &status.unmanaged {
             return page.child(banner(
                 ui,
                 Tone::Neutral,
                 format!("{} starts as is", status.program),
-                vec![
-                    why.clone(),
-                    format!("goatty's shell setup is for {shell_name}. Install {shell_name} to get it; everything else in goatty works either way."),
-                ],
+                vec![why.clone(), "Everything else in goatty—tabs, splits, themes, and shortcuts—still works out of the box.".to_string()],
             ));
         }
-        let busy = self.installing() || self.installed();
-        // The default tools first; optional ones (fzf) after them.
-        let mut tools: Vec<_> = status.tools.iter().collect();
-        tools.sort_by_key(|t| !t.default_install);
-        let rows = tools.into_iter().map(|t| {
-            let mut r = settings_row(ui, t.name.clone());
-            r = match (&t.location, &t.unavailable) {
-                (ToolLocation::System { .. }, _) => {
-                    r.desc(format!("{} · already on your system", t.summary)).control(badge("Installed", Tone::Success, ui))
-                }
-                (ToolLocation::Managed { version }, _) if t.outdated().is_none() => {
-                    r.desc(format!("{} · installed by goatty ({version})", t.summary)).control(badge("Installed", Tone::Success, ui))
-                }
-                (ToolLocation::Managed { version }, Some(why)) => r
-                    .desc(format!("{} · goatty {version} (pinned {}: {why})", t.summary, t.version))
-                    .control(badge("Outdated", Tone::Warning, ui)),
-                (ToolLocation::Managed { version }, None) => {
-                    let on = self.chosen.contains(&t.id);
-                    let id = t.id.clone();
-                    r.desc(format!("{} · update {version} → {} · {}", t.summary, t.version, setup::size(t.download)))
-                        .disabled(busy)
-                        .control(toggle(
-                            SharedString::from(format!("welcome-tool-{}", t.id)),
-                            on,
-                            ui,
-                            self.act(cx, move |v, cx| {
-                                if !v.chosen.remove(&id) {
-                                    v.chosen.insert(id.clone());
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                }
-                (ToolLocation::Missing, Some(why)) => r.desc(why.clone()).control(badge("Not available", Tone::Neutral, ui)),
-                (ToolLocation::Missing, None) => {
-                    let on = self.chosen.contains(&t.id);
-                    let id = t.id.clone();
-                    let extra = if t.default_install { "" } else { " · optional" };
-                    r.desc(format!("{} · {}{extra}", t.summary, setup::size(t.download))).disabled(busy).control(toggle(
+
+        if is_legacy_windows_powershell(status, windows) {
+            page = page.child(self.powershell_7_tip(ui, cx));
+        }
+
+        page = page.child(self.tools_section(ui, status, windows, cx));
+
+        if let Some(sec) = self.import_section(ui, windows, cx) {
+            page = page.child(sec);
+        }
+
+        page
+    }
+
+    fn powershell_7_tip(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let copied = self.ps7_copied;
+        let mono = crate_mono(cx);
+        let cmd_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(radius::CONTROL))
+            .bg(ui.field)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono)
+                    .text_size(px(text::LABEL))
+                    .text_color(ui.text)
+                    .child(POWERSHELL_7_WINGET),
+            )
+            .child(button_with(
+                "welcome-ps7-copy",
+                Some(if copied { Icon::Check } else { Icon::Copy }),
+                if copied { "Copied" } else { "Copy" },
+                ButtonKind::Ghost,
+                ui,
+                self.act(cx, |v, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(POWERSHELL_7_WINGET.into()));
+                    v.ps7_copied = true;
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(1500)).await;
+                        let _ = this.update(cx, |v, cx| {
+                            v.ps7_copied = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }),
+            ));
+        settings_section(ui, "PowerShell 7 recommended").child(
+            settings_row(ui, "Running Windows PowerShell 5.1")
+                .desc("Install PowerShell 7 for inline autosuggestions and noticeably faster startup.")
+                .below(cmd_row),
+        )
+    }
+
+    fn tools_section(&self, ui: Ui, status: &Status, windows: bool, cx: &Context<'_, Self>) -> AnyElement {
+        if let Some(p) = &self.progress
+            && (!p.finished || !p.failures().is_empty())
+        {
+            let mut col = div().flex().flex_col().gap(px(10.)).child(settings_window::progress_card(ui, p));
+            if p.finished && !p.failures().is_empty() {
+                col = col.child(div().flex().child(button_with(
+                    "welcome-retry-failed",
+                    Some(Icon::Refresh),
+                    "Retry failed",
+                    ButtonKind::Normal,
+                    ui,
+                    self.act(cx, |v, cx| v.retry_failed(cx)),
+                )));
+            }
+            return col.into_any_element();
+        }
+
+        let actionable: Vec<&Tool> = status.tools.iter().filter(|t| t.installable() || t.updatable()).collect();
+        if actionable.is_empty() {
+            return banner(
+                ui,
+                Tone::Success,
+                "All recommended shell tools are ready",
+                vec!["Smart prompt, suggestions, syntax highlighting, and fuzzy search are already available on this host.".into()],
+            )
+            .into_any_element();
+        }
+
+        let selected: Vec<&Tool> = actionable.iter().copied().filter(|t| self.chosen.contains(&t.id)).collect();
+        let bytes: u64 = selected.iter().map(|t| t.download).sum();
+        let selected_names: Vec<&str> = selected.iter().map(|t| tool_short_name(t)).collect();
+        let summary_title = if selected.is_empty() {
+            "No tools selected".to_string()
+        } else {
+            let n = selected.len();
+            let noun = if n == 1 { "tool" } else { "tools" };
+            format!("{n} recommended {noun} · {}", setup::size(bytes))
+        };
+        let summary_desc = if selected.is_empty() {
+            "Expand Customize tools below to pick individual tools, or continue without them.".to_string()
+        } else {
+            format!("Includes {}.", shell_setup::names(&selected_names))
+        };
+
+        let mut sec = settings_section(ui, "Shell tools")
+            .desc("Everything is optional—goatty works out of the box without installing anything")
+            .child(settings_row(ui, summary_title).icon(Icon::Package).desc(summary_desc))
+            .child(self.customize_tools_row(ui, status, cx));
+
+        if self.customize_tools {
+            let busy = self.installing();
+            let mut tools: Vec<_> = status.tools.iter().collect();
+            tools.sort_by_key(|t| !t.default_install);
+            for t in tools {
+                sec = sec.child(self.tool_row(ui, t, busy, cx));
+            }
+        }
+
+        sec.footer(tools_reassurance_footer(&self.data_dir(), windows)).into_any_element()
+    }
+
+    fn customize_tools_row(&self, ui: Ui, status: &Status, cx: &Context<'_, Self>) -> impl IntoElement {
+        let open = self.customize_tools;
+        let total = status.tools.len();
+        let id: ElementId = "welcome-customize-tools".into();
+        let el = div()
+            .id(id.clone())
+            .role(Role::Button)
+            .aria_label("Customize tools")
+            .aria_expanded(open)
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .min_h(px(52.))
+            .px(px(16.))
+            .py(px(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ui.surface_hover))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_size(px(text::BODY)).text_color(ui.text).child("Customize tools"))
+                    .child(
+                        div().text_size(px(text::SMALL)).text_color(ui.muted).child(format!("Toggle individual tools ({total} available)")),
+                    ),
+            )
+            .child((if open { Icon::ChevronDown } else { Icon::ChevronRight }).svg().size(px(16.)).text_color(ui.faint))
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.customize_tools = !v.customize_tools;
+                cx.notify();
+            }));
+        focus::tab(el, &id, ui, Ring::Inner, Scroller::Page)
+    }
+
+    fn tool_row(&self, ui: Ui, t: &Tool, busy: bool, cx: &Context<'_, Self>) -> impl IntoElement {
+        let mut r = settings_row(ui, tool_feature_title(t));
+        r = match (&t.location, &t.unavailable) {
+            (ToolLocation::System { .. }, _) => {
+                r.desc(format!("{} · already on your system", t.summary)).control(badge("Installed", Tone::Success, ui))
+            }
+            (ToolLocation::Managed { version }, _) if t.outdated().is_none() => {
+                r.desc(format!("{} · installed by goatty ({version})", t.summary)).control(badge("Installed", Tone::Success, ui))
+            }
+            (ToolLocation::Managed { version }, Some(why)) => r
+                .desc(format!("{} · goatty {version} (pinned {}: {why})", t.summary, t.version))
+                .control(badge("Outdated", Tone::Warning, ui)),
+            (ToolLocation::Managed { version }, None) => {
+                let on = self.chosen.contains(&t.id);
+                let id = t.id.clone();
+                r.desc(format!("{} · update {version} → {} · {}", t.summary, t.version, setup::size(t.download))).disabled(busy).control(
+                    toggle(
                         SharedString::from(format!("welcome-tool-{}", t.id)),
                         on,
                         ui,
@@ -961,202 +1005,670 @@ impl Welcome {
                             }
                             cx.notify();
                         }),
-                    ))
-                }
-            };
-            r
-        });
-        page = page.child(
-            settings_section(ui, "Tools")
-                .desc("Each one is optional: goatty works without them")
-                .children(rows)
-                .footer("Downloads go to ~/.local/share/goatty and are checked against the checksums goatty pins. No sudo."),
-        );
-        if let Some(p) = &self.progress {
-            page = page.child(settings_window::progress_card(ui, p));
-        }
-        if let Some(sec) = self.import_section(ui, cx) {
-            page = page.child(sec);
-        }
-        if let Some(sec) = self.everywhere_section(ui, cx) {
-            page = page.child(sec);
-        }
-        if let Some(h) = &self.host {
-            let style = h.prompt.style;
-            let colors = cx.global::<AppSettings>().colors;
-            let font = crate::fonts::terminal(&crate_mono(cx));
-            let card = |s: PromptStyle| {
-                let mut sample = goatty_config::PromptSettings {
-                    style: s,
-                    two_line: false,
-                    show: goatty_config::prompt::ModuleSet::Essential,
-                    modules: Default::default(),
-                    duration_threshold_ms: 0,
-                    ..h.prompt.clone()
-                };
-                sample.directory.truncation_length = 1;
-                let preview = crate::ui::prompt_preview::Preview { p: &sample, theme: &colors, starship: true, line_height: 20. };
-                let line = div()
-                    .h(px(64.))
-                    .px(px(12.))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .overflow_hidden()
-                    .bg(gpui::Hsla::from(rgb(colors.background.0)))
-                    .font(font.clone())
-                    .text_size(px(12.))
-                    .children(preview.prompt(crate::ui::prompt_preview::Moment::Fresh, div()));
-                choice(ui, SharedString::from(format!("welcome-prompt-{}", s.label())), s.label(), style == s, line)
-                    .min_w(px(150.))
-                    .on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| v.set_prompt(s, cx)))
-            };
-            let mut sec = settings_section(ui, "Prompt").desc("Pick a look: there's more under Settings → Prompt");
-            if let Some(e) = &self.prompt_error {
-                sec = sec.footer(if e.starts_with("Saved") { e.clone() } else { format!("Couldn't change it: {e}") });
+                    ),
+                )
             }
-            page = page.child(sec.child(div().flex().flex_wrap().gap(px(12.)).p(px(14.)).children(PromptStyle::ALL.map(card))));
+            (ToolLocation::Missing, Some(why)) => r.desc(why.clone()).control(badge("Not available", Tone::Neutral, ui)),
+            (ToolLocation::Missing, None) => {
+                let on = self.chosen.contains(&t.id);
+                let id = t.id.clone();
+                let extra = if t.default_install { "" } else { " · optional" };
+                r.desc(format!("{} · {}{extra}", t.summary, setup::size(t.download))).disabled(busy).control(toggle(
+                    SharedString::from(format!("welcome-tool-{}", t.id)),
+                    on,
+                    ui,
+                    self.act(cx, move |v, cx| {
+                        if !v.chosen.remove(&id) {
+                            v.chosen.insert(id.clone());
+                        }
+                        cx.notify();
+                    }),
+                ))
+            }
+        };
+        r
+    }
+
+    fn import_section(&self, ui: Ui, windows: bool, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
+        let s = self.import.as_ref()?;
+        let source = s.source.as_ref()?;
+        if windows && source.kind != goatty_shell::import::Kind::PowerShell {
+            return None;
         }
+        let found: Vec<&str> = s.files.iter().filter(|f| f.exists).map(|f| f.path.as_str()).collect();
+        let main = *found.iter().find(|f| f.ends_with("rc") || f.ends_with(".ps1")).or(found.last())?;
+
+        let desc = match (&s.harvest, &s.failure) {
+            (Some(h), _) => {
+                let mut parts = Vec::new();
+                let path = h.added_path().len();
+                if path > 0 {
+                    parts.push(format!("{path} PATH {}", if path == 1 { "folder" } else { "folders" }));
+                }
+                let n = h.vars.len();
+                if n > 0 {
+                    let word = if n == 1 { "variable" } else { "variables" };
+                    parts.push(match h.vars.iter().find(|v| v.name == "EDITOR") {
+                        Some(e) => format!("{n} {word} (EDITOR={})", e.value),
+                        None => format!("{n} {word}"),
+                    });
+                }
+                if parts.is_empty() {
+                    format!("Found {main} · it sets nothing up beyond goatty's defaults")
+                } else if windows {
+                    format!(
+                        "Found {main} · imports {} without running your profile's prompt or modules",
+                        shell_setup::names(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+                    )
+                } else {
+                    format!(
+                        "Found {main} · imports {} without loading old prompts or frameworks",
+                        shell_setup::names(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+                    )
+                }
+            }
+            (None, Some(f)) => format!("Found {main} · couldn't inspect it: {}", f.message),
+            (None, None) if self.import_checking => format!("Found {main} · checking what it sets up…"),
+            (None, None) => format!("Found {main} · imports PATH folders and environment variables"),
+        };
+
+        let on = s.enabled;
+        let mut sec = settings_section(ui, "Your environment").child(
+            settings_row(ui, "Bring your PATH and environment variables").desc(desc).control(toggle(
+                "welcome-import",
+                on,
+                ui,
+                self.act(cx, move |v, cx| v.set_import(!on, cx)),
+            )),
+        );
+        sec = match &self.import_error {
+            Some(e) if e.starts_with("Saved") => sec.footer(e.clone()),
+            Some(e) => sec.footer(format!("Couldn't save that: {e}")),
+            None => sec.footer("Your files are never modified. Change anytime in Settings → Dotfiles."),
+        };
+        Some(sec)
+    }
+
+    // ---- Step 3: Look & Feel --------------------------------------------------
+
+    fn preview_theme_target(&self, cx: &App) -> ThemeTarget {
+        let app = cx.global::<AppSettings>();
+        if app.file.value.theme.follow_system {
+            if self.theme_target == ThemeTarget::Fixed {
+                if app.system_dark { ThemeTarget::Dark } else { ThemeTarget::Light }
+            } else {
+                self.theme_target
+            }
+        } else {
+            ThemeTarget::Fixed
+        }
+    }
+
+    fn preview_colors(&self, cx: &App) -> goatty_config::ThemeColors {
+        let app = cx.global::<AppSettings>();
+        let t = &app.file.value.theme;
+        let id = match self.preview_theme_target(cx) {
+            ThemeTarget::Fixed => t.name.as_str(),
+            ThemeTarget::Light => t.light.as_str(),
+            ThemeTarget::Dark => t.dark.as_str(),
+        };
+        let mut colors = app.themes.get(id).map(|e| e.colors).unwrap_or(app.colors);
+        if let Some(o) = t.overrides_for(id) {
+            colors = o.apply(colors);
+        }
+        colors
+    }
+
+    fn live_preview_card(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let app = cx.global::<AppSettings>();
+        let preview_colors = self.preview_colors(cx);
+        let default_prompt = goatty_config::PromptSettings::default();
+        let prompt = self.host.as_ref().map_or(&default_prompt, |h| &h.prompt);
+        let starship =
+            matches!(starship_state(self.status.as_ref(), self.progress.as_ref(), self.host.as_ref()), StarshipState::Available { .. });
+        let shell_label = if self.is_windows() { "pwsh" } else { "zsh" };
+        previews::live_terminal_preview(ui, &preview_colors, &app.client, prompt, starship, shell_label)
+    }
+
+    fn step_look_and_feel(&self, ui: Ui, vw: f32, include_preview: bool, cx: &Context<'_, Self>) -> impl IntoElement {
+        let mut page = div().flex().flex_col().gap(px(22.)).child(Self::title(
+            ui,
+            "Make it yours",
+            "Every change updates the preview live. Fine-tune anything later in Settings.",
+        ));
+        if include_preview {
+            page = page.child(self.live_preview_card(ui, cx));
+        }
+        page =
+            page.child(self.theme_section(ui, vw, cx)).child(self.prompt_section(ui, vw, cx)).child(self.tabs_and_text_section(ui, vw, cx));
         page
     }
 
-    fn ready(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
-        let overrides = cx.global::<AppSettings>().client.keybindings.clone();
-        let key = |action: &str| goatty_config::keys::keys_for(action, &overrides).into_iter().next();
-        let below = match key("split_down") {
-            Some(k) => format!("Side by side; {} splits below", crate::ui::controls::pretty_keys(&k)),
-            None => "Side by side, or below".into(),
+    fn theme_section(&self, ui: Ui, vw: f32, cx: &Context<'_, Self>) -> impl IntoElement {
+        let app = cx.global::<AppSettings>();
+        let t = app.file.value.theme.clone();
+        let target = self.preview_theme_target(cx);
+        let selected_id = match target {
+            ThemeTarget::Fixed => t.name.clone(),
+            ThemeTarget::Light => t.light.clone(),
+            ThemeTarget::Dark => t.dark.clone(),
         };
-        let shortcut = |label: &'static str, desc: &str, action: &str| {
-            settings_row(ui, label).desc(desc.to_owned()).control(match key(action) {
+        let lib = app.themes.clone();
+        let mono = crate_mono(cx);
+        let name = |id: &str| lib.get(id).map(|e| e.name).unwrap_or_else(|| id.to_string());
+        let cards: Vec<_> = lib
+            .all()
+            .into_iter()
+            .map(|e| {
+                let mut tags = Vec::new();
+                if t.follow_system && e.id == t.light {
+                    tags.push("light");
+                }
+                if t.follow_system && e.id == t.dark {
+                    tags.push("dark");
+                }
+                if e.user {
+                    tags.push("mine");
+                }
+                let sel = e.id == selected_id;
+                let mut entry = e;
+                if let Some(o) = t.overrides_for(&entry.id) {
+                    entry.colors = o.apply(entry.colors);
+                }
+                self.welcome_theme_card(ui, entry, sel, tags, target, mono.clone())
+            })
+            .collect();
+
+        let cols = if vw >= 820. {
+            5
+        } else if vw >= 660. {
+            4
+        } else if vw >= 480. {
+            3
+        } else {
+            2
+        };
+
+        let follow = settings_row(ui, "Follow system light/dark")
+            .desc(if t.follow_system {
+                format!(
+                    "Light: {} · dark: {} · system is {} now",
+                    name(&t.light),
+                    name(&t.dark),
+                    if app.system_dark { "dark" } else { "light" }
+                )
+            } else {
+                "Automatically switch between a light and dark theme with your OS".to_string()
+            })
+            .control(toggle(
+                "welcome-follow-system",
+                t.follow_system,
+                ui,
+                self.act(cx, |v, cx| {
+                    let follow = !cx.global::<AppSettings>().file.value.theme.follow_system;
+                    AppSettings::update(cx, |s| s.theme.follow_system = follow);
+                    v.theme_target = if !follow {
+                        ThemeTarget::Fixed
+                    } else if cx.global::<AppSettings>().system_dark {
+                        ThemeTarget::Dark
+                    } else {
+                        ThemeTarget::Light
+                    };
+                    cx.notify();
+                }),
+            ));
+
+        let gallery = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .when(t.follow_system, |d| {
+                d.child(div().flex().items_center().justify_between().gap(px(8.)).child(kit::hint(ui, "Editing theme for")).child(
+                    segmented(
+                        "welcome-theme-target",
+                        &[(ThemeTarget::Light, "Light mode"), (ThemeTarget::Dark, "Dark mode")],
+                        &target,
+                        ui,
+                        {
+                            let this = cx.entity().downgrade();
+                            move |tg, _, cx| {
+                                let _ = this.update(cx, |v, cx| {
+                                    v.theme_target = tg;
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ),
+                ))
+            })
+            .child(div().grid().grid_cols(cols).gap(px(10.)).children(cards));
+
+        settings_section(ui, "Theme").child(follow).child(gallery)
+    }
+
+    fn welcome_theme_card(
+        &self,
+        ui: Ui,
+        entry: ThemeEntry,
+        selected: bool,
+        tags: Vec<&'static str>,
+        target: ThemeTarget,
+        mono: SharedString,
+    ) -> impl IntoElement {
+        let id = entry.id.clone();
+        let eid: ElementId = SharedString::from(format!("welcome-theme-{}", entry.id)).into();
+        previews::theme_card(ui, eid, entry, selected, tags, mono, move |_, _, cx| {
+            let id = id.clone();
+            AppSettings::update(cx, move |s| match target {
+                ThemeTarget::Fixed => s.theme.name = id,
+                ThemeTarget::Light => s.theme.light = id,
+                ThemeTarget::Dark => s.theme.dark = id,
+            });
+        })
+    }
+
+    fn prompt_section(&self, ui: Ui, vw: f32, cx: &Context<'_, Self>) -> impl IntoElement {
+        let colors = self.preview_colors(cx);
+        let mono = crate_mono(cx);
+        let starship = starship_state(self.status.as_ref(), self.progress.as_ref(), self.host.as_ref());
+        let style = self.host.as_ref().map(|h| h.prompt.style);
+        let base_prompt = self.host.as_ref().map(|h| h.prompt.clone()).unwrap_or_default();
+        let prompt_cols = if vw >= 680. { 4 } else { 2 };
+
+        let desc = if self.host.is_none() {
+            if self.error.is_some() {
+                "Go back to Step 2 and retry connecting to customize prompt style".to_string()
+            } else {
+                "Checking host shell setup…".to_string()
+            }
+        } else {
+            match &starship {
+                StarshipState::Available { installing: true } => {
+                    "Pick your prompt style—it applies as soon as Starship finishes installing".to_string()
+                }
+                StarshipState::Available { installing: false } => {
+                    "Pick a style; customize modules anytime in Settings → Prompt".to_string()
+                }
+                StarshipState::Skipped { .. } => "Prompt styles require Starship".to_string(),
+                StarshipState::Unavailable(why) => why.clone(),
+            }
+        };
+
+        let mut sec = settings_section(ui, "Prompt style").desc(desc);
+
+        if let StarshipState::Skipped { tool } = &starship {
+            let install_btn = tool.clone().map(|t| {
+                let label = format!("Install Starship (~{})", setup::size(t.download));
+                button_with(
+                    "welcome-install-starship",
+                    Some(Icon::Download),
+                    label,
+                    ButtonKind::Primary,
+                    ui,
+                    self.act(cx, move |v, cx| v.start_install(vec![t.clone()], cx)),
+                )
+            });
+            sec = sec.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .child(
+                        div().flex().items_center().gap(px(10.)).child(Icon::Info.svg().size(px(16.)).text_color(ui.accent_text)).child(
+                            div()
+                                .text_size(px(text::SMALL))
+                                .text_color(ui.muted)
+                                .child("Needs Starship (currently using goatty's minimal built-in prompt)"),
+                        ),
+                    )
+                    .children(install_btn),
+            );
+        }
+
+        let enabled = matches!(starship, StarshipState::Available { .. }) && self.host.is_some();
+        let cards = PromptStyle::ALL.map(|s| {
+            let mut sample = base_prompt.clone();
+            sample.style = s;
+            let body = previews::prompt_card_preview(&sample, &colors, &mono, true);
+            let selected = enabled && style == Some(s);
+            if enabled {
+                choice(ui, SharedString::from(format!("welcome-prompt-{}", s.label())), s.label(), selected, body)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_prompt(s, cx)))
+                    .into_any_element()
+            } else {
+                // Muted, non-interactive preview card when Starship is skipped or unavailable.
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .border_2()
+                    .border_color(ui.divider)
+                    .opacity(0.45)
+                    .child(body)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(32.))
+                            .bg(ui.card)
+                            .text_size(px(text::SMALL))
+                            .text_color(ui.muted)
+                            .child(s.label()),
+                    )
+                    .into_any_element()
+            }
+        });
+
+        sec = sec.child(div().grid().grid_cols(prompt_cols).gap(px(10.)).p(px(14.)).children(cards));
+
+        if let Some(e) = &self.prompt_error {
+            sec = sec.footer(if e.starts_with("Saved") { e.clone() } else { format!("Couldn't save prompt style: {e}") });
+        }
+        sec
+    }
+
+    fn tabs_and_text_section(&self, ui: Ui, vw: f32, cx: &Context<'_, Self>) -> impl IntoElement {
+        let app = cx.global::<AppSettings>();
+        let s = &app.file.value;
+        let colors = self.preview_colors(cx);
+        let mono = crate_mono(cx);
+        let shell_label = if self.is_windows() { "pwsh" } else { "zsh" };
+        let tab_cards = [
+            ("welcome-tabs-modern", "Modern", TabStyle::Modern),
+            ("welcome-tabs-compact", "Compact", TabStyle::Compact),
+            ("welcome-tabs-vertical", "Vertical", TabStyle::Vertical),
+        ]
+        .into_iter()
+        .map(|(id, label, style)| {
+            let preview = previews::tab_style_preview(style, ui, colors, mono.clone(), shell_label);
+            choice(ui, id, label, s.tabs.style == style, preview)
+                .on_click(move |_, _, cx| AppSettings::update(cx, |s| s.tabs.style = style))
+        });
+
+        let tab_grid = if vw >= 580. {
+            div().grid().grid_cols(3).gap(px(10.)).children(tab_cards)
+        } else {
+            div().flex().flex_col().gap(px(10.)).children(tab_cards)
+        };
+
+        let size_hint = if cfg!(target_os = "macos") { "Cmd+= / Cmd+- in any window" } else { "Ctrl+= / Ctrl+- in any window" };
+
+        settings_section(ui, "Tabs & text").child(settings_row(ui, "Tab style").below(tab_grid)).child(
+            settings_row(ui, "Text size").desc(size_hint).control(stepper(
+                "welcome-font-size",
+                format!("{:.0} px", s.font.size),
+                ui,
+                |_, cx| AppSettings::update(cx, |s| s.font.size = (s.font.size - 1.0).max(goatty_config::FontSettings::MIN_SIZE)),
+                |_, cx| AppSettings::update(cx, |s| s.font.size = (s.font.size + 1.0).min(goatty_config::FontSettings::MAX_SIZE)),
+            )),
+        )
+    }
+
+    // ---- Step 4: Ready --------------------------------------------------------
+
+    fn step_ready(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let app = cx.global::<AppSettings>();
+        let active_id = app.client.theme.active_id(app.system_dark);
+        let theme_name = app.themes.get(active_id).map(|t| t.name).unwrap_or_else(|| active_id.to_string());
+        let prompt_style = self.host.as_ref().map(|h| h.prompt.style);
+        let starship_active =
+            matches!(starship_state(self.status.as_ref(), self.progress.as_ref(), self.host.as_ref()), StarshipState::Available { .. });
+        let subtitle = ready_subtitle(&theme_name, prompt_style, starship_active, self.progress.as_ref());
+
+        let overrides = app.client.keybindings.clone();
+        let key = |action: &str| goatty_config::keys::keys_for(action, &overrides).into_iter().next();
+        let splits_desc = match (key("split_right"), key("split_down")) {
+            (Some(r), Some(d)) => {
+                format!("Sessions stay alive when you close the window ({} splits right, {} below)", pretty_keys(&r), pretty_keys(&d))
+            }
+            _ => "Sessions stay alive when you close the window".to_string(),
+        };
+
+        let shortcut_row = |label: &'static str, desc: String, keystroke: Option<String>| {
+            settings_row(ui, label).desc(desc).control(match keystroke {
                 Some(k) => keycaps(&k, ui).into_any_element(),
                 None => badge("Not bound", Tone::Neutral, ui).into_any_element(),
             })
         };
-        let installed: Vec<&str> =
-            self.progress.iter().flat_map(|p| p.tools.iter().filter(|t| t.2 == shell_setup::Step::Done).map(|t| t.1.as_str())).collect();
-        let subtitle = if installed.is_empty() {
-            "That's all. These are the shortcuts worth knowing; the rest is in the command palette.".to_string()
-        } else {
-            format!(
-                "{} {} ready in your shells. These are the shortcuts worth knowing.",
-                shell_setup::names(&installed),
-                if installed.len() == 1 { "is" } else { "are" }
-            )
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(24.))
-            .child(Self::title(ui, "You're set", subtitle))
-            .child(
-                settings_section(ui, "Shortcuts")
-                    .child(shortcut("Command palette", "Every command, setting and host, by name", "command_palette"))
-                    .child(shortcut("New tab", "In the current tab's directory", "new_tab"))
-                    .child(shortcut("Split the pane", &below, "split_right"))
-                    .child(shortcut("Connect to a host", "Your SSH hosts, with goatty's shell there too", "connect_to_host"))
-                    .child(shortcut("Settings", "Everything else, with a search", "open_settings")),
-            )
-            .child(
-                settings_section(ui, "More")
-                    .child(settings_row(ui, "Settings").icon(Icon::Sliders).desc("Fonts, tabs, prompt, history, plugins").on_click(
-                        "welcome-more-settings",
-                        |_, window, cx| {
-                            settings_window::open(cx);
-                            window.remove_window();
-                        },
-                    ))
+
+        let mut sec = settings_section(ui, "Worth knowing on day one")
+            .child(shortcut_row("Command palette", "Search every command, setting, and SSH host".into(), key("command_palette")))
+            .child(shortcut_row("Snippets", "Ready-made commands with fill-in-the-blank inputs".into(), key("snippets")))
+            .child(shortcut_row("New tab & Splits", splits_desc, key("new_tab")));
+
+        if fzf_ready_or_installing(self.status.as_ref(), self.progress.as_ref()) {
+            sec = sec.child(shortcut_row("Fuzzy history", "Search previous commands as you type".into(), Some("ctrl-r".into())));
+        }
+
+        sec = sec
+            .child(shortcut_row("Connect to a host", "SSH & tailnet hosts with your shell setup".into(), key("connect_to_host")))
+            .child(shortcut_row(
+                "Settings",
+                if self.is_windows() {
+                    "Everything else (fonts, plugins, shortcuts, profile import, sync)".into()
+                } else {
+                    "Everything else (fonts, plugins, shortcuts, use goatty's shell in every terminal, sync)".into()
+                },
+                key("open_settings"),
+            ));
+
+        let mut page = div().flex().flex_col().gap(px(22.)).child(Self::title(ui, "You're all set", subtitle));
+
+        if let Some(p) = &self.progress
+            && (!p.finished || !p.failures().is_empty())
+        {
+            page = page.child(div().flex().flex_col().gap(px(10.)).child(settings_window::progress_card(ui, p)).when(!p.finished, |d| {
+                d.child(kit::hint(ui, "No need to wait—clicking \"Start using goatty\" finishes the install in the background.").px(px(4.)))
+            }));
+            if p.finished && !p.failures().is_empty() {
+                page = page.child(div().flex().child(button_with(
+                    "welcome-ready-retry",
+                    Some(Icon::Refresh),
+                    "Retry failed",
+                    ButtonKind::Normal,
+                    ui,
+                    self.act(cx, |v, cx| v.retry_failed(cx)),
+                )));
+            }
+        }
+
+        page.child(sec)
+    }
+
+    // ---- Footer ---------------------------------------------------------------
+
+    fn install_status_pill(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let p = self.progress.as_ref()?;
+        if !p.finished {
+            return Some(
+                div()
+                    .flex_shrink_0()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(ui.field)
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(spinner("welcome-footer-spin", 13., ui.accent_text))
+                    .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child(p.compact_status()))
+                    .into_any_element(),
+            );
+        }
+        let failures = p.failures();
+        if failures.is_empty() {
+            return Some(
+                div()
+                    .flex_shrink_0()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(ui.success.opacity(0.14))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(Icon::Check.svg().size(px(13.)).text_color(ui.success))
                     .child(
-                        settings_row(ui, "Diagnostics").icon(Icon::Activity).desc("What the shell loads, and how fast it starts").on_click(
-                            "welcome-more-diagnostics",
-                            |_, window, cx| {
-                                settings_window::open_at(cx, Some(Page::Diagnostics));
-                                window.remove_window();
-                            },
-                        ),
-                    ),
-            )
+                        div()
+                            .text_size(px(text::CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.success)
+                            .child("Shell tools ready"),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let n = failures.len();
+        let label = if n == 1 { "1 tool failed · Retry".to_string() } else { format!("{n} tools failed · Retry") };
+        let id: ElementId = "welcome-footer-retry".into();
+        let btn = div()
+            .id(id.clone())
+            .role(Role::Button)
+            .aria_label(SharedString::from(label.clone()))
+            .flex_shrink_0()
+            .h(px(28.))
+            .px(px(10.))
+            .rounded_full()
+            .bg(ui.warning.opacity(0.16))
+            .hover(|s| s.bg(ui.warning.opacity(0.24)))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .tooltip(crate::ui::controls::tooltip(failures.join("\n")))
+            .child(Icon::TriangleAlert.svg().size(px(13.)).text_color(ui.warning))
+            .child(div().text_size(px(text::CAPTION)).font_weight(FontWeight::MEDIUM).text_color(ui.warning).child(label))
+            .on_click(cx.listener(|v, _, _, cx| v.retry_failed(cx)));
+        Some(focus::tab(btn, &id, ui, Ring::Outer, Scroller::Page).into_any_element())
     }
 
     fn footer(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
         let back = match self.step {
-            Step::Look => None,
-            Step::Shell => Some(Step::Look),
-            Step::Ready => Some(Step::Shell),
+            Step::Welcome => None,
+            Step::Shell => Some(Step::Welcome),
+            Step::LookAndFeel => Some(Step::Shell),
+            Step::Ready => Some(Step::LookAndFeel),
         };
+
+        let left: AnyElement = match self.step {
+            Step::Welcome => button(
+                "welcome-skip",
+                "Skip & open terminal",
+                ButtonKind::Ghost,
+                ui,
+                self.act(cx, |_, cx| {
+                    cx.emit(WelcomeEvent::Done);
+                }),
+            )
+            .into_any_element(),
+            Step::Shell | Step::LookAndFeel => {
+                let mut row = div().flex().items_center().gap(px(10.)).child(button(
+                    "welcome-skip",
+                    "Skip setup",
+                    ButtonKind::Ghost,
+                    ui,
+                    self.act(cx, |_, cx| cx.emit(WelcomeEvent::Done)),
+                ));
+                if let Some(pill) = self.install_status_pill(ui, cx) {
+                    row = row.child(pill);
+                }
+                row.into_any_element()
+            }
+            Step::Ready => button(
+                "welcome-open-settings",
+                "Open Settings",
+                ButtonKind::Ghost,
+                ui,
+                self.act(cx, |_, cx| cx.emit(WelcomeEvent::OpenSettings(None))),
+            )
+            .into_any_element(),
+        };
+
+        let selected = self.selected_tools();
+        let show_install_cta =
+            self.step == Step::Shell && !selected.is_empty() && !self.installing() && self.status.as_ref().is_some_and(|s| s.managed);
+
         let primary = match self.step {
-            Step::Look => button("welcome-next", "Continue", ButtonKind::Primary, ui, self.act(cx, |v, cx| v.go(Step::Shell, cx))),
-            Step::Shell if self.installing() => {
-                let line = self.progress.as_ref().map(Progress::status_line).unwrap_or_default();
-                button_with("welcome-next", Some(Icon::Loader), line, ButtonKind::Primary, ui, |_, _| {}).opacity(0.7)
+            Step::Welcome => {
+                button("welcome-next", "Get started", ButtonKind::Primary, ui, self.act_window(cx, |v, w, cx| v.go(Step::Shell, w, cx)))
             }
-            Step::Shell if !self.chosen.is_empty() && !self.installed() && self.status.as_ref().is_some_and(|s| s.managed) => {
-                let s = self.status.as_ref();
-                let bytes: u64 = s.map(|s| s.tools.iter().filter(|t| self.chosen.contains(&t.id)).map(|t| t.download).sum()).unwrap_or(0);
-                let n = self.chosen.len();
-                let verb = match (
-                    s.is_some_and(|s| s.tools.iter().any(|t| self.chosen.contains(&t.id) && t.outdated().is_none())),
-                    s.is_some_and(|s| s.tools.iter().any(|t| self.chosen.contains(&t.id) && t.outdated().is_some())),
-                ) {
-                    (true, true) => "Install & update",
-                    (false, true) => "Update",
-                    _ => "Install",
-                };
-                let label = format!("{verb} {n} {} · {}", if n == 1 { "tool" } else { "tools" }, setup::size(bytes));
-                button_with("welcome-next", Some(Icon::Download), label, ButtonKind::Primary, ui, self.act(cx, |v, cx| v.install(cx)))
+            Step::Shell if show_install_cta => {
+                let bytes: u64 = selected.iter().map(|t| t.download).sum();
+                let only_updates = selected.iter().all(|t| t.outdated().is_some());
+                let label = format!("{} · {}", if only_updates { "Update & continue" } else { "Install & continue" }, setup::size(bytes));
+                button_with(
+                    "welcome-next",
+                    Some(Icon::Download),
+                    label,
+                    ButtonKind::Primary,
+                    ui,
+                    self.act_window(cx, move |v, w, cx| {
+                        v.start_install(selected.clone(), cx);
+                        v.go(Step::LookAndFeel, w, cx);
+                    }),
+                )
             }
-            Step::Shell => button("welcome-next", "Continue", ButtonKind::Primary, ui, self.act(cx, |v, cx| v.go(Step::Ready, cx))),
-            Step::Ready => button("welcome-next", "Start using goatty", ButtonKind::Primary, ui, |window, _| window.remove_window()),
+            Step::Shell => {
+                button("welcome-next", "Continue", ButtonKind::Primary, ui, self.act_window(cx, |v, w, cx| v.go(Step::LookAndFeel, w, cx)))
+            }
+            Step::LookAndFeel => {
+                button("welcome-next", "Continue", ButtonKind::Primary, ui, self.act_window(cx, |v, w, cx| v.go(Step::Ready, w, cx)))
+            }
+            Step::Ready => {
+                button("welcome-next", "Start using goatty", ButtonKind::Primary, ui, self.act(cx, |_, cx| cx.emit(WelcomeEvent::Done)))
+            }
         };
-        // "Not now" on the shell step: go on without installing.
-        let skip_install = self.step == Step::Shell && !self.chosen.is_empty() && !self.installing() && !self.installed();
+
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.))
             .px(px(28.))
-            .py(px(16.))
+            .py(px(14.))
             .border_t_1()
             .border_color(ui.divider)
             .bg(ui.sidebar)
-            .when(self.step != Step::Ready, |d| {
-                d.child(button("welcome-skip", "Skip setup", ButtonKind::Ghost, ui, |window, _| window.remove_window()))
-            })
+            .child(left)
             .child(div().flex_1())
             .when_some(back, |d, step| {
-                d.child(button("welcome-back", "Back", ButtonKind::Normal, ui, self.act(cx, move |v, cx| v.go(step, cx))))
+                d.child(button("welcome-back", "Back", ButtonKind::Normal, ui, self.act_window(cx, move |v, w, cx| v.go(step, w, cx))))
             })
-            .when(skip_install, |d| {
-                d.child(button("welcome-not-now", "Not now", ButtonKind::Normal, ui, self.act(cx, |v, cx| v.go(Step::Ready, cx))))
+            .when(show_install_cta, |d| {
+                d.child(button(
+                    "welcome-skip-tools",
+                    "Skip tools",
+                    ButtonKind::Normal,
+                    ui,
+                    self.act_window(cx, |v, w, cx| {
+                        v.go(Step::LookAndFeel, w, cx);
+                    }),
+                ))
             })
             .child(primary)
     }
-}
 
-impl Render for Welcome {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let ui = Ui::get(cx);
-        // Controls built from here to `focus::end` get tab stops.
-        focus::begin(cx, window, &self.scroll, &self.menu_scroll);
-        // Rows number their controls per frame: start again, or their ids
-        // change every frame and a click never completes.
-        kit::set_row_notes(window.window_handle().window_id(), Default::default());
-        let content = self.content(ui, cx);
-        if focus::end() {
-            // Some controls had no focus handle: the next frame has more.
-            window.refresh();
-        }
-        crate::workspace::secondary_window(self, TITLE, ui.bg, content, window, cx)
-    }
-}
+    fn content(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let pin_preview = self.step == Step::LookAndFeel && vh >= 560.;
 
-impl Welcome {
-    fn content(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let body = match self.step {
-            Step::Look => self.look(ui, cx).into_any_element(),
-            Step::Shell => self.shell(ui, cx).into_any_element(),
-            Step::Ready => self.ready(ui, cx).into_any_element(),
+            Step::Welcome => self.step_welcome(ui, vw, cx).into_any_element(),
+            Step::Shell => self.step_shell(ui, cx).into_any_element(),
+            Step::LookAndFeel => self.step_look_and_feel(ui, vw, !pin_preview, cx).into_any_element(),
+            Step::Ready => self.step_ready(ui, cx).into_any_element(),
         };
+
         div()
             .size_full()
             .relative()
@@ -1170,27 +1682,30 @@ impl Welcome {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
-            // After layout: a focused control that is gone (the step changed)
-            // gives its focus to the window, so keys keep working.
+            .on_key_down(cx.listener(Self::on_key_down))
+            // After layout: if the focused control vanished on a step transition,
+            // return focus to the root so keyboard navigation keeps working.
             .child({
                 let root = self.focus.clone();
                 canvas(|_, _, _| (), move |_, _, window, cx| focus::rescue(&root, window, cx)).absolute().size_0()
             })
+            .child(self.header(ui, vw, cx))
+            .when(pin_preview, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .border_b_1()
+                        .border_color(ui.divider)
+                        .px(px(28.))
+                        .pb(px(14.))
+                        .flex()
+                        .justify_center()
+                        .child(div().w_full().max_w(px(760.)).child(self.live_preview_card(ui, cx))),
+                )
+            })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(28.))
-                    .pt(px(20.))
-                    .pb(px(12.))
-                    .child(brand::logo(34., &cx.global::<AppSettings>().colors))
-                    .child(div().flex_1())
-                    .child(self.steps(ui)),
-            )
-            .child(
-                div().id("welcome-page").flex_1().overflow_y_scroll().track_scroll(&self.scroll).child(
-                    div().flex().justify_center().px(px(28.)).child(div().w_full().max_w(px(700.)).pt(px(12.)).pb(px(32.)).child(body)),
+                div().id("welcome-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(
+                    div().flex().justify_center().px(px(28.)).child(div().w_full().max_w(px(760.)).pt(px(14.)).pb(px(32.)).child(body)),
                 ),
             )
             .child(self.footer(ui, cx))
@@ -1198,11 +1713,25 @@ impl Welcome {
     }
 }
 
+impl Render for Welcome {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let ui = Ui::get(cx);
+        focus::begin(cx, window, &self.scroll, &self.menu_scroll);
+        focus::bar(None);
+        kit::set_row_notes(window.window_handle().window_id(), Default::default());
+        let content = self.content(ui, window, cx);
+        if focus::end() {
+            window.refresh();
+        }
+        content
+    }
+}
+
 fn crate_mono(cx: &App) -> SharedString {
     cx.global::<AppSettings>().client.font.family.clone().unwrap_or_else(|| "monospace".into()).into()
 }
 
-fn loading_card(ui: Ui, t: &'static str) -> impl IntoElement {
+fn loading_card(id: impl Into<ElementId>, ui: Ui, text_label: &'static str) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -1212,6 +1741,219 @@ fn loading_card(ui: Ui, t: &'static str) -> impl IntoElement {
         .bg(ui.card)
         .border_1()
         .border_color(ui.divider)
-        .child(Icon::Loader.svg().size(px(18.)).text_color(ui.accent_text))
-        .child(div().text_size(px(text::BODY)).text_color(ui.muted).child(t))
+        .child(spinner(id, 18., ui.accent_text))
+        .child(div().text_size(px(text::BODY)).text_color(ui.muted).child(text_label))
+}
+
+fn default_data_dir(windows: bool) -> String {
+    if windows { r"%LOCALAPPDATA%\goatty".into() } else { "~/.local/share/goatty".into() }
+}
+
+fn shell_header(shell_name: &str, host_suffix: &str, windows: bool) -> (String, String) {
+    let title = format!("Set up your shell ({shell_name}){host_suffix}");
+    let subtitle = if windows {
+        "goatty runs a managed PowerShell setup alongside your own profile—nothing in your files is modified.".to_string()
+    } else {
+        "goatty runs a managed zsh setup alongside your own files—nothing in your dotfiles is modified.".to_string()
+    };
+    (title, subtitle)
+}
+
+fn tools_reassurance_footer(data_dir: &str, windows: bool) -> String {
+    let priv_note = if windows { "No administrator rights needed." } else { "No sudo." };
+    format!("Downloads go to {data_dir} and are verified against pinned checksums. {priv_note}")
+}
+
+fn is_legacy_windows_powershell(status: &Status, windows: bool) -> bool {
+    windows && status.managed && goatty_shell::launch::is_windows_powershell(&status.program)
+}
+
+fn tool_feature_title(t: &Tool) -> String {
+    match t.id.as_str() {
+        "starship" => "Smart prompt (Starship)".into(),
+        "fzf" => "Fuzzy history & search (fzf)".into(),
+        "fzf-tab" => "Fuzzy Tab completion (fzf-tab)".into(),
+        "autosuggestions" => "Autosuggestions".into(),
+        "syntax-highlighting" => "Syntax highlighting".into(),
+        _ => t.name.clone(),
+    }
+}
+
+fn tool_short_name(t: &Tool) -> &str {
+    match t.id.as_str() {
+        "starship" => "Smart prompt (Starship)",
+        "fzf" => "Fuzzy search (fzf)",
+        "fzf-tab" => "Tab completion",
+        "autosuggestions" => "Autosuggestions",
+        "syntax-highlighting" => "Syntax highlighting",
+        _ => t.name.as_str(),
+    }
+}
+
+fn starship_ready_state(host: Option<&HostSettings>) -> StarshipState {
+    if host.is_some_and(|h| !h.plugin_enabled("starship")) {
+        StarshipState::Unavailable("Starship is turned off in Settings → Prompt".into())
+    } else {
+        StarshipState::Available { installing: false }
+    }
+}
+
+fn starship_state(status: Option<&Status>, progress: Option<&Progress>, host: Option<&HostSettings>) -> StarshipState {
+    let installing = progress.is_some_and(|p| {
+        p.tools.iter().any(|(id, _, step)| id == "starship" && matches!(step, shell_setup::Step::Waiting | shell_setup::Step::Running))
+    });
+    if installing {
+        return StarshipState::Available { installing: true };
+    }
+    if progress.is_some_and(|p| p.tools.iter().any(|(id, _, step)| id == "starship" && *step == shell_setup::Step::Done)) {
+        return starship_ready_state(host);
+    }
+    let Some(status) = status else {
+        return StarshipState::Available { installing: false };
+    };
+    if !status.managed {
+        return StarshipState::Unavailable(status.unmanaged.clone().unwrap_or_else(|| "Needs goatty's managed shell".into()));
+    }
+    let Some(tool) = status.tool("starship") else {
+        return StarshipState::Unavailable("Starship isn't available on this host".into());
+    };
+    match &tool.location {
+        ToolLocation::System { .. } | ToolLocation::Managed { .. } => starship_ready_state(host),
+        ToolLocation::Missing => match &tool.unavailable {
+            Some(why) => StarshipState::Unavailable(why.clone()),
+            None => StarshipState::Skipped { tool: Some(tool.clone()) },
+        },
+    }
+}
+
+fn fzf_ready_or_installing(status: Option<&Status>, progress: Option<&Progress>) -> bool {
+    let in_progress = progress.is_some_and(|p| {
+        p.tools.iter().any(|(id, _, step)| {
+            id == "fzf" && matches!(step, shell_setup::Step::Waiting | shell_setup::Step::Running | shell_setup::Step::Done)
+        })
+    });
+    in_progress
+        || status
+            .and_then(|s| s.tool("fzf"))
+            .is_some_and(|t| matches!(t.location, ToolLocation::System { .. } | ToolLocation::Managed { .. }))
+}
+
+fn ready_subtitle(theme_name: &str, prompt_style: Option<PromptStyle>, starship_active: bool, progress: Option<&Progress>) -> String {
+    let mut parts = vec![format!("{theme_name} theme")];
+    if starship_active && let Some(style) = prompt_style {
+        parts.push(format!("{} prompt", style.label()));
+    }
+    if let Some(p) = progress {
+        let done: Vec<&str> = p.tools.iter().filter(|t| t.2 == shell_setup::Step::Done).map(|t| t.1.as_str()).collect();
+        if !p.finished {
+            parts.push("tools installing in the background".into());
+        } else if !done.is_empty() {
+            parts.push(format!("{} ready", shell_setup::names(&done)));
+        }
+    }
+    format!("{}. Here's what's worth knowing on day one.", parts.join(" · "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(id: &str, location: ToolLocation, unavailable: Option<&str>) -> Tool {
+        Tool {
+            id: id.into(),
+            name: id.into(),
+            summary: String::new(),
+            enabled: true,
+            default_install: true,
+            location,
+            download: 5_000_000,
+            version: "1.27.0".into(),
+            unavailable: unavailable.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn first_run_checks_marker_settings_and_cli_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("welcome-shown");
+        let client = tmp.path().join("settings.json");
+
+        assert!(should_show_first_run_with(true, Some(&marker), Some(&client)));
+        assert!(!should_show_first_run_with(false, Some(&marker), Some(&client)));
+
+        std::fs::write(&client, "{}").unwrap();
+        assert!(!should_show_first_run_with(true, Some(&marker), Some(&client)));
+
+        std::fs::remove_file(&client).unwrap();
+        std::fs::write(&marker, "").unwrap();
+        assert!(!should_show_first_run_with(true, Some(&marker), Some(&client)));
+    }
+
+    #[test]
+    fn windows_copy_avoids_unix_paths_and_zsh_terms() {
+        let (title, subtitle) = shell_header("PowerShell", "", true);
+        let footer = tools_reassurance_footer(&default_data_dir(true), true);
+        let combined = format!("{title}\n{subtitle}\n{footer}").to_lowercase();
+        assert!(title.contains("PowerShell"));
+        assert!(footer.contains(r"%LOCALAPPDATA%\goatty"));
+        assert!(footer.contains("No administrator rights needed."));
+        for forbidden in ["~/.local/share/goatty", "sudo", "zsh", ".zshrc", ".zshenv", "dotfiles"] {
+            assert!(!combined.contains(forbidden), "unexpected Unix term {forbidden:?} in {combined:?}");
+        }
+
+        let (utitle, usub) = shell_header("zsh", " on box", false);
+        let ufoot = tools_reassurance_footer(&default_data_dir(false), false);
+        assert_eq!(utitle, "Set up your shell (zsh) on box");
+        assert!(usub.contains("managed zsh"));
+        assert!(ufoot.contains("~/.local/share/goatty"));
+        assert!(ufoot.contains("No sudo."));
+    }
+
+    #[test]
+    fn legacy_powershell_detection() {
+        let mut status =
+            Status { managed: true, program: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(), ..Status::default() };
+        assert!(is_legacy_windows_powershell(&status, true));
+        assert!(!is_legacy_windows_powershell(&status, false));
+        status.program = r"C:\Program Files\PowerShell\7\pwsh.exe".into();
+        assert!(!is_legacy_windows_powershell(&status, true));
+    }
+
+    #[test]
+    fn starship_state_tracks_skipped_and_installing() {
+        let missing = Status {
+            managed: true,
+            tools: vec![tool("starship", ToolLocation::Missing, None), tool("fzf", ToolLocation::Missing, None)],
+            ..Status::default()
+        };
+        assert!(matches!(starship_state(Some(&missing), None, None), StarshipState::Skipped { tool: Some(_) }));
+
+        let mut progress = Progress::new(&missing.tools);
+        progress.tools[0].2 = shell_setup::Step::Running;
+        assert_eq!(starship_state(Some(&missing), Some(&progress), None), StarshipState::Available { installing: true });
+
+        progress.tools[0].2 = shell_setup::Step::Done;
+        progress.tools[1].2 = shell_setup::Step::Running;
+        assert!(!progress.finished);
+        assert_eq!(starship_state(Some(&missing), Some(&progress), None), StarshipState::Available { installing: false });
+
+        let unavail = Status { managed: true, tools: vec![tool("starship", ToolLocation::Missing, Some("no build"))], ..Status::default() };
+        assert_eq!(starship_state(Some(&unavail), None, None), StarshipState::Unavailable("no build".into()));
+    }
+
+    #[test]
+    fn ready_subtitle_summarizes_selections_and_installs() {
+        let starship = tool("starship", ToolLocation::Missing, None);
+        let mut progress = Progress::new([&starship]);
+        progress.tools[0].2 = shell_setup::Step::Running;
+        let running = ready_subtitle("Goatty Night", Some(PromptStyle::Rainbow), true, Some(&progress));
+        assert!(running.contains("Goatty Night theme"));
+        assert!(running.contains("Rainbow prompt"));
+        assert!(running.contains("tools installing in the background"));
+
+        progress.tools[0].2 = shell_setup::Step::Done;
+        progress.finished = true;
+        let finished = ready_subtitle("Nord", Some(PromptStyle::Lean), true, Some(&progress));
+        assert!(finished.contains("Nord theme · Lean prompt · starship ready"));
+    }
 }

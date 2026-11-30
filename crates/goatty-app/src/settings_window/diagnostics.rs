@@ -394,28 +394,23 @@ pub fn progress_card(ui: Ui, p: &Progress) -> impl IntoElement {
         "Installing…"
     };
     let rows = p.tools.iter().map(|(id, name, step)| {
-        let (icon, color, desc) = match step {
-            Step::Waiting => (Icon::Download, ui.faint, "Waiting".to_string()),
-            Step::Running => (Icon::Loader, ui.accent_text, "Downloading and checking…".to_string()),
-            Step::Done => (Icon::CircleCheck, ui.success, "Installed".to_string()),
-            Step::Failed(e) => (Icon::CircleX, ui.danger, e.clone()),
+        let (icon, desc) = match step {
+            Step::Waiting => (Icon::Download.svg().size(px(18.)).text_color(ui.faint).into_any_element(), "Waiting".to_string()),
+            Step::Running => (
+                crate::ui::controls::spinner(SharedString::from(format!("progress-spin-{id}")), 18., ui.accent_text).into_any_element(),
+                "Downloading and checking…".to_string(),
+            ),
+            Step::Done => (Icon::CircleCheck.svg().size(px(18.)).text_color(ui.success).into_any_element(), "Installed".to_string()),
+            Step::Failed(e) => (Icon::CircleX.svg().size(px(18.)).text_color(ui.danger).into_any_element(), e.clone()),
         };
-        div()
-            .id(SharedString::from(format!("progress-{id}")))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(10.))
-            .child(icon.svg().size(px(18.)).text_color(color))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(div().text_size(px(text::BODY)).child(SharedString::from(name.clone())))
-                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(desc))),
-            )
+        div().id(SharedString::from(format!("progress-{id}"))).flex().items_center().gap(px(12.)).px(px(16.)).py(px(10.)).child(icon).child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(div().text_size(px(text::BODY)).child(SharedString::from(name.clone())))
+                .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(desc))),
+        )
     });
     section(ui, title).children(rows)
 }
