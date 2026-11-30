@@ -839,15 +839,32 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
     if !local_was_member {
         if !trust.is_empty() {
             // Adopt an existing shared config by trusting the named devices (never seed defaults).
+            // Only member hosts whose group trusts a named signer are written to; members of
+            // any other group stay read-only.
             let mut remote_trust = shared::Trust::default();
+            // A host's group is identified by which of the named signers it trusts.
+            let mut groups: Vec<BTreeSet<&String>> = Vec::new();
             for (i, st) in x.statuses.iter().enumerate().skip(1) {
-                if st.as_ref().is_some_and(|s| s.member == Some(true)) {
-                    remote_trust.devices.extend(x.trust_of(i).devices);
-                    if let Some(s) = st {
-                        explicit_trust.insert(s.host.clone());
-                    }
+                let Some(s) = st.as_ref().filter(|s| s.member == Some(true)) else { continue };
+                let t = x.trust_of(i);
+                let hit: BTreeSet<&String> = trust.iter().filter(|d| t.contains(d)).collect();
+                if hit.is_empty() {
+                    continue;
                 }
+                if !groups.contains(&hit) {
+                    groups.push(hit);
+                }
+                remote_trust.devices.extend(t.devices);
+                explicit_trust.insert(s.host.clone());
             }
+            anyhow::ensure!(
+                !explicit_trust.is_empty(),
+                "none of the connected hosts follows a shared config signed by the given --trust device(s); see the signers `goatty sync HOST` lists"
+            );
+            anyhow::ensure!(
+                groups.len() == 1,
+                "the given --trust device(s) match hosts in different shared configs; name one host (or one group's signer) to adopt"
+            );
             let own = if keep { Some(store::parse::<HostSettings>(&links[0].get()?.json).value) } else { None };
             extra.extend(host_shared::adopt_shared_entries(&x.doc, &remote_trust, &trust, &me_id, &me.name, own.as_ref(), &me));
         } else if join {
@@ -907,10 +924,11 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
                 if st.roots.contains(&me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
             } else if explicit_push.contains(&st.host) {
                 PeerAccess::Sync
-            } else if local_is_member && x.doc.member(&st.host, &local_trust) == Some(true) {
+            } else if local_is_member && st.member == Some(true) && x.doc.member(&st.host, &local_trust) == Some(true) {
+                // Automatic sync only reaches hosts that report membership themselves.
                 if st.trusted.contains(&me_id) {
                     PeerAccess::Sync
-                } else if st.member == Some(true) && st.trusted.iter().any(|d| local_trust.contains(d)) {
+                } else if st.trusted.iter().any(|d| local_trust.contains(d)) {
                     PeerAccess::TrustAndSync
                 } else {
                     PeerAccess::ReadOnly

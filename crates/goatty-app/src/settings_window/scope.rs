@@ -73,17 +73,31 @@ impl SettingsWindow {
             self.pick_scope(cx);
             return;
         }
+        if self.leave_unavailable_scope(cx) {
+            return;
+        }
+        if self.page.is_host() {
+            self.reload_scope(cx);
+        }
+    }
+
+    /// Leave `All synced hosts` once `This computer` no longer follows the
+    /// shared config (the picker doesn't offer it then). Only when nothing
+    /// blocks a scope change: a draft is never retargeted. Called again when
+    /// the blocking state clears (discard, an apply finishing).
+    pub(super) fn leave_unavailable_scope(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.draft.is_some() || self.busy || self.plugins.is_loading() {
+            return false;
+        }
         if self.scope == Some(Scope::All)
             && shared_sync::state(cx).is_some_and(|s| !s.is_local_member())
             && let Some(link_id) = self.link_host_id(cx)
         {
             self.scope = Some(Scope::Host(link_id));
             self.reload_scope(cx);
-            return;
+            return true;
         }
-        if self.page.is_host() {
-            self.reload_scope(cx);
-        }
+        false
     }
 
     /// Switch the shell pages to `scope` (refused while changes are unapplied).
@@ -334,6 +348,30 @@ impl SettingsWindow {
         let (Some(base), Some(draft)) = (self.host.as_ref().map(|h| h.loaded.value.clone()), self.draft.clone()) else { return false };
         let Some(state) = shared_sync::state(cx) else { return false };
         let link_id = self.link_host_id(cx);
+        let refuse = |view: &mut Self, why: String, cx: &mut Context<'_, Self>| {
+            // The draft stays, to review or discard.
+            view.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false });
+            cx.notify();
+            true
+        };
+        if scope == Scope::All && !state.is_local_member() {
+            return refuse(
+                self,
+                "This computer no longer follows the shared config, so these changes can't be shared. Discard them, or turn sync back on under Hosts.".into(),
+                cx,
+            );
+        }
+        let stale = self.changed_underneath(&base, &draft, cx);
+        if !stale.is_empty() {
+            return refuse(
+                self,
+                format!(
+                    "Changed on another device while you were editing: {}. Discard to see the new values, then make your change again.",
+                    stale.join(", ")
+                ),
+                cx,
+            );
+        }
         let (entries, machine_json, done) = match &scope {
             Scope::All => (
                 shared_sync::shared_edit(&base, &draft, cx),
@@ -371,6 +409,20 @@ impl SettingsWindow {
         }
         cx.notify();
         true
+    }
+
+    /// The shared keys the draft touches whose value changed in the shared
+    /// config since the draft's view was loaded. Signing over them would
+    /// record the draft as replacing an edit the user never saw.
+    fn changed_underneath(&self, base: &HostSettings, draft: &HostSettings, cx: &App) -> Vec<String> {
+        let Some(now) = self.scoped_view(cx) else { return Vec::new() };
+        let (was, is) = (model::flatten(&model::sparse(base)), model::flatten(&model::sparse(&now.loaded.value)));
+        model::changes(base, draft)
+            .into_iter()
+            .map(|(p, _)| p)
+            .filter(|p| HostSettings::scope(p) != SettingScope::Machine && was.get(p) != is.get(p))
+            .map(|p| model::display_path(&p))
+            .collect()
     }
 
     /// Spread signed entries, then (optionally) apply machine-only values
@@ -448,7 +500,9 @@ impl SettingsWindow {
                                 // Edits wait until the draft is back from the reload.
                                 view.applying = true;
                             }
-                            view.reload_scope(cx);
+                            if !view.leave_unavailable_scope(cx) {
+                                view.reload_scope(cx);
+                            }
                             if let Err(e) = r
                                 && let Some(o) = view.outcome.as_mut()
                             {
@@ -459,7 +513,7 @@ impl SettingsWindow {
                         });
                     })
                     .detach();
-                } else {
+                } else if !view.leave_unavailable_scope(cx) {
                     view.reload_scope(cx);
                 }
                 crate::plugin_commands::refresh(cx);

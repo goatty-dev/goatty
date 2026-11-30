@@ -34,6 +34,10 @@ pub struct HostsPage {
     pending_direction: Option<crate::shared_sync::DirectionChoice>,
     /// Host id currently being inspected for sync differences.
     checking_direction: Option<String>,
+    /// Bumped by every inspection and by any choice that supersedes one
+    /// (Keep separate, turning sync off): a completion whose token is stale
+    /// neither shows its panel nor starts a sync.
+    direction_seq: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -75,6 +79,7 @@ impl HostsPage {
             pending: None,
             pending_direction: None,
             checking_direction: None,
+            direction_seq: 0,
             _subs: subs,
         }
     }
@@ -339,27 +344,47 @@ impl SettingsWindow {
     /// Start opting `host` into sync: inspects whether both sides differ and
     /// either syncs right away or expands an inline direction choice (#382).
     fn request_sync_host(&mut self, host: String, cx: &mut Context<'_, Self>) {
+        self.hosts.direction_seq += 1;
+        let seq = self.hosts.direction_seq;
         self.hosts.checking_direction = Some(host.clone());
         self.hosts.pending_direction = None;
         cx.notify();
         let this = cx.entity().downgrade();
-        crate::shared_sync::inspect_direction_for_host(host, cx, move |res, cx| {
-            let _ = this.update(cx, |v, cx| {
-                v.hosts.checking_direction = None;
-                match res {
-                    Ok(crate::shared_sync::DirectionChoice::Immediate) => {
-                        v.hosts.pending_direction = None;
+        // `inspect_direction_for_host` only decides and never calls back inline, so
+        // this update can't nest inside the `act` that started it.
+        crate::shared_sync::inspect_direction_for_host(host.clone(), cx, move |res, cx| {
+            let current = this
+                .update(cx, |v, cx| {
+                    if v.hosts.direction_seq != seq {
+                        return false;
                     }
-                    Ok(choice) => {
-                        v.hosts.pending_direction = Some(choice);
-                    }
-                    Err(e) => {
-                        crate::toast::show(cx, crate::toast::Toast::error("Couldn't compare host settings").body(format!("{e:#}")));
-                    }
+                    v.hosts.checking_direction = None;
+                    v.hosts.pending_direction = match &res {
+                        Ok(crate::shared_sync::DirectionChoice::Immediate) | Err(_) => None,
+                        Ok(choice) => Some(choice.clone()),
+                    };
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            match res {
+                Ok(crate::shared_sync::DirectionChoice::Immediate) => crate::shared_sync::sync_host_now(host, cx),
+                Ok(_) => {}
+                Err(e) => {
+                    crate::toast::show(cx, crate::toast::Toast::error("Couldn't compare host settings").body(format!("{e:#}")));
                 }
-                cx.notify();
-            });
+            }
         });
+    }
+
+    /// Drop any inspection in flight and its panel: the user chose something else.
+    fn cancel_direction(&mut self) {
+        self.hosts.direction_seq += 1;
+        self.hosts.checking_direction = None;
+        self.hosts.pending_direction = None;
     }
 
     /// Flat conflict resolution rows inside `Shared shell config` (#382).
@@ -735,20 +760,26 @@ impl SettingsWindow {
                 let use_host = id.clone();
                 let decline_host = id.clone();
                 let decline_signers = a.signer_ids();
+                // This computer already syncs: the host's config is another group's, so the
+                // choice is to merge the two groups (conflicts surface below), never to push
+                // this computer's config over it.
+                let merge = state.is_local_member();
+                let use_label = if merge { "Trust & merge" } else { "Use config" };
+                let use_action = self.act(cx, move |v, cx| {
+                    if merge {
+                        v.cancel_direction();
+                        shared_sync::merge_foreign_by_id(use_host.clone(), cx);
+                    } else {
+                        v.request_sync_host(use_host.clone(), cx);
+                    }
+                });
                 div()
                     .flex()
                     .items_center()
                     .flex_wrap()
                     .gap(px(8.))
                     .child(badge(standing.label(), tone, ui))
-                    .child(button_with(
-                        ("shared-use-avail", hash(&id)),
-                        None,
-                        "Use config",
-                        ButtonKind::Primary,
-                        ui,
-                        self.act(cx, move |v, cx| v.request_sync_host(use_host.clone(), cx)),
-                    ))
+                    .child(button_with(("shared-use-avail", hash(&id)), None, use_label, ButtonKind::Primary, ui, use_action))
                     .child(button_with(
                         ("shared-decline-avail", hash(&id)),
                         None,
@@ -757,7 +788,7 @@ impl SettingsWindow {
                         ui,
                         self.act_window(cx, move |v, window, cx| {
                             focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
-                            v.hosts.pending_direction = None;
+                            v.cancel_direction();
                             shared_sync::decline_remote(decline_host.clone(), decline_signers.clone(), cx);
                         }),
                     ))
@@ -770,7 +801,7 @@ impl SettingsWindow {
                         ui,
                         self.act(cx, move |v, cx| {
                             if member {
-                                v.hosts.pending_direction = None;
+                                v.cancel_direction();
                                 shared_sync::set_member(host_toggle.clone(), false, cx);
                             } else {
                                 v.request_sync_host(host_toggle.clone(), cx);

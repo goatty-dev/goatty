@@ -1672,6 +1672,8 @@ impl SettingsWindow {
             self.shell_path.update(cx, |input, cx| input.set_text(program, cx));
         }
         self.sync_prompt_inputs(cx);
+        // Membership may have changed while the draft blocked reconciliation.
+        self.leave_unavailable_scope(cx);
         cx.notify();
     }
 

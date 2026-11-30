@@ -519,10 +519,11 @@ fn run_exchange(
                         if st.roots.contains(&me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
                     } else if explicit_push.contains(&st.host) {
                         PeerAccess::Sync
-                    } else if local_is_member && x.doc.member(&st.host, &local_trust) == Some(true) {
+                    } else if local_is_member && st.member == Some(true) && x.doc.member(&st.host, &local_trust) == Some(true) {
+                        // Automatic sync only reaches hosts that report membership themselves.
                         if st.trusted.contains(&me_id) {
                             PeerAccess::Sync
-                        } else if st.member == Some(true) && st.trusted.iter().any(|d| local_trust.contains(d)) {
+                        } else if st.trusted.iter().any(|d| local_trust.contains(d)) {
                             // Confirmed member of the exact same sync group (shares a trusted signer).
                             PeerAccess::TrustAndSync
                         } else {
@@ -866,8 +867,26 @@ fn ask_adopt_shared(local_link: HostLink, remote_link: HostLink, status: Status,
             })
             .await;
         cx.update(|cx| {
-            let (has_local_diffs, custom) = info.unwrap_or((false, String::new()));
             let key = toast_key(&status.host);
+            // Never offer the no-difference choice for a local config we couldn't compare.
+            let (has_local_diffs, custom) = match info {
+                Ok(v) => v,
+                Err(e) => {
+                    let retry = remote_link.clone();
+                    let host = status.host.clone();
+                    toast::show(
+                        cx,
+                        Toast::warning(format!("Couldn't compare your shell config with {label}'s"))
+                            .body(format!("{e:#}"))
+                            .key(key)
+                            .action("Retry", move |_, cx| {
+                                cx.default_global::<AskedHost>().0.remove(&host);
+                                on_connect(retry.clone(), InstallSync::None, cx);
+                            }),
+                    );
+                    return;
+                }
+            };
             let signer_names = avail.signer_names();
             let from_clause = if signer_names.is_empty() || signer_names == label {
                 format!("{label} has a shared shell config.")
@@ -1149,16 +1168,36 @@ pub fn start_sync_between(remote_host_id: String, use_remote: bool, cx: &mut App
                     hint,
                     cx,
                     move |r, cx| {
+                        let failed = |why: String| Toast::error(format!("Couldn't sync with {label}")).body(why);
+                        // Only `This computer` committed: say so, so the user knows to retry `label`.
+                        let partial = |why: String| {
+                            Toast::warning(format!("Only This computer joined the shared config; {label} didn't"))
+                                .body(format!("{why}\nRetry from Settings → Hosts once {label} is reachable."))
+                        };
                         let t = match &r {
-                            Ok(o) if o.is_local_member() => {
-                                Toast::success(format!("Shell config synced with {label}")).body(if use_remote {
-                                    format!("This computer now uses {label}'s shell config.")
-                                } else {
-                                    format!("{label} now follows This computer's shell config.")
-                                })
+                            Err(e) => failed(format!("{e:#}")),
+                            Ok(o) => {
+                                let local = o.is_local_member();
+                                let remote_err = o.index_of(&remote_link).map(|i| {
+                                    o.x.errors.iter().filter(|(j, _)| *j == i).map(|(_, e)| e.clone()).collect::<Vec<_>>().join("\n")
+                                });
+                                let remote_st = o.status_of(&remote_link);
+                                match (local, remote_err.filter(|e| !e.is_empty()), remote_st) {
+                                    (false, _, _) => failed("This computer's goattyd didn't confirm membership.".into()),
+                                    (true, Some(e), _) => partial(e),
+                                    (true, None, Some(st)) if st.member == Some(true) => match &st.last_apply {
+                                        Some(a) if !a.ok => {
+                                            Toast::error(format!("{label} couldn't apply the shared shell config")).body(a.lines.join("\n"))
+                                        }
+                                        _ => Toast::success(format!("Shell config synced with {label}")).body(if use_remote {
+                                            format!("This computer now uses {label}'s shell config.")
+                                        } else {
+                                            format!("{label} now follows This computer's shell config.")
+                                        }),
+                                    },
+                                    (true, None, _) => partial(format!("{label} didn't confirm it follows the shared config.")),
+                                }
                             }
-                            Ok(_) => Toast::error(format!("Couldn't sync with {label}")).body("The host didn't confirm membership."),
-                            Err(e) => Toast::error(format!("Couldn't sync with {label}")).body(format!("{e:#}")),
                         };
                         toast::update(cx, id, t.key(toast_key(&remote_host_id)));
                         crate::shell_setup::offer(remote_link, cx);
@@ -1481,24 +1520,19 @@ pub fn trust_and_join_group(link: HostLink, status: &Status, signers: Vec<String
 
 /// Inspect whether turning sync ON for `host_id` from Settings → Hosts needs
 /// a direction choice (because both sides differ) or can proceed immediately (#382).
+///
+/// Only decides; it never applies anything. On `Immediate` the caller starts
+/// the sync with [`sync_host_now`] once it has checked the request is still
+/// current. `done` always runs after this function returns (never inline), so
+/// the caller may update the entity it is called from.
 pub fn inspect_direction_for_host(host_id: String, cx: &mut App, done: impl FnOnce(Result<DirectionChoice>, &mut App) + 'static) {
-    let Some(s) = state(cx) else {
-        done(Ok(DirectionChoice::Immediate), cx);
-        return;
-    };
-    if s.me.as_deref() == Some(host_id.as_str()) {
-        enable_local_shared(cx);
-        done(Ok(DirectionChoice::Immediate), cx);
-        return;
-    }
-    let Some(known) = s.hosts.get(&host_id).cloned() else {
-        set_member(host_id, true, cx);
-        done(Ok(DirectionChoice::Immediate), cx);
-        return;
-    };
-    let Some(remote_link) = known.link.clone() else {
-        set_member(host_id, true, cx);
-        done(Ok(DirectionChoice::Immediate), cx);
+    // Nothing to compare (no shared state yet, `This computer`, or a host without a link).
+    let comparable = state(cx).filter(|s| s.me.as_deref() != Some(host_id.as_str())).and_then(|s| {
+        let known = s.hosts.get(&host_id)?;
+        Some((s, known.clone(), known.link.clone()?))
+    });
+    let Some((s, known, remote_link)) = comparable else {
+        cx.defer(move |cx| done(Ok(DirectionChoice::Immediate), cx));
         return;
     };
     let label = s.label(&host_id);
@@ -1551,24 +1585,38 @@ pub fn inspect_direction_for_host(host_id: String, cx: &mut App, done: impl FnOn
                 }
             })
             .await;
-        cx.update(|cx| {
-            if let Ok(DirectionChoice::Immediate) = &choice {
-                let hid = known.status.as_ref().map(|st| st.host.clone()).unwrap_or_default();
-                let has_avail = state(cx).and_then(|s| s.remote_shared_available(&hid)).is_some();
-                if !local_member {
-                    if has_avail {
-                        adopt_shared(hid, false, cx);
-                    } else {
-                        start_sync_between(hid, false, cx);
-                    }
-                } else {
-                    join_by_id(hid, false, cx);
-                }
-            }
-            done(choice, cx);
-        });
+        cx.update(|cx| done(choice, cx));
     })
     .detach();
+}
+
+/// Turn sync on for `host_id` without asking for a direction: the follow-up
+/// to [`DirectionChoice::Immediate`] from [`inspect_direction_for_host`].
+pub fn sync_host_now(host_id: String, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    if s.me.as_deref() == Some(host_id.as_str()) {
+        return enable_local_shared(cx);
+    }
+    if s.hosts.get(&host_id).and_then(|k| k.link.as_ref()).is_none() {
+        return set_member(host_id, true, cx);
+    }
+    if s.is_local_member() {
+        join_by_id(host_id, false, cx);
+    } else if s.remote_shared_available(&host_id).is_some() {
+        adopt_shared(host_id, false, cx);
+    } else {
+        start_sync_between(host_id, false, cx);
+    }
+}
+
+/// Trust and merge the foreign shared config `host_id` follows into this
+/// computer's group (Settings → Hosts, when this computer already syncs).
+pub fn merge_foreign_by_id(host_id: String, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    let Some(known) = s.hosts.get(&host_id) else { return };
+    let (Some(link), Some(status)) = (known.link.clone(), known.status.clone()) else { return };
+    let Some(avail) = s.remote_shared_available(&host_id) else { return };
+    trust_and_join_group(link, &status, avail.signer_ids(), cx);
 }
 
 // ---- Trust prompts (for synced clients seeing a new device via a synced relay) ----------
