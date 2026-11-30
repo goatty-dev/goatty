@@ -138,6 +138,8 @@ impl SettingsWindow {
             .items_center()
             .gap(px(12.))
             .h(px(38.))
+            // The list scrolls instead of squeezing its items (#374).
+            .flex_shrink_0()
             .px(px(12.))
             .rounded_full()
             .cursor_pointer()
@@ -170,6 +172,7 @@ impl SettingsWindow {
                 .items_center()
                 .gap(px(3.))
                 .w_full()
+                .flex_shrink_0()
                 .py(px(4.))
                 .cursor_pointer()
                 .role(gpui::Role::Link)
@@ -271,6 +274,7 @@ impl SettingsWindow {
         );
         let caption = |t: String| {
             div()
+                .flex_shrink_0()
                 .px(px(12.))
                 .pt(px(18.))
                 .pb(px(6.))
@@ -294,6 +298,7 @@ impl SettingsWindow {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_shrink_0()
                     .gap(px(16.))
                     .px(px(14.))
                     .pt(px(20.))
