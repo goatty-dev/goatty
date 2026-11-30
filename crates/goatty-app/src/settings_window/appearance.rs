@@ -243,7 +243,6 @@ impl SettingsWindow {
             .child(gallery)
             .child(self.colors_row(ui, cx))
             .when_some_child(self.colors_open.then_some(()), |_| self.color_editor(ui, cx).into_any_element())
-            .footer("Import reads base16, iTerm2, Windows Terminal and goatty color schemes.")
     }
 
     fn colors_row(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
