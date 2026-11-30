@@ -1212,6 +1212,6 @@ fn loading_card(ui: Ui, t: &'static str) -> impl IntoElement {
         .bg(ui.card)
         .border_1()
         .border_color(ui.divider)
-        .child(Icon::Loader.svg().size(px(18.)).text_color(ui.accent_text))
+        .child(Icon::Loader.show(|s| s.size(px(18.)).text_color(ui.accent_text)))
         .child(div().text_size(px(text::BODY)).text_color(ui.muted).child(t))
 }

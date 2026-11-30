@@ -684,7 +684,7 @@ impl SettingsWindow {
             );
         let Some(state) = shared_sync::state(cx) else {
             return sec
-                .child(kit::empty(ui, Icon::Loader, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
+                .child(kit::empty(ui, Icon::Refresh, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
                 .footer(SHARED_FOOTER);
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

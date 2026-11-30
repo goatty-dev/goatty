@@ -407,7 +407,7 @@ pub fn progress_card(ui: Ui, p: &Progress) -> impl IntoElement {
             .gap(px(12.))
             .px(px(16.))
             .py(px(10.))
-            .child(icon.svg().size(px(18.)).text_color(color))
+            .child(icon.show(|s| s.size(px(18.)).text_color(color)))
             .child(
                 div()
                     .flex()

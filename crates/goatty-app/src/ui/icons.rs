@@ -8,7 +8,9 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString, Styled, Svg, svg};
+use std::time::Duration;
+
+use gpui::{Animation, AnimationExt, AnyElement, AssetSource, IntoElement, SharedString, Styled, Svg, Transformation, percentage, svg};
 
 macro_rules! icons {
     ($($variant:ident => $file:literal),* $(,)?) => {
@@ -119,11 +121,32 @@ impl Icon {
         svg().path(self.path()).flex_none()
     }
 
+    /// This icon as an element, styled by `style` (size, color, …).
+    /// [`Icon::Loader`] spins: a still one reads as stuck. Draw icons that
+    /// may be the loader through this, not [`Icon::svg`].
+    pub fn show(self, style: impl FnOnce(Svg) -> Svg) -> AnyElement {
+        let el = style(self.svg());
+        if self == Icon::Loader { spin(el) } else { el.into_any_element() }
+    }
+
     /// The icon by its file name without `.svg` (`"file-text"`): how
     /// plugins name theirs (`goatty_plugin::commands::MENU_ICONS`).
     pub fn by_name(name: &str) -> Option<Icon> {
         Icon::ALL.iter().copied().find(|i| i.path().strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg")) == Some(name))
     }
+}
+
+/// One turn of a spinner.
+const SPIN: Duration = Duration::from_millis(900);
+
+/// `svg` turning once every [`SPIN`]. Every spinner shares one clock, so
+/// they turn in step and the element id only has to be unique enough not
+/// to nest (siblings may share it).
+pub fn spin(svg: Svg) -> AnyElement {
+    svg.with_animation("icon-spin", Animation::new(SPIN).repeat_synced(), |s, t| {
+        s.with_transformation(Transformation::rotate(percentage(t)))
+    })
+    .into_any_element()
 }
 
 /// goatty's embedded assets, installed with `Application::with_assets`:

@@ -231,7 +231,7 @@ pub fn button_with(
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .when_some(icon, |d, i| d.child(i.svg().size(px(15.)).text_color(fg)))
+        .when_some(icon, |d, i| d.child(i.show(|s| s.size(px(15.)).text_color(fg))))
         .child(label)
         .on_click(move |_, window, cx| f(window, cx));
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
@@ -261,11 +261,14 @@ pub fn icon_button_tinted(
     let id: ElementId = id.into();
     // An svg doesn't inherit the text color: hover recolors it through the group.
     let group = SharedString::from(format!("icon-button-{}", hash_id(&id)));
-    let svg = icon.svg().size(px(16.));
-    let svg = match tint {
-        Some(c) => svg.text_color(c),
-        None => svg.text_color(ui.muted).group_hover(group.clone(), |s| s.text_color(ui.text)),
-    };
+    let hover = group.clone();
+    let svg = icon.show(|svg| {
+        let svg = svg.size(px(16.));
+        match tint {
+            Some(c) => svg.text_color(c),
+            None => svg.text_color(ui.muted).group_hover(hover, |s| s.text_color(ui.text)),
+        }
+    });
     let el = div()
         .id(id.clone())
         .role(Role::Button)
