@@ -444,7 +444,7 @@ impl Workspace {
         match initial {
             Initial::Ready { startup, spawner } => {
                 this.home = Some(spawner.clone());
-                crate::shared_sync::on_connect(spawner.host_link(), false, cx);
+                crate::shared_sync::on_connect(spawner.host_link(), crate::shared_sync::InstallSync::None, cx);
                 match startup {
                     Startup::Session(session) => this.insert_pane(session, Placement::NewTab, spawner, None, window, cx),
                     Startup::Joined(j) => this.show_joined(0, j, spawner, None, true, window, cx),
@@ -872,10 +872,10 @@ impl Workspace {
             ConnectEvent::Cancelled => self.remove_tab(index, window, cx),
             ConnectEvent::Ready => {
                 let Some((view, _)) = &self.tabs[index].connecting else { return };
-                let (ready, initial_links, installed, active_tab) =
-                    view.update(cx, |v, _| (v.take_ready(), v.take_initial_links(), v.take_installed(), v.active_tab()));
+                let (ready, initial_links, install_sync, active_tab) =
+                    view.update(cx, |v, _| (v.take_ready(), v.take_initial_links(), v.take_install_sync(), v.active_tab()));
                 let Some((startup, spawner)) = ready else { return };
-                self.connected(index, startup, spawner, installed, active_tab, window, cx);
+                self.connected(index, startup, spawner, install_sync, active_tab, window, cx);
                 for link in initial_links {
                     crate::links::apply(cx, link);
                 }
@@ -891,7 +891,7 @@ impl Workspace {
         index: usize,
         startup: Startup,
         spawner: Spawner,
-        installed: bool,
+        install_sync: crate::shared_sync::InstallSync,
         active_tab: Option<u64>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -902,7 +902,7 @@ impl Workspace {
         // Exchange the shared shell config with that host (asks once whether
         // it follows it; an older goattyd gets the push sync); offer
         // missing tools.
-        crate::shared_sync::on_connect(spawner.host_link(), installed, cx);
+        crate::shared_sync::on_connect(spawner.host_link(), install_sync, cx);
         let was_active = index == self.active;
         let tab_id = self.tabs[index].id;
         self.restoring.retain(|(id, _)| *id != tab_id);

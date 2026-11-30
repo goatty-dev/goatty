@@ -46,8 +46,9 @@ use gpui::{
 use crate::hosts::pool;
 use crate::session::{AttachMode, Session, Spawner, plain_ssh_argv};
 use crate::settings::AppSettings;
+use crate::shared_sync::InstallSync;
 use crate::toast::{self, Toast};
-use crate::ui::controls::{ButtonKind, button};
+use crate::ui::controls::{ButtonKind, button, toggle};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
@@ -166,8 +167,7 @@ pub fn describe(problem: &RemoteProblem, find: impl Fn(&str) -> Option<Bundled>)
             Some(target) => match find(target) {
                 Some(bundled) => {
                     let mut body = vec![format!(
-                        "Copies goattyd {ver} ({platform}, {}) to {} (no sudo, no PATH or dotfile edits). Sessions survive disconnects \
-                         and get your shell setup.",
+                        "Copies goattyd {ver} ({platform}, {}) to {} (no sudo, no PATH or dotfile edits). Sessions survive disconnects.",
                         mib(&bundled.path),
                         dest(platform)
                     )];
@@ -574,8 +574,13 @@ pub struct ConnectView {
     restarted: Arc<Mutex<Option<Restart>>>,
     /// goattyd is being installed on the host (a fresh install, not an update).
     installing: bool,
-    /// It was, and the connection works: the shell setup comes along.
-    installed: bool,
+    /// Show the inline "Sync shell config to <host>" opt-in toggle on the
+    /// install prompt (only when this computer already follows a shared config, #382).
+    offer_sync_on_install: bool,
+    /// Whether the user toggled "Sync shell config to <host>" on before installing.
+    sync_on_install: bool,
+    /// Resulting sync choice after a fresh install finishes.
+    install_sync: InstallSync,
 }
 
 impl EventEmitter<ConnectEvent> for ConnectView {}
@@ -607,7 +612,9 @@ impl ConnectView {
             outdated: None,
             restarted: Arc::default(),
             installing: false,
-            installed: false,
+            offer_sync_on_install: false,
+            sync_on_install: false,
+            install_sync: InstallSync::None,
         };
         view.connect(window, cx);
         view
@@ -639,11 +646,9 @@ impl ConnectView {
         std::mem::take(&mut self.plan.initial_links)
     }
 
-    /// goattyd was freshly installed on the host for this connection (then
-    /// the shell setup is synced without asking again: the install
-    /// question said it comes along).
-    pub fn take_installed(&mut self) -> bool {
-        std::mem::take(&mut self.installed)
+    /// Sync choice from a fresh `goattyd` install on this host (#382).
+    pub fn take_install_sync(&mut self) -> InstallSync {
+        std::mem::take(&mut self.install_sync)
     }
 
     /// The result after [`ConnectEvent::Ready`].
@@ -723,7 +728,12 @@ impl ConnectView {
                 if let Some(t) = toast {
                     toast::show(cx, t.key("goattyd-restarted"));
                 }
-                self.installed = std::mem::take(&mut self.installing);
+                let freshly_installed = std::mem::take(&mut self.installing);
+                self.install_sync = if freshly_installed && self.offer_sync_on_install {
+                    if self.sync_on_install { InstallSync::Sync } else { InstallSync::Separate }
+                } else {
+                    InstallSync::None
+                };
                 self.ready = Some(ready);
                 cx.emit(ConnectEvent::Ready);
             }
@@ -741,8 +751,12 @@ impl ConnectView {
                 } else {
                     failed(self.plan.endpoint.label(), &e, self.ssh_target().is_some())
                 };
-                let last = ask.choices.len().saturating_sub(1);
-                self.stops.resize(ask.choices.len(), cx);
+                self.offer_sync_on_install = ask.choices.iter().any(|(c, _)| *c == Choice::Install)
+                    && crate::shared_sync::state(cx).is_some_and(|s| s.is_local_member());
+                self.sync_on_install = false;
+                let extra = usize::from(self.offer_sync_on_install);
+                let last = extra + ask.choices.len().saturating_sub(1);
+                self.stops.resize(extra + ask.choices.len(), cx);
                 let should_focus = self.focus.contains_focused(window, cx) || window.focused(cx).is_none();
                 self.step = Step::Ask(ask);
                 if should_focus {
@@ -990,6 +1004,7 @@ impl Render for ConnectView {
                     .child(div().text_base().child(SharedString::from(label.clone()))),
             ),
             Step::Ask(ask) => {
+                let extra = usize::from(self.offer_sync_on_install);
                 let last = ask.choices.len().saturating_sub(1);
                 let buttons = ask.choices.iter().enumerate().map(|(i, (choice, label))| {
                     let kind = match choice {
@@ -1001,7 +1016,27 @@ impl Render for ConnectView {
                     let btn = button(SharedString::from(format!("connect-{i}")), label.clone(), kind, ui, move |window, cx| {
                         let _ = view.update(cx, |v, cx| v.choose(choice, window, cx));
                     });
-                    self.stops.wrap(i, btn, ui, ui.surface)
+                    self.stops.wrap(extra + i, btn, ui, ui.surface)
+                });
+                let sync_toggle = self.offer_sync_on_install.then(|| {
+                    let host = self.host_label().to_string();
+                    let on = self.sync_on_install;
+                    let view = cx.entity().downgrade();
+                    let t = toggle("connect-install-sync", on, ui, move |_, cx| {
+                        let _ = view.update(cx, |v, cx| {
+                            v.sync_on_install = !v.sync_on_install;
+                            cx.notify();
+                        });
+                    })
+                    .aria_label(SharedString::from(format!("Sync shell config to {host}")));
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .pt_1()
+                        .child(div().text_sm().text_color(ui.text).child(SharedString::from(format!("Sync shell config to {host}"))))
+                        .child(self.stops.wrap(0, t, ui, ui.surface))
                 });
                 let icon = if ask.warning.is_some() { (Icon::TriangleAlert, ui.warning) } else { (Icon::Info, ui.accent) };
                 card.p_5()
@@ -1019,6 +1054,7 @@ impl Render for ConnectView {
                     )
                     .children(ask.body.iter().map(|p| div().text_color(ui.text).child(SharedString::from(p.clone()))))
                     .when_some(ask.warning.clone(), |d, w| d.child(div().text_color(ui.warning).font_weight(FontWeight::SEMIBOLD).child(w)))
+                    .children(sync_toggle)
                     .child(div().flex().justify_end().gap_2().pt_2().children(buttons))
             }
         };

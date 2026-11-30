@@ -1,23 +1,27 @@
-//! One shared shell config on every host, from the GUI's side (#313).
+//! One shared shell config on every host, from the GUI's side (#313, #382).
 //!
-//! Every connection to a goattyd that takes part (protocol v18) runs an
-//! exchange (`goatty_shell::shared::exchange`) between this computer's
-//! goattyd, that host and every other host this process is connected to:
-//! each gets what it lacks and applies it itself. That is how a change made
-//! on the laptop reaches the desktop through any server both connect to.
+//! Sync is explicitly opt-in and discovery is read-only until the user
+//! chooses to share or adopt a config:
 //!
-//! What only the user can decide happens here:
-//!
-//! * **Membership.** The first time goatty meets a host that never decided,
-//!   it asks once: follow the shared config (keeping the host's differences
-//!   as its overrides, or replacing them) or keep it separate. A host whose
-//!   goattyd goatty just installed joins without a question. Choices carried
-//!   over from the old push sync (`ssh.sync`) answer it for the hosts they
-//!   named ([`ClientState`]).
-//! * **Trust.** Changes signed by a device this computer doesn't trust yet
-//!   wait until the user trusts it (once per device) or ignores it.
-//! * **This computer** seeds the shared config from its own settings the
-//!   first time (it is a member like any other).
+//! * **Fresh installs** start local-only (`member = None`) and never auto-seed
+//!   or send `Trust`/`Push` to remote hosts on connect.
+//! * **Discovery** (`host_shared::inspect`) reads `Status` and pulls entries
+//!   without writing to any peer. Only confirmed members of this computer's
+//!   active sync group receive automatic background pushes.
+//! * **One decision per new host/group**:
+//!   1. New client connects to a host carrying an existing shared config →
+//!      one sticky toast combines trust + join + direction (and suppresses
+//!      the redundant missing-tools toast on adoption).
+//!   2. Synced client connects to an undecided host → one sticky toast to
+//!      sync (keeping differences as overrides, or replacing) or keep separate.
+//!   3. Neither machine has a shared config yet → one sticky toast picking
+//!      the direction or keeping them separate.
+//!   4. Decisions are keyed by host/group identity (never config hash), and
+//!      dismissing snoozes quietly for the session so local edits and
+//!      reconnects never re-ask.
+//! * **Causal conflicts** (#382): genuine concurrent edits to the same key
+//!   preserve each host's active value and surface one non-blocking toast
+//!   linking to the flat conflict list in Settings → Hosts.
 //!
 //! Older daemons keep the push sync (`shell_sync`). Edits made in the
 //! settings window go through [`publish`].
@@ -26,14 +30,65 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use goatty_config::shared::{self, ClientState, Entry, Hlc, SharedDoc, Signer, Trust};
+use goatty_config::shared::{self, ClientState, Conflict, Entry, Hlc, PluginPin, SharedDoc, Signer, Trust};
 use goatty_config::{HostSettings, store};
 use goatty_shell::shared::api::Status;
-use goatty_shell::shared::{self as host_shared, Device, Peer};
+use goatty_shell::shared::{self as host_shared, Device, Peer, PeerAccess};
 use gpui::{App, Global};
 
 use crate::settings_window::{self, HostLink, Page};
 use crate::toast::{self, Toast};
+
+/// What the user chose for syncing right after installing `goattyd` on a new
+/// host from [`crate::connect::ConnectView`] (#382).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InstallSync {
+    /// Normal connect (not a fresh install, or no sync toggle was shown).
+    #[default]
+    None,
+    /// User opted into syncing in the install prompt: join without another ask.
+    Sync,
+    /// User left the sync toggle off in the install prompt: don't nag again.
+    Separate,
+}
+
+/// An active shared config discovered on a remote host that this computer
+/// hasn't adopted/trusted yet (#382).
+#[derive(Debug, Clone)]
+pub struct AvailableShared {
+    pub label: String,
+    /// Active signer `(device_id, display_name)` pairs from that host's trust view.
+    pub signers: Vec<(String, String)>,
+    /// Whether the user explicitly chose "Keep separate" for this host/group.
+    pub declined: bool,
+}
+
+impl AvailableShared {
+    pub fn signer_ids(&self) -> Vec<String> {
+        self.signers.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn signer_names(&self) -> String {
+        let names: Vec<&str> = self.signers.iter().map(|(_, n)| n.as_str()).collect();
+        crate::shell_setup::names(&names)
+    }
+}
+
+/// What inline direction prompt Settings → Hosts should show before turning
+/// sync on for a host (#382).
+#[derive(Debug, Clone)]
+pub enum DirectionChoice {
+    /// No ambiguity: already started or nothing differs.
+    Immediate,
+    /// Local isn't synced yet, remote follows an existing shared config, and
+    /// local has its own customizations.
+    AdoptShared { host_id: String, label: String, signers: String, local_summary: String },
+    /// Local follows a shared config, remote is undecided/separate and has
+    /// differences from the shared config.
+    JoinRemote { host_id: String, label: String, remote_summary: String },
+    /// Neither machine has a shared config yet and remote has custom settings.
+    FirstSync { host_id: String, label: String, local_summary: Option<String>, remote_summary: String },
+}
 
 /// What this process knows about the shared config.
 #[derive(Default)]
@@ -48,6 +103,10 @@ pub struct Shared {
     pub hosts: BTreeMap<String, Known>,
     /// Devices the user chose not to be asked about again.
     pub ignored: BTreeSet<String>,
+    /// Remote host ids explicitly declined ("Keep separate") while local isn't synced.
+    pub declined_hosts: BTreeSet<String>,
+    /// Signer device ids of remote shared configs explicitly declined.
+    pub declined_groups: BTreeSet<String>,
     /// The newest exchange started, and the newest one recorded: an older
     /// result finishing later doesn't replace a newer one.
     started: u64,
@@ -68,26 +127,32 @@ pub struct Known {
     pub error: Option<String>,
 }
 
-/// How a host stands, for the dot next to it.
+/// How a host stands, for the badge next to it (#382).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// Follows the shared config and has everything this computer has.
+    /// Member + trusts the active signers + up to date (green).
     Synced,
-    /// Follows it, but has changes waiting (offline, or the last exchange failed).
+    /// Remote host has an unadopted / unapproved shared config available (amber).
+    Available,
+    /// Member, but offline, behind, or the last exchange/apply failed (amber).
     Waiting,
-    /// Keeps its own settings (or never decided).
+    /// Explicitly opted out (`member == false`, or declined) (neutral).
+    Separate,
+    /// Never decided / not synced yet (neutral).
     NotSynced,
-    /// Not connected, and doesn't follow.
+    /// Not connected and doesn't follow (neutral).
     Offline,
 }
 
 impl Standing {
     pub fn label(self) -> &'static str {
         match self {
-            Standing::Synced => "synced",
-            Standing::Waiting => "waiting to sync",
-            Standing::NotSynced => "not synced",
-            Standing::Offline => "offline",
+            Standing::Synced => "Synced",
+            Standing::Available => "Shared config available",
+            Standing::Waiting => "Waiting to sync",
+            Standing::Separate => "Separate",
+            Standing::NotSynced => "Not synced",
+            Standing::Offline => "Offline",
         }
     }
 }
@@ -102,32 +167,134 @@ impl Shared {
             .get(id)
             .map(|k| k.label.clone())
             .or_else(|| self.doc.name(id, &self.trust))
+            .or_else(|| {
+                // Fall back to any self-signed name in the document for display.
+                self.doc
+                    .all_for(&shared::Key::Name(id.to_owned()).to_string())
+                    .filter_map(|e| e.value().and_then(serde_json::Value::as_str))
+                    .next()
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| shared::short_id(id).to_owned())
     }
 
-    /// Whether `id` follows the shared config.
+    /// This computer's own membership state (`Some(true)` = opted in).
+    pub fn local_member_state(&self) -> Option<bool> {
+        let me = self.me.as_deref()?;
+        self.hosts.get(me).and_then(|k| k.status.as_ref()).and_then(|s| s.member).or_else(|| self.doc.member(me, &self.trust))
+    }
+
+    /// Whether `This computer` actively follows a shared config.
+    pub fn is_local_member(&self) -> bool {
+        self.local_member_state() == Some(true)
+    }
+
+    /// Whether `id` follows THIS computer's trusted shared config.
+    /// Never reports a remote host as following when `This computer` isn't a
+    /// member or doesn't trust that host's signers (#382).
     pub fn member(&self, id: &str) -> Option<bool> {
-        self.hosts.get(id).and_then(|k| k.status.as_ref()).and_then(|s| s.member).or_else(|| self.doc.member(id, &self.trust))
+        if self.me.as_deref() == Some(id) {
+            return self.local_member_state();
+        }
+        if !self.is_local_member() {
+            return None;
+        }
+        self.doc.member(id, &self.trust)
+    }
+
+    /// If remote host `id` carries an active shared config that this computer
+    /// hasn't adopted/trusted yet, describe it.
+    pub fn remote_shared_available(&self, id: &str) -> Option<AvailableShared> {
+        if self.me.as_deref() == Some(id) {
+            return None;
+        }
+        let known = self.hosts.get(id)?;
+        let st = known.status.as_ref()?;
+        if st.member != Some(true) {
+            return None;
+        }
+        if self.is_local_member() && self.doc.member(id, &self.trust) == Some(true) {
+            return None;
+        }
+        let signers = active_signers_of(&self.doc, st, &self.hosts);
+        if self.is_local_member() && !signers.is_empty() && signers.iter().all(|(d, _)| self.trust.contains(d)) {
+            return None;
+        }
+        let declined = self.declined_hosts.contains(id)
+            || (!signers.is_empty() && signers.iter().all(|(d, _)| self.declined_groups.contains(d) || self.ignored.contains(d)));
+        Some(AvailableShared { label: self.label(id), signers, declined })
+    }
+
+    /// Connected remote hosts offering an unadopted (non-declined) shared config.
+    pub fn available_shared(&self) -> Vec<AvailableShared> {
+        self.hosts
+            .iter()
+            .filter(|(_, k)| k.link.as_ref().is_some_and(HostLink::is_connected))
+            .filter_map(|(id, _)| self.remote_shared_available(id))
+            .filter(|a| !a.declined)
+            .collect()
+    }
+
+    /// Active causal conflicts in this computer's trusted shared config (#382).
+    pub fn conflicts(&self) -> Vec<Conflict> {
+        if !self.is_local_member() {
+            return Vec::new();
+        }
+        self.doc.conflicts(&self.trust)
     }
 
     pub fn standing(&self, id: &str) -> Standing {
         let k = self.hosts.get(id);
         let online = k.and_then(|k| k.link.as_ref()).is_some_and(HostLink::is_connected);
-        match self.member(id) {
-            Some(true) if online && k.is_some_and(|k| k.error.is_none()) => {
-                let behind = k.and_then(|k| k.status.as_ref()).is_some_and(|s| !self.doc.newer_than(&s.have).is_empty());
-                if behind { Standing::Waiting } else { Standing::Synced }
+        if self.me.as_deref() == Some(id) {
+            return match self.local_member_state() {
+                Some(true) => {
+                    let st = k.and_then(|k| k.status.as_ref());
+                    let failed = k.is_some_and(|k| k.error.is_some()) || st.and_then(|s| s.last_apply.as_ref()).is_some_and(|a| !a.ok);
+                    let behind = st.is_some_and(|s| !self.doc.newer_than(&s.have).is_empty());
+                    if online && !failed && !behind { Standing::Synced } else { Standing::Waiting }
+                }
+                Some(false) => Standing::Separate,
+                None => Standing::NotSynced,
+            };
+        }
+        if self.is_local_member() {
+            match self.doc.member(id, &self.trust) {
+                Some(true) => {
+                    let st = k.and_then(|k| k.status.as_ref());
+                    let agrees = st.is_some_and(|s| s.member == Some(true));
+                    let failed = k.is_some_and(|k| k.error.is_some()) || st.and_then(|s| s.last_apply.as_ref()).is_some_and(|a| !a.ok);
+                    let behind = st.is_some_and(|s| !self.doc.newer_than(&s.have).is_empty());
+                    if online && agrees && !failed && !behind { Standing::Synced } else { Standing::Waiting }
+                }
+                Some(false) => Standing::Separate,
+                None => {
+                    if self.remote_shared_available(id).is_some_and(|a| !a.declined) {
+                        Standing::Available
+                    } else if online {
+                        Standing::NotSynced
+                    } else {
+                        Standing::Offline
+                    }
+                }
             }
-            Some(true) => Standing::Waiting,
-            _ if online => Standing::NotSynced,
-            _ => Standing::Offline,
+        } else if let Some(avail) = self.remote_shared_available(id) {
+            if avail.declined { Standing::Separate } else { Standing::Available }
+        } else if self.declined_hosts.contains(id) {
+            Standing::Separate
+        } else if online {
+            Standing::NotSynced
+        } else {
+            Standing::Offline
         }
     }
 
     /// Every host to list: this computer first, then the others by name.
     pub fn listed(&self) -> Vec<String> {
         let mut ids: BTreeSet<String> = self.hosts.keys().cloned().collect();
-        ids.extend(self.doc.members(&self.trust).into_keys());
+        if self.is_local_member() {
+            ids.extend(self.doc.members(&self.trust).into_keys());
+        }
         let mut out: Vec<String> = ids.into_iter().collect();
         out.sort_by_key(|id| (self.me.as_deref() != Some(id.as_str()), self.label(id).to_lowercase()));
         out
@@ -140,6 +307,36 @@ impl Shared {
         }
         self.hosts.iter().find(|(_, k)| k.link.as_ref().is_some_and(|l| l.same(link))).map(|(id, _)| id.clone())
     }
+}
+
+/// Active signers of a remote host's shared config, with display names.
+fn active_signers_of(doc: &SharedDoc, st: &Status, hosts: &BTreeMap<String, Known>) -> Vec<(String, String)> {
+    let remote_roots: BTreeSet<String> = st.roots.iter().cloned().collect();
+    let remote_trust = doc.trust(&remote_roots);
+    let mut active: BTreeSet<String> = BTreeSet::new();
+    for e in doc.entries() {
+        if !remote_trust.contains(&e.device) {
+            continue;
+        }
+        if matches!(e.parsed_key(), Some(shared::Key::Name(_))) {
+            continue;
+        }
+        active.insert(e.device.clone());
+    }
+    if active.is_empty() {
+        active.extend(st.roots.iter().cloned());
+    }
+    active
+        .into_iter()
+        .map(|d| {
+            let name = doc
+                .name(&d, &remote_trust)
+                .or_else(|| hosts.get(&d).map(|k| k.label.clone()))
+                .or_else(|| (d == st.host && !st.name.is_empty()).then(|| st.name.clone()))
+                .unwrap_or_else(|| shared::short_id(&d).to_owned());
+            (d, name)
+        })
+        .collect()
 }
 
 /// The shared state (empty before the first exchange).
@@ -184,6 +381,20 @@ fn peers(hint: Option<HostLink>) -> Vec<HostLink> {
     out
 }
 
+/// How [`run_exchange`] decides which peers get `Trust` and `Push` (#382).
+#[derive(Clone, Default)]
+enum SyncMode {
+    /// Read-only discovery first; push only to confirmed members of this
+    /// computer's active sync group (never to undecided, separate, or foreign
+    /// hosts, and never on a fresh un-synced install).
+    #[default]
+    DiscoverAndSyncMembers,
+    /// Explicit user action (adopt, join, start sync, or leave a following host):
+    /// also grant `TrustAndSync` to `trust_and_sync` hosts and `Sync` to
+    /// `push_only` hosts.
+    Explicit { trust_and_sync: BTreeSet<String>, push_only: BTreeSet<String> },
+}
+
 /// What an exchange came back with.
 pub struct Outcome {
     pub x: host_shared::Exchange,
@@ -208,23 +419,42 @@ impl Outcome {
         self.links.iter().position(HostLink::is_local)
     }
 
+    fn local_link(&self) -> Option<HostLink> {
+        self.local_index().map(|i| self.links[i].clone())
+    }
+
     fn status_of(&self, link: &HostLink) -> Option<&Status> {
         self.index_of(link).and_then(|i| self.x.statuses[i].as_ref())
     }
 
-    /// This computer's trust (from its goattyd's roots; just this device without one).
+    /// This computer's trust (from its goattyd's roots; empty if it hasn't opted in).
     fn trust(&self) -> Trust {
         match self.local_index() {
             Some(i) => self.x.trust_of(i),
             None => self.x.doc.trust(&[self.me.clone()].into()),
         }
     }
+
+    fn local_member_state(&self) -> Option<bool> {
+        let local_st = self.local_index().and_then(|i| self.x.statuses[i].as_ref());
+        local_st.and_then(|s| s.member).or_else(|| self.x.doc.member(&self.me, &self.trust()))
+    }
+
+    fn is_local_member(&self) -> bool {
+        self.local_member_state() == Some(true)
+    }
 }
 
-/// Exchange the shared config with every host this process reaches (plus
-/// `extra`, entries this device just signed), then `done`. Off the UI
-/// thread; the [`Shared`] state is updated before `done` runs.
-pub fn exchange(extra: Vec<Entry>, hint: Option<HostLink>, cx: &mut App, done: impl FnOnce(Result<Arc<Outcome>>, &mut App) + 'static) {
+/// Core background exchange routine: always starts with read-only `inspect`,
+/// then selectively trusts/pushes ONLY according to `mode` and confirmed group
+/// membership (#382).
+fn run_exchange(
+    extra: Vec<Entry>,
+    mode: SyncMode,
+    hint: Option<HostLink>,
+    cx: &mut App,
+    done: impl FnOnce(Result<Arc<Outcome>>, &mut App) + 'static,
+) {
     let seq = {
         let s = cx.default_global::<Shared>();
         s.started += 1;
@@ -235,21 +465,91 @@ pub fn exchange(extra: Vec<Entry>, hint: Option<HostLink>, cx: &mut App, done: i
             .background_executor()
             .spawn(async move {
                 let me = device()?;
+                let me_id = me.device();
                 let links = peers(hint);
                 anyhow::ensure!(!links.is_empty(), "no goatty host to exchange the shared config with");
                 let refs: Vec<&dyn Peer> = links.iter().map(|l| l as &dyn Peer).collect();
-                let x = host_shared::exchange(&refs, &me, extra);
+
+                // Pass 1: strictly read-only discovery (Status + Pull only).
+                let mut x = host_shared::inspect(&refs);
+                let local_idx = links.iter().position(HostLink::is_local);
+
+                let extra_non_empty = !extra.is_empty();
+                let explicit = matches!(mode, SyncMode::Explicit { .. });
+                let local_was_member = local_idx.and_then(|i| x.statuses[i].as_ref()).is_some_and(|s| s.member == Some(true));
+
+                // On a fresh / un-synced client with no explicit user action,
+                // stop here: zero Trust, zero Push.
+                if !local_was_member && !extra_non_empty && !explicit {
+                    for (i, e) in &x.errors {
+                        log::info!("shared config: inspect with {} failed: {e}", links[*i].label());
+                    }
+                    return Ok(Arc::new(Outcome { x, links, me: me_id }));
+                }
+
+                x.doc.merge(extra);
+
+                // Compute this computer's effective trust after merging `extra`.
+                let mut local_roots: BTreeSet<String> =
+                    local_idx.and_then(|i| x.statuses[i].as_ref()).map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+                if extra_non_empty || explicit {
+                    local_roots.insert(me_id.clone());
+                }
+                let local_trust = x.doc.trust(&local_roots);
+                let local_is_member = x.doc.member(&me_id, &local_trust) == Some(true);
+
+                let (explicit_trust, explicit_push) = match &mode {
+                    SyncMode::DiscoverAndSyncMembers => (BTreeSet::new(), BTreeSet::new()),
+                    SyncMode::Explicit { trust_and_sync, push_only } => (trust_and_sync.clone(), push_only.clone()),
+                };
+
+                let mut peer_access: Vec<(&dyn Peer, PeerAccess)> = Vec::with_capacity(links.len());
+                for (i, link) in links.iter().enumerate() {
+                    let Some(st) = x.statuses[i].as_ref() else {
+                        peer_access.push((link as &dyn Peer, PeerAccess::ReadOnly));
+                        continue;
+                    };
+                    let access = if Some(i) == local_idx {
+                        if extra_non_empty || local_is_member || explicit {
+                            if st.roots.contains(&me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
+                        } else {
+                            PeerAccess::ReadOnly
+                        }
+                    } else if explicit_trust.contains(&st.host) {
+                        if st.roots.contains(&me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
+                    } else if explicit_push.contains(&st.host) {
+                        PeerAccess::Sync
+                    } else if local_is_member && st.member == Some(true) && x.doc.member(&st.host, &local_trust) == Some(true) {
+                        // Automatic sync only reaches hosts that report membership themselves.
+                        if st.trusted.contains(&me_id) {
+                            PeerAccess::Sync
+                        } else if st.trusted.iter().any(|d| local_trust.contains(d)) {
+                            // Confirmed member of the exact same sync group (shares a trusted signer).
+                            PeerAccess::TrustAndSync
+                        } else {
+                            PeerAccess::ReadOnly
+                        }
+                    } else {
+                        PeerAccess::ReadOnly
+                    };
+                    peer_access.push((link as &dyn Peer, access));
+                }
+
+                host_shared::push_selective(&mut x, &peer_access, &me);
                 for (i, e) in &x.errors {
                     log::info!("shared config: exchange with {} failed: {e}", links[*i].label());
                 }
-                Ok(Arc::new(Outcome { x, links, me: me.device() }))
+                Ok(Arc::new(Outcome { x, links, me: me_id }))
             })
             .await;
         cx.update(|cx| {
             if let Ok(o) = &result {
                 record(o, seq, cx);
-                prompt_trust(o, cx);
-                report_reviews(o, cx);
+                if o.is_local_member() {
+                    prompt_trust(o, cx);
+                    prompt_conflicts(o, cx);
+                    report_reviews(o, cx);
+                }
             }
             done(result, cx);
         });
@@ -261,13 +561,15 @@ pub fn exchange(extra: Vec<Entry>, hint: Option<HostLink>, cx: &mut App, done: i
 fn record(o: &Outcome, seq: u64, cx: &mut App) {
     let trust = o.trust();
     let now = now_unix();
-    let ignored = ClientState::file().map(|f| ClientState::load(&f).ignored).unwrap_or_default();
+    let client_state = ClientState::file().map(|f| ClientState::load(&f)).unwrap_or_default();
     let state = cx.default_global::<Shared>();
     if seq < state.recorded {
         return;
     }
     state.recorded = seq;
-    state.ignored = ignored;
+    state.ignored = client_state.ignored;
+    state.declined_hosts = client_state.declined_hosts;
+    state.declined_groups = client_state.declined_groups;
     state.doc = o.x.doc.clone();
     state.trust = trust;
     state.me = Some(o.me.clone());
@@ -292,16 +594,22 @@ fn remote_label(link: &HostLink) -> String {
     link.remote_key().unwrap_or_else(|| link.label())
 }
 
+/// Hosts whose sync prompt was already shown in this app run, so dismissing
+/// without clicking snoozes it quietly instead of nagging on every tab or edit.
+#[derive(Default)]
+struct AskedHost(HashSet<String>);
+impl Global for AskedHost {}
+
 /// A tab connected to `link`'s host. A goattyd from before the shared
-/// config gets the push sync; otherwise exchange, then whatever the user
-/// still has to decide about that host. `after_install`: goatty just
-/// installed goattyd there (it joins without a question).
-pub fn on_connect(link: HostLink, after_install: bool, cx: &mut App) {
+/// config gets the push sync; otherwise read-only discovery runs first,
+/// syncing confirmed members silently and asking at most ONE clear question
+/// for an undecided host or unadopted shared config (#382).
+pub fn on_connect(link: HostLink, install_sync: InstallSync, cx: &mut App) {
     if !link.shares_config() {
-        return crate::shell_sync::on_connect(link, after_install, cx);
+        return crate::shell_sync::on_connect(link, install_sync == InstallSync::Sync, cx);
     }
     let l = link.clone();
-    exchange(Vec::new(), Some(link), cx, move |result, cx| {
+    run_exchange(Vec::new(), SyncMode::DiscoverAndSyncMembers, Some(link), cx, move |result, cx| {
         let o = match result {
             Ok(o) => o,
             Err(e) => {
@@ -310,35 +618,74 @@ pub fn on_connect(link: HostLink, after_install: bool, cx: &mut App) {
             }
         };
         let Some(status) = o.status_of(&l).cloned() else { return crate::shell_setup::offer(l, cx) };
-        // This computer seeds the shared config first; a remote host is
-        // decided about against the seeded document (connect again after).
-        let local = o.local_index().and_then(|i| o.x.statuses[i].clone().map(|s| (o.links[i].clone(), s)));
-        if let Some((local_link, local_status)) = local
-            && local_status.member.is_none()
-        {
-            let again = (!l.is_local()).then(|| l.clone());
-            seed(local_link, o.clone(), cx, move |cx| {
-                if let Some(remote) = again {
-                    on_connect(remote, after_install, cx);
-                }
-            });
-            if l.is_local() {
-                crate::shell_setup::offer(l, cx);
-            }
-            return;
-        }
+        // Fresh installs never auto-seed on local connect (#382).
         if l.is_local() {
             return crate::shell_setup::offer(l, cx);
         }
-        match status.member.or_else(|| o.x.doc.member(&status.host, &o.trust())) {
+
+        // Handle explicit choice made in the ConnectView install prompt.
+        match install_sync {
+            InstallSync::Sync => return join(l, &status, false, cx),
+            InstallSync::Separate => {
+                cx.default_global::<AskedHost>().0.insert(status.host.clone());
+                return crate::shell_setup::offer(l, cx);
+            }
+            InstallSync::None => {}
+        }
+
+        let local_member = o.is_local_member();
+        let local_link = o.local_link();
+
+        if !local_member {
+            // Scenario 1: New / un-synced client connects to a host with an existing shared config.
+            if let Some(avail) = state(cx).and_then(|s| s.remote_shared_available(&status.host)) {
+                if avail.declined {
+                    return crate::shell_setup::offer(l, cx);
+                }
+                if let Some(local_link) = local_link
+                    && cx.default_global::<AskedHost>().0.insert(status.host.clone())
+                {
+                    ask_adopt_shared(local_link, l, status, avail, o, cx);
+                    return;
+                }
+                return crate::shell_setup::offer(l, cx);
+            }
+            // Scenario 3: Neither machine has a shared config yet (first two machines ever).
+            let declined = o.local_member_state() == Some(false) || state(cx).is_some_and(|s| s.declined_hosts.contains(&status.host));
+            if !declined
+                && let Some(local_link) = local_link
+                && cx.default_global::<AskedHost>().0.insert(status.host.clone())
+            {
+                ask_first_sync(local_link, l, status, cx);
+                return;
+            }
+            return crate::shell_setup::offer(l, cx);
+        }
+
+        // Local is a member of an active shared config.
+        match o.x.doc.member(&status.host, &o.trust()) {
             Some(_) => crate::shell_setup::offer(l, cx),
-            None if after_install => join(l, &status, false, cx),
             None => {
+                // Check if remote follows another untrusted sync group.
+                if let Some(avail) = state(cx).and_then(|s| s.remote_shared_available(&status.host)) {
+                    if !avail.declined && cx.default_global::<AskedHost>().0.insert(status.host.clone()) {
+                        ask_merge_foreign_group(l, status, avail, cx);
+                        return;
+                    }
+                    return crate::shell_setup::offer(l, cx);
+                }
                 let intent = ClientState::file().map(|f| ClientState::load(&f)).unwrap_or_default().intent(&remote_label(&l));
                 match intent {
                     Some(true) => join(l, &status, true, cx),
                     Some(false) => leave(l, &status, cx),
-                    None => ask(l, status, o, cx),
+                    None => {
+                        // Scenario 2: Synced client connects to an undecided host.
+                        if cx.default_global::<AskedHost>().0.insert(status.host.clone()) {
+                            ask_join_remote(l, status, o, cx);
+                        } else {
+                            crate::shell_setup::offer(l, cx);
+                        }
+                    }
                 }
             }
         }
@@ -361,16 +708,13 @@ pub fn on_reconnect(link: HostLink, cx: &mut App) {
     let recent = cx.default_global::<Recent>();
     recent.at.retain(|(_, at)| at.elapsed() < WINDOW);
     if recent.at.iter().any(|(k, _)| *k == key) {
-        // Another pane's report of this reconnect, or a second reconnect
-        // right after: one more exchange once the window is over covers both.
         if recent.trailing.insert(key) {
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(WINDOW).await;
                 cx.update(|cx| {
                     cx.default_global::<Recent>().trailing.remove(&key);
                     if link.is_connected() {
-                        // The same path as a connection (an older goattyd gets the push sync).
-                        on_connect(link, false, cx);
+                        on_connect(link, InstallSync::None, cx);
                     }
                 });
             })
@@ -379,14 +723,11 @@ pub fn on_reconnect(link: HostLink, cx: &mut App) {
         return;
     }
     recent.at.push((key, std::time::Instant::now()));
-    on_connect(link, false, cx);
+    on_connect(link, InstallSync::None, cx);
 }
 
 /// The first run with the shared config on this computer: carry over the
-/// old push sync's choices (#159) from the raw settings file, once. Runs
-/// at startup before anything saves `settings.json` (a save drops the old
-/// keys) and before any host is met (it reads the choices). Small file
-/// reads only.
+/// old push sync's choices (#159) from the raw settings file, once.
 pub fn migrate_once() {
     let Some(file) = ClientState::file() else { return };
     let mut state = ClientState::load(&file);
@@ -408,42 +749,92 @@ pub fn migrate_once() {
     }
 }
 
-/// This computer never decided: seed the shared config from its settings
-/// and plugins (signed as of when its settings file last changed).
-fn seed(link: HostLink, o: Arc<Outcome>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    let me = o.me.clone();
-    cx.spawn(async move |cx| {
-        let l = link.clone();
-        let entries = cx.background_executor().spawn(async move { seed_entries_for(&l, &device()?, &me) }).await;
-        cx.update(|cx| match entries {
-            Ok(entries) => {
-                log::info!("shared config: seeded from this computer's settings ({} entries)", entries.len());
-                exchange(entries, Some(link), cx, |r, cx| match r {
-                    Ok(o) if o.local_index().and_then(|i| o.x.statuses[i].as_ref()).is_some_and(|s| s.member == Some(true)) => then(cx),
-                    _ => log::warn!("shared config: this computer's goattyd didn't take the seed"),
-                });
-            }
-            Err(e) => log::warn!("shared config: couldn't seed it from this computer: {e:#}"),
-        });
-    })
-    .detach();
+/// The entries that seed a new shared config from `link`'s host (`host` is
+/// its id). Blocks.
+pub fn seed_entries_for(link: &HostLink, me: &Device, host: &str) -> Result<Vec<Entry>> {
+    seed_for_hosts_from(link, me, &[(host, me.name.as_str())])
 }
 
-/// The entries that seed the shared config from this computer (`link` is
-/// its goattyd, `host` its id). Blocks.
-pub fn seed_entries_for(link: &HostLink, me: &Device, host: &str) -> Result<Vec<Entry>> {
-    let own = store::parse::<HostSettings>(&link.get()?.json).value;
-    let pins = match link.plugin(goatty_plugin::api::Request::Catalog { refresh: false }) {
+/// Read `source`'s settings and registry plugins and seed a new shared config
+/// for `hosts` (`(host_id, name)`). Blocks.
+fn seed_for_hosts_from(source: &HostLink, me: &Device, hosts: &[(&str, &str)]) -> Result<Vec<Entry>> {
+    let own = store::parse::<HostSettings>(&source.get()?.json).value;
+    let pins = read_pins(source);
+    let made = if source.is_local() {
+        goatty_config::host_file()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or_else(Hlc::now_ms, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    } else {
+        Hlc::now_ms()
+    };
+    Ok(host_shared::seed_for_hosts(&own, &pins, hosts, me, Hlc { ms: made, n: 0 }))
+}
+
+fn read_pins(link: &HostLink) -> BTreeMap<String, PluginPin> {
+    match link.plugin(goatty_plugin::api::Request::Catalog { refresh: false }) {
         Ok(goatty_plugin::api::Reply::Catalog(c)) => host_shared::pins_from_catalog(&c),
         _ => BTreeMap::new(),
-    };
-    // As of when those settings were made.
-    let made = goatty_config::host_file()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or_else(Hlc::now_ms, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    Ok(host_shared::seed_entries(&own, &pins, host, me, Hlc { ms: made, n: 0 }))
+    }
+}
+
+/// Summarise a set of setting paths and plugin ids into a concise human list
+/// like `"prompt.style, 2 aliases"`.
+pub fn summarize_customizations(own: &HostSettings, pins: &BTreeMap<String, PluginPin>) -> String {
+    let paths: Vec<String> = shared::changes(&HostSettings::default(), own).into_iter().map(|(p, _)| p).collect();
+    summarize_paths_and_plugins(&paths, pins.len())
+}
+
+/// Summarise `SettingChange` entries (from `join_diff`) concisely.
+pub fn summarize_diff(diff: &[goatty_shell::history::SettingChange]) -> String {
+    let paths: Vec<String> = diff.iter().map(|c| c.key.clone()).collect();
+    summarize_paths_and_plugins(&paths, 0)
+}
+
+fn summarize_paths_and_plugins(paths: &[String], extra_plugins: usize) -> String {
+    let mut aliases = 0usize;
+    let mut snippets = 0usize;
+    let mut expansions = 0usize;
+    let mut plugins = BTreeSet::new();
+    let mut other = Vec::new();
+    for p in paths {
+        let shown = shared::display_path(p);
+        if shown.starts_with("aliases.") || shown == "aliases" {
+            aliases += 1;
+        } else if shown.starts_with("snippets.") || shown == "snippets" {
+            snippets += 1;
+        } else if shown.starts_with("expansions.") || shown == "expansions" {
+            expansions += 1;
+        } else if let Some(rest) = shown.strip_prefix("plugins.")
+            && let Some(id) = rest.split('.').next()
+        {
+            plugins.insert(id.to_owned());
+        } else if !other.contains(&shown) {
+            other.push(shown);
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for k in other.iter().take(3) {
+        parts.push(k.clone());
+    }
+    if other.len() > 3 {
+        parts.push(format!("{} more settings", other.len() - 3));
+    }
+    if aliases > 0 {
+        parts.push(if aliases == 1 { "1 alias".into() } else { format!("{aliases} aliases") });
+    }
+    if snippets > 0 {
+        parts.push(if snippets == 1 { "1 snippet".into() } else { format!("{snippets} snippets") });
+    }
+    if expansions > 0 {
+        parts.push(if expansions == 1 { "1 expansion".into() } else { format!("{expansions} expansions") });
+    }
+    let plugin_count = plugins.len() + extra_plugins;
+    if plugin_count > 0 {
+        parts.push(if plugin_count == 1 { "1 plugin".into() } else { format!("{plugin_count} plugins") });
+    }
+    parts.join(", ")
 }
 
 /// This device's key (for the command line).
@@ -455,11 +846,422 @@ fn toast_key(host: &str) -> String {
     format!("shared.join:{host}")
 }
 
+// ---- Scenario 1: Adopt an existing shared config on a new client ------------------------
+
+fn ask_adopt_shared(local_link: HostLink, remote_link: HostLink, status: Status, avail: AvailableShared, o: Arc<Outcome>, cx: &mut App) {
+    let label = remote_label(&remote_link);
+    let doc = o.x.doc.clone();
+    let remote_roots: BTreeSet<String> = status.roots.iter().cloned().collect();
+    let remote_trust = doc.trust(&remote_roots);
+    cx.spawn(async move |cx| {
+        let local_l = local_link.clone();
+        let info = cx
+            .background_executor()
+            .spawn(async move {
+                let own = store::parse::<HostSettings>(&local_l.get()?.json).value;
+                let pins = read_pins(&local_l);
+                let custom = summarize_customizations(&own, &pins);
+                let diff = host_shared::join_diff(&doc, &remote_trust, &own);
+                let has_local_diffs = !custom.is_empty() && (!diff.is_empty() || !pins.is_empty());
+                anyhow::Ok((has_local_diffs, custom))
+            })
+            .await;
+        cx.update(|cx| {
+            let key = toast_key(&status.host);
+            // Never offer the no-difference choice for a local config we couldn't compare.
+            let (has_local_diffs, custom) = match info {
+                Ok(v) => v,
+                Err(e) => {
+                    let retry = remote_link.clone();
+                    let host = status.host.clone();
+                    toast::show(
+                        cx,
+                        Toast::warning(format!("Couldn't compare your shell config with {label}'s"))
+                            .body(format!("{e:#}"))
+                            .key(key)
+                            .action("Retry", move |_, cx| {
+                                cx.default_global::<AskedHost>().0.remove(&host);
+                                on_connect(retry.clone(), InstallSync::None, cx);
+                            }),
+                    );
+                    return;
+                }
+            };
+            let signer_names = avail.signer_names();
+            let from_clause = if signer_names.is_empty() || signer_names == label {
+                format!("{label} has a shared shell config.")
+            } else {
+                format!("{label} follows a shared config (from {signer_names}).")
+            };
+            let host_id_1 = status.host.clone();
+            let host_id_2 = status.host.clone();
+            let host_id_3 = status.host.clone();
+            let signers_3 = avail.signer_ids();
+            let remote_for_decline = remote_link.clone();
+            let mut t = Toast::info(format!("Use your shared shell config from {label}?")).key(key).sticky();
+            if !has_local_diffs {
+                t = t.body(from_clause).action("Use shared config", move |_, cx| adopt_shared(host_id_1.clone(), false, cx)).action(
+                    "Keep separate",
+                    move |_, cx| {
+                        decline_remote(host_id_3.clone(), signers_3.clone(), cx);
+                        crate::shell_setup::offer(remote_for_decline.clone(), cx);
+                    },
+                );
+            } else {
+                t = t
+                    .body(format!("{from_clause} Your local changes here: {custom}."))
+                    .action("Replace local", move |_, cx| adopt_shared(host_id_1.clone(), false, cx))
+                    .action("Keep local as overrides", move |_, cx| adopt_shared(host_id_2.clone(), true, cx))
+                    .action("Keep separate", move |_, cx| {
+                        decline_remote(host_id_3.clone(), signers_3.clone(), cx);
+                        crate::shell_setup::offer(remote_for_decline.clone(), cx);
+                    });
+            }
+            toast::show(cx, t);
+        });
+    })
+    .detach();
+}
+
+/// Adopt the shared config carried by remote host `host_id` onto `This computer`
+/// without seeding defaults (#382). With `keep_local_as_overrides`, keeps local
+/// differences as `host/<me>/...` overrides.
+pub fn adopt_shared(host_id: String, keep_local_as_overrides: bool, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    let Some(known) = s.hosts.get(&host_id).cloned() else { return };
+    let Some(remote_status) = known.status.clone() else { return };
+    let label = s.label(&host_id);
+    let doc = s.doc.clone();
+    let remote_roots: BTreeSet<String> = remote_status.roots.iter().cloned().collect();
+    let remote_trust = doc.trust(&remote_roots);
+    let signers: Vec<String> = active_signers_of(&doc, &remote_status, &s.hosts).into_iter().map(|(d, _)| d).collect();
+    let local_link = s.me.as_ref().and_then(|me| s.hosts.get(me)).and_then(|k| k.link.clone());
+
+    // Suppress redundant missing-tools toast on local/remote during adoption.
+    if let Some(l) = &local_link {
+        crate::shell_setup::mark_asked(l, cx);
+    }
+    if let Some(l) = &known.link {
+        crate::shell_setup::mark_asked(l, cx);
+    }
+
+    // Clear any prior decline for this host/group.
+    clear_declined(&host_id, &signers, cx);
+
+    let id = toast::show(cx, Toast::loading(format!("Adopting shared shell config from {label}…")).key(toast_key(&host_id)));
+    let hint = known.link.clone().or(local_link.clone());
+    cx.spawn(async move |cx| {
+        let local_l = local_link.clone();
+        let entries = cx
+            .background_executor()
+            .spawn(async move {
+                let me = device()?;
+                let me_id = me.device();
+                let own = if keep_local_as_overrides {
+                    let link = local_l
+                        .or_else(|| peers(None).into_iter().find(HostLink::is_local))
+                        .context("this computer's goattyd isn't reachable")?;
+                    Some(store::parse::<HostSettings>(&link.get()?.json).value)
+                } else {
+                    None
+                };
+                let name = me.name.clone();
+                anyhow::Ok(host_shared::adopt_shared_entries(&doc, &remote_trust, &signers, &me_id, &name, own.as_ref(), &me))
+            })
+            .await;
+        cx.update(|cx| match entries {
+            Ok(entries) => {
+                let trust_set: BTreeSet<String> = [host_id.clone()].into();
+                run_exchange(
+                    entries,
+                    SyncMode::Explicit { trust_and_sync: trust_set, push_only: BTreeSet::new() },
+                    hint,
+                    cx,
+                    move |r, cx| {
+                        let t = match &r {
+                            Ok(o) if o.is_local_member() => {
+                                Toast::success(format!("Using shared shell config from {label}")).body(if keep_local_as_overrides {
+                                    "Your local differences stay as overrides on This computer."
+                                } else {
+                                    "Shells here reload at their next idle prompt."
+                                })
+                            }
+                            Ok(_) => Toast::error("Couldn't adopt the shared shell config")
+                                .body("This computer's goattyd didn't confirm membership."),
+                            Err(e) => Toast::error("Couldn't adopt the shared shell config").body(format!("{e:#}")),
+                        };
+                        toast::update(cx, id, t.key(toast_key(&host_id)));
+                    },
+                );
+            }
+            Err(e) => toast::update(
+                cx,
+                id,
+                Toast::error("Couldn't adopt the shared shell config").body(format!("{e:#}")).key(toast_key(&host_id)),
+            ),
+        });
+    })
+    .detach();
+}
+
+/// Record "Keep separate" for a remote host/group when `This computer` isn't
+/// following a shared config: persisted in `shared-client.json`, never touches
+/// the remote host, never re-asks (#382).
+pub fn decline_remote(host_id: String, signers: Vec<String>, cx: &mut App) {
+    {
+        let s = cx.default_global::<Shared>();
+        s.declined_hosts.insert(host_id.clone());
+        s.declined_groups.extend(signers.iter().cloned());
+    }
+    cx.refresh_windows();
+    cx.background_executor()
+        .spawn(async move {
+            let Some(file) = ClientState::file() else { return };
+            let mut cs = ClientState::load(&file);
+            cs.declined_hosts.insert(host_id);
+            cs.declined_groups.extend(signers);
+            if let Err(e) = cs.save(&file) {
+                log::warn!("couldn't save {}: {e}", file.display());
+            }
+        })
+        .detach();
+}
+
+fn clear_declined(host_id: &str, signers: &[String], cx: &mut App) {
+    let host_id_owned = host_id.to_owned();
+    let signers_owned = signers.to_vec();
+    {
+        let s = cx.default_global::<Shared>();
+        s.declined_hosts.remove(host_id);
+        for d in signers {
+            s.declined_groups.remove(d);
+            s.ignored.remove(d);
+        }
+    }
+    cx.background_executor()
+        .spawn(async move {
+            let Some(file) = ClientState::file() else { return };
+            let mut cs = ClientState::load(&file);
+            let mut changed = cs.declined_hosts.remove(&host_id_owned);
+            for d in &signers_owned {
+                changed |= cs.declined_groups.remove(d);
+                changed |= cs.ignored.remove(d);
+            }
+            if changed && let Err(e) = cs.save(&file) {
+                log::warn!("couldn't save {}: {e}", file.display());
+            }
+        })
+        .detach();
+}
+
+// ---- Scenario 3: Neither machine has a shared config yet --------------------------------
+
+fn ask_first_sync(local_link: HostLink, remote_link: HostLink, status: Status, cx: &mut App) {
+    let label = remote_label(&remote_link);
+    cx.spawn(async move |cx| {
+        let (ll, rl) = (local_link.clone(), remote_link.clone());
+        let info = cx
+            .background_executor()
+            .spawn(async move {
+                let local_own = store::parse::<HostSettings>(&ll.get()?.json).value;
+                let local_pins = read_pins(&ll);
+                let remote_own = store::parse::<HostSettings>(&rl.get()?.json).value;
+                let remote_pins = read_pins(&rl);
+                let local_summary = summarize_customizations(&local_own, &local_pins);
+                let remote_summary = summarize_customizations(&remote_own, &remote_pins);
+                let same = shared::changes(&local_own, &remote_own).is_empty() && local_pins == remote_pins;
+                anyhow::Ok((local_summary, remote_summary, same))
+            })
+            .await;
+        cx.update(|cx| {
+            let Ok((local_summary, remote_summary, same)) = info else {
+                crate::shell_setup::offer(remote_link, cx);
+                return;
+            };
+            let key = toast_key(&status.host);
+            let (h1, h2, h3) = (status.host.clone(), status.host.clone(), status.host.clone());
+            let decline_link = remote_link.clone();
+            let mut t = Toast::info(format!("Sync shell config between This computer and {label}?")).key(key).sticky();
+            match (!local_summary.is_empty(), !remote_summary.is_empty(), same) {
+                (false, true, false) => {
+                    t = t
+                        .body(format!("{label} has custom settings: {remote_summary}."))
+                        .action(format!("Use {label}'s config here"), move |_, cx| start_sync_between(h1.clone(), true, cx))
+                        .action("Keep separate", move |_, cx| {
+                            decline_remote(h3.clone(), Vec::new(), cx);
+                            crate::shell_setup::offer(decline_link.clone(), cx);
+                        });
+                }
+                (true, true, false) => {
+                    t = t
+                        .body(format!("This computer ({local_summary}) and {label} ({remote_summary}) both have custom settings."))
+                        .action("Use This computer's", move |_, cx| start_sync_between(h1.clone(), false, cx))
+                        .action(format!("Use {label}'s"), move |_, cx| start_sync_between(h2.clone(), true, cx))
+                        .action("Keep separate", move |_, cx| {
+                            decline_remote(h3.clone(), Vec::new(), cx);
+                            crate::shell_setup::offer(decline_link.clone(), cx);
+                        });
+                }
+                (true, _, _) => {
+                    t = t
+                        .body(format!("This computer has custom settings: {local_summary}."))
+                        .action("Sync from This computer", move |_, cx| start_sync_between(h1.clone(), false, cx))
+                        .action("Keep separate", move |_, cx| {
+                            decline_remote(h3.clone(), Vec::new(), cx);
+                            crate::shell_setup::offer(decline_link.clone(), cx);
+                        });
+                }
+                _ => {
+                    t = t
+                        .body("Keep your prompt, aliases, plugins and shell settings in sync across both machines.")
+                        .action("Sync from This computer", move |_, cx| start_sync_between(h1.clone(), false, cx))
+                        .action("Keep separate", move |_, cx| {
+                            decline_remote(h3.clone(), Vec::new(), cx);
+                            crate::shell_setup::offer(decline_link.clone(), cx);
+                        });
+                }
+            }
+            toast::show(cx, t);
+        });
+    })
+    .detach();
+}
+
+/// Start a brand-new shared config between `This computer` and `remote_host_id`,
+/// seeding from `remote_host_id` when `use_remote` is true or from `This computer`
+/// otherwise (#382).
+pub fn start_sync_between(remote_host_id: String, use_remote: bool, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    let Some(remote_known) = s.hosts.get(&remote_host_id).cloned() else { return };
+    let Some(remote_link) = remote_known.link.clone() else { return };
+    let local_link = s.me.as_ref().and_then(|me| s.hosts.get(me)).and_then(|k| k.link.clone());
+    let label = s.label(&remote_host_id);
+
+    clear_declined(&remote_host_id, &[], cx);
+    let id = toast::show(cx, Toast::loading(format!("Starting shell config sync with {label}…")).key(toast_key(&remote_host_id)));
+    let hint = Some(remote_link.clone());
+    cx.spawn(async move |cx| {
+        let rl = remote_link.clone();
+        let ll = local_link.clone();
+        let rid = remote_host_id.clone();
+        let rlabel = label.clone();
+        let entries = cx
+            .background_executor()
+            .spawn(async move {
+                let me = device()?;
+                let me_id = me.device();
+                let source = if use_remote {
+                    rl
+                } else {
+                    ll.or_else(|| peers(None).into_iter().find(HostLink::is_local)).context("this computer's goattyd isn't reachable")?
+                };
+                let hosts = [(me_id.as_str(), me.name.as_str()), (rid.as_str(), rlabel.as_str())];
+                seed_for_hosts_from(&source, &me, &hosts)
+            })
+            .await;
+        cx.update(|cx| match entries {
+            Ok(entries) => {
+                let trust_set: BTreeSet<String> = [remote_host_id.clone()].into();
+                run_exchange(
+                    entries,
+                    SyncMode::Explicit { trust_and_sync: trust_set, push_only: BTreeSet::new() },
+                    hint,
+                    cx,
+                    move |r, cx| {
+                        let failed = |why: String| Toast::error(format!("Couldn't sync with {label}")).body(why);
+                        // Only `This computer` committed: say so, so the user knows to retry `label`.
+                        let partial = |why: String| {
+                            Toast::warning(format!("Only This computer joined the shared config; {label} didn't"))
+                                .body(format!("{why}\nRetry from Settings → Hosts once {label} is reachable."))
+                        };
+                        let t = match &r {
+                            Err(e) => failed(format!("{e:#}")),
+                            Ok(o) => {
+                                let local = o.is_local_member();
+                                let remote_err = o.index_of(&remote_link).map(|i| {
+                                    o.x.errors.iter().filter(|(j, _)| *j == i).map(|(_, e)| e.clone()).collect::<Vec<_>>().join("\n")
+                                });
+                                let remote_st = o.status_of(&remote_link);
+                                match (local, remote_err.filter(|e| !e.is_empty()), remote_st) {
+                                    (false, _, _) => failed("This computer's goattyd didn't confirm membership.".into()),
+                                    (true, Some(e), _) => partial(e),
+                                    (true, None, Some(st)) if st.member == Some(true) => match &st.last_apply {
+                                        Some(a) if !a.ok => {
+                                            Toast::error(format!("{label} couldn't apply the shared shell config")).body(a.lines.join("\n"))
+                                        }
+                                        _ => Toast::success(format!("Shell config synced with {label}")).body(if use_remote {
+                                            format!("This computer now uses {label}'s shell config.")
+                                        } else {
+                                            format!("{label} now follows This computer's shell config.")
+                                        }),
+                                    },
+                                    (true, None, _) => partial(format!("{label} didn't confirm it follows the shared config.")),
+                                }
+                            }
+                        };
+                        toast::update(cx, id, t.key(toast_key(&remote_host_id)));
+                        crate::shell_setup::offer(remote_link, cx);
+                    },
+                );
+            }
+            Err(e) => toast::update(
+                cx,
+                id,
+                Toast::error(format!("Couldn't sync with {label}")).body(format!("{e:#}")).key(toast_key(&remote_host_id)),
+            ),
+        });
+    })
+    .detach();
+}
+
+/// Explicitly opt `This computer` into a new shared config (from Settings → Hosts).
+pub fn enable_local_shared(cx: &mut App) {
+    let local_link = state(cx).and_then(|s| s.me.as_ref().and_then(|me| s.hosts.get(me)).and_then(|k| k.link.clone()));
+    let id = toast::show(cx, Toast::loading("Starting shared shell config…").key("shared.local"));
+    cx.spawn(async move |cx| {
+        let ll = local_link.clone();
+        let entries = cx
+            .background_executor()
+            .spawn(async move {
+                let me = device()?;
+                let me_id = me.device();
+                let link =
+                    ll.or_else(|| peers(None).into_iter().find(HostLink::is_local)).context("this computer's goattyd isn't reachable")?;
+                seed_entries_for(&link, &me, &me_id)
+            })
+            .await;
+        cx.update(|cx| match entries {
+            Ok(entries) => run_exchange(
+                entries,
+                SyncMode::Explicit { trust_and_sync: BTreeSet::new(), push_only: BTreeSet::new() },
+                local_link,
+                cx,
+                move |r, cx| {
+                    let t =
+                        match r {
+                            Ok(o) if o.is_local_member() => Toast::success("Shared shell config enabled")
+                                .body("Other hosts can now follow this computer's shell config."),
+                            Ok(_) => Toast::error("Couldn't enable shared shell config")
+                                .body("This computer's goattyd didn't confirm membership."),
+                            Err(e) => Toast::error("Couldn't enable shared shell config").body(format!("{e:#}")),
+                        };
+                    toast::update(cx, id, t.key("shared.local"));
+                },
+            ),
+            Err(e) => toast::update(cx, id, Toast::error("Couldn't enable shared shell config").body(format!("{e:#}")).key("shared.local")),
+        });
+    })
+    .detach();
+}
+
+// ---- Scenario 2: Synced client connects to an undecided host ----------------------------
+
 /// `link`'s host follows the shared config from now on; with `keep`, its
 /// own differences stay as its overrides.
 pub fn join(link: HostLink, status: &Status, keep: bool, cx: &mut App) {
     let (host, label) = (status.host.clone(), remote_label(&link));
-    let id = toast::show(cx, Toast::loading(format!("Bringing your shell config to {label}…")).key(toast_key(&host)));
+    clear_declined(&host, &[], cx);
+    let id = toast::show(cx, Toast::loading(format!("Syncing shell config with {label}…")).key(toast_key(&host)));
     cx.spawn(async move |cx| {
         let (l, h, n) = (link.clone(), host.clone(), label.clone());
         let entries = cx
@@ -472,53 +1274,85 @@ pub fn join(link: HostLink, status: &Status, keep: bool, cx: &mut App) {
             })
             .await;
         cx.update(|cx| match entries {
-            Ok(entries) => exchange(entries, Some(link.clone()), cx, move |r, cx| {
-                let failed = |why: String| Toast::error(format!("Couldn't bring your shell config to {label}")).body(why);
-                let t = match &r {
-                    Err(e) => failed(format!("{e:#}")),
-                    Ok(o) => match (o.index_of(&link), o.status_of(&link)) {
-                        (Some(i), _) if o.x.errors.iter().any(|(j, _)| *j == i) => {
-                            failed(o.x.errors.iter().filter(|(j, _)| *j == i).map(|(_, e)| e.clone()).collect::<Vec<_>>().join("\n"))
-                        }
-                        (_, Some(s)) if s.member == Some(true) => match &s.last_apply {
-                            Some(a) if !a.ok => Toast::error(format!("{label} couldn't apply your shell config")).body(a.lines.join("\n")),
-                            _ => Toast::success(format!("{label} follows your shell config")).body(if keep {
-                                "Its own differences stay as overrides (Settings → Shell, scope picker)."
-                            } else {
-                                "Shells there reload at their next idle prompt."
-                            }),
-                        },
-                        _ => failed("The host didn't confirm it follows the shared config.".into()),
+            Ok(entries) => {
+                let trust_set: BTreeSet<String> = [host.clone()].into();
+                run_exchange(
+                    entries,
+                    SyncMode::Explicit { trust_and_sync: trust_set, push_only: BTreeSet::new() },
+                    Some(link.clone()),
+                    cx,
+                    move |r, cx| {
+                        let failed = |why: String| Toast::error(format!("Couldn't sync shell config with {label}")).body(why);
+                        let t = match &r {
+                            Err(e) => failed(format!("{e:#}")),
+                            Ok(o) => match (o.index_of(&link), o.status_of(&link)) {
+                                (Some(i), _) if o.x.errors.iter().any(|(j, _)| *j == i) => failed(
+                                    o.x.errors.iter().filter(|(j, _)| *j == i).map(|(_, e)| e.clone()).collect::<Vec<_>>().join("\n"),
+                                ),
+                                (_, Some(s)) if s.member == Some(true) => match &s.last_apply {
+                                    Some(a) if !a.ok => {
+                                        Toast::error(format!("{label} couldn't apply your shell config")).body(a.lines.join("\n"))
+                                    }
+                                    _ => Toast::success(format!("{label} follows your shell config")).body(if keep {
+                                        "Its own differences stay as overrides (Settings → Shell, scope picker)."
+                                    } else {
+                                        "Shells there reload at their next idle prompt."
+                                    }),
+                                },
+                                _ => failed("The host didn't confirm it follows the shared config.".into()),
+                            },
+                        };
+                        toast::update(cx, id, t.key(toast_key(&host)));
+                        crate::shell_setup::offer(link, cx);
                     },
-                };
-                toast::update(cx, id, t.key(toast_key(&host)));
-                crate::shell_setup::offer(link, cx);
-            }),
+                );
+            }
             Err(e) => toast::update(
                 cx,
                 id,
-                Toast::error(format!("Couldn't bring your shell config to {label}")).body(format!("{e:#}")).key(toast_key(&host)),
+                Toast::error(format!("Couldn't sync shell config with {label}")).body(format!("{e:#}")).key(toast_key(&host)),
             ),
         });
     })
     .detach();
 }
 
-/// `link`'s host keeps its own settings.
+/// Join a connected host by its device id (used from Settings → Hosts inline choice).
+pub fn join_by_id(host_id: String, keep: bool, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    if let Some(known) = s.hosts.get(&host_id)
+        && let (Some(link), Some(status)) = (known.link.clone(), known.status.clone())
+    {
+        return join(link, &status, keep, cx);
+    }
+    set_member(host_id, true, cx);
+}
+
+/// `link`'s host keeps its own settings. Only pushes `member/<host> = false`
+/// to `link` if it was previously following (so an untouched host stays untouched).
 pub fn leave(link: HostLink, status: &Status, cx: &mut App) {
     let (host, label) = (status.host.clone(), remote_label(&link));
+    let was_member = status.member == Some(true);
     cx.spawn(async move |cx| {
         let l = link.clone();
+        let h = host.clone();
         let entries = cx
             .background_executor()
             .spawn(async move {
                 let me = device()?;
-                let (doc, _) = local_view(&l)?;
-                anyhow::Ok(host_shared::leave_entries(&doc, &host, &label, &me))
+                let (doc, trust) = local_view(&l)?;
+                anyhow::Ok(host_shared::leave_entries(&doc, &trust, &h, &label, &me))
             })
             .await;
         cx.update(|cx| match entries {
-            Ok(entries) => exchange(entries, Some(link.clone()), cx, move |_, cx| crate::shell_setup::offer(link, cx)),
+            Ok(entries) => {
+                let mode = if was_member {
+                    SyncMode::Explicit { trust_and_sync: BTreeSet::new(), push_only: [host.clone()].into() }
+                } else {
+                    SyncMode::DiscoverAndSyncMembers
+                };
+                run_exchange(entries, mode, Some(link.clone()), cx, move |_, cx| crate::shell_setup::offer(link, cx));
+            }
             Err(e) => log::warn!("shared config: couldn't record the choice: {e:#}"),
         });
     })
@@ -531,7 +1365,6 @@ fn local_view(hint: &HostLink) -> Result<(SharedDoc, Trust)> {
     let local = links.iter().find(|l| l.is_local()).context("this computer's goattyd isn't reachable")?;
     let st = host_shared::status(local)?;
     let mut doc = SharedDoc::default();
-    // Page by page, asking each time for what isn't merged yet.
     for _ in 0..10_000 {
         match local.shared(host_shared::api::Request::Pull { have: doc.version() })? {
             host_shared::api::Reply::Entries { entries, more, .. } => {
@@ -547,8 +1380,8 @@ fn local_view(hint: &HostLink) -> Result<(SharedDoc, Trust)> {
     Ok((doc, trust))
 }
 
-/// Ask once: "Use your goatty setup on pi?", with its differences.
-fn ask(link: HostLink, status: Status, o: Arc<Outcome>, cx: &mut App) {
+/// Ask once: "Sync shell config with pi?", with its differences (#382).
+fn ask_join_remote(link: HostLink, status: Status, o: Arc<Outcome>, cx: &mut App) {
     let label = remote_label(&link);
     cx.spawn(async move |cx| {
         let l = link.clone();
@@ -566,37 +1399,37 @@ fn ask(link: HostLink, status: Status, o: Arc<Outcome>, cx: &mut App) {
             let diff = match diff {
                 Ok(d) => d,
                 Err(e) => {
-                    // Without its settings there's no telling what it would lose: ask again later.
                     let retry = link.clone();
+                    let host = status.host.clone();
                     toast::show(
                         cx,
                         Toast::warning(format!("Couldn't compare {label}'s shell config with yours"))
                             .body(format!("{e:#}"))
                             .key(key)
-                            .action("Retry", move |_, cx| on_connect(retry.clone(), false, cx)),
+                            .action("Retry", move |_, cx| {
+                                cx.default_global::<AskedHost>().0.remove(&host);
+                                on_connect(retry.clone(), InstallSync::None, cx);
+                            }),
                     );
                     return;
                 }
             };
-            let mut t = Toast::info(format!("Use your goatty setup on {label}?")).key(key).sticky();
+            let mut t = Toast::info(format!("Sync shell config with {label}?")).key(key).sticky();
             let (l1, s1) = (link.clone(), status.clone());
             let (l2, s2) = (link.clone(), status.clone());
             let (l3, s3) = (link.clone(), status.clone());
             if diff.is_empty() {
                 t = t
-                    .body("Your prompt, aliases, plugins and the rest of your shell config, kept in sync with your other hosts.")
-                    .action("Follow shared config", move |_, cx| join(l1.clone(), &s1, false, cx))
-                    .action("Keep separate", move |_, cx| leave(l3.clone(), &s3, cx));
+                    .body("Your prompt, aliases, plugins and shell config will stay in sync.")
+                    .action(format!("Sync {label}"), move |_, cx| join(l1.clone(), &s1, false, cx))
+                    .action(format!("Keep {label} separate"), move |_, cx| leave(l3.clone(), &s3, cx));
             } else {
-                let mut lines: Vec<String> = diff.iter().take(4).map(|c| c.text()).collect();
-                if diff.len() > 4 {
-                    lines.push(format!("and {} more", diff.len() - 4));
-                }
+                let summary = summarize_diff(&diff);
                 t = t
-                    .body(format!("{label} has its own changes:\n{}", lines.join("\n")))
-                    .action(format!("Keep {label}'s differences as overrides"), move |_, cx| join(l1.clone(), &s1, true, cx))
-                    .action("Replace with shared", move |_, cx| join(l2.clone(), &s2, false, cx))
-                    .action("Keep separate", move |_, cx| leave(l3.clone(), &s3, cx));
+                    .body(format!("{label} has its own changes: {summary}."))
+                    .action(format!("Keep {label}'s differences"), move |_, cx| join(l1.clone(), &s1, true, cx))
+                    .action(format!("Replace {label}"), move |_, cx| join(l2.clone(), &s2, false, cx))
+                    .action(format!("Keep {label} separate"), move |_, cx| leave(l3.clone(), &s3, cx));
             }
             toast::show(cx, t);
         });
@@ -604,13 +1437,198 @@ fn ask(link: HostLink, status: Status, o: Arc<Outcome>, cx: &mut App) {
     .detach();
 }
 
+/// Synced client connects to a remote host that already follows ANOTHER untrusted
+/// shared config: offer to trust & merge (conflicts surface cleanly in Hosts) or
+/// keep separate.
+fn ask_merge_foreign_group(link: HostLink, status: Status, avail: AvailableShared, cx: &mut App) {
+    let label = remote_label(&link);
+    let signer_names = avail.signer_names();
+    let signers = avail.signer_ids();
+    let (l1, s1) = (link.clone(), status.clone());
+    let (l2, s2) = (link.clone(), status.clone());
+    let key = toast_key(&status.host);
+    let body = if signer_names.is_empty() || signer_names == label {
+        format!("{label} already follows another shared shell config.")
+    } else {
+        format!("{label} follows another shared shell config (from {signer_names}).")
+    };
+    let t = Toast::info(format!("Sync shell config with {label}?"))
+        .body(body)
+        .key(key)
+        .sticky()
+        .action("Trust & merge", move |_, cx| trust_and_join_group(l1.clone(), &s1, signers.clone(), cx))
+        .action(format!("Keep {label} separate"), move |_, cx| leave(l2.clone(), &s2, cx));
+    toast::show(cx, t);
+}
+
+/// Trust `signers` of a foreign shared group and join `link`'s host into our
+/// merged group (any differing keys surface as causal conflicts in Settings → Hosts).
+pub fn trust_and_join_group(link: HostLink, status: &Status, signers: Vec<String>, cx: &mut App) {
+    let (host, label) = (status.host.clone(), remote_label(&link));
+    clear_declined(&host, &signers, cx);
+    let id = toast::show(cx, Toast::loading(format!("Merging shared config with {label}…")).key(toast_key(&host)));
+    cx.spawn(async move |cx| {
+        let (l, h, n) = (link.clone(), host.clone(), label.clone());
+        let entries = cx
+            .background_executor()
+            .spawn(async move {
+                let me = device()?;
+                let (doc, trust) = local_view(&l)?;
+                let mut t = doc.next_hlc();
+                let mut out = Vec::new();
+                for d in &signers {
+                    if d != &me.device() {
+                        out.push(doc.sign_entry(&shared::Key::Trust(d.clone()), Some(true.into()), t, &trust, &me));
+                        t = shared::bump(t, 1);
+                    }
+                }
+                out.push(doc.sign_entry(&shared::Key::Member(h.clone()), Some(true.into()), t, &trust, &me));
+                t = shared::bump(t, 1);
+                if !n.is_empty() {
+                    out.push(doc.sign_entry(&shared::Key::Name(h), Some(n.into()), t, &trust, &me));
+                }
+                anyhow::Ok(out)
+            })
+            .await;
+        cx.update(|cx| match entries {
+            Ok(entries) => {
+                let trust_set: BTreeSet<String> = [host.clone()].into();
+                run_exchange(
+                    entries,
+                    SyncMode::Explicit { trust_and_sync: trust_set, push_only: BTreeSet::new() },
+                    Some(link.clone()),
+                    cx,
+                    move |r, cx| {
+                        let t = match r {
+                            Ok(_) => Toast::success(format!("Merged shared config with {label}")),
+                            Err(e) => Toast::error(format!("Couldn't merge with {label}")).body(format!("{e:#}")),
+                        };
+                        toast::update(cx, id, t.key(toast_key(&host)));
+                        crate::shell_setup::offer(link, cx);
+                    },
+                );
+            }
+            Err(e) => {
+                toast::update(cx, id, Toast::error(format!("Couldn't merge with {label}")).body(format!("{e:#}")).key(toast_key(&host)))
+            }
+        });
+    })
+    .detach();
+}
+
+// ---- Settings → Hosts inline direction inspection --------------------------------------
+
+/// Inspect whether turning sync ON for `host_id` from Settings → Hosts needs
+/// a direction choice (because both sides differ) or can proceed immediately (#382).
+///
+/// Only decides; it never applies anything. On `Immediate` the caller starts
+/// the sync with [`sync_host_now`] once it has checked the request is still
+/// current. `done` always runs after this function returns (never inline), so
+/// the caller may update the entity it is called from.
+pub fn inspect_direction_for_host(host_id: String, cx: &mut App, done: impl FnOnce(Result<DirectionChoice>, &mut App) + 'static) {
+    // Nothing to compare (no shared state yet, `This computer`, or a host without a link).
+    let comparable = state(cx).filter(|s| s.me.as_deref() != Some(host_id.as_str())).and_then(|s| {
+        let known = s.hosts.get(&host_id)?;
+        Some((s, known.clone(), known.link.clone()?))
+    });
+    let Some((s, known, remote_link)) = comparable else {
+        cx.defer(move |cx| done(Ok(DirectionChoice::Immediate), cx));
+        return;
+    };
+    let label = s.label(&host_id);
+    let local_member = s.is_local_member();
+    let local_link = s.me.as_ref().and_then(|me| s.hosts.get(me)).and_then(|k| k.link.clone());
+    let avail = s.remote_shared_available(&host_id);
+    let doc = s.doc.clone();
+    let trust = s.trust.clone();
+    let remote_roots: BTreeSet<String> = known.status.as_ref().map(|st| st.roots.iter().cloned().collect()).unwrap_or_default();
+
+    cx.spawn(async move |cx| {
+        let choice = cx
+            .background_executor()
+            .spawn(async move {
+                if !local_member {
+                    let local_l = local_link
+                        .or_else(|| peers(None).into_iter().find(HostLink::is_local))
+                        .context("this computer's goattyd isn't reachable")?;
+                    let local_own = store::parse::<HostSettings>(&local_l.get()?.json).value;
+                    let local_pins = read_pins(&local_l);
+                    let local_summary = summarize_customizations(&local_own, &local_pins);
+                    if let Some(avail) = avail {
+                        let remote_trust = doc.trust(&remote_roots);
+                        let diff = host_shared::join_diff(&doc, &remote_trust, &local_own);
+                        if !local_summary.is_empty() && (!diff.is_empty() || !local_pins.is_empty()) {
+                            return Ok(DirectionChoice::AdoptShared { host_id, label, signers: avail.signer_names(), local_summary });
+                        }
+                        return Ok(DirectionChoice::Immediate);
+                    }
+                    let remote_own = store::parse::<HostSettings>(&remote_link.get()?.json).value;
+                    let remote_pins = read_pins(&remote_link);
+                    let remote_summary = summarize_customizations(&remote_own, &remote_pins);
+                    let same = shared::changes(&local_own, &remote_own).is_empty() && local_pins == remote_pins;
+                    if !remote_summary.is_empty() && !same {
+                        return Ok(DirectionChoice::FirstSync {
+                            host_id,
+                            label,
+                            local_summary: (!local_summary.is_empty()).then_some(local_summary),
+                            remote_summary,
+                        });
+                    }
+                    Ok(DirectionChoice::Immediate)
+                } else {
+                    let remote_own = store::parse::<HostSettings>(&remote_link.get()?.json).value;
+                    let diff = host_shared::join_diff(&doc, &trust, &remote_own);
+                    if !diff.is_empty() {
+                        return Ok(DirectionChoice::JoinRemote { host_id, label, remote_summary: summarize_diff(&diff) });
+                    }
+                    Ok(DirectionChoice::Immediate)
+                }
+            })
+            .await;
+        cx.update(|cx| done(choice, cx));
+    })
+    .detach();
+}
+
+/// Turn sync on for `host_id` without asking for a direction: the follow-up
+/// to [`DirectionChoice::Immediate`] from [`inspect_direction_for_host`].
+pub fn sync_host_now(host_id: String, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    if s.me.as_deref() == Some(host_id.as_str()) {
+        return enable_local_shared(cx);
+    }
+    if s.hosts.get(&host_id).and_then(|k| k.link.as_ref()).is_none() {
+        return set_member(host_id, true, cx);
+    }
+    if s.is_local_member() {
+        join_by_id(host_id, false, cx);
+    } else if s.remote_shared_available(&host_id).is_some() {
+        adopt_shared(host_id, false, cx);
+    } else {
+        start_sync_between(host_id, false, cx);
+    }
+}
+
+/// Trust and merge the foreign shared config `host_id` follows into this
+/// computer's group (Settings → Hosts, when this computer already syncs).
+pub fn merge_foreign_by_id(host_id: String, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    let Some(known) = s.hosts.get(&host_id) else { return };
+    let (Some(link), Some(status)) = (known.link.clone(), known.status.clone()) else { return };
+    let Some(avail) = s.remote_shared_available(&host_id) else { return };
+    trust_and_join_group(link, &status, avail.signer_ids(), cx);
+}
+
+// ---- Trust prompts (for synced clients seeing a new device via a synced relay) ----------
+
 /// Devices already asked about in this run.
 #[derive(Default)]
 struct AskedTrust(HashSet<String>);
 impl Global for AskedTrust {}
 
 /// Changes from a device this computer doesn't trust: ask once per device
-/// whether it is one of the user's computers.
+/// whether it is one of the user's computers (only when this computer already
+/// follows a shared config; fresh installs use the unified Scenario 1 toast).
 fn prompt_trust(o: &Outcome, cx: &mut App) {
     let Some(local) = o.local_index().and_then(|i| o.x.statuses[i].as_ref()) else { return };
     let ignored = ClientState::file().map(|f| ClientState::load(&f).ignored).unwrap_or_default();
@@ -638,8 +1656,8 @@ fn prompt_trust(o: &Outcome, cx: &mut App) {
 
 /// Trust `device` (or stop trusting it) from this device.
 pub fn trust_device(device: String, trusted: bool, cx: &mut App) {
-    let doc = state(cx).map(|s| s.doc.clone()).unwrap_or_default();
-    match device_entries(|me| host_shared::trust_entries(&doc, &device, trusted, me)) {
+    let (doc, trust) = state(cx).map(|s| (s.doc.clone(), s.trust.clone())).unwrap_or_default();
+    match device_entries(|me| host_shared::trust_entries(&doc, &trust, &device, trusted, me)) {
         Ok(entries) => publish(entries, cx, |_, _| {}),
         Err(e) => {
             toast::show(cx, Toast::error("Couldn't change the trusted devices").body(format!("{e:#}")));
@@ -667,6 +1685,126 @@ pub fn ignore_device(device: String, cx: &mut App) {
             }
         })
         .detach();
+}
+
+// ---- Causal conflict toast and resolution (#382) ----------------------------------------
+
+type ConflictFingerprint = Vec<(String, Vec<(Hlc, String)>)>;
+
+/// Last conflict fingerprint notified via toast, so reconnects don't repeat it.
+#[derive(Default)]
+struct NotifiedConflicts(Option<ConflictFingerprint>);
+impl Global for NotifiedConflicts {}
+
+fn prompt_conflicts(o: &Outcome, cx: &mut App) {
+    let trust = o.trust();
+    let conflicts = o.x.doc.conflicts(&trust);
+    if conflicts.is_empty() {
+        cx.default_global::<NotifiedConflicts>().0 = None;
+        return;
+    }
+    let fp: Vec<(String, Vec<(Hlc, String)>)> =
+        conflicts.iter().map(|c| (c.key.clone(), c.entries.iter().map(|e| (e.hlc, e.device.clone())).collect())).collect();
+    let slot = cx.default_global::<NotifiedConflicts>();
+    if slot.0.as_ref() == Some(&fp) {
+        return;
+    }
+    slot.0 = Some(fp);
+
+    let shared_state = state(cx);
+    let mut devices = Vec::new();
+    for c in &conflicts {
+        for e in &c.entries {
+            let name = shared_state
+                .map(|s| s.label(&e.device))
+                .or_else(|| o.x.doc.name(&e.device, &trust))
+                .unwrap_or_else(|| shared::short_id(&e.device).to_owned());
+            if !devices.contains(&name) {
+                devices.push(name);
+            }
+        }
+    }
+    let n = conflicts.len();
+    let noun = if n == 1 { "1 setting" } else { &format!("{n} settings") };
+    let title = match devices.as_slice() {
+        [a, b] => format!("{noun} changed on both {a} and {b}"),
+        _ => format!("{noun} changed on multiple devices"),
+    };
+    let keys: Vec<String> = conflicts.iter().take(4).map(|c| conflict_key_label(&c.key)).collect();
+    let body = if conflicts.len() > 4 { format!("{}, and {} more", keys.join(", "), conflicts.len() - 4) } else { keys.join(", ") };
+    toast::show(
+        cx,
+        Toast::warning(title)
+            .body(body)
+            .key("shared.conflicts")
+            .sticky()
+            .action("Review", |_, cx| settings_window::open_at(cx, Some(Page::Hosts))),
+    );
+}
+
+/// Human-readable label for a conflicting `SharedDoc` key.
+pub fn conflict_key_label(key: &str) -> String {
+    match shared::Key::parse(key) {
+        Some(shared::Key::Setting(p)) => shared::display_path(&p),
+        Some(shared::Key::Override { path, .. }) => format!("{} (override)", shared::display_path(&path)),
+        Some(shared::Key::Plugin(id)) => format!("plugin {id}"),
+        _ => key.to_owned(),
+    }
+}
+
+/// Resolve one causal conflict by signing a new entry with `keep`'s value
+/// superseding all conflicting parents (and optionally keeping another host's
+/// value as a per-host override) (#382).
+pub fn resolve_conflict(conflict: Conflict, keep: Entry, override_host: Option<(String, Entry)>, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    let (doc, trust) = (s.doc.clone(), s.trust.clone());
+    let entries = device().and_then(|me| {
+        let ov = override_host.as_ref().map(|(h, e)| (h.as_str(), e));
+        host_shared::resolve_conflict_entries(&doc, &trust, &conflict, &keep, ov, &me)
+    });
+    match entries {
+        Ok(entries) => publish(entries, cx, |r, cx| {
+            if let Err(e) = r {
+                toast::show(cx, Toast::error("Couldn't resolve conflict").body(format!("{e:#}")));
+            }
+        }),
+        Err(e) => {
+            toast::show(cx, Toast::error("Couldn't resolve conflict").body(format!("{e:#}")));
+        }
+    }
+}
+
+/// Bulk-resolve every active conflict that has an entry from `device_id` by
+/// keeping `device_id`'s value (#382).
+pub fn resolve_all_conflicts_for(device_id: String, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    let (doc, trust) = (s.doc.clone(), s.trust.clone());
+    let conflicts = doc.conflicts(&trust);
+    if conflicts.is_empty() {
+        return;
+    }
+    let entries = device().map(|me| {
+        let mut t = doc.next_hlc();
+        let mut out = Vec::new();
+        for c in &conflicts {
+            let Some(keep) = c.entries.iter().find(|e| e.device == device_id) else { continue };
+            let Some(key) = shared::Key::parse(&c.key) else { continue };
+            out.push(doc.sign_entry(&key, keep.value().cloned(), t, &trust, &me));
+            t = shared::bump(t, 1);
+        }
+        out
+    });
+    match entries {
+        Ok(entries) if !entries.is_empty() => publish(entries, cx, |r, cx| {
+            if let Err(e) = r {
+                toast::show(cx, Toast::error("Couldn't resolve conflicts").body(format!("{e:#}")));
+            }
+        }),
+        Ok(_) => {}
+        Err(e) => {
+            toast::show(cx, Toast::error("Couldn't resolve conflicts").body(format!("{e:#}")));
+        }
+    }
 }
 
 fn device_entries(f: impl FnOnce(&Device) -> Vec<Entry>) -> Result<Vec<Entry>> {
@@ -702,41 +1840,32 @@ fn report_reviews(o: &Outcome, cx: &mut App) {
     }
 }
 
-/// Sign nothing, just spread: entries already signed (an edit in the
-/// settings window) go to every host this process reaches.
+/// Spread signed entries to this computer and every confirmed synced member.
 pub fn publish(entries: Vec<Entry>, cx: &mut App, done: impl FnOnce(Result<Arc<Outcome>>, &mut App) + 'static) {
     let hint = cx.try_global::<settings_window::HostLinkGlobal>().and_then(|g| g.0.clone());
-    exchange(entries, hint, cx, done);
+    run_exchange(entries, SyncMode::DiscoverAndSyncMembers, hint, cx, done);
 }
 
 /// Plugins `ids` were installed (`installed`) or removed on `link`'s host
 /// with the scope on All synced hosts: pin them in the shared config (or
 /// remove them there), so every host that follows installs or removes them.
 pub fn share_plugins(link: HostLink, ids: Vec<String>, installed: bool, cx: &mut App) {
-    let doc = state(cx).map(|s| s.doc.clone()).unwrap_or_default();
+    let (doc, trust) = state(cx).map(|s| (s.doc.clone(), s.trust.clone())).unwrap_or_default();
     cx.spawn(async move |cx| {
         let entries = cx
             .background_executor()
             .spawn(async move {
                 let me = device()?;
-                let pins = if installed {
-                    match link.plugin(goatty_plugin::api::Request::Catalog { refresh: false })? {
-                        goatty_plugin::api::Reply::Catalog(c) => host_shared::pins_from_catalog(&c),
-                        _ => BTreeMap::new(),
-                    }
-                } else {
-                    BTreeMap::new()
-                };
+                let pins = if installed { read_pins(&link) } else { BTreeMap::new() };
                 let mut out = Vec::new();
                 for id in ids {
-                    // Built-in plugins and ones from a folder aren't pinned.
                     if goatty_shell::builtins::get(&id).is_some() {
                         continue;
                     }
                     match (installed, pins.get(&id)) {
-                        (true, Some(pin)) => out.extend(host_shared::plugin_entries(&doc, &id, Some(pin.clone()), &me)),
+                        (true, Some(pin)) => out.extend(host_shared::plugin_entries(&doc, &trust, &id, Some(pin.clone()), &me)),
                         (true, None) => {}
-                        (false, _) => out.extend(host_shared::plugin_entries(&doc, &id, None, &me)),
+                        (false, _) => out.extend(host_shared::plugin_entries(&doc, &trust, &id, None, &me)),
                     }
                 }
                 anyhow::Ok(out)
@@ -776,9 +1905,25 @@ pub fn adopt_local_changes(host: String, share: bool, cx: &mut App) {
 }
 
 /// The Hosts page's switch: `host` follows the shared config (`on`) or not.
-/// A connected host that joins keeps its differences as overrides.
 pub fn set_member(host: String, on: bool, cx: &mut App) {
     let Some(s) = state(cx) else { return };
+    if s.me.as_deref() == Some(host.as_str()) {
+        if on {
+            enable_local_shared(cx);
+            return;
+        }
+        // Turning This computer OFF: sign member/<me> = false locally (and to synced peers).
+        let (doc, trust, label) = (s.doc.clone(), s.trust.clone(), s.label(&host));
+        match device_entries(|me| host_shared::leave_entries(&doc, &trust, &host, &label, me)) {
+            Ok(entries) => {
+                run_exchange(entries, SyncMode::Explicit { trust_and_sync: BTreeSet::new(), push_only: [host].into() }, None, cx, |_, _| {})
+            }
+            Err(e) => {
+                toast::show(cx, Toast::error("Couldn't change the shared config").body(format!("{e:#}")));
+            }
+        }
+        return;
+    }
     let known = s.hosts.get(&host).cloned();
     if let (Some(link), Some(status)) = (known.as_ref().and_then(|k| k.link.clone()), known.as_ref().and_then(|k| k.status.clone())) {
         return if on { join(link, &status, true, cx) } else { leave(link, &status, cx) };
@@ -788,7 +1933,7 @@ pub fn set_member(host: String, on: bool, cx: &mut App) {
         if on {
             host_shared::join_entries(&doc, &trust, &host, &label, None, me)
         } else {
-            host_shared::leave_entries(&doc, &host, &label, me)
+            host_shared::leave_entries(&doc, &trust, &host, &label, me)
         }
     });
     match entries {
@@ -806,21 +1951,32 @@ pub fn sync_now(cx: &mut App) {
     if let Some(l) = &link
         && !l.shares_config()
     {
-        // The active host only knows the push sync; the others still exchange.
         crate::shell_sync::sync_now(cx);
         link = None;
     }
     let id = toast::show(cx, Toast::loading("Syncing your shell config…").key("shared.sync"));
-    exchange(Vec::new(), link, cx, move |r, cx| {
+    run_exchange(Vec::new(), SyncMode::DiscoverAndSyncMembers, link, cx, move |r, cx| {
         let t = match r {
             Ok(o) => {
                 let reached = o.x.statuses.iter().filter(|s| s.is_some()).count();
                 let pushed: usize = o.x.pushed.iter().sum();
-                let mut t = Toast::success(format!("Shell config synced with {reached} host(s)")).body(if pushed == 0 {
-                    "Everything was up to date.".to_string()
+                let mut t = if !o.is_local_member() {
+                    let avail = state(cx).map(|s| s.available_shared().len()).unwrap_or(0);
+                    if avail > 0 {
+                        Toast::info("Shared shell config available")
+                            .body("Review and adopt it under Settings → Hosts.")
+                            .action("Open Hosts", |_, cx| settings_window::open_at(cx, Some(Page::Hosts)))
+                    } else {
+                        Toast::info("Shell config sync isn't enabled on this computer")
+                            .body("Turn it on for any host under Settings → Hosts.")
+                    }
                 } else {
-                    format!("{pushed} change(s) passed on.")
-                });
+                    Toast::success(format!("Shell config synced with {reached} host(s)")).body(if pushed == 0 {
+                        "Everything was up to date.".to_string()
+                    } else {
+                        format!("{pushed} change(s) passed on.")
+                    })
+                };
                 if !o.x.errors.is_empty() {
                     let lines: Vec<String> = o.x.errors.iter().map(|(i, e)| format!("{}: {e}", o.links[*i].label())).collect();
                     t = Toast::warning("Synced part of your shell config").body(lines.join("\n"));
@@ -834,10 +1990,14 @@ pub fn sync_now(cx: &mut App) {
 }
 
 /// The entries that make the shared settings (`All synced hosts`) go from
-/// `before` to `after`.
+/// `before` to `after` (causally tracked against `SharedDoc`, #382).
 pub fn shared_edit(before: &HostSettings, after: &HostSettings, cx: &App) -> Result<Vec<Entry>> {
-    let hlc = state(cx).map(|s| s.doc.next_hlc()).unwrap_or_else(|| Hlc::next(Hlc::default(), Hlc::now_ms()));
-    device_entries(|me| shared::shared_entries(before, after, hlc, me))
+    let s = state(cx);
+    let hlc = s.map(|s| s.doc.next_hlc()).unwrap_or_else(|| Hlc::next(Hlc::default(), Hlc::now_ms()));
+    device_entries(|me| match s {
+        Some(s) => shared::shared_entries_in(&s.doc, &s.trust, before, after, hlc, me),
+        None => shared::shared_entries(before, after, hlc, me),
+    })
 }
 
 /// The entries that make host `host` (shown as `before`) use `after`.
@@ -864,7 +2024,7 @@ pub fn reset_overrides(host: &str, keys: &[&str], cx: &App) -> Result<Vec<Entry>
         paths
             .into_iter()
             .map(|p| {
-                let e = Entry::new(&shared::Key::Override { host: host.to_owned(), path: p }, None, t, me);
+                let e = s.doc.sign_entry(&shared::Key::Override { host: host.to_owned(), path: p }, None, t, &s.trust, me);
                 t = shared::bump(t, 1);
                 e
             })
@@ -912,8 +2072,8 @@ pub fn restore_overridden(
     cx: &mut App,
     done: impl FnOnce(Result<Arc<Outcome>>, &mut App) + 'static,
 ) {
-    let doc = state(cx).map(|s| s.doc.clone()).unwrap_or_default();
-    match device().and_then(|me| host_shared::restore_overridden_entry(&doc, item, &me)) {
+    let (doc, trust) = state(cx).map(|s| (s.doc.clone(), s.trust.clone())).unwrap_or_default();
+    match device().and_then(|me| host_shared::restore_overridden_entry(&doc, &trust, item, &me)) {
         Ok(entry) => publish(vec![entry], cx, done),
         Err(e) => done(Err(e), cx),
     }
@@ -923,4 +2083,87 @@ pub fn restore_overridden(
 pub fn is_current_overridden(item: &goatty_shell::history::Overridden, cx: &App) -> bool {
     let Some(s) = state(cx) else { return false };
     s.doc.winner(&item.key, &s.trust).is_some_and(|w| w.value() == item.value.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use goatty_config::shared::{Entry, Hlc, Key, KeySigner};
+
+    use super::*;
+
+    fn signer(n: u8) -> KeySigner {
+        KeySigner::from_seed([n; 32])
+    }
+
+    #[test]
+    fn summarize_paths_groups_aliases_snippets_and_plugins() {
+        let paths = vec![
+            "prompt.style".to_string(),
+            "aliases.gs".to_string(),
+            "aliases.ll".to_string(),
+            "snippets.deploy".to_string(),
+            "plugins.fzf.enabled".to_string(),
+        ];
+        assert_eq!(summarize_paths_and_plugins(&paths, 0), "prompt.style, 2 aliases, 1 snippet, 1 plugin");
+    }
+
+    #[test]
+    fn fresh_client_shows_honest_standing_for_remote_shared_config() {
+        let (laptop_a, laptop_b, server_s) = (signer(1), signer(2), signer(3));
+        let (a_id, b_id, s_id) = (laptop_a.device(), laptop_b.device(), server_s.device());
+
+        let mut doc = SharedDoc::default();
+        doc.insert(Entry::new_with_parents(
+            &Key::Setting("history.size".into()),
+            Some(5000.into()),
+            Hlc { ms: 1, n: 0 },
+            vec![],
+            &laptop_a,
+        ));
+        doc.insert(Entry::new_with_parents(&Key::Member(s_id.clone()), Some(true.into()), Hlc { ms: 2, n: 0 }, vec![], &laptop_a));
+        doc.insert(Entry::new_with_parents(&Key::Name(a_id.clone()), Some("laptop-a".into()), Hlc { ms: 3, n: 0 }, vec![], &laptop_a));
+
+        let mut s = Shared { doc, trust: Trust::default(), me: Some(b_id.clone()), ..Shared::default() };
+        s.hosts.insert(
+            b_id.clone(),
+            Known {
+                label: "This computer".into(),
+                link: None,
+                status: Some(Status { host: b_id.clone(), member: None, ..Status::default() }),
+                synced_unix: None,
+                error: None,
+            },
+        );
+        s.hosts.insert(
+            s_id.clone(),
+            Known {
+                label: "server".into(),
+                link: None,
+                status: Some(Status {
+                    host: s_id.clone(),
+                    name: "server".into(),
+                    member: Some(true),
+                    roots: vec![a_id.clone()],
+                    trusted: vec![a_id.clone()],
+                    ..Status::default()
+                }),
+                synced_unix: None,
+                error: None,
+            },
+        );
+
+        // Neither This computer nor server may falsely show Synced!
+        assert!(!s.is_local_member());
+        assert_eq!(s.member(&s_id), None);
+        assert_eq!(s.standing(&b_id), Standing::NotSynced);
+        assert_eq!(s.standing(&s_id), Standing::Available);
+
+        let avail = s.remote_shared_available(&s_id).expect("shared config available");
+        assert!(!avail.declined);
+        assert_eq!(avail.signer_names(), "laptop-a");
+
+        // Declining turns server's standing into Separate (and never falsely Synced).
+        s.declined_hosts.insert(s_id.clone());
+        assert_eq!(s.standing(&s_id), Standing::Separate);
+    }
 }

@@ -861,14 +861,9 @@ impl SettingsWindow {
             _subs: {
                 subs.extend(crate::workspace::observe_chrome(window, cx));
                 subs.push(cx.observe_global::<crate::tailnet::TailnetList>(|_, cx| cx.notify()));
-                // An exchange brought news: pick the scope once, show what changed.
+                // An exchange brought news: pick or reconcile the scope, show what changed.
                 subs.push(cx.observe_global::<crate::shared_sync::Shared>(|this, cx| {
-                    if this.scope.is_none() {
-                        this.pick_scope(cx);
-                    } else if this.draft.is_none() && !this.busy && this.page.is_host() {
-                        // The exchange may have changed what the shown host uses.
-                        this.reload_scope(cx);
-                    }
+                    this.reconcile_scope(cx);
                     cx.notify();
                 }));
                 subs.push(cx.observe_global::<crate::command_palette::CommandRegistry>(|this, cx| {
@@ -1678,6 +1673,8 @@ impl SettingsWindow {
             self.shell_path.update(cx, |input, cx| input.set_text(program, cx));
         }
         self.sync_prompt_inputs(cx);
+        // Membership may have changed while the draft blocked reconciliation.
+        self.leave_unavailable_scope(cx);
         cx.notify();
     }
 

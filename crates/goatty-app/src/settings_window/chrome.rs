@@ -808,6 +808,7 @@ impl SettingsWindow {
                                             .pt(px(30.))
                                             .pb(px(48.))
                                             .child(self.header(ui, cx))
+                                            .children(query.is_empty().then(|| self.shared_page_banner(ui, cx)).flatten())
                                             .child(page),
                                     ),
                                 ),
