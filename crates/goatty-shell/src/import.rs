@@ -1020,7 +1020,7 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
     let mut cmd = Command::new(&source.program);
     let body = script(source.kind, out, ctx);
     if source.kind == Kind::PowerShell {
-        cmd.args(["-NoLogo", "-ExecutionPolicy", "Bypass", "-Command", &body]);
+        cmd.args(["-NoLogo", "-ExecutionPolicy", "RemoteSigned", "-Command", &body]);
     } else {
         cmd.args(["-l", "-i", "-c", &body]);
     }
@@ -1030,6 +1030,11 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
     #[cfg(unix)]
     {
         // A session of its own: its own process group (killed as one below),

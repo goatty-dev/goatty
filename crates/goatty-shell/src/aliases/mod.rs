@@ -334,8 +334,7 @@ fn parse_check_ps_defs(defs: &[(String, String)], pwsh: &str) -> Result<BTreeMap
         ));
     }
     let mut cmd = std::process::Command::new(pwsh);
-    cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .stdin(std::process::Stdio::null());
+    cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

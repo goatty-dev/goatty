@@ -412,15 +412,15 @@ mod win_proc {
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
     use super::Output;
@@ -464,12 +464,8 @@ mod win_proc {
             Ok(job)
         }
 
-        fn assign(&self, proc_handle: HANDLE) -> io::Result<()> {
-            // SAFETY: both `self.0` and `proc_handle` are valid open handles.
-            if unsafe { AssignProcessToJobObject(self.0, proc_handle) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+        fn raw(&self) -> HANDLE {
+            self.0
         }
 
         fn terminate(&self) {
@@ -611,15 +607,16 @@ mod win_proc {
     struct ProcThreadAttrList {
         _buf: Vec<usize>,
         _handles: Box<[HANDLE]>,
+        _job: Box<[HANDLE; 1]>,
         ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
     }
 
     impl ProcThreadAttrList {
-        fn with_handle_list(handles: Vec<HANDLE>) -> io::Result<Self> {
+        fn with_handles_and_job(handles: Vec<HANDLE>, job: HANDLE) -> io::Result<Self> {
             let mut bytes = 0usize;
             // SAFETY: probing the required buffer size with a null attribute list is documented.
             unsafe {
-                InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut bytes);
+                InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &raw mut bytes);
             }
             if bytes == 0 {
                 return Err(io::Error::last_os_error());
@@ -628,15 +625,18 @@ mod win_proc {
             let mut buf = vec![0usize; words];
             let ptr: LPPROC_THREAD_ATTRIBUTE_LIST = buf.as_mut_ptr().cast();
             // SAFETY: `buf` is pointer-aligned and holds at least `bytes` writable bytes.
-            if unsafe { InitializeProcThreadAttributeList(ptr, 1, 0, &raw mut bytes) } == 0 {
+            if unsafe { InitializeProcThreadAttributeList(ptr, 2, 0, &raw mut bytes) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             let handles = handles.into_boxed_slice();
             let handles_ptr = handles.as_ptr().cast();
             let handles_bytes = std::mem::size_of_val(handles.as_ref());
-            // Moving `handles` (a `Box<[HANDLE]>`) into `Self` preserves its heap address
+            let job = Box::new([job]);
+            let job_ptr = job.as_ptr().cast();
+            let job_bytes = std::mem::size_of::<[HANDLE; 1]>();
+            // Moving `handles` and `job` into `Self` preserves their heap addresses
             // until after `Drop::drop` deletes the attribute list.
-            let list = Self { _buf: buf, _handles: handles, ptr };
+            let list = Self { _buf: buf, _handles: handles, _job: job, ptr };
             // SAFETY: `list.ptr` is initialized and `list._handles` stays alive at the same
             // heap address until after `DeleteProcThreadAttributeList` runs in `Drop`.
             if unsafe {
@@ -646,6 +646,22 @@ mod win_proc {
                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
                     handles_ptr,
                     handles_bytes,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `list.ptr` is initialized and `list._job` stays alive at the same
+            // heap address until after `DeleteProcThreadAttributeList` runs in `Drop`.
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    list.ptr,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                    job_ptr,
+                    job_bytes,
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 )
@@ -664,17 +680,17 @@ mod win_proc {
     impl Drop for ProcThreadAttrList {
         fn drop(&mut self) {
             // SAFETY: `self.ptr` was initialized by `InitializeProcThreadAttributeList`;
-            // `_buf` and `_handles` are dropped only after `Drop::drop` returns.
+            // `_buf`, `_handles`, and `_job` are dropped only after `Drop::drop` returns.
             unsafe {
                 DeleteProcThreadAttributeList(self.ptr);
             }
         }
     }
 
-    /// Spawn `program` with `CREATE_SUSPENDED`, assign it to a
-    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object before calling
-    /// `ResumeThread` (so no descendant can escape job membership), and
-    /// terminate the entire job tree on both normal exit and timeout before
+    /// Spawn `program` directly into a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+    /// Job Object via `PROC_THREAD_ATTRIBUTE_JOB_LIST` (so no descendant can
+    /// escape job membership without needing `CREATE_SUSPENDED`/`ResumeThread`),
+    /// and terminate the entire job tree on both normal exit and timeout before
     /// joining the stdout/stderr reader threads.
     pub(super) fn run_in_job(program: &Path, args: &[String], dir: &Path, path_env: &str, timeout: Duration) -> Result<Output> {
         let job = JobObject::new().context("create Windows job object")?;
@@ -683,9 +699,10 @@ mod win_proc {
         let stdin_nul = open_nul_stdin().context("open NUL for stdin")?;
 
         // Restrict inheritance strictly to this child's three standard handles so
-        // concurrent snippet spawns never inherit another run's pipe write ends.
-        let attrs = ProcThreadAttrList::with_handle_list(vec![stdin_nul.0, stdout_write.0, stderr_write.0])
-            .context("init PROC_THREAD_ATTRIBUTE_HANDLE_LIST")?;
+        // concurrent snippet spawns never inherit another run's pipe write ends,
+        // and assign the child to `job` atomically at creation time.
+        let attrs = ProcThreadAttrList::with_handles_and_job(vec![stdin_nul.0, stdout_write.0, stderr_write.0], job.raw())
+            .context("init PROC_THREAD_ATTRIBUTE_LIST")?;
 
         // SAFETY: `STARTUPINFOEXW` is plain C data; zero-init + `cb` is required.
         let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -703,7 +720,7 @@ mod win_proc {
         // SAFETY: `PROCESS_INFORMATION` is plain C data.
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
-        // SAFETY: all wide strings, env block, attribute list, and handles live across `CreateProcessW`.
+        // SAFETY: all wide strings, env block, attribute list, job, and handles live across `CreateProcessW`.
         let ok = unsafe {
             CreateProcessW(
                 app_wide.as_ptr(),
@@ -711,7 +728,7 @@ mod win_proc {
                 std::ptr::null(),
                 std::ptr::null(),
                 TRUE,
-                CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
                 env_block.as_ptr().cast(),
                 cwd_wide.as_ptr(),
                 &raw const si.StartupInfo,
@@ -729,26 +746,7 @@ mod win_proc {
             return Err(io::Error::last_os_error()).context("couldn't start it");
         }
         let proc_handle = OwnedHandle(pi.hProcess);
-        let thread_handle = OwnedHandle(pi.hThread);
-
-        // Assign while suspended so every descendant inherits job membership.
-        if let Err(e) = job.assign(proc_handle.0) {
-            // SAFETY: `proc_handle.0` is a valid suspended process owned by us.
-            unsafe {
-                TerminateProcess(proc_handle.0, 1);
-            }
-            return Err(e).context("assign snippet subprocess to Windows job object");
-        }
-        // SAFETY: `thread_handle.0` is the primary thread of the newly created process.
-        if unsafe { ResumeThread(thread_handle.0) } == u32::MAX {
-            let err = io::Error::last_os_error();
-            // SAFETY: terminate process we failed to resume.
-            unsafe {
-                TerminateProcess(proc_handle.0, 1);
-            }
-            return Err(err).context("resume snippet subprocess");
-        }
-        drop(thread_handle);
+        drop(OwnedHandle(pi.hThread));
 
         let out_thread = std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -1017,9 +1015,9 @@ mod tests {
         // Spawn a background descendant (`start /B ping -n 30`) that inherits
         // stdout/stderr handles while the parent `cmd.exe` prints a marker and
         // exits immediately. Because the child is assigned to the Job Object
-        // while `CREATE_SUSPENDED` before `ResumeThread`, the descendant joins
-        // the job automatically and `job.terminate()` closes its inherited pipe
-        // handles so `run` does not hang for 30 seconds.
+        // at creation time via `PROC_THREAD_ATTRIBUTE_JOB_LIST`, the descendant
+        // joins the job automatically and `job.terminate()` closes its inherited
+        // pipe handles so `run` does not hang for 30 seconds.
         let cmd = Command::Argv(vec![
             "cmd.exe".into(),
             "/C".into(),

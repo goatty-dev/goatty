@@ -1,12 +1,13 @@
 //! PTYs: on Unix, `portable-pty` opens them and starts the child, after which
 //! goatty works on the master fd itself (enabling fd handoff across `execve`
 //! and systemd's fd store via [`Pty::adopt`]). On Windows, uses ConPTY
-//! directly (`CreatePseudoConsole` + `CreateProcessW(CREATE_SUSPENDED)` +
-//! `AssignProcessToJobObject` before `ResumeThread`) so the entire process tree
-//! is assigned to a Job Object from instruction zero and `ClosePseudoConsole`
-//! can run concurrently with output draining when the child exits. The
-//! ConPTY is the bundled `conpty.dll` when it's beside the executable, else
-//! the one built into Windows (`pty/conpty.rs`).
+//! directly (`CreatePseudoConsole` + `CreateProcessW` with
+//! `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` and `PROC_THREAD_ATTRIBUTE_JOB_LIST`)
+//! so the entire process tree is assigned to a Job Object at creation time
+//! without `CREATE_SUSPENDED`/`ResumeThread`, and `ClosePseudoConsole` can run
+//! concurrently with output draining when the child exits. The ConPTY is the
+//! bundled `conpty.dll` when it's beside the executable, else the one built
+//! into Windows (`pty/conpty.rs`).
 
 use std::path::PathBuf;
 
@@ -391,14 +392,14 @@ mod windows {
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::System::Console::{COORD, HPCON};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
-        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-        GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-        PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+        INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+        PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
         WaitForSingleObject,
     };
 
@@ -642,15 +643,16 @@ mod windows {
 
     struct ProcThreadAttrList {
         _buf: Vec<usize>,
+        _job: Box<[HANDLE; 1]>,
         ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
     }
 
     impl ProcThreadAttrList {
-        fn with_pseudoconsole(hpcon: HPCON) -> std::io::Result<Self> {
+        fn with_pseudoconsole_and_job(hpcon: HPCON, job: HANDLE) -> std::io::Result<Self> {
             let mut bytes = 0usize;
             // SAFETY: probing required buffer size with null list pointer is documented.
             unsafe {
-                InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut bytes);
+                InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &raw mut bytes);
             }
             if bytes == 0 {
                 return Err(std::io::Error::last_os_error());
@@ -659,10 +661,15 @@ mod windows {
             let mut buf = vec![0usize; words];
             let ptr: LPPROC_THREAD_ATTRIBUTE_LIST = buf.as_mut_ptr().cast();
             // SAFETY: `buf` is pointer-aligned and holds at least `bytes` writable bytes.
-            if unsafe { InitializeProcThreadAttributeList(ptr, 1, 0, &raw mut bytes) } == 0 {
+            if unsafe { InitializeProcThreadAttributeList(ptr, 2, 0, &raw mut bytes) } == 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            let list = Self { _buf: buf, ptr };
+            let job = Box::new([job]);
+            let job_ptr = job.as_ptr().cast();
+            let job_bytes = std::mem::size_of::<[HANDLE; 1]>();
+            // Moving `job` (`Box<[HANDLE; 1]>`) into `Self` preserves its heap address
+            // until after `Drop::drop` deletes the attribute list.
+            let list = Self { _buf: buf, _job: job, ptr };
             // SAFETY: `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` takes the `HPCON` value
             // cast to `*const c_void` (not a pointer to `HPCON`), with `size_of::<HPCON>()`.
             if unsafe {
@@ -672,6 +679,22 @@ mod windows {
                     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
                     hpcon as *const std::ffi::c_void,
                     std::mem::size_of::<HPCON>(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `list.ptr` is initialized and `list._job` stays alive at the same
+            // heap address until after `DeleteProcThreadAttributeList` runs in `Drop`.
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    list.ptr,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                    job_ptr,
+                    job_bytes,
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 )
@@ -689,8 +712,8 @@ mod windows {
 
     impl Drop for ProcThreadAttrList {
         fn drop(&mut self) {
-            // SAFETY: `self.ptr` was initialized by `InitializeProcThreadAttributeList` and
-            // `_buf` stays alive until after `Drop::drop` finishes.
+            // SAFETY: `self.ptr` was initialized by `InitializeProcThreadAttributeList`;
+            // `_buf` and `_job` stay alive until after `Drop::drop` finishes.
             unsafe {
                 DeleteProcThreadAttributeList(self.ptr);
             }
@@ -727,12 +750,8 @@ mod windows {
             Ok(job)
         }
 
-        fn assign_handle(&self, proc: HANDLE) -> std::io::Result<()> {
-            // SAFETY: both `self.0` and `proc` are valid open handles.
-            if unsafe { AssignProcessToJobObject(self.0.raw(), proc) } == 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
+        fn raw(&self) -> HANDLE {
+            self.0.raw()
         }
 
         fn terminate(&self) {
@@ -814,7 +833,8 @@ mod windows {
             drop(out_write);
 
             let hpcon = console.raw_handle().context("pseudoconsole closed unexpectedly")?;
-            let attrs = ProcThreadAttrList::with_pseudoconsole(hpcon).context("init PROC_THREAD_ATTRIBUTE_LIST")?;
+            let job = JobObject::new().context("create Win32 job object")?;
+            let attrs = ProcThreadAttrList::with_pseudoconsole_and_job(hpcon, job.raw()).context("init PROC_THREAD_ATTRIBUTE_LIST")?;
 
             // SAFETY: `STARTUPINFOEXW` is plain C data; zeroed with `cb` set is required.
             let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -832,13 +852,11 @@ mod windows {
             let cwd_wide = cmd.cwd.as_ref().map(|p| to_wide_nul(p.as_os_str()));
             let cwd_ptr = cwd_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
 
-            let job = JobObject::new().context("create Win32 job object")?;
-
             // SAFETY: `PROCESS_INFORMATION` is plain C data; zero-init is valid.
             let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-            // Start suspended so we assign the child to the Job Object BEFORE it
-            // executes a single instruction or spawns any grandchildren.
-            // SAFETY: `app_wide`, `cmdline`, `env_block`, `cwd_ptr`, `si`, and `attrs` all stay alive across the call.
+            // `PROC_THREAD_ATTRIBUTE_JOB_LIST` assigns the child to `job` atomically at
+            // creation time so no descendant can escape job membership.
+            // SAFETY: `app_wide`, `cmdline`, `env_block`, `cwd_ptr`, `si`, `attrs`, and `job` all stay alive across the call.
             let ok = unsafe {
                 CreateProcessW(
                     app_ptr,
@@ -846,37 +864,19 @@ mod windows {
                     std::ptr::null(),
                     std::ptr::null(),
                     FALSE,
-                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                     env_block.as_ptr().cast(),
                     cwd_ptr,
                     &raw const si.StartupInfo,
                     &raw mut pi,
                 )
             };
+            drop(attrs);
             if ok == 0 {
                 return Err(std::io::Error::last_os_error()).with_context(|| format!("spawn {}", cmd.program));
             }
             let proc = OwnedHandle(pi.hProcess);
-            let thread = OwnedHandle(pi.hThread);
-
-            if let Err(e) = job.assign_handle(proc.raw()) {
-                // SAFETY: `proc` is an open handle to the suspended child we own.
-                unsafe {
-                    TerminateProcess(proc.raw(), 1);
-                }
-                return Err(e).with_context(|| format!("assign {} (pid {}) to job object", cmd.program, pi.dwProcessId));
-            }
-
-            // SAFETY: `thread` is the suspended main thread of `proc`.
-            if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
-                let err = std::io::Error::last_os_error();
-                // SAFETY: `proc` is an open handle to the suspended child we own.
-                unsafe {
-                    TerminateProcess(proc.raw(), 1);
-                }
-                return Err(err).with_context(|| format!("resume {} (pid {})", cmd.program, pi.dwProcessId));
-            }
-            drop(thread);
+            drop(OwnedHandle(pi.hThread));
 
             // SAFETY: we transfer exclusive ownership of `out_read` and `in_write`
             // into `File` handles.

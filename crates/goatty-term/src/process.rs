@@ -5,8 +5,9 @@
 //! On Unix, the foreground process group comes from the PTY (`tcgetpgrp`), the
 //! name from `/proc` on Linux and libproc on macOS. On Windows, we walk the
 //! session shell's Win32 process tree (`CreateToolhelp32Snapshot` +
-//! `QueryFullProcessImageNameW` + optional PEB command-line inspection for
-//! coding agents under `node`/`python`) and strip `.exe`.
+//! `QueryFullProcessImageNameW` + `NtQueryInformationProcess` with
+//! `ProcessCommandLineInformation` for coding agents under `node`/`python`)
+//! and strip `.exe`.
 //!
 //! [`ForegroundWatch`] checks again a little after something happened on the
 //! PTY (output, input), so it costs nothing while the session is idle and at
@@ -106,7 +107,7 @@ impl Process {
         }
         #[cfg(windows)]
         {
-            windows_impl::read_peb_cmdline(self.0).map(|c| split_windows_cmdline(&c)).filter(|a| !a.is_empty())
+            windows_impl::read_cmdline(self.0).map(|c| split_windows_cmdline(&c)).filter(|a| !a.is_empty())
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         None
@@ -339,13 +340,15 @@ mod windows_impl {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FALSE, FILETIME, HANDLE, INVALID_HANDLE_VALUE, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL,
+        STATUS_INFO_LENGTH_MISMATCH,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
 
     use super::display_name_windows;
@@ -463,27 +466,22 @@ mod windows_impl {
         Some(OsString::from_wide(&buf[..len as usize]).to_string_lossy().into_owned())
     }
 
-    /// Best-effort read of another same-bitness process's command line from its
-    /// PEB via `NtQueryInformationProcess` + `ReadProcessMemory`. Returns `None`
-    /// on access denied or architecture mismatch.
-    pub(crate) fn read_peb_cmdline(pid: u32) -> Option<String> {
-        #[repr(C)]
-        struct ProcessBasicInformation {
-            _exit_status: isize,
-            peb_base_address: usize,
-            _affinity_mask: usize,
-            _base_priority: isize,
-            _unique_process_id: usize,
-            _inherited_from_unique_process_id: usize,
-        }
+    /// Query a process's command line from the kernel via
+    /// `NtQueryInformationProcess(ProcessCommandLineInformation)` (Windows 8.1+).
+    /// Needs only `PROCESS_QUERY_LIMITED_INFORMATION` (avoiding `PROCESS_VM_READ`
+    /// and `ReadProcessMemory`) and handles cross-bitness (WOW64) targets.
+    fn read_cmdline_from_handle(handle: HANDLE) -> Option<String> {
+        const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+        const INITIAL_BYTES: usize = 512;
+        const MAX_BUF_BYTES: usize = 64 * 1024;
+        // Cap at 8 KiB (4096 UTF-16 code units) — plenty for agent package paths.
+        const MAX_CMDLINE_BYTES: usize = 8192;
 
         #[repr(C)]
         struct UnicodeString {
             length: u16,
             _maximum_length: u16,
-            #[cfg(target_pointer_width = "64")]
-            _pad: u32,
-            buffer: usize,
+            buffer: *const u16,
         }
 
         #[link(name = "ntdll")]
@@ -497,77 +495,75 @@ mod windows_impl {
             ) -> i32;
         }
 
+        let buf = (|| {
+            let mut capacity = INITIAL_BYTES;
+            for _ in 0..4 {
+                let words = capacity.div_ceil(std::mem::size_of::<usize>()).max(1);
+                let mut buf = vec![0usize; words];
+                let buf_bytes = words * std::mem::size_of::<usize>();
+                let mut ret_len = 0u32;
+                // SAFETY: `handle` is open with `PROCESS_QUERY_LIMITED_INFORMATION`,
+                // `buf` is pointer-aligned with `buf_bytes` writable bytes, and `ret_len`
+                // is a valid out-pointer.
+                let status = unsafe {
+                    NtQueryInformationProcess(
+                        handle,
+                        PROCESS_COMMAND_LINE_INFORMATION,
+                        buf.as_mut_ptr().cast(),
+                        buf_bytes as u32,
+                        &raw mut ret_len,
+                    )
+                };
+                if status >= 0 {
+                    return Some(buf);
+                }
+                if matches!(status, STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL | STATUS_BUFFER_OVERFLOW) {
+                    let needed = ret_len as usize;
+                    if needed > buf_bytes && needed <= MAX_BUF_BYTES {
+                        capacity = needed;
+                        continue;
+                    }
+                }
+                return None;
+            }
+            None
+        })()?;
+
+        let buf_bytes = buf.len() * std::mem::size_of::<usize>();
+        if buf_bytes < std::mem::size_of::<UnicodeString>() {
+            return None;
+        }
+        // SAFETY: `buf` is `usize`-aligned (satisfying `UnicodeString` alignment)
+        // and was populated by a successful `NtQueryInformationProcess` call.
+        let us = unsafe { &*buf.as_ptr().cast::<UnicodeString>() };
+        if us.length == 0 || us.buffer.is_null() {
+            return None;
+        }
+        let start = buf.as_ptr() as usize;
+        let end = start.checked_add(buf_bytes)?;
+        let ptr = us.buffer as usize;
+        let byte_len = usize::from(us.length);
+        if ptr < start || !us.buffer.is_aligned() || ptr.checked_add(byte_len).is_none_or(|e| e > end) {
+            return None;
+        }
+        let word_len = byte_len.min(MAX_CMDLINE_BYTES) / 2;
+        if word_len == 0 {
+            return None;
+        }
+        // SAFETY: verified above that `us.buffer` is 2-byte aligned and points to at
+        // least `word_len` UTF-16 code units wholly inside `buf`.
+        let wide = unsafe { std::slice::from_raw_parts(us.buffer, word_len) };
+        Some(OsString::from_wide(wide).to_string_lossy().into_owned())
+    }
+
+    pub(crate) fn read_cmdline(pid: u32) -> Option<String> {
         // SAFETY: plain Win32 call; returned handle is validated and closed on drop.
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, pid) };
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
         if raw.is_null() {
             return None;
         }
         let handle = OwnedHandle(raw);
-
-        // SAFETY: `ProcessBasicInformation` is plain C data; all zeros is valid.
-        let mut pbi: ProcessBasicInformation = unsafe { std::mem::zeroed() };
-        let mut ret_len = 0u32;
-        // ProcessBasicInformation = 0
-        // SAFETY: `pbi` is valid for its exact size and `handle.0` is open.
-        let status = unsafe {
-            NtQueryInformationProcess(
-                handle.0,
-                0,
-                (&raw mut pbi).cast(),
-                std::mem::size_of::<ProcessBasicInformation>() as u32,
-                &raw mut ret_len,
-            )
-        };
-        if status < 0 || pbi.peb_base_address == 0 {
-            return None;
-        }
-
-        // PEB.ProcessParameters offset (0x20 on 64-bit, 0x10 on 32-bit Windows).
-        let proc_params_offset: usize = if cfg!(target_pointer_width = "64") { 0x20 } else { 0x10 };
-        let proc_params_addr = pbi.peb_base_address.checked_add(proc_params_offset)?;
-        let mut proc_params: usize = 0;
-        let mut read = 0usize;
-        // SAFETY: reading a pointer-sized integer into our local `proc_params`.
-        let ok = unsafe {
-            ReadProcessMemory(
-                handle.0,
-                proc_params_addr as *const _,
-                (&raw mut proc_params).cast(),
-                std::mem::size_of::<usize>(),
-                &raw mut read,
-            )
-        };
-        if ok == 0 || proc_params == 0 {
-            return None;
-        }
-
-        // RTL_USER_PROCESS_PARAMETERS.CommandLine offset (0x70 on 64-bit, 0x40 on 32-bit).
-        let cmdline_offset: usize = if cfg!(target_pointer_width = "64") { 0x70 } else { 0x40 };
-        let cmdline_addr = proc_params.checked_add(cmdline_offset)?;
-        // SAFETY: `UnicodeString` is plain C data.
-        let mut us: UnicodeString = unsafe { std::mem::zeroed() };
-        // SAFETY: reading `UnicodeString` into our local `us`.
-        let ok = unsafe {
-            ReadProcessMemory(handle.0, cmdline_addr as *const _, (&raw mut us).cast(), std::mem::size_of::<UnicodeString>(), &raw mut read)
-        };
-        if ok == 0 || us.length == 0 || us.buffer == 0 {
-            return None;
-        }
-
-        // Cap at 8 KiB (4096 UTF-16 code units) — plenty for agent package paths.
-        let byte_len = (us.length as usize).min(8192);
-        let word_len = byte_len / 2;
-        if word_len == 0 {
-            return None;
-        }
-        let mut wide = vec![0u16; word_len];
-        // SAFETY: reading `word_len * 2` bytes into `wide` which has that exact capacity.
-        let ok = unsafe { ReadProcessMemory(handle.0, us.buffer as *const _, wide.as_mut_ptr().cast(), word_len * 2, &raw mut read) };
-        if ok == 0 {
-            return None;
-        }
-        let actual_words = (read / 2).min(wide.len());
-        Some(OsString::from_wide(&wide[..actual_words]).to_string_lossy().into_owned())
+        read_cmdline_from_handle(handle.0)
     }
 
     pub(crate) fn process_name(pid: u32) -> Option<String> {
@@ -580,7 +576,7 @@ mod windows_impl {
         let image = query_image_path(handle.0)?;
         let leaf = image.rsplit(['/', '\\']).next().unwrap_or_default();
         let stem = super::strip_exe_suffix(leaf);
-        let cmdline = if super::is_runtime(stem) { read_peb_cmdline(pid) } else { None };
+        let cmdline = if super::is_runtime(stem) { read_cmdline_from_handle(handle.0) } else { None };
         display_name_windows(&image, cmdline.as_deref())
     }
 }
@@ -713,6 +709,13 @@ mod tests {
             display_name_windows(r"C:\Program Files\nodejs\node.exe", Some(r#"node.exe C:\Users\me\app\server.js"#)).as_deref(),
             Some("node")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reads_own_cmdline_without_vm_read() {
+        let args = Process(std::process::id()).args().expect("current process command line");
+        assert!(!args.is_empty());
     }
 
     #[test]

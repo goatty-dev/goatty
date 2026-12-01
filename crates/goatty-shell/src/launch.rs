@@ -186,7 +186,7 @@ impl Launcher {
                 "-NoLogo".into(),
                 "-NoProfile".into(),
                 "-ExecutionPolicy".into(),
-                "Bypass".into(),
+                "RemoteSigned".into(),
                 "-NoExit".into(),
                 "-Command".into(),
                 dot_cmd,

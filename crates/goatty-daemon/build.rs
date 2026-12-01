@@ -10,6 +10,7 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../../packaging/windows/goatty.ico")
+        .set("CompanyName", "goatty")
         .set("ProductName", "goatty")
         .set("FileDescription", "goattyd (goatty's session daemon)")
         .set("OriginalFilename", "goattyd.exe")
