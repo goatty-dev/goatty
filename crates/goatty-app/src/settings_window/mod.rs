@@ -534,6 +534,9 @@ pub struct Outcome {
     pub diff: Vec<(String, String)>,
     /// The shell configuration changed: offer to reload running shells.
     pub reload: bool,
+    /// It worked, but not everywhere (a host couldn't apply a shared
+    /// change): a warning rather than a success.
+    pub warn: bool,
 }
 
 pub struct SettingsWindow {
@@ -1570,7 +1573,10 @@ impl SettingsWindow {
                             let line = format!("⚠ Not saved on this host: {}. Set them again once it answers.", values.join(", "));
                             match view.outcome.as_mut() {
                                 Some(o) => o.lines.push(line),
-                                None => view.outcome = Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false }),
+                                None => {
+                                    view.outcome =
+                                        Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false, warn: false })
+                                }
                             }
                         }
                     }
@@ -1608,7 +1614,7 @@ impl SettingsWindow {
     /// Ask the host what applying the draft would change.
     pub fn preview(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(why) = self.preview_unavailable(cx) {
-            self.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false });
+            self.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false, warn: false });
             cx.notify();
             return;
         }
@@ -1657,9 +1663,13 @@ impl SettingsWindow {
                         } else {
                             lines.push(format!("{} generated file(s) would change.", a.diff.len()));
                         }
-                        lines.extend(a.issues.iter().map(|i| format!("⚠ {i}")));
+                        // A preview lists what the host couldn't use; after an apply the
+                        // host's reload announces new problems in a toast (`announce_host_issues`).
+                        if !a.applied {
+                            lines.extend(a.issues.iter().map(|i| format!("⚠ {i}")));
+                        }
                         view.show_diff = !apply;
-                        view.outcome = Some(Outcome { ok: true, lines, diff: a.diff, reload: changed });
+                        view.outcome = Some(Outcome { ok: true, lines, diff: a.diff, reload: changed, warn: false });
                         if a.applied {
                             view.draft = None;
                             view.load_host(cx);
@@ -1668,7 +1678,10 @@ impl SettingsWindow {
                             crate::snippets::refresh(cx);
                         }
                     }
-                    Err(e) => view.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false }),
+                    Err(e) => {
+                        view.outcome =
+                            Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false })
+                    }
                 }
                 cx.notify();
             });
@@ -1723,8 +1736,9 @@ impl SettingsWindow {
                         )],
                         diff: Vec::new(),
                         reload: true,
+                        warn: false,
                     },
-                    Err(e) => Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false },
+                    Err(e) => Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false },
                 });
                 view.draft = None;
                 view.load_host(cx);
@@ -1810,11 +1824,16 @@ impl SettingsWindow {
                                 }
                             }
                         }
-                        view.outcome = Some(Outcome { ok: true, lines, diff: Vec::new(), reload: false });
+                        view.outcome = Some(Outcome { ok: true, lines, diff: Vec::new(), reload: false, warn: false });
                     }
                     Err(e) => {
-                        view.outcome =
-                            Some(Outcome { ok: false, lines: vec![format!("Not imported: {e}")], diff: Vec::new(), reload: false })
+                        view.outcome = Some(Outcome {
+                            ok: false,
+                            lines: vec![format!("Not imported: {e}")],
+                            diff: Vec::new(),
+                            reload: false,
+                            warn: false,
+                        })
                     }
                 }
                 cx.notify();

@@ -936,7 +936,7 @@ impl Plugins<'_> {
                     continue;
                 }
                 let Some((v, ver)) = s.index.latest(id) else { continue };
-                let incompatible = ver.incompatible(GOATTY_VERSION, &target);
+                let incompatible = snapshot_incompatible(s, id, v, ver, &target);
                 available.push(Available {
                     id: id.clone(),
                     name: entry.name.clone(),
@@ -970,12 +970,28 @@ impl Plugins<'_> {
         let mut out = BTreeSet::new();
         for snap in self.sources().0.iter().filter_map(|s| registry::load(self.dirs, s).ok().flatten()) {
             for id in snap.index.plugins.keys() {
-                if snap.index.latest(id).is_some_and(|(_, v)| v.incompatible(GOATTY_VERSION, &target).is_some()) {
+                if snap.index.latest(id).is_some_and(|(v, ver)| snapshot_incompatible(&snap, id, v, ver, &target).is_some()) {
                     out.insert(id.clone());
                 }
             }
         }
         out
+    }
+
+    /// Why `id` at exactly `version`, as the first registry that has it
+    /// describes it, can't be installed here (another OS or shell, no
+    /// build); `None` when it looks installable or no registry has it.
+    /// Reads the stored snapshots only (nothing is fetched).
+    pub fn incompatible(&self, id: &str, version: &str) -> Option<String> {
+        if builtins::get(id).is_some() {
+            return None;
+        }
+        let target = current_target();
+        let (snaps, _, _) = self.snapshots(false, false);
+        snaps.iter().find_map(|snap| {
+            let ver = snap.index.plugins.get(id)?.versions.get(version)?;
+            Some(snapshot_incompatible(snap, id, version, ver, &target))
+        })?
     }
 
     fn load_lock(&self, issues: &mut Vec<String>) -> Lock {
@@ -1166,6 +1182,22 @@ fn for_clients(mut m: Manifest) -> Manifest {
         p.applets.clear();
     }
     m
+}
+
+/// Why version `v` of `id` in `snap` can't be installed on `target`. An
+/// index from before goatty wrote `os`/`shells` there can't tell, so the
+/// stored manifest decides (as the install plan would), which keeps a
+/// Linux-only or zsh-only plugin from looking installable on Windows.
+fn snapshot_incompatible(snap: &Snapshot, id: &str, v: &str, ver: &goatty_plugin::index::Version, target: &str) -> Option<String> {
+    if let Some(why) = ver.incompatible(GOATTY_VERSION, target) {
+        return Some(why);
+    }
+    // Indexes that write `shells` write everything the manifest check needs.
+    if !ver.shells.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(snap.plugin_dir(id, v).join(manifest::FILE)).ok()?;
+    manifest::parse(&text, None).ok()?.compatible(GOATTY_VERSION, target).err()
 }
 
 /// The plugin id of [`active`]'s issue about settings of a plugin that

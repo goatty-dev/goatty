@@ -250,7 +250,7 @@ impl Shared {
             return match self.local_member_state() {
                 Some(true) => {
                     let st = k.and_then(|k| k.status.as_ref());
-                    let failed = k.is_some_and(|k| k.error.is_some()) || st.and_then(|s| s.last_apply.as_ref()).is_some_and(|a| !a.ok);
+                    let failed = k.is_some_and(|k| k.error.is_some()) || st.and_then(|s| s.last_apply.as_ref()).is_some_and(apply_failed);
                     let behind = st.is_some_and(|s| !self.doc.newer_than(&s.have).is_empty());
                     if online && !failed && !behind { Standing::Synced } else { Standing::Waiting }
                 }
@@ -263,7 +263,7 @@ impl Shared {
                 Some(true) => {
                     let st = k.and_then(|k| k.status.as_ref());
                     let agrees = st.is_some_and(|s| s.member == Some(true));
-                    let failed = k.is_some_and(|k| k.error.is_some()) || st.and_then(|s| s.last_apply.as_ref()).is_some_and(|a| !a.ok);
+                    let failed = k.is_some_and(|k| k.error.is_some()) || st.and_then(|s| s.last_apply.as_ref()).is_some_and(apply_failed);
                     let behind = st.is_some_and(|s| !self.doc.newer_than(&s.have).is_empty());
                     if online && agrees && !failed && !behind { Standing::Synced } else { Standing::Waiting }
                 }
@@ -395,6 +395,38 @@ enum SyncMode {
     Explicit { trust_and_sync: BTreeSet<String>, push_only: BTreeSet<String> },
 }
 
+/// A host that couldn't take an exchange's change, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostProblem {
+    pub host: String,
+    pub problems: Vec<String>,
+}
+
+/// What actually went wrong in a host's failed apply ([`Status::last_apply`]).
+///
+/// Its lines also say what went well ("applied 2 setting change(s)",
+/// "installed …"), and older daemons put known limitations there too: a
+/// shared plugin for another OS or shell ("… can't be installed here: supports
+/// linux only") and what the host can't use of a config that did apply
+/// ("⚠ aliases.x: skipped for PowerShell"). Neither is a failure: the host's
+/// own settings pages show the limitations. Empty when nothing else is left.
+pub fn apply_problems(lines: &[String]) -> Vec<String> {
+    const PROGRESS: [&str; 5] = ["applied ", "installed ", "Installed ", "uninstalled ", "kept "];
+    lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('⚠'))
+        .filter(|l| !PROGRESS.iter().any(|p| l.starts_with(p)))
+        .filter(|l| !l.contains(" can't be installed here: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A host's last apply failed for a reason other than a known limitation.
+pub fn apply_failed(a: &goatty_shell::shared::api::Applied) -> bool {
+    !a.ok && !apply_problems(&a.lines).is_empty()
+}
+
 /// What an exchange came back with.
 pub struct Outcome {
     pub x: host_shared::Exchange,
@@ -409,6 +441,30 @@ impl Outcome {
         let ok = |i: &usize| self.x.statuses[*i].is_some() && !self.x.errors.iter().any(|(j, _)| j == i);
         let pushed: Vec<usize> = (0..self.links.len()).filter(|i| self.x.pushed[*i] > 0).collect();
         if pushed.is_empty() { (0..self.links.len()).any(|i| ok(&i)) } else { pushed.iter().any(ok) }
+    }
+
+    /// The hosts that couldn't store or apply what this exchange pushed,
+    /// each with only what went wrong there (see [`apply_problems`]).
+    pub fn host_problems(&self) -> Vec<HostProblem> {
+        (0..self.links.len())
+            .filter_map(|i| {
+                let st = self.x.statuses[i].as_ref();
+                let mut problems: Vec<String> =
+                    self.x.errors.iter().filter(|(j, _)| *j == i).map(|(_, e)| format!("couldn't sync: {e}")).collect();
+                if let Some(a) = st.and_then(|s| s.last_apply.as_ref()).filter(|a| !a.ok) {
+                    problems.extend(apply_problems(&a.lines));
+                }
+                if problems.is_empty() {
+                    return None;
+                }
+                let host = match st.map(|s| s.name.trim()).filter(|n| !n.is_empty()) {
+                    Some(n) if !self.links[i].is_local() => n.to_owned(),
+                    _ if self.links[i].is_local() => "This computer".to_owned(),
+                    _ => self.links[i].label(),
+                };
+                Some(HostProblem { host, problems })
+            })
+            .collect()
     }
 
     fn index_of(&self, link: &HostLink) -> Option<usize> {
@@ -1186,8 +1242,9 @@ pub fn start_sync_between(remote_host_id: String, use_remote: bool, cx: &mut App
                                     (false, _, _) => failed("This computer's goattyd didn't confirm membership.".into()),
                                     (true, Some(e), _) => partial(e),
                                     (true, None, Some(st)) if st.member == Some(true) => match &st.last_apply {
-                                        Some(a) if !a.ok => {
-                                            Toast::error(format!("{label} couldn't apply the shared shell config")).body(a.lines.join("\n"))
+                                        Some(a) if !a.ok && !apply_problems(&a.lines).is_empty() => {
+                                            Toast::error(format!("{label} couldn't apply the shared shell config"))
+                                                .body(apply_problems(&a.lines).join("\n"))
                                         }
                                         _ => Toast::success(format!("Shell config synced with {label}")).body(if use_remote {
                                             format!("This computer now uses {label}'s shell config.")
@@ -1290,8 +1347,9 @@ pub fn join(link: HostLink, status: &Status, keep: bool, cx: &mut App) {
                                     o.x.errors.iter().filter(|(j, _)| *j == i).map(|(_, e)| e.clone()).collect::<Vec<_>>().join("\n"),
                                 ),
                                 (_, Some(s)) if s.member == Some(true) => match &s.last_apply {
-                                    Some(a) if !a.ok => {
-                                        Toast::error(format!("{label} couldn't apply your shell config")).body(a.lines.join("\n"))
+                                    Some(a) if !a.ok && !apply_problems(&a.lines).is_empty() => {
+                                        Toast::error(format!("{label} couldn't apply your shell config"))
+                                            .body(apply_problems(&a.lines).join("\n"))
                                     }
                                     _ => Toast::success(format!("{label} follows your shell config")).body(if keep {
                                         "Its own differences stay as overrides (Settings → Shell, scope picker)."
@@ -2093,6 +2151,28 @@ mod tests {
 
     fn signer(n: u8) -> KeySigner {
         KeySigner::from_seed([n; 32])
+    }
+
+    #[test]
+    fn apply_problems_keeps_only_real_failures() {
+        // What a Windows host running an older goattyd reported (#381).
+        let lines: Vec<String> = [
+            "couldn't install docker 1.1.0: Docker can't be installed here: integrates with zsh only; goatty's managed shell is powershell",
+            "couldn't install htop 1.0.0: htop can't be installed here: supports linux only",
+            "applied 1 setting change(s) from the shared config",
+            "⚠ plugins.docker: not installed on this host; ignored (goattyd plugin install docker)",
+            "⚠ aliases.reload: skipped for PowerShell (`&&` and `||` aren't supported by Windows PowerShell 5.1)",
+            "installed fzf 1.0.0",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert!(apply_problems(&lines).is_empty(), "{:?}", apply_problems(&lines));
+
+        let lines = vec![
+            "couldn't install eza 1.0.0: download failed: timed out".to_string(),
+            "the shared settings don't build here: zsh -n failed".to_string(),
+        ];
+        assert_eq!(apply_problems(&lines), lines);
     }
 
     #[test]

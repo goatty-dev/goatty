@@ -725,8 +725,10 @@ impl SettingsWindow {
                     let ids: Vec<&str> = st.needs_review.iter().map(|r| r.id.as_str()).collect();
                     detail.push(format!("needs review: {}", ids.join(", ")));
                 }
-                if let Some(a) = st.last_apply.as_ref().filter(|a| !a.ok) {
-                    detail.push(format!("last apply failed: {}", a.lines.first().cloned().unwrap_or_default()));
+                if let Some(problem) =
+                    st.last_apply.as_ref().filter(|a| !a.ok).and_then(|a| crate::shared_sync::apply_problems(&a.lines).into_iter().next())
+                {
+                    detail.push(format!("last apply failed: {problem}"));
                 }
             }
             if let Some(e) = known.and_then(|k| k.error.as_ref()) {
