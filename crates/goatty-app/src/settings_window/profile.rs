@@ -39,12 +39,10 @@ fn missing_profile_plugins(imported: &[String], host: Option<&HostSettings>, cat
         .collect()
 }
 
-/// `/home/me/.config/x` → `~/.config/x`, for showing (copying keeps the full path).
+/// `/home/me/.config/x` → `~/.config/x` (and `C:\Users\me\…` → `~\…`),
+/// for showing (copying keeps the full path).
 fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
-        _ => path.to_string(),
-    }
+    goatty_shell::setup::tilde(std::path::Path::new(path))
 }
 
 pub(super) fn ago(created_unix: u64) -> String {
@@ -525,17 +523,18 @@ impl SettingsWindow {
             Some(p) => {
                 files.child(self.file_row(ui, "client-file", "Appearance, shortcuts, workspace and hosts", p, client_dir.clone(), cx))
             }
-            None => {
-                files.child(row(ui, "Appearance, shortcuts, workspace and hosts").icon(Icon::FileText).desc("Not saved: there's no $HOME"))
-            }
+            None => files.child(
+                row(ui, "Appearance, shortcuts, workspace and hosts").icon(Icon::FileText).desc("Not saved: no home directory found"),
+            ),
+        };
+        let remote_host_desc = if self.host_is_windows() {
+            r"%APPDATA%\goatty\host.json on that host; goatty edits it through goattyd"
+        } else {
+            "~/.config/goatty/host.json on that host; goatty edits it through goattyd"
         };
         files = match host_path {
             Some(p) => files.child(self.file_row(ui, "host-file", "Shell, prompt, history, aliases and plugins", p, None, cx)),
-            None => files.child(
-                row(ui, format!("Shell settings on {label}"))
-                    .icon(Icon::FileText)
-                    .desc("~/.config/goatty/host.json on that host; goatty edits it through goattyd"),
-            ),
+            None => files.child(row(ui, format!("Shell settings on {label}")).icon(Icon::FileText).desc(remote_host_desc)),
         };
         if !app.env_overrides.is_empty() {
             files = files.footer(format!("Overridden for this run by {}.", app.env_overrides.join(", ")));

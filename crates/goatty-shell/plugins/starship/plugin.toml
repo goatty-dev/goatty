@@ -89,4 +89,4 @@ load = "prompt"
 
 [permissions]
 binaries = "Starship is a program: unless it's already installed, goatty downloads its official release from GitHub."
-shell-code = "Points Starship at goatty's generated config and runs `starship init zsh`, which sets the prompt."
+shell-code = "Points Starship at goatty's generated config and initializes Starship for the shell, which sets the prompt."
