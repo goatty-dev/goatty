@@ -128,6 +128,7 @@ impl OpenWindows {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.flush()?;
+        drop(f);
         std::fs::rename(&tmp, path)?;
         Ok(())
     }

@@ -193,7 +193,13 @@ mod tests {
         };
         assert_eq!(api().backend, Backend::Bundled(path));
 
-        let cmd = crate::pty::ShellCommand { program: "cmd.exe".into(), args: vec!["/Q".into(), "/K".into()], cwd: None, env: Vec::new() };
+        let cmd = crate::pty::ShellCommand {
+            program: "cmd.exe".into(),
+            args: vec!["/Q".into(), "/K".into()],
+            cwd: None,
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        };
         let (mut pty, reader) = crate::pty::Pty::spawn(&cmd, crate::TermSize::new(80, 24)).unwrap();
         let hosts = child_names(std::process::id());
         // Nobody reads the output: drop it so closing the console can't block on it.

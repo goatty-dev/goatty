@@ -518,8 +518,9 @@ mod windows {
     }
 
     /// Build a sorted UTF-16 `CREATE_UNICODE_ENVIRONMENT` block inheriting the
-    /// current process environment and overlaying terminal defaults + `extra`.
-    fn build_env_block(extra: &[(String, String)]) -> Vec<u16> {
+    /// current process environment, overlaying terminal defaults + `extra`, and
+    /// removing keys listed in `remove`.
+    fn build_env_block(extra: &[(String, String)], remove: &[String]) -> Vec<u16> {
         // Key by ASCII-lowercased name so Windows case-insensitive keys like
         // `Path`/`PATH` don't duplicate, and `BTreeMap` produces sorted order.
         let mut map: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -533,6 +534,9 @@ mod windows {
         }
         for (k, v) in extra {
             map.insert(k.to_ascii_lowercase(), (k.clone(), v.clone()));
+        }
+        for k in remove {
+            map.remove(&k.to_ascii_lowercase());
         }
         let mut block = Vec::new();
         for (_, (k, v)) in map {
@@ -832,7 +836,7 @@ mod windows {
 
             let (app_wide, mut cmdline) = build_spawn_command(&cmd.program, &cmd.args)?;
             let app_ptr = app_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
-            let env_block = build_env_block(&cmd.env);
+            let env_block = build_env_block(&cmd.env, &cmd.env_remove);
             let cwd_wide = cmd.cwd.as_ref().map(|p| to_wide_nul(p.as_os_str()));
             let cwd_ptr = cwd_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
 
@@ -1059,6 +1063,7 @@ mod tests {
             args: vec!["/Q".into(), "/K".into(), "echo ready-conpty".into()],
             cwd: None,
             env: Vec::new(),
+            env_remove: Vec::new(),
         };
         let (mut pty, mut reader) = Pty::spawn(&cmd, TermSize::new(80, 24)).unwrap();
         assert!(pty.pid().is_some());
@@ -1183,6 +1188,7 @@ mod tests {
             ],
             cwd: Some(dir.0.clone()),
             env: Vec::new(),
+            env_remove: Vec::new(),
         };
         let exe_out = run_to_exit(&exe_cmd);
         assert!(exe_out.contains("EXE_ARG=a&echo_literal"), "expected literal ampersand from .exe; got:\n{exe_out}");
@@ -1195,6 +1201,7 @@ mod tests {
             args: vec!["safe value".into()],
             cwd: Some(dir.0.clone()),
             env: Vec::new(),
+            env_remove: Vec::new(),
         };
         let batch_out = run_to_exit(&safe_batch);
         assert!(batch_out.contains("BATCH_ARG=safe value"), "expected batch output; got:\n{batch_out}");
@@ -1206,6 +1213,7 @@ mod tests {
             args: vec!["a&echo INJECTED".into()],
             cwd: Some(dir.0.clone()),
             env: Vec::new(),
+            env_remove: Vec::new(),
         };
         let err = match Pty::spawn(&injected_batch, TermSize::new(80, 24)) {
             Ok((mut pty, _)) => {
