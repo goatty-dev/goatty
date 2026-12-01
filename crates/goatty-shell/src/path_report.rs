@@ -171,21 +171,27 @@ impl HostService {
         report.entries = attribute(&steps)
             .into_iter()
             .map(|(dir, step)| {
-                let mut origin = files.origin(step);
-                let mut edit = None;
                 #[cfg(windows)]
-                if step == "inherited" && !dir.is_empty() {
-                    let want = norm_win_path(&dir);
-                    if let Some((index, (raw, _))) = win_snap.system.iter().enumerate().find(|(_, (_, exp))| norm_win_path(exp) == want) {
-                        origin = Origin::System { file: "System PATH".into() };
-                        edit = Some(EditSource::WindowsSystem { raw: raw.clone(), index });
-                    } else if let Some((index, (raw, _))) =
-                        win_snap.user.iter().enumerate().find(|(_, (_, exp))| norm_win_path(exp) == want)
-                    {
-                        origin = Origin::User { file: "User PATH".into() };
-                        edit = Some(EditSource::WindowsUser { raw: raw.clone(), index });
+                let (origin, mut edit) = {
+                    let mut origin = files.origin(step);
+                    let mut edit = None;
+                    if step == "inherited" && !dir.is_empty() {
+                        let want = norm_win_path(&dir);
+                        if let Some((index, (raw, _))) = win_snap.system.iter().enumerate().find(|(_, (_, exp))| norm_win_path(exp) == want)
+                        {
+                            origin = Origin::System { file: "System PATH".into() };
+                            edit = Some(EditSource::WindowsSystem { raw: raw.clone(), index });
+                        } else if let Some((index, (raw, _))) =
+                            win_snap.user.iter().enumerate().find(|(_, (_, exp))| norm_win_path(exp) == want)
+                        {
+                            origin = Origin::User { file: "User PATH".into() };
+                            edit = Some(EditSource::WindowsUser { raw: raw.clone(), index });
+                        }
                     }
-                }
+                    (origin, edit)
+                };
+                #[cfg(not(windows))]
+                let (origin, mut edit) = (files.origin(step), None);
                 if edit.is_none() && step == "settings" && !dir.is_empty() {
                     let matched = host.value.shell.path.iter().find(|entry| {
                         let exp = expand(entry, home.as_deref());
@@ -197,16 +203,6 @@ impl HostService {
                 }
                 if edit.is_none() && !dir.is_empty() {
                     edit = files.find_file_edit(step, &dir, home.as_deref());
-                    #[cfg(not(windows))]
-                    if edit.is_none()
-                        && step == "inherited"
-                        && let Some(e) = files.find_inherited_unix_file_edit(&dir, home.as_deref())
-                    {
-                        if let EditSource::File { ref shown, .. } = e {
-                            origin = Origin::User { file: shown.clone() };
-                        }
-                        edit = Some(e);
-                    }
                 }
                 Entry {
                     exists: dir.is_empty() || Path::new(&dir).is_dir(),
@@ -243,7 +239,13 @@ pub fn expand(entry: &str, home: Option<&Path>) -> String {
 }
 
 pub(crate) fn norm_win_path(p: &str) -> String {
-    p.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase()
+    let had_sep = p.ends_with(['\\', '/']);
+    let mut s = p.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase();
+    let b = s.as_bytes();
+    if had_sep && b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        s.push('\\');
+    }
+    s
 }
 
 fn folder_state(dir: &Path, checked: bool, entries: &[Entry]) -> FolderState {
@@ -369,24 +371,6 @@ impl Files {
         None
     }
 
-    #[cfg(not(windows))]
-    fn find_inherited_unix_file_edit(&self, dir: &str, home: Option<&Path>) -> Option<EditSource> {
-        for name in [".zshenv", ".zprofile"] {
-            let path = self.zdotdir.join(name);
-            if let Some(m) = path_edit::find_in_file(&path, dir, home, false) {
-                return Some(EditSource::File {
-                    shown: tilde(&path),
-                    path: path.to_string_lossy().into_owned(),
-                    line: m.line,
-                    raw: m.raw,
-                    line_text: Some(m.line_text),
-                    refresh_import: false,
-                });
-            }
-        }
-        None
-    }
-
     fn origin(&self, step: &str) -> Origin {
         let user = |name: &str| Origin::User { file: tilde(&self.zdotdir.join(name)) };
         match step {
@@ -469,6 +453,8 @@ mod tests {
             "case-insensitive dedup with slash and trailing slash normalization"
         );
         assert_eq!(norm_win_path(r"C:\Users\u/bin/"), norm_win_path(r"c:\users\u\bin"));
+        assert_eq!(norm_win_path(r"C:\"), norm_win_path("c:/"));
+        assert_ne!(norm_win_path(r"C:\"), norm_win_path("C:"));
     }
 
     #[test]

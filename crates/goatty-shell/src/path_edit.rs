@@ -791,6 +791,12 @@ impl ParsedLine {
                 }
                 let has_real = next.iter().any(|s| !s.is_empty() && !is_unix_path_ref(s));
                 if !has_real {
+                    let preserves_existing = segments.iter().any(|s| is_unix_path_ref(s));
+                    if !preserves_existing {
+                        bail!(
+                            "can't remove the only folder from a PATH replacement without $PATH (deleting the line would restore inherited PATH instead; edit it instead)"
+                        );
+                    }
                     return Ok((None, applied));
                 }
                 let joined = next.join(":");
@@ -817,9 +823,8 @@ impl ParsedLine {
                         Some(PathOp::Remove) => {}
                         Some(PathOp::Replace { new_raw }) => {
                             let v = new_raw.trim();
-                            let nq = if v.chars().any(char::is_whitespace)
-                                || (*q == Quote::Single && (v.contains('$') || is_home_tilde(v, false)))
-                            {
+                            let needs_glob_quote = v.chars().any(|c| c.is_whitespace() || matches!(c, '*' | '?' | '[' | ']'));
+                            let nq = if needs_glob_quote || (*q == Quote::Single && (v.contains('$') || is_home_tilde(v, false))) {
                                 Quote::Double
                             } else {
                                 *q
@@ -832,6 +837,12 @@ impl ParsedLine {
                 }
                 let has_real = next.iter().any(|(s, _)| !s.is_empty() && !is_unix_path_ref(s));
                 if !has_real || (*append && next.is_empty()) {
+                    let preserves_existing = *append || tokens.iter().any(|(t, _)| is_unix_path_ref(t));
+                    if !preserves_existing {
+                        bail!(
+                            "can't remove the only folder from a path=(…) replacement without $path (deleting the line would restore inherited PATH instead; edit it instead)"
+                        );
+                    }
                     return Ok((None, applied));
                 }
                 let rendered: Vec<String> = next
@@ -884,6 +895,12 @@ impl ParsedLine {
                 }
                 let has_real = next.iter().any(|s| !s.is_empty() && !s.eq_ignore_ascii_case("$env:path"));
                 if !has_real || (*append && next.is_empty()) {
+                    let preserves_existing = *append || segments.iter().any(|s| s.eq_ignore_ascii_case("$env:path"));
+                    if !preserves_existing {
+                        bail!(
+                            "can't remove the only folder from a $env:PATH replacement without $env:PATH (deleting the line would restore inherited PATH instead; edit it instead)"
+                        );
+                    }
                     return Ok((None, applied));
                 }
                 let mut joined = next.join(";");
@@ -1398,6 +1415,8 @@ pub struct ElevatedPlan {
 pub struct ElevatedResult {
     pub ok: bool,
     pub applied: usize,
+    #[serde(default)]
+    pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -1417,14 +1436,23 @@ pub fn verify_plan_sha256(bytes: &[u8], expected_sha256: &str) -> Result<()> {
 pub fn run_elevated_plan(plan_path: &Path, result_path: &Path, expected_sha256: &str) -> Result<()> {
     #[cfg(windows)]
     {
+        use std::io::Write as _;
+        // Atomically create the result file with `create_new(true)` BEFORE
+        // touching HKLM so we never follow or truncate a pre-existing file or
+        // symlink at `result_path`, and we retain an open handle for the write.
+        let mut result_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(result_path)
+            .with_context(|| format!("create fresh elevated result file {}", result_path.display()))?;
         let outcome = win::execute_elevated_plan(plan_path, expected_sha256);
         let res = match &outcome {
-            Ok(applied) => ElevatedResult { ok: true, applied: *applied, error: None },
-            Err(e) => ElevatedResult { ok: false, applied: 0, error: Some(format!("{e:#}")) },
+            Ok(applied) => ElevatedResult { ok: true, applied: *applied, sha256: expected_sha256.trim().to_owned(), error: None },
+            Err(e) => ElevatedResult { ok: false, applied: 0, sha256: expected_sha256.trim().to_owned(), error: Some(format!("{e:#}")) },
         };
-        if let Ok(json) = serde_json::to_vec(&res) {
-            let _ = std::fs::write(result_path, json);
-        }
+        let json = serde_json::to_vec(&res).context("serialize elevated PATH result")?;
+        result_file.write_all(&json).with_context(|| format!("write elevated result {}", result_path.display()))?;
+        result_file.sync_all().with_context(|| format!("sync elevated result {}", result_path.display()))?;
         outcome.map(|_| ())
     }
     #[cfg(not(windows))]
@@ -1812,13 +1840,21 @@ mod win {
         }
         let proc_handle = OwnedHandle(sei.hProcess);
 
+        let read_verified_result = |path: &Path, expected_sha: &str| -> Option<ElevatedResult> {
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            if !meta.file_type().is_file() {
+                return None;
+            }
+            let bytes = std::fs::read(path).ok()?;
+            let res: ElevatedResult = serde_json::from_slice(&bytes).ok()?;
+            res.sha256.eq_ignore_ascii_case(expected_sha).then_some(res)
+        };
+
         // SAFETY: `proc_handle.0` is a valid process handle from `ShellExecuteExW`.
         let wait = unsafe { WaitForSingleObject(proc_handle.0, ELEVATED_WAIT_MS) };
         if wait != WAIT_OBJECT_0 {
-            // Check if the helper wrote its result right at the timeout boundary.
-            if let Ok(bytes) = std::fs::read(&result_path)
-                && let Ok(res) = serde_json::from_slice::<ElevatedResult>(&bytes)
-            {
+            // Check if the helper wrote a verified result right at the timeout boundary.
+            if let Some(res) = read_verified_result(&result_path, &plan_sha256) {
                 if res.ok {
                     return Ok(ElevationOutcome::Applied(res.applied));
                 }
@@ -1836,16 +1872,14 @@ mod win {
             GetExitCodeProcess(proc_handle.0, &mut exit_code);
         }
 
-        if let Ok(bytes) = std::fs::read(&result_path)
-            && let Ok(res) = serde_json::from_slice::<ElevatedResult>(&bytes)
-        {
-            if res.ok {
+        if let Some(res) = read_verified_result(&result_path, &plan_sha256) {
+            if exit_code == 0 && res.ok {
                 return Ok(ElevationOutcome::Applied(res.applied));
             }
             bail!("{}", res.error.unwrap_or_else(|| format!("elevated helper exited with status {exit_code}")));
         }
         if exit_code == 0 {
-            Ok(ElevationOutcome::Applied(ops.len()))
+            bail!("elevated helper exited without writing a verified result file")
         } else {
             bail!("failed to update Windows system PATH (exit status {exit_code})")
         }
@@ -1930,11 +1964,16 @@ mod win {
             refreshed_path: None,
         };
 
-        // Backup before writing anything; if UAC is cancelled we remove it so
-        // cancelling leaves no trace.
+        let reg_type_name = |t: REG_VALUE_TYPE| if t == REG_EXPAND_SZ { "REG_EXPAND_SZ" } else { "REG_SZ" };
+
+        // Backup before writing anything (including original Registry value types
+        // so restoration preserves REG_SZ vs REG_EXPAND_SZ); if UAC is cancelled
+        // we remove it so cancelling leaves no trace.
         let backup_payload = serde_json::to_vec_pretty(&serde_json::json!({
             "system_path": sys_before.raw_string,
+            "system_type": reg_type_name(sys_before.value_type),
             "user_path": user_before.raw_string,
+            "user_type": reg_type_name(user_before.value_type),
         }))?;
         let bak_path = write_backup(dirs, "windows-path.json", &backup_payload)?;
         outcome.backups.push(tilde(&bak_path));
@@ -1990,8 +2029,11 @@ mod win {
                     let live = read_registry_path(Scope::User)?;
                     let (rebased, cnt, untouched) = apply_windows_list_ops_inner(&live.entries, &user_ops, true)?;
                     let expand = choose_registry_expand_sz(live.value_type == REG_EXPAND_SZ, &untouched, &user_ops)?;
-                    if live.raw_string != user_before.raw_string {
-                        let extra_bak = serde_json::to_vec_pretty(&serde_json::json!({ "user_path": live.raw_string }))?;
+                    if live.raw_string != user_before.raw_string || live.value_type != user_before.value_type {
+                        let extra_bak = serde_json::to_vec_pretty(&serde_json::json!({
+                            "user_path": live.raw_string,
+                            "user_type": reg_type_name(live.value_type),
+                        }))?;
                         let p = write_backup(dirs, "windows-user-path.json", &extra_bak)?;
                         outcome.backups.push(tilde(&p));
                     }
@@ -2350,5 +2392,46 @@ mod tests {
         assert_eq!(applied.result.completed, edits);
         assert!(applied.result.errors.is_empty());
         assert_eq!(std::fs::read_to_string(&zshenv).unwrap(), "export FOO=1\n");
+    }
+
+    #[test]
+    fn zsh_path_array_quotes_glob_characters_on_replacement() {
+        let text = "path=(/opt/old $path)\n";
+        let (updated, count) = apply_file_text_edits(
+            text,
+            &[FileLineEdit {
+                line: 1,
+                raw: "/opt/old".into(),
+                line_text: None,
+                op: PathOp::Replace { new_raw: "/opt/tools/[v1]/bin".into() },
+            }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(updated, "path=(\"/opt/tools/[v1]/bin\" $path)\n");
+    }
+
+    #[test]
+    fn removing_sole_entry_of_full_replacement_path_is_refused() {
+        for (text, raw, is_ps) in [
+            ("export PATH=\"/opt/only\"\n", "/opt/only", false),
+            ("path=(/opt/only)\n", "/opt/only", false),
+            ("$env:PATH = \"C:\\Only\"\n", r"C:\Only", true),
+        ] {
+            let err = apply_file_text_edits(text, &[FileLineEdit { line: 1, raw: raw.into(), line_text: None, op: PathOp::Remove }], is_ps);
+            assert!(err.is_err(), "expected refusal for replacement assignment: {text}");
+        }
+    }
+
+    #[test]
+    fn windows_drive_root_does_not_match_drive_relative() {
+        // `C:` (drive-relative) precedes `C:\` (drive root) so shifted-index lookup
+        // must not confuse them.
+        let entries = vec!["C:".to_string(), r"C:\".to_string(), r"C:\Tools".to_string()];
+        let (updated, applied) =
+            apply_windows_list_ops(&entries, &[WindowsRegistryOp { index: 0, raw: r"C:\".into(), op: PathOp::Remove }]).unwrap();
+        assert_eq!(applied, 1);
+        assert_eq!(updated, vec!["C:".to_string(), r"C:\Tools".to_string()]);
     }
 }

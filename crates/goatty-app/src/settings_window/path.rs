@@ -95,13 +95,19 @@ impl PathPage {
 
     /// Forget the report and staged edits (another host).
     pub fn reset(&mut self) {
-        self.report = None;
+        self.invalidate_report();
         self.loading = false;
         self.applying = false;
-        self.error = None;
-        self.generation = None;
         self.staged.clear();
         self.edit_target = None;
+    }
+
+    /// Mark the cached report stale after a same-host generation change,
+    /// preserving any staged external PATH edits and active apply state.
+    pub fn invalidate_report(&mut self) {
+        self.report = None;
+        self.error = None;
+        self.generation = None;
     }
 
     /// Whether there are staged edits to external PATH sources waiting for Apply.
@@ -370,7 +376,7 @@ impl SettingsWindow {
             if self.page == Page::Path {
                 self.load_path_report(cx);
             } else {
-                self.path.reset();
+                self.path.invalidate_report();
             }
         }
     }
@@ -732,7 +738,11 @@ impl SettingsWindow {
                 label,
                 ButtonKind::Ghost,
                 ui,
-                self.act(cx, |v, cx| v.stage_remove_missing(cx)),
+                self.act_window(cx, |v, window, cx| {
+                    // The bulk button disappears once all missing entries are staged: hand focus to Apply.
+                    focus::hand_over(&v.focus, focus::Handover::Control("path-staged-apply".into()), window, cx);
+                    v.stage_remove_missing(cx);
+                }),
             ));
         }
         s = s.child(filter_bar);
@@ -820,16 +830,18 @@ impl SettingsWindow {
             };
 
             let mut actions = div().flex().items_center().gap(px(2.)).flex_shrink_0();
+            let row_idx = *i;
             if let Some(src) = &e.edit {
                 match (src, staged, removed_in_settings) {
                     (EditSource::Settings { entry }, _, true) => {
                         let restore_entry = entry.clone();
                         actions = actions.child(icon_button(
-                            ("path-entry-undo", *i),
+                            ("path-entry-undo", row_idx),
                             Icon::RotateCcw,
                             format!("Keep {entry}"),
                             ui,
-                            self.act(cx, move |v, cx| {
+                            self.act_window(cx, move |v, window, cx| {
+                                focus::hand_over(&v.focus, focus::Handover::Control(("path-entry-remove", row_idx).into()), window, cx);
                                 let entry = restore_entry.clone();
                                 v.edit_host(cx, move |h| {
                                     if !h.shell.path.contains(&entry) {
@@ -845,7 +857,7 @@ impl SettingsWindow {
                         let settings_idx = h.shell.path.iter().position(|d| d == entry);
                         if let Some(idx) = settings_idx {
                             actions = actions.child(icon_button(
-                                ("path-entry-edit", *i),
+                                ("path-entry-edit", row_idx),
                                 Icon::Pencil,
                                 format!("Edit {entry}"),
                                 ui,
@@ -860,11 +872,12 @@ impl SettingsWindow {
                             ));
                         }
                         actions = actions.child(icon_button(
-                            ("path-entry-remove", *i),
+                            ("path-entry-remove", row_idx),
                             Icon::Trash,
                             format!("Remove {entry} from PATH"),
                             ui,
-                            self.act(cx, move |v, cx| {
+                            self.act_window(cx, move |v, window, cx| {
+                                focus::hand_over(&v.focus, focus::Handover::Control(("path-entry-undo", row_idx).into()), window, cx);
                                 let entry = remove_entry.clone();
                                 v.edit_host(cx, move |h| h.shell.path.retain(|d| *d != entry));
                             }),
@@ -876,14 +889,15 @@ impl SettingsWindow {
                     (external, Some(PathOp::Remove), _) => {
                         let undo_src = external.clone();
                         actions = actions.child(icon_button(
-                            ("path-entry-undo", *i),
+                            ("path-entry-undo", row_idx),
                             Icon::RotateCcw,
                             format!("Undo removing {}", e.shown),
                             ui,
-                            self.act(cx, move |v, cx| {
+                            self.act_window(cx, move |v, window, cx| {
                                 if v.path.applying {
                                     return;
                                 }
+                                focus::hand_over(&v.focus, focus::Handover::Control(("path-entry-remove", row_idx).into()), window, cx);
                                 v.path.unstage(&undo_src);
                                 cx.notify();
                             }),
@@ -896,7 +910,7 @@ impl SettingsWindow {
                         let current_raw = new_raw.clone();
                         actions = actions
                             .child(icon_button(
-                                ("path-entry-edit", *i),
+                                ("path-entry-edit", row_idx),
                                 Icon::Pencil,
                                 format!("Edit {}", e.shown),
                                 ui,
@@ -910,14 +924,15 @@ impl SettingsWindow {
                                 }),
                             ))
                             .child(icon_button(
-                                ("path-entry-undo", *i),
+                                ("path-entry-undo", row_idx),
                                 Icon::RotateCcw,
                                 format!("Undo edit to {}", e.shown),
                                 ui,
-                                self.act(cx, move |v, cx| {
+                                self.act_window(cx, move |v, window, cx| {
                                     if v.path.applying {
                                         return;
                                     }
+                                    focus::hand_over(&v.focus, focus::Handover::Control(("path-entry-edit", row_idx).into()), window, cx);
                                     v.path.unstage(&undo_src);
                                     cx.notify();
                                 }),
@@ -930,7 +945,7 @@ impl SettingsWindow {
                         let initial = external.raw_value().to_owned();
                         actions = actions
                             .child(icon_button(
-                                ("path-entry-edit", *i),
+                                ("path-entry-edit", row_idx),
                                 Icon::Pencil,
                                 format!("Edit {}", e.shown),
                                 ui,
@@ -944,14 +959,15 @@ impl SettingsWindow {
                                 }),
                             ))
                             .child(icon_button(
-                                ("path-entry-remove", *i),
+                                ("path-entry-remove", row_idx),
                                 Icon::Trash,
                                 format!("Remove {} from PATH", e.shown),
                                 ui,
-                                self.act(cx, move |v, cx| {
+                                self.act_window(cx, move |v, window, cx| {
                                     if v.path.applying {
                                         return;
                                     }
+                                    focus::hand_over(&v.focus, focus::Handover::Control(("path-entry-undo", row_idx).into()), window, cx);
                                     v.path.stage(remove_src.clone(), PathOp::Remove);
                                     cx.notify();
                                 }),
