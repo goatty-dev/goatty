@@ -33,6 +33,8 @@ fn managed_powershell_startup_reports_status_and_path() {
     host.shell.program = Some(ps);
     host.shell.path.push(extra_bin.to_string_lossy().into_owned());
     host.aliases.insert("ls".into(), UserAlias::new("Write-Output 'custom-ls-ok'"));
+    // `Alias:..` is the alias drive's root: startup must not try to remove it (#389).
+    host.aliases.insert("..".into(), UserAlias::new("cd .."));
     let eff = Effective::plain(host);
 
     let launcher = Launcher::new(Some(dirs.clone()), None);

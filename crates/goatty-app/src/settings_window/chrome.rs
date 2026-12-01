@@ -32,11 +32,25 @@ impl SettingsWindow {
         let plugin = |id: &str| d.plugins.get(id) != h.plugins.get(id);
         match page {
             Page::Shell => {
-                (&d.shell.program, d.shell.managed, d.shell.zsh.integration, d.shell.zsh.highlight_paste, &d.restore)
-                    != (&h.shell.program, h.shell.managed, h.shell.zsh.integration, h.shell.zsh.highlight_paste, &h.restore)
+                (
+                    &d.shell.program,
+                    d.shell.managed,
+                    d.shell.zsh.integration,
+                    d.shell.zsh.highlight_paste,
+                    d.shell.powershell.integration,
+                    &d.restore,
+                ) != (
+                    &h.shell.program,
+                    h.shell.managed,
+                    h.shell.zsh.integration,
+                    h.shell.zsh.highlight_paste,
+                    h.shell.powershell.integration,
+                    &h.restore,
+                )
             }
             Page::Dotfiles => {
-                (&d.shell.import, d.shell.zsh.user_env, d.shell.zsh.user_rc) != (&h.shell.import, h.shell.zsh.user_env, h.shell.zsh.user_rc)
+                (&d.shell.import, d.shell.zsh.user_env, d.shell.zsh.user_rc, d.shell.powershell.user_profile)
+                    != (&h.shell.import, h.shell.zsh.user_env, h.shell.zsh.user_rc, h.shell.powershell.user_profile)
             }
             Page::Path => d.shell.path != h.shell.path,
             Page::Prompt => d.prompt != h.prompt || plugin("starship"),
@@ -48,7 +62,14 @@ impl SettingsWindow {
                         .chain(h.plugins.keys())
                         .any(|id| d.plugins.get(id).map(|p| &p.disabled_aliases) != h.plugins.get(id).map(|p| &p.disabled_aliases))
             }
-            Page::Snippets => (&d.snippets, &d.expansions, d.shell.expansions) != (&h.snippets, &h.expansions, h.shell.expansions),
+            Page::Snippets => d.snippets != h.snippets,
+            Page::Expansions => {
+                (&d.expansions, d.shell.expansions) != (&h.expansions, h.shell.expansions)
+                    || d.plugins
+                        .keys()
+                        .chain(h.plugins.keys())
+                        .any(|id| d.plugins.get(id).map(|p| &p.disabled_expansions) != h.plugins.get(id).map(|p| &p.disabled_expansions))
+            }
             Page::Plugins => d.plugins != h.plugins,
             _ => false,
         }
@@ -57,6 +78,11 @@ impl SettingsWindow {
     /// The host the shell pages edit, for labels.
     pub(super) fn host_label(&self) -> String {
         self.link.as_ref().map(|l| l.label()).unwrap_or_else(|| "no host".into())
+    }
+
+    /// Whether the connected host runs Windows (managed PowerShell instead of zsh).
+    pub(super) fn host_is_windows(&self) -> bool {
+        self.link.as_ref().map_or(cfg!(windows), super::HostLink::is_windows)
     }
 
     /// Up and Down on the sidebar (a single tab stop) change the page.
@@ -119,6 +145,8 @@ impl SettingsWindow {
             .items_center()
             .gap(px(12.))
             .h(px(38.))
+            // The list scrolls instead of squeezing its items (#374).
+            .flex_shrink_0()
             .px(px(12.))
             .rounded_full()
             .cursor_pointer()
@@ -151,6 +179,7 @@ impl SettingsWindow {
                 .items_center()
                 .gap(px(3.))
                 .w_full()
+                .flex_shrink_0()
                 .py(px(4.))
                 .cursor_pointer()
                 .role(gpui::Role::Link)
@@ -252,6 +281,7 @@ impl SettingsWindow {
         );
         let caption = |t: String| {
             div()
+                .flex_shrink_0()
                 .px(px(12.))
                 .pt(px(18.))
                 .pb(px(6.))
@@ -275,6 +305,7 @@ impl SettingsWindow {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_shrink_0()
                     .gap(px(16.))
                     .px(px(14.))
                     .pt(px(20.))
@@ -340,7 +371,7 @@ impl SettingsWindow {
         } else if let Some((title, summary)) = self.sub_view_title() {
             (title, summary)
         } else {
-            (self.page.title().into(), self.page.summary().into())
+            (self.page.title().into(), self.page.summary_for(self.host_is_windows()).into())
         };
         let back = !searching && self.sub_view_title().is_some();
         div()
@@ -601,6 +632,8 @@ impl SettingsWindow {
                 self.close_alias_form(true, cx);
             } else if self.snippets_modal_open() {
                 self.close_snippet_form(true, cx);
+            } else if self.expansions_modal_open() {
+                self.close_expansion_form(true, cx);
             } else if self.prompt_modal_open() {
                 self.close_module_dialog(cx);
             } else if self.shortcuts_modal_open() {
@@ -647,8 +680,11 @@ impl Render for SettingsWindow {
 
 impl SettingsWindow {
     fn content(&mut self, ui: Ui, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        // goatty draws the title bar (GNOME): its close button replaces the page's.
-        let own_title_bar = window.window_decorations() != gpui::Decorations::Server;
+        // The page's own close button is only for desktops that draw no
+        // window buttons at all (niri, Hyprland). On Windows the system's or
+        // goatty's caption buttons are always there, and where goatty draws
+        // the title bar (GNOME) its close button replaces the page's.
+        let own_title_bar = cfg!(target_os = "windows") || window.window_decorations() != gpui::Decorations::Server;
         if std::mem::take(&mut self.focus_search_on_open) && f32::from(window.viewport_size().width) >= RAIL_BELOW {
             let search = self.search.focus_handle(cx);
             window.focus(&search, cx);
@@ -660,6 +696,7 @@ impl SettingsWindow {
             .take()
             .or_else(|| self.aliases.restore.take())
             .or_else(|| self.snippets.restore.take())
+            .or_else(|| self.expansions.restore.take())
             .or_else(|| self.prompt.restore.take())
             .or_else(|| self.shortcuts.restore.take())
             .or_else(|| self.everywhere.restore.take());
@@ -688,6 +725,7 @@ impl SettingsWindow {
                 Page::Prompt => self.prompt(ui, window, cx),
                 Page::History => self.history(ui, cx),
                 Page::Aliases => self.aliases_page(ui, window, cx),
+                Page::Expansions => self.expansions_page(ui, window, cx),
                 Page::Snippets => self.snippets_page(ui, window, cx),
                 Page::Plugins => self.plugins_page(ui, window, cx),
                 Page::Diagnostics => self.diagnostics(ui, cx),
@@ -701,6 +739,7 @@ impl SettingsWindow {
             .create_theme_modal(ui, cx)
             .or_else(|| self.alias_modal(ui, window, cx))
             .or_else(|| self.snippet_modal(ui, cx))
+            .or_else(|| self.expansion_modal(ui, window, cx))
             .or_else(|| self.module_modal(ui, cx))
             .or_else(|| self.custom_command_modal(ui, window, cx))
             .or_else(|| self.everywhere_modal(ui, cx));
@@ -786,6 +825,7 @@ impl SettingsWindow {
                                             .pt(px(30.))
                                             .pb(px(48.))
                                             .child(self.header(ui, cx))
+                                            .children(query.is_empty().then(|| self.shared_page_banner(ui, cx)).flatten())
                                             .child(page),
                                     ),
                                 ),

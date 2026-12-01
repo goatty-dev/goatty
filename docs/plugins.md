@@ -22,7 +22,7 @@ Code: `crates/goatty-plugin` (format, trust, bin `goatty-plugin`), `crates/goatt
 | Palette commands | `[[command]]` + `[[command.input]]` (typed inputs: label, placeholder, checks; a list to pick from with `[command.input.source]` + `strict`), `[command.menu]`, `keys` + `[command.pane]` | an entry in goatty's command palette (and, with `menu`, the terminal's right-click menu) that asks for its inputs, then types its quoted `run` line into the focused terminal, or sends `keys` to the program running there (only where `pane` says it applies) | `commands` |
 | Snippets | `[[snippet]]` + `[[snippet.input]]` (a command line with `{input}` blanks; typed inputs, flags, several values) | entries in the snippet picker (Ctrl+Shift+S) that ask for their blanks and put the quoted line on the prompt ([`snippets.md`](snippets.md)) | `snippets` |
 | Suggestions (lists to pick from) | `[snippet.input.source]`, `[command.input.source]` (`run`: argv of a package executable or required command; `split`, `column`, `label`, `detail`, `skip`, `on_fail`, `timeout`) | the host runs it when the field opens, in the pane's directory, without a shell | `snippet-sources` (reason required) |
-| Expansions | `[[expansion]]` (`say` → `to`, placeholders typed `word`/`integer`) | a row in the generation's `expansions.zsh` / `expansions.ps1`, rewritten on Space by goatty's widget | `snippets` |
+| Expansions | `[[expansion]]` (`say` → `to`, `position` anywhere/command, placeholders typed `word`/`integer`, `{cursor}`, `id`, `os`/`shells`) | a row in the generation's `expansions.zsh` / `expansions.ps1`, rewritten on Space by goatty's widget | `snippets` |
 | Needs a system program | `[requires] commands` | integration only when present (`plugin:x missing` otherwise) | – |
 | Needs other plugins | `[requires] plugins` | the missing ones are installed along with it, after one review | – |
 
@@ -80,8 +80,10 @@ completions = ["eza", "--completions", "zsh"]   # optional: prints the completio
 #                                       # /opt/local/, /run/current-system/sw/, /nix/var/nix/profiles/
 
 [[package.asset]]
-target = "x86_64-linux"         # x86_64/aarch64 × linux/macos/windows, or "any" (Windows on ARM
-#                                 takes the x86_64-windows build when there's no aarch64 one: it runs emulated)
+target = "x86_64-linux"         # x86_64/aarch64 × linux/macos/windows, arm-linux (32-bit, armv6+ hard
+#                                 float), riscv64-linux, or "any" (Windows on ARM takes the x86_64-windows
+#                                 build when there's no aarch64 one: it runs emulated). Goatty 0.4.0 and
+#                                 older refuse the arm and riscv64 targets
 url = "https://github.com/…/eza_x86_64-unknown-linux-musl.tar.gz"   # https only
 sha256 = "e06eeb…"              # checked before anything is unpacked
 size = 1412332
@@ -180,8 +182,9 @@ type = "folder"
 [snippet.input.source]          # optional suggestions: run on the host (snippet-sources permission)
 run = ["eza", "-D", "-1"]
 
-[[expansion]]                   # plain words → a command, on Space
-say = "| as tree"
+[[expansion]]                   # words → a command, on Space (docs/snippets.md)
+id = "tree"                     # the key users switch it off by (default: the words)
+say = "| tree"
 to = "| eza --tree"
 
 [permissions]

@@ -32,7 +32,8 @@ pub fn import(svc: &crate::HostService, refresh: bool) -> Result<()> {
     println!("goatty import of your shell setup");
     println!("  import      {}", if s.enabled { "on" } else { "off (goattyd settings set shell.import.enabled true)" });
     if !s.managed {
-        println!("  note        only goatty's managed zsh applies it, and sessions here don't use it");
+        let managed_name = if cfg!(windows) { "PowerShell" } else { "zsh" };
+        println!("  note        only goatty's managed {managed_name} applies it, and sessions here don't use it");
     }
     match &s.source {
         Some(src) => println!("  from        {} ({})", src.program, src.why),
@@ -109,11 +110,12 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
         println!("  overridden  by {}", s.env_overrides.join(", "));
     }
     for (i, f) in s.user_files.iter().enumerate() {
-        let what = match (f.exists, f.sourced, f.path.ends_with(".zshrc")) {
+        let what = match (f.exists, f.sourced, f.path.ends_with(".zshrc"), f.path.ends_with(".ps1")) {
             (false, ..) => "not there",
-            (true, true, _) => "sourced",
-            (true, false, true) => "not sourced (`goattyd shell import` brings what it sets up; GOATTY_ZSH_USER_RC=1 runs it)",
-            (true, false, false) => "not sourced",
+            (true, true, ..) => "sourced",
+            (true, false, true, _) => "not sourced (`goattyd shell import` brings what it sets up; GOATTY_ZSH_USER_RC=1 runs it)",
+            (true, false, false, true) => "not sourced (`goattyd shell import` brings what it sets up; Settings → Dotfiles can source it)",
+            (true, false, false, false) => "not sourced",
         };
         println!("  {:<10}  {}: {what}", if i == 0 { "your files" } else { "" }, f.path);
     }
@@ -122,7 +124,9 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
         let state = match e.state {
             crate::everywhere::State::On => format!("on ({})", e.files_text()),
             crate::everywhere::State::Off => "off (`goattyd shell everywhere on` uses goatty's shell in every terminal)".into(),
-            crate::everywhere::State::Changed => "a goatty line in your .zshenv was edited by hand (`goattyd shell everywhere`)".into(),
+            crate::everywhere::State::Changed => {
+                format!("a goatty line in {} was edited by hand (`goattyd shell everywhere`)", e.files_text())
+            }
         };
         println!("  everywhere  {state}");
     }
@@ -734,7 +738,7 @@ fn apply_edit(
         }
         let shared_before = doc.resolve(None, &trust, &before).value;
         let shared_after = edit(&store::to_json(&shared_before, &[]))?.value;
-        let n = svc.publish(|_, _, hlc, device| shared::shared_entries(&shared_before, &shared_after, hlc, device))?;
+        let n = svc.publish(|doc, trust, hlc, device| shared::shared_entries_in(doc, trust, &shared_before, &shared_after, hlc, device))?;
         println!("{key} = {value} (in the shared config; {n} change(s))");
         if !svc.shared_doc()?.2.contains(&me) {
             println!(
@@ -817,6 +821,9 @@ pub fn sync_status(svc: &crate::HostService, json: bool) -> Result<()> {
     for r in &st.needs_review {
         println!("review      {}: {}", r.id, r.reason);
     }
+    if st.conflicts > 0 {
+        println!("conflicts   {} unresolved setting conflict(s) (review under Settings → Hosts)", st.conflicts);
+    }
     if let Some(a) = &st.last_apply {
         println!("last apply  {} ({})", if a.ok { "ok" } else { "failed" }, a.lines.join("; "));
     }
@@ -861,22 +868,30 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
             println!("    {l}");
         }
         println!();
-        println!("Every new interactive zsh on this host then runs goatty's shell: IDE terminals, other terminals,");
-        println!("tmux, SSH logins. Scripts and `zsh -c` stay plain, and your login shell doesn't change.");
-        println!("  - Your ~/.zshrc stops running there, as in goatty's tabs. The PATH folders and variables it sets up");
-        println!("    still come along; put functions, aliases and key bindings in ~/.config/goatty/zshrc.");
-        println!("  - Plain zsh for one shell: GOATTY_SHELL_MANAGED=0 zsh. Undo: goattyd shell everywhere off.");
+        if cfg!(windows) {
+            println!("Every new interactive PowerShell on this host then runs goatty's shell: VS Code, Windows Terminal,");
+            println!("other editors, SSH logins.");
+            println!("  - Your own additions go in %APPDATA%\\goatty\\profile.ps1.");
+            println!("  - Plain PowerShell for one shell: $env:GOATTY_SHELL_MANAGED='0'; pwsh. Undo: goattyd shell everywhere off.");
+        } else {
+            println!("Every new interactive zsh on this host then runs goatty's shell: IDE terminals, other terminals,");
+            println!("tmux, SSH logins. Scripts and `zsh -c` stay plain, and your login shell doesn't change.");
+            println!("  - Your ~/.zshrc stops running there, as in goatty's tabs. The PATH folders and variables it sets up");
+            println!("    still come along; put functions, aliases and key bindings in ~/.config/goatty/zshrc.");
+            println!("  - Plain zsh for one shell: GOATTY_SHELL_MANAGED=0 zsh. Undo: goattyd shell everywhere off.");
+        }
         if !yes && !confirm("\nAdd them? [Y/n] ", "add them")? {
             println!("Nothing changed.");
             return Ok(());
         }
     }
     let s = if action == Action::Status { before.clone() } else { svc.everywhere(action, Some(&before.files))? };
+    let shell_name = if cfg!(windows) { "PowerShell" } else { "zsh" };
     let state = match (s.state, s.active) {
-        (State::On, true) => "on: new interactive zsh shells on this host run goatty's shell",
-        (State::On, false) => "on, but goatty's managed zsh is off here, so the line does nothing",
-        (State::Off, _) => "off: only goatty's own sessions run goatty's shell",
-        (State::Changed, _) => "changed: a goatty line was edited by hand",
+        (State::On, true) => format!("on: new interactive {shell_name} shells on this host run goatty's shell"),
+        (State::On, false) => format!("on, but goatty's managed {shell_name} is off here, so the line does nothing"),
+        (State::Off, _) => "off: only goatty's own sessions run goatty's shell".into(),
+        (State::Changed, _) => "changed: a goatty line was edited by hand".into(),
     };
     println!("goatty's shell in every terminal");
     println!("  state       {state}");

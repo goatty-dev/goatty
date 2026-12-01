@@ -159,7 +159,7 @@ pub fn check_form(settings: &HostSettings, editing: Option<&str>, name: &str, co
 }
 
 /// Existing groups that complete what's typed (all of them when nothing is).
-fn group_suggestions(groups: &[String], typed: &str) -> Vec<String> {
+pub(super) fn group_suggestions(groups: &[String], typed: &str) -> Vec<String> {
     let t = typed.trim().to_lowercase();
     groups.iter().filter(|g| g.to_lowercase() != t && (t.is_empty() || g.to_lowercase().contains(&t))).cloned().collect()
 }
@@ -309,15 +309,17 @@ impl SettingsWindow {
     // ---- Rendering ----------------------------------------------------------
 
     pub(super) fn aliases_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let windows = self.host_is_windows();
+        let shell_name = crate::shell_path::managed_shell_name(windows);
         let (notes, h) = self.host_status(ui);
         let mut page = div().flex().flex_col().gap(px(20.)).children(notes);
         let Some(h) = h else { return page.into_any_element() };
-        if !h.shell.managed {
+        if !crate::shell_path::managed_shell(&h, windows) {
             page = page.child(banner(
                 ui,
                 Tone::Warning,
                 "None of these are loaded",
-                vec!["goatty's managed zsh is off on this host. Turn it on in Shell.".into()],
+                vec![format!("goatty's managed {shell_name} is off on this host. Turn it on in Shell.")],
             ));
         }
         let groups = self.alias_table();
@@ -800,8 +802,8 @@ impl SettingsWindow {
                     .when(!mine, |d| {
                         d.child(icon_button(
                             id("customize"),
-                            Icon::Copy,
-                            format!("Make my own version of {name}"),
+                            Icon::Pencil,
+                            format!("Customize {name} (yours replaces the plugin's)"),
                             ui,
                             self.act_window(cx, move |v, window, cx| v.open_alias_form(None, [&name, &expansion, &plugin, ""], window, cx)),
                         ))
@@ -939,7 +941,6 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(kit::hint(ui, "Applied with the other shell changes").mr(px(8.)))
             .child(button("alias-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_alias_form(true, cx))))
             .child(button(
                 "alias-save",

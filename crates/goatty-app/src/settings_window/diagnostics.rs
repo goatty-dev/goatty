@@ -257,6 +257,7 @@ impl SettingsWindow {
     }
 
     fn diag_features(&self, ui: Ui, s: &Status, st: &goatty_shell::setup::Startup, cx: &Context<'_, Self>) -> AnyElement {
+        let windows = self.host_is_windows();
         let installing = self.diag.progress.as_ref().is_some_and(|p| !p.finished);
         let rows = st.features.iter().map(|f| {
             let r = row(ui, f.name.clone());
@@ -287,12 +288,20 @@ impl SettingsWindow {
                     r.desc(format!("Optional: {} · {detail}", helper_use(&f.id))).control(badge("Found", Tone::Success, ui))
                 }
                 FeatureState::Loaded { detail, managed: None } => r.desc(detail.clone()).control(badge("Loaded", Tone::Success, ui)),
-                FeatureState::Off if f.is_rc_skipped() => {
-                    r.desc("Your .zshrc loads it; goatty's shell skips it and uses its own").control(badge("Skipped", Tone::Neutral, ui))
-                }
+                FeatureState::Off if f.is_rc_skipped() => r
+                    .desc(if windows {
+                        "Your profile loads it; goatty's shell skips it and uses its own"
+                    } else {
+                        "Your .zshrc loads it; goatty's shell skips it and uses its own"
+                    })
+                    .control(badge("Skipped", Tone::Neutral, ui)),
                 FeatureState::Off => r.desc("Turned off in the settings").control(badge("Off", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_import() => r
-                    .desc("Nothing imported from your .zshrc or .bashrc: Dotfiles says why")
+                    .desc(if windows {
+                        "Nothing imported from your PowerShell profile: Dotfiles says why"
+                    } else {
+                        "Nothing imported from your .zshrc or .bashrc: Dotfiles says why"
+                    })
                     .control(badge("Nothing yet", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_helper() => r
                     .desc(format!("Optional: {}. Install the {} plugin, or your distribution's package", helper_use(&f.id), f.name))
@@ -336,7 +345,11 @@ impl SettingsWindow {
         section(ui, "Features")
             .desc("What the shell loaded, and where from")
             .children(rows)
-            .footer("goatty prefers a copy installed on the system; its own copies live in ~/.local/share/goatty.")
+            .footer(if windows {
+                r"goatty prefers a copy installed on the system; its own copies live in %LOCALAPPDATA%\goatty."
+            } else {
+                "goatty prefers a copy installed on the system; its own copies live in ~/.local/share/goatty."
+            })
             .into_any_element()
     }
 
@@ -381,28 +394,23 @@ pub fn progress_card(ui: Ui, p: &Progress) -> impl IntoElement {
         "Installing…"
     };
     let rows = p.tools.iter().map(|(id, name, step)| {
-        let (icon, color, desc) = match step {
-            Step::Waiting => (Icon::Download, ui.faint, "Waiting".to_string()),
-            Step::Running => (Icon::Loader, ui.accent_text, "Downloading and checking…".to_string()),
-            Step::Done => (Icon::CircleCheck, ui.success, "Installed".to_string()),
-            Step::Failed(e) => (Icon::CircleX, ui.danger, e.clone()),
+        let (icon, desc) = match step {
+            Step::Waiting => (Icon::Download.svg().size(px(18.)).text_color(ui.faint).into_any_element(), "Waiting".to_string()),
+            Step::Running => (
+                crate::ui::controls::spinner(SharedString::from(format!("progress-spin-{id}")), 18., ui.accent_text).into_any_element(),
+                "Downloading and checking…".to_string(),
+            ),
+            Step::Done => (Icon::CircleCheck.svg().size(px(18.)).text_color(ui.success).into_any_element(), "Installed".to_string()),
+            Step::Failed(e) => (Icon::CircleX.svg().size(px(18.)).text_color(ui.danger).into_any_element(), e.clone()),
         };
-        div()
-            .id(SharedString::from(format!("progress-{id}")))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(10.))
-            .child(icon.svg().size(px(18.)).text_color(color))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(div().text_size(px(text::BODY)).child(SharedString::from(name.clone())))
-                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(desc))),
-            )
+        div().id(SharedString::from(format!("progress-{id}"))).flex().items_center().gap(px(12.)).px(px(16.)).py(px(10.)).child(icon).child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(div().text_size(px(text::BODY)).child(SharedString::from(name.clone())))
+                .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(desc))),
+        )
     });
     section(ui, title).children(rows)
 }

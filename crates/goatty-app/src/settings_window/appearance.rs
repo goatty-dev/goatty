@@ -15,8 +15,10 @@ use crate::ui::controls::{
 };
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
+use crate::ui::previews;
 use crate::ui::style::{Ui, radius, text};
 use crate::ui::text_input::TextInput;
+use crate::window_effects::{BlurSupport, OpacitySupport, SetupHelp, WindowEffects};
 
 fn c(color: goatty_config::Color) -> Hsla {
     rgb(color.0).into()
@@ -29,10 +31,6 @@ pub(super) fn snap_opacity(v: f32) -> f32 {
 
 /// A run of preview text in one color.
 type Span = (&'static str, Hsla);
-
-/// Theme card outer radius and border width; the preview and name strip round to the difference.
-pub(crate) const THEME_CARD_RADIUS: f32 = 12.;
-pub(crate) const THEME_CARD_BORDER: f32 = 2.;
 
 impl SettingsWindow {
     pub(super) fn appearance(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
@@ -92,7 +90,7 @@ impl SettingsWindow {
             .items_center()
             .child(div().text_color(fg).child("Selected: "))
             .child(div().px(px(2.)).bg(c(t.selection_background)).text_color(c(t.selection_foreground)).child("this text"));
-        let opacity = s.terminal.opacity;
+        let opacity = WindowEffects::current(cx).effective_opacity(&s.terminal);
         div()
             .rounded(px(radius::CARD))
             .overflow_hidden()
@@ -120,84 +118,9 @@ impl SettingsWindow {
     // ---- Theme -------------------------------------------------------------------
 
     fn theme_card(&self, ui: Ui, t: ThemeEntry, selected: bool, tags: Vec<&'static str>, cx: &Context<'_, Self>) -> impl IntoElement {
-        let col = t.colors;
         let id = t.id.clone();
-        let mono = kit::mono(cx);
         let eid: gpui::ElementId = SharedString::from(format!("theme-{}", t.id)).into();
-        let el = div()
-            .id(eid.clone())
-            .role(gpui::Role::RadioButton)
-            .aria_label(SharedString::from(t.name.clone()))
-            .aria_selected(selected)
-            .flex()
-            .flex_col()
-            .rounded(px(THEME_CARD_RADIUS))
-            .overflow_hidden()
-            .border_2()
-            .border_color(if selected { ui.accent } else { ui.divider })
-            .cursor_pointer()
-            .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
-            .child(
-                div()
-                    .relative()
-                    .h(px(52.))
-                    // `overflow_hidden` clips to a rectangle, so the children round their own outer corners.
-                    .rounded_t(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
-                    .bg(c(col.background))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .font_family(mono)
-                    .text_size(px(11.))
-                    .child(
-                        div()
-                            .flex()
-                            .child(div().text_color(c(col.ansi[4])).child("~ "))
-                            .child(div().text_color(c(col.ansi[2])).child("❯ "))
-                            .child(div().text_color(c(col.foreground)).child("ls")),
-                    )
-                    .child(div().flex().gap(px(3.)).children(col.ansi[1..7].iter().map(|x| div().size(px(10.)).rounded_full().bg(c(*x)))))
-                    .when(selected, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(6.))
-                                .right(px(6.))
-                                .size(px(18.))
-                                .rounded_full()
-                                .bg(ui.accent)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(Icon::Check.svg().size(px(12.)).text_color(ui.on_accent)),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(30.))
-                    .px(px(10.))
-                    .rounded_b(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
-                    .bg(ui.card)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(text::SMALL))
-                            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(ui.text)
-                            .child(SharedString::from(t.name.clone())),
-                    )
-                    .children(tags.into_iter().map(|tag| badge(tag, Tone::Neutral, ui).h(px(18.)).px(px(6.)))),
-            )
-            .on_click(cx.listener(move |v, _, _, cx| v.choose_theme(id.clone(), cx)));
-        focus::tab(el, &eid, ui, Ring::Inner, Scroller::Page)
+        previews::theme_card(ui, eid, t, selected, tags, kit::mono(cx), cx.listener(move |v, _, _, cx| v.choose_theme(id.clone(), cx)))
     }
 
     fn theme_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -321,7 +244,6 @@ impl SettingsWindow {
             .child(gallery)
             .child(self.colors_row(ui, cx))
             .when_some_child(self.colors_open.then_some(()), |_| self.color_editor(ui, cx).into_any_element())
-            .footer("Import reads base16, iTerm2, Windows Terminal and goatty color schemes.")
     }
 
     fn colors_row(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -883,9 +805,36 @@ impl SettingsWindow {
         }
     }
 
+    fn window_effect_help(&self, ui: Ui, id: &'static str, help: &SetupHelp, cx: &Context<'_, Self>) -> impl IntoElement {
+        let copied = self.copied.as_ref().is_some_and(|(p, at)| p.as_ref() == id && at.elapsed().as_millis() < 1500);
+        let lines: Vec<String> = help.snippet.iter().map(|s| (*s).to_string()).collect();
+        div().flex().flex_col().gap(px(8.)).child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(help.summary)).when(
+            !lines.is_empty(),
+            |d| {
+                d.child(super::everywhere::code_lines(
+                    ui,
+                    id,
+                    kit::mono(cx),
+                    &lines,
+                    copied,
+                    self.act(cx, move |v, cx| {
+                        v.copied = Some((id.into(), std::time::Instant::now()));
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                        cx.notify();
+                    }),
+                ))
+            },
+        )
+    }
+
     fn window_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
         let s = &cx.global::<AppSettings>().file.value;
-        let opacity = s.terminal.opacity;
+        let effects = WindowEffects::current(cx);
+        let opacity = effects.effective_opacity(&s.terminal);
         let min = TerminalSettings::MIN_OPACITY;
         let opacity_control = div()
             .flex()
@@ -907,6 +856,54 @@ impl SettingsWindow {
                     .text_color(ui.text)
                     .child(SharedString::from(format!("{:.0} %", opacity * 100.0))),
             );
+        let opacity_row = match &effects.opacity {
+            OpacitySupport::Supported { note } => {
+                row(ui, "Background opacity").desc(note.unwrap_or("Text and colored cells stay opaque")).control(opacity_control)
+            }
+            OpacitySupport::Unsupported { reason, help } => {
+                let r = row(ui, "Background opacity").desc(*reason).disabled(true).control(opacity_control);
+                match help {
+                    Some(help) => r.below(self.window_effect_help(ui, "opacity-help", help, cx)),
+                    None => r,
+                }
+            }
+        };
+        let blur_row = if !effects.supports_opacity() {
+            let reason = match &effects.blur {
+                BlurSupport::Supported { .. } => "Enable window transparency first",
+                BlurSupport::CompositorManaged { reason, .. } | BlurSupport::Unsupported { reason, .. } => *reason,
+            };
+            row(ui, "Blur behind the window").desc(reason).disabled(true).control(toggle(
+                "blur",
+                false,
+                ui,
+                client(|s| s.terminal.blur = !s.terminal.blur),
+            ))
+        } else {
+            match &effects.blur {
+                BlurSupport::Supported { note } => row(ui, "Blur behind the window")
+                    .desc(if s.terminal.is_transparent() { *note } else { "Lower the background opacity to see through the window first" })
+                    .disabled(!s.terminal.is_transparent())
+                    .control(toggle("blur", s.terminal.blur, ui, client(|s| s.terminal.blur = !s.terminal.blur))),
+                BlurSupport::CompositorManaged { reason, help } => row(ui, "Blur behind the window")
+                    .desc(*reason)
+                    .disabled(true)
+                    .control(toggle("blur", false, ui, client(|s| s.terminal.blur = !s.terminal.blur)))
+                    .below(self.window_effect_help(ui, "blur-help", help, cx)),
+                BlurSupport::Unsupported { reason, help } => {
+                    let r = row(ui, "Blur behind the window").desc(*reason).disabled(true).control(toggle(
+                        "blur",
+                        false,
+                        ui,
+                        client(|s| s.terminal.blur = !s.terminal.blur),
+                    ));
+                    match help {
+                        Some(help) => r.below(self.window_effect_help(ui, "blur-help", help, cx)),
+                        None => r,
+                    }
+                }
+            }
+        };
         let title_bar_opts = if cfg!(target_os = "windows") {
             opts(&[
                 (TitleBar::System, "The desktop's", "Windows title bar above the tabs (applies to new windows)"),
@@ -928,17 +925,8 @@ impl SettingsWindow {
                 |v, _, cx| AppSettings::update(cx, |s| s.window.title_bar = v),
             )))
             .child(self.padding_row(ui, cx))
-            .child(row(ui, "Background opacity").desc("Text and colored cells stay opaque. Needs a compositor").control(opacity_control))
-            .child(
-                row(ui, "Blur behind the window")
-                    .desc(if s.terminal.is_transparent() {
-                        "Where the desktop supports it (KDE Plasma, niri, Hyprland, macOS, Windows)"
-                    } else {
-                        "Lower the background opacity to see through the window first"
-                    })
-                    .disabled(!s.terminal.is_transparent())
-                    .control(toggle("blur", s.terminal.blur, ui, client(|s| s.terminal.blur = !s.terminal.blur))),
-            )
+            .child(opacity_row)
+            .child(blur_row)
     }
 }
 

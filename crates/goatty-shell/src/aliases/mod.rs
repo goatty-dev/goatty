@@ -430,10 +430,7 @@ pub fn render_powershell_checked(settings: &HostSettings, pwsh: Option<&str>) ->
                     issues.push(format!("aliases.{name}: skipped for PowerShell ({clean_why})"));
                     continue;
                 }
-                let alias_path = goatty_plugin::powershell::quote(&format!("Alias:{name}"));
-                let remove = format!(
-                    "if (Test-Path -LiteralPath {alias_path}) {{ Remove-Item -LiteralPath {alias_path} -Force -ErrorAction SilentlyContinue }}"
-                );
+                let remove = goatty_plugin::powershell::remove_alias(name);
                 let def = format_ps_alias_def(name, a.command.trim());
                 out.push_str(&format!("{remove}\n{def}\n"));
             } else {
@@ -584,6 +581,8 @@ command = "docker"
         assert!(out.contains("Remove-Item -LiteralPath 'Alias:ls'"), "{out}");
         assert!(out.contains("function global:ls { eza --icons=auto @args }"), "{out}");
         assert!(out.contains("Set-Item -LiteralPath 'Function:global:..' -Value { cd .. @args }"), "{out}");
+        // `Alias:..` is the alias drive's root: removing it prompts on every shell (#389).
+        assert!(!out.contains("'Alias:..'"), "{out}");
         assert!(out.contains("# off: gl\n"), "{out}");
     }
 

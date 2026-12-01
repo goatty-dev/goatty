@@ -133,6 +133,15 @@ pub struct Status {
     pub dismissed: bool,
     /// A GUI already offered the install.
     pub offered: bool,
+    /// Display path of `dirs.data` (e.g. `~/.local/share/goatty` or `%LOCALAPPDATA%\goatty`).
+    #[serde(default)]
+    pub data_dir: String,
+    /// Managed shell name on this host (`"powershell"` on Windows, `"zsh"` on Unix).
+    #[serde(default)]
+    pub managed_shell: String,
+    /// Whether the host OS is Windows.
+    #[serde(default)]
+    pub is_windows: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,13 +278,32 @@ pub fn tilde(p: &Path) -> String {
     }
 }
 
+fn display_data_dir_for(data: &Path, local_app: Option<&Path>, windows: bool) -> String {
+    if windows && let Some(la) = local_app {
+        let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_owned();
+        let expected = format!("{}/goatty", norm(&la.to_string_lossy()));
+        if norm(&data.to_string_lossy()).eq_ignore_ascii_case(&expected) {
+            return r"%LOCALAPPDATA%\goatty".into();
+        }
+    }
+    tilde(data)
+}
+
+fn display_data_dir(dirs: &Dirs) -> String {
+    let local_app = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Dirs::home_dir().map(|h| h.join("AppData").join("Local")));
+    display_data_dir_for(&dirs.data, local_app.as_deref(), cfg!(windows))
+}
+
 /// `12 kB`, `24.5 MB`.
 pub fn size(bytes: u64) -> String {
     if bytes < 1_000_000 { format!("{} kB", bytes.div_ceil(1000)) } else { format!("{:.1} MB", bytes as f64 / 1e6) }
 }
 
 fn dirs_of(svc: &HostService) -> Result<&Dirs> {
-    svc.launcher.dirs().context("$HOME is not set, so goatty has nowhere to keep its shell environment")
+    svc.launcher.dirs().context("no home directory on this host, so goatty has nowhere to keep its shell environment")
 }
 
 impl HostService {
@@ -370,12 +398,17 @@ pub fn status(svc: &HostService) -> Result<Status> {
         additions_exist: additions_path.exists(),
         dismissed: dirs.hint_marker().exists(),
         offered: dirs.offer_marker().exists(),
+        data_dir: display_data_dir(dirs),
+        managed_shell: builtins::host_managed_shell().into(),
+        is_windows: cfg!(windows),
         ..Status::default()
     };
     if !launch.managed {
         let managed_name = if cfg!(windows) { "PowerShell" } else { "zsh" };
         s.unmanaged = Some(if !shell.managed {
             format!("Managed {managed_name} is off: sessions use your own configuration only.")
+        } else if !cfg!(windows) && shell.program.as_deref().is_none_or(str::is_empty) && crate::launch::which("zsh").is_none() {
+            format!("zsh isn't installed, so sessions start {} as is. {}", launch.program, crate::launch::zsh_install_hint())
         } else if crate::launch::is_managed_shell(&launch.program) {
             "goatty couldn't write its shell configuration (see goattyd's log): sessions use your own configuration only.".into()
         } else {
@@ -810,5 +843,63 @@ mod tests {
         let r = install(&svc, &["nope".into()]).unwrap();
         assert_eq!(r.failed, 1);
         assert!(r.lines[0].contains("nope"));
+    }
+
+    #[test]
+    fn legacy_status_json_deserializes_with_defaults() {
+        let json = r#"{
+            "program": "/bin/zsh",
+            "managed": true,
+            "unmanaged": null,
+            "config_dir": "~/.local/share/goatty/current/zsh",
+            "generation": 1,
+            "settings_issues": [],
+            "env_overrides": [],
+            "user_files": [],
+            "additions": "~/.config/goatty/zshrc",
+            "additions_exist": false,
+            "startup": null,
+            "startup_error": null,
+            "tools": [],
+            "dismissed": false,
+            "offered": false
+        }"#;
+        let s: Status = serde_json::from_str(json).unwrap();
+        assert_eq!(s.program, "/bin/zsh");
+        assert!(s.managed);
+        assert_eq!(s.data_dir, "");
+        assert_eq!(s.managed_shell, "");
+        assert!(!s.is_windows);
+    }
+
+    #[test]
+    fn display_data_dir_formats_windows_and_unix_paths() {
+        assert_eq!(
+            display_data_dir_for(
+                Path::new(r"C:\Users\Alice\AppData\Local\goatty"),
+                Some(Path::new(r"c:\users\alice\appdata\local\")),
+                true,
+            ),
+            r"%LOCALAPPDATA%\goatty"
+        );
+        assert_eq!(
+            display_data_dir_for(Path::new(r"D:\custom\goatty"), Some(Path::new(r"C:\Users\Alice\AppData\Local")), true),
+            r"D:\custom\goatty"
+        );
+        assert_eq!(display_data_dir_for(Path::new("/opt/goatty-data"), None, false), "/opt/goatty-data");
+    }
+
+    #[test]
+    fn status_populates_platform_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let mut h = HostSettings::default();
+        h.shell.managed = false;
+        let svc = HostService::new(Launcher::new(Some(dirs.clone()), None), Some(dirs.host_file()));
+        svc.set(&serde_json::to_string(&h).unwrap(), false).unwrap();
+        let s = status(&svc).unwrap();
+        assert_eq!(s.data_dir, display_data_dir(&dirs));
+        assert_eq!(s.managed_shell, builtins::host_managed_shell());
+        assert_eq!(s.is_windows, cfg!(windows));
     }
 }

@@ -219,7 +219,7 @@ pub fn builtins() -> Vec<Command> {
         Command::action("settings.open", "Settings", "Open settings", "open_settings").keywords(&["preferences", "options", "config"]),
         page("settings.shortcuts", "Keyboard shortcuts", Page::Shortcuts, &["keybindings", "keys", "hotkeys", "bind"]),
         page("settings.appearance", "Appearance and themes", Page::Appearance, &["theme", "colors", "font", "cursor"]),
-        page("settings.shell", "Shell", Page::Shell, &["zsh", "managed", "dotfiles", "zshrc"]),
+        page("settings.shell", "Shell", Page::Shell, &["zsh", "powershell", "pwsh", "managed", "dotfiles", "profile", "zshrc"]),
         page("settings.prompt", "Prompt", Page::Prompt, &["starship"]),
         page("settings.history", "History", Page::History, &["fzf", "ctrl+r", "fzf-tab", "completion", "atuin"]),
         page(
@@ -229,11 +229,12 @@ pub fn builtins() -> Vec<Command> {
             &["alias", "abbreviations", "commands", "shorthand"],
         ),
         page(
-            "settings.snippets",
-            "Snippets: add and edit snippets and expansions",
-            Page::Snippets,
-            &["snippet", "expansion", "cheatsheet", "template", "abbreviation"],
+            "settings.expansions",
+            "Expansions: words that expand as you type",
+            Page::Expansions,
+            &["expansion", "abbreviation", "abbr", "shortcut", "space"],
         ),
+        page("settings.snippets", "Snippets: add and edit snippets", Page::Snippets, &["snippet", "cheatsheet", "template"]),
         page(
             "plugins.open",
             "Plugins: browse, install and configure",
@@ -287,7 +288,7 @@ pub fn builtins() -> Vec<Command> {
         ]),
         page("settings.about", "About goatty", Page::About, &["version", "info", "bug report", "license"]),
         page("shell.diagnostics", "Shell diagnostics", Page::Diagnostics, &["doctor", "status", "startup", "slow", "missing", "tools"]),
-        Command::handler("app.welcome", "goatty", "Welcome and setup", |_, cx| crate::welcome::open(cx)).keywords(&[
+        Command::handler("app.welcome", "goatty", "Welcome and setup", crate::welcome::open).keywords(&[
             "first run",
             "onboarding",
             "install tools",
@@ -372,12 +373,19 @@ pub fn builtins() -> Vec<Command> {
             "plain ssh",
             "name",
         ]),
-        Command::action("shell.reload", "Shell", "Reload running shells", "reload_shells")
-            .keywords(&["restart", "refresh", "zsh", "apply", "source"]),
+        Command::action("shell.reload", "Shell", "Reload running shells", "reload_shells").keywords(&[
+            "restart",
+            "refresh",
+            "zsh",
+            "powershell",
+            "pwsh",
+            "apply",
+            "source",
+        ]),
         Command::handler("shell.everywhere", "Shell", "Use goatty's shell in every terminal…", |_, cx| {
             settings_window::open_everywhere(cx)
         })
-        .keywords(&["vscode", "ide", "editor", "tmux", "ssh", "zshenv", "everywhere", "other terminals"]),
+        .keywords(&["vscode", "ide", "editor", "tmux", "ssh", "zshenv", "profile", "powershell", "everywhere", "other terminals"]),
         Command::handler("shell.add_to_path", "Shell", "Add a folder to PATH…", crate::shell_path::ask_add).keywords(&[
             "path",
             "bin",

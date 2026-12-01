@@ -28,7 +28,8 @@ pub fn ask_add(window: &mut Window, cx: &mut App) {
     // The workspace may be running this command: read it afterwards.
     window.defer(cx, move |window, cx| {
         let local = link.is_local();
-        let home = local.then(|| std::env::var_os("HOME").map(std::path::PathBuf::from)).flatten();
+        let windows = link.is_windows();
+        let home = local.then(goatty_shell::dirs::Dirs::home_dir).flatten();
         let cwd = window
             .root::<Workspace>()
             .flatten()
@@ -36,7 +37,7 @@ pub fn ask_add(window: &mut Window, cx: &mut App) {
             .and_then(|view| view.read(cx).cwd())
             .map(|p| input::contract_home(&p, home.as_deref()));
         let mut field = Field::folder("dir", "Folder", true)
-            .placeholder("~/bin or /opt/tool/bin")
+            .placeholder(if windows { r"~\bin or C:\tools\bin" } else { "~/bin or /opt/tool/bin" })
             .help(format!("New goatty shells on {} find the programs in it", link.label()))
             .check(|v| path_entry_problem(v).map(String::from));
         if let Some(cwd) = cwd {
@@ -131,12 +132,26 @@ fn apply(link: &HostLink, change: &Change) -> Result<Done> {
     if !applied.applied {
         bail!("{}", if applied.issues.is_empty() { "the host didn't apply the change".into() } else { applied.issues.join("; ") });
     }
-    Ok(Done::Changed { active: managed_zsh(&s) })
+    Ok(Done::Changed { active: managed_shell(&s, link.is_windows()) })
 }
 
-/// `shell.path` only reaches goatty's managed zsh.
-pub(crate) fn managed_zsh(s: &HostSettings) -> bool {
-    s.shell.managed && s.shell.program.as_deref().is_none_or(|p| p == "zsh" || p.ends_with("/zsh"))
+/// Whether `program` (`None` = automatic default) is the shell goatty manages
+/// on `windows` (PowerShell) or Unix (zsh).
+pub(crate) fn is_managed_program(program: Option<&str>, windows: bool) -> bool {
+    program
+        .filter(|p| !p.trim().is_empty())
+        .is_none_or(|p| if windows { goatty_shell::launch::is_powershell(p) } else { goatty_shell::launch::is_zsh(p) })
+}
+
+/// `shell.path` only reaches goatty's managed shell (PowerShell on Windows,
+/// zsh on Unix).
+pub(crate) fn managed_shell(s: &HostSettings, windows: bool) -> bool {
+    s.shell.managed && is_managed_program(s.shell.program.as_deref(), windows)
+}
+
+/// Human-readable name of the shell goatty manages on this host.
+pub(crate) fn managed_shell_name(windows: bool) -> &'static str {
+    if windows { "PowerShell" } else { "zsh" }
 }
 
 fn change(link: HostLink, change: Change, cx: &mut App) {
@@ -146,6 +161,7 @@ fn change(link: HostLink, change: Change, cx: &mut App) {
         let (result, change) = cx.background_executor().spawn(async move { (apply(&l, &change), change) }).await;
         cx.update(|cx| {
             let label = link.label();
+            let shell_name = managed_shell_name(link.is_windows());
             let reload = link.clone();
             if cx.try_global::<crate::settings_window::HostLinkGlobal>().and_then(|g| g.0.as_ref()).is_some_and(|g| g.same(&link)) {
                 crate::plugin_commands::refresh(cx);
@@ -155,7 +171,7 @@ fn change(link: HostLink, change: Change, cx: &mut App) {
             let t = match (result, &change) {
                 (Ok(Done::Changed { active: false }), Change::Add(dir)) => {
                     let body = format!(
-                        "goatty's managed zsh is off on {label}, and only it adds these folders. Turn it on in the shell settings."
+                        "goatty's managed {shell_name} is off on {label}, and only it adds these folders. Turn it on in the shell settings."
                     );
                     toast::update(cx, id, settings(Toast::warning(format!("Saved {dir}, but it isn't used yet")).body(body)));
                     return;
@@ -193,15 +209,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn path_only_reaches_managed_zsh() {
+    fn path_only_reaches_managed_shell() {
         let mut s = HostSettings::default();
-        assert!(managed_zsh(&s));
+        assert!(managed_shell(&s, false));
+        assert!(managed_shell(&s, true));
         s.shell.program = Some("/usr/bin/zsh".into());
-        assert!(managed_zsh(&s));
+        assert!(managed_shell(&s, false));
+        assert!(!managed_shell(&s, true));
+        s.shell.program = Some("pwsh.exe".into());
+        assert!(!managed_shell(&s, false));
+        assert!(managed_shell(&s, true));
+        s.shell.program = Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into());
+        assert!(managed_shell(&s, true));
         s.shell.program = Some("fish".into());
-        assert!(!managed_zsh(&s));
+        assert!(!managed_shell(&s, false));
+        assert!(!managed_shell(&s, true));
         s.shell.program = None;
         s.shell.managed = false;
-        assert!(!managed_zsh(&s));
+        assert!(!managed_shell(&s, false));
+        assert!(!managed_shell(&s, true));
     }
 }

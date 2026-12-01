@@ -50,7 +50,7 @@ The managed zsh emits standard OSC 133 (prompt and command marks) and OSC 7 (wor
 
 ## Keyboard behavior
 
-`Ctrl+C` copies when text is selected and otherwise sends the interrupt. `Ctrl+Shift+C/V` always copy and paste. In full-screen applications goatty must not steal keys. All shortcuts are configurable actions.
+`Ctrl+C` copies when text is selected (with a toast; the text stays selected unless `selection.auto_copy` and `selection.clear_after_copy` are on) and otherwise sends the interrupt. `Ctrl+Shift+C/V` always copy and paste. In full-screen applications goatty must not steal keys. All shortcuts are configurable actions.
 
 ## Roadmap
 

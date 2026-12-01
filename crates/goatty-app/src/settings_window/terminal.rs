@@ -201,9 +201,21 @@ impl SettingsWindow {
                         "keyboard-ctrl-backspace",
                         "Ctrl+Backspace",
                         opts(&[
-                            (CtrlBackspace::EscBackspace, "Delete word (Esc+Backspace)", "Works in bash, zsh, fish and over SSH"),
+                            (
+                                CtrlBackspace::EscBackspace,
+                                "Delete word (Esc+Backspace)",
+                                if cfg!(windows) {
+                                    "Works in PowerShell, bash, fish and over SSH"
+                                } else {
+                                    "Works in bash, zsh, fish and over SSH"
+                                },
+                            ),
                             (CtrlBackspace::CtrlW, "Delete word (Ctrl+W)", "Deletes to the previous space in shells, vim and raw input"),
-                            (CtrlBackspace::CtrlH, "Standard (^H)", "xterm default; deletes a word in goatty's zsh, one character in bash"),
+                            (
+                                CtrlBackspace::CtrlH,
+                                "Standard (^H)",
+                                "xterm default; deletes a word in goatty's managed shell, one character in bash",
+                            ),
                         ]),
                         &s.keyboard.ctrl_backspace,
                         cx,
@@ -217,8 +229,20 @@ impl SettingsWindow {
                         "keyboard-ctrl-delete",
                         "Ctrl+Delete",
                         opts(&[
-                            (CtrlDelete::Standard, "Standard (CSI 3;5~)", "xterm default; works in goatty's zsh, fish and most TUIs"),
-                            (CtrlDelete::AltD, "Delete word (Alt+D)", "Works in bash and plain zsh without extra config"),
+                            (
+                                CtrlDelete::Standard,
+                                "Standard (CSI 3;5~)",
+                                "xterm default; works in goatty's managed shell, fish and most TUIs",
+                            ),
+                            (
+                                CtrlDelete::AltD,
+                                "Delete word (Alt+D)",
+                                if cfg!(windows) {
+                                    "Works in PowerShell and bash without extra config"
+                                } else {
+                                    "Works in bash and plain zsh without extra config"
+                                },
+                            ),
                         ]),
                         &s.keyboard.ctrl_delete,
                         cx,
@@ -241,81 +265,13 @@ impl SettingsWindow {
     }
 
     fn tab_style_cards(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
-        use crate::ui::style::{h, mix};
         let s = &cx.global::<AppSettings>().file.value;
         let t = cx.global::<AppSettings>().colors;
-        let (bg, fg, bar) = (h(t.background), h(t.foreground), h(mix(t.background, t.foreground, 0.08)));
         let mono = super::kit::mono(cx);
-        // The terminal under the tab bar: one prompt line.
-        let screen = || {
-            div()
-                .flex_1()
-                .bg(bg)
-                .px(px(10.))
-                .pt(px(6.))
-                .flex()
-                .gap(px(5.))
-                .font_family(mono.clone())
-                .text_size(px(10.))
-                .child(div().text_color(h(t.ansi[4])).child("~"))
-                .child(div().text_color(h(t.ansi[2])).child("❯"))
-                .child(div().text_color(fg).child("nvim"))
-        };
-        let modern_bar = div().h(px(30.)).bg(bar).flex().items_end().px(px(8.)).gap(px(2.)).children([("zsh", true), ("nvim", false)].map(
-            |(name, on)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .h(px(24.))
-                    .px(px(9.))
-                    .rounded_t(px(7.))
-                    .when(on, |d| d.bg(bg))
-                    .text_size(px(11.))
-                    .text_color(if on { fg } else { fg.opacity(0.6) })
-                    .child(Icon::Terminal.svg().size(px(11.)).text_color(if on { ui.accent } else { fg.opacity(0.5) }))
-                    .child(name)
-                    .child(Icon::Close.svg().size(px(9.)).text_color(fg.opacity(0.5)))
-            },
-        ));
-        let compact_bar = div().h(px(18.)).bg(bar).flex().items_center().gap(px(10.)).px(px(10.)).text_size(px(10.)).children(
-            [("1 zsh", true), ("2 nvim", false)].map(|(name, on)| {
-                div().text_color(if on { fg } else { fg.opacity(0.55) }).when(on, |d| d.font_weight(FontWeight::BOLD)).child(name)
-            }),
-        );
-        let modern = div().h(px(60.)).flex().flex_col().child(modern_bar).child(screen());
-        let compact = div().h(px(60.)).flex().flex_col().child(compact_bar).child(screen());
-        // A sidebar of rows, the active one raised, beside a rounded card.
-        let side_row = |name: &'static str, on: bool| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .h(px(15.))
-                .px(px(4.))
-                .rounded(px(4.))
-                .when(on, |d| d.bg(bg))
-                .text_size(px(9.))
-                .text_color(if on { fg } else { fg.opacity(0.6) })
-                .child(Icon::Terminal.svg().size(px(8.)).text_color(if on { ui.accent } else { fg.opacity(0.5) }))
-                .child(name)
-        };
-        let vertical = div()
-            .h(px(60.))
-            .flex()
-            .bg(bar)
-            .child(
-                div()
-                    .w(px(56.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .p(px(4.))
-                    .child(side_row("zsh", true))
-                    .child(side_row("nvim", false)),
-            )
-            .child(div().flex_1().flex().py(px(4.)).pr(px(4.)).child(screen().rounded(px(5.)).pt(px(5.))));
+        let shell_label = if cfg!(windows) { "pwsh" } else { "zsh" };
+        let modern = crate::ui::previews::tab_style_preview(TabStyle::Modern, ui, t, mono.clone(), shell_label);
+        let compact = crate::ui::previews::tab_style_preview(TabStyle::Compact, ui, t, mono.clone(), shell_label);
+        let vertical = crate::ui::previews::tab_style_preview(TabStyle::Vertical, ui, t, mono, shell_label);
         div()
             .flex()
             .gap(px(10.))

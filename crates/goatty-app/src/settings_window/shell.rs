@@ -54,44 +54,74 @@ impl SettingsWindow {
     }
 
     pub(super) fn shell(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+        let windows = self.host_is_windows();
+        let shell_name = crate::shell_path::managed_shell_name(windows);
         self.host_page(ui, |h| {
             let program = h.shell.program.clone();
-            let choice = match program.as_deref() {
-                None => "auto",
-                Some("zsh") => "zsh",
-                Some("bash") => "bash",
-                Some("fish") => "fish",
-                Some(_) => "custom",
+            let choice = if windows {
+                match program.as_deref() {
+                    None => "auto",
+                    Some("pwsh.exe" | "pwsh") => "pwsh.exe",
+                    Some("powershell.exe" | "powershell") => "powershell.exe",
+                    Some("cmd.exe" | "cmd") => "cmd.exe",
+                    Some(_) => "custom",
+                }
+            } else {
+                match program.as_deref() {
+                    None => "auto",
+                    Some("zsh") => "zsh",
+                    Some("bash") => "bash",
+                    Some("fish") => "fish",
+                    Some(_) => "custom",
+                }
             };
-            // A path to zsh (/opt/homebrew/bin/zsh) is zsh too.
-            let zsh = program.as_deref().filter(|p| !p.trim().is_empty()).is_none_or(goatty_shell::launch::is_zsh);
+            // A path to the managed shell (/opt/homebrew/bin/zsh, C:\...\pwsh.exe) counts too.
+            let supported = crate::shell_path::is_managed_program(program.as_deref(), windows);
             let z = &h.shell.zsh;
+            let ps = &h.shell.powershell;
             let managed = h.shell.managed;
             let hero = group(ui)
                 .child(
-                    row(ui, "goatty's managed zsh")
+                    row(ui, format!("goatty's managed {shell_name}"))
                         .icon(Icon::Zap)
-                        .desc(if zsh {
-                            "Plugins, prompt, history and shell integration in goatty's tabs. Off: plain zsh with your own config"
+                        .desc(if supported {
+                            if windows {
+                                "Plugins, prompt, history and shell integration in goatty's tabs. Off: plain PowerShell with your own profile"
+                            } else {
+                                "Plugins, prompt, history and shell integration in goatty's tabs. Off: plain zsh with your own config"
+                            }
+                        } else if windows {
+                            "Only for PowerShell: pick PowerShell or Automatic below to use it"
                         } else {
                             "Only for zsh: pick zsh or Automatic below to use it"
                         })
-                        .disabled(!zsh)
-                        .control(toggle("managed", managed && zsh, ui, self.host(cx, |h| h.shell.managed = !h.shell.managed))),
+                        .disabled(!supported)
+                        .control(toggle("managed", managed && supported, ui, self.host(cx, |h| h.shell.managed = !h.shell.managed))),
                 )
-                .child(self.everywhere_row(ui, managed && zsh, cx));
+                .child(self.everywhere_row(ui, managed && supported, cx));
             let this = cx.entity().downgrade();
+            let program_opts = if windows {
+                vec![
+                    opt("auto", "Automatic").desc("PowerShell 7 if installed, else Windows PowerShell"),
+                    opt("pwsh.exe", "PowerShell 7 (pwsh)"),
+                    opt("powershell.exe", "Windows PowerShell (5.1)"),
+                    opt("cmd.exe", "Command Prompt (cmd)"),
+                    opt("custom", "Other…").desc("A program you name"),
+                ]
+            } else {
+                vec![
+                    opt("auto", "Automatic").desc("zsh if it's installed, else your login shell"),
+                    opt("zsh", "zsh"),
+                    opt("bash", "bash"),
+                    opt("fish", "fish"),
+                    opt("custom", "Other…").desc("A program you name"),
+                ]
+            };
             let program_section = section(ui, "Program")
                 .child(row(ui, "Shell").control(self.select(
                     "program",
                     "Shell",
-                    vec![
-                        opt("auto", "Automatic").desc("zsh if it's installed, else your login shell"),
-                        opt("zsh", "zsh"),
-                        opt("bash", "bash"),
-                        opt("fish", "fish"),
-                        opt("custom", "Other…").desc("A program you name"),
-                    ],
+                    program_opts,
                     &choice,
                     cx,
                     move |c: &str, _, cx| {
@@ -99,12 +129,19 @@ impl SettingsWindow {
                             v.edit_host(cx, |h| {
                                 h.shell.program = match c {
                                     "auto" => None,
-                                    "custom" => h
-                                        .shell
-                                        .program
-                                        .clone()
-                                        .filter(|p| !["zsh", "bash", "fish"].contains(&p.as_str()))
-                                        .or(Some("/bin/sh".into())),
+                                    "custom" => {
+                                        let built_in: &[&str] = if windows {
+                                            &["pwsh.exe", "pwsh", "powershell.exe", "powershell", "cmd.exe", "cmd"]
+                                        } else {
+                                            &["zsh", "bash", "fish"]
+                                        };
+                                        let fallback = if windows { "cmd.exe" } else { "/bin/sh" };
+                                        h.shell
+                                            .program
+                                            .clone()
+                                            .filter(|p| !built_in.contains(&p.as_str()))
+                                            .or(Some(fallback.into()))
+                                    }
                                     name => Some(name.into()),
                                 }
                             })
@@ -117,25 +154,35 @@ impl SettingsWindow {
                         .below(self.shell_path.clone())
                         .into_any_element()
                 });
-            let off = !(managed && zsh);
+            let off = !(managed && supported);
             let imp = &h.shell.import;
             let mut used = Vec::new();
             if imp.enabled {
-                used.push("importing what your shell sets up");
+                used.push(if windows { "importing what your profile sets up" } else { "importing what your shell sets up" });
             }
-            if z.user_env {
-                used.push("~/.zshenv and ~/.zprofile");
+            if windows {
+                if ps.user_profile {
+                    used.push("your PowerShell $PROFILE");
+                }
+            } else {
+                if z.user_env {
+                    used.push("~/.zshenv and ~/.zprofile");
+                }
+                if z.user_rc {
+                    used.push("~/.zshrc");
+                }
             }
-            if z.user_rc {
-                used.push("~/.zshrc");
-            }
-            let dotfiles = section(ui, "Your dotfiles").child(
+            let dotfiles = section(ui, if windows { "Your profile" } else { "Your dotfiles" }).child(
                 row(ui, "Dotfiles")
                     .icon(Icon::FileText)
                     .desc(if off {
-                        "Only with goatty's managed zsh".to_string()
+                        format!("Only with goatty's managed {shell_name}")
                     } else if used.is_empty() {
-                        "PATH folders and variables from your .zshrc or .bashrc · nothing used".to_string()
+                        if windows {
+                            "PATH folders and variables from your PowerShell profile · nothing used".to_string()
+                        } else {
+                            "PATH folders and variables from your .zshrc or .bashrc · nothing used".to_string()
+                        }
                     } else {
                         format!("Using {}", used.join(", "))
                     })
@@ -149,12 +196,18 @@ impl SettingsWindow {
                         .disabled(off)
                         .control(toggle(
                             "integration",
-                            z.integration,
+                            if windows { ps.integration } else { z.integration },
                             ui,
-                            self.host(cx, |h| h.shell.zsh.integration = !h.shell.zsh.integration),
+                            self.host(cx, move |h| {
+                                if windows {
+                                    h.shell.powershell.integration = !h.shell.powershell.integration;
+                                } else {
+                                    h.shell.zsh.integration = !h.shell.zsh.integration;
+                                }
+                            }),
                         )),
                 )
-                .child(
+                .when_some_child((!windows).then_some(()), |_| {
                     row(ui, "Highlight pasted text")
                         .desc("Shows a paste in reverse video until you press the next key")
                         .disabled(off)
@@ -163,8 +216,9 @@ impl SettingsWindow {
                             z.highlight_paste,
                             ui,
                             self.host(cx, |h| h.shell.zsh.highlight_paste = !h.shell.zsh.highlight_paste),
-                        )),
-                )
+                        ))
+                        .into_any_element()
+                })
                 .child(
                     row(ui, "Built-in plugins")
                         .icon(Icon::Puzzle)

@@ -16,6 +16,14 @@ use super::{Page, SettingsWindow};
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
 
+/// Which host OS shows this setting in search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    All,
+    Unix,
+    Windows,
+}
+
 pub struct Entry {
     pub page: Page,
     /// The row's label.
@@ -27,16 +35,35 @@ pub struct Entry {
     /// `host.json`, by the page): problems with them and `GOATTY_*`
     /// overrides of them show on the row.
     pub keys: &'static [&'static str],
+    pub platform: Platform,
 }
 
 const fn e(page: Page, section: &'static str, label: &'static str, keywords: &'static str) -> Entry {
-    Entry { page, label, section, keywords, keys: &[] }
+    Entry { page, label, section, keywords, keys: &[], platform: Platform::All }
 }
 
 impl Entry {
     const fn keys(mut self, keys: &'static [&'static str]) -> Self {
         self.keys = keys;
         self
+    }
+
+    const fn unix(mut self) -> Self {
+        self.platform = Platform::Unix;
+        self
+    }
+
+    const fn windows(mut self) -> Self {
+        self.platform = Platform::Windows;
+        self
+    }
+
+    pub const fn matches_platform(&self, windows: bool) -> bool {
+        match self.platform {
+            Platform::All => true,
+            Platform::Unix => !windows,
+            Platform::Windows => windows,
+        }
     }
 }
 
@@ -164,34 +191,53 @@ pub const INDEX: &[Entry] = &[
         .keys(&["plugins.notify_updates"]),
     e(Page::Shortcuts, "Custom", "Custom commands", "custom command shortcut lazygit split tab send keys").keys(&["commands.custom"]),
     e(Page::Shortcuts, "Plugins", "Plugin command placement", "open in split tab current pane plugin command").keys(&["commands.open_in"]),
-    e(Page::Shell, "", "goatty's managed zsh", "zsh managed dotfiles").keys(&["shell.managed"]),
-    e(Page::Shell, "", super::everywhere::LABEL, "every terminal everywhere vscode ide editor tmux ssh zshenv hook other terminals"),
-    e(Page::Snippets, "Expansions", "Expand plain words while typing", "expansion abbreviation space first lines head rewrite")
-        .keys(&["shell.expansions", "expansions"]),
+    e(Page::Shell, "", "goatty's managed zsh", "zsh managed dotfiles").keys(&["shell.managed"]).unix(),
+    e(Page::Shell, "", "goatty's managed PowerShell", "powershell pwsh managed profile").keys(&["shell.managed"]).windows(),
+    e(
+        Page::Shell,
+        "",
+        super::everywhere::LABEL,
+        "every terminal everywhere vscode ide editor tmux ssh zshenv profile hook other terminals",
+    ),
+    e(Page::Expansions, "", "Expand as you type", "expansion abbreviation abbr space rewrite shortcut phrase").keys(&["shell.expansions"]),
+    e(Page::Expansions, "My expansions", "My expansions", "expansion abbreviation abbr shortcut gc git cursor").keys(&["expansions"]),
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),
-    e(Page::Shell, "Program", "Shell", "program bash fish login shell").keys(&["shell.program"]),
-    e(Page::Shell, "Your dotfiles", "Dotfiles", "zshrc bashrc dotfiles import oh-my-zsh existing config"),
+    e(Page::Shell, "Program", "Shell", "program zsh bash fish powershell pwsh cmd login shell").keys(&["shell.program"]),
+    e(Page::Shell, "Your dotfiles", "Dotfiles", "zshrc bashrc dotfiles import oh-my-zsh existing config").unix(),
+    e(Page::Shell, "Your profile", "Dotfiles", "profile powershell pwsh dotfiles import existing config").windows(),
     e(
         Page::Dotfiles,
         "Import from your shell",
         "Use what your shell sets up",
-        "import zshrc bashrc path editor existing oh-my-zsh installer nvm conda command not found",
+        "import zshrc bashrc profile powershell path editor existing oh-my-zsh installer nvm conda command not found",
     )
     .keys(&["shell.import.enabled"]),
-    e(Page::Dotfiles, "Import from your shell", "Read from", "import zsh bash login shell").keys(&["shell.import.from"]),
-    e(Page::Dotfiles, "Your aliases", "Copy your aliases", "import aliases zshrc bashrc copy"),
+    e(Page::Dotfiles, "Import from your shell", "Read from", "import zsh bash login shell").keys(&["shell.import.from"]).unix(),
+    e(Page::Dotfiles, "Your aliases", "Copy your aliases", "import aliases zshrc bashrc profile copy"),
     e(Page::Dotfiles, "What your shell sets up", "What your shell sets up", "import check variables path skip")
         .keys(&["shell.import.skip_vars"]),
     e(Page::Dotfiles, "Run your files in goatty's shell", "Use ~/.zshenv and ~/.zprofile", "dotfiles environment path")
-        .keys(&["shell.zsh.user_env"]),
+        .keys(&["shell.zsh.user_env"])
+        .unix(),
     e(Page::Dotfiles, "Run your files in goatty's shell", "Also run ~/.zshrc", "zshrc dotfiles functions key bindings oh-my-zsh")
-        .keys(&["shell.zsh.user_rc"]),
+        .keys(&["shell.zsh.user_rc"])
+        .unix(),
+    e(
+        Page::Dotfiles,
+        "Run your profile in goatty's shell",
+        "Also run your PowerShell $PROFILE",
+        "profile powershell pwsh startup functions key bindings",
+    )
+    .keys(&["shell.powershell.user_profile"])
+    .windows(),
     e(Page::Shell, "Integration", "PATH", "path bin directory folder programs environment"),
     e(Page::Path, "Your folders", "Add a folder", "path bin directory folder add export programs").keys(&["shell.path"]),
-    e(Page::Path, "PATH in a new shell", "PATH in a new shell", "path where which find check folder origin zprofile missing"),
-    e(Page::Shell, "Integration", "Shell integration", "osc 133 osc 7 prompt marks directory").keys(&["shell.zsh.integration"]),
+    e(Page::Path, "PATH in a new shell", "PATH in a new shell", "path where which find check folder origin profile zprofile missing"),
+    e(Page::Shell, "Integration", "Shell integration", "osc 133 osc 7 prompt marks directory")
+        .keys(&["shell.zsh.integration", "shell.powershell.integration"]),
     e(Page::Shell, "Integration", "Highlight pasted text", "paste selected marked reverse video zle_highlight bracketed")
-        .keys(&["shell.zsh.highlight_paste"]),
+        .keys(&["shell.zsh.highlight_paste"])
+        .unix(),
     e(Page::Shell, "After a restart", "Reopen tabs", "restore resurrect reboot crash sessions come back").keys(&["restore.sessions"]),
     e(Page::Shell, "After a restart", "Resume coding agents", "restore resume claude codex opencode copilot agent conversation reboot")
         .keys(&["restore.agents"]),
@@ -270,17 +316,29 @@ pub enum Hit {
     Action(&'static str, &'static str),
 }
 
-/// Everything that matches every word of `query` (lowercase).
-pub fn search(query: &str) -> Vec<Hit> {
+/// Everything that matches every word of `query` (lowercase) for the given host OS.
+pub fn search_for(query: &str, windows: bool) -> Vec<Hit> {
     let words: Vec<&str> = query.split_whitespace().collect();
     let all = |hay: &str| {
         let hay = hay.to_lowercase();
         words.iter().all(|w| hay.contains(w))
     };
-    let mut hits: Vec<Hit> = Page::ALL.into_iter().filter(|p| all(&format!("{} {}", p.title(), p.summary()))).map(Hit::Page).collect();
-    hits.extend(INDEX.iter().filter(|e| all(&format!("{} {} {} {}", e.label, e.section, e.page.title(), e.keywords))).map(Hit::Setting));
+    let mut hits: Vec<Hit> =
+        Page::ALL.into_iter().filter(|p| all(&format!("{} {}", p.title(), p.summary_for(windows)))).map(Hit::Page).collect();
+    hits.extend(
+        INDEX
+            .iter()
+            .filter(|e| e.matches_platform(windows) && all(&format!("{} {} {} {}", e.label, e.section, e.page.title(), e.keywords)))
+            .map(Hit::Setting),
+    );
     hits.extend(ACTIONS.iter().filter(|a| all(&format!("{} {} shortcut key", a.label, a.group))).map(|a| Hit::Action(a.label, a.group)));
     hits
+}
+
+/// Everything that matches every word of `query` (lowercase) on this OS.
+#[cfg(test)]
+pub fn search(query: &str) -> Vec<Hit> {
+    search_for(query, cfg!(windows))
 }
 
 impl SettingsWindow {
@@ -306,13 +364,14 @@ impl SettingsWindow {
     /// Enter in the search field: open the first result.
     pub(super) fn open_first_result(&mut self, cx: &mut Context<'_, Self>) {
         let query = self.search.read(cx).text().trim().to_lowercase();
-        if let Some(hit) = search(&query).into_iter().next() {
+        if let Some(hit) = search_for(&query, self.host_is_windows()).into_iter().next() {
             self.open_hit(&hit, cx);
         }
     }
 
     pub(super) fn search_results(&self, ui: Ui, query: &str, cx: &Context<'_, Self>) -> AnyElement {
-        let hits = search(query);
+        let windows = self.host_is_windows();
+        let hits = search_for(query, windows);
         if hits.is_empty() {
             return card(ui)
                 .child(kit::empty(
@@ -331,7 +390,7 @@ impl SettingsWindow {
                 let p = *p;
                 row(ui, p.title())
                     .icon(p.icon())
-                    .desc(p.summary())
+                    .desc(p.summary_for(windows))
                     .on_click(("search-page", i), cx.listener(move |v, _, _, cx| v.open_hit(&Hit::Page(p), cx)))
             })));
         }
@@ -426,5 +485,25 @@ mod tests {
         let hits = search("split");
         assert!(hits.iter().any(|h| matches!(h, Hit::Action(..))));
         assert!(search("plugins").iter().any(|h| matches!(h, Hit::Page(Page::Plugins))));
+    }
+
+    #[test]
+    fn search_respects_host_platform() {
+        let labels = |q: &str, windows: bool| {
+            search_for(q, windows)
+                .into_iter()
+                .filter_map(|h| match h {
+                    Hit::Setting(e) => Some(e.label),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(labels("managed", true).contains(&"goatty's managed PowerShell"));
+        assert!(!labels("managed", true).contains(&"goatty's managed zsh"));
+        assert!(labels("managed", false).contains(&"goatty's managed zsh"));
+        assert!(!labels("managed", false).contains(&"goatty's managed PowerShell"));
+        assert!(labels("profile", true).contains(&"Also run your PowerShell $PROFILE"));
+        assert!(!labels("zprofile", true).contains(&"Use ~/.zshenv and ~/.zprofile"));
+        assert!(!labels("zshrc", true).contains(&"Also run ~/.zshrc"));
     }
 }

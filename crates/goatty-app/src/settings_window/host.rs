@@ -69,6 +69,14 @@ impl HostLink {
         }
     }
 
+    /// The connected host runs Windows (managed PowerShell instead of zsh).
+    pub fn is_windows(&self) -> bool {
+        match self {
+            HostLink::Daemon(c) => c.host().os == "windows",
+            HostLink::Local(_) => cfg!(windows),
+        }
+    }
+
     /// The underlying SSH daemon connection, if this link reaches a host over SSH.
     pub fn ssh_connection(&self) -> Option<Arc<Connection>> {
         match self {

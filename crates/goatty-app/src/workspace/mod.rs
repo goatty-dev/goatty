@@ -259,6 +259,8 @@ pub struct Workspace {
     recent: Option<(Entity<RecentNotifications>, Subscription)>,
     paste: Option<(Entity<PasteConfirm>, PaneId, Subscription)>,
     close: Option<(Entity<CloseConfirm>, CloseTarget, Subscription)>,
+    welcome: Option<(Entity<crate::welcome::Welcome>, Subscription)>,
+    welcome_first_run: bool,
     toasts: Entity<ToastLayer>,
     /// The workspace each goattyd host shows in this window (#215).
     shown: Vec<sync::Shown>,
@@ -340,7 +342,7 @@ pub struct Workspace {
 const SAVE_WINDOW_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Workspace {
-    pub fn new(initial: Initial, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(initial: Initial, show_welcome: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         // The desktop's light/dark switch (themes can follow it).
         // Also how the desktop decorates the window changed (Wayland).
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
@@ -349,14 +351,18 @@ impl Workspace {
         });
         let button_layout = cx.observe_button_layout_changed(window, |_, _, cx| cx.notify());
         let mut title_bar = cx.global::<AppSettings>().client.window.title_bar;
-        let windows_custom_title_bar = cfg!(target_os = "windows") && title_bar == goatty_config::TitleBar::Goatty;
-        // `terminal.opacity` / `terminal.blur`, live.
-        let mut background = background_appearance(&cx.global::<AppSettings>().client.terminal);
-        window.set_background_appearance(background);
+        let windows_custom_title_bar = chrome::windows_title_bar(title_bar);
+        // `terminal.opacity` / `terminal.blur`, live, gated by platform support (#377).
+        let current_bg = |cx: &gpui::App| {
+            crate::window_effects::WindowEffects::current(cx).background_appearance(&cx.global::<AppSettings>().client.terminal)
+        };
+        let background = Rc::new(std::cell::Cell::new(current_bg(cx)));
+        window.set_background_appearance(background.get());
+        let bg_for_settings = background.clone();
         let settings = cx.observe_global_in::<AppSettings>(window, move |_, window, cx| {
-            let wanted = background_appearance(&cx.global::<AppSettings>().client.terminal);
-            if wanted != background {
-                background = wanted;
+            let wanted = current_bg(cx);
+            if wanted != bg_for_settings.get() {
+                bg_for_settings.set(wanted);
                 window.set_background_appearance(wanted);
             }
             let wanted = cx.global::<AppSettings>().client.window.title_bar;
@@ -370,6 +376,15 @@ impl Workspace {
                 } else {
                     window.request_decorations(chrome::requested(wanted));
                 }
+            }
+            cx.notify();
+        });
+        let bg_for_effects = background;
+        let window_effects = cx.observe_global_in::<crate::window_effects::WindowEffects>(window, move |_, window, cx| {
+            let wanted = current_bg(cx);
+            if wanted != bg_for_effects.get() {
+                bg_for_effects.set(wanted);
+                window.set_background_appearance(wanted);
             }
             cx.notify();
         });
@@ -406,6 +421,8 @@ impl Workspace {
             recent: None,
             paste: None,
             close: None,
+            welcome: None,
+            welcome_first_run: false,
             toasts,
             shown: Vec::new(),
             parked: Vec::new(),
@@ -437,14 +454,17 @@ impl Workspace {
             early_events: Vec::new(),
             move_closes: Vec::new(),
             creating_workspace: std::collections::HashSet::new(),
-            _subscriptions: vec![appearance, button_layout, settings, activation, bounds],
+            _subscriptions: vec![appearance, button_layout, settings, window_effects, activation, bounds],
         };
         reopen::window_opened(cx, this.window_id);
         this._subscriptions.push(cx.on_release(|this: &mut Self, cx| this.released(cx)));
+        if show_welcome {
+            this.open_welcome(true, window, cx);
+        }
         match initial {
             Initial::Ready { startup, spawner } => {
                 this.home = Some(spawner.clone());
-                crate::shared_sync::on_connect(spawner.host_link(), false, cx);
+                crate::shared_sync::on_connect(spawner.host_link(), crate::shared_sync::InstallSync::None, cx);
                 match startup {
                     Startup::Session(session) => this.insert_pane(session, Placement::NewTab, spawner, None, window, cx),
                     Startup::Joined(j) => this.show_joined(0, j, spawner, None, true, window, cx),
@@ -456,6 +476,50 @@ impl Workspace {
         this
     }
 
+    /// Open onboarding inside this window, replacing the tab strip and terminal
+    /// panes while keeping background sessions intact.
+    pub fn open_welcome(&mut self, first_run: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.welcome_first_run |= first_run;
+        if let Some((view, _)) = &self.welcome {
+            view.focus_handle(cx).focus(window, cx);
+            return;
+        }
+        self.palette = None;
+        self.snippets = None;
+        self.recent = None;
+        self.switcher = None;
+        self.close_menu(window, cx);
+        self.finish_rename(true, window, cx);
+        if let Some(link) = self.active_host_link() {
+            crate::settings_window::set_host_link(cx, Some(link));
+        }
+        let view = cx.new(|cx| crate::welcome::Welcome::new(window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev: &crate::welcome::WelcomeEvent, window, cx| match ev {
+            crate::welcome::WelcomeEvent::Done => this.close_welcome(window, cx),
+            crate::welcome::WelcomeEvent::OpenSettings(page) => {
+                let page = *page;
+                this.close_welcome(window, cx);
+                crate::settings_window::open_at(cx, page);
+            }
+        });
+        self.welcome = Some((view, sub));
+        self.update_window_title(window, cx);
+        cx.notify();
+    }
+
+    fn close_welcome(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some((view, _)) = self.welcome.take() else { return };
+        view.update(cx, |v, cx| v.on_close(cx));
+        if std::mem::take(&mut self.welcome_first_run) {
+            crate::welcome::mark_shown();
+        }
+        self.size_claimed = None;
+        self.update_window_title(window, cx);
+        self.focus_active(window, cx);
+        self.notices_seen(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn has_custom_title_bar(&self, window: &Window) -> bool {
         self.windows_custom_title_bar || chrome::csd(window).is_some()
     }
@@ -464,6 +528,12 @@ impl Workspace {
     /// goatty quit): its shells keep running, its workspaces stay on their
     /// hosts for the next window (or the next goatty) to show.
     fn released(&mut self, cx: &mut gpui::App) {
+        if std::mem::take(&mut self.welcome_first_run) {
+            crate::welcome::mark_shown();
+        }
+        if let Some((view, _)) = self.welcome.take() {
+            view.update(cx, |v, cx| v.on_close(cx));
+        }
         for p in self.tabs.iter().flat_map(|t| t.panes.iter()) {
             p.view.read(cx).session().release_view();
         }
@@ -575,9 +645,11 @@ impl Workspace {
         // window never act on a host the user isn't looking at.
         let link = self.active_tab().and_then(|t| t.host.as_ref()).map(Spawner::host_link);
         crate::settings_window::set_host_link(cx, link);
-        // The active tab is being looked at again: it's used here now.
-        self.size_claimed = None;
-        self.notices_seen(window, cx);
+        if self.welcome.is_none() {
+            // The active tab is being looked at again: it's used here now.
+            self.size_claimed = None;
+            self.notices_seen(window, cx);
+        }
         cx.notify();
     }
 
@@ -623,10 +695,15 @@ impl Workspace {
 
     // ---- focus and titles ---------------------------------------------------
 
-    /// Focus the active tab's pane (or connect screen); an open palette or
-    /// list of recent notifications keeps the keyboard until it closes.
+    /// Focus the active tab's pane (or connect screen); onboarding, an open
+    /// palette, or list of recent notifications keeps the keyboard until it closes.
     fn focus_active(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(menu) = self.menu_focus(cx) {
+        if let Some((welcome, _)) = &self.welcome {
+            let handle = welcome.focus_handle(cx);
+            if !handle.contains_focused(window, cx) {
+                handle.focus(window, cx);
+            }
+        } else if let Some(menu) = self.menu_focus(cx) {
             menu.focus(window, cx);
         } else if let Some(s) = &self.switcher {
             s.view.focus_handle(cx).focus(window, cx);
@@ -644,6 +721,10 @@ impl Workspace {
     }
 
     fn update_window_title(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.welcome.is_some() {
+            window.set_window_title(crate::welcome::TITLE);
+            return;
+        }
         let Some(tab) = self.active_tab() else { return };
         if let Some((view, _)) = &tab.connecting {
             window.set_window_title(&view.read(cx).title());
@@ -872,10 +953,10 @@ impl Workspace {
             ConnectEvent::Cancelled => self.remove_tab(index, window, cx),
             ConnectEvent::Ready => {
                 let Some((view, _)) = &self.tabs[index].connecting else { return };
-                let (ready, initial_links, installed, active_tab) =
-                    view.update(cx, |v, _| (v.take_ready(), v.take_initial_links(), v.take_installed(), v.active_tab()));
+                let (ready, initial_links, install_sync, active_tab) =
+                    view.update(cx, |v, _| (v.take_ready(), v.take_initial_links(), v.take_install_sync(), v.active_tab()));
                 let Some((startup, spawner)) = ready else { return };
-                self.connected(index, startup, spawner, installed, active_tab, window, cx);
+                self.connected(index, startup, spawner, install_sync, active_tab, window, cx);
                 for link in initial_links {
                     crate::links::apply(cx, link);
                 }
@@ -891,7 +972,7 @@ impl Workspace {
         index: usize,
         startup: Startup,
         spawner: Spawner,
-        installed: bool,
+        install_sync: crate::shared_sync::InstallSync,
         active_tab: Option<u64>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -902,7 +983,7 @@ impl Workspace {
         // Exchange the shared shell config with that host (asks once whether
         // it follows it; an older goattyd gets the push sync); offer
         // missing tools.
-        crate::shared_sync::on_connect(spawner.host_link(), installed, cx);
+        crate::shared_sync::on_connect(spawner.host_link(), install_sync, cx);
         let was_active = index == self.active;
         let tab_id = self.tabs[index].id;
         self.restoring.retain(|(id, _)| *id != tab_id);
@@ -2757,18 +2838,14 @@ impl Workspace {
         let dim = app.client.panes.dim_inactive;
         let ui_font = app.ui_font.clone();
         let bg = gpui::Hsla::from(gpui::rgb(app.colors.background.0));
-        let mut area = div()
-            .id("panes")
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .relative()
-            .overflow_hidden()
-            .bg(ui.border)
-            .on_drag_move(cx.listener(Self::on_divider_drag));
+        let mut area =
+            div().id("panes").flex_1().min_h_0().min_w_0().relative().overflow_hidden().on_drag_move(cx.listener(Self::on_divider_drag));
         let bounds = self.panes_bounds.clone();
         area = area.child(gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full());
-        let Some(tab) = self.active_tab() else { return area };
+        let Some(tab) = self.active_tab() else {
+            let opacity = crate::window_effects::WindowEffects::current(cx).effective_opacity(&app.client.terminal);
+            return area.bg(bg.opacity(opacity));
+        };
         if let Some((view, _)) = &tab.connecting {
             return area.child(view.clone());
         }
@@ -2788,9 +2865,11 @@ impl Workspace {
                     .top(relative(r.y))
                     .w(relative(r.w))
                     .h(relative(r.h))
-                    // The area's background shows through as the divider.
-                    .when(r.x > 1e-4, |d| d.pl(px(DIVIDER)))
-                    .when(r.y > 1e-4, |d| d.pt(px(DIVIDER)))
+                    // Paint only the 1 px split divider edges so the pane area
+                    // stays clear behind translucent terminals (#377).
+                    .border_color(ui.border)
+                    .when(r.x > 1e-4, |d| d.border_l(px(DIVIDER)))
+                    .when(r.y > 1e-4, |d| d.border_t(px(DIVIDER)))
                     .child(
                         div()
                             .size_full()
@@ -3007,16 +3086,6 @@ fn short_dir(dir: &Path, home: Option<&Path>) -> String {
     format!("/{}", parts.join("/"))
 }
 
-/// Opaque unless the terminal background is see-through.
-pub fn background_appearance(t: &goatty_config::TerminalSettings) -> gpui::WindowBackgroundAppearance {
-    use gpui::WindowBackgroundAppearance as W;
-    match (t.is_transparent(), t.blur) {
-        (false, _) => W::Opaque,
-        (true, false) => W::Transparent,
-        (true, true) => W::Blurred,
-    }
-}
-
 impl Chromed for Workspace {
     fn chrome(&mut self) -> &mut ChromeState {
         &mut self.chrome
@@ -3027,27 +3096,29 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // However a tab became the active one, it's being looked at now
         // (its agents' results too, while the window has focus).
-        let looking = window.is_window_active();
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.activity = None;
-            if looking {
-                let (zoomed, focused) = (tab.zoomed, tab.focused);
-                for pane in tab.panes.iter_mut().filter(|p| !zoomed || p.id == focused) {
-                    pane.seen = pane.view.read(cx).program_status().latest;
-                }
-                // The window in use sizes the sessions it shows (#361): its
-                // panes take the size from another client, which keeps the
-                // "Take over" chip. Once per tab shown or window activation,
-                // and only for the panes there then: a pane another window
-                // adds later stays sized by it.
-                if tab.connecting.is_some() || tab.panes.is_empty() {
-                    // Nothing to size yet: claim once its panes are there,
-                    // and again for the tab shown before when it's back.
-                    self.size_claimed = None;
-                } else if self.size_claimed != Some(tab.id) {
-                    self.size_claimed = Some(tab.id);
-                    for pane in tab.panes.iter().filter(|p| !zoomed || p.id == focused) {
-                        pane.view.update(cx, |view, _| view.claim_size());
+        if self.welcome.is_none() {
+            let looking = window.is_window_active();
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.activity = None;
+                if looking {
+                    let (zoomed, focused) = (tab.zoomed, tab.focused);
+                    for pane in tab.panes.iter_mut().filter(|p| !zoomed || p.id == focused) {
+                        pane.seen = pane.view.read(cx).program_status().latest;
+                    }
+                    // The window in use sizes the sessions it shows (#361): its
+                    // panes take the size from another client, which keeps the
+                    // "Take over" chip. Once per tab shown or window activation,
+                    // and only for the panes there then: a pane another window
+                    // adds later stays sized by it.
+                    if tab.connecting.is_some() || tab.panes.is_empty() {
+                        // Nothing to size yet: claim once its panes are there,
+                        // and again for the tab shown before when it's back.
+                        self.size_claimed = None;
+                    } else if self.size_claimed != Some(tab.id) {
+                        self.size_claimed = Some(tab.id);
+                        for pane in tab.panes.iter().filter(|p| !zoomed || p.id == focused) {
+                            pane.view.update(cx, |view, _| view.claim_size());
+                        }
                     }
                 }
             }
@@ -3074,6 +3145,20 @@ impl Render for Workspace {
             }
         }
         self.moved_unpainted = false;
+        if let Some((welcome, _)) = &self.welcome {
+            let header = self.has_custom_title_bar(window);
+            let root = div()
+                .id("workspace-welcome")
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .when(header, |d| d.child(self.render_title_header(window, cx)))
+                .child(div().flex_1().min_h_0().child(welcome.clone()))
+                .child(self.toasts.clone())
+                .into_any_element();
+            return chrome::window_frame(self, root, window, cx);
+        }
         let tabs = &cx.global::<AppSettings>().client.tabs;
         // The workspace chip lives in the tab bar: it shows with two workspaces.
         // Renaming a tab also needs the bar visible so its inline field is shown.

@@ -20,8 +20,15 @@ use crate::plugins::Active;
 use crate::zsh::GeneratedFile;
 
 pub const INIT: &str = include_str!("../pwsh/init.ps1");
+pub const ENTRY: &str = include_str!("../pwsh/entry.ps1");
 pub const INTEGRATION: &str = include_str!("../pwsh/integration.ps1");
 pub const EXPAND: &str = include_str!("../pwsh/expand.ps1");
+
+/// Whether the hook in the user's PowerShell `$PROFILE` (`entry.ps1`,
+/// `crate::everywhere`) should load goatty's managed PowerShell.
+pub fn hook_active(s: &HostSettings) -> bool {
+    s.shell.managed && s.shell.program.as_deref().filter(|p| !p.trim().is_empty()).is_none_or(crate::launch::is_powershell)
+}
 
 /// Inputs for [`render`].
 pub struct PowerShellConfig<'a> {
@@ -39,9 +46,10 @@ pub fn render(cfg: &PowerShellConfig<'_>) -> Vec<GeneratedFile> {
     let mut files = vec![
         GeneratedFile::new("settings.ps1", render_settings(cfg)),
         GeneratedFile::new("init.ps1", INIT),
+        GeneratedFile::new("entry.ps1", ENTRY),
         GeneratedFile::new("integration.ps1", INTEGRATION),
         GeneratedFile::new("expand.ps1", EXPAND),
-        GeneratedFile::new("expansions.ps1", crate::snippets::render_expansions_powershell(cfg.settings, cfg.plugins).0),
+        GeneratedFile::new("expansions.ps1", crate::expansions::render_powershell(cfg.settings, cfg.plugins).0),
         GeneratedFile::new("starship.toml", crate::starship::render(cfg.settings)),
         GeneratedFile::new("starship-plain.toml", crate::starship::render(&plain_prompt(cfg.settings))),
         GeneratedFile::new("aliases.ps1", crate::aliases::render_powershell(cfg.settings)),
@@ -149,7 +157,12 @@ fn render_settings(cfg: &PowerShellConfig<'_>) -> String {
     scalar(&mut out, "_goatty_reload_sentinel", &d.reload_sentinel().to_string_lossy());
     scalar(&mut out, "_goatty_daemon", &cfg.daemon_exe.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
 
+    flag(&mut out, "_goatty_hook_active", hook_active(s));
     flag(&mut out, "_goatty_user_profile", s.shell.powershell.user_profile);
+    flag(&mut out, "_goatty_import_enabled", s.shell.import.enabled);
+    scalar(&mut out, "_goatty_import_file", &d.import_file_for(true).to_string_lossy());
+    let skip_vars: Vec<String> = s.shell.import.skip_vars.iter().map(|v| ps::quote(v)).collect();
+    out.push_str(&format!("$global:_goatty_import_skip_vars = @({})\n", skip_vars.join(", ")));
     out.push_str(&format!("$global:_goatty_hist_size = {}\n", s.history.size));
     flag(&mut out, "_goatty_hist_no_dups", s.history.ignore_duplicates);
     flag(&mut out, "_goatty_hist_ignore_space", s.history.ignore_space);
@@ -216,7 +229,10 @@ mod tests {
             daemon_exe: Some(Path::new("C:\\bin\\goattyd.exe")),
             plugins: &[],
         });
+        assert!(out.contains("$global:_goatty_hook_active = $true"), "{out}");
         assert!(out.contains("$global:_goatty_user_profile = $true"), "{out}");
+        assert!(out.contains("$global:_goatty_import_enabled = $true"), "{out}");
+        assert!(out.contains("import.ps1"), "{out}");
         assert!(out.contains("$global:_goatty_hist_size = 5000"), "{out}");
         assert!(out.contains("$global:_goatty_hist_no_dups = $false"), "{out}");
         assert!(out.contains("$global:_goatty_path = @('~/my bin', 'C:\\it''s')"), "{out}");

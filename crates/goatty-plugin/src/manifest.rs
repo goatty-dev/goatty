@@ -21,8 +21,10 @@ pub const SCHEMA: u32 = 1;
 /// The file name of a manifest inside a plugin directory.
 pub const FILE: &str = "plugin.toml";
 
-/// Download targets goatty knows (`"<arch>-<os>"`).
-pub const TARGETS: &[&str] = &["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"];
+/// Download targets goatty knows (`"<arch>-<os>"`, the arch as Rust names
+/// it: `arm` is 32-bit ARM with hard float, armv6 and up).
+pub const TARGETS: &[&str] =
+    &["x86_64-linux", "aarch64-linux", "arm-linux", "riscv64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -763,6 +765,7 @@ impl Manifest {
         m.files.retain_mut(|f| keep(&mut f.os, &mut f.shells, &f.when));
         m.commands.retain_mut(|c| keep(&mut c.os, &mut c.shells, &c.when));
         m.snippets.retain_mut(|s| keep(&mut s.os, &mut s.shells, &None));
+        m.expansions.retain_mut(|e| keep(&mut e.os, &mut e.shells, &None));
         m.packages.retain(|pk| pk.applies_to_shell(p.shell));
         for pk in &mut m.packages {
             pk.completions = Completions::Command(pk.completions.for_shell(p.shell).unwrap_or_default());
@@ -1297,6 +1300,9 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
     out.extend(crate::snippets::check(m, &commands));
     for (i, sn) in m.snippets.iter().enumerate() {
         scope(&format!("snippet[{i}]"), &sn.os, &sn.shells, &mut out);
+    }
+    for (i, e) in m.expansions.iter().enumerate() {
+        scope(&format!("expansion[{i}]"), &e.os, &e.shells, &mut out);
     }
     for p in crate::permissions::check(m) {
         out.push(p);

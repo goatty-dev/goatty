@@ -24,9 +24,12 @@
 //!   corners, and resize borders automatically when `appears_transparent` is
 //!   set on `TitlebarOptions`.
 //!
-//! The settings and welcome windows get the same on Linux
-//! ([`secondary_window`]): a slim header with their title and the window
-//! buttons, in the same frame. On Windows and macOS the system draws theirs.
+//! The settings window gets the same ([`secondary_window`]): a
+//! slim header with its title and the window buttons, in the same frame on
+//! Linux, and with the caption buttons on Windows. On macOS the system draws
+//! theirs.
+//!
+//! `window.title_bar` is `goatty` by default on Windows, `system` elsewhere.
 
 use goatty_config::TitleBar;
 use gpui::{
@@ -50,8 +53,12 @@ const BORDER: Pixels = px(1.);
 const HEADER_HEIGHT: f32 = 34.;
 const BUTTON_GAP: f32 = 8.;
 const BUTTON_PAD: f32 = 8.;
-/// Native Windows 10/11 caption button width (Minimize, Maximize, Close).
-const WIN_BUTTON_WIDTH: f32 = 46.;
+/// Windows caption button width (Minimize, Maximize, Close): narrower than
+/// the system's 46 px, like Zed's, so the three read as one group.
+const WIN_BUTTON_WIDTH: f32 = 36.;
+/// The caption glyphs' size. They fill half their 24-unit box, so they draw
+/// about 8 px wide, with a stroke close to the settings button's.
+const WIN_ICON_SIZE: f32 = 16.;
 
 /// When the desktop doesn't say where the window buttons go.
 const DEFAULT_LAYOUT: WindowButtonLayout =
@@ -65,6 +72,12 @@ pub fn requested(title_bar: TitleBar) -> WindowDecorations {
     }
 }
 
+/// Whether a window opened now gets goatty's own title bar on Windows (with
+/// `appears_transparent`, so DWM still draws the frame and handles snapping).
+pub(crate) fn windows_title_bar(title_bar: TitleBar) -> bool {
+    cfg!(target_os = "windows") && title_bar == TitleBar::Goatty
+}
+
 /// Titlebar options passed to `WindowOptions` (Windows uses
 /// `appears_transparent` to extend the DWM client area into the title bar).
 pub fn titlebar_options(title_bar: TitleBar) -> TitlebarOptions {
@@ -75,15 +88,17 @@ fn titlebar_options_for(title_bar: TitleBar, windows: bool) -> TitlebarOptions {
     TitlebarOptions { title: Some("goatty".into()), appears_transparent: windows && title_bar == TitleBar::Goatty, ..Default::default() }
 }
 
-/// Options for a secondary window (settings, welcome): the decorations
-/// `window.title_bar` asks for. On Windows and macOS the system draws its
-/// title bar; on Linux, [`secondary_window`] draws one where the desktop
-/// leaves that to goatty.
+/// Options for a secondary window (settings): the decorations
+/// `window.title_bar` asks for. On macOS the system draws its title bar; on
+/// Windows, [`secondary_window`] draws one when `window.title_bar` is
+/// `goatty`; on Linux, where the desktop leaves that to goatty.
 pub(crate) fn secondary_window_options(title: &'static str, cx: &App) -> WindowOptions {
     let title_bar = cx.global::<AppSettings>().client.window.title_bar;
+    let mut titlebar = titlebar_options(title_bar);
+    titlebar.title = Some(title.into());
     WindowOptions {
         app_id: Some("dev.goatty.goatty".into()),
-        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        titlebar: Some(titlebar),
         window_decorations: Some(requested(title_bar)),
         ..Default::default()
     }
@@ -181,29 +196,20 @@ fn windows_caption_buttons(c: Colors, window: &Window) -> AnyElement {
         .h_full()
         .flex()
         .items_stretch()
-        .child(windows_caption_button("win-minimize", Icon::WindowMinimize, 11., WindowControlArea::Min, min_ok, false, c))
+        .child(windows_caption_button("win-minimize", Icon::WindowMinimize, WindowControlArea::Min, min_ok, false, c))
         .child(windows_caption_button(
             "win-maximize",
             if maximized { Icon::WindowRestore } else { Icon::WindowMaximize },
-            11.,
             WindowControlArea::Max,
             max_ok,
             false,
             c,
         ))
-        .child(windows_caption_button("win-close", Icon::Close, 13., WindowControlArea::Close, true, true, c))
+        .child(windows_caption_button("win-close", Icon::Close, WindowControlArea::Close, true, true, c))
         .into_any_element()
 }
 
-fn windows_caption_button(
-    id: &'static str,
-    icon: Icon,
-    icon_size: f32,
-    area: WindowControlArea,
-    enabled: bool,
-    is_close: bool,
-    c: Colors,
-) -> AnyElement {
+fn windows_caption_button(id: &'static str, icon: Icon, area: WindowControlArea, enabled: bool, is_close: bool, c: Colors) -> AnyElement {
     let icon_color = if enabled { c.ui.text } else { c.ui.muted };
     let mut el = div()
         .id(id)
@@ -223,7 +229,7 @@ fn windows_caption_button(
             el = el.hover(|s| s.bg(c.ui.text.opacity(0.08))).active(|s| s.bg(c.ui.text.opacity(0.14)));
         }
     }
-    let mut glyph = icon.svg().size(px(icon_size)).text_color(icon_color);
+    let mut glyph = icon.svg().size(px(WIN_ICON_SIZE)).text_color(icon_color);
     if is_close && enabled {
         glyph = glyph.group_hover(id, |s| s.text_color(gpui::white()));
     }
@@ -281,7 +287,7 @@ pub(super) fn round_top<E: Styled>(el: E, window: &Window) -> E {
 }
 
 /// What goatty's title bar and frame keep between frames, in any window
-/// that draws them (the terminal window, the settings and welcome windows).
+/// that draws them (the terminal window and the settings window).
 #[derive(Default)]
 pub(crate) struct ChromeState {
     /// The left button went down on the title bar's empty space: the next
@@ -291,6 +297,10 @@ pub(crate) struct ChromeState {
     resize_edge: Option<ResizeEdge>,
     /// The frame last told to the platform: goatty's (with the tiling) or none.
     frame_applied: Option<Option<Tiling>>,
+    /// The window has goatty's title bar on Windows ([`windows_title_bar`]
+    /// when it opened: changing it needs a new window). `None` before the
+    /// first frame.
+    windows_bar: Option<bool>,
 }
 
 /// A view whose window may get goatty's title bar and frame.
@@ -358,7 +368,7 @@ pub(crate) fn title_bar_area<V: Chromed>(
         })
 }
 
-/// A secondary window's (settings, welcome) decorations when goatty draws
+/// A secondary window's (settings) decorations when goatty draws
 /// them: a slim header with `title` and the window buttons above `content`,
 /// in goatty's frame. `content` as is when the desktop decorates the window.
 pub(crate) fn secondary_window<V: Chromed>(
@@ -369,7 +379,9 @@ pub(crate) fn secondary_window<V: Chromed>(
     window: &mut Window,
     cx: &mut Context<'_, V>,
 ) -> AnyElement {
-    if csd(window).is_none() {
+    let title_bar = cx.global::<AppSettings>().client.window.title_bar;
+    let windows_bar = *view.chrome().windows_bar.get_or_insert_with(|| windows_title_bar(title_bar));
+    if !windows_bar && csd(window).is_none() {
         return window_frame(view, content, window, cx);
     }
     let c = Colors::get(cx);
@@ -380,12 +392,12 @@ pub(crate) fn secondary_window<V: Chromed>(
         .h_full()
         .flex()
         .items_center()
-        .justify_center()
-        .px(px(8.))
+        .when(windows_bar, |d| d.pl(px(12.)).pr(px(8.)))
+        .when(!windows_bar, |d| d.justify_center().px(px(8.)))
         .text_size(px(text::SMALL))
         .text_color(c.ui.muted)
         .child(div().min_w_0().truncate().child(title));
-    let area = title_bar_area(area, false, window, cx);
+    let area = title_bar_area(area, windows_bar, window, cx);
     let header = div()
         .id("title-header")
         .flex_none()
@@ -394,9 +406,9 @@ pub(crate) fn secondary_window<V: Chromed>(
         .flex()
         .bg(bg)
         .font_family(cx.global::<AppSettings>().ui_font.clone())
-        .children(window_buttons(Side::Left, 22., false, c, window, cx))
+        .children(window_buttons(Side::Left, 22., windows_bar, c, window, cx))
         .child(area)
-        .children(window_buttons(Side::Right, 22., false, c, window, cx));
+        .children(window_buttons(Side::Right, 22., windows_bar, c, window, cx));
     let header = round_top(header, window);
     let body = div().size_full().flex().flex_col().child(header).child(div().flex_1().min_h_0().child(content)).into_any_element();
     window_frame(view, body, window, cx)
@@ -417,7 +429,13 @@ impl Workspace {
     /// buttons around the active tab's title.
     pub(super) fn render_title_header(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let c = Colors::get(cx);
-        let title = self.active_tab().map(|t| self.tab_label(t, cx)).unwrap_or_default();
+        let onboarding = self.welcome.is_some();
+        let title = if onboarding {
+            crate::welcome::TITLE.to_string()
+        } else {
+            self.active_tab().map(|t| self.tab_label(t, cx)).unwrap_or_default()
+        };
+        let bg = if onboarding { c.ui.bg } else { c.bar };
         let win_bar = self.windows_custom_title_bar;
         let area = div()
             .id("title-header-drag")
@@ -438,7 +456,7 @@ impl Workspace {
             .w_full()
             .h(px(HEADER_HEIGHT))
             .flex()
-            .bg(c.bar)
+            .bg(bg)
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .children(window_buttons(Side::Left, 22., win_bar, c, window, cx))
             .child(area)

@@ -1,8 +1,8 @@
 //! Snippets and expansions on this host (#89): the user's own from
 //! `host.json` and the enabled plugins', listed for the picker
-//! ([`list`]), suggestion sources run for it ([`suggest`]; plugins'
-//! palette commands' too, [`suggest_command`]), and the
-//! expansion table the managed zsh reads ([`render_expansions`]).
+//! ([`list`]), and suggestion sources run for it ([`suggest`]; plugins'
+//! palette commands' too, [`suggest_command`]). The expansions' table and
+//! rendering are [`crate::expansions`].
 //!
 //! The format is `goatty_plugin::snippets`. What this module adds is the
 //! host's side of the trust rule: a client only ever names a snippet and
@@ -25,7 +25,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use goatty_config::HostSettings;
 use goatty_plugin::api::{HostExpansion, HostSnippet, Origin, SnippetList, Suggestions};
 use goatty_plugin::commands::InputKind;
-use goatty_plugin::snippets::{self, Command, Compiled, Expansion, Owner, Snippet, SnippetInput};
+use goatty_plugin::snippets::{self, Command, Owner, Snippet, SnippetInput};
 
 use crate::dirs::Dirs;
 use crate::plugins::{self, Active};
@@ -60,55 +60,6 @@ pub fn user_snippets(settings: &HostSettings) -> (Vec<Snippet>, Vec<String>) {
         }
     }
     (out, issues)
-}
-
-/// The user's expansions from `host.json`: (id, expansion, enabled).
-pub fn user_expansions(settings: &HostSettings) -> (Vec<(String, Expansion, bool)>, Vec<String>) {
-    let mut out = Vec::new();
-    let mut issues = Vec::new();
-    for (id, v) in &settings.expansions {
-        let mut v = v.clone();
-        let enabled = v.as_object_mut().and_then(|o| o.remove("enabled")).and_then(|e| e.as_bool()).unwrap_or(true);
-        match serde_json::from_value::<Expansion>(v) {
-            Err(e) => issues.push(format!("expansions.{id}: {e}; left out")),
-            Ok(e) => match snippets::compile(&e) {
-                Err(why) => issues.push(format!("expansions.{id}: {why}; left out")),
-                Ok(_) => out.push((id.clone(), e, enabled)),
-            },
-        }
-    }
-    (out, issues)
-}
-
-fn collect_expansions(settings: &HostSettings, active: &[Active]) -> (Vec<Compiled>, Vec<String>) {
-    let mut rules: Vec<Compiled> = Vec::new();
-    let mut issues = Vec::new();
-    if settings.shell.expansions {
-        let (mine, problems) = user_expansions(settings);
-        issues.extend(problems);
-        rules.extend(mine.iter().filter(|(_, _, on)| *on).filter_map(|(_, e, _)| snippets::compile(e).ok()));
-        for a in active {
-            rules.extend(a.manifest.expansions.iter().filter_map(|e| snippets::compile(e).ok()));
-        }
-        // The same words twice: the first (the user's) wins.
-        let mut seen = BTreeSet::new();
-        rules.retain(|r| seen.insert(r.say.clone()));
-    }
-    (rules, issues)
-}
-
-/// `expansions.zsh` for `settings` and the active plugins: the user's
-/// enabled expansions first (they win), then the plugins' in load order.
-/// Empty when `shell.expansions` is off. Returns the problems too.
-pub fn render_expansions(settings: &HostSettings, active: &[Active]) -> (String, Vec<String>) {
-    let (rules, issues) = collect_expansions(settings, active);
-    (snippets::render_table(&rules), issues)
-}
-
-/// `expansions.ps1` for `settings` and the active plugins (#278).
-pub fn render_expansions_powershell(settings: &HostSettings, active: &[Active]) -> (String, Vec<String>) {
-    let (rules, issues) = collect_expansions(settings, active);
-    (snippets::render_table_powershell(&rules), issues)
 }
 
 /// Shell builtins and keywords a snippet line may use: never "missing".
@@ -306,14 +257,16 @@ pub fn list(dirs: &Dirs, settings: &HostSettings) -> SnippetList {
             list.snippets.push(HostSnippet { origin: origin_of(a), missing: missing_of(s), snippet: s.clone() });
         }
     }
-    let (mine, problems) = user_expansions(settings);
-    issues.extend(problems);
-    for (id, e, enabled) in mine {
-        list.expansions.push(HostExpansion { origin: yours(), id, expansion: e, enabled });
+    for (id, e, enabled) in crate::expansions::user_expansions(settings) {
+        match e {
+            Ok(e) => list.expansions.push(HostExpansion::new(yours(), id, e, enabled)),
+            Err(err) => issues.push(format!("expansions.{id}: {err}; left out")),
+        }
     }
     for a in &active {
         for e in &a.manifest.expansions {
-            list.expansions.push(HostExpansion { origin: origin_of(a), id: String::new(), expansion: e.clone(), enabled: true });
+            let enabled = !crate::expansions::plugin_disabled(settings, &a.manifest.id, &e.key());
+            list.expansions.push(HostExpansion::new(origin_of(a), String::new(), e.clone(), enabled));
         }
     }
     list.issues = issues;
@@ -1011,7 +964,7 @@ mod tests {
         assert!(l.issues.iter().any(|i| i.starts_with("snippets.broken.line") && i.contains("inside quotes")), "{:?}", l.issues);
         // The basics pack comes with goatty.
         assert!(l.snippets.iter().any(|s| s.origin.owner == "basics"));
-        assert!(l.expansions.iter().any(|e| e.origin.owner == "basics" && e.expansion.say == "| first {n} lines"));
+        assert!(l.expansions.iter().any(|e| e.origin.owner == "basics" && e.rule().say == "| top {n}" && e.rule().id == "top"));
     }
 
     #[cfg(unix)]
@@ -1054,30 +1007,6 @@ mod tests {
         assert!(suggest(&dirs, &h, MINE, "nope", "x", &none, None).is_err());
         assert!(suggest(&dirs, &h, "no-such-plugin", "files", "f", &none, None).is_err());
         assert!(suggest(&dirs, &h, MINE, "files", "nope", &none, None).is_err());
-    }
-
-    #[test]
-    fn expansions_table_puts_the_users_first_and_honors_the_switch() {
-        let mut h = HostSettings {
-            expansions: serde_json::from_value(json!({
-            "first": {"say": "| first {n} lines", "to": "| head -{n}"},
-            "off": {"say": "| quietly please", "to": "> /dev/null", "enabled": false},
-            "bad": {"say": "x", "to": "y"}
-            }))
-            .unwrap(),
-            ..HostSettings::default()
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let (active, _) = plugins::active(&Dirs::under(tmp.path()), &h);
-        let (table, issues) = render_expansions(&h, &active);
-        assert!(issues.iter().any(|i| i.starts_with("expansions.bad")), "{issues:?}");
-        let first = table.lines().find(|l| l.starts_with("typeset -ga _goatty_exp_to=")).unwrap();
-        assert!(first.contains("$'| head -\\x012\\x01'"), "the user's version of the same words wins: {first}");
-        assert_eq!(first.matches("| head -").count(), 1, "{first}");
-        assert!(!table.contains("quietly"), "switched off");
-        h.shell.expansions = false;
-        let (table, _) = render_expansions(&h, &active);
-        assert!(table.contains("_goatty_exp_re=()"), "{table}");
     }
 
     #[cfg(windows)]

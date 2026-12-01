@@ -95,8 +95,7 @@ if ($global:_goatty_psreadline) {
             }
         }
         if ($items.Count -eq 0) { return }
-        $queryArg = _goatty_ps_native_arg "--query=$line"
-        $selected = $items | & fzf --scheme=history --no-sort "--delimiter=`t" --with-nth=2.. $queryArg
+        $selected = _goatty_fzf_invoke -Arguments @('--scheme=history', '--no-sort', "--delimiter=`t", '--with-nth=2..', "--query=$line") -InputLines $items
         if (-not [string]::IsNullOrEmpty($selected)) {
             $first = @($selected)[0]
             $tabIdx = $first.IndexOf("`t")
@@ -118,7 +117,7 @@ if ($global:_goatty_psreadline) {
         $fzfArgs.Add('-m')
         if ($cfg.previews -and (-not [string]::IsNullOrEmpty($cfg.bat))) {
             $theme = if ([string]::IsNullOrEmpty($env:BAT_THEME)) { 'ansi' } else { $env:BAT_THEME }
-            $fzfArgs.Add((_goatty_ps_native_arg "--preview=`"$($cfg.bat)`" --color=always --style=numbers --line-range=:200 --theme=$theme -- {}"))
+            $fzfArgs.Add("--preview=`"$($cfg.bat)`" --color=always --style=numbers --line-range=:200 --theme=$theme -- {}")
         }
         $selected = $null
         if (-not [string]::IsNullOrEmpty($cfg.fd)) {
@@ -130,12 +129,13 @@ if ($global:_goatty_psreadline) {
             $fdArgs.Add('.git')
             $fdArgs.Add('--type')
             $fdArgs.Add('f')
-            $selected = & $cfg.fd @fdArgs 2>$null | & fzf @fzfArgs
+            $files = @(& $cfg.fd @fdArgs 2>$null)
+            $selected = _goatty_fzf_invoke -Arguments $fzfArgs -InputLines $files
         } else {
             $walk = if ($cfg.hidden) { 'file,follow,hidden' } else { 'file,follow' }
             $fzfArgs.Add("--walker=$walk")
             $fzfArgs.Add('--walker-skip=.git')
-            $selected = & fzf @fzfArgs
+            $selected = _goatty_fzf_invoke -Arguments $fzfArgs
         }
         if ($selected) {
             $quoted = @($selected | Where-Object { -not [string]::IsNullOrEmpty($_) } | ForEach-Object {
@@ -156,7 +156,7 @@ if ($global:_goatty_psreadline) {
         $cfg = $global:_goatty_fzf_cfg
         $fzfArgs = New-Object System.Collections.Generic.List[string]
         if ($cfg.previews -and (-not [string]::IsNullOrEmpty($cfg.eza))) {
-            $fzfArgs.Add((_goatty_ps_native_arg "--preview=`"$($cfg.eza)`" -1 --icons=always --color=always --group-directories-first -- {}"))
+            $fzfArgs.Add("--preview=`"$($cfg.eza)`" -1 --icons=always --color=always --group-directories-first -- {}")
         }
         $selected = $null
         if (-not [string]::IsNullOrEmpty($cfg.fd)) {
@@ -168,12 +168,13 @@ if ($global:_goatty_psreadline) {
             $fdArgs.Add('.git')
             $fdArgs.Add('--type')
             $fdArgs.Add('d')
-            $selected = & $cfg.fd @fdArgs 2>$null | & fzf @fzfArgs
+            $files = @(& $cfg.fd @fdArgs 2>$null)
+            $selected = _goatty_fzf_invoke -Arguments $fzfArgs -InputLines $files
         } else {
             $walk = if ($cfg.hidden) { 'dir,follow,hidden' } else { 'dir,follow' }
             $fzfArgs.Add("--walker=$walk")
             $fzfArgs.Add('--walker-skip=.git')
-            $selected = & fzf @fzfArgs
+            $selected = _goatty_fzf_invoke -Arguments $fzfArgs
         }
         if (-not [string]::IsNullOrEmpty($selected)) {
             $dir = @($selected)[0]

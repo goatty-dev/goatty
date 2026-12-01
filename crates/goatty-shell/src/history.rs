@@ -330,6 +330,7 @@ fn align_plugins(a: &mut Value, b: &mut Value) {
                 e.entry("enabled").or_insert(Value::Bool(true));
                 e.entry("settings").or_insert_with(|| Value::Object(Map::new()));
                 e.entry("disabled_aliases").or_insert_with(|| Value::Array(Vec::new()));
+                e.entry("disabled_expansions").or_insert_with(|| Value::Array(Vec::new()));
             }
         }
     }

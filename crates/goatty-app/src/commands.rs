@@ -797,17 +797,21 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
     }
 }
 
-/// `goatty sync [HOST…]`: exchange the shared shell config (#313) between
-/// this computer's goattyd and each host's, the way connecting does, and
-/// record the choices given (`--join [--keep]`, `--separate`, `--trust`).
+/// `goatty sync [HOST…]`: discover and exchange the shared shell config
+/// (#313, #382) between this computer's goattyd and each host's, and record
+/// explicit choices (`--join [--keep]`, `--separate`, `--trust`). Undecided
+/// and separate hosts are inspected read-only until opted in.
 pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: Vec<String>) -> Result<()> {
+    use std::collections::BTreeSet;
+
     use goatty_config::shared::{self, Signer};
     use goatty_config::{HostSettings, store};
-    use goatty_shell::shared as host_shared;
+    use goatty_shell::shared::{self as host_shared, PeerAccess};
 
     use crate::settings_window::HostLink;
 
     let me = crate::shared_sync::this_device()?;
+    let me_id = me.device();
     let local = match Connection::open_once(Endpoint::Local, CLIENT, None) {
         Ok(c) if c.shares_config() => HostLink::Daemon(c),
         Ok(_) => anyhow::bail!("this computer's goattyd is older than the shared shell config: restart it (`goattyd restart`)"),
@@ -820,36 +824,124 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
         anyhow::ensure!(c.shares_config(), "{h}: its goattyd is older than the shared shell config; update it with `goatty --ssh {h}`");
         links.push(HostLink::Daemon(c));
     }
-    let run = |extra: Vec<shared::Entry>| {
-        let refs: Vec<&dyn host_shared::Peer> = links.iter().map(|l| l as &dyn host_shared::Peer).collect();
-        host_shared::exchange(&refs, &me, extra)
-    };
-    let mut x = run(Vec::new());
-    // This computer seeds the shared config the first time, before any
-    // join is decided against the document.
-    if x.statuses[0].as_ref().is_some_and(|s| s.member.is_none()) {
-        x = run(crate::shared_sync::seed_entries_for(&links[0], &me, &me.device())?);
-    }
-    let mut extra = Vec::new();
-    let local_trust = x.trust_of(0);
     for d in &trust {
         anyhow::ensure!(shared::is_device_id(d), "{d:?} isn't a device id (64 hex digits; see `goattyd sync status`)");
-        extra.extend(host_shared::trust_entries(&x.doc, d, true, &me));
     }
-    if join || separate {
-        for (i, h) in hosts.iter().enumerate() {
-            let Some(st) = x.statuses[i + 1].clone() else { continue };
-            if separate {
-                extra.extend(host_shared::leave_entries(&x.doc, &st.host, h, &me));
-            } else {
+
+    // Pass 1: strictly read-only inspection (never sends Trust or Push).
+    let refs: Vec<&dyn host_shared::Peer> = links.iter().map(|l| l as &dyn host_shared::Peer).collect();
+    let mut x = host_shared::inspect(&refs);
+    let local_was_member = x.statuses[0].as_ref().is_some_and(|s| s.member == Some(true));
+    let mut extra = Vec::new();
+    let mut explicit_trust: BTreeSet<String> = BTreeSet::new();
+    let mut explicit_push: BTreeSet<String> = BTreeSet::new();
+
+    if !local_was_member {
+        if !trust.is_empty() {
+            // Adopt an existing shared config by trusting the named devices (never seed defaults).
+            // Only member hosts whose group trusts a named signer are written to; members of
+            // any other group stay read-only.
+            let mut remote_trust = shared::Trust::default();
+            // A host's group is identified by which of the named signers it trusts.
+            let mut groups: Vec<BTreeSet<&String>> = Vec::new();
+            for (i, st) in x.statuses.iter().enumerate().skip(1) {
+                let Some(s) = st.as_ref().filter(|s| s.member == Some(true)) else { continue };
+                let t = x.trust_of(i);
+                let hit: BTreeSet<&String> = trust.iter().filter(|d| t.contains(d)).collect();
+                if hit.is_empty() {
+                    continue;
+                }
+                if !groups.contains(&hit) {
+                    groups.push(hit);
+                }
+                remote_trust.devices.extend(t.devices);
+                explicit_trust.insert(s.host.clone());
+            }
+            anyhow::ensure!(
+                !explicit_trust.is_empty(),
+                "none of the connected hosts follows a shared config signed by the given --trust device(s); see the signers `goatty sync HOST` lists"
+            );
+            anyhow::ensure!(
+                groups.len() == 1,
+                "the given --trust device(s) match hosts in different shared configs; name one host (or one group's signer) to adopt"
+            );
+            let own = if keep { Some(store::parse::<HostSettings>(&links[0].get()?.json).value) } else { None };
+            extra.extend(host_shared::adopt_shared_entries(&x.doc, &remote_trust, &trust, &me_id, &me.name, own.as_ref(), &me));
+        } else if join {
+            let remote_has_shared = x.statuses.iter().skip(1).any(|st| st.as_ref().is_some_and(|s| s.member == Some(true)));
+            anyhow::ensure!(
+                !remote_has_shared,
+                "a connected host already follows a shared config; pass `--trust <device>` to adopt it without overwriting"
+            );
+            extra.extend(crate::shared_sync::seed_entries_for(&links[0], &me, &me_id)?);
+            let mut seed_doc = x.doc.clone();
+            seed_doc.merge(extra.clone());
+            let local_trust = seed_doc.trust(&[me_id.clone()].into());
+            for (i, h) in hosts.iter().enumerate() {
+                let Some(st) = x.statuses[i + 1].clone() else { continue };
                 let own = if keep { Some(store::parse::<HostSettings>(&links[i + 1].get()?.json).value) } else { None };
-                extra.extend(host_shared::join_entries(&x.doc, &local_trust, &st.host, h, own.as_ref(), &me));
+                extra.extend(host_shared::join_entries(&seed_doc, &local_trust, &st.host, h, own.as_ref(), &me));
+                explicit_trust.insert(st.host);
+            }
+        }
+    } else {
+        let local_trust = x.trust_of(0);
+        for d in &trust {
+            extra.extend(host_shared::trust_entries(&x.doc, &local_trust, d, true, &me));
+        }
+        if join || separate {
+            for (i, h) in hosts.iter().enumerate() {
+                let Some(st) = x.statuses[i + 1].clone() else { continue };
+                if separate {
+                    extra.extend(host_shared::leave_entries(&x.doc, &local_trust, &st.host, h, &me));
+                    if st.member == Some(true) {
+                        explicit_push.insert(st.host);
+                    }
+                } else {
+                    let own = if keep { Some(store::parse::<HostSettings>(&links[i + 1].get()?.json).value) } else { None };
+                    extra.extend(host_shared::join_entries(&x.doc, &local_trust, &st.host, h, own.as_ref(), &me));
+                    explicit_trust.insert(st.host);
+                }
             }
         }
     }
-    if !extra.is_empty() {
-        x = run(extra);
+
+    if local_was_member || !extra.is_empty() {
+        x.doc.merge(extra);
+        let mut local_roots: BTreeSet<String> = x.statuses[0].as_ref().map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+        if !local_was_member {
+            local_roots.insert(me_id.clone());
+        }
+        let local_trust = x.doc.trust(&local_roots);
+        let local_is_member = x.doc.member(&me_id, &local_trust) == Some(true);
+        let mut access: Vec<(&dyn host_shared::Peer, PeerAccess)> = Vec::with_capacity(links.len());
+        for (i, link) in links.iter().enumerate() {
+            let Some(st) = x.statuses[i].as_ref() else {
+                access.push((link as &dyn host_shared::Peer, PeerAccess::ReadOnly));
+                continue;
+            };
+            let a = if i == 0 || explicit_trust.contains(&st.host) {
+                if st.roots.contains(&me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
+            } else if explicit_push.contains(&st.host) {
+                PeerAccess::Sync
+            } else if local_is_member && st.member == Some(true) && x.doc.member(&st.host, &local_trust) == Some(true) {
+                // Automatic sync only reaches hosts that report membership themselves.
+                if st.trusted.contains(&me_id) {
+                    PeerAccess::Sync
+                } else if st.trusted.iter().any(|d| local_trust.contains(d)) {
+                    PeerAccess::TrustAndSync
+                } else {
+                    PeerAccess::ReadOnly
+                }
+            } else {
+                PeerAccess::ReadOnly
+            };
+            access.push((link as &dyn host_shared::Peer, a));
+        }
+        host_shared::push_selective(&mut x, &access, &me);
     }
+
+    let local_member_now = x.statuses[0].as_ref().is_some_and(|s| s.member == Some(true));
     let mut failed = false;
     for i in 0..links.len() {
         let label = if i == 0 { "this computer".to_string() } else { hosts[i - 1].clone() };
@@ -859,12 +951,22 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
             continue;
         }
         let Some(st) = &x.statuses[i] else { continue };
-        let follows = match st.member {
-            Some(true) => "follows the shared config",
-            Some(false) => "keeps its own settings",
-            None => "hasn't decided (use --join or --separate)",
+        let follows = if i > 0 && !local_member_now && st.member == Some(true) {
+            "has an existing shared config (pass --trust <device> to adopt)"
+        } else {
+            match st.member {
+                Some(true) => "follows the shared config",
+                Some(false) => "keeps its own settings",
+                None => "not synced (use --join or --separate)",
+            }
         };
         println!("{label}: {follows}; {} change(s) passed on", x.pushed[i]);
+        if i > 0 && !local_member_now && st.member == Some(true) {
+            for r in &st.roots {
+                let name = x.doc.name(r, &x.trust_of(i)).unwrap_or_default();
+                println!("  signer: {} {} (`goatty sync {} --trust {}`)", sanitize_terminal(&name), shared::short_id(r), hosts[i - 1], r);
+            }
+        }
         if let Some(a) = st.last_apply.as_ref().filter(|a| !a.lines.is_empty()) {
             for l in &a.lines {
                 println!("  {}", sanitize_terminal(l));
@@ -873,7 +975,10 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
         for r in &st.needs_review {
             println!("  needs review: {}: {}", r.id, sanitize_terminal(&r.reason));
         }
-        if i == 0 {
+        if st.conflicts > 0 {
+            println!("  {} unresolved setting conflict(s) (review under Settings → Hosts)", st.conflicts);
+        }
+        if i == 0 && local_member_now {
             for u in &st.untrusted {
                 let name = u.name.clone().unwrap_or_default();
                 println!(

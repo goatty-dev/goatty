@@ -97,6 +97,9 @@ pub mod api {
         pub local_changes: Vec<String>,
         /// Shared plugins it couldn't install without another review.
         pub needs_review: Vec<Review>,
+        /// Number of unresolved causal conflicts in the shared config (#382).
+        #[serde(default)]
+        pub conflicts: usize,
         /// The last time it applied the shared config.
         pub last_apply: Option<Applied>,
     }
@@ -305,6 +308,7 @@ impl HostService {
             .map(|(device, entries)| Untrusted { name: doc.name(&device, &trust), device, entries })
             .collect();
         let state = self.shared_state.lock().unwrap_or_else(|e| e.into_inner());
+        let conflicts = doc.conflicts(&trust).len();
         Ok(Status {
             member: doc.member(&host, &trust),
             local_changes: doc.local_changes(&host, &trust),
@@ -316,6 +320,7 @@ impl HostService {
             trusted: trust.devices.into_iter().collect(),
             untrusted,
             needs_review: state.needs_review.clone(),
+            conflicts,
             last_apply: state.last_apply.clone(),
         })
     }
@@ -350,16 +355,35 @@ impl HostService {
         if doc.member(&host, &trust) != Some(true) {
             return Ok(None);
         }
-        let r = self.reconcile_plugins(&doc, &trust);
+        let conflicts = doc.conflicts(&trust);
+        let conflict_keys: BTreeSet<String> = conflicts.iter().map(|c| c.key.clone()).collect();
+        let host_overrides = doc.overrides(&host, &trust);
+        let mut conflicted_settings = BTreeSet::new();
+        let mut conflicted_plugins = BTreeSet::new();
+        for c in &conflicts {
+            match Key::parse(&c.key) {
+                Some(Key::Setting(p)) if !host_overrides.contains_key(&p) => {
+                    conflicted_settings.insert(p);
+                }
+                Some(Key::Override { host: h, path }) if h == host => {
+                    conflicted_settings.insert(path);
+                }
+                Some(Key::Plugin(id)) => {
+                    conflicted_plugins.insert(id);
+                }
+                _ => {}
+            }
+        }
+        let r = self.reconcile_plugins(&doc, &trust, &conflicted_plugins);
         let mut lines = r.lines;
         self.shared_state.lock().unwrap_or_else(|e| e.into_inner()).needs_review = r.review;
 
         let applied_path = self.launcher.dirs().map(crate::Dirs::shared_applied);
         let prev_applied = applied_path.as_deref().and_then(load_applied_state);
-        let (overridden, next_applied) = find_overridden(&doc, &trust, &host, prev_applied.as_ref());
+        let (overridden, next_applied) = find_overridden(&doc, &trust, &host, prev_applied.as_ref(), &conflict_keys);
 
         let current = self.settings().file;
-        let mut resolved = doc.resolve(Some(&host), &trust, &current.value).value;
+        let mut resolved = doc.resolve_preserving(Some(&host), &trust, &current.value, &conflicted_settings).value;
         keep_host_only_plugins(&doc, &trust, &host, &current.value, &mut resolved);
         // An install or uninstall may have built a generation already.
         let mut changed = r.reload;
@@ -417,11 +441,16 @@ impl HostService {
 
     /// Install or update the shared plugins this host's registries vouch
     /// for, and uninstall the ones the shared config removed. Returns what
-    /// happened and what needs a review on this host.
-    fn reconcile_plugins(&self, doc: &SharedDoc, trust: &Trust) -> Reconciled {
+    /// happened and what needs a review on this host. Plugins with an
+    /// unresolved causal conflict are left untouched until resolved.
+    fn reconcile_plugins(&self, doc: &SharedDoc, trust: &Trust, conflicted: &BTreeSet<String>) -> Reconciled {
         let mut out = Reconciled::default();
-        let pins = doc.plugins(trust);
-        let removed = doc.removed_plugins(trust);
+        let mut pins = doc.plugins(trust);
+        let mut removed = doc.removed_plugins(trust);
+        if !conflicted.is_empty() {
+            pins.retain(|id, _| !conflicted.contains(id));
+            removed.retain(|id| !conflicted.contains(id));
+        }
         if pins.is_empty() && removed.is_empty() {
             return out;
         }
@@ -654,6 +683,7 @@ fn find_overridden(
     trust: &Trust,
     host: &str,
     prev: Option<&AppliedState>,
+    conflict_keys: &BTreeSet<String>,
 ) -> (Vec<crate::history::Overridden>, AppliedState) {
     let mut seen = VersionVector::new();
     let mut all_keys = BTreeSet::new();
@@ -705,6 +735,9 @@ fn find_overridden(
 
     let mut out = Vec::new();
     for (key, winner) in deciding {
+        if conflict_keys.contains(&key) {
+            continue;
+        }
         let mut losers: Vec<&Entry> = doc
             .all_for(&key)
             .filter(|e| trust.accepts(e) && e.device != winner.device && e.value() != winner.value())
@@ -862,39 +895,117 @@ impl Exchange {
     }
 }
 
-/// Exchange the shared config between `peers` (and add `extra`, entries
-/// this device just signed): each peer first trusts `me` (the connection
-/// is the user's), then everything is pulled into one document, and each
-/// peer gets what it lacks (and applies it). Blocks: off the UI thread.
-pub fn exchange(peers: &[&dyn Peer], me: &Device, extra: Vec<Entry>) -> Exchange {
-    let mut out = Exchange { statuses: vec![None; peers.len()], pushed: vec![0; peers.len()], ..Exchange::default() };
-    let mut have: Vec<Option<VersionVector>> = vec![None; peers.len()];
-    for (i, p) in peers.iter().enumerate() {
-        let r = p.shared(api::Request::Trust { device: me.device(), name: me.name.clone() }).and_then(|_| status(*p)).and_then(|s| {
-            // Page by page: each pull asks for what's still missing.
-            let mut pulled = SharedDoc::default();
-            for _ in 0..10_000 {
-                let mut have = out.doc.version();
-                for (d, t) in pulled.version() {
-                    let e = have.entry(d).or_default();
-                    *e = (*e).max(t);
+/// How an exchange interacts with one peer (#382).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerAccess {
+    /// Read-only discovery: `Status` and `Pull` only. Never sends `Trust` or `Push`.
+    ReadOnly,
+    /// Pull and push entries without sending `Request::Trust`.
+    Sync,
+    /// Send `Request::Trust` for `me`, pull, and push entries.
+    TrustAndSync,
+}
+
+/// Pull status and entries from one peer (read-only unless `trust` is given).
+fn pull_peer(p: &dyn Peer, trust: Option<&Device>, have_so_far: &SharedDoc) -> Result<(Status, SharedDoc)> {
+    if let Some(me) = trust {
+        p.shared(api::Request::Trust { device: me.device(), name: me.name.clone() })?;
+    }
+    let s = status(p)?;
+    // Page by page: each pull asks for what's still missing.
+    let mut pulled = SharedDoc::default();
+    for _ in 0..10_000 {
+        let mut have = have_so_far.version();
+        for (d, t) in pulled.version() {
+            let e = have.entry(d).or_default();
+            *e = (*e).max(t);
+        }
+        match p.shared(api::Request::Pull { have })? {
+            api::Reply::Entries { entries, more, .. } => {
+                let added = pulled.merge(entries);
+                if !more {
+                    break;
                 }
-                match p.shared(api::Request::Pull { have })? {
-                    api::Reply::Entries { entries, more, .. } => {
-                        let added = pulled.merge(entries);
-                        if !more {
-                            break;
-                        }
-                        if added == 0 {
-                            bail!("{} keeps sending entries this computer already has (or refuses)", p.label());
-                        }
-                    }
-                    other => bail!("unexpected reply {other:?}"),
+                if added == 0 {
+                    bail!("{} keeps sending entries this computer already has (or refuses)", p.label());
                 }
             }
-            Ok((s, pulled))
-        });
-        match r {
+            other => bail!("unexpected reply {other:?}"),
+        }
+    }
+    Ok((s, pulled))
+}
+
+/// Read-only discovery across `peers`: fetches `Status` and pulls entries
+/// without sending `Trust` or `Push` to any peer (#382). Blocks: off the UI thread.
+pub fn inspect(peers: &[&dyn Peer]) -> Exchange {
+    let mut out = Exchange { statuses: vec![None; peers.len()], pushed: vec![0; peers.len()], ..Exchange::default() };
+    for (i, p) in peers.iter().enumerate() {
+        match pull_peer(*p, None, &out.doc) {
+            Ok((s, pulled)) => {
+                out.doc.merge(pulled.entries().cloned());
+                out.statuses[i] = Some(s);
+            }
+            Err(e) => out.errors.push((i, format!("{e:#}"))),
+        }
+    }
+    out
+}
+
+/// Push missing entries from `out.doc` to each peer whose access is not
+/// [`PeerAccess::ReadOnly`], sending `Trust` first where [`PeerAccess::TrustAndSync`].
+/// Blocks: off the UI thread.
+pub fn push_selective(out: &mut Exchange, peers: &[(&dyn Peer, PeerAccess)], me: &Device) {
+    for (i, (p, access)) in peers.iter().enumerate() {
+        if *access == PeerAccess::ReadOnly {
+            continue;
+        }
+        if *access == PeerAccess::TrustAndSync
+            && let Err(e) = p.shared(api::Request::Trust { device: me.device(), name: me.name.clone() })
+        {
+            out.errors.push((i, format!("{e:#}")));
+            continue;
+        }
+        let Some(h) = out.statuses[i].as_ref().map(|s| s.have.clone()) else { continue };
+        let missing = out.doc.newer_than(&h);
+        if missing.is_empty() {
+            // Nothing new, but its last apply failed (or trust just changed): an empty push makes it apply.
+            let retry = out.statuses[i].as_ref().and_then(|s| s.last_apply.as_ref()).is_some_and(|a| !a.ok);
+            if retry || *access == PeerAccess::TrustAndSync {
+                match p.shared(api::Request::Push { entries: Vec::new() }) {
+                    Ok(api::Reply::Status(s)) => out.statuses[i] = Some(*s),
+                    Ok(other) => out.errors.push((i, format!("unexpected reply {other:?}"))),
+                    Err(e) => out.errors.push((i, format!("{e:#}"))),
+                }
+            }
+            continue;
+        }
+        out.pushed[i] = missing.len();
+        for chunk in shared::pages(missing, api::PAGE_BYTES) {
+            match p.shared(api::Request::Push { entries: chunk }) {
+                Ok(api::Reply::Status(s)) => out.statuses[i] = Some(*s),
+                Ok(other) => {
+                    out.errors.push((i, format!("unexpected reply {other:?}")));
+                    break;
+                }
+                Err(e) => {
+                    out.errors.push((i, format!("{e:#}")));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Exchange the shared config between `peers` with explicit per-peer access
+/// ([`PeerAccess`]), merging `extra` into the document before pushing to
+/// non-read-only peers (#382). Blocks: off the UI thread.
+pub fn exchange_with(peers: &[(&dyn Peer, PeerAccess)], me: &Device, extra: Vec<Entry>) -> Exchange {
+    let mut out = Exchange { statuses: vec![None; peers.len()], pushed: vec![0; peers.len()], ..Exchange::default() };
+    let mut have: Vec<Option<VersionVector>> = vec![None; peers.len()];
+    for (i, (p, access)) in peers.iter().enumerate() {
+        let trust = (*access == PeerAccess::TrustAndSync).then_some(me);
+        match pull_peer(*p, trust, &out.doc) {
             Ok((s, pulled)) => {
                 out.doc.merge(pulled.entries().cloned());
                 have[i] = Some(s.have.clone());
@@ -904,7 +1015,10 @@ pub fn exchange(peers: &[&dyn Peer], me: &Device, extra: Vec<Entry>) -> Exchange
         }
     }
     out.doc.merge(extra);
-    for (i, p) in peers.iter().enumerate() {
+    for (i, (p, access)) in peers.iter().enumerate() {
+        if *access == PeerAccess::ReadOnly {
+            continue;
+        }
         let Some(h) = &have[i] else { continue };
         let missing = out.doc.newer_than(h);
         if missing.is_empty() {
@@ -936,15 +1050,24 @@ pub fn exchange(peers: &[&dyn Peer], me: &Device, extra: Vec<Entry>) -> Exchange
     out
 }
 
+/// Exchange the shared config between `peers` (and add `extra`, entries
+/// this device just signed): each peer trusts `me`, everything is pulled
+/// into one document, and each peer gets what it lacks (and applies it).
+/// Blocks: off the UI thread.
+pub fn exchange(peers: &[&dyn Peer], me: &Device, extra: Vec<Entry>) -> Exchange {
+    let with_access: Vec<(&dyn Peer, PeerAccess)> = peers.iter().map(|&p| (p, PeerAccess::TrustAndSync)).collect();
+    exchange_with(&with_access, me, extra)
+}
+
 // ---- Decisions a GUI (or `goatty sync`) signs ----------------------------------------------
 
 /// Host `host` follows the shared config from now on, named `name`. With
 /// `own` (its settings so far) its differences are kept as its overrides.
 pub fn join_entries(doc: &SharedDoc, trust: &Trust, host: &str, name: &str, own: Option<&HostSettings>, me: &Device) -> Vec<Entry> {
     let hlc = doc.next_hlc();
-    let mut out = vec![Entry::new(&Key::Member(host.to_owned()), Some(true.into()), hlc, me)];
+    let mut out = vec![doc.sign_entry(&Key::Member(host.to_owned()), Some(true.into()), hlc, trust, me)];
     if !name.is_empty() {
-        out.push(Entry::new(&Key::Name(host.to_owned()), Some(name.into()), shared::bump(hlc, 1), me));
+        out.push(doc.sign_entry(&Key::Name(host.to_owned()), Some(name.into()), shared::bump(hlc, 1), trust, me));
     }
     if let Some(own) = own {
         out.extend(shared::keep_as_overrides(doc, trust, host, own, shared::bump(hlc, 2), me));
@@ -953,40 +1076,123 @@ pub fn join_entries(doc: &SharedDoc, trust: &Trust, host: &str, name: &str, own:
 }
 
 /// Host `host` keeps its own settings ("Keep separate").
-pub fn leave_entries(doc: &SharedDoc, host: &str, name: &str, me: &Device) -> Vec<Entry> {
+pub fn leave_entries(doc: &SharedDoc, trust: &Trust, host: &str, name: &str, me: &Device) -> Vec<Entry> {
     let hlc = doc.next_hlc();
-    let mut out = vec![Entry::new(&Key::Member(host.to_owned()), Some(false.into()), hlc, me)];
+    let mut out = vec![doc.sign_entry(&Key::Member(host.to_owned()), Some(false.into()), hlc, trust, me)];
     if !name.is_empty() {
-        out.push(Entry::new(&Key::Name(host.to_owned()), Some(name.into()), shared::bump(hlc, 1), me));
+        out.push(doc.sign_entry(&Key::Name(host.to_owned()), Some(name.into()), shared::bump(hlc, 1), trust, me));
     }
     out
 }
 
-/// Seed an empty shared config from this machine (the first run with
-/// #313): its shared settings and registry plugins, this machine as a
-/// member, and this device as trusted (so other machines that trust a
-/// device vouching for it pick that up).
-///
-/// `hlc` is when those settings were made (the settings file's time), so
-/// that between two computers that both had a setup, the newer change to
-/// a setting wins, not the one that happened to seed later.
+/// Seed an empty shared config from one machine's settings and registry
+/// plugins: its shared settings and registry plugins, this machine as a
+/// member, and this device as trusted.
 pub fn seed_entries(settings: &HostSettings, pins: &BTreeMap<String, PluginPin>, host: &str, me: &Device, hlc: Hlc) -> Vec<Entry> {
+    seed_for_hosts(settings, pins, &[(host, me.name.as_str())], me, hlc)
+}
+
+/// Seed a brand-new shared config from `settings` and `pins`, marking every
+/// `(host_id, name)` in `hosts` as a member (#382). Used when neither
+/// machine has a shared config yet and the user chooses which side to sync from.
+pub fn seed_for_hosts(
+    settings: &HostSettings,
+    pins: &BTreeMap<String, PluginPin>,
+    hosts: &[(&str, &str)],
+    me: &Device,
+    hlc: Hlc,
+) -> Vec<Entry> {
     let mut out = shared::seed_entries(settings, hlc, me);
     let mut t = shared::bump(hlc, out.len());
     for (id, pin) in pins {
-        out.push(Entry::new(&Key::Plugin(id.clone()), Some(serde_json::to_value(pin).expect("pin")), t, me));
+        out.push(Entry::new_with_parents(&Key::Plugin(id.clone()), Some(serde_json::to_value(pin).expect("pin")), t, Vec::new(), me));
         t = shared::bump(t, 1);
     }
-    out.push(Entry::new(&Key::Member(host.to_owned()), Some(true.into()), t, me));
-    out.push(Entry::new(&Key::Name(host.to_owned()), Some(me.name.clone().into()), shared::bump(t, 1), me));
-    out.push(Entry::new(&Key::Trust(me.device()), Some(true.into()), shared::bump(t, 2), me));
+    for &(host, name) in hosts {
+        out.push(Entry::new_with_parents(&Key::Member(host.to_owned()), Some(true.into()), t, Vec::new(), me));
+        t = shared::bump(t, 1);
+        if !name.is_empty() {
+            out.push(Entry::new_with_parents(&Key::Name(host.to_owned()), Some(name.into()), t, Vec::new(), me));
+            t = shared::bump(t, 1);
+        }
+    }
+    out.push(Entry::new_with_parents(&Key::Trust(me.device()), Some(true.into()), t, Vec::new(), me));
     out
+}
+
+/// Adopt an existing shared config onto this client (`local_host`) without
+/// seeding defaults (#382): trusts every active signer in `signers`, marks
+/// `local_host` as a member, and optionally keeps `local_own` differences
+/// as `host/<local_host>/...` overrides.
+pub fn adopt_shared_entries(
+    doc: &SharedDoc,
+    remote_trust: &Trust,
+    signers: &[String],
+    local_host: &str,
+    local_name: &str,
+    local_own: Option<&HostSettings>,
+    me: &Device,
+) -> Vec<Entry> {
+    let mut t = doc.next_hlc();
+    let mut out = Vec::new();
+    let me_id = me.device();
+    let mut adopted_trust = remote_trust.clone();
+    adopted_trust.devices.insert(me_id.clone());
+    for d in signers {
+        if d != &me_id {
+            adopted_trust.devices.insert(d.clone());
+            out.push(doc.sign_entry(&Key::Trust(d.clone()), Some(true.into()), t, &adopted_trust, me));
+            t = shared::bump(t, 1);
+        }
+    }
+    out.push(doc.sign_entry(&Key::Trust(me_id), Some(true.into()), t, &adopted_trust, me));
+    t = shared::bump(t, 1);
+    out.push(doc.sign_entry(&Key::Member(local_host.to_owned()), Some(true.into()), t, &adopted_trust, me));
+    t = shared::bump(t, 1);
+    if !local_name.is_empty() {
+        out.push(doc.sign_entry(&Key::Name(local_host.to_owned()), Some(local_name.into()), t, &adopted_trust, me));
+        t = shared::bump(t, 1);
+    }
+    if let Some(own) = local_own {
+        out.extend(shared::keep_as_overrides(doc, &adopted_trust, local_host, own, t, me));
+    }
+    out
+}
+
+/// Resolve a causal conflict by signing a new entry with `keep.value()` that
+/// supersedes all conflicting parents (#382). With `override_host = Some((host, other))`
+/// on a `set/<path>` conflict, also records `other`'s value as a per-host override
+/// on `host` so both preferences survive cleanly.
+pub fn resolve_conflict_entries(
+    doc: &SharedDoc,
+    trust: &Trust,
+    conflict: &shared::Conflict,
+    keep: &Entry,
+    override_host: Option<(&str, &Entry)>,
+    me: &Device,
+) -> Result<Vec<Entry>> {
+    let key = Key::parse(&conflict.key).with_context(|| format!("invalid shared key {:?}", conflict.key))?;
+    let mut t = doc.next_hlc();
+    let mut out = vec![doc.sign_entry(&key, keep.value().cloned(), t, trust, me)];
+    t = shared::bump(t, 1);
+    if let (Some((host, other)), Key::Setting(path)) = (override_host, &key)
+        && shared::is_device_id(host)
+        && other.value() != keep.value()
+    {
+        let ov_key = Key::Override { host: host.to_owned(), path: path.clone() };
+        let ov_val = match other.value() {
+            Some(v) => Some(v.clone()),
+            None => Some(shared::default_at(path).unwrap_or(serde_json::Value::Null)),
+        };
+        out.push(doc.sign_entry(&ov_key, ov_val, t, trust, me));
+    }
+    Ok(out)
 }
 
 /// Trust `device` ("Trust laptop"): its changes count wherever this device
 /// is trusted.
-pub fn trust_entries(doc: &SharedDoc, device: &str, trusted: bool, me: &Device) -> Vec<Entry> {
-    vec![Entry::new(&Key::Trust(device.to_owned()), Some(trusted.into()), doc.next_hlc(), me)]
+pub fn trust_entries(doc: &SharedDoc, trust: &Trust, device: &str, trusted: bool, me: &Device) -> Vec<Entry> {
+    vec![doc.sign_entry(&Key::Trust(device.to_owned()), Some(trusted.into()), doc.next_hlc(), trust, me)]
 }
 
 /// Share host `host`'s local changes with every host (`share`), or keep
@@ -1001,11 +1207,11 @@ pub fn adopt_local_changes(doc: &SharedDoc, trust: &Trust, host: &str, share: bo
         let ov = Key::Override { host: host.to_owned(), path: p.clone() };
         if share {
             // An override to null removed the setting there: share the removal.
-            out.push(Entry::new(&Key::Setting(p.clone()), v.clone(), t, me));
+            out.push(doc.sign_entry(&Key::Setting(p.clone()), v.clone(), t, trust, me));
             t = shared::bump(t, 1);
-            out.push(Entry::new(&ov, None, t, me));
+            out.push(doc.sign_entry(&ov, None, t, trust, me));
         } else {
-            out.push(Entry::new(&ov, Some(v.clone().unwrap_or(serde_json::Value::Null)), t, me));
+            out.push(doc.sign_entry(&ov, Some(v.clone().unwrap_or(serde_json::Value::Null)), t, trust, me));
         }
         t = shared::bump(t, 1);
     }
@@ -1013,20 +1219,20 @@ pub fn adopt_local_changes(doc: &SharedDoc, trust: &Trust, host: &str, share: bo
 }
 
 /// A plugin installed (`Some`) or removed (`None`) for every host.
-pub fn plugin_entries(doc: &SharedDoc, id: &str, pin: Option<PluginPin>, me: &Device) -> Vec<Entry> {
-    vec![Entry::new(&Key::Plugin(id.to_owned()), pin.map(|p| serde_json::to_value(p).expect("pin")), doc.next_hlc(), me)]
+pub fn plugin_entries(doc: &SharedDoc, trust: &Trust, id: &str, pin: Option<PluginPin>, me: &Device) -> Vec<Entry> {
+    vec![doc.sign_entry(&Key::Plugin(id.to_owned()), pin.map(|p| serde_json::to_value(p).expect("pin")), doc.next_hlc(), trust, me)]
 }
 
 /// Sign an overridden value from the generation history again as a new
 /// shared entry, so it wins again (#323).
-pub fn restore_overridden_entry(doc: &SharedDoc, item: &crate::history::Overridden, me: &Device) -> Result<Entry> {
+pub fn restore_overridden_entry(doc: &SharedDoc, trust: &Trust, item: &crate::history::Overridden, me: &Device) -> Result<Entry> {
     let key = Key::parse(&item.key).with_context(|| format!("invalid shared key {:?}", item.key))?;
     match &key {
         Key::Setting(p) | Key::Override { path: p, .. } if HostSettings::scope(p) == shared::Scope::Shared => {}
         Key::Plugin(_) => {}
         _ => bail!("can't restore {:?} from the generation history", item.key),
     }
-    Ok(Entry::new(&key, item.value.clone(), doc.next_hlc(), me))
+    Ok(doc.sign_entry(&key, item.value.clone(), doc.next_hlc(), trust, me))
 }
 
 /// The settings `host` would use, and how its own differ from them (for
@@ -1100,15 +1306,15 @@ mod tests {
         let other = device_of(&desktop);
         let desktop_id = other.device();
         // The desktop trusts the laptop (the user said so once).
-        let (ddoc, _, _) = desktop.svc.shared_doc().unwrap();
-        let mut decisions = trust_entries(&ddoc, &me.device(), true, &other);
-        decisions.extend(join_entries(&ddoc, &Trust::default(), &desktop_id, "desktop", None, &other));
+        let (ddoc, _, dtrust) = desktop.svc.shared_doc().unwrap();
+        let mut decisions = trust_entries(&ddoc, &dtrust, &me.device(), true, &other);
+        decisions.extend(join_entries(&ddoc, &dtrust, &desktop_id, "desktop", None, &other));
         exchange(&[&desktop.svc, &server.svc], &other, decisions);
         // Membership signed by the desktop counts on the desktop; the laptop
         // makes it count everywhere once it vouches for the desktop.
-        let (doc, _, _) = desktop.svc.shared_doc().unwrap();
-        let mut v = trust_entries(&doc, &other.device(), true, &me);
-        v.extend(join_entries(&doc, &Trust::default(), &desktop_id, "desktop", None, &me));
+        let (doc, _, trust) = desktop.svc.shared_doc().unwrap();
+        let mut v = trust_entries(&doc, &trust, &other.device(), true, &me);
+        v.extend(join_entries(&doc, &trust, &desktop_id, "desktop", None, &me));
         exchange(&[&laptop.svc, &server.svc], &me, v);
         exchange(&[&desktop.svc, &server.svc], &other, Vec::new());
         let d = desktop.svc.settings().file.value;
@@ -1175,7 +1381,7 @@ mod tests {
         exchange(&[&laptop.svc], &me, seed);
         let x = exchange(&[&laptop.svc, &server.svc], &me, Vec::new());
         let server_id = x.statuses[1].as_ref().unwrap().host.clone();
-        let leave = leave_entries(&x.doc, &server_id, "server", &me);
+        let leave = leave_entries(&x.doc, &x.trust_of(0), &server_id, "server", &me);
         exchange(&[&laptop.svc, &server.svc], &me, leave);
         assert_eq!(server.svc.settings().file.value.history.size, 300);
 
@@ -1284,8 +1490,8 @@ mod tests {
         // Restoring the overridden value signs it as a new shared entry and wins everywhere.
         let gens = crate::history::list(desktop.svc.launcher.dirs().unwrap());
         let lost = gens.iter().flat_map(|g| g.changes.iter().flat_map(|c| c.overridden.iter())).next().unwrap().clone();
-        let (doc, ..) = desktop.svc.shared_doc().unwrap();
-        let restored = restore_overridden_entry(&doc, &lost, &b).unwrap();
+        let (doc, _, trust) = desktop.svc.shared_doc().unwrap();
+        let restored = restore_overridden_entry(&doc, &trust, &lost, &b).unwrap();
         exchange(&[&laptop.svc, &desktop.svc, &server.svc], &b, vec![restored]);
         assert_eq!(laptop.svc.settings().file.value.history.size, 5000);
         assert_eq!(desktop.svc.settings().file.value.history.size, 5000);
@@ -1297,6 +1503,7 @@ mod tests {
         let h = host();
         let me = device_of(&h);
         let doc = SharedDoc::default();
+        let trust = Trust::default();
         let item = |key: &str| crate::history::Overridden {
             key: key.into(),
             value: Some(true.into()),
@@ -1304,11 +1511,106 @@ mod tests {
             device_name: None,
             hlc: Hlc { ms: 1, n: 0 },
         };
-        assert!(restore_overridden_entry(&doc, &item(&format!("trust/{}", me.device())), &me).is_err());
-        assert!(restore_overridden_entry(&doc, &item(&format!("member/{}", me.device())), &me).is_err());
-        assert!(restore_overridden_entry(&doc, &item("set/shell.program"), &me).is_err());
-        assert!(restore_overridden_entry(&doc, &item("set/history.size"), &me).is_ok());
-        assert!(restore_overridden_entry(&doc, &item(&format!("host/{}/history.size", me.device())), &me).is_ok());
-        assert!(restore_overridden_entry(&doc, &item("plugin/eza"), &me).is_ok());
+        assert!(restore_overridden_entry(&doc, &trust, &item(&format!("trust/{}", me.device())), &me).is_err());
+        assert!(restore_overridden_entry(&doc, &trust, &item(&format!("member/{}", me.device())), &me).is_err());
+        assert!(restore_overridden_entry(&doc, &trust, &item("set/shell.program"), &me).is_err());
+        assert!(restore_overridden_entry(&doc, &trust, &item("set/history.size"), &me).is_ok());
+        assert!(restore_overridden_entry(&doc, &trust, &item(&format!("host/{}/history.size", me.device())), &me).is_ok());
+        assert!(restore_overridden_entry(&doc, &trust, &item("plugin/eza"), &me).is_ok());
+    }
+
+    #[test]
+    fn read_only_inspect_never_trusts_or_pushes_and_new_client_adopts_cleanly() {
+        // Laptop A sets up a shared config and syncs it to Server S.
+        let (laptop_a, server, laptop_b) = (host(), host(), host());
+        let (a, b) = (device_of(&laptop_a), device_of(&laptop_b));
+        let (a_id, s_id, b_id) = (a.device(), device_of(&server).device(), b.device());
+
+        laptop_a
+            .svc
+            .edit(|h| {
+                h.history.size = 5000;
+                h.aliases.insert("gs".into(), goatty_config::UserAlias { command: "git status".into(), ..Default::default() });
+            })
+            .unwrap();
+        let mut seed = seed_entries(&laptop_a.svc.settings().file.value, &BTreeMap::new(), &a_id, &a, Hlc { ms: 10, n: 0 });
+        seed.push(Entry::new_with_parents(&Key::Name(a_id.clone()), Some("laptop-a".into()), Hlc { ms: 11, n: 0 }, vec![], &a));
+        exchange(&[&laptop_a.svc, &server.svc], &a, seed);
+        let (doc, _, trust) = laptop_a.svc.shared_doc().unwrap();
+        let join_s = join_entries(&doc, &trust, &s_id, "server", None, &a);
+        exchange(&[&laptop_a.svc, &server.svc], &a, join_s);
+        assert_eq!(server.svc.settings().file.value.history.size, 5000);
+
+        // Fresh Laptop B (even with a newer local edit!) connects to Server S while A is offline.
+        laptop_b.svc.edit(|h| h.history.size = 999).unwrap();
+        let disc = inspect(&[&laptop_b.svc, &server.svc]);
+        assert!(disc.errors.is_empty());
+        assert_eq!(disc.pushed, [0, 0]);
+        // Server S must NOT trust B yet, and S's settings must be untouched.
+        let s_st = status(&server.svc).unwrap();
+        assert!(!s_st.roots.contains(&b_id), "inspect must not send Trust to S");
+        assert_eq!(server.svc.settings().file.value.history.size, 5000);
+        // Laptop B's local daemon is still undecided.
+        assert_eq!(status(&laptop_b.svc).unwrap().member, None);
+
+        // User chooses "Use shared config" (replace local) on B.
+        let s_trust = disc.trust_of(1);
+        let adopt = adopt_shared_entries(&disc.doc, &s_trust, std::slice::from_ref(&a_id), &b_id, "laptop-b", None, &b);
+        let x = exchange_with(&[(&laptop_b.svc, PeerAccess::TrustAndSync), (&server.svc, PeerAccess::TrustAndSync)], &b, adopt);
+        assert!(x.errors.is_empty());
+        // Laptop B now has A's exact shared config with ZERO conflicts and ZERO overwrites on S!
+        assert_eq!(laptop_b.svc.settings().file.value.history.size, 5000);
+        assert!(laptop_b.svc.settings().file.value.aliases.contains_key("gs"));
+        assert_eq!(server.svc.settings().file.value.history.size, 5000);
+        let (b_doc, _, b_trust) = laptop_b.svc.shared_doc().unwrap();
+        assert!(b_doc.conflicts(&b_trust).is_empty(), "adopting produces zero conflicts");
+    }
+
+    #[test]
+    fn causal_conflicts_preserve_host_values_until_resolved() {
+        let (laptop, desktop, server) = (host(), host(), host());
+        let (a, b) = (device_of(&laptop), device_of(&desktop));
+        let (a_id, b_id, s_id) = (a.device(), b.device(), device_of(&server).device());
+
+        let mut init = seed_entries(&HostSettings::default(), &BTreeMap::new(), &a_id, &a, Hlc { ms: 1, n: 0 });
+        init.push(Entry::new_with_parents(&Key::Name(a_id.clone()), Some("laptop".into()), Hlc { ms: 2, n: 0 }, vec![], &a));
+        init.push(Entry::new_with_parents(&Key::Trust(b_id.clone()), Some(true.into()), Hlc { ms: 3, n: 0 }, vec![], &a));
+        init.push(Entry::new_with_parents(&Key::Member(b_id.clone()), Some(true.into()), Hlc { ms: 4, n: 0 }, vec![], &a));
+        init.push(Entry::new_with_parents(&Key::Name(b_id.clone()), Some("desktop".into()), Hlc { ms: 5, n: 0 }, vec![], &a));
+        init.push(Entry::new_with_parents(&Key::Member(s_id.clone()), Some(true.into()), Hlc { ms: 6, n: 0 }, vec![], &a));
+        exchange(&[&laptop.svc, &desktop.svc, &server.svc], &a, init);
+        exchange(&[&desktop.svc], &b, Vec::new());
+
+        // Offline concurrent causal edits: laptop sets 5000, desktop sets 8000.
+        let (doc_a, _, trust_a) = laptop.svc.shared_doc().unwrap();
+        let a_edit = vec![doc_a.sign_entry(&Key::Setting("history.size".into()), Some(5000.into()), Hlc { ms: 100, n: 0 }, &trust_a, &a)];
+        exchange(&[&laptop.svc], &a, a_edit);
+        assert_eq!(laptop.svc.settings().file.value.history.size, 5000);
+
+        let (doc_b, _, trust_b) = desktop.svc.shared_doc().unwrap();
+        let b_edit = vec![doc_b.sign_entry(&Key::Setting("history.size".into()), Some(8000.into()), Hlc { ms: 105, n: 0 }, &trust_b, &b)];
+        exchange(&[&desktop.svc], &b, b_edit);
+        assert_eq!(desktop.svc.settings().file.value.history.size, 8000);
+
+        // Exchange: conflict detected, neither laptop nor desktop is silently overwritten!
+        exchange(&[&laptop.svc, &desktop.svc, &server.svc], &a, Vec::new());
+        assert_eq!(laptop.svc.settings().file.value.history.size, 5000, "laptop keeps its value while conflicted");
+        assert_eq!(desktop.svc.settings().file.value.history.size, 8000, "desktop keeps its value while conflicted");
+        assert_eq!(status(&laptop.svc).unwrap().conflicts, 1);
+
+        // Resolve: 5000 shared, 8000 only on desktop!
+        let (doc, _, trust) = laptop.svc.shared_doc().unwrap();
+        let conflicts = doc.conflicts(&trust);
+        assert_eq!(conflicts.len(), 1);
+        let a_entry = conflicts[0].entries.iter().find(|e| e.device == a_id).unwrap();
+        let b_entry = conflicts[0].entries.iter().find(|e| e.device == b_id).unwrap();
+        let res = resolve_conflict_entries(&doc, &trust, &conflicts[0], a_entry, Some((&b_id, b_entry)), &a).unwrap();
+        exchange(&[&laptop.svc, &desktop.svc, &server.svc], &a, res);
+
+        assert_eq!(status(&laptop.svc).unwrap().conflicts, 0);
+        assert_eq!(status(&desktop.svc).unwrap().conflicts, 0);
+        assert_eq!(laptop.svc.settings().file.value.history.size, 5000);
+        assert_eq!(server.svc.settings().file.value.history.size, 5000);
+        assert_eq!(desktop.svc.settings().file.value.history.size, 8000);
     }
 }

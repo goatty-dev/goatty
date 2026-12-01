@@ -42,6 +42,8 @@ pub mod completions;
 pub mod dirs;
 pub mod doctor;
 pub mod everywhere;
+pub mod expansion_cmd;
+pub mod expansions;
 pub mod fonts;
 pub mod generation;
 pub mod history;

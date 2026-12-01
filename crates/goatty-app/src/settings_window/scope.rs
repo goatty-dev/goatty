@@ -48,9 +48,9 @@ impl SettingsWindow {
         }
     }
 
-    /// Choose the scope the first time the shared config is known: the
-    /// active tab's host when it doesn't follow it, else All synced hosts
-    /// (a toast about one host opens on it: [`super::open_for_host`]).
+    /// Choose the scope the first time the shared config is known: never open
+    /// on an empty `All synced hosts` when `This computer` isn't a member
+    /// (#382); otherwise All synced hosts when the active tab's host follows.
     pub(super) fn pick_scope(&mut self, cx: &mut Context<'_, Self>) {
         // A plugin request in flight decides on the scope it started in.
         if self.scope.is_some() || self.draft.is_some() || self.plugins.is_loading() {
@@ -58,9 +58,46 @@ impl SettingsWindow {
         }
         let Some(link_id) = self.link_host_id(cx) else { return };
         let Some(state) = shared_sync::state(cx) else { return };
-        let follows = state.member(&link_id) == Some(true);
+        let follows = state.is_local_member() && state.member(&link_id) == Some(true);
         self.scope = Some(if follows { Scope::All } else { Scope::Host(link_id) });
         self.reload_scope(cx);
+    }
+
+    /// Reconcile the current scope when `Shared` state changes (e.g. local
+    /// membership turned off while viewing `All synced hosts`).
+    pub(super) fn reconcile_scope(&mut self, cx: &mut Context<'_, Self>) {
+        if self.draft.is_some() || self.busy || self.plugins.is_loading() {
+            return;
+        }
+        if self.scope.is_none() {
+            self.pick_scope(cx);
+            return;
+        }
+        if self.leave_unavailable_scope(cx) {
+            return;
+        }
+        if self.page.is_host() {
+            self.reload_scope(cx);
+        }
+    }
+
+    /// Leave `All synced hosts` once `This computer` no longer follows the
+    /// shared config (the picker doesn't offer it then). Only when nothing
+    /// blocks a scope change: a draft is never retargeted. Called again when
+    /// the blocking state clears (discard, an apply finishing).
+    pub(super) fn leave_unavailable_scope(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.draft.is_some() || self.busy || self.plugins.is_loading() {
+            return false;
+        }
+        if self.scope == Some(Scope::All)
+            && shared_sync::state(cx).is_some_and(|s| !s.is_local_member())
+            && let Some(link_id) = self.link_host_id(cx)
+        {
+            self.scope = Some(Scope::Host(link_id));
+            self.reload_scope(cx);
+            return true;
+        }
+        false
     }
 
     /// Switch the shell pages to `scope` (refused while changes are unapplied).
@@ -132,8 +169,19 @@ impl SettingsWindow {
             Scope::Host(id) => id.clone(),
         };
         let state = shared_sync::state(cx)?;
-        let mut options = vec![opt(ALL.to_owned(), "All synced hosts").desc("The shared config: every host that follows it")];
-        for id in state.listed() {
+        let local_member = state.is_local_member();
+        let listed = state.listed();
+        // When This computer hasn't opted into a shared config and there are
+        // no other hosts to switch to, show the plain host pill instead of an
+        // empty "All synced hosts" picker (#382).
+        if !local_member && listed.len() <= 1 {
+            return None;
+        }
+        let mut options = Vec::new();
+        if local_member {
+            options.push(opt(ALL.to_owned(), "All synced hosts").desc("The shared config: every host that follows it"));
+        }
+        for id in listed {
             let desc = match state.member(&id) {
                 Some(true) => format!("Follows the shared config · {}", state.standing(&id).label()),
                 _ => format!("Keeps its own settings · {}", state.standing(&id).label()),
@@ -145,6 +193,62 @@ impl SettingsWindow {
             let scope = if v == ALL { Scope::All } else { Scope::Host(v) };
             let _ = this.update(cx, |view, cx| view.set_scope(scope, cx));
         }))
+    }
+
+    /// Non-intrusive banner at the top of Shell pages when an unadopted shared
+    /// config was discovered on a connected host, or when active conflicts need
+    /// a choice (#382).
+    pub(super) fn shared_page_banner(&self, ui: crate::ui::style::Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        use crate::ui::controls::{ButtonKind, Tone, banner, button_with};
+        use crate::ui::icons::Icon;
+        use gpui::{IntoElement, ParentElement, Styled};
+
+        if !self.page.is_host() {
+            return None;
+        }
+        let state = shared_sync::state(cx)?;
+        if !state.is_local_member() {
+            let avail = state.available_shared().into_iter().next()?;
+            let signers = avail.signer_names();
+            let desc = if signers.is_empty() || signers == avail.label {
+                format!("{} has a shared shell config. Adopt it or keep this computer separate in Hosts.", avail.label)
+            } else {
+                format!("{} follows a shared shell config (from {signers}). Adopt it or keep separate in Hosts.", avail.label)
+            };
+            let review = button_with(
+                "shell-banner-review-shared",
+                Some(Icon::Server),
+                "Review in Hosts",
+                ButtonKind::Primary,
+                ui,
+                self.act(cx, |v, cx| v.go(Page::Hosts, cx)),
+            );
+            return Some(
+                banner(ui, Tone::Accent, format!("Shared shell config available from {}", avail.label), vec![desc])
+                    .items_center()
+                    .child(review)
+                    .into_any_element(),
+            );
+        }
+        let conflicts = state.conflicts();
+        if !conflicts.is_empty() {
+            let title = if conflicts.len() == 1 {
+                "1 shared setting conflict needs a choice".to_string()
+            } else {
+                format!("{} shared setting conflicts need a choice", conflicts.len())
+            };
+            let desc = "Concurrent edits on different devices kept each host's current value safe until you choose.".to_string();
+            let review = button_with(
+                "shell-banner-review-conflicts",
+                Some(Icon::TriangleAlert),
+                "Review in Hosts",
+                ButtonKind::Primary,
+                ui,
+                self.act(cx, |v, cx| v.go(Page::Hosts, cx)),
+            );
+            return Some(banner(ui, Tone::Warning, title, vec![desc]).items_center().child(review).into_any_element());
+        }
+        None
     }
 
     /// What the scope adds to each row of `page`: who overrides it, or that
@@ -244,6 +348,30 @@ impl SettingsWindow {
         let (Some(base), Some(draft)) = (self.host.as_ref().map(|h| h.loaded.value.clone()), self.draft.clone()) else { return false };
         let Some(state) = shared_sync::state(cx) else { return false };
         let link_id = self.link_host_id(cx);
+        let refuse = |view: &mut Self, why: String, cx: &mut Context<'_, Self>| {
+            // The draft stays, to review or discard.
+            view.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false });
+            cx.notify();
+            true
+        };
+        if scope == Scope::All && !state.is_local_member() {
+            return refuse(
+                self,
+                "This computer no longer follows the shared config, so these changes can't be shared. Discard them, or turn sync back on under Hosts.".into(),
+                cx,
+            );
+        }
+        let stale = self.changed_underneath(&base, &draft, cx);
+        if !stale.is_empty() {
+            return refuse(
+                self,
+                format!(
+                    "Changed on another device while you were editing: {}. Discard to see the new values, then make your change again.",
+                    stale.join(", ")
+                ),
+                cx,
+            );
+        }
         let (entries, machine_json, done) = match &scope {
             Scope::All => (
                 shared_sync::shared_edit(&base, &draft, cx),
@@ -281,6 +409,20 @@ impl SettingsWindow {
         }
         cx.notify();
         true
+    }
+
+    /// The shared keys the draft touches whose value changed in the shared
+    /// config since the draft's view was loaded. Signing over them would
+    /// record the draft as replacing an edit the user never saw.
+    fn changed_underneath(&self, base: &HostSettings, draft: &HostSettings, cx: &App) -> Vec<String> {
+        let Some(now) = self.scoped_view(cx) else { return Vec::new() };
+        let (was, is) = (model::flatten(&model::sparse(base)), model::flatten(&model::sparse(&now.loaded.value)));
+        model::changes(base, draft)
+            .into_iter()
+            .map(|(p, _)| p)
+            .filter(|p| HostSettings::scope(p) != SettingScope::Machine && was.get(p) != is.get(p))
+            .map(|p| model::display_path(&p))
+            .collect()
     }
 
     /// Spread signed entries, then (optionally) apply machine-only values
@@ -358,7 +500,9 @@ impl SettingsWindow {
                                 // Edits wait until the draft is back from the reload.
                                 view.applying = true;
                             }
-                            view.reload_scope(cx);
+                            if !view.leave_unavailable_scope(cx) {
+                                view.reload_scope(cx);
+                            }
                             if let Err(e) = r
                                 && let Some(o) = view.outcome.as_mut()
                             {
@@ -369,7 +513,7 @@ impl SettingsWindow {
                         });
                     })
                     .detach();
-                } else {
+                } else if !view.leave_unavailable_scope(cx) {
                     view.reload_scope(cx);
                 }
                 crate::plugin_commands::refresh(cx);

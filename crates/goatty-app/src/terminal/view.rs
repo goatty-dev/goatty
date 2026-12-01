@@ -396,6 +396,7 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<crate::window_effects::WindowEffects>(|_, cx| cx.notify()).detach();
         window.focus(&focus, cx);
 
         // I/O threads wake us; one notify per frame at most.
@@ -823,7 +824,7 @@ impl TerminalView {
     /// A finished mouse selection goes to the primary selection
     /// (`selection.primary`) and, with `selection.auto_copy`, to the
     /// clipboard: a toast says so, and with `selection.clear_after_copy` the
-    /// text is unselected, as after Ctrl+C.
+    /// text is unselected.
     fn copy_on_select(&mut self, cx: &mut Context<'_, Self>) {
         let sel = cx.global::<AppSettings>().client.selection;
         if !sel.auto_copy && !sel.primary {
@@ -845,7 +846,7 @@ impl TerminalView {
     }
 
     /// The explicit copy action (menu, palette, Ctrl+Shift+C) says what it
-    /// did; Ctrl+C with a selection (`copy_or_interrupt`) stays quiet.
+    /// did, and so does Ctrl+C with a selection (`copy_or_interrupt`).
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<'_, Self>) {
         let toast = match self.session.terminal.selection_text() {
             Some(text) => {
@@ -858,9 +859,19 @@ impl TerminalView {
         toast::show_in(window, cx, toast.key("terminal.copy"));
     }
 
-    fn copy_or_interrupt(&mut self, _: &CopyOrInterrupt, _window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.copy_selection(cx) {
-            self.session.terminal.selection_clear();
+    /// Ctrl+C: with a selection, copy it and say so (#388). The text stays
+    /// selected unless `selection.auto_copy` and `selection.clear_after_copy`
+    /// are both on; typing or clicking unselects it, and then Ctrl+C
+    /// interrupts again.
+    fn copy_or_interrupt(&mut self, _: &CopyOrInterrupt, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(text) = self.session.terminal.selection_text() {
+            let chars = text.chars().count();
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            toast::show_in(window, cx, copied_toast(chars).key("terminal.copy"));
+            let sel = cx.global::<AppSettings>().client.selection;
+            if sel.auto_copy && sel.clear_after_copy {
+                self.session.terminal.selection_clear();
+            }
         } else if let Some(bytes) = encode_key(&Key::Text("c"), Mods { ctrl: true, ..Mods::default() }, self.session.terminal.mode()) {
             self.poke_cursor();
             self.send(&bytes, cx);
@@ -2662,7 +2673,8 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // Only the default background is see-through; colored cells and
         // text stay opaque (the window is transparent, see `Workspace`).
-        let bg = hsla(self.session.terminal.palette().background).opacity(self.opacity);
+        let opacity = if crate::window_effects::WindowEffects::current(cx).supports_opacity() { self.opacity } else { 1.0 };
+        let bg = hsla(self.session.terminal.palette().background).opacity(opacity);
         let focused = self.focus.is_focused(window);
         let hint = self.hovered_target().map(|t| {
             let how = match self.link_click {

@@ -42,17 +42,53 @@ function global:_goatty_on([string]$name) {
     return ($global:_goatty_features -contains $name)
 }
 
-# Escape native executable arguments containing embedded double quotes (or
-# whitespace + trailing backslashes) for Windows PowerShell 5.1 / PowerShell < 7.3
-# legacy argument passing while keeping PowerShell 7.3+ arguments untouched.
-function global:_goatty_ps_native_arg([string]$s) {
-    if ($PSVersionTable.PSVersion.Major -lt 7 -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -lt 3) -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
-        $s = [regex]::Replace($s, '(\\*)"', '$1$1\"')
-        if ($s -match '\s') {
-            $s = [regex]::Replace($s, '(\\+)$', '$1$1')
-        }
+# Quote one argument for a Windows command line (CommandLineToArgvW rules).
+function global:_goatty_win_arg([string]$s) {
+    if ($s.Length -gt 0 -and $s -notmatch '[\s"]') { return $s }
+    $s = [regex]::Replace($s, '(\\*)"', '$1$1\"')
+    $s = [regex]::Replace($s, '(\\+)$', '$1$1')
+    return '"' + $s + '"'
+}
+
+# fzf's path, looked up once (and again while it's missing).
+$global:_goatty_fzf_exe = $null
+function global:_goatty_fzf_path {
+    if (-not $global:_goatty_fzf_exe) {
+        $c = Get-Command -Name 'fzf' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($c -and $c.Source) { $global:_goatty_fzf_exe = $c.Source }
     }
-    return $s
+    return $global:_goatty_fzf_exe
+}
+
+# Run fzf from a PSReadLine key handler and return the lines it prints.
+# Handlers run through ScriptBlock.Invoke, where `& fzf` gets a redirected
+# stderr; fzf on Windows then can't draw inline (--height) and takes the
+# whole screen, hiding the command line. Starting it as a process pipes only
+# stdin and stdout and leaves stderr on the console. Without -InputLines fzf
+# lists files itself (--walker).
+function global:_goatty_fzf_invoke {
+    param([string[]]$Arguments, [string[]]$InputLines)
+    $exe = _goatty_fzf_path
+    if (-not $exe) { return @() }
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $psi = New-Object System.Diagnostics.ProcessStartInfo $exe
+    $psi.Arguments = (@($Arguments | ForEach-Object { _goatty_win_arg $_ }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.RedirectStandardInput = ($null -ne $InputLines)
+    $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if ($null -ne $InputLines) {
+        $bytes = $utf8.GetBytes(($InputLines -join "`n") + "`n")
+        # fzf may exit (Esc) before it has read everything.
+        try { $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length) } catch {}
+        try { $p.StandardInput.Close() } catch {}
+    }
+    $out = $p.StandardOutput.ReadToEnd()
+    $p.WaitForExit()
+    $p.Dispose()
+    return @($out -split "`r?`n" | Where-Object { $_ -ne '' })
 }
 
 # Cache a tool's PowerShell init output under $_goatty_cache\init\<name>-<hash>.ps1,
@@ -165,6 +201,42 @@ function global:_goatty_append_path([string]$dir) {
         $env:PATH = "$env:PATH;$dir"
     }
 }
+
+# --- Imported environment & PATH (shell.import) -----------------------------
+if ($_goatty_import_enabled) {
+    if (-not [string]::IsNullOrEmpty($_goatty_import_file) -and (Test-Path -LiteralPath $_goatty_import_file -PathType Leaf)) {
+        try {
+            . $_goatty_import_file
+            $_goatty_imp_count = 0
+            if ($global:_goatty_imported_vars) {
+                foreach ($_kv in $global:_goatty_imported_vars.GetEnumerator()) {
+                    if ($global:_goatty_import_skip_vars -notcontains $_kv.Key) {
+                        Set-Item -LiteralPath ("Env:" + $_kv.Key) -Value $_kv.Value -ErrorAction SilentlyContinue
+                        $_goatty_imp_count++
+                    }
+                }
+            }
+            if ($global:_goatty_imported_path -and ($global:_goatty_import_skip_vars -notcontains 'PATH')) {
+                foreach ($_d in $global:_goatty_imported_path) {
+                    _goatty_append_path $_d
+                    $_goatty_imp_count++
+                }
+            }
+            if ($_goatty_imp_count -gt 0) {
+                _goatty_ok 'import' $global:_goatty_imported_from
+            } else {
+                $global:_goatty_state['import'] = 'missing'
+            }
+        } catch {
+            $global:_goatty_state['import'] = 'missing'
+        }
+    } else {
+        $global:_goatty_state['import'] = 'missing'
+    }
+} else {
+    $global:_goatty_state['import'] = 'off'
+}
+$global:_goatty_path_marks.Add("imported`t$env:PATH")
 
 foreach ($_d in $_goatty_path) {
     _goatty_append_path $_d
@@ -296,7 +368,7 @@ if ((_goatty_on 'expansions') -and (Test-Path -LiteralPath (Join-Path $_goatty_d
 }
 
 # --- Optional user $PROFILE (shell.powershell.user_profile) -----------------
-if ($_goatty_user_profile -and -not [string]::IsNullOrEmpty($PROFILE) -and (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
+if (-not $global:_goatty_hooked -and $_goatty_user_profile -and -not [string]::IsNullOrEmpty($PROFILE) -and (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
     try {
         $resolvedProfile = (Resolve-Path -LiteralPath $PROFILE).Path
         $resolvedDir = (Resolve-Path -LiteralPath $_goatty_dir).Path

@@ -75,6 +75,9 @@ pub const MAX_KEY_BYTES: usize = 1024;
 /// The largest value one entry may carry, as JSON.
 pub const MAX_VALUE_BYTES: usize = 64 << 10;
 
+/// The most causal parents one entry may list.
+pub const MAX_PARENTS: usize = 64;
+
 /// Maps whose entries are one value each (an alias is replaced as a whole,
 /// not field by field).
 const ATOMIC_MAPS: &[&str] = &["aliases", "snippets", "expansions"];
@@ -233,6 +236,13 @@ impl Signer for KeySigner {
     }
 }
 
+/// A causal reference to a prior entry for the same key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct CausalRef {
+    pub hlc: Hlc,
+    pub device: String,
+}
+
 /// One signed change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -246,35 +256,73 @@ pub struct Entry {
     pub hlc: Hlc,
     /// The device that made it ([`is_device_id`]).
     pub device: String,
+    /// Causal parents: accepted entries for this key observed when this entry
+    /// was signed (sorted and deduplicated). `None` for legacy v1 entries
+    /// without parent tracking; `Some(vec![])` means no prior trusted entry
+    /// existed for this key (#382).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<CausalRef>>,
     /// ed25519 over everything else in the entry (canonical JSON), hex.
     pub sig: String,
 }
 
 impl Entry {
     /// What the signature covers: everything but the signature, canonical.
-    fn message(key: &str, deleted: bool, value: &Value, hlc: Hlc, device: &str) -> Vec<u8> {
-        let doc = Value::Array(vec![
-            Value::from("goatty-shared/1"),
+    fn message(key: &str, deleted: bool, value: &Value, hlc: Hlc, device: &str, parents: Option<&[CausalRef]>) -> Vec<u8> {
+        let mut fields = vec![
+            Value::from(if parents.is_some() { "goatty-shared/2" } else { "goatty-shared/1" }),
             Value::from(key),
             Value::from(deleted),
             value.clone(),
             Value::from(hlc.ms),
             Value::from(hlc.n),
             Value::from(device),
-        ]);
+        ];
+        if let Some(ps) = parents {
+            fields.push(Value::Array(
+                ps.iter()
+                    .map(|p| Value::Array(vec![Value::from(p.hlc.ms), Value::from(p.hlc.n), Value::from(p.device.as_str())]))
+                    .collect(),
+            ));
+        }
+        let doc = Value::Array(fields);
         let mut out = String::new();
         canonical(&doc, &mut out);
         out.into_bytes()
     }
 
-    /// A new entry for `key`: `Some(value)` sets it, `None` deletes it.
+    /// A new legacy entry for `key` (no causal parent tracking): `Some(value)`
+    /// sets it, `None` deletes it.
     pub fn new(key: &Key, value: Option<Value>, hlc: Hlc, signer: &dyn Signer) -> Entry {
         let key = key.to_string();
         let device = signer.device();
         let deleted = value.is_none();
         let value = value.unwrap_or(Value::Null);
-        let sig = signer.sign(&Self::message(&key, deleted, &value, hlc, &device));
-        Entry { key, deleted, value, hlc, device, sig }
+        let sig = signer.sign(&Self::message(&key, deleted, &value, hlc, &device, None));
+        Entry { key, deleted, value, hlc, device, parents: None, sig }
+    }
+
+    /// A new causally tracked entry for `key` that supersedes `parents`.
+    pub fn new_with_parents(key: &Key, value: Option<Value>, hlc: Hlc, mut parents: Vec<CausalRef>, signer: &dyn Signer) -> Entry {
+        parents.retain(|p| is_device_id(&p.device));
+        parents.sort();
+        parents.dedup();
+        if parents.len() > MAX_PARENTS {
+            // Keep the newest parents (largest Hlc, then device id).
+            let drop_n = parents.len() - MAX_PARENTS;
+            parents.drain(..drop_n);
+        }
+        let key = key.to_string();
+        let device = signer.device();
+        let deleted = value.is_none();
+        let value = value.unwrap_or(Value::Null);
+        let sig = signer.sign(&Self::message(&key, deleted, &value, hlc, &device, Some(&parents)));
+        Entry { key, deleted, value, hlc, device, parents: Some(parents), sig }
+    }
+
+    /// Causal reference to this entry.
+    pub fn causal_ref(&self) -> CausalRef {
+        CausalRef { hlc: self.hlc, device: self.device.clone() }
     }
 
     /// The value it sets (`None`: a deletion marker).
@@ -295,13 +343,18 @@ impl Entry {
         {
             return false;
         }
+        if let Some(ps) = &self.parents
+            && (ps.len() > MAX_PARENTS || ps.iter().any(|p| !is_device_id(&p.device)) || ps.windows(2).any(|w| w[0] >= w[1]))
+        {
+            return false;
+        }
         if serde_json::to_string(&self.value).map_or(true, |s| s.len() > MAX_VALUE_BYTES) {
             return false;
         }
         let (Some(pk), Some(sig)) = (unhex::<32>(&self.device), unhex::<64>(&self.sig)) else { return false };
         let Ok(pk) = VerifyingKey::from_bytes(&pk) else { return false };
         let sig = Signature::from_bytes(&sig);
-        pk.verify(&Self::message(&self.key, self.deleted, &self.value, self.hlc, &self.device), &sig).is_ok()
+        pk.verify(&Self::message(&self.key, self.deleted, &self.value, self.hlc, &self.device, self.parents.as_deref()), &sig).is_ok()
     }
 
     /// Ordering between devices' entries for one key: newest clock, then
@@ -309,6 +362,63 @@ impl Entry {
     fn rank(&self) -> (Hlc, &str) {
         (self.hlc, &self.device)
     }
+}
+
+/// A genuine concurrent conflict on a user-facing key (#382): two or more
+/// accepted entries where neither causally descends from the other and
+/// their values differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub key: String,
+    /// Undominated competing entries, newest `(hlc, device)` first.
+    pub entries: Vec<Entry>,
+}
+
+/// Undominated (maximal) entries among `accepted` for one key, ordered newest
+/// `(hlc, device)` first.
+///
+/// An entry `a` directly supersedes `b` when:
+/// - `a.parents` lists `(hlc_p, b.device)` with `hlc_p >= b.hlc`, or
+/// - both `a` and `b` are legacy v1 entries (`parents: None`) and `a.rank() > b.rank()`.
+///
+/// Dominance is computed transitively; `b` is dropped only when some `a`
+/// reaches `b` and `b` does not reach `a`, so the frontier of any non-empty
+/// slice is always non-empty.
+fn frontier<'a>(accepted: &[&'a Entry]) -> Vec<&'a Entry> {
+    let n = accepted.len();
+    if n <= 1 {
+        return accepted.to_vec();
+    }
+    let mut reach = vec![vec![false; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let direct = match &accepted[i].parents {
+                Some(ps) => ps.iter().any(|p| p.device == accepted[j].device && p.hlc >= accepted[j].hlc),
+                None => accepted[j].parents.is_none() && accepted[i].rank() > accepted[j].rank(),
+            };
+            if direct {
+                reach[i][j] = true;
+            }
+        }
+    }
+    for k in 0..n {
+        for i in 0..n {
+            if !reach[i][k] {
+                continue;
+            }
+            for j in 0..n {
+                if reach[k][j] {
+                    reach[i][j] = true;
+                }
+            }
+        }
+    }
+    let mut out: Vec<&'a Entry> = (0..n).filter(|&j| !(0..n).any(|i| i != j && reach[i][j] && !reach[j][i])).map(|j| accepted[j]).collect();
+    out.sort_by(|a, b| b.rank().cmp(&a.rank()));
+    out
 }
 
 /// The first `budget` bytes' worth of `entries` (at least one), and whether
@@ -562,9 +672,65 @@ impl SharedDoc {
         Hlc::next(last, now)
     }
 
-    /// The deciding entry for `key`: the newest one `trust` accepts.
+    /// The deciding entry for `key`: the highest-ranked undominated entry
+    /// `trust` accepts.
     pub fn winner(&self, key: &str, trust: &Trust) -> Option<&Entry> {
-        self.entries.get(key)?.values().filter(|e| trust.accepts(e)).max_by(|a, b| a.rank().cmp(&b.rank()))
+        let accepted: Vec<&Entry> = self.entries.get(key)?.values().filter(|e| trust.accepts(e)).collect();
+        frontier(&accepted).into_iter().next()
+    }
+
+    /// Every undominated accepted entry for `key`, newest `(hlc, device)` first.
+    pub fn frontier_for(&self, key: &str, trust: &Trust) -> Vec<&Entry> {
+        let Some(per_device) = self.entries.get(key) else { return Vec::new() };
+        let accepted: Vec<&Entry> = per_device.values().filter(|e| trust.accepts(e)).collect();
+        frontier(&accepted)
+    }
+
+    /// Causal parents for a new entry on `key` signed by `signer_device`:
+    /// every other accepted device's current entry for `key`.
+    pub fn parents_for(&self, key: &str, trust: &Trust, signer_device: &str) -> Vec<CausalRef> {
+        let mut out: Vec<CausalRef> =
+            self.all_for(key).filter(|e| trust.accepts(e) && e.device != signer_device).map(Entry::causal_ref).collect();
+        out.sort();
+        out.dedup();
+        if out.len() > MAX_PARENTS {
+            let drop_n = out.len() - MAX_PARENTS;
+            out.drain(..drop_n);
+        }
+        out
+    }
+
+    /// Sign a new causally tracked entry for `key` that supersedes all
+    /// currently accepted entries for `key`.
+    pub fn sign_entry(&self, key: &Key, value: Option<Value>, hlc: Hlc, trust: &Trust, signer: &dyn Signer) -> Entry {
+        let parents = self.parents_for(&key.to_string(), trust, &signer.device());
+        Entry::new_with_parents(key, value, hlc, parents, signer)
+    }
+
+    /// Genuine concurrent conflicts across all user-facing config keys
+    /// (`set/`, `host/<id>/`, `plugin/`): keys with two or more undominated
+    /// accepted entries whose values differ (#382).
+    pub fn conflicts(&self, trust: &Trust) -> Vec<Conflict> {
+        let mut out = Vec::new();
+        for (key, per_device) in &self.entries {
+            let user_key = match Key::parse(key) {
+                Some(Key::Setting(p)) | Some(Key::Override { path: p, .. }) => HostSettings::scope(&p) == Scope::Shared,
+                Some(Key::Plugin(_)) => true,
+                _ => false,
+            };
+            if !user_key {
+                continue;
+            }
+            let accepted: Vec<&Entry> = per_device.values().filter(|e| trust.accepts(e)).collect();
+            let front = frontier(&accepted);
+            if front.len() > 1 {
+                let first_val = front[0].value();
+                if front.iter().skip(1).any(|e| e.value() != first_val) {
+                    out.push(Conflict { key: key.clone(), entries: front.into_iter().cloned().collect() });
+                }
+            }
+        }
+        out
     }
 
     /// Every device's entry for `key` (for "changed on two machines").
@@ -589,8 +755,8 @@ impl SharedDoc {
                 if trust.contains(device) {
                     continue;
                 }
-                let newest =
-                    per_device.values().filter(|e| e.device != device && trust.contains(&e.device)).max_by(|a, b| a.rank().cmp(&b.rank()));
+                let accepted: Vec<&Entry> = per_device.values().filter(|e| e.device != device && trust.contains(&e.device)).collect();
+                let newest = frontier(&accepted).into_iter().next();
                 if newest.and_then(Entry::value).and_then(Value::as_bool) == Some(true) {
                     added.push(device.to_owned());
                 }
@@ -691,6 +857,19 @@ impl SharedDoc {
     /// the machine-only values from `machine` (its `host.json`). `None` for
     /// `host` gives the shared settings themselves.
     pub fn resolve(&self, host: Option<&str>, trust: &Trust, machine: &HostSettings) -> Loaded<HostSettings> {
+        self.resolve_preserving(host, trust, machine, &BTreeSet::new())
+    }
+
+    /// Like [`resolve`](Self::resolve), except any shared setting path in
+    /// `preserve` keeps its value from `current` instead of taking a
+    /// conflicting shared value (#382).
+    pub fn resolve_preserving(
+        &self,
+        host: Option<&str>,
+        trust: &Trust,
+        current: &HostSettings,
+        preserve: &BTreeSet<String>,
+    ) -> Loaded<HostSettings> {
         let mut flat = self.settings(trust);
         if let Some(h) = host {
             for (path, v) in self.overrides(h, trust) {
@@ -703,6 +882,21 @@ impl SharedDoc {
             }
         }
         flat.retain(|p, _| HostSettings::scope(p) == Scope::Shared);
+        if !preserve.is_empty() {
+            let cur_flat = flatten(&sparse(current));
+            for p in preserve {
+                if HostSettings::scope(p) != Scope::Shared {
+                    continue;
+                }
+                remove_under(&mut flat, p);
+                let inside = format!("{p}.");
+                for (cp, cv) in &cur_flat {
+                    if cp == p || cp.starts_with(&inside) {
+                        flat.insert(cp.clone(), cv.clone());
+                    }
+                }
+            }
+        }
         let mut doc = unflatten(&flat);
         // A value can hold a machine-only setting inside it (an entry for
         // all of `shell`): those never come from the shared config.
@@ -710,7 +904,7 @@ impl SharedDoc {
             remove_json_path(&mut doc, &split_path(m));
         }
         let machine_values: BTreeMap<String, Value> =
-            flatten(&sparse(machine)).into_iter().filter(|(p, _)| HostSettings::scope(p) == Scope::Machine).collect();
+            flatten(&sparse(current)).into_iter().filter(|(p, _)| HostSettings::scope(p) == Scope::Machine).collect();
         merge_json(&mut doc, unflatten(&machine_values));
         if let Value::Object(m) = &mut doc {
             m.insert("version".into(), Value::from(HostSettings::VERSION));
@@ -913,13 +1107,37 @@ pub fn changes(before: &HostSettings, after: &HostSettings) -> Vec<(String, Opti
     out
 }
 
-/// The entries that make the shared settings go from `before` to `after`.
+/// The entries that make the shared settings go from `before` to `after`
+/// (with no causal parents; prefer [`shared_entries_in`] when editing an
+/// existing document).
 pub fn shared_entries(before: &HostSettings, after: &HostSettings, hlc: Hlc, signer: &dyn Signer) -> Vec<Entry> {
     let mut t = hlc;
     changes(before, after)
         .into_iter()
         .map(|(p, v)| {
-            let e = Entry::new(&Key::Setting(p), v, t, signer);
+            let e = Entry::new_with_parents(&Key::Setting(p), v, t, Vec::new(), signer);
+            t = t.plus(1);
+            e
+        })
+        .collect()
+}
+
+/// The causally tracked entries that make the shared settings in `doc` go
+/// from `before` to `after`, each listing the prior accepted entries for its
+/// key as parents (#382).
+pub fn shared_entries_in(
+    doc: &SharedDoc,
+    trust: &Trust,
+    before: &HostSettings,
+    after: &HostSettings,
+    hlc: Hlc,
+    signer: &dyn Signer,
+) -> Vec<Entry> {
+    let mut t = hlc;
+    changes(before, after)
+        .into_iter()
+        .map(|(p, v)| {
+            let e = doc.sign_entry(&Key::Setting(p), v, t, trust, signer);
             t = t.plus(1);
             e
         })
@@ -950,7 +1168,7 @@ pub fn override_entries(
             None if shared.contains_key(&path) => Some(default_at(&path).unwrap_or(Value::Null)),
             None => None,
         };
-        out.push(Entry::new(&key, value, t, signer));
+        out.push(doc.sign_entry(&key, value, t, trust, signer));
         t = t.plus(1);
     }
     out
@@ -970,7 +1188,7 @@ pub fn keep_as_overrides(doc: &SharedDoc, trust: &Trust, host: &str, own: &HostS
     let mut t = bump(hlc, out.len());
     for path in doc.overrides(host, trust).into_keys() {
         if !set.contains(&path) {
-            out.push(Entry::new(&Key::Override { host: host.to_owned(), path }, None, t, signer));
+            out.push(doc.sign_entry(&Key::Override { host: host.to_owned(), path }, None, t, trust, signer));
             t = t.plus(1);
         }
     }
@@ -978,7 +1196,7 @@ pub fn keep_as_overrides(doc: &SharedDoc, trust: &Trust, host: &str, own: &HostS
 }
 
 /// The entries that seed an empty shared config from one machine's
-/// settings (the first run with #313): every shared value it sets.
+/// settings: every shared value it sets.
 pub fn seed_entries(settings: &HostSettings, hlc: Hlc, signer: &dyn Signer) -> Vec<Entry> {
     shared_entries(&HostSettings::default(), settings, hlc, signer)
 }
@@ -1074,6 +1292,14 @@ pub struct ClientState {
     /// Devices whose changes the user chose not to trust (don't ask again).
     #[serde(default)]
     pub ignored: BTreeSet<String>,
+    /// Remote hosts (by device id) the user chose "Keep separate" for while
+    /// this computer wasn't following a shared config (#382; never re-ask).
+    #[serde(default)]
+    pub declined_hosts: BTreeSet<String>,
+    /// Active signer device ids of a remote shared config the user explicitly
+    /// declined ("Keep separate" on an unadopted shared group; never re-ask).
+    #[serde(default)]
+    pub declined_groups: BTreeSet<String>,
 }
 
 impl ClientState {
@@ -1577,5 +1803,141 @@ mod tests {
         assert_eq!(d.removed_plugins(&trust), ["bat"]);
         assert_eq!(d.member(&pi, &trust), Some(true));
         assert_eq!(d.name(&pi, &trust).as_deref(), Some("pi"), "a host may name itself");
+    }
+
+    #[test]
+    fn causal_fast_forward_and_three_device_chain_produce_no_conflicts() {
+        let (a, b, c) = (signer(1), signer(2), signer(3));
+        let trust = trust_of(&[&a, &b, &c]);
+        let key = Key::Setting("history.size".into());
+        let mut d = SharedDoc::default();
+
+        // A creates initial value at T=10.
+        let e1 = d.sign_entry(&key, Some(5000.into()), Hlc { ms: 10, n: 0 }, &trust, &a);
+        assert_eq!(e1.parents, Some(Vec::new()));
+        assert!(d.insert(e1));
+        assert!(d.conflicts(&trust).is_empty());
+
+        // B observes A and updates at T=20 -> fast-forward.
+        let e2 = d.sign_entry(&key, Some(8000.into()), Hlc { ms: 20, n: 0 }, &trust, &b);
+        assert!(d.insert(e2));
+        assert!(d.conflicts(&trust).is_empty());
+        assert_eq!(d.settings(&trust)["history.size"], 8000);
+
+        // C observes A and B and updates at T=30 -> fast-forward.
+        let e3 = d.sign_entry(&key, Some(9000.into()), Hlc { ms: 30, n: 0 }, &trust, &c);
+        assert!(d.insert(e3));
+        assert!(d.conflicts(&trust).is_empty());
+        assert_eq!(d.settings(&trust)["history.size"], 9000);
+
+        // B observes C (replacing B's T=20 entry) and updates at T=40 -> A(T=10) and C(T=30) remain dominated.
+        let e4 = d.sign_entry(&key, Some(9500.into()), Hlc { ms: 40, n: 0 }, &trust, &b);
+        assert!(d.insert(e4));
+        assert!(d.conflicts(&trust).is_empty());
+        assert_eq!(d.settings(&trust)["history.size"], 9500);
+    }
+
+    #[test]
+    fn causal_dominance_beats_clock_skew() {
+        let (a, b) = (signer(1), signer(2));
+        let trust = trust_of(&[&a, &b]);
+        let key = Key::Setting("history.size".into());
+        let mut d = SharedDoc::default();
+
+        // A had a clock far ahead (T=5000).
+        let e1 = d.sign_entry(&key, Some(5000.into()), Hlc { ms: 5000, n: 0 }, &trust, &a);
+        d.insert(e1);
+        // B observed A and wrote with an earlier local clock (T=100), listing A as causal parent.
+        let e2 = d.sign_entry(&key, Some(8000.into()), Hlc { ms: 100, n: 0 }, &trust, &b);
+        d.insert(e2);
+        assert!(d.conflicts(&trust).is_empty());
+        assert_eq!(d.settings(&trust)["history.size"], 8000, "causal descendant wins over skewed clock");
+    }
+
+    #[test]
+    fn concurrent_edits_detect_conflict_and_resolve_with_one_entry() {
+        let (a, b) = (signer(1), signer(2));
+        let trust = trust_of(&[&a, &b]);
+        let key = Key::Setting("history.size".into());
+
+        // Common ancestor: A sets 4000 at T=10.
+        let mut doc_a = SharedDoc::default();
+        doc_a.insert(doc_a.sign_entry(&key, Some(4000.into()), Hlc { ms: 10, n: 0 }, &trust, &a));
+        let mut doc_b = doc_a.clone();
+
+        // Offline concurrent edits: A -> 5000, B -> 8000.
+        doc_a.insert(doc_a.sign_entry(&key, Some(5000.into()), Hlc { ms: 20, n: 0 }, &trust, &a));
+        doc_b.insert(doc_b.sign_entry(&key, Some(8000.into()), Hlc { ms: 25, n: 0 }, &trust, &b));
+
+        // Merge both ways: commutative and detects the conflict identically.
+        let mut merged_ab = doc_a.clone();
+        merged_ab.merge(doc_b.entries().cloned());
+        let mut merged_ba = doc_b.clone();
+        merged_ba.merge(doc_a.entries().cloned());
+        assert_eq!(merged_ab, merged_ba);
+
+        let conflicts = merged_ab.conflicts(&trust);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].key, "set/history.size");
+        assert_eq!(conflicts[0].entries.len(), 2);
+
+        // Concurrent edits to the same value are NOT a conflict.
+        let same_key = Key::Setting("prompt.style".into());
+        let mut same = SharedDoc::default();
+        same.insert(Entry::new_with_parents(&same_key, Some("minimal".into()), Hlc { ms: 1, n: 0 }, vec![], &a));
+        same.insert(Entry::new_with_parents(&same_key, Some("minimal".into()), Hlc { ms: 2, n: 0 }, vec![], &b));
+        assert!(same.conflicts(&trust).is_empty());
+
+        // Resolving signs one entry superseding both parents and clears the conflict.
+        let res = merged_ab.sign_entry(&key, Some(5000.into()), Hlc { ms: 30, n: 0 }, &trust, &a);
+        merged_ab.insert(res);
+        assert!(merged_ab.conflicts(&trust).is_empty());
+        assert_eq!(merged_ab.settings(&trust)["history.size"], 5000);
+    }
+
+    #[test]
+    fn resolve_preserving_keeps_conflicting_paths_untouched() {
+        let (a, b) = (signer(1), signer(2));
+        let trust = trust_of(&[&a, &b]);
+        let mut d = SharedDoc::default();
+        d.insert(Entry::new_with_parents(&Key::Setting("history.size".into()), Some(5000.into()), Hlc { ms: 10, n: 0 }, vec![], &a));
+        d.insert(Entry::new_with_parents(&Key::Setting("history.size".into()), Some(8000.into()), Hlc { ms: 20, n: 0 }, vec![], &b));
+        d.insert(Entry::new_with_parents(&Key::Setting("prompt.style".into()), Some("lean".into()), Hlc { ms: 15, n: 0 }, vec![], &a));
+
+        let mut current = HostSettings::default();
+        current.history.size = 5000;
+        let preserve: BTreeSet<String> = ["history.size".to_owned()].into();
+        let resolved = d.resolve_preserving(None, &trust, &current, &preserve).value;
+        assert_eq!(resolved.history.size, 5000, "conflicting setting stays at current value");
+        assert_eq!(resolved.prompt.style, crate::prompt::PromptStyle::Lean, "non-conflicting setting still applies");
+    }
+
+    #[test]
+    fn tampered_parents_fail_verification() {
+        let (a, b) = (signer(1), signer(2));
+        let key = Key::Setting("history.size".into());
+        let good = Entry::new_with_parents(
+            &key,
+            Some(5000.into()),
+            Hlc { ms: 10, n: 0 },
+            vec![CausalRef { hlc: Hlc { ms: 5, n: 0 }, device: b.device() }],
+            &a,
+        );
+        assert!(good.verify());
+
+        let mut stripped = good.clone();
+        stripped.parents = None;
+        assert!(!stripped.verify(), "stripping parents invalidates signature");
+
+        let mut emptied = good.clone();
+        emptied.parents = Some(Vec::new());
+        assert!(!emptied.verify(), "changing parents invalidates signature");
+
+        let mut unsorted = good.clone();
+        unsorted.parents = Some(vec![
+            CausalRef { hlc: Hlc { ms: 9, n: 0 }, device: b.device() },
+            CausalRef { hlc: Hlc { ms: 5, n: 0 }, device: b.device() },
+        ]);
+        assert!(!unsorted.verify(), "unsorted parents rejected");
     }
 }

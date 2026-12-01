@@ -68,7 +68,7 @@ pub fn render(cfg: &ZshConfig<'_>) -> Vec<GeneratedFile> {
         GeneratedFile::new("integration.zsh", INTEGRATION),
         GeneratedFile::new("rc-guard.zsh", RC_GUARD),
         GeneratedFile::new("expand.zsh", EXPAND),
-        GeneratedFile::new("expansions.zsh", crate::snippets::render_expansions(cfg.settings, cfg.plugins).0),
+        GeneratedFile::new("expansions.zsh", crate::expansions::render(cfg.settings, cfg.plugins).0),
         GeneratedFile::new("starship.toml", crate::starship::render(cfg.settings)),
         GeneratedFile::new("starship-plain.toml", crate::starship::render(&plain_prompt(cfg.settings))),
         GeneratedFile::new("aliases.zsh", crate::aliases::render(cfg.settings)),

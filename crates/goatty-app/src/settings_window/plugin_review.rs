@@ -374,7 +374,7 @@ impl SettingsWindow {
                 ui,
                 Icon::Code,
                 Tone::Warning,
-                "Its programs bring zsh scripts that every new shell sources",
+                "Its programs bring shell scripts that every new shell sources",
                 format!("From {}: they come with the download, not with the plugin's own files", scripts.join(", ")),
             ));
         }

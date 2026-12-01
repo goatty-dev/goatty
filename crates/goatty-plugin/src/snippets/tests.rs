@@ -363,44 +363,187 @@ fn user_snippets_round_trip_without_their_id() {
 
 #[test]
 fn expansions_compile_to_matching_rules() {
-    let e = |say: &str, to: &str| Expansion { say: say.into(), to: to.into(), description: String::new(), inputs: BTreeMap::new() };
+    let e = Expansion::new;
+    let text = |c: &Compiled, left: &str| c.apply(left).map(|x| x.text());
     let mut first = e("| first {n} lines", "| head -n {n}");
     first.inputs.insert("n".into(), ExpansionInput { kind: ExpansionKind::Integer });
     let c = compile(&first).unwrap();
     assert_eq!(c.last, "lines");
     assert_eq!(c.re, r"(^|[[:space:]])\|[[:space:]]+first[[:space:]]+([0-9]+)[[:space:]]+lines$");
-    assert_eq!(c.apply("cat log | first 200 lines").as_deref(), Some("cat log | head -n 200"));
-    assert_eq!(c.apply("cat log |  first   20 lines").as_deref(), Some("cat log | head -n 20"));
-    assert_eq!(c.apply("cat log | first many lines"), None, "integers only");
-    assert_eq!(c.apply("cat log | first 2 lines now"), None, "only at the end");
-    assert_eq!(c.apply("x|first 2 lines"), None, "whole words");
+    assert_eq!(text(&c, "cat log | first 200 lines").as_deref(), Some("cat log | head -n 200"));
+    assert_eq!(text(&c, "cat log |  first   20 lines").as_deref(), Some("cat log | head -n 20"));
+    assert_eq!(text(&c, "cat log | first many lines"), None, "integers only");
+    assert_eq!(text(&c, "cat log | first 2 lines now"), None, "only at the end");
+    assert_eq!(text(&c, "x|first 2 lines"), None, "whole words");
+    assert!(c.apply("ls | first 2 lines").unwrap().space, "Space adds its space");
 
     let grep = compile(&e("| only lines with {text}", "| grep -- {text}")).unwrap();
     assert_eq!((grep.last.as_str(), grep.trailing), ("with", true));
-    assert_eq!(grep.apply("dmesg | only lines with 'usb error'"), None, "a word has no spaces");
-    assert_eq!(grep.apply("dmesg | only lines with usb").as_deref(), Some("dmesg | grep -- usb"));
+    assert_eq!(text(&grep, "dmesg | only lines with 'usb error'"), None, "a word has no spaces");
+    assert_eq!(text(&grep, "dmesg | only lines with usb").as_deref(), Some("dmesg | grep -- usb"));
     // Literals that mean something in a regular expression.
     let dots = compile(&e("count (a.b) [x]*", "wc")).unwrap();
-    assert_eq!(dots.apply("count (a.b) [x]*").as_deref(), Some("wc"));
-    assert_eq!(dots.apply("count (aXb) [x]*"), None);
+    assert_eq!(text(&dots, "count (a.b) [x]*").as_deref(), Some("wc"));
+    assert_eq!(text(&dots, "count (aXb) [x]*"), None);
+    // One word is enough (#380).
+    let null = compile(&e("2null", "2>/dev/null")).unwrap();
+    assert_eq!(text(&null, "find / -name x 2null").as_deref(), Some("find / -name x 2>/dev/null"));
+    assert_eq!(null.key, "2null");
+    assert_eq!(compile(&e("| top {n}", "| head -n {n}")).unwrap().key, compile(&e("| top {count}", "x")).unwrap().key, "same words");
 
-    for (bad, why) in [
-        (e("sorted", "sort"), "two words"),
-        (e("| first {n} {m}", "head -n {n}"), "at most one placeholder"),
-        (e("| x {a}{b} y", "z"), "word of its own"),
-        (e("| it's x", "z"), "no quotes"),
-        (e("| x y", "{nope}"), "isn't in `say`"),
-        (e("| x y", "a\u{7}"), "control"),
+    for (bad, field, why) in [
+        (e("", "sort"), Field::Say, "type the words"),
+        (e("{x} now", "y"), Field::Say, "start with a word"),
+        (e("| first {n} {m}", "head -n {n}"), Field::Say, "one placeholder after a word"),
+        (e("| x {a}{b} y", "z"), Field::Say, "word of its own"),
+        (e("| it's x", "z"), Field::Say, "no quotes"),
+        (e("| x {cursor}", "z"), Field::Say, "goes in what it expands to"),
+        (e("| x y", "{nope}"), Field::To, "isn't in what you type"),
+        (e("| x y", "a\u{7}"), Field::To, "control"),
+        (e("| x y", "{cursor} {cursor}"), Field::To, "one place"),
+        (e("| x y", " "), Field::To, "expand to"),
+        (Expansion { position: Position::Command, ..e("| x", "y") }, Field::Say, "Anywhere"),
+        (Expansion { id: "Bad Id".into(), ..e("x y", "z") }, Field::Id, "lowercase"),
     ] {
         let err = compile(&bad).unwrap_err();
-        assert!(err.contains(why), "{bad:?}: {err}");
+        assert_eq!(err.field, field, "{bad:?}: {err}");
+        assert!(err.message.contains(why), "{bad:?}: {err}");
     }
+    let mut stray = e("| x y", "z");
+    stray.inputs.insert("n".into(), ExpansionInput { kind: ExpansionKind::Integer });
+    assert_eq!(compile(&stray).unwrap_err().to_string(), "input.n: {n} isn't in what you type");
+}
+
+#[test]
+fn command_expansions_only_where_a_command_starts() {
+    let gc = Expansion { position: Position::Command, ..Expansion::new("gc", "git commit") };
+    let c = compile(&gc).unwrap();
+    let text = |left: &str| c.apply(left).map(|x| x.text());
+    for (left, want) in [
+        ("gc", Some("git commit")),
+        ("  gc", Some("  git commit")),
+        ("sudo gc", Some("sudo git commit")),
+        ("sudo env gc", Some("sudo env git commit")),
+        ("make && gc", Some("make && git commit")),
+        ("make||gc", Some("make||git commit")),
+        ("ls; gc", Some("ls; git commit")),
+        ("ls | gc", Some("ls | git commit")),
+        ("echo $(gc", Some("echo $(git commit")),
+        ("{ gc", Some("{ git commit")),
+        ("echo gc", None),
+        ("vim gc", None),
+        ("echo sudo gc", None),
+        ("xgc", None),
+        ("ls 2>&1 gc", None),
+    ] {
+        assert_eq!(text(left).as_deref(), want, "{left:?}");
+    }
+    // Placeholders count from after the prefix's groups.
+    let mut port = Expansion { position: Position::Command, ..Expansion::new("serve {port}", "python3 -m http.server {port}") };
+    port.inputs.insert("port".into(), ExpansionInput { kind: ExpansionKind::Integer });
+    let p = compile(&port).unwrap();
+    assert_eq!(p.apply("sudo serve 8080").map(|x| x.text()).as_deref(), Some("sudo python3 -m http.server 8080"));
+    assert_eq!(p.apply("echo serve 8080"), None);
+    // The table carries the same regular expression to .NET.
+    assert!(render_table_powershell(&[p]).contains(r"^|[;&|({])\s*((sudo|"), "groups survive the conversion");
+}
+
+#[test]
+fn cursor_and_no_space() {
+    let c = compile(&Expansion::new("git a", "git add -A && git commit -m \"{cursor}\"")).unwrap();
+    assert!(c.no_space);
+    let x = c.apply("git a").unwrap();
+    assert_eq!((x.left.as_str(), x.right.as_str(), x.space), ("git add -A && git commit -m \"", "\"", false));
+    assert_eq!(x.text(), "git add -A && git commit -m \"\"");
+    // Ending where you go on typing: no space either.
+    for (to, no_space) in [("git commit -m \"", true), ("cd ~/src/", true), ("--color=", true), ("echo \"hi\"", false), ("ls -la", false)] {
+        assert_eq!(compile(&Expansion::new("x y", to)).unwrap().no_space, no_space, "{to:?}");
+    }
+    let t = render_table(&[c.clone(), compile(&Expansion::new("x y", "z")).unwrap()]);
+    assert!(t.contains("typeset -ga _goatty_exp_nospace=(1 0)"), "{t}");
+    assert!(t.contains(r#"\x02"#), "the cursor travels as \\x02: {t}");
+    assert!(render_table_powershell(&[c]).contains("$global:_goatty_exp_nospace = @(1)"));
+}
+
+#[test]
+fn expansion_keys_advice_and_the_old_shape() {
+    let mut e = Expansion::new("| top   {n}", "| head -n {n}");
+    assert_eq!(e.key(), "| top {n}");
+    e.id = "top".into();
+    assert_eq!(e.key(), "top");
+    assert_eq!(e.placeholders(), ["n"]);
+    assert!(advice(&Expansion::new("test", "cargo test")).is_some());
+    assert!(advice(&Expansion { position: Position::Command, ..Expansion::new("test", "cargo test") }).is_none());
+    assert!(advice(&Expansion::new("2null", "2>/dev/null")).is_none());
+    assert!(advice(&Expansion::new("NE", "2>/dev/null")).is_none(), "capitals are on purpose");
+    assert_eq!(Position::guess("| top"), Position::Anywhere);
+    assert_eq!(Position::guess("2null"), Position::Anywhere);
+    assert_eq!(Position::guess("gc"), Position::Command);
+    assert_eq!(ExpansionKind::guess("port"), ExpansionKind::Integer);
+    assert_eq!(ExpansionKind::guess("file"), ExpansionKind::Word);
+    // What older clients get has only the fields they know.
+    let full = Expansion { position: Position::Command, group: "Git".into(), ..Expansion::new("gc", "git commit") };
+    let old = serde_json::to_value(full.legacy()).unwrap();
+    assert_eq!(old, serde_json::json!({"say": "gc", "to": "git commit"}));
+    let he =
+        crate::api::HostExpansion::new(crate::api::Origin { owner: String::new(), name: "Yours".into() }, "gc".into(), full.clone(), true);
+    let back: crate::api::HostExpansion = serde_json::from_value(serde_json::to_value(&he).unwrap()).unwrap();
+    assert_eq!(back.rule(), &full);
+    // The file format: position and group read back, defaults left out.
+    let t: Expansion = toml::from_str("say = \"gc\"\nto = \"git commit\"\nposition = \"command\"\ngroup = \"Git\"\n").unwrap();
+    assert_eq!(t, full);
+    assert_eq!(serde_json::to_value(Expansion::new("a b", "c")).unwrap(), serde_json::json!({"say": "a b", "to": "c"}));
+}
+
+#[test]
+fn plugin_expansions_are_checked() {
+    let bad = with_snippets(
+        r#"
+[[expansion]]
+say = "test"
+to = "cargo test"
+
+[[expansion]]
+id = "x"
+say = "| a b"
+to = "c"
+group = "Mine"
+
+[[expansion]]
+id = "x"
+say = "| a  b"
+to = "d"
+"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(bad.contains("single plain word"), "{bad}");
+    assert!(bad.contains("only for your own"), "{bad}");
+    assert!(bad.contains("the same words twice"), "{bad}");
+    assert!(bad.contains("\"x\" is used twice"), "{bad}");
+    // The same words for each system are fine, and each host keeps its own.
+    let ok = with_snippets(
+        r#"
+[[expansion]]
+say = "2null"
+to = "2>/dev/null"
+os = ["linux"]
+
+[[expansion]]
+say = "2null"
+to = "2>/dev/null # mac"
+os = ["macos"]
+"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mac = ok.for_platform(&crate::manifest::Platform { os: "macos".into(), shell: "zsh" });
+    assert_eq!(mac.expansions.len(), 1);
+    assert_eq!(mac.expansions[0].to, "2>/dev/null # mac");
 }
 
 #[test]
 fn the_table_is_quoted_data() {
-    let e =
-        |say: &str, to: &str| compile(&Expansion { say: say.into(), to: to.into(), description: String::new(), inputs: BTreeMap::new() });
+    let e = |say: &str, to: &str| compile(&Expansion::new(say, to));
     let rules = vec![e("| sorted nicely", "| sort").unwrap(), e("| x {w} nicely", "| y '$(rm -rf ~)' {w}").unwrap()];
     let t = render_table(&rules);
     assert!(t.contains("typeset -gA _goatty_exp_last=('nicely' '1 2')"), "{t}");
@@ -436,8 +579,7 @@ label = "Pattern"
     let rendered = s.render_powershell(&values(&[("dir", "~/my dir"), ("pattern", "it's $(bad)")]));
     assert_eq!(rendered, "find (Join-Path $HOME 'my dir') -iname 'it''s $(bad)'");
 
-    let e =
-        |say: &str, to: &str| compile(&Expansion { say: say.into(), to: to.into(), description: String::new(), inputs: BTreeMap::new() });
+    let e = |say: &str, to: &str| compile(&Expansion::new(say, to));
     let rules = vec![
         e("| sorted nicely", "| sort").unwrap(),
         e("| x {w} nicely", "| y '$(rm -rf ~)' {w}").unwrap(),

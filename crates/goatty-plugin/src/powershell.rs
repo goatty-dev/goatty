@@ -317,15 +317,30 @@ fn is_simple_ps_ident(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// A statement that removes PowerShell's alias `name` if there is one, so a
+/// function of the same name takes over.
+///
+/// It goes through the `Alias:` provider, which treats the name as a path:
+/// `Alias:..` is the drive root, and removing it asks whether to delete every
+/// alias (#389). So it only removes an item that is a single alias, and names
+/// that are path syntax (only dots, or containing a separator) emit nothing.
+pub fn remove_alias(name: &str) -> String {
+    if name.is_empty() || name.bytes().all(|b| b == b'.') || name.contains(['\\', '/']) {
+        return format!("# no built-in alias to remove for {}", name.replace(['\r', '\n'], " "));
+    }
+    let path = quote(&format!("Alias:{name}"));
+    format!(
+        "if ((Get-Item -LiteralPath {path} -ErrorAction SilentlyContinue) -is [System.Management.Automation.AliasInfo]) \
+         {{ Remove-Item -LiteralPath {path} -Force -ErrorAction SilentlyContinue }}"
+    )
+}
+
 /// Render a PowerShell alias definition that removes any conflicting built-in
 /// PowerShell alias and defines a `global:` function invoking the external
 /// `command` with `args` plus any forwarded `@args` (without recursing if the
 /// alias has the same name as `command`).
 pub fn render_alias_fn(name: &str, command: &str, args: &[String]) -> String {
-    let alias_path = quote(&format!("Alias:{name}"));
-    let remove = format!(
-        "if (Test-Path -LiteralPath {alias_path}) {{ Remove-Item -LiteralPath {alias_path} -Force -ErrorAction SilentlyContinue }}"
-    );
+    let remove = remove_alias(name);
     let cmd_q = quote(command);
     let mut call = format!("& (Get-Command -Name {cmd_q} -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source");
     for arg in args {
@@ -553,5 +568,21 @@ mod tests {
         let s = render_alias_fn("docker:ps", "docker", &["ps".into()]);
         assert!(s.contains("Set-Item -LiteralPath 'Function:global:docker:ps'"), "{s}");
         assert!(s.contains("Remove-Item -LiteralPath 'Alias:docker:ps'"), "{s}");
+    }
+
+    #[test]
+    fn alias_removal_never_targets_the_alias_drive() {
+        let ls = remove_alias("ls");
+        assert!(
+            ls.contains("(Get-Item -LiteralPath 'Alias:ls' -ErrorAction SilentlyContinue) -is [System.Management.Automation.AliasInfo]"),
+            "{ls}"
+        );
+        assert!(ls.contains("Remove-Item -LiteralPath 'Alias:ls'"), "{ls}");
+        for name in ["..", "...", ".", "a\\..", "x/y"] {
+            let s = remove_alias(name);
+            assert!(!s.contains("Remove-Item"), "{name}: {s}");
+            assert!(s.starts_with('#'), "{name}: {s}");
+        }
+        assert!(!render_alias_fn("..", "cd", &[]).contains("Remove-Item"));
     }
 }
