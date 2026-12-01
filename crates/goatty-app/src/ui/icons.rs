@@ -10,7 +10,9 @@ use std::borrow::Cow;
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, AnyElement, AssetSource, IntoElement, SharedString, Styled, Svg, Transformation, percentage, svg};
+use gpui::{
+    Animation, AnimationExt, AnyElement, AssetSource, ElementId, IntoElement, SharedString, Styled, Svg, Transformation, percentage, svg,
+};
 
 macro_rules! icons {
     ($($variant:ident => $file:literal),* $(,)?) => {
@@ -126,7 +128,7 @@ impl Icon {
     /// may be the loader through this, not [`Icon::svg`].
     pub fn show(self, style: impl FnOnce(Svg) -> Svg) -> AnyElement {
         let el = style(self.svg());
-        if self == Icon::Loader { spin(el) } else { el.into_any_element() }
+        if self == Icon::Loader { spin("icon-spin", el) } else { el.into_any_element() }
     }
 
     /// The icon by its file name without `.svg` (`"file-text"`): how
@@ -140,13 +142,11 @@ impl Icon {
 const SPIN: Duration = Duration::from_millis(900);
 
 /// `svg` turning once every [`SPIN`]. Every spinner shares one clock, so
-/// they turn in step and the element id only has to be unique enough not
-/// to nest (siblings may share it).
-pub fn spin(svg: Svg) -> AnyElement {
-    svg.with_animation("icon-spin", Animation::new(SPIN).repeat_synced(), |s, t| {
-        s.with_transformation(Transformation::rotate(percentage(t)))
-    })
-    .into_any_element()
+/// they turn in step and `id` only has to be unique enough not to nest
+/// (siblings may share it).
+pub fn spin(id: impl Into<ElementId>, svg: Svg) -> AnyElement {
+    svg.with_animation(id, Animation::new(SPIN).repeat_synced(), |s, t| s.with_transformation(Transformation::rotate(percentage(t))))
+        .into_any_element()
 }
 
 /// goatty's embedded assets, installed with `Application::with_assets`:

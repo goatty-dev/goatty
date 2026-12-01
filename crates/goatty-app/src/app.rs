@@ -90,13 +90,12 @@ pub fn run(initial: Initial, more: Vec<Initial>, initial_links: Vec<Link>) {
         // `~/.ssh/config`'s hosts, ready for the palette.
         crate::hosts::refresh(cx);
 
-        crate::welcome::check_first_run(cx);
+        let show_welcome = crate::welcome::should_show_first_run(allow_auto_onboarding(&initial, &more, &initial_links));
         cx.background_executor().spawn(async { crate::terminal::cleanup_stale_remote_cache() }).detach();
-        open_terminal_window(cx, initial, initial_links);
+        open_terminal_window_with(cx, initial, initial_links, show_welcome);
         for initial in more {
             open_terminal_window(cx, initial, Vec::new());
         }
-        crate::welcome::open_if_first_run(cx);
         // Quit with the last window (the settings window may outlive the
         // terminal window briefly, or close first).
         cx.on_window_closed(|cx, id| {
@@ -111,10 +110,23 @@ pub fn run(initial: Initial, more: Vec<Initial>, initial_links: Vec<Link>) {
     crate::terminal::cleanup_remote_cache();
 }
 
+pub(crate) fn allow_auto_onboarding(initial: &Initial, more: &[Initial], initial_links: &[Link]) -> bool {
+    more.is_empty()
+        && initial_links.is_empty()
+        && matches!(
+            initial,
+            Initial::Connect(plan) if plan.endpoint.is_local() && !matches!(plan.mode, crate::session::AttachMode::Id(_))
+        )
+}
+
 /// Open a terminal window starting with `initial`. `initial_links`
 /// (`--settings[=PAGE]`, `goatty open <URL>`) are applied once the window's
 /// host is known.
 pub fn open_terminal_window(cx: &mut App, initial: Initial, initial_links: Vec<Link>) {
+    open_terminal_window_with(cx, initial, initial_links, false);
+}
+
+fn open_terminal_window_with(cx: &mut App, initial: Initial, initial_links: Vec<Link>, show_welcome: bool) {
     let (initial, initial_links) = match initial {
         Initial::Connect(mut plan) => {
             plan.initial_links.extend(initial_links);
@@ -148,7 +160,7 @@ pub fn open_terminal_window(cx: &mut App, initial: Initial, initial_links: Vec<L
         },
         |window, cx| {
             window.set_window_title("goatty");
-            cx.new(|cx| Workspace::new(initial, window, cx))
+            cx.new(|cx| Workspace::new(initial, show_welcome, window, cx))
         },
     );
     if let Err(e) = opened {
@@ -199,5 +211,61 @@ fn reload_result(result: anyhow::Result<u32>, link: settings_window::HostLink) -
             .body(format!("{e:#}"))
             .action("Retry", move |_, cx| reload_shells_on(link.clone(), cx))
             .action("Shell settings", |_, cx| settings_window::open_at(cx, Some(settings_window::Page::Shell))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::AttachMode;
+    use goatty_client::Endpoint;
+
+    fn local_plan(mode: AttachMode) -> ConnectPlan {
+        ConnectPlan { endpoint: Endpoint::Local, mode, initial_links: Vec::new(), plain: false, conn: None, join: None, active_tab: None }
+    }
+
+    #[test]
+    fn auto_onboarding_respects_cli_overrides() {
+        let plain = Initial::Connect(local_plan(AttachMode::Join(None)));
+        assert!(allow_auto_onboarding(&plain, &[], &[]));
+
+        let new_tab = Initial::Connect(local_plan(AttachMode::New));
+        assert!(allow_auto_onboarding(&new_tab, &[], &[]));
+
+        let attach = Initial::Connect(local_plan(AttachMode::Id(7)));
+        assert!(!allow_auto_onboarding(&attach, &[], &[]));
+
+        let ssh = Initial::Connect(ConnectPlan { endpoint: Endpoint::ssh("box", None), ..local_plan(AttachMode::Join(None)) });
+        assert!(!allow_auto_onboarding(&ssh, &[], &[]));
+
+        let via = Initial::Connect(ConnectPlan {
+            endpoint: Endpoint::command_line("docker exec -i box goattyd proxy").unwrap(),
+            ..local_plan(AttachMode::Join(None))
+        });
+        assert!(!allow_auto_onboarding(&via, &[], &[]));
+
+        let tailnet = Initial::Connect(ConnectPlan {
+            endpoint: Endpoint::Tailnet(goatty_client::TailnetTarget {
+                dns: "box.tail.ts.net".into(),
+                name: "box".into(),
+                paths: None,
+                tailscale: goatty_net::tailscale::Tailscale::system(),
+            }),
+            ..local_plan(AttachMode::Join(None))
+        });
+        assert!(!allow_auto_onboarding(&tailnet, &[], &[]));
+
+        let settings_link = [Link::Settings { page: None, setting: None }];
+        assert!(!allow_auto_onboarding(&plain, &[], &settings_link));
+
+        let url_link = [Link::PluginsBrowse];
+        assert!(!allow_auto_onboarding(&plain, &[], &url_link));
+
+        let reopen = Initial::Reopen(
+            crate::workspace::reopen::WindowRecord { pid: 1, key: 1, hosts: Vec::new(), active: 0, window: None },
+            Vec::new(),
+        );
+        assert!(!allow_auto_onboarding(&reopen, &[], &[]));
+        assert!(!allow_auto_onboarding(&plain, &[reopen], &[]));
     }
 }
