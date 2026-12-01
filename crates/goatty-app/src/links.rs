@@ -310,15 +310,17 @@ fn parse_plugins(segments: Vec<String>, query: Vec<(String, String)>) -> Result<
 
 // ---- Inbox + UI waking ------------------------------------------------------
 
-/// Thread-safe queue of incoming links, waking the UI thread via [`Waker`].
+/// Thread-safe queue of incoming links and window-open requests, waking the UI
+/// thread via [`Waker`].
 pub struct LinkInbox {
     queue: Mutex<VecDeque<Link>>,
+    windows: Mutex<VecDeque<WindowLaunch>>,
     waker: Waker,
 }
 
 impl LinkInbox {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { queue: Mutex::new(VecDeque::new()), waker: Waker::default() })
+        Arc::new(Self { queue: Mutex::new(VecDeque::new()), windows: Mutex::new(VecDeque::new()), waker: Waker::default() })
     }
 
     /// Push a link from any thread (the socket listener or macOS `on_open_urls`)
@@ -328,9 +330,20 @@ impl LinkInbox {
         self.waker.wake();
     }
 
+    /// Push a new-window handoff request from another `goatty` invocation.
+    pub fn push_window(&self, req: WindowLaunch) {
+        self.windows.lock().push_back(req);
+        self.waker.wake();
+    }
+
     /// Take every queued link in arrival order.
     pub fn drain(&self) -> Vec<Link> {
         self.queue.lock().drain(..).collect()
+    }
+
+    /// Take every queued window-open request in arrival order.
+    pub fn drain_windows(&self) -> Vec<WindowLaunch> {
+        self.windows.lock().drain(..).collect()
     }
 
     /// Subscribe the UI thread to wake-ups when links arrive.
@@ -341,9 +354,131 @@ impl LinkInbox {
 
 // ---- Wire protocol ----------------------------------------------------------
 
+/// Environment identity that must match for GUI-to-GUI window handoff, so
+/// sandboxed instances or separate displays never cross-talk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppIdentity {
+    pub socket: String,
+    pub config: Option<String>,
+    pub wayland_display: Option<String>,
+    pub display: Option<String>,
+}
+
+impl AppIdentity {
+    pub fn current() -> Self {
+        Self {
+            socket: goatty_proto::socket_path().to_string_lossy().into_owned(),
+            config: goatty_config::client_file().map(|p| p.to_string_lossy().into_owned()),
+            wayland_display: std::env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty()),
+            display: std::env::var("DISPLAY").ok().filter(|s| !s.is_empty()),
+        }
+    }
+}
+
+/// Serializable attach mode for single-instance window handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LaunchMode {
+    Join,
+    New,
+    Attach { id: u64 },
+}
+
+/// Serializable endpoint for single-instance window handoff (`--via` is
+/// intentionally excluded so IPC never spawns arbitrary commands).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LaunchEndpoint {
+    Local,
+    Ssh {
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_daemon: Option<String>,
+        #[serde(default)]
+        plain: bool,
+    },
+    Tailnet {
+        dns: String,
+        name: String,
+    },
+}
+
+/// Request from a newly launched `goatty` CLI to open a window inside an
+/// already-running `goatty` GUI process (skipping cold GPU/font initialization).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowLaunch {
+    pub mode: LaunchMode,
+    pub endpoint: LaunchEndpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
+}
+
+impl WindowLaunch {
+    /// Convert a CLI endpoint + mode into a handoff request (`None` for
+    /// endpoints that must run in their own process, such as `--via`).
+    pub fn from_cli(
+        endpoint: &goatty_client::Endpoint,
+        mode: crate::session::AttachMode,
+        plain: bool,
+        settings: Option<String>,
+    ) -> Option<Self> {
+        let mode = match mode {
+            crate::session::AttachMode::Join(None) => LaunchMode::Join,
+            crate::session::AttachMode::New => LaunchMode::New,
+            crate::session::AttachMode::Id(id) => LaunchMode::Attach { id },
+            _ => return None,
+        };
+        let endpoint = match endpoint {
+            goatty_client::Endpoint::Local => LaunchEndpoint::Local,
+            goatty_client::Endpoint::Ssh(t) => LaunchEndpoint::Ssh { host: t.host.clone(), remote_daemon: t.remote_daemon.clone(), plain },
+            goatty_client::Endpoint::Tailnet(t) => LaunchEndpoint::Tailnet { dns: t.dns.clone(), name: t.name.clone() },
+            goatty_client::Endpoint::Command { .. } => return None,
+        };
+        Some(Self { mode, endpoint, settings })
+    }
+
+    /// Turn this request into a [`crate::connect::ConnectPlan`] + initial links
+    /// inside the receiving GUI process.
+    pub fn into_plan(self) -> (crate::connect::ConnectPlan, Vec<Link>) {
+        let mode = match self.mode {
+            LaunchMode::Join => crate::session::AttachMode::Join(None),
+            LaunchMode::New => crate::session::AttachMode::New,
+            LaunchMode::Attach { id } => crate::session::AttachMode::Id(id),
+        };
+        let (endpoint, plain) = match self.endpoint {
+            LaunchEndpoint::Local => (goatty_client::Endpoint::Local, false),
+            LaunchEndpoint::Ssh { host, remote_daemon, plain } => {
+                let mut target = goatty_client::SshTarget::new(&host);
+                target.remote_daemon = remote_daemon;
+                target.askpass = std::env::current_exe().ok();
+                (goatty_client::Endpoint::Ssh(target), plain)
+            }
+            LaunchEndpoint::Tailnet { dns, name } => (
+                goatty_client::Endpoint::Tailnet(goatty_client::TailnetTarget {
+                    dns,
+                    name,
+                    paths: crate::tailnet::paths(),
+                    tailscale: goatty_net::tailscale::Tailscale::system(),
+                }),
+                false,
+            ),
+        };
+        let mut initial_links = Vec::new();
+        if let Some(page) = self.settings {
+            initial_links.push(Link::Settings { page: settings_window::Page::from_name(&page).map(PageTarget::Known), setting: None });
+        }
+        (
+            crate::connect::ConnectPlan { endpoint, mode, initial_links: Vec::new(), plain, conn: None, join: None, active_tab: None },
+            initial_links,
+        )
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
-struct OpenRequest {
-    open: String,
+#[serde(untagged)]
+enum IpcRequest {
+    OpenWindow { open_window: WindowLaunch, identity: AppIdentity },
+    Open { open: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -351,6 +486,8 @@ struct OpenReply {
     ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mismatch: bool,
 }
 
 // ---- Socket paths & `app-active` --------------------------------------------
@@ -465,6 +602,11 @@ impl AppListener {
 
     /// Bind an app socket for `pid` inside `dir` (sandboxable for tests).
     pub fn bind_in(dir: &Path, pid: u32, inbox: Arc<LinkInbox>) -> Result<Self> {
+        Self::bind_in_with_identity(dir, pid, inbox, AppIdentity::current())
+    }
+
+    /// Bind an app socket with an explicit [`AppIdentity`] (tests).
+    pub fn bind_in_with_identity(dir: &Path, pid: u32, inbox: Arc<LinkInbox>, identity: AppIdentity) -> Result<Self> {
         ensure_runtime_dir(dir).with_context(|| format!("create {}", dir.display()))?;
         let path = socket_path_in(dir, pid);
         #[cfg(unix)]
@@ -495,7 +637,7 @@ impl AppListener {
         let stop_loop = stop.clone();
         let thread = std::thread::Builder::new()
             .name(format!("link-listener-{pid}"))
-            .spawn(move || accept_loop(listener, inbox, stop_loop))
+            .spawn(move || accept_loop(listener, inbox, identity, stop_loop))
             .context("spawn link-listener thread")?;
 
         Ok(Self { dir: dir.to_path_buf(), pid, path, stop, thread: Some(thread) })
@@ -515,7 +657,7 @@ impl Drop for AppListener {
     }
 }
 
-fn accept_loop(listener: LocalListener, inbox: Arc<LinkInbox>, stop: Arc<AtomicBool>) {
+fn accept_loop(listener: LocalListener, inbox: Arc<LinkInbox>, identity: AppIdentity, stop: Arc<AtomicBool>) {
     for stream in listener.incoming() {
         if stop.load(Ordering::Acquire) {
             break;
@@ -530,13 +672,13 @@ fn accept_loop(listener: LocalListener, inbox: Arc<LinkInbox>, stop: Arc<AtomicB
                 continue;
             }
         };
-        if let Err(e) = handle_client(stream, &inbox) {
+        if let Err(e) = handle_client(stream, &inbox, &identity) {
             log::debug!("app socket request failed: {e:#}");
         }
     }
 }
 
-fn handle_client(mut stream: LocalStream, inbox: &LinkInbox) -> Result<()> {
+fn handle_client(mut stream: LocalStream, inbox: &LinkInbox, server_identity: &AppIdentity) -> Result<()> {
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
     let mut line = String::new();
@@ -544,15 +686,23 @@ fn handle_client(mut stream: LocalStream, inbox: &LinkInbox) -> Result<()> {
     if n == 0 {
         return Ok(());
     }
-    let reply = match serde_json::from_str::<OpenRequest>(line.trim_end_matches(['\r', '\n'])) {
-        Ok(req) => match parse(&req.open) {
+    let reply = match serde_json::from_str::<IpcRequest>(line.trim_end_matches(['\r', '\n'])) {
+        Ok(IpcRequest::Open { open }) => match parse(&open) {
             Ok(link) => {
                 inbox.push(link);
-                OpenReply { ok: true, error: None }
+                OpenReply { ok: true, error: None, mismatch: false }
             }
-            Err(e) => OpenReply { ok: false, error: Some(e.to_string()) },
+            Err(e) => OpenReply { ok: false, error: Some(e.to_string()), mismatch: false },
         },
-        Err(e) => OpenReply { ok: false, error: Some(format!("invalid request: {e}")) },
+        Ok(IpcRequest::OpenWindow { open_window, identity }) => {
+            if identity == *server_identity {
+                inbox.push_window(open_window);
+                OpenReply { ok: true, error: None, mismatch: false }
+            } else {
+                OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true }
+            }
+        }
+        Err(e) => OpenReply { ok: false, error: Some(format!("invalid request: {e}")), mismatch: false },
     };
     let mut encoded = serde_json::to_string(&reply)?;
     encoded.push('\n');
@@ -561,14 +711,14 @@ fn handle_client(mut stream: LocalStream, inbox: &LinkInbox) -> Result<()> {
     Ok(())
 }
 
-// ---- Sending a link to a running GUI process --------------------------------
+// ---- Sending a link or window request to a running GUI process --------------
 
-/// Outcome of trying to hand a URL to a running goatty GUI process.
+/// Outcome of trying to hand a URL or window request to a running goatty GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendOutcome {
     /// Delivered to a running GUI process.
     Delivered,
-    /// No running GUI process was reachable.
+    /// No matching running GUI process was reachable.
     NoRunningApp,
 }
 
@@ -582,9 +732,32 @@ pub fn send_to_running(url: &str) -> Result<SendOutcome> {
 /// skipped so a process never sends to itself.
 pub fn send_to_running_in(dir: &Path, url: &str, self_pid: u32) -> Result<SendOutcome> {
     parse(url)?;
+    send_request_in(dir, &IpcRequest::Open { open: url.to_owned() }, self_pid)
+}
+
+/// Try to ask an already-running goatty GUI process in the same environment
+/// to open a new terminal window, avoiding a cold GPU/font startup.
+pub fn send_open_window(req: WindowLaunch) -> SendOutcome {
+    match send_open_window_in(&goatty_proto::runtime_dir(), req, AppIdentity::current(), std::process::id()) {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            log::debug!("window handoff declined: {e:#}");
+            SendOutcome::NoRunningApp
+        }
+    }
+}
+
+/// [`send_open_window`] scoped to `dir` and `identity` (for sandboxed tests).
+pub fn send_open_window_in(dir: &Path, req: WindowLaunch, identity: AppIdentity, self_pid: u32) -> Result<SendOutcome> {
+    send_request_in(dir, &IpcRequest::OpenWindow { open_window: req, identity }, self_pid)
+}
+
+fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32) -> Result<SendOutcome> {
     if !dir.exists() {
         return Ok(SendOutcome::NoRunningApp);
     }
+    let mut payload = serde_json::to_string(req)?;
+    payload.push('\n');
 
     let active_pid = read_active_in(dir).filter(|&p| p != self_pid);
     let mut candidates: Vec<(u32, PathBuf)> = Vec::new();
@@ -616,7 +789,7 @@ pub fn send_to_running_in(dir: &Path, url: &str, self_pid: u32) -> Result<SendOu
     candidates.extend(others.into_iter().map(|(_, pid, path)| (pid, path)));
 
     for (pid, path) in candidates {
-        match send_one(&path, url) {
+        match send_one(&path, payload.as_bytes()) {
             SendAttempt::Delivered => return Ok(SendOutcome::Delivered),
             SendAttempt::Rejected(msg) => bail!("{msg}"),
             SendAttempt::Stale => {
@@ -652,7 +825,7 @@ fn is_stale_connect_error(err: &io::Error) -> bool {
     )
 }
 
-fn send_one(path: &Path, url: &str) -> SendAttempt {
+fn send_one(path: &Path, payload: &[u8]) -> SendAttempt {
     let mut stream = match LocalStream::connect(path) {
         Ok(s) => s,
         Err(e) if is_stale_connect_error(&e) => return SendAttempt::Stale,
@@ -664,12 +837,7 @@ fn send_one(path: &Path, url: &str) -> SendAttempt {
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
 
-    let mut payload = match serde_json::to_string(&OpenRequest { open: url.to_owned() }) {
-        Ok(s) => s,
-        Err(e) => return SendAttempt::Unreachable(e.into()),
-    };
-    payload.push('\n');
-    if let Err(e) = stream.write_all(payload.as_bytes()).and_then(|()| stream.flush()) {
+    if let Err(e) = stream.write_all(payload).and_then(|()| stream.flush()) {
         return SendAttempt::Unreachable(e.into());
     }
 
@@ -678,11 +846,37 @@ fn send_one(path: &Path, url: &str) -> SendAttempt {
         Ok(0) => SendAttempt::Unreachable(anyhow::anyhow!("running goatty closed the connection without replying")),
         Ok(_) => match serde_json::from_str::<OpenReply>(line.trim_end_matches(['\r', '\n'])) {
             Ok(reply) if reply.ok => SendAttempt::Delivered,
+            Ok(reply) if reply.mismatch => {
+                SendAttempt::Unreachable(anyhow::anyhow!("{}", reply.error.unwrap_or_else(|| "environment mismatch".into())))
+            }
             Ok(reply) => SendAttempt::Rejected(reply.error.unwrap_or_else(|| "link rejected".into())),
             Err(e) => SendAttempt::Unreachable(e.into()),
         },
         Err(e) => SendAttempt::Unreachable(e.into()),
     }
+}
+
+/// Open an external `http(s)://` URL in the user's browser. On Linux, when
+/// goatty suppressed unused EGL probing at startup, spawns `xdg-open` with the
+/// sentinel stripped so the launched browser inherits the user's normal EGL
+/// environment.
+pub fn open_external_url(url: &str, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os(goatty_proto::process::SUPPRESSED_EGL_ENV).is_some_and(|v| v == goatty_proto::process::SUPPRESSED_EGL_SENTINEL) {
+        let mut cmd = std::process::Command::new("xdg-open");
+        goatty_proto::process::clean_child_env(&mut cmd);
+        cmd.arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let _ = std::thread::Builder::new().name("url-opener".into()).spawn(move || {
+                    let _ = child.wait();
+                });
+                return;
+            }
+            Err(e) => log::warn!("xdg-open failed ({e}); falling back to platform open_url"),
+        }
+    }
+    cx.open_url(url);
 }
 
 // ---- Applying a Link on the UI thread ---------------------------------------
@@ -911,5 +1105,38 @@ mod tests {
     fn ipc_rejects_invalid_url_before_touching_sockets() {
         let dir = tempfile::tempdir().unwrap();
         assert!(send_to_running_in(dir.path(), "http://example.com", 9999).is_err());
+    }
+
+    #[test]
+    fn ipc_open_window_handoff_checks_identity_and_excludes_via() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = LinkInbox::new();
+        let (w, rx) = inbox.subscribe();
+        let _ = rx.try_recv();
+        w.clear();
+
+        let id_a = AppIdentity {
+            socket: "/tmp/a/goattyd.sock".into(),
+            config: Some("/tmp/a/settings.json".into()),
+            wayland_display: Some("wayland-1".into()),
+            display: None,
+        };
+        let id_b = AppIdentity { socket: "/tmp/b/goattyd.sock".into(), ..id_a.clone() };
+        let _listener = AppListener::bind_in_with_identity(dir.path(), 2001, inbox.clone(), id_a.clone()).unwrap();
+
+        let req = WindowLaunch { mode: LaunchMode::New, endpoint: LaunchEndpoint::Local, settings: Some("appearance".into()) };
+
+        // Different environment identity: declined cleanly without delivering.
+        assert_eq!(send_open_window_in(dir.path(), req.clone(), id_b, 9999).unwrap(), SendOutcome::NoRunningApp);
+        assert!(inbox.drain_windows().is_empty());
+
+        // Matching identity: delivered and wakes subscriber.
+        assert_eq!(send_open_window_in(dir.path(), req.clone(), id_a, 9999).unwrap(), SendOutcome::Delivered);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert_eq!(inbox.drain_windows(), vec![req]);
+
+        // `--via` endpoints are never handed off over IPC.
+        let via = goatty_client::Endpoint::command_line("docker exec -i box goattyd proxy").unwrap();
+        assert!(WindowLaunch::from_cli(&via, crate::session::AttachMode::Join(None), false, None).is_none());
     }
 }

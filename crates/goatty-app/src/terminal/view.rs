@@ -1556,13 +1556,13 @@ impl TerminalView {
 
     fn open_link(&mut self, target: Target, window: &mut Window, cx: &mut Context<'_, Self>) {
         match target {
-            Target::Url(url) => cx.open_url(&url),
+            Target::Url(url) => crate::links::open_external_url(&url, cx),
             Target::Other(url) => {
                 let scheme = url.split(':').next().unwrap_or_default().to_string();
                 let (open, copy) = (url.clone(), url.clone());
                 let toast = Toast::warning(format!("Open this {scheme}: link?"))
                     .body(format!("{url}\nLinks like this start another application."))
-                    .action("Open", move |_, cx| cx.open_url(&open))
+                    .action("Open", move |_, cx| crate::links::open_external_url(&open, cx))
                     .action("Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
                     .key("terminal.link");
                 toast::show_in(window, cx, toast);

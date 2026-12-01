@@ -127,13 +127,9 @@ impl OpenWindows {
         let tmp = path.with_extension("json.tmp");
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        f.flush()?;
+        drop(f);
         std::fs::rename(&tmp, path)?;
-        // The new directory entry too, so a power loss keeps the new file.
-        #[cfg(unix)]
-        if let Some(dir) = path.parent() {
-            std::fs::File::open(dir)?.sync_all()?;
-        }
         Ok(())
     }
 
@@ -143,7 +139,7 @@ impl OpenWindows {
         let _lock = FileLock::new(path)?;
         // Read once, under the lock: a file that can't be read is never
         // replaced (it'd lose the other processes' windows).
-        let mut file = match std::fs::read(path) {
+        let (mut file, had_current_file) = match std::fs::read(path) {
             Ok(bytes) => {
                 let version = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|j| j["version"].as_u64());
                 if let Some(v) = version.filter(|&v| v > u64::from(VERSION)) {
@@ -151,12 +147,19 @@ impl OpenWindows {
                     return Err(std::io::Error::other(format!("{} has format {v}, newer than this goatty's", path.display())));
                 }
                 // Damaged, or from before workspaces (v1): start over.
-                serde_json::from_slice::<Self>(&bytes).ok().filter(|f| f.version == VERSION).unwrap_or_default()
+                match serde_json::from_slice::<Self>(&bytes).ok().filter(|f| f.version == VERSION) {
+                    Some(parsed) => (parsed, true),
+                    None => (Self::default(), false),
+                }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Self::default(), false),
             Err(e) => return Err(e),
         };
+        let before = file.windows.clone();
         let out = f(&mut file);
+        if had_current_file && file.windows == before {
+            return Ok(out);
+        }
         file.version = VERSION;
         file.save(path)?;
         Ok(out)
@@ -285,6 +288,9 @@ fn alive(pid: u32) -> bool {
 /// them too; each stays in the file until its window records itself).
 pub fn take_for_launch() -> Vec<WindowRecord> {
     let Some(path) = state_file() else { return Vec::new() };
+    if !path.exists() {
+        return Vec::new();
+    }
     match OpenWindows::edit(&path, |file| file.reserve_dead(std::process::id(), alive)) {
         Ok(taken) => {
             if !taken.is_empty() {
@@ -535,5 +541,20 @@ mod tests {
         t.remote_daemon = Some("/opt/goattyd".into());
         assert_eq!(SavedHost::of(&Endpoint::Ssh(t)), None);
         assert!(alive(std::process::id()));
+    }
+
+    #[test]
+    fn edit_skips_write_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("windows.json");
+        let file = OpenWindows { version: VERSION, windows: vec![rec(std::process::id(), &[(SavedHost::Local, 1)])] };
+        file.save(&path).unwrap();
+        // Set mtime into the past so any rewrite changes it observably.
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(past).unwrap();
+
+        let taken = OpenWindows::edit(&path, |f| f.reserve_dead(std::process::id(), |_| true)).unwrap();
+        assert!(taken.is_empty());
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), past, "unchanged file must not be rewritten");
     }
 }

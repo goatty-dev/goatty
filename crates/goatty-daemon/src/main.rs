@@ -597,7 +597,7 @@ fn main() -> Result<()> {
             let _ = std::thread::Builder::new().name("completions".into()).spawn(|| {
                 let dirs = goatty_shell::Dirs::from_env();
                 let shell = if cfg!(windows) { clap_complete::Shell::PowerShell } else { clap_complete::Shell::Zsh };
-                goatty_shell::completions::write_own(dirs.as_ref(), "goattyd", &completion_script(shell));
+                goatty_shell::completions::write_own_if_stale(dirs.as_ref(), "goattyd", || completion_script(shell));
                 if let Some(dirs) = &dirs {
                     goatty_shell::completions::backfill(dirs);
                 }

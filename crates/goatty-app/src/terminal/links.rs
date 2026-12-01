@@ -425,6 +425,7 @@ pub fn spawn_opener(argv: &[String]) -> std::io::Result<()> {
     };
     #[cfg(not(windows))]
     let mut cmd = Command::new(program);
+    goatty_proto::process::clean_child_env(&mut cmd);
     let mut child = cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     std::thread::Builder::new().name("link-opener".into()).spawn(move || {
         let _ = child.wait();

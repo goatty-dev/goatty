@@ -31,8 +31,10 @@ pub struct AppSettings {
     /// Font families installed on the system, without the bundled one.
     system_fonts: Arc<Vec<String>>,
     /// The monospace families (measured, see `fonts::monospace_families`);
-    /// `None` while the background scan runs.
+    /// `None` until the lazy background scan finishes (started when Settings opens).
     pub mono_fonts: Option<Arc<HashSet<String>>>,
+    /// Whether the background `monospace_families()` scan has been started.
+    mono_fonts_loading: bool,
     /// Proportional font for goatty's own windows (GPUI's default UI font
     /// name doesn't resolve on every Linux system).
     pub ui_font: gpui::SharedString,
@@ -75,14 +77,25 @@ impl Global for AppSettings {}
 
 impl AppSettings {
     /// Load the settings, bind keys, and start watching the file.
-    pub fn init(cx: &mut App) {
-        let path = goatty_config::client_file();
-        let file: Loaded<ClientSettings> = path.as_deref().map(store::load).unwrap_or_default();
+    /// `preloaded`: client settings already loaded in `main` to avoid reading
+    /// and parsing `settings.json` twice at startup.
+    pub fn init(cx: &mut App, preloaded: Option<(Option<PathBuf>, Loaded<ClientSettings>)>) {
+        let (path, file) = match preloaded {
+            Some(loaded) => loaded,
+            None => {
+                let path = goatty_config::client_file();
+                let file: Loaded<ClientSettings> = path.as_deref().map(store::load).unwrap_or_default();
+                (path, file)
+            }
+        };
         for issue in &file.issues {
             log::warn!("settings: {issue}");
         }
         let system_fonts = crate::fonts::register(cx);
-        let mut fonts = cx.text_system().all_font_names();
+        let mut fonts = Vec::with_capacity(system_fonts.len() + 2);
+        fonts.extend(system_fonts.iter().cloned());
+        fonts.push(goatty_config::FontSettings::BUNDLED.to_owned());
+        fonts.push(goatty_config::FontSettings::BUNDLED_UI.to_owned());
         fonts.sort_by_key(|f| f.to_lowercase());
         fonts.dedup();
         let stamp = path.as_deref().map(FileStamp::of).unwrap_or_default();
@@ -106,6 +119,7 @@ impl AppSettings {
             fonts: Arc::new(fonts),
             system_fonts: Arc::new(system_fonts),
             mono_fonts: None,
+            mono_fonts_loading: false,
             ui_font: "sans-serif".into(),
             key_errors: Vec::new(),
             save_error: None,
@@ -131,17 +145,26 @@ impl AppSettings {
         Self::announce(cx, &[], issues);
 
         cx.spawn(async move |cx| {
-            let mono = cx.background_executor().spawn(async { crate::fonts::monospace_families() }).await;
-            log::debug!("{} monospace font families", mono.len());
-            cx.update(|cx| cx.update_global::<Self, _>(|s, _| s.mono_fonts = Some(Arc::new(mono))));
-        })
-        .detach();
-
-        cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
                 cx.update(Self::reload_if_changed);
             }
+        })
+        .detach();
+    }
+
+    /// Start the background monospace-font scan once (needed only by the
+    /// Settings → Appearance font picker).
+    pub fn ensure_mono_fonts(cx: &mut App) {
+        let s = cx.global_mut::<Self>();
+        if s.mono_fonts.is_some() || s.mono_fonts_loading {
+            return;
+        }
+        s.mono_fonts_loading = true;
+        cx.spawn(async move |cx| {
+            let mono = cx.background_executor().spawn(async { crate::fonts::monospace_families() }).await;
+            log::debug!("{} monospace font families", mono.len());
+            cx.update(|cx| cx.update_global::<Self, _>(|s, _| s.mono_fonts = Some(Arc::new(mono))));
         })
         .detach();
     }

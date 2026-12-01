@@ -292,7 +292,7 @@ impl SettingsWindow {
                 row(ui, "Get Tailscale")
                     .icon(Icon::ExternalLink)
                     .desc("tailscale.com: install it and log in; goatty never does that for you")
-                    .on_click("net-get-tailscale", |_, _, cx| cx.open_url("https://tailscale.com/download")),
+                    .on_click("net-get-tailscale", |_, _, cx| crate::links::open_external_url("https://tailscale.com/download", cx)),
             );
         }
         sec.footer("goatty only uses the Tailscale you installed: no second login, no extra device. SSH keeps working as before.")

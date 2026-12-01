@@ -58,6 +58,13 @@ impl GeneratedFile {
 
 /// Every file of the managed ZDOTDIR.
 pub fn render(cfg: &ZshConfig<'_>) -> Vec<GeneratedFile> {
+    render_with_starship(cfg, None)
+}
+
+/// Like [`render`], reusing an already-rendered `starship.toml` when the caller
+/// computed one for font detection.
+pub(crate) fn render_with_starship(cfg: &ZshConfig<'_>, starship_toml: Option<String>) -> Vec<GeneratedFile> {
+    let starship = starship_toml.unwrap_or_else(|| crate::starship::render(cfg.settings));
     let mut files = vec![
         GeneratedFile::new("settings.zsh", render_settings(cfg)),
         GeneratedFile::new(".zshenv", ZSHENV),
@@ -69,7 +76,7 @@ pub fn render(cfg: &ZshConfig<'_>) -> Vec<GeneratedFile> {
         GeneratedFile::new("rc-guard.zsh", RC_GUARD),
         GeneratedFile::new("expand.zsh", EXPAND),
         GeneratedFile::new("expansions.zsh", crate::expansions::render(cfg.settings, cfg.plugins).0),
-        GeneratedFile::new("starship.toml", crate::starship::render(cfg.settings)),
+        GeneratedFile::new("starship.toml", starship),
         GeneratedFile::new("starship-plain.toml", crate::starship::render(&plain_prompt(cfg.settings))),
         GeneratedFile::new("aliases.zsh", crate::aliases::render(cfg.settings)),
     ];

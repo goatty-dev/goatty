@@ -352,7 +352,7 @@ pub fn describe_local(problem: &LocalProblem, installed: Option<&std::path::Path
 
 /// What happened to an outdated daemon on the way (the tab tells
 /// the user once it's connected).
-enum Restart {
+pub(crate) enum Restart {
     /// Local daemon restarted; it had no sessions.
     Empty,
     /// Local daemon restarted with its sessions.
@@ -364,6 +364,117 @@ enum Restart {
     RemoteUpdated(String),
     /// Remote daemon restarted (this build was already installed) with its sessions.
     RemoteRestarted(String),
+}
+
+pub(crate) fn restart_toast(restarted: Restart) -> Toast {
+    let t = match restarted {
+        Restart::Empty => Toast::success("Restarted goattyd").body("It was an older build and had no sessions."),
+        Restart::Kept => Toast::success("Restarted goattyd").body("It was an older build. Your sessions kept running."),
+        Restart::Refused(why) => Toast::warning("goattyd still runs the older build")
+            .body(format!("It couldn't restart with the new one: {why}. Everything works, without what changed since.")),
+        Restart::RemoteUpdated(host) => {
+            Toast::success(format!("Updated goattyd on {host}")).body("It was an older build. Your sessions kept running.")
+        }
+        Restart::RemoteRestarted(host) => {
+            Toast::success(format!("Restarted goattyd on {host}")).body("It was an older build. Your sessions kept running.")
+        }
+    };
+    t.key("goattyd-restarted")
+}
+
+/// Completed outcome of an early background [`Preconnect`].
+pub struct PreconnectResult {
+    pub outcome: Result<Ready>,
+    pub(crate) restarted: Option<Restart>,
+}
+
+/// A daemon connection + workspace join started in `main` before GPUI
+/// initializes the display/GPU, so daemon startup and session attach overlap
+/// with window creation. Dropping an unconsumed `Preconnect` cleanly discards
+/// any sessions/workspace view it attached.
+pub struct Preconnect {
+    view_id: Option<goatty_proto::ViewId>,
+    rx: Option<flume::Receiver<PreconnectResult>>,
+}
+
+impl Preconnect {
+    /// Start connecting to `endpoint` off the main thread immediately.
+    pub fn start(endpoint: Endpoint, mode: AttachMode, join: Option<saved::Join>) -> Self {
+        let view_id = join.as_ref().map(|j| j.view);
+        let (tx, rx) = flume::bounded(1);
+        let thread_tx = tx.clone();
+        let spawn = std::thread::Builder::new().name("preconnect".into()).spawn(move || {
+            let restarted = Arc::new(Mutex::new(None));
+            let check = endpoint.is_local();
+            let outcome = connect_once(endpoint, mode, None, join, check, &restarted);
+            let restarted = restarted.lock().unwrap_or_else(|p| p.into_inner()).take();
+            let _ = thread_tx.send(PreconnectResult { outcome, restarted });
+        });
+        if let Err(e) = spawn {
+            let _ = tx.send(PreconnectResult { outcome: Err(e.into()), restarted: None });
+        }
+        Self { view_id, rx: Some(rx) }
+    }
+
+    /// Wrap an already-computed result so [`ConnectView`] can finish it through
+    /// its normal UI path without starting a second connection.
+    pub(crate) fn from_result(view_id: Option<goatty_proto::ViewId>, result: PreconnectResult) -> Self {
+        let (tx, rx) = flume::bounded(1);
+        let _ = tx.send(result);
+        Self { view_id, rx: Some(rx) }
+    }
+
+    /// Take the result if it has already finished (non-blocking).
+    pub fn try_take(&mut self) -> Option<PreconnectResult> {
+        let res = self.rx.as_ref()?.try_recv().ok()?;
+        self.rx = None;
+        Some(res)
+    }
+
+    fn into_receiver(mut self) -> Option<flume::Receiver<PreconnectResult>> {
+        self.rx.take()
+    }
+}
+
+impl Drop for Preconnect {
+    fn drop(&mut self) {
+        let Some(rx) = self.rx.take() else { return };
+        let view_id = self.view_id;
+        match rx.try_recv() {
+            Ok(PreconnectResult { outcome: Ok(ready), .. }) => discard(ready, view_id),
+            Ok(_) | Err(flume::TryRecvError::Disconnected) => {}
+            Err(flume::TryRecvError::Empty) => {
+                let _ = std::thread::Builder::new().name("preconnect-cleanup".into()).spawn(move || {
+                    if let Ok(PreconnectResult { outcome: Ok(ready), .. }) = rx.recv() {
+                        discard(ready, view_id);
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn connect_once(
+    endpoint: Endpoint,
+    mode: AttachMode,
+    conn: Option<Arc<Connection>>,
+    join: Option<saved::Join>,
+    check: bool,
+    restarted: &Mutex<Option<Restart>>,
+) -> Result<Ready> {
+    let mut conn = match conn {
+        Some(c) => c,
+        None if check => open_local(restarted)?,
+        None if matches!(endpoint, Endpoint::Ssh(_)) => open_remote(endpoint.clone(), restarted)?,
+        None => pool::open(endpoint.clone())?,
+    };
+    if check {
+        conn = check_local(conn, restarted)?;
+    } else if matches!(endpoint, Endpoint::Ssh(_)) {
+        conn = check_remote(conn, &endpoint, restarted)?;
+    }
+    let startup = start(&conn, mode, join.as_ref())?;
+    Ok((startup, Spawner::Daemon(conn)))
 }
 
 /// Restart the local daemon with the installed build and connect to it. Its
@@ -600,8 +711,9 @@ impl Focusable for ConnectView {
 pub type Ready = (Startup, Spawner);
 
 impl ConnectView {
-    /// A view connecting for `plan`, started right away.
-    pub fn new(plan: ConnectPlan, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    /// A view connecting for `plan`, started right away — or adopting an
+    /// already-started [`Preconnect`] instead of opening a second connection.
+    pub fn new(plan: ConnectPlan, preconnect: Option<Preconnect>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let mut view = Self {
             plan,
             step: Step::Working(String::new()),
@@ -616,7 +728,10 @@ impl ConnectView {
             sync_on_install: false,
             install_sync: InstallSync::None,
         };
-        view.connect(window, cx);
+        match preconnect {
+            Some(pre) => view.await_preconnect(pre, window, cx),
+            None => view.connect(window, cx),
+        }
         view
     }
 
@@ -707,26 +822,8 @@ impl ConnectView {
     fn finish(&mut self, result: Result<Ready>, window: &mut Window, cx: &mut Context<'_, Self>) {
         match result {
             Ok(ready) => {
-                let restarted = self.restarted.lock().unwrap_or_else(|p| p.into_inner()).take();
-                let toast = match restarted {
-                    Some(Restart::Empty) => Some(Toast::success("Restarted goattyd").body("It was an older build and had no sessions.")),
-                    Some(Restart::Kept) => {
-                        Some(Toast::success("Restarted goattyd").body("It was an older build. Your sessions kept running."))
-                    }
-                    Some(Restart::Refused(why)) => Some(
-                        Toast::warning("goattyd still runs the older build")
-                            .body(format!("It couldn't restart with the new one: {why}. Everything works, without what changed since.")),
-                    ),
-                    Some(Restart::RemoteUpdated(host)) => Some(
-                        Toast::success(format!("Updated goattyd on {host}")).body("It was an older build. Your sessions kept running."),
-                    ),
-                    Some(Restart::RemoteRestarted(host)) => Some(
-                        Toast::success(format!("Restarted goattyd on {host}")).body("It was an older build. Your sessions kept running."),
-                    ),
-                    None => None,
-                };
-                if let Some(t) = toast {
-                    toast::show(cx, t.key("goattyd-restarted"));
+                if let Some(restarted) = self.restarted.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    toast::show(cx, restart_toast(restarted));
                 }
                 let freshly_installed = std::mem::take(&mut self.installing);
                 self.install_sync = if freshly_installed && self.offer_sync_on_install {
@@ -768,6 +865,33 @@ impl ConnectView {
         }
     }
 
+    fn connect_label(&self, switching: bool) -> String {
+        let restoring = self.plan.mode.restores();
+        match (self.plan.endpoint.is_local(), restoring) {
+            _ if switching => "Opening the workspace…".to_string(),
+            (true, false) => "Starting a shell…".to_string(),
+            (true, true) => "Restoring your tabs…".to_string(),
+            (false, false) => format!("Connecting to {}…", self.plan.endpoint.label()),
+            (false, true) => format!("Restoring your tabs on {}…", self.plan.endpoint.label()),
+        }
+    }
+
+    fn await_preconnect(&mut self, preconnect: Preconnect, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(rx) = preconnect.into_receiver() else {
+            self.connect(window, cx);
+            return;
+        };
+        let label = self.connect_label(false);
+        let restarted = self.restarted.clone();
+        self.work(label, window, cx, move || {
+            let res = rx.recv().context("preconnect cancelled")?;
+            if let Some(r) = res.restarted {
+                *restarted.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+            }
+            res.outcome
+        });
+    }
+
     fn connect(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.plan.plain
             && let Some(target) = self.ssh_target()
@@ -777,33 +901,12 @@ impl ConnectView {
             return;
         }
         let (endpoint, mode, conn, join) = (self.plan.endpoint.clone(), self.plan.mode, self.plan.conn.take(), self.plan.join.clone());
-        let restoring = mode.restores();
         // A workspace this window switches to: the host is there already.
         let switching = conn.is_some() && matches!(mode, AttachMode::Join(Some(_)));
-        let label = match (endpoint.is_local(), restoring) {
-            _ if switching => "Opening the workspace…".to_string(),
-            (true, false) => "Starting a shell…".to_string(),
-            (true, true) => "Restoring your tabs…".to_string(),
-            (false, false) => format!("Connecting to {}…", endpoint.label()),
-            (false, true) => format!("Restoring your tabs on {}…", endpoint.label()),
-        };
+        let label = self.connect_label(switching);
         let check = endpoint.is_local() && self.check_local;
         let restarted = self.restarted.clone();
-        self.work(label, window, cx, move || {
-            let mut conn = match conn {
-                Some(c) => c,
-                None if check => open_local(&restarted)?,
-                None if matches!(endpoint, Endpoint::Ssh(_)) => open_remote(endpoint.clone(), &restarted)?,
-                None => pool::open(endpoint.clone())?,
-            };
-            if check {
-                conn = check_local(conn, &restarted)?;
-            } else if matches!(endpoint, Endpoint::Ssh(_)) {
-                conn = check_remote(conn, &endpoint, &restarted)?;
-            }
-            let startup = start(&conn, mode, join.as_ref())?;
-            Ok((startup, Spawner::Daemon(conn)))
-        });
+        self.work(label, window, cx, move || connect_once(endpoint, mode, conn, join, check, &restarted));
     }
 
     fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<'_, Self>) {

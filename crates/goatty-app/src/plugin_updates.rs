@@ -29,6 +29,8 @@ const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct State {
+    /// Gate checks until `FIRST_CHECK_AFTER` elapses so startup isn't slowed.
+    ready: bool,
     /// Host key → when it was last asked.
     checked: HashMap<String, Instant>,
     /// (host key, plugin, version) already told about.
@@ -45,9 +47,13 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<HostLinkGlobal>(check).detach();
     cx.spawn(async move |cx: &mut AsyncApp| {
         cx.background_executor().timer(FIRST_CHECK_AFTER).await;
+        cx.update(|cx| {
+            cx.default_global::<State>().ready = true;
+            check(cx);
+        });
         loop {
-            cx.update(check);
             cx.background_executor().timer(TICK).await;
+            cx.update(check);
         }
     })
     .detach();
@@ -55,6 +61,9 @@ pub fn init(cx: &mut App) {
 
 /// Ask the active tab's host for updates, if that's due.
 fn check(cx: &mut App) {
+    if !cx.default_global::<State>().ready {
+        return;
+    }
     if !cx.global::<AppSettings>().file.value.plugins.notify_updates {
         return;
     }

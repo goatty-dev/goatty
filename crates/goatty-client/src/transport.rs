@@ -484,6 +484,7 @@ pub fn connect_or_spawn_daemon(daemon_exe: Option<PathBuf>) -> Result<LocalStrea
     // time to re-bind if its socket file vanished.
     let wait = if via_service { Duration::from_secs(4) } else { Duration::from_secs(3) };
     let deadline = Instant::now() + wait;
+    let mut backoff = Duration::from_millis(1);
     loop {
         if let Ok(s) = LocalStream::connect(&path) {
             return Ok(s);
@@ -494,7 +495,8 @@ pub fn connect_or_spawn_daemon(daemon_exe: Option<PathBuf>) -> Result<LocalStrea
             }
             bail!("goattyd did not come up; see {}", log_path.display());
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_millis(20));
     }
 }
 
@@ -516,6 +518,7 @@ fn spawn_daemon(daemon_exe: Option<PathBuf>, dir: &std::path::Path, log_path: &s
     log::info!("starting {}", daemon.display());
     let mut cmd = Command::new(&daemon);
     cmd.arg("serve").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    goatty_proto::process::clean_child_env(&mut cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
