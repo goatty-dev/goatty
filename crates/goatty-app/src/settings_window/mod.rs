@@ -20,6 +20,7 @@ mod chrome;
 mod diagnostics;
 mod dotfiles;
 mod everywhere;
+mod expansions;
 mod host;
 mod hosts;
 pub(crate) mod kit;
@@ -361,6 +362,7 @@ pub enum Page {
     Prompt,
     History,
     Aliases,
+    Expansions,
     Snippets,
     Plugins,
     Diagnostics,
@@ -371,7 +373,7 @@ pub enum Page {
 impl Page {
     /// Sidebar order: this computer's pages, the host's shell pages, then
     /// the files and About.
-    pub const ALL: [Page; 17] = [
+    pub const ALL: [Page; 18] = [
         Page::Appearance,
         Page::Terminal,
         Page::Workspace,
@@ -384,6 +386,7 @@ impl Page {
         Page::Prompt,
         Page::History,
         Page::Aliases,
+        Page::Expansions,
         Page::Snippets,
         Page::Plugins,
         Page::Diagnostics,
@@ -405,6 +408,7 @@ impl Page {
             Page::Prompt => "Prompt",
             Page::History => "History",
             Page::Aliases => "Aliases",
+            Page::Expansions => "Expansions",
             Page::Snippets => "Snippets",
             Page::Plugins => "Plugins",
             Page::Diagnostics => "Diagnostics",
@@ -429,7 +433,8 @@ impl Page {
             Page::Prompt => "What the prompt shows",
             Page::History => "What the shell remembers",
             Page::Aliases => "Short names for longer commands",
-            Page::Snippets => "Commands with blanks to fill in, and words that expand",
+            Page::Expansions => "Shortcuts and phrases that expand as you type",
+            Page::Snippets => "Commands with blanks to fill in",
             Page::Plugins => "Tools and extensions for the shell",
             Page::Diagnostics => "What the shell loads, and how fast it starts",
             Page::Profile => "Settings files, sharing and generations",
@@ -451,6 +456,7 @@ impl Page {
             Page::Prompt => Icon::TextCursorInput,
             Page::History => Icon::History,
             Page::Aliases => Icon::Link2,
+            Page::Expansions => Icon::Zap,
             Page::Snippets => Icon::Code,
             Page::Plugins => Icon::Puzzle,
             Page::Diagnostics => Icon::Activity,
@@ -471,7 +477,8 @@ impl Page {
             "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell_profile" => Some(Page::Dotfiles),
             "profiles" | "files" => Some(Page::Profile),
             "doctor" | "status" | "setup" => Some(Page::Diagnostics),
-            "snippet" | "expansions" | "cheatsheet" => Some(Page::Snippets),
+            "snippet" | "cheatsheet" => Some(Page::Snippets),
+            "expansion" | "abbreviations" | "abbr" => Some(Page::Expansions),
             _ => None,
         };
         alias.or_else(|| Self::ALL.into_iter().find(|p| p.title().eq_ignore_ascii_case(&name)))
@@ -487,6 +494,7 @@ impl Page {
                 | Page::Prompt
                 | Page::History
                 | Page::Aliases
+                | Page::Expansions
                 | Page::Snippets
                 | Page::Plugins
                 | Page::Diagnostics
@@ -624,6 +632,7 @@ pub struct SettingsWindow {
     agent_hooks: agent_hooks::HooksState,
     aliases: aliases::AliasesPage,
     snippets: snippets::SnippetsPage,
+    expansions: expansions::ExpansionsPage,
     prompt: prompt::PromptPage,
     hosts: hosts::HostsPage,
     net: network::NetPage,
@@ -842,6 +851,7 @@ impl SettingsWindow {
             agent_hooks: agent_hooks::HooksState::default(),
             aliases: aliases::AliasesPage::new(cx),
             snippets: snippets::SnippetsPage::new(cx),
+            expansions: expansions::ExpansionsPage::new(cx),
             prompt: prompt::PromptPage::new(cx),
             hosts: hosts::HostsPage::new(cx),
             net,
@@ -972,7 +982,7 @@ impl SettingsWindow {
                 self.load_net(cx);
                 crate::hosts::refresh(cx);
             }
-            Page::Snippets => {
+            Page::Snippets | Page::Expansions => {
                 if let Some(link) = &self.link {
                     crate::snippets::ensure(link, cx);
                 }
@@ -1388,6 +1398,8 @@ impl SettingsWindow {
             Some(self.aliases.modal_focus.clone())
         } else if self.snippets_modal_open() {
             Some(self.snippets.modal_focus.clone())
+        } else if self.expansions_modal_open() {
+            Some(self.expansions.modal_focus.clone())
         } else if self.prompt_modal_open() {
             Some(self.prompt.modal_focus.clone())
         } else if self.shortcuts_modal_open() {
@@ -1428,6 +1440,7 @@ impl SettingsWindow {
         self.create_theme_open
             || self.aliases_modal_open()
             || self.snippets_modal_open()
+            || self.expansions_modal_open()
             || self.prompt_modal_open()
             || self.shortcuts_modal_open()
             || self.everywhere_modal_open()

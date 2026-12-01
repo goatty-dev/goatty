@@ -201,10 +201,28 @@ pub struct HostExpansion {
     /// The key in `host.json` for the user's own (`""` for a plugin's).
     #[serde(default)]
     pub id: String,
+    /// The rule with only the fields older clients know
+    /// ([`Expansion::legacy`](crate::snippets::Expansion::legacy)): their
+    /// `Expansion` refuses unknown fields. Use [`HostExpansion::rule`].
     pub expansion: crate::snippets::Expansion,
-    /// The user turned it off (their own) or its plugin is off.
+    /// The user turned it off (their own or a plugin's,
+    /// `plugins.<id>.disabled_expansions`).
     #[serde(default)]
     pub enabled: bool,
+    /// The whole rule (#380; `None` from older goattyds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<crate::snippets::Expansion>,
+}
+
+impl HostExpansion {
+    pub fn new(origin: Origin, id: String, e: crate::snippets::Expansion, enabled: bool) -> Self {
+        HostExpansion { origin, id, expansion: e.legacy(), enabled, full: Some(e) }
+    }
+
+    /// The rule, with everything the host sent.
+    pub fn rule(&self) -> &crate::snippets::Expansion {
+        self.full.as_ref().unwrap_or(&self.expansion)
+    }
 }
 
 /// What a snippet or command input's source suggested ([`Request::Suggest`],

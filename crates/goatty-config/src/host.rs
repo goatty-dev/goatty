@@ -25,9 +25,10 @@ pub struct HostSettings {
     /// on the host, where the format is known; a broken one is left out
     /// and reported.
     pub snippets: BTreeMap<String, Value>,
-    /// The user's own expansions (#89), by id: words that turn into a
-    /// command while typing (`goatty_plugin::snippets::Expansion`, plus
-    /// `"enabled": false` to keep one but switch it off).
+    /// The user's own expansions (#89, #380), by id: words that turn into
+    /// a command while typing (`goatty_plugin::snippets::Expansion`: `say`,
+    /// `to`, `position`, `group` …, plus `"enabled": false` to keep one but
+    /// switch it off).
     pub expansions: BTreeMap<String, Value>,
     /// Plugins' configuration, by plugin id (Stage 5): the built-in ones
     /// (`fzf`, `fzf-tab`, `autosuggestions`, `starship`,
@@ -56,11 +57,15 @@ pub struct PluginConfig {
     /// the plugin stays on).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_aliases: BTreeSet<String>,
+    /// Keys of the plugin's expansions the user switched off (#380): an
+    /// expansion's `id`, else its words (`goatty_plugin::snippets::Expansion::key`).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_expansions: BTreeSet<String>,
 }
 
 impl Default for PluginConfig {
     fn default() -> Self {
-        Self { enabled: true, settings: BTreeMap::new(), disabled_aliases: BTreeSet::new() }
+        Self { enabled: true, settings: BTreeMap::new(), disabled_aliases: BTreeSet::new(), disabled_expansions: BTreeSet::new() }
     }
 }
 
@@ -149,7 +154,7 @@ pub struct ShellSettings {
     /// from `.zshrc` or `.bashrc`) into goatty's managed zsh.
     pub import: ImportSettings,
     /// Expansions (#89): plain words turn into a command while you type
-    /// (`| first 20 lines` + Space → `| head -n 20`), in goatty's managed shell.
+    /// (`| top 20` + Space → `| head -n 20`), in goatty's managed shell.
     pub expansions: bool,
 }
 

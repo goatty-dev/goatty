@@ -1,5 +1,7 @@
-# goatty expansions for PowerShell (#89, #278): plain words that turn into a
-# command while you type (`| first 20 lines` + Space -> `| head -n 20`).
+# goatty expansions for PowerShell (#89, #278, #380): words that turn into a
+# command while you type (`| top 20` + Space -> `| head -n 20`). A rule's
+# cursor mark ([char]2) puts the cursor there; it and rules ending where you
+# go on typing add no space (_goatty_exp_nospace).
 #
 # Rules live as quoted data in expansions.ps1; this static script runs the
 # matching and PSReadLine Space/Enter/Backspace handlers.
@@ -7,6 +9,7 @@
 $global:_goatty_exp_re = @()
 $global:_goatty_exp_to = @()
 $global:_goatty_exp_say = @()
+$global:_goatty_exp_nospace = @()
 $global:_goatty_exp_last = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)
 $global:_goatty_exp_last2 = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)
 $global:_goatty_exp_active = $false
@@ -15,8 +18,12 @@ $_goatty_exp_data = Join-Path $_goatty_dir 'expansions.ps1'
 if (-not (Test-Path -LiteralPath $_goatty_exp_data)) { return }
 . $_goatty_exp_data
 
+# Backspace right after an expansion: the line and cursor before and after it.
 $global:_goatty_exp_undo_before = $null
+$global:_goatty_exp_undo_cursor = 0
 $global:_goatty_exp_undo_after = $null
+$global:_goatty_exp_undo_at = 0
+$global:_goatty_exp_nosp = $false
 
 function global:_goatty_exp_quoted([string]$s) {
     $q = ''
@@ -74,12 +81,19 @@ function global:_goatty_exp_apply {
                 $out += $m.Groups[$g].Value
             }
         }
+        $lout = $out; $rout = ''
+        $ci = $out.IndexOf([char]2)
+        if ($ci -ge 0) { $lout = $out.Substring(0, $ci); $rout = $out.Substring($ci + 1) }
         $prefix = $m.Groups[1].Value
-        $replacement = $prefix + $out
-        $global:_goatty_exp_undo_before = $left
-        $newLeft = $left.Substring(0, $m.Index) + $replacement
-        $global:_goatty_exp_undo_after = $newLeft
+        $replacement = $prefix + $lout + $rout
+        $at = $m.Index + $prefix.Length + $lout.Length
+        $global:_goatty_exp_undo_before = $line
+        $global:_goatty_exp_undo_cursor = $cursor
+        $global:_goatty_exp_undo_after = $line.Substring(0, $m.Index) + $replacement + $line.Substring($cursor)
+        $global:_goatty_exp_undo_at = $at
+        $global:_goatty_exp_nosp = ($i -lt $global:_goatty_exp_nospace.Count -and [int]$global:_goatty_exp_nospace[$i] -eq 1)
         [Microsoft.PowerShell.PSConsoleReadLine]::Replace($m.Index, $m.Length, $replacement)
+        [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($at)
         return $true
     }
     return $false
@@ -95,7 +109,7 @@ try {
         [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
         $right = $line.Substring($cursor)
         if ([string]::IsNullOrEmpty($right) -or [char]::IsWhiteSpace($right[0])) {
-            [void](_goatty_exp_apply)
+            if ((_goatty_exp_apply) -and $global:_goatty_exp_nosp) { return }
         }
         [Microsoft.PowerShell.PSConsoleReadLine]::Insert(' ')
         if ($global:_goatty_hl_on) { _goatty_hl_refresh }
@@ -109,12 +123,17 @@ try {
         $line = $null; $cursor = $null
         [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
         if ($null -ne $global:_goatty_exp_undo_before -and $null -ne $global:_goatty_exp_undo_after) {
-            $left = $line.Substring(0, $cursor)
-            if ($left -eq $global:_goatty_exp_undo_after -or $left -eq ($global:_goatty_exp_undo_after + ' ')) {
+            $after = $global:_goatty_exp_undo_after
+            $at = $global:_goatty_exp_undo_at
+            $same = ($line -ceq $after -and $cursor -eq $at)
+            $spaced = ($line -ceq $after.Insert($at, ' ') -and $cursor -eq ($at + 1))
+            if ($same -or $spaced) {
                 $restore = $global:_goatty_exp_undo_before
+                $back = $global:_goatty_exp_undo_cursor
                 $global:_goatty_exp_undo_before = $null
                 $global:_goatty_exp_undo_after = $null
-                [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $cursor, $restore)
+                [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $restore)
+                [Microsoft.PowerShell.PSConsoleReadLine]::SetCursorPosition($back)
                 if ($global:_goatty_hl_on) { _goatty_hl_refresh }
                 return
             }

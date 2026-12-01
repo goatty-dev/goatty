@@ -22,7 +22,7 @@ Code: `crates/goatty-plugin` (format, trust, bin `goatty-plugin`), `crates/goatt
 | Palette commands | `[[command]]` + `[[command.input]]` (typed inputs: label, placeholder, checks; a list to pick from with `[command.input.source]` + `strict`), `[command.menu]`, `keys` + `[command.pane]` | an entry in goatty's command palette (and, with `menu`, the terminal's right-click menu) that asks for its inputs, then types its quoted `run` line into the focused terminal, or sends `keys` to the program running there (only where `pane` says it applies) | `commands` |
 | Snippets | `[[snippet]]` + `[[snippet.input]]` (a command line with `{input}` blanks; typed inputs, flags, several values) | entries in the snippet picker (Ctrl+Shift+S) that ask for their blanks and put the quoted line on the prompt ([`snippets.md`](snippets.md)) | `snippets` |
 | Suggestions (lists to pick from) | `[snippet.input.source]`, `[command.input.source]` (`run`: argv of a package executable or required command; `split`, `column`, `label`, `detail`, `skip`, `on_fail`, `timeout`) | the host runs it when the field opens, in the pane's directory, without a shell | `snippet-sources` (reason required) |
-| Expansions | `[[expansion]]` (`say` → `to`, placeholders typed `word`/`integer`) | a row in the generation's `expansions.zsh` / `expansions.ps1`, rewritten on Space by goatty's widget | `snippets` |
+| Expansions | `[[expansion]]` (`say` → `to`, `position` anywhere/command, placeholders typed `word`/`integer`, `{cursor}`, `id`, `os`/`shells`) | a row in the generation's `expansions.zsh` / `expansions.ps1`, rewritten on Space by goatty's widget | `snippets` |
 | Needs a system program | `[requires] commands` | integration only when present (`plugin:x missing` otherwise) | – |
 | Needs other plugins | `[requires] plugins` | the missing ones are installed along with it, after one review | – |
 
@@ -182,8 +182,9 @@ type = "folder"
 [snippet.input.source]          # optional suggestions: run on the host (snippet-sources permission)
 run = ["eza", "-D", "-1"]
 
-[[expansion]]                   # plain words → a command, on Space
-say = "| as tree"
+[[expansion]]                   # words → a command, on Space (docs/snippets.md)
+id = "tree"                     # the key users switch it off by (default: the words)
+say = "| tree"
 to = "| eza --tree"
 
 [permissions]

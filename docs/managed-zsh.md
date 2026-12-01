@@ -328,7 +328,7 @@ Measured 2026-11-18 on the same dev machine (CachyOS, zsh 5.9.2, Starship 1.27.0
 
 ## Expansions
 
-`shell.expansions` (on by default) sources `expand.zsh` right after `compinit` and before the line-editor plugins, so autosuggestions and syntax highlighting wrap its widgets and the user's `.zshrc` or additions can still rebind Space, Enter and Backspace. `| first 20 lines` + Space becomes `| head -n 20`; Enter on a line ending in a rule expands it and stops; Backspace right after undoes it; nothing changes inside quotes or after a paste. `goatty-status` shows `expansions ok <n> rules`. Design, rules and the cost per keypress (≈40 µs on a plain word, under 0.5 ms with 300 rules; 0.56 ms at startup with Basics): [`snippets.md`](snippets.md).
+`shell.expansions` (on by default) sources `expand.zsh` right after `compinit` and before the line-editor plugins, so autosuggestions and syntax highlighting wrap its widgets and the user's `.zshrc` or additions can still rebind Space, Enter and Backspace. `| top 20` + Space becomes `| head -n 20`, and a rule for the start of a command (`gc`) can put the cursor inside its text (`git commit -m "▏"`); Enter on a line ending in a rule expands it and stops; Backspace right after undoes it; nothing changes inside quotes or after a paste. `goatty-status` shows `expansions ok <n> rules`. Design, rules and the cost per keypress (≈40 µs on a plain word, under 0.5 ms with 300 rules; 0.56 ms at startup with Basics): [`snippets.md`](snippets.md).
 
 ## Plugins
 

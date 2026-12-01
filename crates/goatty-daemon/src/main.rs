@@ -69,9 +69,12 @@ enum Cmd {
     /// Aliases in goatty's shells on this host: yours and the ones plugins bring.
     #[command(subcommand)]
     Alias(AliasCmd),
-    /// Snippets (commands with blanks) and expansions on this host: yours and the plugins'.
+    /// Snippets (commands with blanks) on this host: yours and the plugins'.
     #[command(subcommand)]
     Snippet(SnippetCmd),
+    /// Expansions on this host (words that expand as you type): yours and the plugins'.
+    #[command(subcommand)]
+    Expansion(ExpansionCmd),
     /// This computer on your tailnet: make it available to your other devices, pair them.
     #[command(subcommand)]
     Net(net_cmd::NetCmd),
@@ -197,6 +200,63 @@ enum SnippetCmd {
         /// Replace the ones you have with the same id.
         #[arg(short, long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExpansionCmd {
+    /// Your expansions by group, then each plugin's, with where they expand.
+    List,
+    /// Add an expansion: `goattyd expansion add gc 'git commit -m "{cursor}"'`. A {name} in SAY is
+    /// one word you type, used again in TO; {cursor} in TO is where the cursor goes.
+    Add {
+        say: String,
+        to: String,
+        /// Only where a command starts (default for words like `gc`).
+        #[arg(long, conflicts_with = "anywhere")]
+        command: bool,
+        /// Anywhere on the line (default for `| top`, `2null`, `--flags`).
+        #[arg(long)]
+        anywhere: bool,
+        /// A placeholder that takes a whole number (repeatable; default: by its name, like {n}).
+        #[arg(long = "number", value_name = "NAME")]
+        numbers: Vec<String>,
+        /// A placeholder that takes any word (repeatable).
+        #[arg(long = "word", value_name = "NAME")]
+        words: Vec<String>,
+        /// List it under this heading.
+        #[arg(short, long)]
+        group: Option<String>,
+        #[arg(short, long)]
+        description: Option<String>,
+        /// Its id in host.json (default: from the words).
+        #[arg(long)]
+        id: Option<String>,
+        /// Add it switched off.
+        #[arg(long)]
+        disabled: bool,
+        /// Replace an expansion of yours with that id.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Remove expansions of yours, by id.
+    #[command(visible_alias = "rm")]
+    Remove {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Switch expansions on: yours by id, or plugins' by key (their id or words).
+    Enable {
+        keys: Vec<String>,
+        /// That plugin's expansions (all of them without keys).
+        #[arg(short, long)]
+        plugin: Option<String>,
+    },
+    /// Switch expansions off without removing them (plugins' too).
+    Disable {
+        keys: Vec<String>,
+        #[arg(short, long)]
+        plugin: Option<String>,
     },
 }
 
@@ -491,6 +551,7 @@ fn main() -> Result<()> {
             | Cmd::Plugin(_)
             | Cmd::Alias(_)
             | Cmd::Snippet(_)
+            | Cmd::Expansion(_)
             | Cmd::Net(_)
             | Cmd::AgentHooks(_)
             | Cmd::AgentHook { .. }
@@ -670,6 +731,27 @@ fn main() -> Result<()> {
                 SnippetCmd::Remove { ids } => cmd::remove(&svc, &ids),
                 SnippetCmd::Export { file } => cmd::export(&svc, file.as_deref()),
                 SnippetCmd::Import { file, force } => cmd::import(&svc, &file, force),
+            }
+        }
+        Cmd::Expansion(cmd) => {
+            use goatty_shell::expansion_cmd as cmd;
+            let svc = goatty_shell::HostService::from_env(std::env::current_exe().ok());
+            match cmd {
+                ExpansionCmd::List => cmd::list(&svc),
+                ExpansionCmd::Add { say, to, command, anywhere, numbers, words, group, description, id, disabled, force } => {
+                    use goatty_plugin::snippets::Position;
+                    let position = if command {
+                        Some(Position::Command)
+                    } else if anywhere {
+                        Some(Position::Anywhere)
+                    } else {
+                        None
+                    };
+                    cmd::add(&svc, cmd::Add { say, to, position, numbers, words, group, description, id, disabled, force })
+                }
+                ExpansionCmd::Remove { ids } => cmd::remove(&svc, &ids),
+                ExpansionCmd::Enable { keys, plugin } => cmd::set_enabled(&svc, &keys, plugin.as_deref(), true),
+                ExpansionCmd::Disable { keys, plugin } => cmd::set_enabled(&svc, &keys, plugin.as_deref(), false),
             }
         }
         Cmd::Shell(cmd) => {

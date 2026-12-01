@@ -1,10 +1,10 @@
-//! The settings window's Snippets page (#89): the user's own snippets and
-//! expansions on the connected host, and the ones plugins bring (folded,
-//! read only, with "make my own copy").
+//! The settings window's Snippets page (#89): the user's own snippets on
+//! the connected host, and the ones plugins bring (folded, read only, with
+//! "customize a copy"). Expansions have their own page (`expansions.rs`).
 //!
-//! Snippets are host settings (`snippets` and `expansions` in `host.json`,
-//! `shell.expansions`): edits go into the same draft as the other shell
-//! pages and are applied with Preview/Apply. The plugins' snippets come
+//! Snippets are host settings (`snippets` in `host.json`): edits go into
+//! the same draft as the other shell pages and are applied with
+//! Preview/Apply. The plugins' snippets come
 //! from the host's snippet list (`crate::snippets::Store`).
 //!
 //! The editor turns every `{name}` typed into the command line into an
@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use goatty_config::HostSettings;
 use goatty_plugin::commands::{InputChoice, InputKind};
-use goatty_plugin::snippets::{self, Expansion, Owner, Piece, Safety, Snippet, SnippetInput, Source};
+use goatty_plugin::snippets::{self, Owner, Piece, Safety, Snippet, SnippetInput, Source};
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, Subscription,
     Window, div, prelude::*, px,
@@ -64,29 +64,13 @@ struct SnippetForm {
     _subs: Vec<Subscription>,
 }
 
-struct ExpansionForm {
-    editing: Option<String>,
-    say: Entity<TextInput>,
-    to: Entity<TextInput>,
-    description: Entity<TextInput>,
-    error: Option<String>,
-    _subs: Vec<Subscription>,
-}
-
-enum Form {
-    Snippet(Box<SnippetForm>),
-    Expansion(ExpansionForm),
-}
-
 /// The page's own state (the snippets themselves are host settings).
 pub struct SnippetsPage {
     filter: Entity<TextInput>,
-    /// "Try it": text run through the expansions.
-    try_it: Entity<TextInput>,
     scope: Scope,
     /// Plugin groups the user unfolded.
     open: HashSet<String>,
-    form: Option<Form>,
+    form: Option<Box<SnippetForm>>,
     pub(super) modal_focus: gpui::FocusHandle,
     opener: Option<gpui::FocusHandle>,
     pub(super) restore: Option<gpui::FocusHandle>,
@@ -96,14 +80,9 @@ pub struct SnippetsPage {
 impl SnippetsPage {
     pub fn new(cx: &mut Context<'_, SettingsWindow>) -> Self {
         let filter = cx.new(|cx| TextInput::new("Search snippets", "", cx).bare());
-        let try_it = cx.new(|cx| TextInput::new("ls -l | first 5 lines", "", cx).label("Try the expansions"));
-        let subs = vec![
-            cx.subscribe(&filter, |_, _, _: &TextInputEvent, cx| cx.notify()),
-            cx.subscribe(&try_it, |_, _, _: &TextInputEvent, cx| cx.notify()),
-        ];
+        let subs = vec![cx.subscribe(&filter, |_, _, _: &TextInputEvent, cx| cx.notify())];
         Self {
             filter,
-            try_it,
             scope: Scope::All,
             open: HashSet::new(),
             form: None,
@@ -183,19 +162,6 @@ fn user_snippets(h: &HostSettings) -> Vec<(String, Result<Snippet, String>)> {
         .collect()
 }
 
-/// The user's expansions from the draft: (id, expansion, enabled).
-fn user_expansions(h: &HostSettings) -> Vec<(String, Result<Expansion, String>, bool)> {
-    h.expansions
-        .iter()
-        .map(|(id, v)| {
-            let mut v = v.clone();
-            let enabled = v.as_object_mut().and_then(|o| o.remove("enabled")).and_then(|e| e.as_bool()).unwrap_or(true);
-            let e = serde_json::from_value::<Expansion>(v).map_err(|e| e.to_string()).and_then(|e| snippets::compile(&e).map(|_| e));
-            (id.clone(), e, enabled)
-        })
-        .collect()
-}
-
 /// A problem path from `check_snippet`, in words for the form.
 fn friendly(problem: &str, s: &Snippet) -> String {
     let mut p = problem.trim_start_matches('.').to_string();
@@ -267,7 +233,7 @@ impl SettingsWindow {
         for e in [&title, &description, &tags] {
             subs.push(cx.subscribe(e, |v, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Changed(_) => {
-                    if let Some(Form::Snippet(f)) = &mut v.snippets.form {
+                    if let Some(f) = &mut v.snippets.form {
                         f.error = None;
                     }
                     cx.notify();
@@ -277,17 +243,8 @@ impl SettingsWindow {
         }
         let rows = s.inputs.iter().map(|i| self.input_row(i.clone(), cx)).collect();
         let first = if s.title.is_empty() { title.clone() } else { line.clone() };
-        self.snippets.form = Some(Form::Snippet(Box::new(SnippetForm {
-            editing,
-            title,
-            line,
-            description,
-            tags,
-            safety: s.safety,
-            rows,
-            error: None,
-            _subs: subs,
-        })));
+        self.snippets.form =
+            Some(Box::new(SnippetForm { editing, title, line, description, tags, safety: s.safety, rows, error: None, _subs: subs }));
         self.snippets.opener = window.focused(cx);
         window.focus(&first.focus_handle(cx), cx);
         self.sync_rows(cx);
@@ -309,13 +266,11 @@ impl SettingsWindow {
     /// The line changed: one row per `{name}` in it, in order (rows of
     /// names still there keep what was entered).
     fn sync_rows(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(Form::Snippet(f)) = &self.snippets.form else { return };
+        let Some(f) = &self.snippets.form else { return };
         // Half-typed (an open quote): keep the rows until it parses again.
         let Some(names) = placeholders(f.line.read(cx).text()) else { return };
-        let mut old: Vec<InputRow> = match &mut self.snippets.form {
-            Some(Form::Snippet(f)) => std::mem::take(&mut f.rows),
-            _ => return,
-        };
+        let Some(f) = &mut self.snippets.form else { return };
+        let mut old: Vec<InputRow> = std::mem::take(&mut f.rows);
         let mut rows = Vec::new();
         for n in names {
             match old.iter().position(|r| r.id == n) {
@@ -323,7 +278,7 @@ impl SettingsWindow {
                 None => rows.push(self.input_row(SnippetInput::text(&n, &label_for(&n)), cx)),
             }
         }
-        if let Some(Form::Snippet(f)) = &mut self.snippets.form {
+        if let Some(f) = &mut self.snippets.form {
             f.rows = rows;
             f.error = None;
         }
@@ -418,7 +373,7 @@ impl SettingsWindow {
     }
 
     fn save_snippet(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(Form::Snippet(f)) = &self.snippets.form else { return };
+        let Some(f) = &self.snippets.form else { return };
         let Some(h) = self.host_value() else { return };
         let mut s = self.form_snippet(f, cx);
         let editing = f.editing.clone();
@@ -428,7 +383,7 @@ impl SettingsWindow {
         };
         if let Some(p) = snippets::check_snippet(&s, "", Owner::User).first() {
             let msg = friendly(&p.to_string(), &s);
-            if let Some(Form::Snippet(f)) = &mut self.snippets.form {
+            if let Some(f) = &mut self.snippets.form {
                 f.error = Some(msg);
             }
             cx.notify();
@@ -438,64 +393,6 @@ impl SettingsWindow {
         let id = s.id.clone();
         self.edit_host(cx, move |h| {
             h.snippets.insert(id, value);
-        });
-        self.close_snippet_form(false, cx);
-    }
-
-    fn open_expansion_form(&mut self, editing: Option<String>, e: Option<Expansion>, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let e = e.unwrap_or(Expansion { say: String::new(), to: String::new(), description: String::new(), inputs: Default::default() });
-        let say = self.input(cx, "| first {n} lines", "You type", &e.say);
-        let to = self.input(cx, "| head -n {n}", "It becomes", &e.to);
-        let description = self.input(cx, "Optional", "Description", &e.description);
-        let mut subs = Vec::new();
-        for i in [&say, &to, &description] {
-            subs.push(cx.subscribe(i, |v, _, ev: &TextInputEvent, cx| match ev {
-                TextInputEvent::Changed(_) => {
-                    if let Some(Form::Expansion(f)) = &mut v.snippets.form {
-                        f.error = None;
-                    }
-                    cx.notify();
-                }
-                TextInputEvent::Submitted(_) => v.save_expansion(cx),
-            }));
-        }
-        self.snippets.opener = window.focused(cx);
-        window.focus(&say.focus_handle(cx), cx);
-        self.snippets.form = Some(Form::Expansion(ExpansionForm { editing, say, to, description, error: None, _subs: subs }));
-        cx.notify();
-    }
-
-    fn form_expansion(&self, f: &ExpansionForm, cx: &App) -> Expansion {
-        let say = self.text_of(&f.say, cx);
-        // Placeholders named like a number take digits.
-        let inputs = placeholders_in_say(&say)
-            .into_iter()
-            .filter(|n| ["n", "count", "number", "lines", "num"].contains(&n.as_str()))
-            .map(|n| (n, snippets::ExpansionInput { kind: snippets::ExpansionKind::Integer }))
-            .collect();
-        Expansion { say, to: self.text_of(&f.to, cx), description: self.text_of(&f.description, cx), inputs }
-    }
-
-    fn save_expansion(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(Form::Expansion(f)) = &self.snippets.form else { return };
-        let Some(h) = self.host_value() else { return };
-        let e = self.form_expansion(f, cx);
-        let editing = f.editing.clone();
-        if let Err(why) = snippets::compile(&e) {
-            if let Some(Form::Expansion(f)) = &mut self.snippets.form {
-                f.error = Some(why);
-            }
-            cx.notify();
-            return;
-        }
-        let id = editing.clone().unwrap_or_else(|| slug(e.say.trim_start_matches(['|', ' ']), &|c| h.expansions.contains_key(c)));
-        let enabled = editing.as_ref().and_then(|id| h.expansions.get(id)).and_then(|v| v.get("enabled")).and_then(|v| v.as_bool());
-        let mut value = serde_json::to_value(&e).unwrap_or_default();
-        if let (Some(false), Some(o)) = (enabled, value.as_object_mut()) {
-            o.insert("enabled".into(), false.into());
-        }
-        self.edit_host(cx, move |h| {
-            h.expansions.insert(id, value);
         });
         self.close_snippet_form(false, cx);
     }
@@ -511,20 +408,8 @@ impl SettingsWindow {
         self.snippets.form.is_some()
     }
 
-    fn set_expansion_enabled(&mut self, id: String, on: bool, cx: &mut Context<'_, Self>) {
-        self.edit_host(cx, move |h| {
-            if let Some(o) = h.expansions.get_mut(&id).and_then(|v| v.as_object_mut()) {
-                if on {
-                    o.remove("enabled");
-                } else {
-                    o.insert("enabled".into(), false.into());
-                }
-            }
-        });
-    }
-
     /// The snippets the host's plugins bring (from the snippet list).
-    fn plugin_snippets(&self, cx: &App) -> Option<std::rc::Rc<goatty_plugin::api::SnippetList>> {
+    pub(super) fn plugin_snippets(&self, cx: &App) -> Option<std::rc::Rc<goatty_plugin::api::SnippetList>> {
         let store = cx.try_global::<crate::snippets::Store>()?;
         let same = match (&store.link, &self.link) {
             (Some(a), Some(b)) => a.same(b),
@@ -636,7 +521,7 @@ impl SettingsWindow {
         }
 
         if scope != Scope::Mine {
-            let mut s = section(ui, "From plugins").desc("Make your own copy to change one").plain();
+            let mut s = section(ui, "From plugins").desc("Customize one to make your own copy").plain();
             if list.is_none() {
                 s = s.child(kit::hint(ui, "Loading the plugins' snippets…").px(px(4.)));
             }
@@ -671,7 +556,6 @@ impl SettingsWindow {
                 "Search looks at titles, descriptions, tags and the commands.",
             )));
         }
-        page = page.child(self.expansions_section(ui, &h, &mono, list.as_deref(), window, cx));
         page.child(kit::hint(ui, "Ctrl+Shift+S in a terminal finds a snippet and fills it in.").px(px(4.))).into_any_element()
     }
 
@@ -727,9 +611,9 @@ impl SettingsWindow {
                 let copy = hs.snippet.clone();
                 focus::show_when_focused(div().flex().gap(px(2.)).opacity(0.).group_hover(gid.clone(), |s| s.opacity(1.)), &actions_id)
                     .child(icon_button(
-                        eid("copy"),
-                        Icon::Copy,
-                        format!("Make my own copy of {title}"),
+                        eid("customize"),
+                        Icon::Pencil,
+                        format!("Customize a copy of {title}"),
                         ui,
                         self.act_window(cx, move |v, window, cx| v.open_snippet_form(None, copy.clone(), window, cx)),
                     ))
@@ -851,200 +735,13 @@ impl SettingsWindow {
         c.into_any_element()
     }
 
-    fn expansions_section(
-        &self,
-        ui: Ui,
-        h: &HostSettings,
-        mono: &SharedString,
-        list: Option<&goatty_plugin::api::SnippetList>,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let on = h.shell.expansions;
-        let mine = user_expansions(h);
-        let theirs: Vec<&goatty_plugin::api::HostExpansion> =
-            list.iter().flat_map(|l| l.expansions.iter()).filter(|e| !e.origin.mine()).collect();
-        let new = button_with(
-            "expansion-new",
-            Some(Icon::Plus),
-            "New expansion",
-            ButtonKind::Normal,
-            ui,
-            self.act_window(cx, |v, window, cx| v.open_expansion_form(None, None, window, cx)),
-        );
-        let mut top = card(ui).child(
-            kit::row(ui, "Expand plain words while typing")
-                .desc("Space turns | first 20 lines into | head -n 20; Backspace undoes it, Enter shows it before running")
-                .control(
-                    toggle("expansions-on", on, ui, self.host(cx, move |h| h.shell.expansions = !on))
-                        .aria_label("Expand plain words while typing"),
-                ),
-        );
-        if on {
-            // Try it: the same rules, applied in Rust.
-            let rules: Vec<snippets::Compiled> = mine
-                .iter()
-                .filter(|(_, _, en)| *en)
-                .filter_map(|(_, e, _)| e.as_ref().ok().and_then(|e| snippets::compile(e).ok()))
-                .chain(theirs.iter().filter_map(|e| snippets::compile(&e.expansion).ok()))
-                .collect();
-            let typed = self.snippets.try_it.read(cx).text().to_owned();
-            let result = expand_all(&rules, &typed);
-            top = top.child(divider(ui)).child(
-                kit::row(ui, "Try it").desc("Type as you would at the prompt").below(
-                    div().flex().flex_col().gap(px(6.)).child(div().font_family(mono.clone()).child(self.snippets.try_it.clone())).child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .px(px(4.))
-                            .font_family(mono.clone())
-                            .text_size(px(text::LABEL))
-                            .child(div().text_color(ui.faint).child("→"))
-                            .child(div().text_color(if result.is_some() { ui.accent_text } else { ui.faint }).child(SharedString::from(
-                                result.unwrap_or_else(|| if typed.is_empty() { "…".into() } else { "(nothing to expand)".into() }),
-                            ))),
-                    ),
-                ),
-            );
-        }
-        let mut s = section(ui, "Expansions").action(new).child(top);
-        let _ = window;
-        if !mine.is_empty() {
-            let mut c = card(ui);
-            for (k, (id, e, enabled)) in mine.iter().enumerate() {
-                if k > 0 {
-                    c = c.child(divider(ui));
-                }
-                c = c.child(self.expansion_row(ui, mono, Some(id), e.as_ref().ok(), e.as_ref().err(), *enabled, "Yours", cx));
-            }
-            s = s.child(c);
-        }
-        if !theirs.is_empty() {
-            let mut c = card(ui);
-            for (k, e) in theirs.iter().enumerate() {
-                if k > 0 {
-                    c = c.child(divider(ui));
-                }
-                c = c.child(self.expansion_row(ui, mono, None, Some(&e.expansion), None, e.enabled, &e.origin.name, cx));
-            }
-            s = s.child(c);
-        }
-        s.into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn expansion_row(
-        &self,
-        ui: Ui,
-        mono: &SharedString,
-        id: Option<&String>,
-        e: Option<&Expansion>,
-        error: Option<&String>,
-        enabled: bool,
-        from: &str,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let key = id.cloned().unwrap_or_else(|| e.map(|e| e.say.clone()).unwrap_or_default());
-        let gid = SharedString::from(format!("expansion-row-{key}"));
-        let eid = |w: &str| SharedString::from(format!("expansion-{w}-{key}"));
-        let say = e.map(|e| e.say.clone()).unwrap_or_else(|| key.clone());
-        let to = e.map(|e| e.to.clone()).unwrap_or_default();
-        let desc = e.map(|e| e.description.clone()).unwrap_or_default();
-        let actions_id: gpui::ElementId = eid("actions").into();
-        let mut row = div()
-            .id(gid.clone())
-            .group(gid.clone())
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .min_h(px(48.))
-            .px(px(16.))
-            .py(px(6.))
-            .hover(|s| s.bg(ui.surface_hover));
-        if let Some(id) = id {
-            let id2 = id.clone();
-            row = row.child(
-                toggle(eid("on"), enabled, ui, self.act(cx, move |v, cx| v.set_expansion_enabled(id2.clone(), !enabled, cx)))
-                    .aria_label(SharedString::from(format!("Expansion {say}"))),
-            );
-        }
-        row = row.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .font_family(mono.clone())
-                        .text_size(px(text::LABEL))
-                        .child(div().text_color(ui.text).font_weight(FontWeight::MEDIUM).child(SharedString::from(say.clone())))
-                        .child(div().text_color(ui.faint).child("→"))
-                        .child(div().text_color(ui.accent_text).truncate().child(SharedString::from(to))),
-                )
-                .when(!desc.is_empty(), |d| d.child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(desc))))
-                .when_some(error, |d, e| {
-                    d.child(div().text_size(px(text::SMALL)).text_color(ui.danger).child(SharedString::from(format!("Left out: {e}"))))
-                }),
-        );
-        match id {
-            Some(id) => {
-                let (edit_id, del_id, edit_e) = (id.clone(), id.clone(), e.cloned());
-                row = row.child(
-                    focus::show_when_focused(div().flex().gap(px(2.)).opacity(0.).group_hover(gid.clone(), |s| s.opacity(1.)), &actions_id)
-                        .child(icon_button(
-                            eid("edit"),
-                            Icon::Pencil,
-                            format!("Edit {say}"),
-                            ui,
-                            self.act_window(cx, move |v, window, cx| {
-                                v.open_expansion_form(Some(edit_id.clone()), edit_e.clone(), window, cx)
-                            }),
-                        ))
-                        .child(icon_button(
-                            eid("delete"),
-                            Icon::Trash,
-                            format!("Delete {say}"),
-                            ui,
-                            self.act_window(cx, move |v, window, cx| {
-                                focus::hand_over(&v.focus, focus::Handover::Control("expansion-new".into()), window, cx);
-                                let id = del_id.clone();
-                                v.edit_host(cx, move |h| {
-                                    h.expansions.remove(&id);
-                                });
-                            }),
-                        )),
-                );
-            }
-            None => {
-                row = row.child(div().text_size(px(text::CAPTION)).text_color(ui.faint).child(SharedString::from(from.to_string())));
-                if let Some(e) = e.cloned() {
-                    row = row.child(
-                        focus::show_when_focused(div().opacity(0.).group_hover(gid.clone(), |s| s.opacity(1.)), &actions_id).child(
-                            icon_button(
-                                eid("copy"),
-                                Icon::Copy,
-                                format!("Make my own version of {say}"),
-                                ui,
-                                self.act_window(cx, move |v, window, cx| v.open_expansion_form(None, Some(e.clone()), window, cx)),
-                            ),
-                        ),
-                    );
-                }
-            }
-        }
-        row.into_any_element()
-    }
-
     /// The editor, while it's open.
     pub(super) fn snippet_modal(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let form = self.snippets.form.as_ref()?;
         let mono = kit::mono(cx);
-        let (id, title, body, footer) = match form {
-            Form::Snippet(f) => {
+        let f = form;
+        let (id, title, body, footer) = {
+            {
                 let s = self.form_snippet(f, cx);
                 let segs = s.preview(&Default::default(), None);
                 let guess = snippets::guess_safety(&s.line);
@@ -1057,7 +754,7 @@ impl SettingsWindow {
                 let this = cx.entity().downgrade();
                 let safety = segmented("snippet-safety", &safety_opts, &f.safety, ui, move |v, _, cx| {
                     let _ = this.update(cx, |view, cx| {
-                        if let Some(Form::Snippet(f)) = &mut view.snippets.form {
+                        if let Some(f) = &mut view.snippets.form {
                             f.safety = v;
                         }
                         cx.notify();
@@ -1097,7 +794,6 @@ impl SettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(kit::hint(ui, "Applied with the other shell changes").mr(px(8.)))
                     .child(button("snippet-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_snippet_form(true, cx))))
                     .child(button(
                         "snippet-save",
@@ -1107,62 +803,6 @@ impl SettingsWindow {
                         self.act(cx, |v, cx| v.save_snippet(cx)),
                     ));
                 ("snippet-modal", title, body.into_any_element(), footer)
-            }
-            Form::Expansion(f) => {
-                let e = self.form_expansion(f, cx);
-                let example = e.say.replace("{n}", "20").replace("{count}", "20");
-                let example = placeholders_in_say(&example).iter().fold(example.clone(), |acc, n| acc.replace(&format!("{{{n}}}"), "word"));
-                let shown = snippets::compile(&e).ok().and_then(|c| c.apply(&format!("cat log.txt {example}")));
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(field(ui, "You type", div().font_family(mono.clone()).child(f.say.clone())))
-                    .child(field(ui, "It becomes", div().font_family(mono.clone()).child(f.to.clone())))
-                    .child(kit::hint(
-                        ui,
-                        "At least two words; {name} stands for one word you type, used again in what it becomes ({n} or {count}: a number).",
-                    ))
-                    .child(field(ui, "Description", f.description.clone()))
-                    .when_some(shown, |d, s| {
-                        d.child(
-                            div()
-                                .p(px(12.))
-                                .rounded(px(radius::CONTROL))
-                                .bg(ui.bg)
-                                .border_1()
-                                .border_color(ui.divider)
-                                .font_family(mono.clone())
-                                .text_size(px(text::LABEL))
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .child(div().text_color(ui.muted).child(SharedString::from(format!("cat log.txt {example}"))))
-                                .child(div().text_color(ui.accent_text).child(SharedString::from(format!("→ {s}")))),
-                        )
-                    })
-                    .children(f.error.clone().map(|e| banner(ui, Tone::Danger, e, Vec::new())));
-                let title = if f.editing.is_some() { "Edit expansion" } else { "New expansion" };
-                let footer = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(kit::hint(ui, "Applied with the other shell changes").mr(px(8.)))
-                    .child(button(
-                        "expansion-cancel",
-                        "Cancel",
-                        ButtonKind::Ghost,
-                        ui,
-                        self.act(cx, |v, cx| v.close_snippet_form(true, cx)),
-                    ))
-                    .child(button(
-                        "expansion-save",
-                        if f.editing.is_some() { "Save" } else { "Add expansion" },
-                        ButtonKind::Primary,
-                        ui,
-                        self.act(cx, |v, cx| v.save_expansion(cx)),
-                    ));
-                ("expansion-modal", title, body.into_any_element(), footer)
             }
         };
         Some(
@@ -1186,7 +826,7 @@ impl SettingsWindow {
         let this = cx.entity().downgrade();
         let kind = self.select(&format!("snippet-kind-{i}"), "Type", kinds, &r.kind, cx, move |k, _, cx| {
             let _ = this.update(cx, |v, cx| {
-                if let Some(Form::Snippet(f)) = &mut v.snippets.form
+                if let Some(f) = &mut v.snippets.form
                     && let Some(row) = f.rows.get_mut(i)
                 {
                     row.kind = k;
@@ -1204,7 +844,7 @@ impl SettingsWindow {
         let this = cx.entity().downgrade();
         let opt_toggle = toggle(SharedString::from(format!("snippet-opt-{i}")), optional, ui, move |_, cx| {
             let _ = this.update(cx, |v, cx| {
-                if let Some(Form::Snippet(f)) = &mut v.snippets.form
+                if let Some(f) = &mut v.snippets.form
                     && let Some(row) = f.rows.get_mut(i)
                 {
                     row.optional = !optional;
@@ -1267,18 +907,6 @@ impl SettingsWindow {
     }
 }
 
-/// The placeholders of an expansion's `say`.
-fn placeholders_in_say(say: &str) -> Vec<String> {
-    say.split_whitespace().filter_map(|w| w.strip_prefix('{').and_then(|w| w.strip_suffix('}'))).map(str::to_string).collect()
-}
-
-/// `typed` with the first rule that matches its end applied (what Space
-/// at the end of it would do), or `None`.
-fn expand_all(rules: &[snippets::Compiled], typed: &str) -> Option<String> {
-    let t = typed.trim_end();
-    rules.iter().find_map(|r| r.apply(t))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1306,18 +934,5 @@ mod tests {
         assert_eq!(placeholders("tar -czf {archive} {dir} 'open"), None, "half-typed");
         assert_eq!(placeholders("tar -czf {archive} {dir} {archive}").unwrap(), ["archive", "dir"]);
         assert_eq!(label_for("max_depth"), "Max depth");
-    }
-
-    #[test]
-    fn try_it_applies_the_first_matching_rule() {
-        let e = Expansion {
-            say: "| first {n} lines".into(),
-            to: "| head -n {n}".into(),
-            description: String::new(),
-            inputs: Default::default(),
-        };
-        let rules = vec![snippets::compile(&e).unwrap()];
-        assert_eq!(expand_all(&rules, "ls | first 3 lines ").as_deref(), Some("ls | head -n 3"));
-        assert_eq!(expand_all(&rules, "ls"), None);
     }
 }

@@ -27,7 +27,7 @@ fn list_of(svc: &HostService) -> Result<goatty_plugin::api::SnippetList> {
     Ok(crate::snippets::list(dirs, &svc.settings().value))
 }
 
-/// `goattyd snippet list`: yours, then each plugin's, then the expansions.
+/// `goattyd snippet list`: yours, then each plugin's (expansions: `goattyd expansion list`).
 pub fn list(svc: &HostService) -> Result<()> {
     let l = list_of(svc)?;
     let mut owner = None;
@@ -48,11 +48,11 @@ pub fn list(svc: &HostService) -> Result<()> {
         println!("No snippets yet. Add one: goattyd snippet add \"Find big files\" 'du -ah {{dir}} | sort -rh | head'");
     }
     if !l.expansions.is_empty() {
-        println!("\nExpansions{}", if l.expansions_on { "" } else { " (off: shell.expansions)" });
-        for e in &l.expansions {
-            let off = if e.enabled { "" } else { "   (off)" };
-            println!("  {:<28} → {}   [{}]{off}", e.expansion.say, e.expansion.to, e.origin.name);
-        }
+        println!(
+            "\n{} expansions{}: goattyd expansion list",
+            l.expansions.len(),
+            if l.expansions_on { "" } else { " (off: shell.expansions)" }
+        );
     }
     for i in &l.issues {
         println!("\u{26a0} {i}");
@@ -157,7 +157,7 @@ pub fn remove(svc: &HostService, ids: &[String]) -> Result<()> {
 pub fn export(svc: &HostService, file: Option<&std::path::Path>) -> Result<()> {
     let settings = svc.settings().value;
     let (mine, _) = crate::snippets::user_snippets(&settings);
-    let (exp, _) = crate::snippets::user_expansions(&settings);
+    let exp: Vec<_> = crate::expansions::user_expansions(&settings).into_iter().filter_map(|(id, e, on)| Some((id, e.ok()?, on))).collect();
     let pack = Pack {
         snippets: mine
             .into_iter()

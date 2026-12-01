@@ -1399,15 +1399,15 @@ fn expansions_rewrite_words_on_space_and_enter() {
     let launch = sb.launch_with(HostSettings::default(), None);
     let mut sh = PtyShell::start(&sb, &launch);
 
-    // Space expands `| first 2 lines` into `| head -n 2` before it runs.
-    sh.run("printf 'L%s\\n' 1 2 3 4 | first 2 lines ");
+    // Space expands `| top 2` into `| head -n 2` before it runs.
+    sh.run("printf 'L%s\\n' 1 2 3 4 | top 2 ");
     let out = last_output(&sh);
     assert!(out.contains("L2") && !out.contains("L3"), "{out:?}");
     assert!(sh.text().contains("→  | head -n 2"), "the message says what happened: {:?}", sh.text());
 
     // Enter on a line ending in a rule expands it and stops; Enter again runs it.
     let before = sh.prompts();
-    sh.input.write(b"printf 'L%s\\n' 1 2 3 | last 1 lines\r").unwrap();
+    sh.input.write(b"printf 'L%s\\n' 1 2 3 | bottom 1\r").unwrap();
     sh.wait_for(b"| tail -n 1");
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(sh.prompts(), before, "not run yet");
@@ -1416,10 +1416,10 @@ fn expansions_rewrite_words_on_space_and_enter() {
     assert!(out.contains("L3") && !out.contains("L1"), "{out:?}");
 
     // Backspace right after an expansion brings back what was typed.
-    sh.input.write(b"echo | sorted \x7f").unwrap();
+    sh.input.write(b"echo | unique \x7f").unwrap();
     std::thread::sleep(Duration::from_millis(200));
     sh.run("x");
-    assert!(last_output(&sh).contains("sortedx"), "{:?}", last_output(&sh));
+    assert!(last_output(&sh).contains("uniquex"), "{:?}", last_output(&sh));
 
     // Ctrl+Backspace (^H and Esc+Backspace) and Ctrl+Delete (^[[3;5~) kill words
     // in both emacs and viins even with expansions active (#248).
@@ -1446,19 +1446,73 @@ fn expansions_rewrite_words_on_space_and_enter() {
     assert!(out.contains("alpha\r") && !out.contains("qq"), "Ctrl+Delete kills a word forward: {out:?}");
 
     // Inside quotes nothing changes.
-    sh.run("echo 'a | first 2 lines b'");
-    assert!(last_output(&sh).contains("a | first 2 lines b"), "{:?}", last_output(&sh));
+    sh.run("echo 'a | top 2 b'");
+    assert!(last_output(&sh).contains("a | top 2 b"), "{:?}", last_output(&sh));
 
     // Pasted text is never rewritten, not by a Space or an Enter right after it.
-    sh.run("\x1b[200~echo pasted | sorted\x1b[201~");
-    assert!(last_output(&sh).contains("sorted"), "{:?}", last_output(&sh));
-    sh.run("\x1b[200~echo pasted | sorted\x1b[201~ ");
-    assert!(last_output(&sh).contains("sorted"), "{:?}", last_output(&sh));
+    sh.run("\x1b[200~echo pasted | unique\x1b[201~");
+    assert!(last_output(&sh).contains("unique"), "{:?}", last_output(&sh));
+    sh.run("\x1b[200~echo pasted | unique\x1b[201~ ");
+    assert!(last_output(&sh).contains("unique"), "{:?}", last_output(&sh));
 
     // A placeholder at the end: the word before it is the key.
-    sh.run("printf 'L%s\\n' apple banana | only lines with ban ");
+    sh.run("printf 'L%s\\n' apple banana | without ban ");
     let out = last_output(&sh);
-    assert!(out.contains("Lbanana") && !out.contains("Lapple"), "{out:?}");
+    assert!(out.contains("Lapple") && !out.contains("Lbanana"), "{out:?}");
+
+    // One word is enough: `2null` hides errors.
+    sh.run("ls /no/such/dir 2null ; echo after-$?");
+    let out = last_output(&sh);
+    assert!(out.contains("after-") && !out.contains("No such file"), "{out:?}");
+    let _ = sh.input.write(b"exit\r");
+}
+
+/// #380: rules only where a command starts, a cursor position, and no
+/// space after a rule that ends where you go on typing.
+#[test]
+fn expansions_at_the_start_of_a_command_with_a_cursor() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    let mut s = no_highlighting();
+    s.expansions = serde_json::from_value(serde_json::json!({
+        "pe": {"say": "pe", "to": "printf '<%s>\\n' \"{cursor}\" done", "position": "command"},
+        "eq": {"say": "eq", "to": "echo x=", "position": "command"}
+    }))
+    .unwrap();
+    let launch = sb.launch_with(s, None);
+    let mut sh = PtyShell::start(&sb, &launch);
+
+    // Only where a command starts: `echo pe` stays as it is.
+    sh.run("echo pe ");
+    assert!(last_output(&sh).contains("pe"), "{:?}", last_output(&sh));
+
+    // `pe` + Space puts the cursor between the quotes, without a space.
+    sh.run("pe hi");
+    let out = last_output(&sh);
+    assert!(out.contains("<hi>") && out.contains("<done>"), "typed between the quotes: {out:?}");
+    // After `true &&` and `sudo`-like words it's a command too.
+    sh.run("true && pe a");
+    assert!(last_output(&sh).contains("<a>"), "{:?}", last_output(&sh));
+
+    // Enter expands and stops with the cursor in place; Enter again runs it.
+    let before = sh.prompts();
+    sh.input.write(b"pe\r").unwrap();
+    sh.wait_for(b"done");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sh.prompts(), before, "not run yet");
+    sh.run("z");
+    assert!(last_output(&sh).contains("<z>"), "{:?}", last_output(&sh));
+
+    // Backspace brings back what was typed, on both sides of the cursor.
+    sh.input.write(b"pe \x7f").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    sh.run("cho back");
+    assert!(last_output(&sh).contains("pecho"), "{:?}", last_output(&sh));
+    assert!(!last_output(&sh).contains("<"), "{:?}", last_output(&sh));
+
+    // Ending in `=`: no space after it.
+    sh.run("eq 1");
+    assert!(last_output(&sh).contains("x=1"), "{:?}", last_output(&sh));
     let _ = sh.input.write(b"exit\r");
 }
 

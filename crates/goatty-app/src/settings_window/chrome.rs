@@ -62,7 +62,14 @@ impl SettingsWindow {
                         .chain(h.plugins.keys())
                         .any(|id| d.plugins.get(id).map(|p| &p.disabled_aliases) != h.plugins.get(id).map(|p| &p.disabled_aliases))
             }
-            Page::Snippets => (&d.snippets, &d.expansions, d.shell.expansions) != (&h.snippets, &h.expansions, h.shell.expansions),
+            Page::Snippets => d.snippets != h.snippets,
+            Page::Expansions => {
+                (&d.expansions, d.shell.expansions) != (&h.expansions, h.shell.expansions)
+                    || d.plugins
+                        .keys()
+                        .chain(h.plugins.keys())
+                        .any(|id| d.plugins.get(id).map(|p| &p.disabled_expansions) != h.plugins.get(id).map(|p| &p.disabled_expansions))
+            }
             Page::Plugins => d.plugins != h.plugins,
             _ => false,
         }
@@ -620,6 +627,8 @@ impl SettingsWindow {
                 self.close_alias_form(true, cx);
             } else if self.snippets_modal_open() {
                 self.close_snippet_form(true, cx);
+            } else if self.expansions_modal_open() {
+                self.close_expansion_form(true, cx);
             } else if self.prompt_modal_open() {
                 self.close_module_dialog(cx);
             } else if self.shortcuts_modal_open() {
@@ -682,6 +691,7 @@ impl SettingsWindow {
             .take()
             .or_else(|| self.aliases.restore.take())
             .or_else(|| self.snippets.restore.take())
+            .or_else(|| self.expansions.restore.take())
             .or_else(|| self.prompt.restore.take())
             .or_else(|| self.shortcuts.restore.take())
             .or_else(|| self.everywhere.restore.take());
@@ -710,6 +720,7 @@ impl SettingsWindow {
                 Page::Prompt => self.prompt(ui, window, cx),
                 Page::History => self.history(ui, cx),
                 Page::Aliases => self.aliases_page(ui, window, cx),
+                Page::Expansions => self.expansions_page(ui, window, cx),
                 Page::Snippets => self.snippets_page(ui, window, cx),
                 Page::Plugins => self.plugins_page(ui, window, cx),
                 Page::Diagnostics => self.diagnostics(ui, cx),
@@ -723,6 +734,7 @@ impl SettingsWindow {
             .create_theme_modal(ui, cx)
             .or_else(|| self.alias_modal(ui, window, cx))
             .or_else(|| self.snippet_modal(ui, cx))
+            .or_else(|| self.expansion_modal(ui, window, cx))
             .or_else(|| self.module_modal(ui, cx))
             .or_else(|| self.custom_command_modal(ui, window, cx))
             .or_else(|| self.everywhere_modal(ui, cx));
