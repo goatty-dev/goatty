@@ -256,7 +256,7 @@ fn validate(sdir: &Path, files: &[GeneratedFile]) -> Result<()> {
         }
         script.push_str("if ($failed) { exit 1 }\n");
         let mut cmd = Command::new(&pwsh);
-        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]).stdin(Stdio::null());
+        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script]).stdin(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

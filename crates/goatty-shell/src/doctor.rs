@@ -125,7 +125,7 @@ fn shell_command(launch: &Launch, command: &str) -> Result<Command> {
             .map(|w| w[1].as_str())
             .context("managed PowerShell launch is missing -Command init")?;
         let script = format!("{init_cmd}; Write-Output '{SENTINEL}'; {command}");
-        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-Command", &script]);
     } else {
         let script = format!("builtin print -r -- '{SENTINEL}'; {command}");
         cmd.args(["-l", "-i", "-c", &script]);

@@ -715,6 +715,11 @@ fn script(kind: Kind, out: &Path, ctx: &Context) -> String {
             "$ErrorActionPreference = 'SilentlyContinue'; \
              $_sb = New-Object System.Text.StringBuilder; \
              [void]$_sb.Append('{MAGIC}').Append([char]0).Append('1').Append([char]0); \
+             foreach ($_x in $Error) {{ \
+               if ($_x.Exception -is [System.Management.Automation.PSSecurityException]) {{ \
+                 [void]$_sb.Append('B').Append(($_x.Exception.Message -replace [char]0, '')).Append([char]0) \
+               }} \
+             }}; \
              foreach ($_e in (Get-ChildItem -Path Env:)) {{ \
                [void]$_sb.Append('E').Append($_e.Name).Append('=').Append($_e.Value).Append([char]0) \
              }}; \
@@ -909,6 +914,8 @@ struct Dump {
     env: BTreeMap<String, String>,
     aliases: Vec<Alias>,
     zdotdir: Option<String>,
+    /// PowerShell: why the execution policy kept a profile from loading.
+    blocked: Vec<String>,
 }
 
 fn parse_dump(bytes: &[u8]) -> Option<Dump> {
@@ -939,6 +946,7 @@ fn parse_dump(bytes: &[u8]) -> Option<Dump> {
             'G' => dump.aliases.extend(alias(AliasKind::Global)),
             'S' => dump.aliases.extend(alias(AliasKind::Suffix)),
             'Z' => dump.zdotdir = Some(rest.to_owned()),
+            'B' => dump.blocked.push(rest.to_owned()),
             _ => {}
         }
     }
@@ -1004,6 +1012,26 @@ pub fn harvest(
         };
         return Err(fail(msg, stderr));
     };
+    // A profile the execution policy blocked (say, a downloaded one with Mark
+    // of the Web under RemoteSigned): the dump lacks what it sets, so it must
+    // not replace an earlier, complete harvest.
+    if !dump.blocked.is_empty() {
+        let mut stderr = stderr;
+        for b in &dump.blocked {
+            if !stderr.contains(b.as_str()) {
+                if !stderr.is_empty() {
+                    stderr.push('\n');
+                }
+                stderr.push_str(b);
+            }
+        }
+        return Err(fail(
+            "PowerShell's execution policy kept your profile from loading, so goatty kept what it imported before. \
+             If you downloaded the profile, unblock it with `Unblock-File $PROFILE`."
+                .to_owned(),
+            stderr,
+        ));
+    }
     // A startup file that changed while the shell ran: the harvest may
     // have the old values, so its fingerprint stays the old one and the
     // next session harvests again.
@@ -1052,7 +1080,7 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
     let mut cmd = Command::new(&source.program);
     let body = script(source.kind, out, ctx);
     if source.kind == Kind::PowerShell {
-        cmd.args(["-NoLogo", "-ExecutionPolicy", "Bypass", "-Command", &body]);
+        cmd.args(["-NoLogo", "-ExecutionPolicy", "RemoteSigned", "-Command", &body]);
     } else {
         cmd.args(["-l", "-i", "-c", &body]);
     }
@@ -1065,8 +1093,7 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
     #[cfg(unix)]
     {
@@ -1595,6 +1622,8 @@ mod tests {
         assert_eq!(names, [("-", AliasKind::Regular), ("ll", AliasKind::Regular), ("...", AliasKind::Global), ("pdf", AliasKind::Suffix)]);
         assert!(parse_dump(&raw[..raw.len() - 20]).is_none(), "cut short");
         assert!(parse_dump(b"noise").is_none());
+        let blocked = parse_dump(b"goatty-import\x001\x00Bprofile.ps1 cannot be loaded\x00EEDITOR=nvim\x00goatty-import-end\x00").unwrap();
+        assert_eq!(blocked.blocked, ["profile.ps1 cannot be loaded"]);
     }
 
     #[test]
