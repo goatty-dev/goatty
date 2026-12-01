@@ -1649,7 +1649,7 @@ impl Render for CommandPalette {
                         .gap_2()
                         .text_xs()
                         .text_color(ui.muted)
-                        .when(loading, |d| d.child(Icon::Loader.svg().size(px(12.)).text_color(ui.accent)))
+                        .when(loading, |d| d.child(Icon::Loader.show(|s| s.size(px(12.)).text_color(ui.accent))))
                         .child(text),
                 )
             })
