@@ -231,8 +231,13 @@ pub const INDEX: &[Entry] = &[
     .keys(&["shell.powershell.user_profile"])
     .windows(),
     e(Page::Shell, "Integration", "PATH", "path bin directory folder programs environment"),
-    e(Page::Path, "Your folders", "Add a folder", "path bin directory folder add export programs").keys(&["shell.path"]),
-    e(Page::Path, "PATH in a new shell", "PATH in a new shell", "path where which find check folder origin profile zprofile missing"),
+    e(Page::Path, "Your folders", "Add a folder", "path bin directory folder add edit export programs").keys(&["shell.path"]),
+    e(
+        Page::Path,
+        "PATH in a new shell",
+        "PATH in a new shell",
+        "path where which find check folder origin profile zprofile zshenv missing remove edit windows user system registry admin",
+    ),
     e(Page::Shell, "Integration", "Shell integration", "osc 133 osc 7 prompt marks directory")
         .keys(&["shell.zsh.integration", "shell.powershell.integration"]),
     e(Page::Shell, "Integration", "Highlight pasted text", "paste selected marked reverse video zle_highlight bracketed")

@@ -296,7 +296,8 @@ pub fn path_entry_problem(dir: &str) -> Option<&'static str> {
     path_entry_problem_for(cfg!(windows), dir)
 }
 
-fn path_entry_problem_for(windows: bool, dir: &str) -> Option<&'static str> {
+/// [`path_entry_problem`] for an explicit target OS (`windows = true` for Windows).
+pub fn path_entry_problem_for(windows: bool, dir: &str) -> Option<&'static str> {
     if dir.trim().is_empty() {
         Some("Enter a folder")
     } else if dir.contains(['\0', '\n', '\r']) {

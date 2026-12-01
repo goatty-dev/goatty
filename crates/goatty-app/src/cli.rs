@@ -114,6 +114,14 @@ pub enum Command {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+    /// Elevated Windows helper: applies staged system PATH edits from PLAN.
+    #[command(hide = true)]
+    ApplySystemPath {
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        result: PathBuf,
+    },
 }
 
 #[derive(Debug, clap::Args)]

@@ -88,6 +88,14 @@ enum Cmd {
     /// What an agent's session hook runs (reads the agent's JSON on stdin).
     #[command(hide = true)]
     AgentHook { agent: String },
+    /// Elevated Windows helper: applies staged system PATH edits from PLAN.
+    #[command(hide = true)]
+    ApplySystemPath {
+        #[arg(long)]
+        plan: std::path::PathBuf,
+        #[arg(long)]
+        result: std::path::PathBuf,
+    },
     /// Print the completion script for SHELL (goatty's managed shell has it already).
     Completions {
         #[arg(value_enum)]
@@ -555,6 +563,7 @@ fn main() -> Result<()> {
             | Cmd::Net(_)
             | Cmd::AgentHooks(_)
             | Cmd::AgentHook { .. }
+            | Cmd::ApplySystemPath { .. }
     ) {
         "warn,rio_vt=error"
     } else {
@@ -613,6 +622,7 @@ fn main() -> Result<()> {
             goatty_shell::agent_hooks::run_hook(&agent, std::io::stdin().lock(), std::io::stdout().lock(), report.as_deref());
             Ok(())
         }
+        Cmd::ApplySystemPath { plan, result } => goatty_shell::path_edit::run_elevated_plan(&plan, &result),
         Cmd::Proxy => goatty_daemon::proxy(),
         Cmd::List => {
             let list = Control::connect_local(CLIENT)?.list_sessions()?;
