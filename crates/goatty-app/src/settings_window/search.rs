@@ -67,24 +67,51 @@ impl Entry {
     }
 }
 
-/// The row on a page that edits `key` (or a setting inside it), if there is one.
-pub fn entry_for(host: bool, key: &str) -> Option<&'static Entry> {
+/// The row on a page that edits `key` (or a setting inside it) on the given
+/// host platform, if there is one.
+pub fn entry_for_platform(host: bool, key: &str, windows: bool) -> Option<&'static Entry> {
     let issue = goatty_config::Issue::new(key, "");
-    INDEX.iter().find(|e| e.page.is_host() == host && e.keys.iter().any(|k| issue.concerns(k)))
+    INDEX.iter().find(|e| e.page.is_host() == host && e.matches_platform(windows) && e.keys.iter().any(|k| issue.concerns(k)))
+}
+
+/// The row on `page` that edits `key` (matched case-insensitively) for the
+/// given host platform, if there is one.
+pub fn entry_for_page_for(page: Page, key: &str, windows: bool) -> Option<&'static Entry> {
+    let norm = key.to_ascii_lowercase();
+    let issue = goatty_config::Issue::new(&norm, "");
+    INDEX
+        .iter()
+        .find(|e| e.page == page && e.matches_platform(windows) && e.keys.iter().any(|k| issue.concerns(k)))
+        .or_else(|| INDEX.iter().find(|e| e.page == page && e.keys.iter().any(|k| issue.concerns(k))))
+}
+
+/// The row on any page that edits `key` (matched case-insensitively) for the
+/// given host platform, if there is one.
+pub fn entry_for_key_for(key: &str, windows: bool) -> Option<&'static Entry> {
+    let norm = key.to_ascii_lowercase();
+    let issue = goatty_config::Issue::new(&norm, "");
+    INDEX
+        .iter()
+        .find(|e| e.matches_platform(windows) && e.keys.iter().any(|k| issue.concerns(k)))
+        .or_else(|| INDEX.iter().find(|e| e.keys.iter().any(|k| issue.concerns(k))))
+}
+
+/// The row on a page that edits `key` (or a setting inside it), if there is one.
+#[cfg(test)]
+pub fn entry_for(host: bool, key: &str) -> Option<&'static Entry> {
+    entry_for_platform(host, key, cfg!(windows))
 }
 
 /// The row on `page` that edits `key` (matched case-insensitively), if there is one.
+#[cfg(test)]
 pub fn entry_for_page(page: Page, key: &str) -> Option<&'static Entry> {
-    let norm = key.to_ascii_lowercase();
-    let issue = goatty_config::Issue::new(&norm, "");
-    INDEX.iter().find(|e| e.page == page && e.keys.iter().any(|k| issue.concerns(k)))
+    entry_for_page_for(page, key, cfg!(windows))
 }
 
 /// The row on any page that edits `key` (matched case-insensitively), if there is one.
+#[cfg(test)]
 pub fn entry_for_key(key: &str) -> Option<&'static Entry> {
-    let norm = key.to_ascii_lowercase();
-    let issue = goatty_config::Issue::new(&norm, "");
-    INDEX.iter().find(|e| e.keys.iter().any(|k| issue.concerns(k)))
+    entry_for_key_for(key, cfg!(windows))
 }
 
 pub const INDEX: &[Entry] = &[
@@ -204,7 +231,7 @@ pub const INDEX: &[Entry] = &[
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),
     e(Page::Shell, "Program", "Shell", "program zsh bash fish powershell pwsh cmd login shell").keys(&["shell.program"]),
     e(Page::Shell, "Your dotfiles", "Dotfiles", "zshrc bashrc dotfiles import oh-my-zsh existing config").unix(),
-    e(Page::Shell, "Your profile", "Dotfiles", "profile powershell pwsh dotfiles import existing config").windows(),
+    e(Page::Shell, "Your profile", "Shell profile", "profile powershell pwsh dotfiles import existing config").windows(),
     e(
         Page::Dotfiles,
         "Import from your shell",
@@ -328,12 +355,18 @@ pub fn search_for(query: &str, windows: bool) -> Vec<Hit> {
         let hay = hay.to_lowercase();
         words.iter().all(|w| hay.contains(w))
     };
-    let mut hits: Vec<Hit> =
-        Page::ALL.into_iter().filter(|p| all(&format!("{} {}", p.title(), p.summary_for(windows)))).map(Hit::Page).collect();
+    let mut hits: Vec<Hit> = Page::ALL
+        .into_iter()
+        .filter(|p| all(&format!("{} {} {}", p.title_for(windows), p.title(), p.summary_for(windows))))
+        .map(Hit::Page)
+        .collect();
     hits.extend(
         INDEX
             .iter()
-            .filter(|e| e.matches_platform(windows) && all(&format!("{} {} {} {}", e.label, e.section, e.page.title(), e.keywords)))
+            .filter(|e| {
+                e.matches_platform(windows)
+                    && all(&format!("{} {} {} {} {}", e.label, e.section, e.page.title_for(windows), e.page.title(), e.keywords))
+            })
             .map(Hit::Setting),
     );
     hits.extend(ACTIONS.iter().filter(|a| all(&format!("{} {} shortcut key", a.label, a.group))).map(|a| Hit::Action(a.label, a.group)));
@@ -393,7 +426,7 @@ impl SettingsWindow {
             page = page.child(section(ui, "Pages").children(pages.into_iter().enumerate().map(|(i, h)| {
                 let Hit::Page(p) = h else { unreachable!() };
                 let p = *p;
-                row(ui, p.title())
+                row(ui, p.title_for(windows))
                     .icon(p.icon())
                     .desc(p.summary_for(windows))
                     .on_click(("search-page", i), cx.listener(move |v, _, _, cx| v.open_hit(&Hit::Page(p), cx)))
@@ -410,8 +443,9 @@ impl SettingsWindow {
             if in_page.is_empty() {
                 continue;
             }
-            page = page.child(section(ui, p.title()).children(in_page.into_iter().map(|e| {
-                let desc = if e.section.is_empty() { p.title().to_string() } else { format!("{} › {}", p.title(), e.section) };
+            let page_title = p.title_for(windows);
+            page = page.child(section(ui, page_title).children(in_page.into_iter().map(|e| {
+                let desc = if e.section.is_empty() { page_title.to_string() } else { format!("{page_title} › {}", e.section) };
                 row(ui, e.label).icon(p.icon()).desc(desc).on_click(
                     SharedString::from(format!("search-{}-{}", p.title(), e.label)),
                     cx.listener(move |v, _, _, cx| v.open_hit(&Hit::Setting(e), cx)),
@@ -508,7 +542,17 @@ mod tests {
         assert!(labels("managed", false).contains(&"goatty's managed zsh"));
         assert!(!labels("managed", false).contains(&"goatty's managed PowerShell"));
         assert!(labels("profile", true).contains(&"Also run your PowerShell $PROFILE"));
+        assert!(labels("shell profile", true).contains(&"Shell profile"));
         assert!(!labels("zprofile", true).contains(&"Use ~/.zshenv and ~/.zprofile"));
         assert!(!labels("zshrc", true).contains(&"Also run ~/.zshrc"));
+        assert_eq!(Page::Dotfiles.title_for(true), "Shell profile");
+        assert_eq!(Page::Dotfiles.title_for(false), "Dotfiles");
+        assert_eq!(Page::from_name("shell profile"), Some(Page::Dotfiles));
+        assert!(search_for("shell profile", true).iter().any(|h| matches!(h, Hit::Page(Page::Dotfiles))));
+        assert!(search_for("dotfiles", true).iter().any(|h| matches!(h, Hit::Page(Page::Dotfiles))));
+        assert_eq!(entry_for_platform(true, "shell.managed", true).map(|e| e.label), Some("goatty's managed PowerShell"));
+        assert_eq!(entry_for_platform(true, "shell.managed", false).map(|e| e.label), Some("goatty's managed zsh"));
+        assert_eq!(entry_for_page_for(Page::Shell, "shell.managed", true).map(|e| e.label), Some("goatty's managed PowerShell"));
+        assert_eq!(entry_for_key_for("shell.managed", true).map(|e| e.label), Some("goatty's managed PowerShell"));
     }
 }

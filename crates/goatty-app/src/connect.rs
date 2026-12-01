@@ -39,8 +39,8 @@ use goatty_client::{Connection, Endpoint, RemoteProblem, SshTarget};
 use goatty_shell::HostService;
 use goatty_term::TermSize;
 use gpui::{
-    Animation, AnimationExt as _, App, AsyncWindowContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    KeyDownEvent, Render, SharedString, Transformation, WeakEntity, Window, actions, div, percentage, prelude::*, px,
+    App, AsyncWindowContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, Render, SharedString,
+    WeakEntity, Window, actions, div, prelude::*, px,
 };
 
 use crate::hosts::pool;
@@ -996,11 +996,7 @@ impl Render for ConnectView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(Icon::Loader.svg().size(px(18.)).text_color(ui.accent).with_animation(
-                        ("connect-spin", cx.entity_id().as_u64() as usize),
-                        Animation::new(Duration::from_millis(900)).repeat(),
-                        |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
-                    ))
+                    .child(Icon::Loader.show(|s| s.size(px(18.)).text_color(ui.accent)))
                     .child(div().text_base().child(SharedString::from(label.clone()))),
             ),
             Step::Ask(ask) => {

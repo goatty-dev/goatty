@@ -298,13 +298,17 @@ impl SettingsWindow {
                 FeatureState::Off => r.desc("Turned off in the settings").control(badge("Off", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_import() => r
                     .desc(if windows {
-                        "Nothing imported from your PowerShell profile: Dotfiles says why"
+                        "Nothing imported from your PowerShell profile: Shell profile says why"
                     } else {
                         "Nothing imported from your .zshrc or .bashrc: Dotfiles says why"
                     })
                     .control(badge("Nothing yet", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_helper() => r
-                    .desc(format!("Optional: {}. Install the {} plugin, or your distribution's package", helper_use(&f.id), f.name))
+                    .desc(if windows {
+                        format!("Optional: {}. Install the {} plugin, or install it with your package manager", helper_use(&f.id), f.name)
+                    } else {
+                        format!("Optional: {}. Install the {} plugin, or your distribution's package", helper_use(&f.id), f.name)
+                    })
                     .control(badge("Not installed", Tone::Neutral, ui)),
                 FeatureState::Missing => match s.tool(&f.id) {
                     Some(t) if t.installable() => {

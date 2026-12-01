@@ -500,7 +500,7 @@ impl Render for SnippetPicker {
                 .justify_center()
                 .gap_2()
                 .text_color(ui.muted)
-                .child(Icon::Loader.svg().size(px(14.)).text_color(ui.accent))
+                .child(Icon::Loader.show(|s| s.size(px(14.)).text_color(ui.accent)))
                 .child(format!("Loading the snippets on {}…", self.link.label()))
                 .into_any_element(),
             (State::Failed(msg), _) => div().px_4().py_4().text_color(ui.warning).child(msg.clone()).into_any_element(),

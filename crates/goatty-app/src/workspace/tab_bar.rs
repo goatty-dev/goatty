@@ -44,8 +44,7 @@ use std::time::{Duration, Instant};
 use goatty_config::TabStyle;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, DragMoveEvent, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage,
-    prelude::*, px, rgb,
+    Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb,
 };
 
 use goatty_term::{ProgressState, StatusState};
@@ -545,14 +544,7 @@ impl Workspace {
     /// program's icon, or `fallback`.
     pub(super) fn tab_icon(&self, t: &TabView, size: f32, c: Colors, cx: &App, fallback: impl FnOnce() -> AnyElement) -> AnyElement {
         if t.connecting {
-            return Icon::Loader
-                .svg()
-                .size(px(size))
-                .text_color(c.ui.muted)
-                .with_animation(("tab-connecting", t.id), Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-                    s.with_transformation(Transformation::rotate(percentage(t)))
-                })
-                .into_any_element();
+            return Icon::Loader.show(|s| s.size(px(size)).text_color(c.ui.muted));
         }
         if let Some(logo) = self.agent_logo(t, size, c.ui.text, cx) {
             return logo;
@@ -1081,14 +1073,7 @@ pub(super) fn status_marker(status: &AgentStatus, id: (&'static str, u64), size:
         .justify_center()
         .tooltip(tooltip(status.tooltip()));
     match status.state {
-        StatusState::Working => base
-            .size(px(size))
-            .child(Icon::Loader.svg().size(px(size)).text_color(color).with_animation(
-                gpui::ElementId::NamedInteger("status-spin".into(), id.1),
-                Animation::new(Duration::from_millis(1100)).repeat(),
-                |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
-            ))
-            .into_any_element(),
+        StatusState::Working => base.size(px(size)).child(Icon::Loader.show(|s| s.size(px(size)).text_color(color))).into_any_element(),
         StatusState::Blocked => base
             .size(px(size + 6.))
             .rounded_full()

@@ -395,7 +395,12 @@ impl HostService {
                     changed |= !o.diff.is_empty();
                     let n = shared::changes(&before, &resolved).len();
                     lines.push(format!("applied {n} setting change(s) from the shared config"));
-                    lines.extend(o.issues.iter().map(|i| format!("⚠ {i}")));
+                    // What this host can't use of an applied config (zsh aliases under
+                    // PowerShell, settings of a plugin it doesn't have) is a known
+                    // limitation its own settings pages show, not a failed apply.
+                    for i in &o.issues {
+                        log::info!("shared config: {i}");
+                    }
                 }
                 Ok(o) => {
                     ok = false;
@@ -487,7 +492,7 @@ impl HostService {
             }
             // A plugin for another OS or shell (a Linux-only tool shared from
             // a Linux host to a Windows one): nothing to install or review here.
-            if let Some(why) = not_for_this_host(&catalog, id, pin) {
+            if let Some(why) = not_for_this_host(&catalog, id, pin).map(str::to_owned).or_else(|| self.pin_incompatible(id, pin)) {
                 log::info!("shared config: {id} {} isn't for this host ({why}); skipped", pin.version);
                 continue;
             }
@@ -522,6 +527,12 @@ impl HostService {
             }
         }
         out
+    }
+
+    /// Why the pinned version can't be installed here, by its manifest in
+    /// this host's registry snapshots (for indexes that don't say).
+    fn pin_incompatible(&self, id: &str, pin: &PluginPin) -> Option<String> {
+        self.plugins(|p| Ok(p.incompatible(id, &pin.version))).ok().flatten()
     }
 
     /// Install `id` at the pinned version, if this host's plan is exactly

@@ -139,8 +139,8 @@ fn main() -> Result<()> {
                 print!("{}", cli::completion_script(*shell));
                 return Ok(());
             }
-            cli::Command::ApplySystemPath { plan, result } => {
-                return goatty_shell::path_edit::run_elevated_plan(plan, result);
+            cli::Command::ApplySystemPath { plan, result, sha256 } => {
+                return goatty_shell::path_edit::run_elevated_plan(plan, result, sha256);
             }
         }
     } else if !cli.urls.is_empty() {

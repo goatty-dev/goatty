@@ -121,6 +121,8 @@ pub enum Command {
         plan: PathBuf,
         #[arg(long)]
         result: PathBuf,
+        #[arg(long)]
+        sha256: String,
     },
 }
 

@@ -97,7 +97,7 @@ impl SettingsWindow {
     /// What each row of the current page should say, by label.
     pub(super) fn row_notes(&self, cx: &Context<'_, Self>) -> HashMap<SharedString, RowNote> {
         let (issues, overrides) = self.page_problems(self.page, cx);
-        let mut out = notes(self.page, &issues, &overrides);
+        let mut out = notes(self.page, &issues, &overrides, self.host_is_windows());
         if self.page.is_host() {
             self.scope_notes(self.page, &mut out, cx);
         }
@@ -107,7 +107,9 @@ impl SettingsWindow {
     /// The host's problems and overrides that no row of `page` shows: for
     /// the banner over a host page.
     pub(super) fn unshown_host_problems(&self, page: Page) -> (Vec<String>, Vec<String>) {
-        let keys: Vec<&str> = INDEX.iter().filter(|e| e.page == page).flat_map(|e| e.keys.iter().copied()).collect();
+        let windows = self.host_is_windows();
+        let keys: Vec<&str> =
+            INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows)).flat_map(|e| e.keys.iter().copied()).collect();
         let issues = self.host_issues().into_iter().filter(|i| !keys.iter().any(|k| i.concerns(k))).map(|i| i.to_string()).collect();
         let vars =
             self.host_overrides().into_iter().filter(|(_, replaced)| !replaced.iter().any(|k| keys.contains(k))).map(|(v, _)| v).collect();
@@ -142,11 +144,12 @@ impl SettingsWindow {
         }
         let label = self.host_label();
         let local = self.link.as_ref().is_some_and(|l| l.is_local());
+        let windows = self.host_is_windows();
         let mut rows = Vec::new();
         for (i, (issue, is_host)) in client.iter().map(|i| (i, false)).chain(host.iter().map(|i| (i, true))).enumerate() {
-            let entry = search::entry_for(is_host, &issue.path);
+            let entry = search::entry_for_platform(is_host, &issue.path, windows);
             let title = match entry {
-                Some(e) => format!("{} › {}", e.page.title(), e.label),
+                Some(e) => format!("{} › {}", e.page.title_for(windows), e.label),
                 None if issue.path.is_empty() && is_host => format!("host.json on {label}"),
                 None if issue.path.is_empty() => "settings.json".into(),
                 None => issue.path.clone(),
@@ -199,9 +202,9 @@ impl SettingsWindow {
 
 /// The notes for `page`'s rows: problems with the settings a row edits,
 /// and the variable overriding them.
-fn notes(page: Page, issues: &[Issue], overrides: &Overrides) -> HashMap<SharedString, RowNote> {
+fn notes(page: Page, issues: &[Issue], overrides: &Overrides, windows: bool) -> HashMap<SharedString, RowNote> {
     let mut out = HashMap::new();
-    for e in INDEX.iter().filter(|e| e.page == page && !e.keys.is_empty()) {
+    for e in INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows) && !e.keys.is_empty()) {
         let problems: Vec<SharedString> = issues
             .iter()
             .filter(|i| e.keys.iter().any(|k| i.concerns(k)))
@@ -239,17 +242,26 @@ mod tests {
             Issue::new("tabs.style", "unknown variant"),
         ];
         let overrides: Overrides = vec![("GOATTY_THEME".into(), ClientSettings::env_keys("GOATTY_THEME"))];
-        let n = notes(Page::Appearance, &issues, &overrides);
+        let n = notes(Page::Appearance, &issues, &overrides, false);
         assert_eq!(n["Size"].problems, [SharedString::from("400 is outside 6–48; using 48")]);
         assert_eq!(n["Padding"].problems, [SharedString::from("terminal.padding.top: 99 is outside 0–48; using 48")]);
         assert_eq!(n["Follow the system"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_THEME"));
         assert!(!n.contains_key("Style"), "tabs.style is on the Workspace page");
         assert_eq!(n.len(), 3);
-        assert!(notes(Page::Workspace, &issues, &overrides).contains_key("Style"));
+        assert!(notes(Page::Workspace, &issues, &overrides, false).contains_key("Style"));
 
-        let host: Overrides = vec![("GOATTY_SHELL".into(), HostSettings::env_keys("GOATTY_SHELL"))];
-        let n = notes(Page::Shell, &[Issue::new("shell.program", "\"fish\" isn't installed")], &host);
-        assert_eq!(n["Shell"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_SHELL"));
-        assert_eq!(n["Shell"].problems.len(), 1);
+        let host: Overrides = vec![
+            ("GOATTY_SHELL".into(), HostSettings::env_keys("GOATTY_SHELL")),
+            ("GOATTY_SHELL_MANAGED".into(), HostSettings::env_keys("GOATTY_SHELL_MANAGED")),
+        ];
+        let unix = notes(Page::Shell, &[Issue::new("shell.program", "\"fish\" isn't installed")], &host, false);
+        assert_eq!(unix["Shell"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_SHELL"));
+        assert_eq!(unix["Shell"].problems.len(), 1);
+        assert!(unix.contains_key("goatty's managed zsh"));
+        assert!(!unix.contains_key("goatty's managed PowerShell"));
+
+        let win = notes(Page::Shell, &[], &host, true);
+        assert!(win.contains_key("goatty's managed PowerShell"));
+        assert!(!win.contains_key("goatty's managed zsh"));
     }
 }

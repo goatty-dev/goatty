@@ -59,6 +59,10 @@ pub enum EditSource {
         line: usize,
         /// Raw token as written in the file (e.g. `$HOME/.cargo/bin` or `/opt/foo/bin`).
         raw: String,
+        /// Exact original line text (without line ending) when discovered, used
+        /// to detect stale edits if the file changed before Apply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_text: Option<String>,
         /// Entry came through `shell.import`: refresh the import after applying.
         #[serde(default)]
         refresh_import: bool,
@@ -132,6 +136,14 @@ pub struct EditResult {
     /// An imported startup file changed and the shell import was refreshed.
     #[serde(default)]
     pub refreshed_import: bool,
+    /// The exact edits from the batch that were committed (so the UI clears
+    /// only completed edits and preserves any unfinished ones on partial failure).
+    #[serde(default)]
+    pub completed: Vec<PathEdit>,
+    /// Errors for any targets that failed after earlier targets had already
+    /// committed.
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 /// Windows Registry PATH state included in [`crate::path_report::Report`] on
@@ -176,6 +188,21 @@ fn is_ps1_path(path: &str) -> bool {
 fn is_windows_abs(s: &str) -> bool {
     let b = s.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || s.starts_with(r"\\")
+}
+
+fn contains_win_env_var(s: &str) -> bool {
+    let mut rest = s;
+    while let Some((_, after)) = rest.split_once('%') {
+        if let Some((name, tail)) = after.split_once('%') {
+            if !name.is_empty() && !name.contains(['\\', '/']) {
+                return true;
+            }
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    false
 }
 
 fn starts_with_win_env_var(s: &str) -> bool {
@@ -260,8 +287,20 @@ pub fn join_windows_path(entries: &[String]) -> String {
 /// Apply `ops` against the current live `entries` list of a Windows registry
 /// `Path` value without overwriting unrelated concurrent additions.
 ///
-/// Returns `(updated_entries, applied_count)`.
+/// When `strict_remove` is true, a `Remove` whose target is no longer present
+/// in `entries` fails as a conflict instead of silently skipping.
+///
+/// Returns `(updated_entries, applied_count, untouched_entries)`.
 pub fn apply_windows_list_ops(entries: &[String], ops: &[WindowsRegistryOp]) -> Result<(Vec<String>, usize)> {
+    let (updated, applied, _) = apply_windows_list_ops_inner(entries, ops, false)?;
+    Ok((updated, applied))
+}
+
+fn apply_windows_list_ops_inner(
+    entries: &[String],
+    ops: &[WindowsRegistryOp],
+    strict_remove: bool,
+) -> Result<(Vec<String>, usize, Vec<String>)> {
     let mut actions: Vec<Option<PathOp>> = vec![None; entries.len()];
     let mut applied = 0usize;
 
@@ -284,24 +323,47 @@ pub fn apply_windows_list_ops(entries: &[String], ops: &[WindowsRegistryOp]) -> 
                 actions[i] = Some(op.clone());
                 applied += 1;
             }
-            (None, PathOp::Remove) => {
+            (None, PathOp::Remove) if !strict_remove => {
                 // Already removed externally: nothing to do.
             }
-            (None, PathOp::Replace { .. }) => {
+            (None, _) => {
                 bail!("PATH entry {:?} is no longer in Windows PATH (refresh and try again)", item.raw);
             }
         }
     }
 
     let mut out = Vec::with_capacity(entries.len());
+    let mut untouched = Vec::with_capacity(entries.len());
     for (entry, act) in entries.iter().zip(actions) {
         match act {
-            None => out.push(entry.clone()),
+            None => {
+                out.push(entry.clone());
+                untouched.push(entry.clone());
+            }
             Some(PathOp::Remove) => {}
             Some(PathOp::Replace { new_raw }) => out.push(new_raw.trim().to_owned()),
         }
     }
-    Ok((out, applied))
+    Ok((out, applied, untouched))
+}
+
+/// Decide whether the written Windows Registry `Path` value should be
+/// `REG_EXPAND_SZ` (`true`) or `REG_SZ` (`false`), preserving literal `REG_SZ`
+/// values so untouched entries containing `%` are never silently promoted.
+pub fn choose_registry_expand_sz(original_is_expand: bool, untouched: &[String], ops: &[WindowsRegistryOp]) -> Result<bool> {
+    if original_is_expand {
+        return Ok(true);
+    }
+    let introduces_env_var = ops.iter().any(|o| matches!(&o.op, PathOp::Replace { new_raw } if contains_win_env_var(new_raw.trim())));
+    if !introduces_env_var {
+        return Ok(false);
+    }
+    if untouched.iter().any(|e| e.contains('%')) {
+        bail!(
+            "Can't use %VAR% expansion because this Windows PATH is stored as literal REG_SZ and another untouched entry contains '%'. Use an absolute path instead."
+        );
+    }
+    Ok(true)
 }
 
 /// Build the refreshed inherited Windows `PATH` for new sessions after registry
@@ -343,6 +405,154 @@ pub struct FileMatch {
     pub line: usize,
     /// Raw token as written in the file (e.g. `$HOME/.cargo/bin`).
     pub raw: String,
+    /// Exact original line text (without line ending).
+    pub line_text: String,
+}
+
+/// One edit targeting a line in a shell startup file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLineEdit {
+    pub line: usize,
+    pub raw: String,
+    pub line_text: Option<String>,
+    pub op: PathOp,
+}
+
+/// Scan `text` and return for each 0-based line whether it is active script
+/// code (not inside a POSIX here-document or PowerShell here-string).
+fn scan_script_lines(text: &str, powershell: bool) -> Vec<bool> {
+    let mut active = Vec::new();
+    if powershell {
+        let mut in_here: Option<char> = None;
+        for line in text.lines() {
+            let clean = line.trim_end_matches('\r');
+            if let Some(q) = in_here {
+                active.push(false);
+                let end = if q == '"' { "\"@" } else { "'@" };
+                if clean.starts_with(end) {
+                    in_here = None;
+                }
+                continue;
+            }
+            active.push(true);
+            let trimmed = clean.trim();
+            if !trimmed.starts_with('#') {
+                if trimmed.ends_with("@\"") {
+                    in_here = Some('"');
+                } else if trimmed.ends_with("@'") {
+                    in_here = Some('\'');
+                }
+            }
+        }
+    } else {
+        let mut in_heredoc: Option<(String, bool)> = None;
+        for line in text.lines() {
+            let clean = line.trim_end_matches('\r');
+            if let Some((ref delim, strip_tabs)) = in_heredoc {
+                active.push(false);
+                let candidate = if strip_tabs { clean.trim_start_matches('\t') } else { clean };
+                if candidate == delim {
+                    in_heredoc = None;
+                }
+                continue;
+            }
+            active.push(true);
+            if let Some(hd) = find_posix_heredoc_opener(clean) {
+                in_heredoc = Some(hd);
+            }
+        }
+    }
+    active
+}
+
+/// Detect a POSIX here-document opener (`<<EOF`, `<<'EOF'`, `<<-EOF`, etc.) on
+/// `line` outside quotes and comments. Returns `(delimiter, strip_tabs)`.
+fn find_posix_heredoc_opener(line: &str) -> Option<(String, bool)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'#' if i == 0 || bytes[i - 1].is_ascii_whitespace() => break,
+            b'\\' => i += 2,
+            b'\'' => {
+                in_single = true;
+                i += 1;
+            }
+            b'"' => {
+                in_double = true;
+                i += 1;
+            }
+            b'<' if i + 1 < bytes.len() && bytes[i + 1] == b'<' => {
+                // `<<<` is a single-line here-string, not a here-document.
+                if i + 2 < bytes.len() && bytes[i + 2] == b'<' {
+                    i += 3;
+                    continue;
+                }
+                let mut j = i + 2;
+                let strip_tabs = if j < bytes.len() && bytes[j] == b'-' {
+                    j += 1;
+                    true
+                } else {
+                    false
+                };
+                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                let delim = if bytes[j] == b'\'' || bytes[j] == b'"' {
+                    let q = bytes[j];
+                    j += 1;
+                    let start = j;
+                    while j < bytes.len() && bytes[j] != q {
+                        j += 1;
+                    }
+                    if j >= bytes.len() {
+                        return None;
+                    }
+                    line[start..j].to_owned()
+                } else {
+                    let mut d = String::new();
+                    while j < bytes.len() && !matches!(bytes[j], b' ' | b'\t' | b';' | b'&' | b'|' | b')' | b'>' | b'<') {
+                        if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                            j += 1;
+                        }
+                        d.push(bytes[j] as char);
+                        j += 1;
+                    }
+                    d
+                };
+                if !delim.is_empty() {
+                    return Some((delim, strip_tabs));
+                }
+                i = j;
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// Find a literal PATH entry matching `target_dir` in `file` (when the file
@@ -358,13 +568,18 @@ pub fn find_in_file(file: &Path, target_dir: &str, home: Option<&Path>, powershe
 /// Pure version of [`find_in_file`] operating on file contents.
 pub fn find_in_text(text: &str, target_dir: &str, home: Option<&Path>, powershell: bool) -> Option<FileMatch> {
     let want = normalize_compare(target_dir, powershell);
+    let active = scan_script_lines(text, powershell);
     for (idx, line) in text.lines().enumerate() {
-        let parsed = if powershell { parse_ps_path_line(line) } else { parse_unix_path_line(line) };
+        if !active.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        let body = line.trim_end_matches('\r');
+        let parsed = if powershell { parse_ps_path_line(body) } else { parse_unix_path_line(body) };
         let Some(p) = parsed else { continue };
         for seg in p.entries() {
             let Some(exp) = expand_file_segment(&seg, home, powershell) else { continue };
             if normalize_compare(&exp, powershell) == want {
-                return Some(FileMatch { line: idx + 1, raw: seg });
+                return Some(FileMatch { line: idx + 1, raw: seg, line_text: body.to_owned() });
             }
         }
     }
@@ -460,6 +675,32 @@ fn is_unix_path_ref(seg: &str) -> bool {
     matches!(seg, "$PATH" | "${PATH}" | "$path" | "${path}" | "${path[@]}" | "$^path")
 }
 
+/// Convert `~` / `~/rest` to `$HOME` / `$HOME/rest` for double-quoted POSIX/zsh strings.
+fn unix_tilde_to_home_var(v: &str) -> String {
+    if v == "~" {
+        "$HOME".into()
+    } else if let Some(rest) = v.strip_prefix("~/") {
+        format!("$HOME/{rest}")
+    } else {
+        v.to_owned()
+    }
+}
+
+/// Convert `~` / `~\rest` / `~/rest` to `$HOME` / `$HOME\rest` for double-quoted PowerShell strings.
+fn ps_tilde_to_home_var(v: &str) -> String {
+    if v == "~" {
+        "$HOME".into()
+    } else if let Some(rest) = v.strip_prefix(r"~\").or_else(|| v.strip_prefix("~/")) {
+        format!("$HOME\\{}", rest.replace('/', "\\"))
+    } else {
+        v.to_owned()
+    }
+}
+
+fn is_home_tilde(v: &str, powershell: bool) -> bool {
+    v == "~" || v.starts_with("~/") || (powershell && v.starts_with(r"~\"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Quote {
     None,
@@ -491,8 +732,8 @@ impl ParsedLine {
     }
 
     /// Apply `(raw_token, op)` edits to this parsed line.
-    /// Returns `Ok(None)` when the line became an empty/no-op PATH statement
-    /// and should be deleted; `Ok(Some(new_line))` otherwise.
+    /// Returns `Ok((None, count))` when the line became an empty/no-op PATH
+    /// statement and should be deleted; `Ok((Some(new_line), count))` otherwise.
     fn apply(&mut self, edits: &[(String, PathOp)], powershell: bool) -> Result<(Option<String>, usize)> {
         let mut applied = 0usize;
         match self {
@@ -500,26 +741,51 @@ impl ParsedLine {
                 let mut actions: Vec<Option<PathOp>> = vec![None; segments.len()];
                 for (raw, op) in edits {
                     let Some(i) = segments.iter().enumerate().find(|(i, s)| **s == *raw && actions[*i].is_none()).map(|(i, _)| i) else {
-                        if matches!(op, PathOp::Remove) {
-                            continue;
-                        }
                         bail!("entry {raw:?} is no longer on that line");
                     };
                     actions[i] = Some(op.clone());
                     applied += 1;
                 }
+                let untouched_has_double_quote_hazard =
+                    segments.iter().zip(&actions).any(|(seg, act)| act.is_none() && seg.contains(['$', '`', '\\', '"']));
+                let mut out_quote = *quote;
+                // Determine whether any replacement requires upgrading Quote::None or Quote::Single to Quote::Double.
+                for act in actions.iter().flatten() {
+                    if let PathOp::Replace { new_raw } = act {
+                        let v = new_raw.trim();
+                        if out_quote == Quote::None && v.chars().any(char::is_whitespace) {
+                            out_quote = Quote::Double;
+                        } else if out_quote == Quote::Single && (v.contains('$') || is_home_tilde(v, false)) {
+                            if untouched_has_double_quote_hazard {
+                                bail!(
+                                    "can't use variable or ~ expansion in a single-quoted PATH line that has other literal '$' entries; use an absolute path instead"
+                                );
+                            }
+                            out_quote = Quote::Double;
+                        }
+                    }
+                }
                 let mut next = Vec::with_capacity(segments.len());
-                let mut quote = *quote;
                 for (seg, act) in segments.iter().zip(actions) {
                     match act {
-                        None => next.push(seg.clone()),
+                        None => {
+                            // If we upgraded Quote::None -> Quote::Double (e.g. a sibling now has
+                            // spaces), also translate untouched `~` segments so they still expand.
+                            if *quote == Quote::None && out_quote == Quote::Double && is_home_tilde(seg, false) {
+                                next.push(unix_tilde_to_home_var(seg));
+                            } else {
+                                next.push(seg.clone());
+                            }
+                        }
                         Some(PathOp::Remove) => {}
                         Some(PathOp::Replace { new_raw }) => {
-                            let v = new_raw.trim().to_owned();
-                            if (quote == Quote::None && v.chars().any(char::is_whitespace)) || (quote == Quote::Single && v.contains('$')) {
-                                quote = Quote::Double;
-                            }
-                            next.push(v);
+                            let v = new_raw.trim();
+                            let rendered = if out_quote == Quote::Double && is_home_tilde(v, false) {
+                                unix_tilde_to_home_var(v)
+                            } else {
+                                v.to_owned()
+                            };
+                            next.push(rendered);
                         }
                     }
                 }
@@ -528,7 +794,7 @@ impl ParsedLine {
                     return Ok((None, applied));
                 }
                 let joined = next.join(":");
-                let rhs = match quote {
+                let rhs = match out_quote {
                     Quote::None => joined,
                     Quote::Double => format!("\"{joined}\""),
                     Quote::Single => format!("'{joined}'"),
@@ -539,9 +805,6 @@ impl ParsedLine {
                 let mut actions: Vec<Option<PathOp>> = vec![None; tokens.len()];
                 for (raw, op) in edits {
                     let Some(i) = tokens.iter().enumerate().find(|(i, (t, _))| *t == *raw && actions[*i].is_none()).map(|(i, _)| i) else {
-                        if matches!(op, PathOp::Remove) {
-                            continue;
-                        }
                         bail!("entry {raw:?} is no longer on that line");
                     };
                     actions[i] = Some(op.clone());
@@ -553,13 +816,17 @@ impl ParsedLine {
                         None => next.push((tok.clone(), *q)),
                         Some(PathOp::Remove) => {}
                         Some(PathOp::Replace { new_raw }) => {
-                            let v = new_raw.trim().to_owned();
-                            let nq = if v.chars().any(char::is_whitespace) || (*q == Quote::Single && v.contains('$')) {
+                            let v = new_raw.trim();
+                            let nq = if v.chars().any(char::is_whitespace)
+                                || (*q == Quote::Single && (v.contains('$') || is_home_tilde(v, false)))
+                            {
                                 Quote::Double
                             } else {
                                 *q
                             };
-                            next.push((v, nq));
+                            let rendered =
+                                if nq == Quote::Double && is_home_tilde(v, false) { unix_tilde_to_home_var(v) } else { v.to_owned() };
+                            next.push((rendered, nq));
                         }
                     }
                 }
@@ -582,26 +849,36 @@ impl ParsedLine {
                 let mut actions: Vec<Option<PathOp>> = vec![None; segments.len()];
                 for (raw, op) in edits {
                     let Some(i) = segments.iter().enumerate().find(|(i, s)| **s == *raw && actions[*i].is_none()).map(|(i, _)| i) else {
-                        if matches!(op, PathOp::Remove) {
-                            continue;
-                        }
                         bail!("entry {raw:?} is no longer on that line");
                     };
                     actions[i] = Some(op.clone());
                     applied += 1;
                 }
+                let untouched_has_double_quote_hazard =
+                    segments.iter().zip(&actions).any(|(seg, act)| act.is_none() && seg.contains(['$', '`', '"']));
+                let mut out_quote = *quote;
+                for act in actions.iter().flatten() {
+                    if let PathOp::Replace { new_raw } = act {
+                        let v = new_raw.trim();
+                        if out_quote == Quote::Single && (v.contains('$') || is_home_tilde(v, true)) {
+                            if untouched_has_double_quote_hazard {
+                                bail!(
+                                    "can't use variable or ~ expansion in a single-quoted PowerShell PATH line that has other literal '$' entries; use an absolute path instead"
+                                );
+                            }
+                            out_quote = Quote::Double;
+                        }
+                    }
+                }
                 let mut next = Vec::with_capacity(segments.len());
-                let mut quote = *quote;
                 for (seg, act) in segments.iter().zip(actions) {
                     match act {
                         None => next.push(seg.clone()),
                         Some(PathOp::Remove) => {}
                         Some(PathOp::Replace { new_raw }) => {
-                            let v = new_raw.trim().to_owned();
-                            if quote == Quote::Single && v.contains('$') {
-                                quote = Quote::Double;
-                            }
-                            next.push(v);
+                            let v = new_raw.trim();
+                            let rendered = if is_home_tilde(v, true) { ps_tilde_to_home_var(v) } else { v.to_owned() };
+                            next.push(rendered);
                         }
                     }
                 }
@@ -613,7 +890,7 @@ impl ParsedLine {
                 if *leading_semi && !joined.starts_with(';') {
                     joined.insert(0, ';');
                 }
-                let rhs = match quote {
+                let rhs = match out_quote {
                     Quote::Double | Quote::None => format!("\"{joined}\""),
                     Quote::Single => format!("'{joined}'"),
                 };
@@ -790,10 +1067,10 @@ fn parse_ps_path_line(line: &str) -> Option<ParsedLine> {
     }
     let indent_len = line.len() - trimmed_start.len();
     let indent = &line[..indent_len];
-    if trimmed_start.len() < 9 || !trimmed_start[..9].eq_ignore_ascii_case("$env:path") {
+    let var_name = trimmed_start.get(..9)?;
+    if !var_name.eq_ignore_ascii_case("$env:path") {
         return None;
     }
-    let var_name = &trimmed_start[..9];
     let after_var = &trimmed_start[9..];
     let after_ws = after_var.trim_start();
     let (append, op_str, after_op) = if let Some(r) = after_ws.strip_prefix("+=") {
@@ -827,31 +1104,36 @@ fn parse_ps_path_line(line: &str) -> Option<ParsedLine> {
     Some(ParsedLine::PsPath { prefix, append, quote, leading_semi, segments, trailing: trailing.to_owned() })
 }
 
-/// Apply `edits` (`(line_1based, raw, op)`) to file `text`.
+/// Apply `edits` to file `text`, requiring each edit's original assignment
+/// line to still match in active script context (outside here-documents) so
+/// stale edits never touch a different branch.
+///
 /// Returns `(new_text, applied_count)`.
-pub fn apply_file_text_edits(text: &str, edits: &[(usize, String, PathOp)], powershell: bool) -> Result<(String, usize)> {
+pub fn apply_file_text_edits(text: &str, edits: &[FileLineEdit], powershell: bool) -> Result<(String, usize)> {
     let raw_lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let active = scan_script_lines(text, powershell);
     let mut by_line: std::collections::BTreeMap<usize, Vec<(String, PathOp)>> = std::collections::BTreeMap::new();
 
-    // Resolve each edit to a 0-based line index before modifying any lines.
-    for (line_1based, raw, op) in edits {
-        let preferred = line_1based.saturating_sub(1);
-        let line_has_raw = |idx: usize| -> bool {
+    for edit in edits {
+        let preferred = edit.line.saturating_sub(1);
+        let line_matches = |idx: usize| -> bool {
+            if !active.get(idx).copied().unwrap_or(false) {
+                return false;
+            }
             let Some(raw_line) = raw_lines.get(idx) else { return false };
             let stripped = raw_line.trim_end_matches(['\r', '\n']);
+            if let Some(expected) = &edit.line_text
+                && stripped != expected
+            {
+                return false;
+            }
             let parsed = if powershell { parse_ps_path_line(stripped) } else { parse_unix_path_line(stripped) };
-            parsed.is_some_and(|p| p.entries().iter().any(|e| e == raw))
+            parsed.is_some_and(|p| p.entries().iter().any(|e| e == &edit.raw))
         };
-        let target_idx = if line_has_raw(preferred) { Some(preferred) } else { (0..raw_lines.len()).find(|&idx| line_has_raw(idx)) };
-        match (target_idx, op) {
-            (Some(idx), op) => by_line.entry(idx).or_default().push((raw.clone(), op.clone())),
-            (None, PathOp::Remove) => {
-                // Already removed externally: nothing to do.
-            }
-            (None, PathOp::Replace { .. }) => {
-                bail!("PATH entry {raw:?} is no longer on line {line_1based} (refresh and try again)");
-            }
+        if !line_matches(preferred) {
+            bail!("PATH entry {:?} is no longer on line {} (the file changed; click Check again and retry)", edit.raw, edit.line);
         }
+        by_line.entry(preferred).or_default().push((edit.raw.clone(), edit.op.clone()));
     }
 
     let mut out = String::with_capacity(text.len());
@@ -958,12 +1240,18 @@ pub struct AppliedEdits {
 }
 
 /// Apply `edits` on this host:
-/// 1. Validates every edit up front before writing anything.
+/// 1. Validates every edit and preflights all startup files up front before
+///    writing anything (or prompting UAC).
 /// 2. On Windows, runs System PATH edits first (triggering at most ONE UAC
 ///    prompt if not already elevated), so cancelling UAC leaves everything
 ///    untouched.
-/// 3. Applies Windows User PATH edits and writable dotfile edits, creating
-///    backups in `Dirs::path_backups()` before modifying each target.
+/// 3. Applies Windows User PATH edits (rebased against the live registry after
+///    any elevation wait) and writable dotfile edits, creating backups in
+///    `Dirs::path_backups()` before modifying each target.
+/// 4. If a later target fails after earlier targets already committed, returns
+///    `Ok` with the committed metadata, `refreshed_windows_path`, and the
+///    remaining failure in `EditResult::errors` so committed changes are never
+///    lost.
 pub fn apply_edits(dirs: &Dirs, edits: &[PathEdit], daemon_exe: Option<&Path>, current_inherited_path: &str) -> Result<AppliedEdits> {
     if edits.is_empty() {
         return Ok(AppliedEdits { result: EditResult::default(), refreshed_windows_path: None });
@@ -972,11 +1260,12 @@ pub fn apply_edits(dirs: &Dirs, edits: &[PathEdit], daemon_exe: Option<&Path>, c
     struct FileEditBatch {
         shown: String,
         refresh_import: bool,
-        ops: Vec<(usize, String, PathOp)>,
+        ops: Vec<FileLineEdit>,
+        originals: Vec<PathEdit>,
     }
 
-    let mut win_sys_ops: Vec<WindowsRegistryOp> = Vec::new();
-    let mut win_user_ops: Vec<WindowsRegistryOp> = Vec::new();
+    let mut win_sys_ops: Vec<(WindowsRegistryOp, PathEdit)> = Vec::new();
+    let mut win_user_ops: Vec<(WindowsRegistryOp, PathEdit)> = Vec::new();
     let mut file_ops: std::collections::BTreeMap<String, FileEditBatch> = std::collections::BTreeMap::new();
 
     for edit in edits {
@@ -990,25 +1279,38 @@ pub fn apply_edits(dirs: &Dirs, edits: &[PathEdit], daemon_exe: Option<&Path>, c
                 bail!("goatty's settings (shell.path) are edited through host settings, not path edits");
             }
             EditSource::WindowsSystem { raw, index } => {
-                win_sys_ops.push(WindowsRegistryOp { index: *index, raw: raw.clone(), op: edit.op.clone() });
+                win_sys_ops.push((WindowsRegistryOp { index: *index, raw: raw.clone(), op: edit.op.clone() }, edit.clone()));
             }
             EditSource::WindowsUser { raw, index } => {
-                win_user_ops.push(WindowsRegistryOp { index: *index, raw: raw.clone(), op: edit.op.clone() });
+                win_user_ops.push((WindowsRegistryOp { index: *index, raw: raw.clone(), op: edit.op.clone() }, edit.clone()));
             }
-            EditSource::File { path, shown, line, raw, refresh_import } => {
+            EditSource::File { path, shown, line, raw, line_text, refresh_import } => {
                 let entry = file_ops.entry(path.clone()).or_insert_with(|| FileEditBatch {
                     shown: shown.clone(),
                     refresh_import: false,
                     ops: Vec::new(),
+                    originals: Vec::new(),
                 });
                 entry.refresh_import |= *refresh_import;
-                entry.ops.push((*line, raw.clone(), edit.op.clone()));
+                entry.ops.push(FileLineEdit { line: *line, raw: raw.clone(), line_text: line_text.clone(), op: edit.op.clone() });
+                entry.originals.push(edit.clone());
             }
         }
     }
 
     if (!win_sys_ops.is_empty() || !win_user_ops.is_empty()) && !cfg!(windows) {
         bail!("Windows Registry PATH can only be edited on a Windows host");
+    }
+
+    // Preflight all dotfile targets before mutating anything (or showing UAC).
+    for (path_str, batch) in &file_ops {
+        let path = Path::new(path_str);
+        if !is_writable_file(path) {
+            bail!("{} isn't writable", batch.shown);
+        }
+        let original = std::fs::read_to_string(path).with_context(|| format!("read {}", batch.shown))?;
+        let powershell = is_ps1_path(path_str);
+        apply_file_text_edits(&original, &batch.ops, powershell).with_context(|| format!("edit {}", batch.shown))?;
     }
 
     let mut result = EditResult::default();
@@ -1024,6 +1326,8 @@ pub fn apply_edits(dirs: &Dirs, edits: &[PathEdit], daemon_exe: Option<&Path>, c
             result.applied += win_res.applied;
             result.targets.extend(win_res.targets);
             result.backups.extend(win_res.backups);
+            result.completed.extend(win_res.completed);
+            result.errors.extend(win_res.errors);
             refreshed_windows_path = win_res.refreshed_path;
         } else {
             refreshed_windows_path = None;
@@ -1035,23 +1339,44 @@ pub fn apply_edits(dirs: &Dirs, edits: &[PathEdit], daemon_exe: Option<&Path>, c
         refreshed_windows_path = None;
     }
 
-    // Apply dotfile edits.
-    for (path_str, FileEditBatch { shown, refresh_import, ops }) in file_ops {
-        let path = Path::new(&path_str);
-        if !is_writable_file(path) {
-            bail!("{shown} isn't writable");
-        }
-        let original = std::fs::read_to_string(path).with_context(|| format!("read {shown}"))?;
-        let powershell = is_ps1_path(&path_str);
-        let (updated, count) = apply_file_text_edits(&original, &ops, powershell).with_context(|| format!("edit {shown}"))?;
-        if count > 0 && updated != original {
-            let bak = write_backup(dirs, &shown, original.as_bytes())?;
-            write_file_atomic(path, &updated)?;
-            result.applied += count;
-            result.targets.push(shown);
-            result.backups.push(tilde(&bak));
-            if refresh_import {
-                result.refreshed_import = true;
+    // Apply dotfile edits, preserving any already-committed targets if a later
+    // file fails between preflight and write.
+    for (path_str, batch) in file_ops {
+        let file_res = (|| -> Result<Option<(usize, PathBuf)>> {
+            let path = Path::new(&path_str);
+            if !is_writable_file(path) {
+                bail!("{} isn't writable", batch.shown);
+            }
+            let original = std::fs::read_to_string(path).with_context(|| format!("read {}", batch.shown))?;
+            let powershell = is_ps1_path(&path_str);
+            let (updated, count) =
+                apply_file_text_edits(&original, &batch.ops, powershell).with_context(|| format!("edit {}", batch.shown))?;
+            if count > 0 && updated != original {
+                let bak = write_backup(dirs, &batch.shown, original.as_bytes())?;
+                write_file_atomic(path, &updated)?;
+                Ok(Some((count, bak)))
+            } else {
+                Ok(None)
+            }
+        })();
+        match file_res {
+            Ok(Some((count, bak))) => {
+                result.applied += count;
+                result.targets.push(batch.shown);
+                result.backups.push(tilde(&bak));
+                result.completed.extend(batch.originals);
+                if batch.refresh_import {
+                    result.refreshed_import = true;
+                }
+            }
+            Ok(None) => {
+                result.completed.extend(batch.originals);
+            }
+            Err(e) => {
+                if result.applied == 0 && result.completed.is_empty() && result.errors.is_empty() {
+                    return Err(e);
+                }
+                result.errors.push(format!("{e:#}"));
             }
         }
     }
@@ -1077,12 +1402,22 @@ pub struct ElevatedResult {
     pub error: Option<String>,
 }
 
-/// Entry point for the hidden `apply-system-path --plan … --result …` CLI
-/// subcommand on Windows (invoked via `ShellExecuteExW("runas")`).
-pub fn run_elevated_plan(plan_path: &Path, result_path: &Path) -> Result<()> {
+/// Verify that `bytes` matches the expected SHA-256 hex digest passed on the
+/// UAC-bound command line before deserializing an [`ElevatedPlan`].
+pub fn verify_plan_sha256(bytes: &[u8], expected_sha256: &str) -> Result<()> {
+    let actual = crate::install::sha256_hex(bytes);
+    if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
+        bail!("elevated PATH plan checksum mismatch (refusing to apply modified plan)");
+    }
+    Ok(())
+}
+
+/// Entry point for the hidden `apply-system-path --plan … --result … --sha256 …`
+/// CLI subcommand on Windows (invoked via `ShellExecuteExW("runas")`).
+pub fn run_elevated_plan(plan_path: &Path, result_path: &Path, expected_sha256: &str) -> Result<()> {
     #[cfg(windows)]
     {
-        let outcome = win::execute_elevated_plan(plan_path);
+        let outcome = win::execute_elevated_plan(plan_path, expected_sha256);
         let res = match &outcome {
             Ok(applied) => ElevatedResult { ok: true, applied: *applied, error: None },
             Err(e) => ElevatedResult { ok: false, applied: 0, error: Some(format!("{e:#}")) },
@@ -1094,7 +1429,7 @@ pub fn run_elevated_plan(plan_path: &Path, result_path: &Path) -> Result<()> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (plan_path, result_path);
+        let _ = (plan_path, result_path, expected_sha256);
         bail!("apply-system-path is only supported on Windows")
     }
 }
@@ -1141,8 +1476,9 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_HIDE, SendMessageTimeoutW, WM_SETTINGCHANGE};
 
     use super::{
-        ElevatedPlan, ElevatedResult, WindowsRegistryOp, WindowsSnapshot, apply_windows_list_ops, join_windows_path,
-        merge_refreshed_windows_path, split_windows_path, unique_seq, write_backup,
+        ElevatedPlan, ElevatedResult, PathEdit, WindowsRegistryOp, WindowsSnapshot, apply_windows_list_ops_inner,
+        choose_registry_expand_sz, join_windows_path, merge_refreshed_windows_path, split_windows_path, unique_seq, verify_plan_sha256,
+        write_backup,
     };
     use crate::dirs::Dirs;
     use crate::setup::tilde;
@@ -1228,6 +1564,11 @@ mod win {
         String::from_utf16_lossy(&buf)
     }
 
+    /// Expand `raw` only when the Registry value's actual type is `REG_EXPAND_SZ`.
+    fn expand_for_type(raw: &str, value_type: REG_VALUE_TYPE) -> String {
+        if value_type == REG_EXPAND_SZ { expand_env(raw) } else { raw.to_owned() }
+    }
+
     struct RegPathValue {
         entries: Vec<String>,
         value_type: REG_VALUE_TYPE,
@@ -1283,7 +1624,7 @@ mod win {
         AccessDenied,
     }
 
-    fn write_registry_path(scope: Scope, entries: &[String], original_type: REG_VALUE_TYPE) -> Result<WriteOutcome> {
+    fn write_registry_path(scope: Scope, entries: &[String], reg_type: REG_VALUE_TYPE) -> Result<WriteOutcome> {
         let subkey = wide_nul(scope.subkey());
         let mut hkey: HKEY = null_mut();
         // SAFETY: `subkey` is NUL-terminated UTF-16; opens the key for writing values.
@@ -1296,8 +1637,6 @@ mod win {
         }
         let key = OwnedKey(hkey);
         let joined = join_windows_path(entries);
-        // Preserve REG_EXPAND_SZ whenever original was REG_EXPAND_SZ or any entry uses `%VAR%`.
-        let reg_type = if original_type == REG_EXPAND_SZ || joined.contains('%') { REG_EXPAND_SZ } else { REG_SZ };
         let name = wide_nul("Path");
         let wide = wide_nul(&joined);
         let byte_len = u32::try_from(wide.len() * 2).context("Windows PATH is too long for the registry")?;
@@ -1354,7 +1693,10 @@ mod win {
     pub(super) fn read_snapshot() -> WindowsSnapshot {
         let read_pairs = |scope: Scope| -> Vec<(String, String)> {
             read_registry_path(scope)
-                .map(|v| v.entries.into_iter().map(|raw| (raw.clone(), expand_env(&raw))).collect())
+                .map(|v| {
+                    let vt = v.value_type;
+                    v.entries.into_iter().map(|raw| (raw.clone(), expand_for_type(&raw, vt))).collect()
+                })
                 .unwrap_or_default()
         };
         WindowsSnapshot { elevated: is_elevated(), system: read_pairs(Scope::System), user: read_pairs(Scope::User) }
@@ -1364,6 +1706,8 @@ mod win {
         pub applied: usize,
         pub targets: Vec<String>,
         pub backups: Vec<String>,
+        pub completed: Vec<PathEdit>,
+        pub errors: Vec<String>,
         pub cancelled: bool,
         pub refreshed_path: Option<String>,
     }
@@ -1415,24 +1759,32 @@ mod win {
         let plan_path = tmp_dir.join(format!(".system-path-plan-{tag}.json"));
         let result_path = tmp_dir.join(format!(".system-path-result-{tag}.json"));
 
-        struct Cleanup<'a>(&'a Path, &'a Path);
+        struct Cleanup<'a> {
+            plan: &'a Path,
+            result: &'a Path,
+            keep: bool,
+        }
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
-                let _ = std::fs::remove_file(self.0);
-                let _ = std::fs::remove_file(self.1);
+                if !self.keep {
+                    let _ = std::fs::remove_file(self.plan);
+                    let _ = std::fs::remove_file(self.result);
+                }
             }
         }
-        let _cleanup = Cleanup(&plan_path, &result_path);
+        let mut cleanup = Cleanup { plan: &plan_path, result: &result_path, keep: false };
 
         let plan_json = serde_json::to_vec(&ElevatedPlan { ops: ops.to_vec() })?;
-        std::fs::write(&plan_path, plan_json).with_context(|| format!("write {}", plan_path.display()))?;
+        let plan_sha256 = crate::install::sha256_hex(&plan_json);
+        std::fs::write(&plan_path, &plan_json).with_context(|| format!("write {}", plan_path.display()))?;
 
         let verb = wide_nul("runas");
         let file = wide_os_nul(helper_exe.as_os_str());
         let params_str = format!(
-            "apply-system-path --plan {} --result {}",
+            "apply-system-path --plan {} --result {} --sha256 {}",
             quote_win_arg(&plan_path.to_string_lossy()),
-            quote_win_arg(&result_path.to_string_lossy())
+            quote_win_arg(&result_path.to_string_lossy()),
+            plan_sha256,
         );
         let params = wide_nul(&params_str);
 
@@ -1463,7 +1815,20 @@ mod win {
         // SAFETY: `proc_handle.0` is a valid process handle from `ShellExecuteExW`.
         let wait = unsafe { WaitForSingleObject(proc_handle.0, ELEVATED_WAIT_MS) };
         if wait != WAIT_OBJECT_0 {
-            bail!("timed out waiting for the administrator helper to finish updating Windows system PATH");
+            // Check if the helper wrote its result right at the timeout boundary.
+            if let Ok(bytes) = std::fs::read(&result_path)
+                && let Ok(res) = serde_json::from_slice::<ElevatedResult>(&bytes)
+            {
+                if res.ok {
+                    return Ok(ElevationOutcome::Applied(res.applied));
+                }
+                bail!("{}", res.error.unwrap_or_else(|| "elevated helper failed".into()));
+            }
+            // Keep the plan/result files intact so a still-running helper isn't raced.
+            cleanup.keep = true;
+            bail!(
+                "timed out waiting for the administrator helper to finish updating Windows system PATH; wait a moment and click Check again before retrying"
+            );
         }
         let mut exit_code: u32 = 1;
         // SAFETY: `proc_handle.0` has exited; reading its exit code.
@@ -1486,14 +1851,17 @@ mod win {
         }
     }
 
-    pub(super) fn execute_elevated_plan(plan_path: &Path) -> Result<usize> {
+    pub(super) fn execute_elevated_plan(plan_path: &Path, expected_sha256: &str) -> Result<usize> {
         let bytes = std::fs::read(plan_path).with_context(|| format!("read {}", plan_path.display()))?;
+        verify_plan_sha256(&bytes, expected_sha256)?;
         let plan: ElevatedPlan = serde_json::from_slice(&bytes).context("parse elevated PATH plan")?;
         let current = read_registry_path(Scope::System)?;
-        let (updated, applied) = apply_windows_list_ops(&current.entries, &plan.ops)?;
+        let (updated, applied, untouched) = apply_windows_list_ops_inner(&current.entries, &plan.ops, false)?;
         if applied > 0 && updated != current.entries {
-            match write_registry_path(Scope::System, &updated, current.value_type)? {
-                WriteOutcome::Written => broadcast_env_change(),
+            let expand = choose_registry_expand_sz(current.value_type == REG_EXPAND_SZ, &untouched, &plan.ops)?;
+            let reg_type = if expand { REG_EXPAND_SZ } else { REG_SZ };
+            match write_registry_path(Scope::System, &updated, reg_type)? {
+                WriteOutcome::Written => {}
                 WriteOutcome::AccessDenied => bail!("administrator permission is required to edit Windows system PATH"),
             }
         }
@@ -1502,34 +1870,65 @@ mod win {
 
     pub(super) fn apply_registry_edits(
         dirs: &Dirs,
-        sys_ops: &[WindowsRegistryOp],
-        user_ops: &[WindowsRegistryOp],
+        sys_pairs: &[(WindowsRegistryOp, PathEdit)],
+        user_pairs: &[(WindowsRegistryOp, PathEdit)],
         daemon_exe: Option<&Path>,
         current_inherited_path: &str,
     ) -> Result<RegistryApplyOutcome> {
+        let sys_ops: Vec<WindowsRegistryOp> = sys_pairs.iter().map(|(o, _)| o.clone()).collect();
+        let user_ops: Vec<WindowsRegistryOp> = user_pairs.iter().map(|(o, _)| o.clone()).collect();
+
         let sys_before = read_registry_path(Scope::System)?;
         let user_before = read_registry_path(Scope::User)?;
 
-        // Pre-validate both lists before touching anything so we fail cleanly.
-        let (sys_after, sys_count) =
-            if sys_ops.is_empty() { (sys_before.entries.clone(), 0) } else { apply_windows_list_ops(&sys_before.entries, sys_ops)? };
-        let (user_after, user_count) =
-            if user_ops.is_empty() { (user_before.entries.clone(), 0) } else { apply_windows_list_ops(&user_before.entries, user_ops)? };
+        // Pre-validate both lists and value-type rules before touching anything.
+        let (sys_after, sys_count, sys_untouched) = if sys_ops.is_empty() {
+            (sys_before.entries.clone(), 0, sys_before.entries.clone())
+        } else {
+            apply_windows_list_ops_inner(&sys_before.entries, &sys_ops, false)?
+        };
+        let sys_expand = if sys_ops.is_empty() {
+            sys_before.value_type == REG_EXPAND_SZ
+        } else {
+            choose_registry_expand_sz(sys_before.value_type == REG_EXPAND_SZ, &sys_untouched, &sys_ops)?
+        };
+        let (user_after_initial, user_count_initial, user_untouched_initial) = if user_ops.is_empty() {
+            (user_before.entries.clone(), 0, user_before.entries.clone())
+        } else {
+            apply_windows_list_ops_inner(&user_before.entries, &user_ops, false)?
+        };
+        let user_expand_initial = if user_ops.is_empty() {
+            user_before.value_type == REG_EXPAND_SZ
+        } else {
+            choose_registry_expand_sz(user_before.value_type == REG_EXPAND_SZ, &user_untouched_initial, &user_ops)?
+        };
 
         let sys_changed = sys_count > 0 && sys_after != sys_before.entries;
-        let user_changed = user_count > 0 && user_after != user_before.entries;
-        if !sys_changed && !user_changed {
+        let user_changed_initial = user_count_initial > 0 && user_after_initial != user_before.entries;
+        if !sys_changed && !user_changed_initial {
+            let mut completed = Vec::new();
+            completed.extend(sys_pairs.iter().map(|(_, e)| e.clone()));
+            completed.extend(user_pairs.iter().map(|(_, e)| e.clone()));
             return Ok(RegistryApplyOutcome {
                 applied: 0,
                 targets: Vec::new(),
                 backups: Vec::new(),
+                completed,
+                errors: Vec::new(),
                 cancelled: false,
                 refreshed_path: None,
             });
         }
 
-        let mut outcome =
-            RegistryApplyOutcome { applied: 0, targets: Vec::new(), backups: Vec::new(), cancelled: false, refreshed_path: None };
+        let mut outcome = RegistryApplyOutcome {
+            applied: 0,
+            targets: Vec::new(),
+            backups: Vec::new(),
+            completed: Vec::new(),
+            errors: Vec::new(),
+            cancelled: false,
+            refreshed_path: None,
+        };
 
         // Backup before writing anything; if UAC is cancelled we remove it so
         // cancelling leaves no trace.
@@ -1542,18 +1941,22 @@ mod win {
 
         // 1. System PATH first: if UAC is cancelled, nothing was written yet.
         let mut final_sys_entries = sys_after;
+        let mut final_sys_type = if sys_expand { REG_EXPAND_SZ } else { REG_SZ };
+        let mut waited_for_elevation = false;
         if sys_changed {
-            match write_registry_path(Scope::System, &final_sys_entries, sys_before.value_type)? {
+            match write_registry_path(Scope::System, &final_sys_entries, final_sys_type)? {
                 WriteOutcome::Written => {
                     outcome.applied += sys_count;
                     outcome.targets.push("Windows system PATH".into());
+                    outcome.completed.extend(sys_pairs.iter().map(|(_, e)| e.clone()));
                 }
                 WriteOutcome::AccessDenied => {
                     let helper = daemon_exe
                         .map(Path::to_path_buf)
                         .or_else(|| std::env::current_exe().ok())
                         .context("couldn't locate goatty binary for elevation")?;
-                    match apply_system_path_elevated(dirs, sys_ops, &helper)? {
+                    waited_for_elevation = true;
+                    match apply_system_path_elevated(dirs, &sys_ops, &helper)? {
                         ElevationOutcome::Cancelled => {
                             let _ = std::fs::remove_file(&bak_path);
                             outcome.backups.clear();
@@ -1563,36 +1966,96 @@ mod win {
                         ElevationOutcome::Applied(n) => {
                             outcome.applied += n;
                             outcome.targets.push("Windows system PATH".into());
+                            outcome.completed.extend(sys_pairs.iter().map(|(_, e)| e.clone()));
                             if let Ok(live) = read_registry_path(Scope::System) {
                                 final_sys_entries = live.entries;
+                                final_sys_type = live.value_type;
                             }
                         }
                     }
                 }
             }
+        } else if !sys_pairs.is_empty() {
+            outcome.completed.extend(sys_pairs.iter().map(|(_, e)| e.clone()));
         }
 
-        // 2. User PATH (no elevation needed).
-        if user_changed {
-            match write_registry_path(Scope::User, &user_after, user_before.value_type)? {
-                WriteOutcome::Written => {
-                    outcome.applied += user_count;
-                    outcome.targets.push("Windows user PATH".into());
+        // 2. User PATH (no elevation needed). If we waited for UAC, re-read
+        //    live User PATH and rebase operations so concurrent installer
+        //    additions aren't overwritten.
+        let mut final_user_entries = user_before.entries.clone();
+        let mut final_user_type = user_before.value_type;
+        if !user_ops.is_empty() {
+            let user_write_res: Result<(Vec<String>, REG_VALUE_TYPE, usize)> = (|| {
+                let (live_user, entries_to_write, count, reg_type) = if waited_for_elevation {
+                    let live = read_registry_path(Scope::User)?;
+                    let (rebased, cnt, untouched) = apply_windows_list_ops_inner(&live.entries, &user_ops, true)?;
+                    let expand = choose_registry_expand_sz(live.value_type == REG_EXPAND_SZ, &untouched, &user_ops)?;
+                    if live.raw_string != user_before.raw_string {
+                        let extra_bak = serde_json::to_vec_pretty(&serde_json::json!({ "user_path": live.raw_string }))?;
+                        let p = write_backup(dirs, "windows-user-path.json", &extra_bak)?;
+                        outcome.backups.push(tilde(&p));
+                    }
+                    let rt = if expand { REG_EXPAND_SZ } else { REG_SZ };
+                    (live, rebased, cnt, rt)
+                } else {
+                    let rt = if user_expand_initial { REG_EXPAND_SZ } else { REG_SZ };
+                    (
+                        RegPathValue {
+                            entries: user_before.entries.clone(),
+                            value_type: user_before.value_type,
+                            raw_string: user_before.raw_string.clone(),
+                        },
+                        user_after_initial,
+                        user_count_initial,
+                        rt,
+                    )
+                };
+                if count > 0 && entries_to_write != live_user.entries {
+                    match write_registry_path(Scope::User, &entries_to_write, reg_type)? {
+                        WriteOutcome::Written => Ok((entries_to_write, reg_type, count)),
+                        WriteOutcome::AccessDenied => bail!("access denied writing Windows user PATH"),
+                    }
+                } else {
+                    Ok((live_user.entries, live_user.value_type, 0))
                 }
-                WriteOutcome::AccessDenied => {
-                    bail!("access denied writing Windows user PATH");
+            })();
+
+            match user_write_res {
+                Ok((entries, rt, count)) => {
+                    final_user_entries = entries;
+                    final_user_type = rt;
+                    if count > 0 {
+                        outcome.applied += count;
+                        outcome.targets.push("Windows user PATH".into());
+                    }
+                    outcome.completed.extend(user_pairs.iter().map(|(_, e)| e.clone()));
+                }
+                Err(e) => {
+                    if outcome.applied == 0 {
+                        return Err(e);
+                    }
+                    outcome.errors.push(format!("Windows user PATH: {e:#}"));
                 }
             }
         }
 
         // Notify Explorer and new desktop processes of the environment change.
-        broadcast_env_change();
+        if outcome.applied > 0 {
+            broadcast_env_change();
 
-        // Compute the refreshed inherited PATH for new goatty sessions without
-        // restarting goattyd.
-        let old_expanded: Vec<String> = sys_before.entries.iter().chain(&user_before.entries).map(|e| expand_env(e)).collect();
-        let new_expanded: Vec<String> = final_sys_entries.iter().chain(&user_after).map(|e| expand_env(e)).collect();
-        outcome.refreshed_path = Some(merge_refreshed_windows_path(current_inherited_path, &old_expanded, &new_expanded));
+            let old_expanded: Vec<String> = sys_before
+                .entries
+                .iter()
+                .map(|e| expand_for_type(e, sys_before.value_type))
+                .chain(user_before.entries.iter().map(|e| expand_for_type(e, user_before.value_type)))
+                .collect();
+            let new_expanded: Vec<String> = final_sys_entries
+                .iter()
+                .map(|e| expand_for_type(e, final_sys_type))
+                .chain(final_user_entries.iter().map(|e| expand_for_type(e, final_user_type)))
+                .collect();
+            outcome.refreshed_path = Some(merge_refreshed_windows_path(current_inherited_path, &old_expanded, &new_expanded));
+        }
 
         Ok(outcome)
     }
@@ -1640,6 +2103,27 @@ mod tests {
     }
 
     #[test]
+    fn reg_sz_stays_literal_unless_replacement_introduces_env_var_safely() {
+        let untouched_with_pct = vec![r"C:\Literal%NAME%\bin".to_owned()];
+        let remove_op = vec![WindowsRegistryOp { index: 1, raw: r"C:\Dead".into(), op: PathOp::Remove }];
+        assert!(!choose_registry_expand_sz(false, &untouched_with_pct, &remove_op).unwrap());
+
+        let env_replace =
+            vec![WindowsRegistryOp { index: 1, raw: r"C:\Old".into(), op: PathOp::Replace { new_raw: r"%USERPROFILE%\bin".into() } }];
+        assert!(choose_registry_expand_sz(false, &untouched_with_pct, &env_replace).is_err());
+        assert!(choose_registry_expand_sz(false, &[r"C:\Plain".to_owned()], &env_replace).unwrap());
+        assert!(choose_registry_expand_sz(true, &untouched_with_pct, &remove_op).unwrap());
+    }
+
+    #[test]
+    fn verify_plan_sha256_detects_tampering() {
+        let plan = br#"{"ops":[]}"#;
+        let digest = crate::install::sha256_hex(plan);
+        assert!(verify_plan_sha256(plan, &digest).is_ok());
+        assert!(verify_plan_sha256(br#"{"ops":[{"index":0,"raw":"x","op":{"op":"remove"}}]}"#, &digest).is_err());
+    }
+
+    #[test]
     fn merge_refreshed_windows_path_preserves_extra_process_entries() {
         let current = r"C:\Windows\System32;C:\Old\bin;C:\VCTools\bin";
         let old_reg = vec![r"C:\Windows\System32".into(), r"C:\Old\bin".into()];
@@ -1662,6 +2146,7 @@ mod tests {
             shown: "~/.zshenv".into(),
             line: 1,
             raw: "$HOME/bin".into(),
+            line_text: None,
             refresh_import: false,
         };
         assert_eq!(validate_edit_value(&unix_file, "$HOME/.local/bin", false), None);
@@ -1680,17 +2165,28 @@ mod tests {
                     eval \"$(/opt/homebrew/bin/brew shellenv)\"\n";
 
         let m1 = find_in_text(text, "/home/u/.cargo/bin", Some(home), false).unwrap();
-        assert_eq!(m1, FileMatch { line: 2, raw: "$HOME/.cargo/bin".into() });
+        assert_eq!(m1.line, 2);
+        assert_eq!(m1.raw, "$HOME/.cargo/bin");
         let m2 = find_in_text(text, "/opt/old/bin", Some(home), false).unwrap();
-        assert_eq!(m2, FileMatch { line: 2, raw: "/opt/old/bin".into() });
+        assert_eq!(m2.line, 2);
+        assert_eq!(m2.raw, "/opt/old/bin");
         let m3 = find_in_text(text, "/dead/only", Some(home), false).unwrap();
-        assert_eq!(m3, FileMatch { line: 3, raw: "/dead/only".into() });
+        assert_eq!(m3.line, 3);
+        assert_eq!(m3.raw, "/dead/only");
         // Dynamic brew shellenv line is NOT matched.
         assert_eq!(find_in_text(text, "/opt/homebrew/bin", Some(home), false), None);
 
         let (updated, count) = apply_file_text_edits(
             text,
-            &[(2, "/opt/old/bin".into(), PathOp::Replace { new_raw: "/opt/new/bin".into() }), (3, "/dead/only".into(), PathOp::Remove)],
+            &[
+                FileLineEdit {
+                    line: 2,
+                    raw: "/opt/old/bin".into(),
+                    line_text: Some(m2.line_text),
+                    op: PathOp::Replace { new_raw: "/opt/new/bin".into() },
+                },
+                FileLineEdit { line: 3, raw: "/dead/only".into(), line_text: Some(m3.line_text), op: PathOp::Remove },
+            ],
             false,
         )
         .unwrap();
@@ -1705,19 +2201,100 @@ mod tests {
     }
 
     #[test]
+    fn home_tilde_replacements_expand_in_quoted_zsh_and_powershell() {
+        let zsh = "export PATH=\"/opt/old:$PATH\"\n";
+        let (updated, _) = apply_file_text_edits(
+            zsh,
+            &[FileLineEdit { line: 1, raw: "/opt/old".into(), line_text: None, op: PathOp::Replace { new_raw: "~/bin".into() } }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(updated, "export PATH=\"$HOME/bin:$PATH\"\n");
+
+        let ps = "$env:PATH = \"C:\\Old;$env:PATH\"\r\n";
+        let (updated_ps, _) = apply_file_text_edits(
+            ps,
+            &[FileLineEdit { line: 1, raw: r"C:\Old".into(), line_text: None, op: PathOp::Replace { new_raw: r"~\bin".into() } }],
+            true,
+        )
+        .unwrap();
+        assert_eq!(updated_ps, "$env:PATH = \"$HOME\\bin;$env:PATH\"\r\n");
+    }
+
+    #[test]
+    fn single_quoted_line_with_literal_dollar_refuses_quote_promotion() {
+        let zsh = "export PATH='/opt/$TOOLS/bin:/opt/old'\n";
+        assert!(
+            apply_file_text_edits(
+                zsh,
+                &[FileLineEdit { line: 1, raw: "/opt/old".into(), line_text: None, op: PathOp::Replace { new_raw: "$HOME/new".into() } }],
+                false,
+            )
+            .is_err()
+        );
+        // Plain absolute replacement keeps single quotes intact.
+        let (ok, _) = apply_file_text_edits(
+            zsh,
+            &[FileLineEdit { line: 1, raw: "/opt/old".into(), line_text: None, op: PathOp::Replace { new_raw: "/opt/new".into() } }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok, "export PATH='/opt/$TOOLS/bin:/opt/new'\n");
+
+        let ps = "$env:PATH = 'C:\\$LITERAL;C:\\Old'\n";
+        assert!(
+            apply_file_text_edits(
+                ps,
+                &[FileLineEdit { line: 1, raw: r"C:\Old".into(), line_text: None, op: PathOp::Replace { new_raw: r"$HOME\bin".into() } }],
+                true,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn heredocs_and_here_strings_are_skipped_and_utf8_lines_never_panic() {
+        let zsh = "cat <<'EOF'\nexport PATH=\"/opt/tool:$PATH\"\nEOF\nexport PATH=\"/opt/tool:$PATH\"\n";
+        let m = find_in_text(zsh, "/opt/tool", None, false).unwrap();
+        assert_eq!(m.line, 4, "must skip line inside heredoc");
+
+        // Multi-byte UTF-8 where byte 9 splits `é` must not panic.
+        let ps = "Write-Éé 'hello'\n@\"\n$env:PATH = \"C:\\Tool;$env:PATH\"\n\"@\n$env:PATH = \"C:\\Tool;$env:PATH\"\n";
+        let pm = find_in_text(ps, r"C:\Tool", None, true).unwrap();
+        assert_eq!(pm.line, 5, "must skip here-string and handle non-ASCII lines safely");
+    }
+
+    #[test]
+    fn stale_line_edit_is_rejected_instead_of_editing_another_branch() {
+        let text = "if true; then\n  export PATH=\"/opt/other:$PATH\"\nelse\n  export PATH=\"/opt/tool:$PATH\"\nfi\n";
+        // Claiming line 2 originally held `/opt/tool` must fail instead of touching line 4.
+        let err = apply_file_text_edits(
+            text,
+            &[FileLineEdit {
+                line: 2,
+                raw: "/opt/tool".into(),
+                line_text: Some("  export PATH=\"/opt/tool:$PATH\"".into()),
+                op: PathOp::Remove,
+            }],
+            false,
+        );
+        assert!(err.is_err());
+    }
+
+    #[test]
     fn zsh_path_array_find_replace_and_remove() {
         let home = Path::new("/home/u");
         let text = "path=($HOME/bin /opt/dead $path)\npath+=(/opt/only-dead)\n";
 
-        assert_eq!(find_in_text(text, "/opt/dead", Some(home), false), Some(FileMatch { line: 1, raw: "/opt/dead".into() }));
-        assert_eq!(find_in_text(text, "/opt/only-dead", Some(home), false), Some(FileMatch { line: 2, raw: "/opt/only-dead".into() }));
+        assert_eq!(find_in_text(text, "/opt/dead", Some(home), false).map(|m| (m.line, m.raw)), Some((1, "/opt/dead".into())));
+        assert_eq!(find_in_text(text, "/opt/only-dead", Some(home), false).map(|m| (m.line, m.raw)), Some((2, "/opt/only-dead".into())));
 
         let (updated, count) = apply_file_text_edits(
             text,
             &[
-                (1, "$HOME/bin".into(), PathOp::Replace { new_raw: "$HOME/my bin".into() }),
-                (1, "/opt/dead".into(), PathOp::Remove),
-                (2, "/opt/only-dead".into(), PathOp::Remove),
+                FileLineEdit { line: 1, raw: "$HOME/bin".into(), line_text: None, op: PathOp::Replace { new_raw: "$HOME/my bin".into() } },
+                FileLineEdit { line: 1, raw: "/opt/dead".into(), line_text: None, op: PathOp::Remove },
+                FileLineEdit { line: 2, raw: "/opt/only-dead".into(), line_text: None, op: PathOp::Remove },
             ],
             false,
         )
@@ -1732,12 +2309,15 @@ mod tests {
         let text = "$env:PATH = \"$HOME\\bin;C:\\Old\\bin;$env:PATH\"\r\n\
                     $env:Path += ';C:\\Dead\\Only'\r\n";
 
-        assert_eq!(find_in_text(text, r"C:\Users\u\bin", Some(home), true), Some(FileMatch { line: 1, raw: r"$HOME\bin".into() }));
-        assert_eq!(find_in_text(text, r"C:\Dead\Only", Some(home), true), Some(FileMatch { line: 2, raw: r"C:\Dead\Only".into() }));
+        assert_eq!(find_in_text(text, r"C:\Users\u\bin", Some(home), true).map(|m| (m.line, m.raw)), Some((1, r"$HOME\bin".into())));
+        assert_eq!(find_in_text(text, r"C:\Dead\Only", Some(home), true).map(|m| (m.line, m.raw)), Some((2, r"C:\Dead\Only".into())));
 
         let (updated, count) = apply_file_text_edits(
             text,
-            &[(1, r"C:\Old\bin".into(), PathOp::Replace { new_raw: r"C:\New\bin".into() }), (2, r"C:\Dead\Only".into(), PathOp::Remove)],
+            &[
+                FileLineEdit { line: 1, raw: r"C:\Old\bin".into(), line_text: None, op: PathOp::Replace { new_raw: r"C:\New\bin".into() } },
+                FileLineEdit { line: 2, raw: r"C:\Dead\Only".into(), line_text: None, op: PathOp::Remove },
+            ],
             true,
         )
         .unwrap();
@@ -1758,6 +2338,7 @@ mod tests {
                 shown: "~/.zshenv".into(),
                 line: 2,
                 raw: "/dead/bin".into(),
+                line_text: Some("export PATH=\"/dead/bin:$PATH\"".into()),
                 refresh_import: false,
             },
             op: PathOp::Remove,
@@ -1766,6 +2347,8 @@ mod tests {
         assert_eq!(applied.result.applied, 1);
         assert_eq!(applied.result.targets, vec!["~/.zshenv"]);
         assert_eq!(applied.result.backups.len(), 1);
+        assert_eq!(applied.result.completed, edits);
+        assert!(applied.result.errors.is_empty());
         assert_eq!(std::fs::read_to_string(&zshenv).unwrap(), "export FOO=1\n");
     }
 }

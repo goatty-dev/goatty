@@ -284,7 +284,7 @@ pub enum ImportFrom {
 }
 
 /// Whether `dir` starts with a Windows drive root (`C:\…` or `C:/…`) or UNC prefix (`\\…`).
-fn is_windows_abs_path(dir: &str) -> bool {
+pub fn is_windows_abs_path(dir: &str) -> bool {
     let b = dir.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || dir.starts_with(r"\\")
 }
@@ -296,7 +296,8 @@ pub fn path_entry_problem(dir: &str) -> Option<&'static str> {
     path_entry_problem_for(cfg!(windows), dir)
 }
 
-/// [`path_entry_problem`] for an explicit target OS (`windows = true` for Windows).
+/// [`path_entry_problem`] for an explicit host OS (`windows`: PowerShell/Windows
+/// paths; `false`: Unix paths).
 pub fn path_entry_problem_for(windows: bool, dir: &str) -> Option<&'static str> {
     if dir.trim().is_empty() {
         Some("Enter a folder")

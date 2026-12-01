@@ -298,7 +298,12 @@ pub fn builtins() -> Vec<Command> {
         ]),
         Command::handler("settings.open_file", "Settings", "Open settings.json in an editor", |_, cx| {
             let Some(path) = goatty_config::client_file() else {
-                toast::show(cx, Toast::error("Can't find settings.json").body("Neither $XDG_CONFIG_HOME nor $HOME is set."));
+                let body = if cfg!(windows) {
+                    "Neither %APPDATA% nor %USERPROFILE% is set."
+                } else {
+                    "Neither $XDG_CONFIG_HOME nor $HOME is set."
+                };
+                toast::show(cx, Toast::error("Can't find settings.json").body(body));
                 return;
             };
             if !path.exists() {
@@ -315,7 +320,12 @@ pub fn builtins() -> Vec<Command> {
         .keywords(&["json", "edit", "config"]),
         Command::handler("themes.open_folder", "Themes", "Open the themes folder", |_, cx| {
             let Some(dir) = goatty_config::themes::themes_dir() else {
-                toast::show(cx, Toast::error("Can't find the themes folder").body("Neither $XDG_CONFIG_HOME nor $HOME is set."));
+                let body = if cfg!(windows) {
+                    "Neither %APPDATA% nor %USERPROFILE% is set."
+                } else {
+                    "Neither $XDG_CONFIG_HOME nor $HOME is set."
+                };
+                toast::show(cx, Toast::error("Can't find the themes folder").body(body));
                 return;
             };
             if let Err(e) = std::fs::create_dir_all(&dir) {

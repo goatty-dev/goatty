@@ -684,7 +684,7 @@ impl SettingsWindow {
             );
         let Some(state) = shared_sync::state(cx) else {
             return sec
-                .child(kit::empty(ui, Icon::Loader, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
+                .child(kit::empty(ui, Icon::Refresh, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
                 .footer(SHARED_FOOTER);
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -725,8 +725,10 @@ impl SettingsWindow {
                     let ids: Vec<&str> = st.needs_review.iter().map(|r| r.id.as_str()).collect();
                     detail.push(format!("needs review: {}", ids.join(", ")));
                 }
-                if let Some(a) = st.last_apply.as_ref().filter(|a| !a.ok) {
-                    detail.push(format!("last apply failed: {}", a.lines.first().cloned().unwrap_or_default()));
+                if let Some(problem) =
+                    st.last_apply.as_ref().filter(|a| !a.ok).and_then(|a| crate::shared_sync::apply_problems(&a.lines).into_iter().next())
+                {
+                    detail.push(format!("last apply failed: {problem}"));
                 }
             }
             if let Some(e) = known.and_then(|k| k.error.as_ref()) {

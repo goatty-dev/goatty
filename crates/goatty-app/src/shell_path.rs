@@ -3,7 +3,7 @@
 //! active tab's host, through its goattyd like every host setting.
 
 use anyhow::{Result, bail};
-use goatty_config::{HostSettings, normalize_path_entry, path_entry_problem, store};
+use goatty_config::{HostSettings, normalize_path_entry, path_entry_problem_for, store};
 use gpui::{App, AsyncApp, Window};
 
 use crate::command_palette::{Ask, Field, ask, input};
@@ -39,7 +39,7 @@ pub fn ask_add(window: &mut Window, cx: &mut App) {
         let mut field = Field::folder("dir", "Folder", true)
             .placeholder(if windows { r"~\bin or C:\tools\bin" } else { "~/bin or /opt/tool/bin" })
             .help(format!("New goatty shells on {} find the programs in it", link.label()))
-            .check(|v| path_entry_problem(v).map(String::from));
+            .check(move |v| path_entry_problem_for(windows, v).map(String::from));
         if let Some(cwd) = cwd {
             field = field.initial(cwd);
         }
@@ -72,7 +72,11 @@ pub fn ask_remove(window: &mut Window, cx: &mut App) {
                 toast::show(
                     cx,
                     Toast::info(format!("No folders added to PATH on {}", link.label()))
-                        .body("Only folders added in goatty's settings can be removed here; your dotfiles' PATH stays as it is.")
+                        .body(if link.is_windows() {
+                            "Only folders added in goatty's settings can be removed here; your PowerShell profile's PATH stays as it is."
+                        } else {
+                            "Only folders added in goatty's settings can be removed here; your dotfiles' PATH stays as it is."
+                        })
                         .action("Add a folder…", ask_add)
                         .key(KEY),
                 );

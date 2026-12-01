@@ -215,10 +215,13 @@ impl Context {
     pub fn new(home: PathBuf, login_shell: Option<String>, env: Vec<(String, String)>, zsh_dir: &Path) -> Self {
         let mut env: Vec<(String, String)> =
             env.into_iter().filter(|(k, v)| !k.starts_with("GOATTY_") && !(k == "ZDOTDIR" && Path::new(v) == zsh_dir)).collect();
-        let mut set = |k: &str, v: &str, replace: bool| match env.iter_mut().find(|(n, _)| n == k) {
-            Some(e) if replace => e.1 = v.to_owned(),
-            Some(_) => {}
-            None => env.push((k.to_owned(), v.to_owned())),
+        let mut set = |k: &str, v: &str, replace: bool| {
+            let found = env.iter_mut().find(|(n, _)| if cfg!(windows) { n.eq_ignore_ascii_case(k) } else { n == k });
+            match found {
+                Some(e) if replace => e.1 = v.to_owned(),
+                Some(_) => {}
+                None => env.push((k.to_owned(), v.to_owned())),
+            }
         };
         set("HOME", &home.to_string_lossy(), true);
         set(MARKER_ENV, "1", true);
@@ -425,12 +428,21 @@ pub struct Harvest {
     pub fingerprint: String,
 }
 
+fn norm_win_dir(p: &str) -> String {
+    p.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase()
+}
+
 impl Harvest {
     /// PATH folders the startup files added, in order. Only these are
     /// imported: what the shell started with is goattyd's own PATH (maybe
     /// from a venv or `nix develop` it was started in), not the user's setup.
     pub fn added_path(&self) -> Vec<&str> {
-        self.path.iter().filter(|d| !self.base_path.contains(d)).map(String::as_str).collect()
+        if self.source.kind == Kind::PowerShell {
+            let base: std::collections::HashSet<String> = self.base_path.iter().map(|d| norm_win_dir(d)).collect();
+            self.path.iter().filter(|d| !base.contains(&norm_win_dir(d))).map(String::as_str).collect()
+        } else {
+            self.path.iter().filter(|d| !self.base_path.contains(d)).map(String::as_str).collect()
+        }
     }
 }
 
@@ -783,6 +795,11 @@ fn login_file_sources_bashrc(home: &Path) -> bool {
 /// Variables that belong to the shell or the terminal it runs in, not to
 /// the user's environment: never imported.
 pub fn is_shell_state(name: &str) -> bool {
+    is_shell_state_for(name, false)
+}
+
+/// [`is_shell_state`], matching ASCII case-insensitively for PowerShell/Windows.
+pub(crate) fn is_shell_state_for(name: &str, case_insensitive: bool) -> bool {
     const EXACT: &[&str] = &[
         "_",
         "PWD",
@@ -827,6 +844,12 @@ pub fn is_shell_state(name: &str) -> bool {
         "DISABLE_AUTO_UPDATE",
         "STARSHIP_SHELL",
         "STARSHIP_SESSION_KEY",
+        // PowerShell / Windows Terminal runtime state.
+        "PSModulePath",
+        "POWERSHELL_DISTRIBUTION_CHANNEL",
+        "WT_SESSION",
+        "WT_PROFILE_ID",
+        "WT_SETTINGS",
         // The desktop session or the terminal the variable was set in.
         "DISPLAY",
         "WINDOWID",
@@ -866,7 +889,12 @@ pub fn is_shell_state(name: &str) -> bool {
         "GHOSTTY_",
         "TERMINAL_",
     ];
-    EXACT.contains(&name) || PREFIXES.iter().any(|p| name.starts_with(p))
+    if case_insensitive {
+        EXACT.iter().any(|e| name.eq_ignore_ascii_case(e))
+            || PREFIXES.iter().any(|p| name.len() >= p.len() && name.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes()))
+    } else {
+        EXACT.contains(&name) || PREFIXES.iter().any(|p| name.starts_with(p))
+    }
 }
 
 /// A name the managed zsh can export.
@@ -966,13 +994,15 @@ pub fn harvest(
     let _ = std::fs::remove_file(&err);
     let elapsed = result.map_err(|e| fail(format!("{e:#}"), stderr.clone()))?;
     let Some(dump) = dump.as_deref().and_then(parse_dump) else {
-        return Err(fail(
+        let msg = if source.kind == Kind::PowerShell {
+            "Your PowerShell profile exited before goatty could read what it set up. A profile that runs `exit` does that.".to_owned()
+        } else {
             format!(
                 "Your {} startup exited before goatty could read what it set up. A startup file that runs `exec` (tmux, another shell) or `exit` does that.",
                 source.kind.name()
-            ),
-            stderr,
-        ));
+            )
+        };
+        return Err(fail(msg, stderr));
     };
     // A startup file that changed while the shell ran: the harvest may
     // have the old values, so its fingerprint stays the old one and the
@@ -989,7 +1019,9 @@ pub fn harvest(
     let vars = dump
         .env
         .iter()
-        .filter(|(k, v)| !k.eq_ignore_ascii_case("PATH") && is_var_name(k) && !is_shell_state(k) && base_val(k) != Some(v.as_str()))
+        .filter(|(k, v)| {
+            !k.eq_ignore_ascii_case("PATH") && is_var_name(k) && !is_shell_state_for(k, is_ps) && base_val(k) != Some(v.as_str())
+        })
         .map(|(k, v)| Var { name: k.clone(), value: v.clone() })
         .collect();
     let dump_path = if is_ps {
@@ -1030,6 +1062,12 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     #[cfg(unix)]
     {
         // A session of its own: its own process group (killed as one below),
@@ -1126,7 +1164,7 @@ pub fn render_powershell(record: &Record, ctx: Option<&Context>) -> String {
     use goatty_plugin::powershell as ps;
     let mut out = String::from(
         "# goatty: what your own PowerShell profile sets up, imported (shell.import).\n\
-         # Rewritten by goatty: change what's imported in goatty's settings (Shell -> Dotfiles).\n",
+         # Rewritten by goatty: change what's imported in goatty's settings (Shell -> Shell profile).\n",
     );
     let Some(h) = &record.harvest else {
         out.push_str("# Nothing imported yet.\n");
@@ -1684,12 +1722,20 @@ mod tests {
 
         let mut h = sample();
         h.source = Source { kind: Kind::PowerShell, program: "pwsh.exe".into(), why: "your PowerShell profile".into() };
-        h.path = vec![r"C:\tools\bin".into(), r"C:\Windows\System32".into()];
-        h.base_path = vec![r"C:\Windows\System32".into()];
+        h.path = vec![r"C:\tools\bin".into(), r"c:\windows\system32\".into(), r"C:/Program Files/PowerShell/7".into()];
+        h.base_path = vec![r"C:\Windows\System32".into(), r"C:\Program Files\PowerShell\7\".into()];
+        assert_eq!(h.added_path(), [r"C:\tools\bin"]);
         let rendered = render_powershell(&Record { harvest: Some(h), failure: None }, None);
         assert!(rendered.contains("$global:_goatty_imported_vars = [ordered]@{"), "{rendered}");
         assert!(rendered.contains("'EDITOR' = 'it''s vim'"), "{rendered}");
         assert!(rendered.contains(r"$global:_goatty_imported_path = @('C:\tools\bin')"), "{rendered}");
+
+        assert!(is_shell_state_for("PSModulePath", true));
+        assert!(is_shell_state_for("psmodulepath", true));
+        assert!(is_shell_state_for("POWERSHELL_DISTRIBUTION_CHANNEL", true));
+        assert!(is_shell_state_for("WT_SESSION", true));
+        assert!(is_shell_state_for("goatty_import", true));
+        assert!(!is_shell_state_for("EDITOR", true));
 
         let empty = render_powershell(&Record::default(), None);
         assert!(empty.contains("$global:_goatty_imported_vars = [ordered]@{}"), "{empty}");

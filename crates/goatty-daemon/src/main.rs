@@ -95,6 +95,8 @@ enum Cmd {
         plan: std::path::PathBuf,
         #[arg(long)]
         result: std::path::PathBuf,
+        #[arg(long)]
+        sha256: String,
     },
     /// Print the completion script for SHELL (goatty's managed shell has it already).
     Completions {
@@ -622,7 +624,7 @@ fn main() -> Result<()> {
             goatty_shell::agent_hooks::run_hook(&agent, std::io::stdin().lock(), std::io::stdout().lock(), report.as_deref());
             Ok(())
         }
-        Cmd::ApplySystemPath { plan, result } => goatty_shell::path_edit::run_elevated_plan(&plan, &result),
+        Cmd::ApplySystemPath { plan, result, sha256 } => goatty_shell::path_edit::run_elevated_plan(&plan, &result, &sha256),
         Cmd::Proxy => goatty_daemon::proxy(),
         Cmd::List => {
             let list = Control::connect_local(CLIENT)?.list_sessions()?;

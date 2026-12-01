@@ -7,7 +7,7 @@
 //! removed right here; external edits are staged and applied in one click
 //! (prompting once for administrator rights if Windows System PATH changes).
 
-use goatty_config::{HostSettings, normalize_path_entry, path_entry_problem_for};
+use goatty_config::{HostSettings, is_windows_abs_path, normalize_path_entry, path_entry_problem_for};
 use goatty_shell::path_edit::{self, EditSource, PathEdit, PathOp};
 use goatty_shell::path_report::{self, Entry, FolderState, Origin, Report};
 use gpui::{
@@ -180,6 +180,9 @@ impl SettingsWindow {
     }
 
     fn open_path_edit_modal(&mut self, target: EditTarget, initial: String, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if matches!(target, EditTarget::External { .. }) && self.path.applying {
+            return;
+        }
         self.path.opener = window.focused(cx);
         self.path.edit_target = Some(target);
         self.path.edit_input.update(cx, |input, cx| {
@@ -218,6 +221,9 @@ impl SettingsWindow {
                 self.close_path_edit_modal(cx);
             }
             EditTarget::External { source, .. } => {
+                if self.path.applying {
+                    return;
+                }
                 if let Some(problem) = path_edit::validate_edit_value(&source, &text, windows) {
                     toast::show(cx, Toast::warning("Can't save PATH entry").body(problem).key(EDIT_KEY));
                     return;
@@ -244,7 +250,8 @@ impl SettingsWindow {
             toast::show(cx, Toast::error("Not connected to a host").key(EDIT_KEY));
             return;
         };
-        let edits = self.path.staged.clone();
+        let sent = self.path.staged.clone();
+        let edits = sent.clone();
         let needs_admin = self.path.needs_admin();
         self.path.applying = true;
         cx.notify();
@@ -268,23 +275,37 @@ impl SettingsWindow {
                                 .key(EDIT_KEY),
                         );
                     }
-                    Ok(res) if res.applied > 0 => {
-                        view.path.staged.clear();
+                    Ok(res) => {
+                        // Remove only the edits that actually completed (preserving any
+                        // failed targets or edits staged after this snapshot).
+                        let to_remove = if res.completed.is_empty() && res.errors.is_empty() { &sent } else { &res.completed };
+                        view.path.staged.retain(|e| !to_remove.contains(e));
+
                         let targets = if res.targets.is_empty() { "PATH".into() } else { res.targets.join(" and ") };
-                        let mut body = "New terminals pick this up right away.".to_string();
-                        if !res.backups.is_empty() {
-                            body.push_str(&format!(" Backup saved to {}.", res.backups.join(", ")));
+                        if !res.errors.is_empty() {
+                            let mut body = res.errors.join("; ");
+                            if !res.backups.is_empty() {
+                                body.push_str(&format!(" (backup saved to {})", res.backups.join(", ")));
+                            }
+                            let title = if res.applied > 0 {
+                                format!("Updated {targets}, but some changes failed")
+                            } else {
+                                "Couldn't update PATH".into()
+                            };
+                            toast::update(cx, toast_id, Toast::warning(title).body(body).key(EDIT_KEY));
+                        } else if res.applied > 0 {
+                            let mut body = "New terminals pick this up right away.".to_string();
+                            if !res.backups.is_empty() {
+                                body.push_str(&format!(" Backup saved to {}.", res.backups.join(", ")));
+                            }
+                            let mut t = Toast::success(format!("Updated {targets}")).body(body).key(EDIT_KEY);
+                            if res.refreshed_import {
+                                t = t.action("Reload shells", move |_, cx| crate::app::reload_shells_on(reload.clone(), cx));
+                            }
+                            toast::update(cx, toast_id, t);
+                        } else {
+                            toast::update(cx, toast_id, Toast::info("PATH was already up to date").key(EDIT_KEY));
                         }
-                        let mut t = Toast::success(format!("Updated {targets}")).body(body).key(EDIT_KEY);
-                        if res.refreshed_import {
-                            t = t.action("Reload shells", move |_, cx| crate::app::reload_shells_on(reload.clone(), cx));
-                        }
-                        toast::update(cx, toast_id, t);
-                        view.load_path_report(cx);
-                    }
-                    Ok(_) => {
-                        view.path.staged.clear();
-                        toast::update(cx, toast_id, Toast::info("PATH was already up to date").key(EDIT_KEY));
                         view.load_path_report(cx);
                     }
                     Err(e) => {
@@ -523,11 +544,7 @@ impl SettingsWindow {
         let windows = self.host_is_windows();
         let text = self.path_entry.read(cx).text().to_string();
         if text.trim().is_empty() {
-            return if windows {
-                r"A full path: C:\… or ~\… · Enter adds it".into()
-            } else {
-                "A full path: /… or ~/… · Enter adds it".into()
-            };
+            return if windows { r"A full path: C:\… or ~\… · Enter adds it" } else { "A full path: /… or ~/… · Enter adds it" }.into();
         }
         if let Some(problem) = path_entry_problem_for(windows, &text) {
             return problem.into();
@@ -597,8 +614,12 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// Stage removal of every editable entry that currently doesn't exist.
+    /// Stage removal of every editable missing entry that does not already have
+    /// a staged edit (so staged replacements are preserved).
     fn stage_remove_missing(&mut self, cx: &mut Context<'_, Self>) {
+        if self.path.applying {
+            return;
+        }
         let Some(report) = self.path.report.clone() else { return };
         let mut settings_remove: Vec<String> = Vec::new();
         for e in &report.entries {
@@ -608,7 +629,11 @@ impl SettingsWindow {
             let Some(src) = &e.edit else { continue };
             match src {
                 EditSource::Settings { entry } => settings_remove.push(entry.clone()),
-                external => self.path.stage(external.clone(), PathOp::Remove),
+                external => {
+                    if self.path.staged_for(external).is_none() {
+                        self.path.stage(external.clone(), PathOp::Remove);
+                    }
+                }
             }
         }
         if !settings_remove.is_empty() {
@@ -665,7 +690,7 @@ impl SettingsWindow {
                 !e.exists
                     && e.edit.as_ref().is_some_and(|src| match src {
                         EditSource::Settings { entry } => h.shell.path.contains(entry),
-                        external => !matches!(self.path.staged_for(external), Some(PathOp::Remove)),
+                        external => self.path.staged_for(external).is_none(),
                     })
             })
             .count();
@@ -699,7 +724,7 @@ impl SettingsWindow {
             .child(div().flex_1().min_w(px(180.)).child(search_field(ui, "path-search", &self.path.filter, window, cx)))
             .child(chip(ui, "path-all", "All", Some(r.entries.len()), !missing_only, show_all))
             .child(chip(ui, "path-missing", "Doesn't exist", Some(missing), missing_only, toggle_missing));
-        if editable_missing > 0 {
+        if editable_missing > 0 && !self.path.applying {
             let label = if editable_missing == 1 { "Remove missing".to_string() } else { format!("Remove {editable_missing} missing") };
             filter_bar = filter_bar.child(button_with(
                 "path-remove-missing",
@@ -713,7 +738,7 @@ impl SettingsWindow {
         s = s.child(filter_bar);
 
         // A folder typed into the search that isn't on PATH: say so, offer to add it.
-        let looks_like_dir = looks_like_path(&query, windows);
+        let looks_like_dir = looks_like_dir_for(&query, windows);
         if looks_like_dir && !r.entries.iter().any(|e| same_dir_for(&e.dir, &wanted, windows)) {
             let norm_q = normalize_path_entry(&query);
             let in_list = h.shell.path.iter().any(|d| same_dir_for(d, &norm_q, windows));
@@ -741,6 +766,7 @@ impl SettingsWindow {
             return s.child(card(ui).child(kit::empty(ui, Icon::Search, title, desc))).into_any_element();
         }
         let mono = kit::mono(cx);
+        let applying = self.path.applying;
         let mut list = card(ui);
         for (k, (i, e)) in shown.iter().enumerate() {
             if k > 0 {
@@ -844,6 +870,9 @@ impl SettingsWindow {
                             }),
                         ));
                     }
+                    (_, _, _) if applying => {
+                        // External staging actions pause while an apply is in flight.
+                    }
                     (external, Some(PathOp::Remove), _) => {
                         let undo_src = external.clone();
                         actions = actions.child(icon_button(
@@ -852,6 +881,9 @@ impl SettingsWindow {
                             format!("Undo removing {}", e.shown),
                             ui,
                             self.act(cx, move |v, cx| {
+                                if v.path.applying {
+                                    return;
+                                }
                                 v.path.unstage(&undo_src);
                                 cx.notify();
                             }),
@@ -883,6 +915,9 @@ impl SettingsWindow {
                                 format!("Undo edit to {}", e.shown),
                                 ui,
                                 self.act(cx, move |v, cx| {
+                                    if v.path.applying {
+                                        return;
+                                    }
                                     v.path.unstage(&undo_src);
                                     cx.notify();
                                 }),
@@ -914,6 +949,9 @@ impl SettingsWindow {
                                 format!("Remove {} from PATH", e.shown),
                                 ui,
                                 self.act(cx, move |v, cx| {
+                                    if v.path.applying {
+                                        return;
+                                    }
                                     v.path.stage(remove_src.clone(), PathOp::Remove);
                                     cx.notify();
                                 }),
@@ -1068,14 +1106,9 @@ fn slot(button: Option<impl IntoElement>) -> AnyElement {
 }
 
 /// Whether `query` looks like a directory path on `windows` or Unix.
-fn looks_like_path(query: &str, windows: bool) -> bool {
+fn looks_like_dir_for(query: &str, windows: bool) -> bool {
     if windows {
-        let b = query.as_bytes();
-        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
-            || query.starts_with(r"\\")
-            || query == "~"
-            || query.starts_with(r"~\")
-            || query.starts_with("~/")
+        is_windows_abs_path(query) || query == "~" || query.starts_with(r"~\") || query.starts_with("~/")
     } else {
         query.starts_with('/') || query == "~" || query.starts_with("~/")
     }
@@ -1143,7 +1176,14 @@ mod tests {
     fn folders_match_with_or_without_a_trailing_slash() {
         assert!(same_dir_for("/home/u/.cargo/bin/", "/home/u/.cargo/bin", false));
         assert!(!same_dir_for("/home/u/bin", "/home/u/bin2", false));
-        assert!(same_dir_for(r"C:\Tools\Bin\", r"c:/tools/bin", true));
+        assert!(same_dir_for(r"C:\Users\u\bin\", r"c:/users/u/bin", true));
+        assert!(!same_dir_for(r"C:\Users\u\bin", r"C:\Users\u\bin2", true));
+        assert!(looks_like_dir_for(r"C:\tools\bin", true));
+        assert!(looks_like_dir_for(r"~\bin", true));
+        assert!(looks_like_dir_for(r"\\server\share", true));
+        assert!(!looks_like_dir_for("/usr/bin", true));
+        assert!(looks_like_dir_for("/usr/bin", false));
+        assert!(looks_like_dir_for("~/bin", false));
         assert_eq!(origin_text(&Origin::User { file: "~/.zprofile".into() }), "Your ~/.zprofile");
         assert_eq!(origin_text(&Origin::System { file: "System PATH".into() }), "Windows system PATH");
         assert_eq!(origin_text(&Origin::User { file: "User PATH".into() }), "Windows user PATH");

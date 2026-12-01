@@ -361,6 +361,7 @@ impl Files {
                     path: path.to_string_lossy().into_owned(),
                     line: m.line,
                     raw: m.raw,
+                    line_text: Some(m.line_text),
                     refresh_import,
                 });
             }
@@ -378,6 +379,7 @@ impl Files {
                     path: path.to_string_lossy().into_owned(),
                     line: m.line,
                     raw: m.raw,
+                    line_text: Some(m.line_text),
                     refresh_import: false,
                 });
             }
