@@ -2072,8 +2072,8 @@ mod win {
                             }
                         } else if w == WAIT_OBJECT_0 + 1 {
                             // Process exited while a read was pending: cancel and drain any final bytes.
-                            // SAFETY: `pipe`, `read_ov`, and `chunk` are valid and live.
                             let mut transferred: u32 = 0;
+                            // SAFETY: `pipe`, `read_ov`, and `chunk` are valid and live.
                             let got = unsafe {
                                 CancelIoEx(pipe, &read_ov);
                                 GetOverlappedResult(pipe, &read_ov, &mut transferred, 1)
