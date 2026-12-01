@@ -858,9 +858,7 @@ impl SettingsWindow {
         }
         // Devices whose changes wait to be trusted (only when this computer already follows a shared config).
         if state.is_local_member() {
-            let me = state.me.clone().unwrap_or_default();
-            let untrusted = state.hosts.get(&me).and_then(|k| k.status.as_ref()).map(|s| s.untrusted.clone()).unwrap_or_default();
-            for u in untrusted {
+            for u in state.untrusted_devices() {
                 let name = u.name.clone().unwrap_or_else(|| goatty_config::shared::short_id(&u.device).to_owned());
                 let (d1, d2) = (u.device.clone(), u.device.clone());
                 let ignored = state.ignored.contains(&u.device);

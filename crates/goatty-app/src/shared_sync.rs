@@ -307,6 +307,19 @@ impl Shared {
         }
         self.hosts.iter().find(|(_, k)| k.link.as_ref().is_some_and(|l| l.same(link))).map(|(id, _)| id.clone())
     }
+
+    /// Other devices whose entries wait to be trusted on this computer.
+    /// Never includes this computer's own device key (#379).
+    pub fn untrusted_devices(&self) -> Vec<goatty_shell::shared::api::Untrusted> {
+        let Some(me) = self.me.as_deref() else { return Vec::new() };
+        let Some(local) = self.hosts.get(me).and_then(|k| k.status.as_ref()) else { return Vec::new() };
+        untrusted_other_devices(local, me)
+    }
+}
+
+/// Untrusted devices reported by `local`, excluding this computer's own key `me` (#379).
+fn untrusted_other_devices(local: &Status, me: &str) -> Vec<goatty_shell::shared::api::Untrusted> {
+    local.untrusted.iter().filter(|u| u.device != me).cloned().collect()
 }
 
 /// Active signers of a remote host's shared config, with display names.
@@ -483,12 +496,13 @@ impl Outcome {
         self.index_of(link).and_then(|i| self.x.statuses[i].as_ref())
     }
 
-    /// This computer's trust (from its goattyd's roots; empty if it hasn't opted in).
+    /// This computer's trust: its goattyd's roots plus this device itself, so
+    /// entries signed on this computer always count here (#379).
     fn trust(&self) -> Trust {
-        match self.local_index() {
-            Some(i) => self.x.trust_of(i),
-            None => self.x.doc.trust(&[self.me.clone()].into()),
-        }
+        let mut roots: BTreeSet<String> =
+            self.local_index().and_then(|i| self.x.statuses[i].as_ref()).map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+        roots.insert(self.me.clone());
+        self.x.doc.trust(&roots)
     }
 
     fn local_member_state(&self) -> Option<bool> {
@@ -499,6 +513,89 @@ impl Outcome {
     fn is_local_member(&self) -> bool {
         self.local_member_state() == Some(true)
     }
+}
+
+/// Decide whether Pass 2 (`Trust` / `Push`) should run after read-only
+/// discovery `x`, and what [`PeerAccess`] each peer gets (#382, #379).
+///
+/// Returns `None` on a fresh / un-synced client with no explicit user action,
+/// keeping discovery strictly read-only. When this computer's own key `me_id`
+/// already opted into a shared config (e.g. while local `goattyd` was absent)
+/// or local `goattyd` holds entries signed by `me_id` that it doesn't trust
+/// yet, Pass 2 runs so local `goattyd` trusts `me_id` automatically without
+/// touching undecided or foreign remote hosts.
+fn plan_peer_access(
+    x: &mut host_shared::Exchange,
+    local_idx: Option<usize>,
+    me_id: &str,
+    extra: Vec<Entry>,
+    mode: &SyncMode,
+) -> Option<Vec<PeerAccess>> {
+    let extra_non_empty = !extra.is_empty();
+    let explicit = matches!(mode, SyncMode::Explicit { .. });
+    let local_st = local_idx.and_then(|i| x.statuses[i].as_ref());
+    let local_was_member = local_st.is_some_and(|s| s.member == Some(true));
+    let local_has_untrusted_me = local_st.is_some_and(|s| s.untrusted.iter().any(|u| u.device == me_id));
+    let me_decided_member = {
+        let mut roots: BTreeSet<String> = local_st.map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+        roots.insert(me_id.to_owned());
+        let trust = x.doc.trust(&roots);
+        x.doc.member(me_id, &trust) == Some(true)
+    };
+
+    // On a fresh / un-synced client with no explicit user action,
+    // stop here: zero Trust, zero Push.
+    if !local_was_member && !me_decided_member && !local_has_untrusted_me && !extra_non_empty && !explicit {
+        return None;
+    }
+
+    x.doc.merge(extra);
+
+    // Compute this computer's effective trust after merging `extra` (always
+    // including `me_id`, since Pass 2 trusts `me_id` on local `goattyd`).
+    let mut local_roots: BTreeSet<String> =
+        local_idx.and_then(|i| x.statuses[i].as_ref()).map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+    local_roots.insert(me_id.to_owned());
+    let local_trust = x.doc.trust(&local_roots);
+    let local_is_member = x.doc.member(me_id, &local_trust) == Some(true);
+
+    let (explicit_trust, explicit_push) = match mode {
+        SyncMode::DiscoverAndSyncMembers => (BTreeSet::new(), BTreeSet::new()),
+        SyncMode::Explicit { trust_and_sync, push_only } => (trust_and_sync.clone(), push_only.clone()),
+    };
+
+    let mut access = Vec::with_capacity(x.statuses.len());
+    for (i, status) in x.statuses.iter().enumerate() {
+        let Some(st) = status.as_ref() else {
+            access.push(PeerAccess::ReadOnly);
+            continue;
+        };
+        let a = if Some(i) == local_idx {
+            if extra_non_empty || local_is_member || local_has_untrusted_me || explicit {
+                if st.roots.iter().any(|r| r == me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
+            } else {
+                PeerAccess::ReadOnly
+            }
+        } else if explicit_trust.contains(&st.host) {
+            if st.roots.iter().any(|r| r == me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
+        } else if explicit_push.contains(&st.host) {
+            PeerAccess::Sync
+        } else if local_is_member && st.member == Some(true) && x.doc.member(&st.host, &local_trust) == Some(true) {
+            // Automatic sync only reaches hosts that report membership themselves.
+            if st.trusted.iter().any(|d| d == me_id) {
+                PeerAccess::Sync
+            } else if st.trusted.iter().any(|d| local_trust.contains(d)) {
+                // Confirmed member of the exact same sync group (shares a trusted signer).
+                PeerAccess::TrustAndSync
+            } else {
+                PeerAccess::ReadOnly
+            }
+        } else {
+            PeerAccess::ReadOnly
+        };
+        access.push(a);
+    }
+    Some(access)
 }
 
 /// Core background exchange routine: always starts with read-only `inspect`,
@@ -530,66 +627,14 @@ fn run_exchange(
                 let mut x = host_shared::inspect(&refs);
                 let local_idx = links.iter().position(HostLink::is_local);
 
-                let extra_non_empty = !extra.is_empty();
-                let explicit = matches!(mode, SyncMode::Explicit { .. });
-                let local_was_member = local_idx.and_then(|i| x.statuses[i].as_ref()).is_some_and(|s| s.member == Some(true));
-
-                // On a fresh / un-synced client with no explicit user action,
-                // stop here: zero Trust, zero Push.
-                if !local_was_member && !extra_non_empty && !explicit {
+                let Some(access) = plan_peer_access(&mut x, local_idx, &me_id, extra, &mode) else {
                     for (i, e) in &x.errors {
                         log::info!("shared config: inspect with {} failed: {e}", links[*i].label());
                     }
                     return Ok(Arc::new(Outcome { x, links, me: me_id }));
-                }
-
-                x.doc.merge(extra);
-
-                // Compute this computer's effective trust after merging `extra`.
-                let mut local_roots: BTreeSet<String> =
-                    local_idx.and_then(|i| x.statuses[i].as_ref()).map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
-                if extra_non_empty || explicit {
-                    local_roots.insert(me_id.clone());
-                }
-                let local_trust = x.doc.trust(&local_roots);
-                let local_is_member = x.doc.member(&me_id, &local_trust) == Some(true);
-
-                let (explicit_trust, explicit_push) = match &mode {
-                    SyncMode::DiscoverAndSyncMembers => (BTreeSet::new(), BTreeSet::new()),
-                    SyncMode::Explicit { trust_and_sync, push_only } => (trust_and_sync.clone(), push_only.clone()),
                 };
 
-                let mut peer_access: Vec<(&dyn Peer, PeerAccess)> = Vec::with_capacity(links.len());
-                for (i, link) in links.iter().enumerate() {
-                    let Some(st) = x.statuses[i].as_ref() else {
-                        peer_access.push((link as &dyn Peer, PeerAccess::ReadOnly));
-                        continue;
-                    };
-                    let access = if Some(i) == local_idx {
-                        if extra_non_empty || local_is_member || explicit {
-                            if st.roots.contains(&me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
-                        } else {
-                            PeerAccess::ReadOnly
-                        }
-                    } else if explicit_trust.contains(&st.host) {
-                        if st.roots.contains(&me_id) { PeerAccess::Sync } else { PeerAccess::TrustAndSync }
-                    } else if explicit_push.contains(&st.host) {
-                        PeerAccess::Sync
-                    } else if local_is_member && st.member == Some(true) && x.doc.member(&st.host, &local_trust) == Some(true) {
-                        // Automatic sync only reaches hosts that report membership themselves.
-                        if st.trusted.contains(&me_id) {
-                            PeerAccess::Sync
-                        } else if st.trusted.iter().any(|d| local_trust.contains(d)) {
-                            // Confirmed member of the exact same sync group (shares a trusted signer).
-                            PeerAccess::TrustAndSync
-                        } else {
-                            PeerAccess::ReadOnly
-                        }
-                    } else {
-                        PeerAccess::ReadOnly
-                    };
-                    peer_access.push((link as &dyn Peer, access));
-                }
+                let peer_access: Vec<(&dyn Peer, PeerAccess)> = links.iter().zip(access).map(|(link, a)| (link as &dyn Peer, a)).collect();
 
                 host_shared::push_selective(&mut x, &peer_access, &me);
                 for (i, e) in &x.errors {
@@ -624,6 +669,8 @@ fn record(o: &Outcome, seq: u64, cx: &mut App) {
     }
     state.recorded = seq;
     state.ignored = client_state.ignored;
+    // Never treat this computer's own key as ignored (#379).
+    state.ignored.remove(&o.me);
     state.declined_hosts = client_state.declined_hosts;
     state.declined_groups = client_state.declined_groups;
     state.doc = o.x.doc.clone();
@@ -1690,7 +1737,7 @@ impl Global for AskedTrust {}
 fn prompt_trust(o: &Outcome, cx: &mut App) {
     let Some(local) = o.local_index().and_then(|i| o.x.statuses[i].as_ref()) else { return };
     let ignored = ClientState::file().map(|f| ClientState::load(&f).ignored).unwrap_or_default();
-    for u in &local.untrusted {
+    for u in untrusted_other_devices(local, &o.me) {
         if ignored.contains(&u.device) || !cx.default_global::<AskedTrust>().0.insert(u.device.clone()) {
             continue;
         }
@@ -1714,6 +1761,21 @@ fn prompt_trust(o: &Outcome, cx: &mut App) {
 
 /// Trust `device` (or stop trusting it) from this device.
 pub fn trust_device(device: String, trusted: bool, cx: &mut App) {
+    if state(cx).and_then(|s| s.me.as_deref()) == Some(device.as_str()) {
+        if trusted {
+            // Local trust for this computer's own key is granted directly via
+            // Request::Trust on local goattyd, not a self-signed `trust/<me>` entry (#379).
+            let hint = cx.try_global::<settings_window::HostLinkGlobal>().and_then(|g| g.0.clone());
+            run_exchange(
+                Vec::new(),
+                SyncMode::Explicit { trust_and_sync: BTreeSet::new(), push_only: BTreeSet::new() },
+                hint,
+                cx,
+                |_, _| {},
+            );
+        }
+        return;
+    }
     let (doc, trust) = state(cx).map(|s| (s.doc.clone(), s.trust.clone())).unwrap_or_default();
     match device_entries(|me| host_shared::trust_entries(&doc, &trust, &device, trusted, me)) {
         Ok(entries) => publish(entries, cx, |_, _| {}),
@@ -1725,6 +1787,10 @@ pub fn trust_device(device: String, trusted: bool, cx: &mut App) {
 
 /// Don't ask about `device` again.
 pub fn ignore_device(device: String, cx: &mut App) {
+    // Never ignore this computer's own device key (#379).
+    if state(cx).and_then(|s| s.me.as_deref()) == Some(device.as_str()) {
+        return;
+    }
     cx.default_global::<Shared>().ignored.insert(device.clone());
     cx.refresh_windows();
     toast::show(
@@ -1735,6 +1801,9 @@ pub fn ignore_device(device: String, cx: &mut App) {
     );
     cx.background_executor()
         .spawn(async move {
+            if self::device().ok().is_some_and(|me| me.device() == device) {
+                return;
+            }
             let Some(file) = ClientState::file() else { return };
             let mut s = ClientState::load(&file);
             s.ignored.insert(device);
@@ -2245,5 +2314,150 @@ mod tests {
         // Declining turns server's standing into Separate (and never falsely Synced).
         s.declined_hosts.insert(s_id.clone());
         assert_eq!(s.standing(&s_id), Standing::Separate);
+    }
+
+    #[test]
+    fn local_device_is_never_listed_as_untrusted() {
+        let (me, other) = (signer(10), signer(11));
+        let (me_id, other_id) = (me.device(), other.device());
+        let local_status = Status {
+            host: me_id.clone(),
+            member: Some(true),
+            untrusted: vec![
+                goatty_shell::shared::api::Untrusted { device: me_id.clone(), name: Some("this-pc".into()), entries: 3 },
+                goatty_shell::shared::api::Untrusted { device: other_id.clone(), name: Some("other-pc".into()), entries: 2 },
+            ],
+            ..Status::default()
+        };
+        let filtered = untrusted_other_devices(&local_status, &me_id);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].device, other_id);
+
+        let mut s = Shared { me: Some(me_id.clone()), ..Shared::default() };
+        s.hosts
+            .insert(me_id, Known { label: "This computer".into(), link: None, status: Some(local_status), synced_unix: None, error: None });
+        let ui_untrusted = s.untrusted_devices();
+        assert_eq!(ui_untrusted.len(), 1);
+        assert_eq!(ui_untrusted[0].device, other_id);
+    }
+
+    #[test]
+    fn plan_peer_access_auto_trusts_local_after_goattyd_was_absent_during_edits() {
+        use goatty_shell::{Dirs, HostService, Launcher};
+
+        let local_dir = tempfile::tempdir().unwrap();
+        let remote_dir = tempfile::tempdir().unwrap();
+        let local_dirs = Dirs::under(local_dir.path());
+        let remote_dirs = Dirs::under(remote_dir.path());
+        let local_svc = HostService::new(Launcher::new(Some(local_dirs.clone()), None), Some(local_dirs.host_file()));
+        let remote_svc = HostService::new(Launcher::new(Some(remote_dirs.clone()), None), Some(remote_dirs.host_file()));
+
+        let me = Device::load(&local_dirs).unwrap();
+        let me_id = me.device();
+        let remote_id = remote_svc.device().unwrap().device();
+
+        // While local goattyd was absent, this computer's GUI signed shared settings
+        // and membership and pushed them to the remote host.
+        let mut settings = HostSettings::default();
+        settings.history.size = 7777;
+        let seed = host_shared::seed_for_hosts(
+            &settings,
+            &BTreeMap::new(),
+            &[(&me_id, "this-pc"), (&remote_id, "server")],
+            &me,
+            Hlc { ms: 100, n: 0 },
+        );
+        let init = host_shared::exchange(&[&remote_svc as &dyn Peer], &me, seed);
+        assert!(init.errors.is_empty(), "{:?}", init.errors);
+        assert_eq!(remote_svc.settings().file.value.history.size, 7777);
+        // Local goattyd was absent: it has no roots and no shared config yet.
+        let local_before = host_shared::status(&local_svc).unwrap();
+        assert!(local_before.roots.is_empty());
+        assert_eq!(local_before.member, None);
+
+        // Local goattyd comes back online: read-only inspect sees our own signed membership on remote.
+        let peers: [&dyn Peer; 2] = [&local_svc, &remote_svc];
+        let mut x = host_shared::inspect(&peers);
+        let access = plan_peer_access(&mut x, Some(0), &me_id, Vec::new(), &SyncMode::DiscoverAndSyncMembers)
+            .expect("should auto-trust local goattyd for our own signed config");
+        assert_eq!(access, vec![PeerAccess::TrustAndSync, PeerAccess::Sync]);
+
+        let with_access: Vec<(&dyn Peer, PeerAccess)> = peers.into_iter().zip(access).collect();
+        host_shared::push_selective(&mut x, &with_access, &me);
+        assert!(x.errors.is_empty(), "{:?}", x.errors);
+
+        let local_after = x.statuses[0].as_ref().unwrap();
+        assert_eq!(local_after.member, Some(true));
+        assert!(local_after.roots.contains(&me_id));
+        assert!(local_after.untrusted.is_empty(), "own device must not be untrusted: {:?}", local_after.untrusted);
+        assert_eq!(local_svc.settings().file.value.history.size, 7777);
+    }
+
+    #[test]
+    fn plan_peer_access_auto_trusts_local_with_untrusted_own_entries_without_touching_remote() {
+        use goatty_shell::{Dirs, HostService, Launcher};
+
+        let local_dir = tempfile::tempdir().unwrap();
+        let remote_dir = tempfile::tempdir().unwrap();
+        let local_dirs = Dirs::under(local_dir.path());
+        let remote_dirs = Dirs::under(remote_dir.path());
+        let local_svc = HostService::new(Launcher::new(Some(local_dirs.clone()), None), Some(local_dirs.host_file()));
+        let remote_svc = HostService::new(Launcher::new(Some(remote_dirs.clone()), None), Some(remote_dirs.host_file()));
+
+        let me = Device::load(&local_dirs).unwrap();
+        let me_id = me.device();
+
+        // Local shared.json has an entry signed by this computer's own key,
+        // without this key in shared-trust.json yet.
+        let own_entry = Entry::new_with_parents(&Key::Setting("history.size".into()), Some(4321.into()), Hlc { ms: 10, n: 0 }, vec![], &me);
+        local_svc.merge_shared(vec![own_entry]).unwrap();
+        let st_before = host_shared::status(&local_svc).unwrap();
+        assert_eq!(st_before.untrusted.len(), 1);
+        assert_eq!(st_before.untrusted[0].device, me_id);
+
+        let peers: [&dyn Peer; 2] = [&local_svc, &remote_svc];
+        let mut x = host_shared::inspect(&peers);
+        let access = plan_peer_access(&mut x, Some(0), &me_id, Vec::new(), &SyncMode::DiscoverAndSyncMembers)
+            .expect("should auto-trust local goattyd when local reports own device as untrusted");
+        assert_eq!(access, vec![PeerAccess::TrustAndSync, PeerAccess::ReadOnly]);
+
+        let with_access: Vec<(&dyn Peer, PeerAccess)> = peers.into_iter().zip(access).collect();
+        host_shared::push_selective(&mut x, &with_access, &me);
+        assert!(x.errors.is_empty(), "{:?}", x.errors);
+
+        let local_after = x.statuses[0].as_ref().unwrap();
+        assert!(local_after.roots.contains(&me_id));
+        assert!(local_after.untrusted.is_empty());
+        // Undecided remote host was never trusted or pushed to.
+        let remote_after = host_shared::status(&remote_svc).unwrap();
+        assert!(remote_after.roots.is_empty());
+        assert_eq!(x.pushed[1], 0);
+    }
+
+    #[test]
+    fn plan_peer_access_keeps_fresh_client_read_only_for_foreign_shared_config() {
+        let (laptop_a, laptop_b, server_s) = (signer(20), signer(21), signer(22));
+        let (a_id, b_id, s_id) = (laptop_a.device(), laptop_b.device(), server_s.device());
+
+        let mut doc = SharedDoc::default();
+        doc.insert(Entry::new_with_parents(
+            &Key::Setting("history.size".into()),
+            Some(5000.into()),
+            Hlc { ms: 1, n: 0 },
+            vec![],
+            &laptop_a,
+        ));
+        doc.insert(Entry::new_with_parents(&Key::Member(s_id.clone()), Some(true.into()), Hlc { ms: 2, n: 0 }, vec![], &laptop_a));
+
+        let mut x = host_shared::Exchange {
+            doc,
+            statuses: vec![
+                Some(Status { host: b_id.clone(), member: None, ..Status::default() }),
+                Some(Status { host: s_id, member: Some(true), roots: vec![a_id.clone()], trusted: vec![a_id], ..Status::default() }),
+            ],
+            errors: Vec::new(),
+            pushed: vec![0, 0],
+        };
+        assert!(plan_peer_access(&mut x, Some(0), &b_id, Vec::new(), &SyncMode::DiscoverAndSyncMembers).is_none());
     }
 }
