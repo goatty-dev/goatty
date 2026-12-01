@@ -894,6 +894,27 @@ fn the_catalog_marks_plugins_for_other_platforms() {
     assert!(cat.issues.iter().any(|i| i.starts_with("plugins.both: not installed")), "{:?}", cat.issues);
     // The same from the stored snapshots alone (the host's settings check).
     assert_eq!(p.not_for_this_host().into_iter().collect::<Vec<_>>(), ["psonly", "winonly"]);
+    assert_eq!(p.incompatible("winonly", "1.0.0").as_deref(), Some("supports windows only"));
+    assert_eq!(p.incompatible("both", "1.0.0"), None);
+    assert_eq!(p.incompatible("winonly", "9.9.9"), None, "a version no registry has");
+
+    // An index built before goatty wrote `os`/`shells` (the official one,
+    // #381): the stored manifest decides, so a shared Windows-only plugin
+    // isn't tried (and failed) on this host.
+    let mut snap = registry::load(&dirs, &sources[0]).unwrap().unwrap();
+    for e in snap.index.plugins.values_mut() {
+        for v in e.versions.values_mut() {
+            v.os.clear();
+            v.shells.clear();
+        }
+    }
+    let old = |id: &str| {
+        let ver = &snap.index.plugins[id].versions["1.0.0"];
+        super::snapshot_incompatible(&snap, id, "1.0.0", ver, &goatty_plugin::current_target())
+    };
+    assert_eq!(old("winonly").as_deref(), Some("supports windows only"));
+    assert!(old("psonly").unwrap().contains("integrates with powershell only"), "{:?}", old("psonly"));
+    assert_eq!(old("both"), None);
 }
 
 /// Removing a system binary that an installed registry plugin previously used

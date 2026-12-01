@@ -887,7 +887,7 @@ impl SettingsWindow {
                     {
                         super::show_toast(cx, Toast::info(crate::links::UNKNOWN_TOAST).key("links.unknown"));
                     } else {
-                        view.outcome = Some(Outcome { ok: false, lines: vec![msg], diff: Vec::new(), reload: false });
+                        view.outcome = Some(Outcome { ok: false, lines: vec![msg], diff: Vec::new(), reload: false, warn: false });
                     }
                 }
             }),
@@ -925,7 +925,7 @@ impl SettingsWindow {
                 }
                 Err(e) => {
                     let Some(back) = view.plugins.fail_review(req_id) else { return };
-                    view.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false });
+                    view.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false });
                     if let Some(page) = back {
                         view.go(page, cx);
                     }
@@ -1157,7 +1157,7 @@ impl SettingsWindow {
     fn finish_batch(&mut self, cx: &mut Context<'_, Self>) {
         let Some(b) = self.plugins.batch.take() else { return };
         if let Some((ok, lines)) = b.summary() {
-            self.outcome = Some(Outcome { ok, lines, diff: Vec::new(), reload: b.reload });
+            self.outcome = Some(Outcome { ok, lines, diff: Vec::new(), reload: b.reload, warn: false });
         }
         if b.reviews == 0 || b.stopped || self.plugins.review_queue.is_empty() {
             return;
@@ -1337,7 +1337,7 @@ impl SettingsWindow {
                     }
                 }
                 if report {
-                    self.outcome = Some(Outcome { ok: true, lines: c.lines, diff: Vec::new(), reload: c.reload });
+                    self.outcome = Some(Outcome { ok: true, lines: c.lines, diff: Vec::new(), reload: c.reload, warn: false });
                 }
             }
             Err(e) if fetch::Cancelled::is(&e) => {
@@ -1347,7 +1347,7 @@ impl SettingsWindow {
                 }
             }
             Err(e) if report => {
-                self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false });
+                self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false });
             }
             Err(_) => {}
         }

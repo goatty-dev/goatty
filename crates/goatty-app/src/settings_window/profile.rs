@@ -242,20 +242,13 @@ impl SettingsWindow {
                 view.busy = false;
                 match result {
                     Ok(o) if o.saved_anywhere() => {
-                        let failed: Vec<String> =
-                            o.x.statuses
-                                .iter()
-                                .flatten()
-                                .filter_map(|s| s.last_apply.as_ref())
-                                .filter(|a| !a.ok)
-                                .flat_map(|a| a.lines.clone())
-                                .collect();
-                        let toast = if failed.is_empty() && o.x.errors.is_empty() {
+                        let problems = o.host_problems();
+                        let toast = if problems.is_empty() {
                             Toast::success(format!("Restored {subject}"))
                                 .body("Signed as a new shared entry; synced hosts apply it automatically.")
                         } else {
-                            let mut lines = failed;
-                            lines.extend(o.x.errors.iter().map(|(i, e)| format!("{}: {e}", o.links[*i].label())));
+                            let lines: Vec<String> =
+                                problems.iter().flat_map(|p| p.problems.iter().map(move |l| format!("{}: {l}", p.host))).collect();
                             Toast::warning(format!("Restored {subject} on some hosts")).body(lines.join("\n"))
                         };
                         toast::show(cx, toast.key("generation-restore"));

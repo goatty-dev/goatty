@@ -12,7 +12,7 @@ use super::kit::{self, search_field};
 use super::{Page, SettingsWindow};
 use crate::settings::AppSettings;
 use crate::ui::brand;
-use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap};
+use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap, spinner};
 use crate::ui::focus::{self, Ring};
 use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, radius, text};
@@ -502,7 +502,11 @@ impl SettingsWindow {
         }
         let mut stack = div().flex().flex_col().gap(px(10.)).w_full().max_w(px(720.));
         if let Some(o) = &self.outcome {
-            let tone = if o.ok { Tone::Success } else { Tone::Danger };
+            let tone = match (o.ok, o.warn) {
+                (true, false) => Tone::Success,
+                (true, true) => Tone::Warning,
+                (false, _) => Tone::Danger,
+            };
             let mut lines = o.lines.clone();
             let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
             let offer_reload = self.draft.is_none() && o.reload;
@@ -571,14 +575,24 @@ impl SettingsWindow {
                     .border_1()
                     .border_color(ui.border)
                     .shadow_xl()
-                    .child(div().size(px(8.)).rounded_full().bg(ui.warning))
+                    // While a preview or apply is on its way the pill says so where its
+                    // status dot is, and the buttons (which would only be refused) go away.
+                    .child(if self.applying {
+                        div().flex_none().child(spinner("bar-busy", 16., ui.accent_text)).into_any_element()
+                    } else {
+                        div().flex_none().size(px(8.)).mx(px(4.)).rounded_full().bg(ui.warning).into_any_element()
+                    })
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).child("Unapplied shell changes"))
+                            .child(div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).child(if self.applying {
+                                "Working on your changes…"
+                            } else {
+                                "Unapplied shell changes"
+                            }))
                             .child(
                                 div()
                                     .text_size(px(text::CAPTION))
@@ -587,10 +601,18 @@ impl SettingsWindow {
                                     .child(SharedString::from(format!("For new sessions on {}", self.draft_target(cx)))),
                             ),
                     )
-                    .when(self.busy, |d| d.child(div().text_size(px(text::SMALL)).text_color(ui.muted).child("Working…")))
-                    .child(button("discard", "Discard", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.discard(cx))))
-                    .child(button("preview", "Preview", ButtonKind::Normal, ui, self.act(cx, |v, cx| v.preview(cx))))
-                    .child(button_with("apply", Some(Icon::Check), "Apply", ButtonKind::Primary, ui, self.act(cx, |v, cx| v.apply(cx)))),
+                    .when(!self.applying, |d| {
+                        d.child(button("discard", "Discard", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.discard(cx))))
+                            .child(button("preview", "Preview", ButtonKind::Normal, ui, self.act(cx, |v, cx| v.preview(cx))))
+                            .child(button_with(
+                                "apply",
+                                Some(Icon::Check),
+                                "Apply",
+                                ButtonKind::Primary,
+                                ui,
+                                self.act(cx, |v, cx| v.apply(cx)),
+                            ))
+                    }),
             );
         }
         // In the flow below the page, not floating over it: the page's scroll area ends
