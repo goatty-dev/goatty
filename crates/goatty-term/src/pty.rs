@@ -38,6 +38,7 @@ pub struct ShellCommand {
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
 }
 
 fn default_home_dir() -> Option<PathBuf> {
@@ -61,7 +62,7 @@ impl ShellCommand {
     /// `program args` with extra `env`, started in the user's home directory.
     /// Which shell to run is `goatty-shell`'s decision (`Launcher::launch`).
     pub fn new(program: String, args: Vec<String>, env: Vec<(String, String)>) -> Self {
-        Self { program, args, cwd: default_home_dir(), env }
+        Self { program, args, cwd: default_home_dir(), env, env_remove: Vec::new() }
     }
 }
 
@@ -173,6 +174,9 @@ mod unix {
             }
             for (k, v) in &cmd.env {
                 b.env(k, v);
+            }
+            for k in &cmd.env_remove {
+                b.env_remove(k);
             }
             let child = pair.slave.spawn_command(b).with_context(|| format!("spawn {}", cmd.program))?;
             drop(pair.slave);
@@ -1032,7 +1036,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn flow_control_is_off() {
-        let cmd = ShellCommand { program: "stty".into(), args: vec!["-a".into()], cwd: None, env: Vec::new() };
+        let cmd = ShellCommand { program: "stty".into(), args: vec!["-a".into()], cwd: None, env: Vec::new(), env_remove: Vec::new() };
         let (mut pty, mut reader) = Pty::spawn(&cmd, TermSize::new(80, 24)).unwrap();
         let mut out = String::new();
         let mut buf = [0u8; 4096];

@@ -1,7 +1,8 @@
 //! Which shell a new session runs, and with what environment.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use goatty_config::{Effective, HostSettings, store};
@@ -9,6 +10,44 @@ use goatty_config::{Effective, HostSettings, store};
 use crate::dirs::Dirs;
 use crate::generation::{self, Activated, FileDiff};
 use crate::zsh::{self, GeneratedFile, ZshConfig};
+
+/// Metadata stamp of a file for cheap cache invalidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileStamp {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        let dur = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        #[cfg(unix)]
+        let ino = {
+            use std::os::unix::fs::MetadataExt;
+            meta.ino()
+        };
+        Some(Self {
+            len: meta.len(),
+            mtime_secs: dur.as_secs(),
+            mtime_nanos: dur.subsec_nanos(),
+            #[cfg(unix)]
+            ino,
+        })
+    }
+}
+
+/// Cached result of the last successful [`Launcher::apply`] call.
+#[derive(Debug, Clone)]
+struct ApplyCache {
+    generation: u32,
+    settings_json: String,
+    value: HostSettings,
+    plugins_lock: Option<FileStamp>,
+}
 
 /// A shell to spawn: what goattyd and `goatty --local` hand to the PTY.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +69,9 @@ pub struct Launcher {
     import: ImportFrom,
     /// Whether a Nerd Font is installed ([`crate::fonts`]).
     nerd_font: NerdFont,
+    /// Last activated generation, to skip re-rendering and re-reading every
+    /// generated file on every new session when nothing changed.
+    apply_cache: Arc<Mutex<Option<ApplyCache>>>,
 }
 
 /// How [`Launcher`] knows whether a Nerd Font is installed.
@@ -59,7 +101,7 @@ impl Launcher {
     /// It imports nobody's shell setup ([`Self::from_env`] and
     /// [`Self::with_import_context`] do).
     pub fn new(dirs: Option<Dirs>, daemon_exe: Option<PathBuf>) -> Self {
-        Self { dirs, daemon_exe, import: ImportFrom::Nobody, nerd_font: NerdFont::Given(false) }
+        Self { dirs, daemon_exe, import: ImportFrom::Nobody, nerd_font: NerdFont::Given(false), apply_cache: Arc::default() }
     }
 
     /// Import the user's shell setup from `ctx` instead of this process's
@@ -124,13 +166,36 @@ impl Launcher {
                 plugins: &plugins,
             })
         } else {
+            let mut starship_toml = None;
             let nerd_font = settings.prompt.elsewhere() == goatty_config::IconsElsewhere::Auto
                 && match self.nerd_font {
                     NerdFont::Given(b) => b,
-                    NerdFont::Probe => crate::fonts::installed_for(&crate::starship::render(settings)),
+                    NerdFont::Probe => {
+                        let rendered = crate::starship::render(settings);
+                        let found = crate::fonts::installed_for_in(Some(&dirs.cache), &rendered);
+                        starship_toml = Some(rendered);
+                        found
+                    }
                 };
-            zsh::render(&ZshConfig { settings, dirs, daemon_exe: self.daemon_exe.as_deref(), plugins: &plugins, nerd_font })
+            zsh::render_with_starship(
+                &ZshConfig { settings, dirs, daemon_exe: self.daemon_exe.as_deref(), plugins: &plugins, nerd_font },
+                starship_toml,
+            )
         }
+    }
+
+    fn apply_cached(&self, dirs: &Dirs, host: &Effective<HostSettings>, settings_json: &str) -> Option<Activated> {
+        let active = generation::current(dirs)?;
+        let plugins_lock = FileStamp::of(&dirs.installed_dir().join("lock.json"));
+        let cache = self.apply_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let c = cache.as_ref()?;
+        if c.generation == active && c.plugins_lock == plugins_lock && c.settings_json == settings_json && c.value == host.value {
+            let entry = if cfg!(windows) { dirs.pwsh_dir().join("init.ps1") } else { dirs.zsh_dir().join(".zshrc") };
+            if entry.is_file() {
+                return Some(Activated { generation: active, created: false });
+            }
+        }
+        None
     }
 
     /// Build and activate the generation for `host` (a no-op when the
@@ -139,8 +204,70 @@ impl Launcher {
     /// exactly what was saved.
     pub fn apply(&self, host: &Effective<HostSettings>) -> Result<Activated> {
         let dirs = self.dirs.as_ref().context("no home directory")?;
+        let settings_json = store::to_json(&host.file.value, &host.file.unknown);
+        if let Some(hit) = self.apply_cached(dirs, host, &settings_json) {
+            return Ok(hit);
+        }
         let files = self.render(dirs, &host.value);
-        generation::activate(dirs, &files, &store::to_json(&host.file.value, &host.file.unknown))
+        let activated = generation::activate(dirs, &files, &settings_json)?;
+        let plugins_lock = FileStamp::of(&dirs.installed_dir().join("lock.json"));
+        *self.apply_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(ApplyCache { generation: activated.generation, settings_json, value: host.value.clone(), plugins_lock });
+        Ok(activated)
+    }
+
+    /// Drop the in-memory generation cache (e.g. after a rollback or plugin change).
+    pub(crate) fn invalidate_apply_cache(&self) {
+        *self.apply_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Bring both the active generation and the shell import up to date,
+    /// overlapping them on separate threads when a generation build or check
+    /// is needed.
+    fn apply_and_import(&self, host: &Effective<HostSettings>) -> Result<Activated> {
+        if let Some(dirs) = &self.dirs {
+            let settings_json = store::to_json(&host.file.value, &host.file.unknown);
+            if let Some(hit) = self.apply_cached(dirs, host, &settings_json) {
+                self.prepare_import(&host.value);
+                return Ok(hit);
+            }
+        }
+        if !host.value.shell.import.enabled || self.dirs.is_none() {
+            return self.apply(host);
+        }
+        std::thread::scope(|s| {
+            let import_handle = s.spawn(|| self.prepare_import(&host.value));
+            let built = self.apply(host);
+            let _ = import_handle.join();
+            built
+        })
+    }
+
+    /// Pre-warm the shell import and fontconfig probe in the background (daemon
+    /// startup), so the first session does not wait for either, without
+    /// creating a generation before the first session or settings apply.
+    pub fn warm(&self, host: &Effective<HostSettings>) {
+        let Some(dirs) = &self.dirs else { return };
+        let probe_fonts = !cfg!(windows)
+            && host.value.shell.managed
+            && host.value.prompt.elsewhere() == goatty_config::IconsElsewhere::Auto
+            && matches!(self.nerd_font, NerdFont::Probe);
+        if probe_fonts && host.value.shell.import.enabled {
+            std::thread::scope(|s| {
+                let font_handle = s.spawn(|| {
+                    let rendered = crate::starship::render(&host.value);
+                    let _ = crate::fonts::installed_for_in(Some(&dirs.cache), &rendered);
+                });
+                self.prepare_import(&host.value);
+                let _ = font_handle.join();
+            });
+        } else {
+            if probe_fonts {
+                let rendered = crate::starship::render(&host.value);
+                let _ = crate::fonts::installed_for_in(Some(&dirs.cache), &rendered);
+            }
+            self.prepare_import(&host.value);
+        }
     }
 
     /// How the generated files would change if `settings` were applied.
@@ -171,10 +298,9 @@ impl Launcher {
                 return launch;
             };
             let started = SystemTime::now();
-            if let Err(e) = self.apply(host) {
+            if let Err(e) = self.apply_and_import(host) {
                 log::warn!("couldn't build the PowerShell configuration: {e:#}");
             }
-            self.prepare_import(&host.value);
             touch_stamp(dirs, started);
             let init = dirs.pwsh_dir().join("init.ps1");
             if !init.is_file() {
@@ -204,10 +330,9 @@ impl Launcher {
                 return launch;
             };
             let started = SystemTime::now();
-            if let Err(e) = self.apply(host) {
+            if let Err(e) = self.apply_and_import(host) {
                 log::warn!("couldn't build the shell configuration: {e:#}");
             }
-            self.prepare_import(&host.value);
             touch_stamp(dirs, started);
             if !dirs.zsh_dir().join(".zshrc").is_file() {
                 log::warn!("no usable shell configuration generation: starting plain zsh");
@@ -235,8 +360,7 @@ impl Launcher {
     pub fn refresh(&self, host: &Effective<HostSettings>, started: SystemTime) -> Result<()> {
         let dirs = self.dirs.as_ref().context("no home directory on this host, so goatty has nowhere to keep its shell environment")?;
         // Also with goatty's managed shell off: entry script then says so.
-        let built = self.apply(host).map(|_| ());
-        self.prepare_import(&host.value);
+        let built = self.apply_and_import(host).map(|_| ());
         touch_stamp(dirs, started);
         built
     }

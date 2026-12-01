@@ -91,7 +91,7 @@ use crate::actions::*;
 use crate::app::Initial;
 use crate::close_confirm::{CloseChoice, CloseConfirm, CloseConfirmEvent, Closing};
 use crate::command_palette::{Ask, CommandPalette, Field, PaletteEvent, Scope};
-use crate::connect::{ConnectEvent, ConnectPlan, ConnectView};
+use crate::connect::{ConnectEvent, ConnectPlan, ConnectView, Preconnect, PreconnectResult};
 use crate::hosts::HostRef;
 use crate::paste_confirm::{PasteConfirm, PasteConfirmEvent};
 use crate::session::AttachMode;
@@ -341,8 +341,56 @@ pub struct Workspace {
 /// drag changes it every frame).
 const SAVE_WINDOW_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// Early workspace-event channel and in-flight daemon connection(s) started in
+/// `main` before GPUI creates the window, so daemon startup overlaps GPU init.
+pub struct PrestartedWindow {
+    reopen_key: u64,
+    join: saved::Join,
+    events_rx: flume::Receiver<(usize, goatty_client::WorkspaceEvent)>,
+    preconnects: Vec<Option<Preconnect>>,
+}
+
+impl PrestartedWindow {
+    /// Start background daemon connections for `initial` before GPUI starts.
+    pub fn start(initial: &Initial) -> Option<Self> {
+        match initial {
+            Initial::Ready { .. } => None,
+            Initial::Connect(plan) => {
+                if plan.plain || plan.conn.is_some() {
+                    return None;
+                }
+                let reopen_key = reopen::new_key();
+                let (events_tx, events_rx) = flume::unbounded();
+                let join = saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) };
+                let pre = Preconnect::start(plan.endpoint.clone(), plan.mode, Some(join.clone()));
+                Some(Self { reopen_key, join, events_rx, preconnects: vec![Some(pre)] })
+            }
+            Initial::Reopen(record, _) => {
+                if record.hosts.is_empty() {
+                    return None;
+                }
+                let reopen_key = record.key;
+                let (events_tx, events_rx) = flume::unbounded();
+                let join = saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) };
+                let preconnects = record
+                    .hosts
+                    .iter()
+                    .map(|h| Some(Preconnect::start(h.host.host_ref().endpoint(), AttachMode::Restore(h.workspace), Some(join.clone()))))
+                    .collect();
+                Some(Self { reopen_key, join, events_rx, preconnects })
+            }
+        }
+    }
+}
+
 impl Workspace {
-    pub fn new(initial: Initial, show_welcome: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(
+        initial: Initial,
+        prestarted: Option<PrestartedWindow>,
+        show_welcome: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         // The desktop's light/dark switch (themes can follow it).
         // Also how the desktop decorates the window changed (Wayland).
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
@@ -357,7 +405,6 @@ impl Workspace {
             crate::window_effects::WindowEffects::current(cx).background_appearance(&cx.global::<AppSettings>().client.terminal)
         };
         let background = Rc::new(std::cell::Cell::new(current_bg(cx)));
-        window.set_background_appearance(background.get());
         let bg_for_settings = background.clone();
         let settings = cx.observe_global_in::<AppSettings>(window, move |_, window, cx| {
             let wanted = current_bg(cx);
@@ -399,7 +446,14 @@ impl Workspace {
         cx.set_global(crate::hosts::LastWorkspace(window.window_handle()));
         let toasts = cx.new(|cx| ToastLayer::new(window, cx));
         // What the hosts tell this window about its workspaces, handled in order.
-        let (events_tx, events_rx) = flume::unbounded::<(usize, goatty_client::WorkspaceEvent)>();
+        let (reopen_key, join, events_rx, mut preconnects) = match prestarted {
+            Some(p) => (p.reopen_key, p.join, p.events_rx, p.preconnects),
+            None => {
+                let (events_tx, events_rx) = flume::unbounded::<(usize, goatty_client::WorkspaceEvent)>();
+                let key = reopen::new_key();
+                (key, saved::Join { view: key, sink: Arc::new(sync::WindowSink(events_tx)) }, events_rx, Vec::new())
+            }
+        };
         cx.spawn_in(window, async move |this, cx| {
             while let Ok((conn, event)) = events_rx.recv_async().await {
                 if this.update_in(cx, |this, window, cx| this.on_workspace_event(conn, event, window, cx)).is_err() {
@@ -408,7 +462,6 @@ impl Workspace {
             }
         })
         .detach();
-        let reopen_key = reopen::new_key();
         let mut this = Self {
             home: None,
             tabs: Vec::new(),
@@ -426,7 +479,7 @@ impl Workspace {
             toasts,
             shown: Vec::new(),
             parked: Vec::new(),
-            join: saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) },
+            join,
             window_handle: window.window_handle(),
             divider_dragging: false,
             switcher: None,
@@ -470,8 +523,12 @@ impl Workspace {
                     Startup::Joined(j) => this.show_joined(0, j, spawner, None, true, window, cx),
                 }
             }
-            Initial::Connect(plan) => this.open_connect_tab(plan, window, cx),
-            Initial::Reopen(record, initial_links) => this.reopen(record, initial_links, window, cx),
+            Initial::Connect(plan) => {
+                let pre = preconnects.pop().flatten();
+                let at = if this.tabs.is_empty() { 0 } else { this.active + 1 };
+                this.open_connect_tab_with_preconnect(plan, pre, at, window, cx);
+            }
+            Initial::Reopen(record, initial_links) => this.reopen(record, initial_links, preconnects, window, cx),
         }
         this
     }
@@ -547,6 +604,7 @@ impl Workspace {
         &mut self,
         record: reopen::WindowRecord,
         mut initial_links: Vec<crate::links::Link>,
+        mut preconnects: Vec<Option<Preconnect>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -559,6 +617,7 @@ impl Workspace {
         let mut active = None;
         let active_host = record.active.min(record.hosts.len().saturating_sub(1));
         for (i, h) in record.hosts.into_iter().enumerate() {
+            let pre = preconnects.get_mut(i).and_then(Option::take);
             let plan = ConnectPlan {
                 endpoint: h.host.host_ref().endpoint(),
                 mode: AttachMode::Restore(h.workspace),
@@ -569,11 +628,15 @@ impl Workspace {
                 join: None,
                 active_tab: h.active_tab,
             };
-            self.open_connect_tab(plan, window, cx);
-            let tab = self.tabs[self.active].id;
-            self.restoring.push((tab, h));
-            if i == active_host {
-                active = Some(tab);
+            let before_len = self.tabs.len();
+            let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+            if let Some(tab) = self.open_connect_tab_with_preconnect(plan, pre, at, window, cx) {
+                self.restoring.push((tab, h));
+                if i == active_host {
+                    active = Some(tab);
+                }
+            } else if i == active_host && self.tabs.len() > before_len {
+                active = self.active_tab().map(|t| t.id);
             }
         }
         if let Some(i) = active.and_then(|id| self.tab_index(id)) {
@@ -786,13 +849,29 @@ impl Workspace {
     }
 
     /// [`Self::open_connect_tab`] at position `at`.
-    fn open_connect_tab_at(&mut self, mut plan: ConnectPlan, at: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn open_connect_tab_at(&mut self, plan: ConnectPlan, at: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.open_connect_tab_with_preconnect(plan, None, at, window, cx);
+    }
+
+    /// Open a connecting tab at `at`, adopting an early [`Preconnect`]
+    /// synchronously when it has already succeeded so Frame 1 renders the
+    /// live terminal with no `ConnectView` flash. Returns `Some(tab_id)` when
+    /// a connecting placeholder tab was created, or `None` when adopted
+    /// immediately or handled on an already-shown host.
+    fn open_connect_tab_with_preconnect(
+        &mut self,
+        mut plan: ConnectPlan,
+        mut preconnect: Option<Preconnect>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<u64> {
         if !plan.plain
             && let Some(live) = crate::hosts::pool::live(&plan.endpoint)
             && let Some(i) = self.shown_index(&live)
         {
             self.open_on_shown(i, plan.mode, window, cx);
-            return;
+            return None;
         }
         // Plain SSH runs in this computer's goattyd: it joins a workspace
         // there only when the window shows none yet.
@@ -801,9 +880,47 @@ impl Workspace {
         } else if plan.join.is_none() {
             plan.join = Some(self.join.clone());
         }
+        let at = at.min(self.tabs.len());
+        if let Some(mut pre) = preconnect.take() {
+            match pre.try_take() {
+                Some(PreconnectResult { outcome: Ok((startup, spawner)), restarted }) if !matches!(&startup, Startup::Joined(j) if j.is_empty()) =>
+                {
+                    if let Some(r) = restarted {
+                        toast::show(cx, crate::connect::restart_toast(r));
+                    }
+                    if self.home.is_none() {
+                        self.home = Some(spawner.clone());
+                    }
+                    crate::shared_sync::on_connect(spawner.host_link(), crate::shared_sync::InstallSync::None, cx);
+                    match startup {
+                        Startup::Session(session) => self.insert_pane(session, Placement::NewTab, spawner, None, window, cx),
+                        Startup::Joined(j) => {
+                            let base = match &spawner {
+                                Spawner::Plain { base, .. } => (**base).clone(),
+                                other => other.clone(),
+                            };
+                            self.show_joined(at, j, base, plan.active_tab, true, window, cx);
+                        }
+                    }
+                    for link in plan.initial_links {
+                        crate::links::apply(cx, link);
+                    }
+                    return None;
+                }
+                Some(res) => {
+                    // Error or empty restore: hand the already-ready result to
+                    // `ConnectView` so it displays the exact prompt/fallback.
+                    preconnect = Some(Preconnect::from_result(plan.join.as_ref().map(|j| j.view), res));
+                }
+                None => {
+                    // Still connecting in the background: `ConnectView` awaits it.
+                    preconnect = Some(pre);
+                }
+            }
+        }
         let id = saved::new_id();
         let placeholder = self.next_id();
-        let view = cx.new(|cx| ConnectView::new(plan, window, cx));
+        let view = cx.new(|cx| ConnectView::new(plan, preconnect, window, cx));
         let sub = cx.subscribe_in(&view, window, move |this, _, ev: &ConnectEvent, window, cx| this.on_connect_event(id, ev, window, cx));
         let tab = Tab {
             id,
@@ -816,9 +933,9 @@ impl Workspace {
             connecting: Some((view, sub)),
             activity: None,
         };
-        let at = at.min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.activate(at, window, cx);
+        Some(id)
     }
 
     /// What `mode` asks for, on host `i`, whose workspace this window shows.

@@ -360,7 +360,10 @@ impl SavedWindow {
     /// Bring an open window to this size and state.
     pub fn apply(&self, window: &mut gpui::Window) {
         let (w, h) = self.size();
-        window.resize(size(px(w), px(h)));
+        let target = size(px(w), px(h));
+        if window.bounds().size != target {
+            window.resize(target);
+        }
         match self.state {
             WindowState::Windowed => {}
             WindowState::Maximized if !window.is_maximized() => window.zoom_window(),

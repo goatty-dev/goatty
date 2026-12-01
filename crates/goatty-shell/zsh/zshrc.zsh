@@ -419,7 +419,30 @@ WORDCHARS=${WORDCHARS//\/}
 [[ -d $_goatty_cache ]] || command mkdir -p -m 0700 -- "$_goatty_cache"
 zmodload -i zsh/complist
 autoload -Uz compinit
-compinit -i -d "$_goatty_cache/zcompdump-$ZSH_VERSION"
+() {
+  local dump="$_goatty_cache/zcompdump-$ZSH_VERSION"
+  local fpath_stamp="$dump.fpath"
+  local cur_fpath="${(j: :)${(q+)fpath}}"
+  local saved_fpath=
+  local -A dst
+  if (( $+builtins[zstat] && ${+EPOCHSECONDS} )) \
+     && builtin zstat -L -H dst -- "$dump" 2>/dev/null \
+     && (( (dst[mode] & 8#170000) == 8#100000 && dst[uid] == EUID && (dst[mode] & 8#0022) == 0 && dst[size] > 0 )) \
+     && (( EPOCHSECONDS - dst[mtime] >= 0 && EPOCHSECONDS - dst[mtime] < 86400 )) \
+     && [[ ! -L $fpath_stamp && -r $fpath_stamp ]] \
+     && { IFS= builtin read -r saved_fpath < "$fpath_stamp"; } 2>/dev/null \
+     && [[ $saved_fpath == "$cur_fpath" ]]; then
+    compinit -C -d "$dump"
+  else
+    compinit -i -d "$dump"
+    if [[ -f $dump && ! -L $dump ]]; then
+      if [[ ! -L $fpath_stamp ]]; then
+        { builtin print -r -- "$cur_fpath" >| "$fpath_stamp"; } 2>/dev/null
+      fi
+      (( $+builtins[zcompile] )) && builtin zcompile -U -- "$dump" 2>/dev/null
+    fi
+  fi
+}
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=*' 'l:|=* r:|=*'
 zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}

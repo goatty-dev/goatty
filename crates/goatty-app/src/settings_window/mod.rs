@@ -315,6 +315,7 @@ pub fn open_for_host(cx: &mut App, page: Option<Page>, host: String) {
 
 pub fn open_at(cx: &mut App, page: Option<Page>) {
     crate::window_effects::refresh(cx);
+    AppSettings::ensure_mono_fonts(cx);
     if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
         && handle
             .update(cx, |view, window, cx| {

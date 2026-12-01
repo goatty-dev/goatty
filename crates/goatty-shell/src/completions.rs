@@ -81,6 +81,33 @@ pub fn write_own(dirs: Option<&Dirs>, name: &str, script: &str) {
     }
 }
 
+/// Like [`write_own`], but skips generating `script` when the installed
+/// completion file is already non-empty and at least as new as the current
+/// executable.
+pub fn write_own_if_stale(dirs: Option<&Dirs>, name: &str, generate: impl FnOnce() -> String) {
+    let Some(dirs) = dirs else { return };
+    if is_own_current(dirs, name) {
+        return;
+    }
+    write_own(Some(dirs), name, &generate());
+}
+
+fn is_own_current(dirs: &Dirs, name: &str) -> bool {
+    let Ok(comp_meta) = std::fs::metadata(file(dirs, name)) else {
+        return false;
+    };
+    if comp_meta.len() == 0 {
+        return false;
+    }
+    let Ok(exe_meta) = std::env::current_exe().and_then(std::fs::metadata) else {
+        return false;
+    };
+    match (comp_meta.modified(), exe_meta.modified()) {
+        (Ok(comp_mtime), Ok(exe_mtime)) => comp_mtime >= exe_mtime,
+        _ => false,
+    }
+}
+
 /// Run `exe` with `args` (a package's `completions` command for this host's
 /// shell, [`Completions::for_shell`], `exe` being goatty's copy of the
 /// program) and keep what it prints.
@@ -265,5 +292,32 @@ mod tests {
         assert!(for_package(&dirs, "demo", &path, &[]).unwrap());
         closer.join().unwrap();
         assert_eq!(std::fs::read_to_string(file(&dirs, "demo")).unwrap(), "#compdef demo\n");
+    }
+
+    #[test]
+    fn write_own_if_stale_skips_generator_when_current() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let script = if cfg!(windows) {
+            "Register-ArgumentCompleter -CommandName 'goatty' -ScriptBlock {}\n"
+        } else {
+            "#compdef goatty\n_goatty() {}\n"
+        };
+        let mut calls = 0;
+        write_own_if_stale(Some(&dirs), "goatty", || {
+            calls += 1;
+            script.to_owned()
+        });
+        assert_eq!(calls, 1);
+
+        // Touch completion file to a future timestamp relative to the test binary.
+        let future = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(file(&dirs, "goatty")).unwrap().set_modified(future).unwrap();
+
+        write_own_if_stale(Some(&dirs), "goatty", || {
+            calls += 1;
+            script.to_owned()
+        });
+        assert_eq!(calls, 1, "generator must not run when completion file is already current");
     }
 }

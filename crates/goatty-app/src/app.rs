@@ -1,5 +1,8 @@
 //! GPUI bootstrap: settings, key bindings, the main window.
 
+use std::path::PathBuf;
+
+use goatty_config::{ClientSettings, Loaded};
 use gpui::{App, AppContext, Bounds, Global, WindowBounds, WindowOptions, px, size};
 
 use crate::actions::{OpenSettings, ReloadShells};
@@ -10,8 +13,8 @@ use crate::session::Spawner;
 use crate::settings::AppSettings;
 use crate::settings_window;
 use crate::toast::{self, Toast};
-use crate::workspace::Workspace;
 use crate::workspace::saved::{SavedWindow, Startup};
+use crate::workspace::{PrestartedWindow, Workspace};
 
 /// Keeps the per-process GUI link socket alive until quit.
 struct LinkServer(Option<AppListener>);
@@ -31,7 +34,18 @@ pub enum Initial {
 }
 
 /// `more`: further windows to open (the other windows of the last run).
-pub fn run(initial: Initial, more: Vec<Initial>, initial_links: Vec<Link>) {
+pub fn run(
+    initial: Initial,
+    more: Vec<Initial>,
+    initial_links: Vec<Link>,
+    preloaded_settings: Option<(Option<PathBuf>, Loaded<ClientSettings>)>,
+) {
+    // Start connecting to goattyd and joining/attaching workspaces BEFORE
+    // GPUI initializes Wayland, fontdb, and Vulkan/wgpu, so daemon work runs
+    // in parallel with GPU setup and Frame 1 renders the live terminal.
+    let prestarted_first = PrestartedWindow::start(&initial);
+    let prestarted_more: Vec<Option<PrestartedWindow>> = more.iter().map(PrestartedWindow::start).collect();
+
     let inbox = LinkInbox::new();
     let app = gpui_platform::application().with_assets(crate::ui::icons::Assets);
     // macOS (and any platform delivering URLs to a running app): feed the same
@@ -48,7 +62,30 @@ pub fn run(initial: Initial, more: Vec<Initial>, initial_links: Vec<Link>) {
     app.run(move |cx: &mut App| {
         // Before anything can save settings.json without the old sync choices (#313).
         crate::shared_sync::migrate_once();
-        AppSettings::init(cx);
+        AppSettings::init(cx, preloaded_settings);
+        // Prewarm cosmic-text's font matching cache on a background thread so
+        // it overlaps with open_window()'s Vulkan device & pipeline init
+        // instead of stalling the first frame (~20 ms).
+        {
+            let ts = cx.text_system().clone();
+            let app_settings = cx.global::<AppSettings>();
+            let ui_font = gpui::font(app_settings.ui_font.clone());
+            let mut ui_medium = ui_font.clone();
+            ui_medium.weight = gpui::FontWeight::MEDIUM;
+            let mut ui_semibold = ui_font.clone();
+            ui_semibold.weight = gpui::FontWeight::SEMIBOLD;
+            let term_base =
+                crate::fonts::terminal(app_settings.client.font.family.as_deref().unwrap_or(goatty_config::FontSettings::BUNDLED));
+            let mut term_bold = term_base.clone();
+            term_bold.weight = gpui::FontWeight::BOLD;
+            let mut term_italic = term_base.clone();
+            term_italic.style = gpui::FontStyle::Italic;
+            let mut term_bold_italic = term_bold.clone();
+            term_bold_italic.style = gpui::FontStyle::Italic;
+            let _ = std::thread::Builder::new().name("font-prewarm".into()).spawn(move || {
+                ts.prewarm_fonts(&[ui_font, ui_medium, ui_semibold, term_base, term_bold, term_italic, term_bold_italic]);
+            });
+        }
         crate::window_effects::init(cx);
         crate::agent::notify::init(cx);
         crate::workspace::reopen::init(cx);
@@ -69,12 +106,20 @@ pub fn run(initial: Initial, more: Vec<Initial>, initial_links: Vec<Link>) {
         cx.spawn(async move |cx| {
             while wake_rx.recv_async().await.is_ok() {
                 wake.clear();
-                let incoming = drain_inbox.drain();
-                if incoming.is_empty() {
+                let incoming_links = drain_inbox.drain();
+                let incoming_windows = drain_inbox.drain_windows();
+                if incoming_links.is_empty() && incoming_windows.is_empty() {
                     continue;
                 }
                 cx.update(|cx| {
-                    for link in incoming {
+                    for req in incoming_windows {
+                        let (plan, win_links) = req.into_plan();
+                        let initial = Initial::Connect(plan);
+                        let pre = PrestartedWindow::start(&initial);
+                        open_terminal_window_with(cx, initial, pre, win_links, false);
+                        cx.activate(true);
+                    }
+                    for link in incoming_links {
                         links::apply(cx, link);
                     }
                 });
@@ -88,14 +133,12 @@ pub fn run(initial: Initial, more: Vec<Initial>, initial_links: Vec<Link>) {
         crate::plugin_commands::init(cx);
         crate::plugin_updates::init(cx);
         crate::snippets::init(cx);
-        // `~/.ssh/config`'s hosts, ready for the palette.
-        crate::hosts::refresh(cx);
 
         let show_welcome = crate::welcome::should_show_first_run(allow_auto_onboarding(&initial, &more, &initial_links));
         cx.background_executor().spawn(async { crate::terminal::cleanup_stale_remote_cache() }).detach();
-        open_terminal_window_with(cx, initial, initial_links, show_welcome);
-        for initial in more {
-            open_terminal_window(cx, initial, Vec::new());
+        open_terminal_window_with(cx, initial, prestarted_first, initial_links, show_welcome);
+        for (initial, pre) in more.into_iter().zip(prestarted_more) {
+            open_terminal_window_with(cx, initial, pre, Vec::new(), false);
         }
         // Quit with the last window (the settings window may outlive the
         // terminal window briefly, or close first).
@@ -124,10 +167,16 @@ pub(crate) fn allow_auto_onboarding(initial: &Initial, more: &[Initial], initial
 /// (`--settings[=PAGE]`, `goatty open <URL>`) are applied once the window's
 /// host is known.
 pub fn open_terminal_window(cx: &mut App, initial: Initial, initial_links: Vec<Link>) {
-    open_terminal_window_with(cx, initial, initial_links, false);
+    open_terminal_window_with(cx, initial, None, initial_links, false);
 }
 
-fn open_terminal_window_with(cx: &mut App, initial: Initial, initial_links: Vec<Link>, show_welcome: bool) {
+fn open_terminal_window_with(
+    cx: &mut App,
+    initial: Initial,
+    prestarted: Option<PrestartedWindow>,
+    initial_links: Vec<Link>,
+    show_welcome: bool,
+) {
     let (initial, initial_links) = match initial {
         Initial::Connect(mut plan) => {
             plan.initial_links.extend(initial_links);
@@ -162,7 +211,7 @@ fn open_terminal_window_with(cx: &mut App, initial: Initial, initial_links: Vec<
         },
         |window, cx| {
             window.set_window_title("goatty");
-            cx.new(|cx| Workspace::new(initial, show_welcome, window, cx))
+            cx.new(|cx| Workspace::new(initial, prestarted, show_welcome, window, cx))
         },
     );
     if let Err(e) = opened {

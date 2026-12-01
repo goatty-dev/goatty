@@ -63,6 +63,7 @@ fn main() -> Result<()> {
     // ssh redirects stdio over pipes, which works directly under the Windows
     // GUI subsystem without attaching to a console.
     if let Some(req) = goatty_client::askpass::request_from_env() {
+        suppress_unused_egl_probe();
         askpass::run(req);
     }
     // Under `#![windows_subsystem = "windows"]` (release builds), attach to
@@ -186,13 +187,12 @@ fn main() -> Result<()> {
         env_logger::Env::default().default_filter_or("warn,goatty=info,goatty_client=info,goatty_term=info,rio_vt=error"),
     )
     .init();
-    // goatty's completions in the managed shell, kept current off the UI thread.
-    let _ = std::thread::Builder::new().name("completions".into()).spawn(|| {
-        let shell = if cfg!(windows) { clap_complete::Shell::PowerShell } else { clap_complete::Shell::Zsh };
-        let script = cli::completion_script(shell);
-        goatty_shell::completions::write_own(goatty_shell::Dirs::from_env().as_ref(), "goatty", &script);
-    });
-    let client = goatty_config::load_client().value;
+    let settings_path = goatty_config::client_file();
+    let loaded_settings: goatty_config::Loaded<goatty_config::ClientSettings> =
+        settings_path.as_deref().map(goatty_config::store::load).unwrap_or_default();
+    let mut client = loaded_settings.value.clone();
+    let env_overrides = goatty_config::ClientSettings::env_overrides(|k| std::env::var(k).ok());
+    client.apply_env(|k| std::env::var(k).ok());
     let on_launch = client.workspace.on_launch;
 
     let mode = cli.attach_mode(on_launch == OnLaunch::New);
@@ -208,10 +208,34 @@ fn main() -> Result<()> {
         Vec::new()
     };
     if !reopen.is_empty() {
+        prepare_gui_process();
         let first = Initial::Reopen(reopen.remove(0), Vec::new());
-        app::run(first, reopen.into_iter().map(|r| Initial::Reopen(r, Vec::new())).collect(), initial_links);
+        app::run(
+            first,
+            reopen.into_iter().map(|r| Initial::Reopen(r, Vec::new())).collect(),
+            initial_links,
+            Some((settings_path, loaded_settings)),
+        );
         return Ok(());
     }
+    // Single-instance window handoff: if another `goatty` GUI process is
+    // already running in the same environment (same daemon socket, config,
+    // and display) and no env overrides or custom `--via` command apply, ask
+    // it to open the new window directly (reusing its warm GPU/fonts/pool).
+    if env_overrides.is_empty()
+        && let Some(ep) = endpoint.as_ref()
+    {
+        let plain = match ep {
+            Endpoint::Ssh(target) => cli.plain || client.ssh.plain(&target.host),
+            _ => false,
+        };
+        if let Some(req) = links::WindowLaunch::from_cli(ep, mode, plain, cli.settings.clone())
+            && links::send_open_window(req) == links::SendOutcome::Delivered
+        {
+            return Ok(());
+        }
+    }
+    prepare_gui_process();
     let initial = match endpoint {
         None => {
             // No daemon: this process owns the shell and the host settings.
@@ -239,8 +263,78 @@ fn main() -> Result<()> {
             Initial::Connect(ConnectPlan { endpoint, mode, initial_links: Vec::new(), plain, conn: None, join: None, active_tab: None })
         }
     };
-    app::run(initial, Vec::new(), initial_links);
+    app::run(initial, Vec::new(), initial_links, Some((settings_path, loaded_settings)));
     Ok(())
+}
+
+/// Single-threaded pre-GUI setup (called only when this process will actually
+/// open a window, after single-instance handoff was checked).
+fn prepare_gui_process() {
+    suppress_unused_egl_probe();
+    // goatty's completions in the managed shell, kept current off the UI thread.
+    let _ = std::thread::Builder::new().name("completions".into()).spawn(|| {
+        let shell = if cfg!(windows) { clap_complete::Shell::PowerShell } else { clap_complete::Shell::Zsh };
+        goatty_shell::completions::write_own_if_stale(goatty_shell::Dirs::from_env().as_ref(), "goatty", || cli::completion_script(shell));
+    });
+}
+
+/// On Linux, `gpui_wgpu` requests `Backends::VULKAN | Backends::GL`, causing
+/// `wgpu-hal` to load `libEGL`, create a GL context, and query hundreds of GL
+/// extensions (~55–70 ms) only to discard the GL adapter when Vulkan succeeds.
+/// When a hardware Vulkan ICD is installed and the user has not explicitly
+/// configured EGL/software GL, point GLVND at a non-existent sentinel so the
+/// EGL probe fails in ~0.1 ms. All child processes spawned by goatty strip
+/// this sentinel via `goatty_proto::process::clean_child_env`.
+///
+/// Must be called on the main thread before any other threads are spawned.
+fn suppress_unused_egl_probe() {
+    #[cfg(target_os = "linux")]
+    {
+        use goatty_proto::process::{SUPPRESSED_EGL_ENV, SUPPRESSED_EGL_SENTINEL};
+        if std::env::var_os(SUPPRESSED_EGL_ENV).is_some()
+            || std::env::var_os("__EGL_VENDOR_LIBRARY_DIRS").is_some()
+            || std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some()
+        {
+            return;
+        }
+        if !has_hardware_vulkan_icd() {
+            return;
+        }
+        // SAFETY: called in `main()` before any worker threads are spawned.
+        unsafe {
+            std::env::set_var(SUPPRESSED_EGL_ENV, SUPPRESSED_EGL_SENTINEL);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_hardware_vulkan_icd() -> bool {
+    let is_hw_icd = |path: &std::path::Path| -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if !name.ends_with(".json") {
+            return false;
+        }
+        let lower = name.to_ascii_lowercase();
+        !(lower.contains("lvp") || lower.contains("swiftshader") || lower.contains("virtio"))
+    };
+    for var in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
+        if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            return std::env::split_paths(&val).any(|p| is_hw_icd(&p));
+        }
+    }
+    for dir in ["/etc/vulkan/icd.d", "/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/run/opengl-driver/share/vulkan/icd.d"] {
+        if let Ok(entries) = std::fs::read_dir(dir)
+            && entries.flatten().any(|e| is_hw_icd(&e.path()))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(windows)]

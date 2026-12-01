@@ -170,7 +170,7 @@ impl Parked {
 
 /// Where a connection tells this window about its workspaces: queued for
 /// the window's task (`Workspace::new`).
-pub(super) struct WindowSink(pub flume::Sender<(usize, WorkspaceEvent)>);
+pub(crate) struct WindowSink(pub(crate) flume::Sender<(usize, WorkspaceEvent)>);
 
 impl goatty_client::WorkspaceSink for WindowSink {
     fn workspace(&self, conn: usize, event: WorkspaceEvent) {

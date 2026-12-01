@@ -233,10 +233,23 @@ fn validate(sdir: &Path, files: &[GeneratedFile]) -> Result<()> {
     if !zsh_files.is_empty()
         && let Some(zsh) = crate::launch::which("zsh")
     {
-        for f in zsh_files {
-            let out = Command::new(&zsh).arg("-n").arg(sdir.join(&f.name)).stdin(Stdio::null()).output().context("run zsh -n")?;
-            if !out.status.success() {
-                bail!("{} doesn't parse: {}", f.name, String::from_utf8_lossy(&out.stderr).trim());
+        // Validate and bytecode-compile all generated zsh scripts in a single
+        // process (`zcompile -U` parses identically to `zsh -n` and leaves
+        // `.zwc` files that speed up subsequent shell startups). Fall back to
+        // per-file `zsh -f -n` only on failure to report the exact file/error.
+        let batch = Command::new(&zsh)
+            .args(["-f", "-c", r#"for f in "$@"; do builtin zcompile -U -- "$f" || exit 1; done"#, "--"])
+            .args(zsh_files.iter().map(|f| sdir.join(&f.name)))
+            .stdin(Stdio::null())
+            .output()
+            .context("run zsh zcompile")?;
+        if !batch.status.success() {
+            for f in zsh_files {
+                let out =
+                    Command::new(&zsh).args(["-f", "-n"]).arg(sdir.join(&f.name)).stdin(Stdio::null()).output().context("run zsh -n")?;
+                if !out.status.success() {
+                    bail!("{} doesn't parse: {}", f.name, String::from_utf8_lossy(&out.stderr).trim());
+                }
             }
         }
     }
@@ -479,5 +492,26 @@ mod tests {
         assert_eq!(g2, Activated { generation: 2, created: true });
         let info = read_info(&dirs.generations_dir().join("2"));
         assert_eq!(info.changes.unwrap().files, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zsh_validation_compiles_zwc_without_polluting_history_tree() {
+        if crate::launch::which("zsh").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let f = vec![
+            GeneratedFile::new(".zshrc", "a=1\n"),
+            GeneratedFile::new("settings.zsh", "b=2\n"),
+            GeneratedFile::new("starship.toml", "x = 1\n"),
+        ];
+        activate(&dirs, &f, "{}").unwrap();
+        assert!(dirs.zsh_dir().join(".zshrc.zwc").is_file(), "zcompile creates .zwc bytecode");
+        assert!(dirs.zsh_dir().join("settings.zsh.zwc").is_file());
+        let tree = crate::history::tree(&dirs.zsh_dir());
+        assert!(tree.keys().all(|k| !k.ends_with(".zwc")), "history tree ignores .zwc: {tree:?}");
+        assert_eq!(tree.len(), 3);
     }
 }

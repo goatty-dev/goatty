@@ -508,7 +508,12 @@ impl Session {
     }
 
     /// `managed`: goatty's zsh, tracked by `host` for reloads.
-    fn local_pty(size: TermSize, cmd: ShellCommand, managed: Option<&HostService>) -> Result<Arc<Self>> {
+    fn local_pty(size: TermSize, mut cmd: ShellCommand, managed: Option<&HostService>) -> Result<Arc<Self>> {
+        #[cfg(target_os = "linux")]
+        if std::env::var_os(goatty_proto::process::SUPPRESSED_EGL_ENV).is_some_and(|v| v == goatty_proto::process::SUPPRESSED_EGL_SENTINEL)
+        {
+            cmd.env_remove.push(goatty_proto::process::SUPPRESSED_EGL_ENV.to_owned());
+        }
         let (pty, reader) = Pty::spawn(&cmd, size).with_context(|| format!("couldn't start {}", cmd.program))?;
         let managed_pid = pty.pid().filter(|_| managed.is_some());
         let host = managed.cloned();

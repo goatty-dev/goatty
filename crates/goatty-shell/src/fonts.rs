@@ -9,8 +9,9 @@
 //! files check that).
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// The Nerd Font (private use area) code points in `text`.
 pub fn glyphs(text: &str) -> BTreeSet<char> {
@@ -23,10 +24,69 @@ fn pattern(glyphs: &BTreeSet<char>) -> String {
     format!(":charset={}", hex.join(" "))
 }
 
+/// Lightweight stamp of fontconfig cache and font directories so a cached
+/// `fc-list` result invalidates when fonts are installed or `fc-cache` runs.
+fn font_dirs_stamp() -> String {
+    let mut dirs = vec![PathBuf::from("/var/cache/fontconfig"), PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")];
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(xdg).join("fontconfig"));
+    } else if let Some(home) = crate::dirs::Dirs::home_dir() {
+        dirs.push(home.join(".cache/fontconfig"));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(xdg).join("fonts"));
+    } else if let Some(home) = crate::dirs::Dirs::home_dir() {
+        dirs.push(home.join(".local/share/fonts"));
+    }
+    if let Some(home) = crate::dirs::Dirs::home_dir() {
+        dirs.push(home.join(".fonts"));
+    }
+    let mut out = String::new();
+    for dir in dirs {
+        if let Ok(meta) = std::fs::metadata(&dir)
+            && let Ok(mtime) = meta.modified()
+            && let Ok(dur) = mtime.duration_since(UNIX_EPOCH)
+        {
+            out.push_str(&format!("{}:{}.{};", dir.display(), dur.as_secs(), dur.subsec_nanos()));
+        }
+    }
+    out
+}
+
+fn read_disk_cache(cache_dir: &Path, stamp: &str, pat: &str) -> Option<bool> {
+    let text = std::fs::read_to_string(cache_dir.join("nerd-font.cache")).ok()?;
+    let mut lines = text.lines();
+    let saved_stamp = lines.next()?;
+    let saved_pat = lines.next()?;
+    let saved_val = lines.next()?;
+    if saved_stamp == stamp && saved_pat == pat {
+        match saved_val {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+fn write_disk_cache(cache_dir: &Path, stamp: &str, pat: &str, found: bool) {
+    if std::fs::create_dir_all(cache_dir).is_err() {
+        return;
+    }
+    let path = cache_dir.join("nerd-font.cache");
+    let tmp = cache_dir.join(format!(".nerd-font.cache.tmp-{}", std::process::id()));
+    let body = format!("{stamp}\n{pat}\n{}\n", if found { "1" } else { "0" });
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 /// Whether one installed font has every Nerd Font glyph in `text` (no
-/// glyphs: true). Runs `fc-list` (~0.1 s), remembered for a minute, since
-/// every generation build asks.
-pub fn installed_for(text: &str) -> bool {
+/// glyphs: true). Runs `fc-list` (~0.1 s), remembered in memory for a minute
+/// and on disk (in `cache_dir`, when given) across process restarts until a
+/// font or fontconfig cache directory changes.
+pub fn installed_for_in(cache_dir: Option<&Path>, text: &str) -> bool {
     let glyphs = glyphs(text);
     if glyphs.is_empty() {
         return true;
@@ -35,13 +95,34 @@ pub fn installed_for(text: &str) -> bool {
         return false;
     }
     static CACHE: Mutex<Option<(Instant, String, bool)>> = Mutex::new(None);
+    static PROBE_LOCK: Mutex<()> = Mutex::new(());
     let pattern = pattern(&glyphs);
-    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((at, p, found)) = cache.as_ref()
-        && *p == pattern
-        && at.elapsed() < Duration::from_secs(60)
     {
-        return *found;
+        let cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, p, found)) = cache.as_ref()
+            && *p == pattern
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return *found;
+        }
+    }
+    let _probe = PROBE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, p, found)) = cache.as_ref()
+            && *p == pattern
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return *found;
+        }
+    }
+    let stamp = cache_dir.map(|_| font_dirs_stamp());
+    if let (Some(dir), Some(stamp)) = (cache_dir, stamp.as_deref())
+        && let Some(found) = read_disk_cache(dir, stamp, &pattern)
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cache = Some((Instant::now(), pattern, found));
+        return found;
     }
     let found = std::process::Command::new("fc-list")
         .args([pattern.as_str(), "family"])
@@ -49,8 +130,19 @@ pub fn installed_for(text: &str) -> bool {
         .stderr(std::process::Stdio::null())
         .output()
         .is_ok_and(|o| o.status.success() && o.stdout.iter().any(|b| !b.is_ascii_whitespace()));
+    if let (Some(dir), Some(stamp)) = (cache_dir, stamp.as_deref()) {
+        write_disk_cache(dir, stamp, &pattern, found);
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *cache = Some((Instant::now(), pattern, found));
     found
+}
+
+/// Whether one installed font has every Nerd Font glyph in `text` (no
+/// glyphs: true). Runs `fc-list` (~0.1 s), remembered for a minute, since
+/// every generation build asks.
+pub fn installed_for(text: &str) -> bool {
+    installed_for_in(None, text)
 }
 
 #[cfg(test)]

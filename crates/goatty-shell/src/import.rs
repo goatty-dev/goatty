@@ -634,18 +634,44 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 
 /// Take the import lock within `wait` (zero: only if it's free now).
 /// `false`: another harvest holds it.
+/// Notifies in-process waiters (e.g. first session waiting on `goattyd`'s
+/// background `shell-warm` harvest) immediately when the import lock is released.
+static IMPORT_NOTIFY: std::sync::LazyLock<(std::sync::Mutex<u64>, std::sync::Condvar)> =
+    std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
+
+struct ImportLockGuard(File);
+
+impl Drop for ImportLockGuard {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+        let (lock, cv) = &*IMPORT_NOTIFY;
+        let mut seq = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *seq = seq.wrapping_add(1);
+        cv.notify_all();
+    }
+}
+
 fn lock_within(file: &File, wait: Duration) -> Result<bool> {
     let start = Instant::now();
+    let mut backoff = Duration::from_millis(1);
+    let (notify_lock, cv) = &*IMPORT_NOTIFY;
     loop {
+        let seq = *notify_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match file.try_lock() {
             Ok(()) => return Ok(true),
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
-        if start.elapsed() >= wait {
+        let elapsed = start.elapsed();
+        if elapsed >= wait {
             return Ok(false);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        let nap = backoff.min(wait - elapsed);
+        let guard = notify_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard == seq {
+            let _ = cv.wait_timeout(guard, nap);
+        }
+        backoff = (backoff * 2).min(Duration::from_millis(5));
     }
 }
 
@@ -1099,6 +1125,7 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
             let _ = child.kill();
         }
     };
+    let mut backoff = Duration::from_millis(1);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -1112,7 +1139,8 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
                 timeout.as_secs()
             );
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_millis(10));
     };
     let elapsed = start.elapsed();
     kill_group(&mut child);
@@ -1262,9 +1290,28 @@ pub fn prepare(dirs: &Dirs, settings: &HostSettings, ctx: &Context) -> Result<Pr
             None => Prepared::Busy,
         },
     };
+    // Fast path: `import.zsh` is already written and at least as new as
+    // `record.json`, so skip reloading the record and rewriting the file.
+    if matches!(outcome, Prepared::Cached | Prepared::Refreshing | Prepared::Harvested | Prepared::Failed) && import_file_current(dirs) {
+        return Ok(outcome);
+    }
     // A harvest by another process, or an older goatty's file.
     publish(dirs, &Record::load(dirs), ctx)?;
     Ok(outcome)
+}
+
+fn import_file_current(dirs: &Dirs) -> bool {
+    let Ok(file_meta) = std::fs::metadata(dirs.import_file()) else {
+        return false;
+    };
+    if file_meta.len() == 0 {
+        return false;
+    }
+    match (file_meta.modified(), std::fs::metadata(dirs.import_record()).and_then(|m| m.modified())) {
+        (Ok(file_mtime), Ok(rec_mtime)) => file_mtime >= rec_mtime,
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    }
 }
 
 /// Write `import.zsh` (or `import.ps1` on Windows) from `record`, unless a
@@ -1312,6 +1359,7 @@ pub fn refresh(dirs: &Dirs, from: ImportFrom, ctx: &Context, deadline: Deadline,
     if !locked {
         return Ok(None);
     }
+    let _lock = ImportLockGuard(lock);
     let mut record = Record::load(dirs);
     let zdotdir = record.harvest.as_ref().and_then(|h| h.zdotdir.clone());
     // Another process harvested the same files while this one waited.
@@ -1339,7 +1387,7 @@ pub fn refresh(dirs: &Dirs, from: ImportFrom, ctx: &Context, deadline: Deadline,
     };
     record.save(dirs)?;
     write_atomic(&dirs.import_file(), &render_for_host(&record, Some(ctx)))?;
-    drop(lock);
+    drop(_lock);
     Ok(Some((ok, record)))
 }
 

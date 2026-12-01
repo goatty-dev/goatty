@@ -375,6 +375,9 @@ pub(crate) fn tree(dir: &Path) -> Tree {
     fn go(dir: &Path, prefix: &str, out: &mut Tree) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".zwc") {
+                continue;
+            }
             let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
             let path = e.path();
             if path.is_dir() {

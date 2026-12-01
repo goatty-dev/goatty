@@ -21,7 +21,7 @@ use crate::ui::style::Ui;
 /// Show the question and exit with the answer.
 pub fn run(req: AskRequest) -> ! {
     gpui_platform::application().with_assets(crate::ui::icons::Assets).run(move |cx: &mut App| {
-        AppSettings::init(cx);
+        AppSettings::init(cx, None);
         let lines = req.prompt.lines().count().max(1) as f32;
         let height = 170. + lines * 20. + if req.kind == AskKind::Secret { 44. } else { 0. };
         let bounds = Bounds::centered(None, size(px(540.), px(height.min(560.))), cx);

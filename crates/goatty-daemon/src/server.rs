@@ -534,10 +534,10 @@ pub fn serve(path: &Path, start: Start) -> Result<()> {
     }
     // Serve the tailnet again if this host was made available.
     crate::net::start(&daemon);
-    // The first tab shouldn't wait for the import of the user's shell setup.
+    // The first tab shouldn't wait for generation build or shell import.
     {
         let host = daemon.host.clone();
-        std::thread::Builder::new().name("shell-import".into()).spawn(move || host.launcher.prepare_import(&host.settings().value))?;
+        std::thread::Builder::new().name("shell-warm".into()).spawn(move || host.launcher.warm(&host.settings()))?;
     }
     // Plugin updates are found without the Plugins page open (#95): fetch
     // registries older than a day, but only when a plugin from one is

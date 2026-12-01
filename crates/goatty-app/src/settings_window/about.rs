@@ -85,7 +85,7 @@ impl SettingsWindow {
                     .control(div().max_w(px(380.)).truncate().text_size(px(text::LABEL)).text_color(ui.muted).child(SharedString::from(v)))
             }));
         let link = |id: &'static str, icon: Icon, label: &'static str, desc: &'static str, url: String| {
-            row(ui, label).icon(icon).desc(desc).on_click(id, move |_, _, cx| cx.open_url(&url))
+            row(ui, label).icon(icon).desc(desc).on_click(id, move |_, _, cx| crate::links::open_external_url(&url, cx))
         };
         let links = section(ui, "Links")
             .child(link("about-source", Icon::Code, "Source code", "goatty on GitHub", REPO.to_string()))

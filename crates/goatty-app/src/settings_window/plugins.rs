@@ -2218,7 +2218,7 @@ impl SettingsWindow {
         if let Some(home) = inst.manifest.homepage.clone() {
             actions =
                 actions.child(button_with("plugin-home", Some(Icon::ExternalLink), "Website", ButtonKind::Ghost, ui, move |_, cx| {
-                    cx.open_url(&home)
+                    crate::links::open_external_url(&home, cx)
                 }));
         }
         actions = actions.child(div().flex_1());

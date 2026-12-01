@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use goatty_config::{Effective, HostSettings, store};
+use goatty_config::{Effective, HostSettings, Loaded, store};
 use goatty_plugin::api::{self, Changed};
 use goatty_plugin::fetch::Fetch;
 
 use crate::generation::{self, FileDiff, Generation};
-use crate::launch::Launcher;
+use crate::launch::{FileStamp, Launcher};
 use crate::plugins::jobs::Jobs;
 use crate::plugins::registry::Source;
 use crate::plugins::{Candidate, Plugins};
@@ -37,6 +37,8 @@ pub struct ApplyOutcome {
     pub generation: Option<u32>,
 }
 
+type SettingsCache = Arc<Mutex<Option<(Option<FileStamp>, Loaded<HostSettings>)>>>;
+
 #[derive(Debug, Clone)]
 pub struct HostService {
     pub launcher: Launcher,
@@ -57,6 +59,8 @@ pub struct HostService {
     pub(crate) shared_apply: Arc<Mutex<()>>,
     /// One change to `shared.json` / `shared-trust.json` at a time.
     pub(crate) shared_files_lock: Arc<Mutex<()>>,
+    /// Cached `host.json` parse keyed on file metadata stamp.
+    settings_cache: SettingsCache,
 }
 
 impl HostService {
@@ -72,6 +76,7 @@ impl HostService {
             shared_state: Arc::default(),
             shared_apply: Arc::default(),
             shared_files_lock: Arc::default(),
+            settings_cache: Arc::default(),
         }
     }
 
@@ -102,7 +107,22 @@ impl HostService {
 
     /// The settings as of now: the file plus the environment.
     pub fn settings(&self) -> Effective<HostSettings> {
-        let file = self.host_file.as_deref().map(store::load).unwrap_or_default();
+        let file = match self.host_file.as_deref() {
+            Some(path) => {
+                let stamp = FileStamp::of(path);
+                let mut cache = self.settings_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some((cached_stamp, loaded)) = cache.as_ref()
+                    && *cached_stamp == stamp
+                {
+                    loaded.clone()
+                } else {
+                    let loaded = store::load(path);
+                    *cache = Some((stamp, loaded.clone()));
+                    loaded
+                }
+            }
+            None => Loaded::default(),
+        };
         goatty_config::with_host_env(file)
     }
 
@@ -161,6 +181,7 @@ impl HostService {
         let activated = self.launcher.apply(&host).context("not applied")?;
         store::save(path, &host.file.value, &host.file.unknown)
             .with_context(|| format!("built generation {} but couldn't save {}", activated.generation, path.display()))?;
+        *self.settings_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         log::info!("host settings saved; generation {} active", activated.generation);
         // This save, right after writing it (a later one by someone else stays newer).
         let saved = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(started).max(started);
@@ -339,6 +360,8 @@ impl HostService {
         let dirs = self.launcher.dirs().context("no $HOME on this host")?;
         let path = self.host_file.as_deref().context("no $HOME on this host")?;
         let g = crate::cmd::rollback_to(dirs, path, to)?;
+        *self.settings_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.launcher.invalidate_apply_cache();
         log::info!("rolled back to generation {}", g.number);
         Ok(self.snapshot())
     }
