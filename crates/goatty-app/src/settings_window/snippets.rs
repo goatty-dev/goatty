@@ -183,6 +183,7 @@ impl SettingsWindow {
             || self.prompt_modal_open()
             || self.shortcuts_modal_open()
             || self.everywhere_modal_open()
+            || self.path_modal_open()
         {
             return false;
         }

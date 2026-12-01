@@ -185,6 +185,11 @@ impl Dirs {
     pub fn zshenv_backups(&self) -> PathBuf {
         self.state.join("zshenv-backups")
     }
+    /// Backups of Windows Registry PATH values and user startup files from
+    /// before goatty applied PATH edits ([`crate::path_edit`]).
+    pub fn path_backups(&self) -> PathBuf {
+        self.state.join("path-backups")
+    }
     /// The user's own zsh additions, sourced late by the managed `.zshrc`.
     pub fn user_zshrc(&self) -> PathBuf {
         self.config.join("zshrc")

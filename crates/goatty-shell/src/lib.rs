@@ -51,6 +51,7 @@ pub mod import;
 pub mod install;
 pub mod launch;
 pub mod packages;
+pub mod path_edit;
 pub mod path_report;
 pub mod plugins;
 pub mod powershell;

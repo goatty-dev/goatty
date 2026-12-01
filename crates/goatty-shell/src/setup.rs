@@ -60,6 +60,9 @@ pub enum Request {
     /// The PATH a new shell gets, where each folder came from, and what
     /// became of the folders in `shell.path` (starts a shell). Reply: `Path`.
     Path,
+    /// Apply staged edits to PATH sources on this host (Windows User/System
+    /// Registry PATH and writable user startup files, #385). Reply: `PathEdited`.
+    EditPath { edits: Vec<crate::path_edit::PathEdit> },
     /// What goatty imports from the user's own shell (`shell.import`) and
     /// the aliases it can copy into goatty's;
     /// `refresh`: run their shell now to see what it sets up (also while
@@ -99,6 +102,7 @@ pub enum Reply {
     Generations { list: Vec<history::Entry> },
     Diff { files: Vec<generation::FileDiff> },
     Path(Box<crate::path_report::Report>),
+    PathEdited(crate::path_edit::EditResult),
     Import(Box<crate::import::Status>),
     Everywhere(Box<crate::everywhere::Status>),
     AgentHooks(Box<crate::agent_hooks::Status>),
@@ -328,6 +332,7 @@ impl HostService {
             }
             Request::GenerationDiff { number } => Ok(Reply::Diff { files: history::file_diff(dirs_of(self)?, number)? }),
             Request::Path => Ok(Reply::Path(Box::new(self.path_report()))),
+            Request::EditPath { edits } => Ok(Reply::PathEdited(self.edit_path(&edits)?)),
             Request::Import { refresh } => Ok(Reply::Import(Box::new(self.import_status(refresh)?))),
             Request::Everywhere { action, shown } => Ok(Reply::Everywhere(Box::new(self.everywhere(action, shown.as_deref())?))),
             Request::Refresh => {
@@ -340,6 +345,30 @@ impl HostService {
 }
 
 impl HostService {
+    /// Apply staged edits to Windows Registry PATH and/or writable user
+    /// startup files on this host (#385).
+    pub fn edit_path(&self, edits: &[crate::path_edit::PathEdit]) -> Result<crate::path_edit::EditResult> {
+        let dirs = dirs_of(self)?;
+        let mut current_path = self.launcher.refreshed_windows_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+        if let Some(refreshed) = crate::path_edit::reconcile_pending_windows_elevation(&current_path)? {
+            self.launcher.set_refreshed_windows_path(refreshed.clone());
+            current_path = refreshed;
+        }
+        let exe = self.launcher.daemon_exe().map(|p| {
+            let s = p.to_string_lossy();
+            s.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or_else(|| p.to_path_buf())
+        });
+        let applied = crate::path_edit::apply_edits(dirs, edits, exe.as_deref(), &current_path)?;
+        if let Some(refreshed) = applied.refreshed_windows_path {
+            self.launcher.set_refreshed_windows_path(refreshed);
+        }
+        let mut res = applied.result;
+        if res.refreshed_import {
+            res.refreshed_import = self.import_status(true).is_ok();
+        }
+        Ok(res)
+    }
+
     /// Coding agents' session hooks on this host, after `action`.
     pub fn agent_hooks(
         &self,
@@ -907,5 +936,54 @@ mod tests {
         assert_eq!(s.data_dir, display_data_dir(&dirs));
         assert_eq!(s.managed_shell, builtins::host_managed_shell());
         assert_eq!(s.is_windows, cfg!(windows));
+    }
+
+    #[test]
+    fn edit_path_request_updates_dotfile_and_round_trips() {
+        use crate::path_edit::{EditSource, PathEdit, PathOp};
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(&tmp.path().join("xdg"));
+        let zshenv = tmp.path().join(".zshenv");
+        std::fs::write(&zshenv, "export A=1\nexport PATH=\"/dead/one:/keep/two:$PATH\"\nexport PATH=\"/dead/only:$PATH\"\n").unwrap();
+
+        let svc = HostService::new(Launcher::new(Some(dirs.clone()), None), Some(dirs.host_file()));
+        let req = Request::EditPath {
+            edits: vec![
+                PathEdit {
+                    source: EditSource::File {
+                        path: zshenv.to_string_lossy().into_owned(),
+                        shown: "~/.zshenv".into(),
+                        line: 2,
+                        raw: "/dead/one".into(),
+                        line_text: Some("export PATH=\"/dead/one:/keep/two:$PATH\"".into()),
+                        file_sha256: None,
+                        refresh_import: false,
+                    },
+                    op: PathOp::Replace { new_raw: "/fixed/one".into() },
+                },
+                PathEdit {
+                    source: EditSource::File {
+                        path: zshenv.to_string_lossy().into_owned(),
+                        shown: "~/.zshenv".into(),
+                        line: 3,
+                        raw: "/dead/only".into(),
+                        line_text: Some("export PATH=\"/dead/only:$PATH\"".into()),
+                        file_sha256: None,
+                        refresh_import: false,
+                    },
+                    op: PathOp::Remove,
+                },
+            ],
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        let parsed: Request = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, req);
+
+        let Reply::PathEdited(res) = svc.shell_request(parsed).unwrap() else { panic!("expected PathEdited reply") };
+        assert_eq!(res.applied, 2);
+        assert_eq!(res.targets, vec!["~/.zshenv"]);
+        assert_eq!(res.backups.len(), 1);
+        assert!(!res.cancelled);
+        assert_eq!(std::fs::read_to_string(&zshenv).unwrap(), "export A=1\nexport PATH=\"/fixed/one:/keep/two:$PATH\"\n");
     }
 }
