@@ -18,6 +18,7 @@ use crate::ui::icons::Icon;
 use crate::ui::previews;
 use crate::ui::style::{Ui, radius, text};
 use crate::ui::text_input::TextInput;
+use crate::window_effects::{BlurSupport, OpacitySupport, SetupHelp, WindowEffects};
 
 fn c(color: goatty_config::Color) -> Hsla {
     rgb(color.0).into()
@@ -89,7 +90,7 @@ impl SettingsWindow {
             .items_center()
             .child(div().text_color(fg).child("Selected: "))
             .child(div().px(px(2.)).bg(c(t.selection_background)).text_color(c(t.selection_foreground)).child("this text"));
-        let opacity = s.terminal.opacity;
+        let opacity = WindowEffects::current(cx).effective_opacity(&s.terminal);
         div()
             .rounded(px(radius::CARD))
             .overflow_hidden()
@@ -804,9 +805,36 @@ impl SettingsWindow {
         }
     }
 
+    fn window_effect_help(&self, ui: Ui, id: &'static str, help: &SetupHelp, cx: &Context<'_, Self>) -> impl IntoElement {
+        let copied = self.copied.as_ref().is_some_and(|(p, at)| p.as_ref() == id && at.elapsed().as_millis() < 1500);
+        let lines: Vec<String> = help.snippet.iter().map(|s| (*s).to_string()).collect();
+        div().flex().flex_col().gap(px(8.)).child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(help.summary)).when(
+            !lines.is_empty(),
+            |d| {
+                d.child(super::everywhere::code_lines(
+                    ui,
+                    id,
+                    kit::mono(cx),
+                    &lines,
+                    copied,
+                    self.act(cx, move |v, cx| {
+                        v.copied = Some((id.into(), std::time::Instant::now()));
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                        cx.notify();
+                    }),
+                ))
+            },
+        )
+    }
+
     fn window_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
         let s = &cx.global::<AppSettings>().file.value;
-        let opacity = s.terminal.opacity;
+        let effects = WindowEffects::current(cx);
+        let opacity = effects.effective_opacity(&s.terminal);
         let min = TerminalSettings::MIN_OPACITY;
         let opacity_control = div()
             .flex()
@@ -828,6 +856,54 @@ impl SettingsWindow {
                     .text_color(ui.text)
                     .child(SharedString::from(format!("{:.0} %", opacity * 100.0))),
             );
+        let opacity_row = match &effects.opacity {
+            OpacitySupport::Supported { note } => {
+                row(ui, "Background opacity").desc(note.unwrap_or("Text and colored cells stay opaque")).control(opacity_control)
+            }
+            OpacitySupport::Unsupported { reason, help } => {
+                let r = row(ui, "Background opacity").desc(*reason).disabled(true).control(opacity_control);
+                match help {
+                    Some(help) => r.below(self.window_effect_help(ui, "opacity-help", help, cx)),
+                    None => r,
+                }
+            }
+        };
+        let blur_row = if !effects.supports_opacity() {
+            let reason = match &effects.blur {
+                BlurSupport::Supported { .. } => "Enable window transparency first",
+                BlurSupport::CompositorManaged { reason, .. } | BlurSupport::Unsupported { reason, .. } => *reason,
+            };
+            row(ui, "Blur behind the window").desc(reason).disabled(true).control(toggle(
+                "blur",
+                false,
+                ui,
+                client(|s| s.terminal.blur = !s.terminal.blur),
+            ))
+        } else {
+            match &effects.blur {
+                BlurSupport::Supported { note } => row(ui, "Blur behind the window")
+                    .desc(if s.terminal.is_transparent() { *note } else { "Lower the background opacity to see through the window first" })
+                    .disabled(!s.terminal.is_transparent())
+                    .control(toggle("blur", s.terminal.blur, ui, client(|s| s.terminal.blur = !s.terminal.blur))),
+                BlurSupport::CompositorManaged { reason, help } => row(ui, "Blur behind the window")
+                    .desc(*reason)
+                    .disabled(true)
+                    .control(toggle("blur", false, ui, client(|s| s.terminal.blur = !s.terminal.blur)))
+                    .below(self.window_effect_help(ui, "blur-help", help, cx)),
+                BlurSupport::Unsupported { reason, help } => {
+                    let r = row(ui, "Blur behind the window").desc(*reason).disabled(true).control(toggle(
+                        "blur",
+                        false,
+                        ui,
+                        client(|s| s.terminal.blur = !s.terminal.blur),
+                    ));
+                    match help {
+                        Some(help) => r.below(self.window_effect_help(ui, "blur-help", help, cx)),
+                        None => r,
+                    }
+                }
+            }
+        };
         let title_bar_opts = if cfg!(target_os = "windows") {
             opts(&[
                 (TitleBar::System, "The desktop's", "Windows title bar above the tabs (applies to new windows)"),
@@ -849,17 +925,8 @@ impl SettingsWindow {
                 |v, _, cx| AppSettings::update(cx, |s| s.window.title_bar = v),
             )))
             .child(self.padding_row(ui, cx))
-            .child(row(ui, "Background opacity").desc("Text and colored cells stay opaque. Needs a compositor").control(opacity_control))
-            .child(
-                row(ui, "Blur behind the window")
-                    .desc(if s.terminal.is_transparent() {
-                        "Where the desktop supports it (KDE Plasma, niri, Hyprland, macOS, Windows)"
-                    } else {
-                        "Lower the background opacity to see through the window first"
-                    })
-                    .disabled(!s.terminal.is_transparent())
-                    .control(toggle("blur", s.terminal.blur, ui, client(|s| s.terminal.blur = !s.terminal.blur))),
-            )
+            .child(opacity_row)
+            .child(blur_row)
     }
 }
 

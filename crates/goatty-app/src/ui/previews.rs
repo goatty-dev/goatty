@@ -323,6 +323,7 @@ pub fn live_terminal_preview(
                     .child(Icon::Terminal.svg().size(px(11.)).text_color(if on { preview_ui.accent } else { fg.opacity(0.5) }))
                     .child(name)
             };
+            let backdrop = if opacity < 1.0 { ui.field_hover } else { term_bg };
             div()
                 .flex()
                 .bg(bar)
@@ -337,7 +338,15 @@ pub fn live_terminal_preview(
                         .child(side_row(shell_label, true))
                         .child(side_row("nvim", false)),
                 )
-                .child(div().flex_1().min_w_0().flex().py(px(6.)).pr(px(6.)).child(terminal_body.rounded(px(8.)).overflow_hidden()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .py(px(6.))
+                        .pr(px(6.))
+                        .child(div().flex_1().min_w_0().flex().rounded(px(8.)).overflow_hidden().bg(backdrop).child(terminal_body)),
+                )
                 .into_any_element()
         }
     };

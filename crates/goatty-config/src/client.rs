@@ -385,11 +385,13 @@ pub struct TerminalSettings {
     pub cursor_shape: CursorShape,
     pub cursor_blink: bool,
     /// Opacity of the terminal background (0.1–1.0). Text and colored
-    /// cell backgrounds stay opaque. Below 1 the window is transparent,
-    /// which needs a compositor.
+    /// cell backgrounds stay opaque. Below 1 the window is transparent
+    /// (requires a compositor on X11 and DirectComposition on Windows).
     pub opacity: f32,
-    /// Blur what shows through a transparent background, where the
-    /// desktop supports it (KDE, macOS, Windows).
+    /// Blur what shows through a transparent background, where the desktop
+    /// or compositor exposes a blur protocol (macOS, Windows Acrylic, and
+    /// Wayland compositors advertising `ext-background-effect-v1` or
+    /// `org_kde_kwin_blur`, such as KDE Plasma, Niri 26.04+, and GNOME 51+).
     pub blur: bool,
 }
 

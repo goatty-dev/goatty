@@ -396,6 +396,7 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<crate::window_effects::WindowEffects>(|_, cx| cx.notify()).detach();
         window.focus(&focus, cx);
 
         // I/O threads wake us; one notify per frame at most.
@@ -2672,7 +2673,8 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // Only the default background is see-through; colored cells and
         // text stay opaque (the window is transparent, see `Workspace`).
-        let bg = hsla(self.session.terminal.palette().background).opacity(self.opacity);
+        let opacity = if crate::window_effects::WindowEffects::current(cx).supports_opacity() { self.opacity } else { 1.0 };
+        let bg = hsla(self.session.terminal.palette().background).opacity(opacity);
         let focused = self.focus.is_focused(window);
         let hint = self.hovered_target().map(|t| {
             let how = match self.link_click {

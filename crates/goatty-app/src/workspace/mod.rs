@@ -352,13 +352,17 @@ impl Workspace {
         let button_layout = cx.observe_button_layout_changed(window, |_, _, cx| cx.notify());
         let mut title_bar = cx.global::<AppSettings>().client.window.title_bar;
         let windows_custom_title_bar = chrome::windows_title_bar(title_bar);
-        // `terminal.opacity` / `terminal.blur`, live.
-        let mut background = background_appearance(&cx.global::<AppSettings>().client.terminal);
-        window.set_background_appearance(background);
+        // `terminal.opacity` / `terminal.blur`, live, gated by platform support (#377).
+        let current_bg = |cx: &gpui::App| {
+            crate::window_effects::WindowEffects::current(cx).background_appearance(&cx.global::<AppSettings>().client.terminal)
+        };
+        let background = Rc::new(std::cell::Cell::new(current_bg(cx)));
+        window.set_background_appearance(background.get());
+        let bg_for_settings = background.clone();
         let settings = cx.observe_global_in::<AppSettings>(window, move |_, window, cx| {
-            let wanted = background_appearance(&cx.global::<AppSettings>().client.terminal);
-            if wanted != background {
-                background = wanted;
+            let wanted = current_bg(cx);
+            if wanted != bg_for_settings.get() {
+                bg_for_settings.set(wanted);
                 window.set_background_appearance(wanted);
             }
             let wanted = cx.global::<AppSettings>().client.window.title_bar;
@@ -372,6 +376,15 @@ impl Workspace {
                 } else {
                     window.request_decorations(chrome::requested(wanted));
                 }
+            }
+            cx.notify();
+        });
+        let bg_for_effects = background;
+        let window_effects = cx.observe_global_in::<crate::window_effects::WindowEffects>(window, move |_, window, cx| {
+            let wanted = current_bg(cx);
+            if wanted != bg_for_effects.get() {
+                bg_for_effects.set(wanted);
+                window.set_background_appearance(wanted);
             }
             cx.notify();
         });
@@ -441,7 +454,7 @@ impl Workspace {
             early_events: Vec::new(),
             move_closes: Vec::new(),
             creating_workspace: std::collections::HashSet::new(),
-            _subscriptions: vec![appearance, button_layout, settings, activation, bounds],
+            _subscriptions: vec![appearance, button_layout, settings, window_effects, activation, bounds],
         };
         reopen::window_opened(cx, this.window_id);
         this._subscriptions.push(cx.on_release(|this: &mut Self, cx| this.released(cx)));
@@ -2825,18 +2838,14 @@ impl Workspace {
         let dim = app.client.panes.dim_inactive;
         let ui_font = app.ui_font.clone();
         let bg = gpui::Hsla::from(gpui::rgb(app.colors.background.0));
-        let mut area = div()
-            .id("panes")
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .relative()
-            .overflow_hidden()
-            .bg(ui.border)
-            .on_drag_move(cx.listener(Self::on_divider_drag));
+        let mut area =
+            div().id("panes").flex_1().min_h_0().min_w_0().relative().overflow_hidden().on_drag_move(cx.listener(Self::on_divider_drag));
         let bounds = self.panes_bounds.clone();
         area = area.child(gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full());
-        let Some(tab) = self.active_tab() else { return area };
+        let Some(tab) = self.active_tab() else {
+            let opacity = crate::window_effects::WindowEffects::current(cx).effective_opacity(&app.client.terminal);
+            return area.bg(bg.opacity(opacity));
+        };
         if let Some((view, _)) = &tab.connecting {
             return area.child(view.clone());
         }
@@ -2856,9 +2865,11 @@ impl Workspace {
                     .top(relative(r.y))
                     .w(relative(r.w))
                     .h(relative(r.h))
-                    // The area's background shows through as the divider.
-                    .when(r.x > 1e-4, |d| d.pl(px(DIVIDER)))
-                    .when(r.y > 1e-4, |d| d.pt(px(DIVIDER)))
+                    // Paint only the 1 px split divider edges so the pane area
+                    // stays clear behind translucent terminals (#377).
+                    .border_color(ui.border)
+                    .when(r.x > 1e-4, |d| d.border_l(px(DIVIDER)))
+                    .when(r.y > 1e-4, |d| d.border_t(px(DIVIDER)))
                     .child(
                         div()
                             .size_full()
@@ -3073,16 +3084,6 @@ fn short_dir(dir: &Path, home: Option<&Path>) -> String {
         return format!("…/{}", parts[parts.len() - 2..].join("/"));
     }
     format!("/{}", parts.join("/"))
-}
-
-/// Opaque unless the terminal background is see-through.
-pub fn background_appearance(t: &goatty_config::TerminalSettings) -> gpui::WindowBackgroundAppearance {
-    use gpui::WindowBackgroundAppearance as W;
-    match (t.is_transparent(), t.blur) {
-        (false, _) => W::Opaque,
-        (true, false) => W::Transparent,
-        (true, true) => W::Blurred,
-    }
 }
 
 impl Chromed for Workspace {
