@@ -518,7 +518,13 @@ fn feature(id: &str, state: &State, dirs: &Dirs) -> Feature {
     let name = match id {
         "integration" => "Shell integration".to_owned(),
         "import" => "Imported from your shell".to_owned(),
-        _ if id.starts_with(RC_SKIPPED) => format!("{} (skipped in your .zshrc)", &id[RC_SKIPPED.len()..]),
+        _ if id.starts_with(RC_SKIPPED) => {
+            if cfg!(windows) {
+                format!("{} (skipped in your profile)", &id[RC_SKIPPED.len()..])
+            } else {
+                format!("{} (skipped in your .zshrc)", &id[RC_SKIPPED.len()..])
+            }
+        }
         _ if id.starts_with(HELPER) => id[HELPER.len()..].to_owned(),
         _ => match builtins::get(id) {
             Some(b) => b.manifest().name.clone(),

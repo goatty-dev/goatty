@@ -259,7 +259,8 @@ impl SettingsWindow {
         let Some(scope) = self.scope.clone() else { return };
         let Some(state) = shared_sync::state(cx) else { return };
         let link_id = self.link_host_id(cx);
-        for e in INDEX.iter().filter(|e| e.page == page && !e.keys.is_empty()) {
+        let windows = self.host_is_windows();
+        for e in INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows) && !e.keys.is_empty()) {
             let machine = e.keys.iter().all(|k| HostSettings::scope(k) == SettingScope::Machine);
             let note = match &scope {
                 Scope::All if machine => Some(ScopeNote {

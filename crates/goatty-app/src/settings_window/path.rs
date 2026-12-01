@@ -4,7 +4,7 @@
 //! gets, each folder with where it came from. The host starts a managed
 //! shell to find out (`goatty_shell::path_report`), like Diagnostics does.
 
-use goatty_config::{HostSettings, normalize_path_entry, path_entry_problem};
+use goatty_config::{HostSettings, is_windows_abs_path, normalize_path_entry, path_entry_problem_for};
 use goatty_shell::path_report::{self, Entry, FolderState, Origin, Report};
 use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Subscription, Window, div, prelude::*, px};
 
@@ -123,6 +123,7 @@ impl SettingsWindow {
 
     /// The editable list (`shell.path`) and the "Add a folder" row.
     fn path_folders(&self, ui: Ui, h: &HostSettings, cx: &Context<'_, Self>) -> impl IntoElement {
+        let windows = self.host_is_windows();
         let mono = kit::mono(cx);
         let applied = self.host.as_ref().map(|v| &v.loaded.value.shell.path);
         let report = self.path.report.as_ref();
@@ -133,7 +134,11 @@ impl SettingsWindow {
                 ui,
                 Icon::FolderOpen,
                 "No folders added",
-                "Add a folder below and the programs in it work in every new shell, without editing your dotfiles.",
+                if windows {
+                    "Add a folder below and the programs in it work in every new shell, without editing your PowerShell profile."
+                } else {
+                    "Add a folder below and the programs in it work in every new shell, without editing your dotfiles."
+                },
             ));
         }
         for (i, entry) in h.shell.path.iter().enumerate() {
@@ -143,7 +148,7 @@ impl SettingsWindow {
                 (true, _) => (Some(badge("Not applied yet", Tone::Accent, ui)), "Apply to add it to new shells".to_string()),
                 (false, Some(FolderState::Used)) => {
                     let at = folder
-                        .and_then(|f| report.and_then(|r| r.entries.iter().position(|e| same_dir(&e.dir, &f.dir))))
+                        .and_then(|f| report.and_then(|r| r.entries.iter().position(|e| same_dir_for(&e.dir, &f.dir, windows))))
                         .map_or(String::new(), |p| format!(", folder {} of {}", p + 1, report.map_or(0, |r| r.entries.len())));
                     (None, format!("On PATH{at}"))
                 }
@@ -257,11 +262,12 @@ impl SettingsWindow {
 
     /// What adding the typed folder would do, as the user types.
     fn path_entry_hint(&self, h: &HostSettings, cx: &Context<'_, Self>) -> String {
+        let windows = self.host_is_windows();
         let text = self.path_entry.read(cx).text().to_string();
         if text.trim().is_empty() {
-            return "A full path: /… or ~/… · Enter adds it".into();
+            return if windows { r"A full path: C:\… or ~\… · Enter adds it" } else { "A full path: /… or ~/… · Enter adds it" }.into();
         }
-        if let Some(problem) = path_entry_problem(&text) {
+        if let Some(problem) = path_entry_problem_for(windows, &text) {
             return problem.into();
         }
         let dir = normalize_path_entry(&text);
@@ -271,11 +277,12 @@ impl SettingsWindow {
         let report = self.path.report.as_ref();
         let home = report.and_then(|r| r.home.as_deref()).map(std::path::Path::new);
         let expanded = path_report::expand(&dir, home);
-        if let Some(e) = report.and_then(|r| r.entries.iter().find(|e| same_dir(&e.dir, &expanded))) {
+        if let Some(e) = report.and_then(|r| r.entries.iter().find(|e| same_dir_for(&e.dir, &expanded, windows))) {
             return format!("Already on PATH: {} adds it", origin_text(&e.origin));
         }
         if self.link.as_ref().is_some_and(super::HostLink::is_local) {
-            let local = path_report::expand(&dir, std::env::var_os("HOME").as_deref().map(std::path::Path::new));
+            let local_home = goatty_shell::dirs::Dirs::home_dir();
+            let local = path_report::expand(&dir, local_home.as_deref());
             let p = std::path::Path::new(&local);
             if !p.exists() {
                 return "This folder doesn't exist yet: shells skip it until it does".into();
@@ -341,17 +348,25 @@ impl SettingsWindow {
         if let Some(p) = &r.problem {
             s = s.child(banner(ui, Tone::Neutral, "Where these come from is unknown", vec![p.clone()]));
         }
+        let windows = self.host_is_windows();
         let query = self.path.filter.read(cx).text().trim().to_string();
         let home = r.home.as_deref().map(std::path::Path::new);
         let wanted = path_report::expand(&normalize_path_entry(&query), home);
         let missing = r.entries.iter().filter(|e| !e.exists).count();
         let missing_only = self.path.missing_only;
+        let query_lower = query.to_lowercase();
         let shown: Vec<(usize, &Entry)> = r
             .entries
             .iter()
             .enumerate()
             .filter(|(_, e)| !missing_only || !e.exists)
-            .filter(|(_, e)| query.is_empty() || e.dir.contains(&query) || e.shown.contains(&query) || same_dir(&e.dir, &wanted))
+            .filter(|(_, e)| {
+                query.is_empty()
+                    || e.dir.contains(&query)
+                    || e.shown.contains(&query)
+                    || (windows && (e.dir.to_lowercase().contains(&query_lower) || e.shown.to_lowercase().contains(&query_lower)))
+                    || same_dir_for(&e.dir, &wanted, windows)
+            })
             .collect();
         let toggle_missing = self.act(cx, |v, cx| {
             v.path.missing_only = !v.path.missing_only;
@@ -371,13 +386,13 @@ impl SettingsWindow {
                 .child(chip(ui, "path-missing", "Doesn't exist", Some(missing), missing_only, toggle_missing)),
         );
         // A folder typed into the search that isn't on PATH: say so, offer to add it.
-        let looks_like_dir = query.starts_with('/') || query == "~" || query.starts_with("~/");
-        if looks_like_dir && !r.entries.iter().any(|e| same_dir(&e.dir, &wanted)) {
+        let looks_like_dir = looks_like_dir_for(&query, windows);
+        if looks_like_dir && !r.entries.iter().any(|e| same_dir_for(&e.dir, &wanted, windows)) {
             let in_list = h.shell.path.contains(&normalize_path_entry(&query));
             let mut note = row(ui, format!("{query} isn't on PATH")).icon(Icon::Info);
             if in_list {
                 note = note.desc("It's in your folders, but not applied yet or skipped");
-            } else if path_entry_problem(&query).is_none() {
+            } else if path_entry_problem_for(windows, &query).is_none() {
                 let q = query.clone();
                 note = note.desc("Add it to your folders to use the programs in it").control(button(
                     "path-search-add",
@@ -454,9 +469,22 @@ fn slot(button: Option<impl IntoElement>) -> AnyElement {
     }
 }
 
-/// The same folder, give or take a trailing `/`.
-fn same_dir(a: &str, b: &str) -> bool {
-    std::path::Path::new(a) == std::path::Path::new(b)
+/// The same folder, give or take a trailing separator (and case/slashes on Windows).
+fn same_dir_for(a: &str, b: &str, windows: bool) -> bool {
+    if windows {
+        let norm = |p: &str| p.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase();
+        norm(a) == norm(b)
+    } else {
+        std::path::Path::new(a) == std::path::Path::new(b)
+    }
+}
+
+fn looks_like_dir_for(query: &str, windows: bool) -> bool {
+    if windows {
+        is_windows_abs_path(query) || query == "~" || query.starts_with("~/") || query.starts_with(r"~\")
+    } else {
+        query.starts_with('/') || query == "~" || query.starts_with("~/")
+    }
 }
 
 /// Short, for the badge: `~/.zprofile`, `inherited`.
@@ -486,7 +514,7 @@ fn origin_text(o: &Origin) -> String {
 impl SettingsWindow {
     /// Add `text` to shell.path, or say why it can't be.
     pub(super) fn add_path_entry(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        if let Some(problem) = path_entry_problem(text) {
+        if let Some(problem) = path_entry_problem_for(self.host_is_windows(), text) {
             toast::show(cx, Toast::warning(format!("Can't add {:?} to PATH", text.trim())).body(problem).key(KEY));
             return;
         }
@@ -506,8 +534,16 @@ mod tests {
 
     #[test]
     fn folders_match_with_or_without_a_trailing_slash() {
-        assert!(same_dir("/home/u/.cargo/bin/", "/home/u/.cargo/bin"));
-        assert!(!same_dir("/home/u/bin", "/home/u/bin2"));
+        assert!(same_dir_for("/home/u/.cargo/bin/", "/home/u/.cargo/bin", false));
+        assert!(!same_dir_for("/home/u/bin", "/home/u/bin2", false));
+        assert!(same_dir_for(r"C:\Users\u\bin\", r"c:/users/u/bin", true));
+        assert!(!same_dir_for(r"C:\Users\u\bin", r"C:\Users\u\bin2", true));
+        assert!(looks_like_dir_for(r"C:\tools\bin", true));
+        assert!(looks_like_dir_for(r"~\bin", true));
+        assert!(looks_like_dir_for(r"\\server\share", true));
+        assert!(!looks_like_dir_for("/usr/bin", true));
+        assert!(looks_like_dir_for("/usr/bin", false));
+        assert!(looks_like_dir_for("~/bin", false));
         assert_eq!(origin_text(&Origin::User { file: "~/.zprofile".into() }), "Your ~/.zprofile");
     }
 }

@@ -437,11 +437,17 @@ impl SettingsWindow {
         page.child(kit::hint(ui, "From a shell on the host: goattyd alias list, add, edit, disable, remove.").px(px(4.))).into_any_element()
     }
 
-    /// The startup file the user's aliases come from (`~/.zshrc`), for labels.
+    /// The startup file the user's aliases come from (`~/.zshrc` or PowerShell `$PROFILE`), for labels.
     fn alias_import_file(&self) -> String {
-        let Some(st) = &self.dotfiles.status else { return "your startup files".into() };
+        let fallback = if self.host_is_windows() { "your PowerShell profile" } else { "your startup files" };
+        let Some(st) = &self.dotfiles.status else { return fallback.into() };
         let found: Vec<&str> = st.files.iter().filter(|f| f.exists).map(|f| f.path.as_str()).collect();
-        found.iter().find(|f| f.ends_with("rc")).or(found.last()).map_or_else(|| "your startup files".into(), |f| (*f).to_owned())
+        found
+            .iter()
+            .find(|f| f.ends_with("rc"))
+            .or_else(|| found.iter().find(|f| f.ends_with(".ps1")))
+            .or(found.last())
+            .map_or_else(|| fallback.into(), |f| (*f).to_owned())
     }
 
     /// Copying the aliases the user's shell defines into goatty's, once:

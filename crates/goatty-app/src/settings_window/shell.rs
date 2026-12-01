@@ -173,7 +173,7 @@ impl SettingsWindow {
                 }
             }
             let dotfiles = section(ui, if windows { "Your profile" } else { "Your dotfiles" }).child(
-                row(ui, "Dotfiles")
+                row(ui, Page::Dotfiles.title_for(windows))
                     .icon(Icon::FileText)
                     .desc(if off {
                         format!("Only with goatty's managed {shell_name}")

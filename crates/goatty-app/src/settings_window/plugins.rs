@@ -1632,7 +1632,11 @@ impl SettingsWindow {
                         s = s.child(
                             row(ui, "Nothing installed yet")
                                 .icon(Icon::Package)
-                                .desc("Add tools like eza, zoxide or bat, in goatty's own directory: never system-wide, no sudo")
+                                .desc(if self.host_is_windows() {
+                                    "Add tools like eza, zoxide or bat, in goatty's own directory: never system-wide, no admin rights"
+                                } else {
+                                    "Add tools like eza, zoxide or bat, in goatty's own directory: never system-wide, no sudo"
+                                })
                                 .on_click(
                                     "plugins-browse",
                                     cx.listener(|v, _, _, cx| {

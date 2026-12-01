@@ -118,4 +118,4 @@ load = "line-editor"
 
 [permissions]
 binaries = "fzf is a program: unless it's already installed, goatty downloads its official release from GitHub."
-shell-code = "Points fzf at goatty's options, makes fd list the files (when it's installed), sets up the previews and loads fzf's key bindings (`fzf --zsh`) when the shell has a terminal."
+shell-code = "Points fzf at goatty's options, makes fd list the files (when it's installed), sets up the previews and loads fzf's key bindings when the shell has a terminal."
