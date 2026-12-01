@@ -3044,10 +3044,15 @@ mod tests {
 
         // 4. Matching child PID writing a valid ElevatedResult and exiting 0 succeeds.
         let srv_ok = win::ElevationPipeServer::create_unique().unwrap();
+        let pipe_leaf = srv_ok.name.strip_prefix(r"\\.\pipe\").expect("pipe name prefix");
         let payload = format!(r#"{{"ok":true,"applied":2,"sha256":"{sha}"}}"#);
         let ps_cmd = format!(
-            "$p = [System.IO.File]::OpenWrite('{}'); $b = [System.Text.Encoding]::UTF8.GetBytes('{}'); $p.Write($b, 0, $b.Length); $p.Close()",
-            srv_ok.name, payload
+            "$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', '{pipe_leaf}', [System.IO.Pipes.PipeDirection]::Out); \
+             $p.Connect(5000); \
+             $b = [System.Text.Encoding]::UTF8.GetBytes('{payload}'); \
+             $p.Write($b, 0, $b.Length); \
+             $p.Flush(); \
+             $p.Dispose()",
         );
         let mut ok_child =
             std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd]).spawn().unwrap();
