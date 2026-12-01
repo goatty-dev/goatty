@@ -27,6 +27,9 @@ const HIGHLIGHT: Duration = Duration::from_millis(1800);
 impl SettingsWindow {
     /// Whether the draft changes something `page` shows (its sidebar dot).
     fn page_changed(&self, page: Page) -> bool {
+        if page == Page::Path && self.path.has_staged() {
+            return true;
+        }
         let (Some(d), Some(h)) = (&self.draft, &self.host) else { return false };
         let h = &h.loaded.value;
         let plugin = |id: &str| d.plugins.get(id) != h.plugins.get(id);
@@ -499,10 +502,10 @@ impl SettingsWindow {
             }))
     }
 
-    /// The bar below the page: unapplied host changes, or the
-    /// result of the last preview/apply/rollback.
+    /// The bar below the page: unapplied host changes, staged PATH edits, or
+    /// the result of the last preview/apply/rollback.
     fn bottom_bar(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        if self.draft.is_none() && self.outcome.is_none() {
+        if self.draft.is_none() && self.outcome.is_none() && !self.path.has_staged() {
             return None;
         }
         let mut stack = div().flex().flex_col().gap(px(10.)).w_full().max_w(px(720.));
@@ -620,6 +623,75 @@ impl SettingsWindow {
                     }),
             );
         }
+        if self.path.has_staged() {
+            let (title, subtitle) = self.path.staged_summary();
+            let needs_admin = self.path.needs_admin();
+            let applying = self.path.applying;
+            let apply_icon = if applying {
+                Icon::Loader
+            } else if needs_admin {
+                Icon::Shield
+            } else {
+                Icon::Check
+            };
+            let apply_label = if applying {
+                "Applying…"
+            } else if needs_admin {
+                "Apply (Admin)"
+            } else {
+                "Apply"
+            };
+            let apply_btn = if applying {
+                button_with("path-staged-apply", Some(apply_icon), apply_label, ButtonKind::Primary, ui, |_, _| {}).opacity(0.7)
+            } else {
+                button_with(
+                    "path-staged-apply",
+                    Some(apply_icon),
+                    apply_label,
+                    ButtonKind::Primary,
+                    ui,
+                    self.act(cx, |v, cx| v.apply_staged_path_edits(cx)),
+                )
+            };
+            stack = stack.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(56.))
+                    .pl(px(20.))
+                    .pr(px(10.))
+                    .rounded_full()
+                    .bg(ui.menu)
+                    .border_1()
+                    .border_color(ui.border)
+                    .shadow_xl()
+                    .child(if needs_admin {
+                        Icon::Shield.svg().size(px(16.)).text_color(ui.warning).into_any_element()
+                    } else {
+                        div().size(px(8.)).rounded_full().bg(ui.warning).into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).truncate().child(SharedString::from(title)),
+                            )
+                            .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).truncate().child(SharedString::from(subtitle))),
+                    )
+                    .child(button(
+                        "path-staged-discard",
+                        "Discard",
+                        ButtonKind::Ghost,
+                        ui,
+                        self.act(cx, |v, cx| v.discard_staged_path_edits(cx)),
+                    ))
+                    .child(apply_btn),
+            );
+        }
         // In the flow below the page, not floating over it: the page's scroll area ends
         // above the bar, so the last row is always reachable however tall the bar is. It
         // scrolls on its own if it would take more than most of the window.
@@ -667,6 +739,8 @@ impl SettingsWindow {
                 self.close_custom_command_form(true, cx);
             } else if self.everywhere_modal_open() {
                 self.close_everywhere_dialog(cx);
+            } else if self.path_modal_open() {
+                self.close_path_edit_modal(cx);
             } else if !self.search.read(cx).text().is_empty() {
                 self.search.update(cx, |i, cx| i.set_text("", cx));
                 window.focus(&self.focus, cx);
@@ -726,7 +800,8 @@ impl SettingsWindow {
             .or_else(|| self.expansions.restore.take())
             .or_else(|| self.prompt.restore.take())
             .or_else(|| self.shortcuts.restore.take())
-            .or_else(|| self.everywhere.restore.take());
+            .or_else(|| self.everywhere.restore.take())
+            .or_else(|| self.path.restore.take());
         if !opened_snippet && let Some(back) = restore {
             window.focus(&back, cx);
         }
@@ -769,7 +844,8 @@ impl SettingsWindow {
             .or_else(|| self.expansion_modal(ui, window, cx))
             .or_else(|| self.module_modal(ui, cx))
             .or_else(|| self.custom_command_modal(ui, window, cx))
-            .or_else(|| self.everywhere_modal(ui, cx));
+            .or_else(|| self.everywhere_modal(ui, cx))
+            .or_else(|| self.path_edit_modal(ui, cx));
         let compact = f32::from(window.viewport_size().width) < RAIL_BELOW;
         let gutter = if compact { 24. } else { 40. };
         let nav = if compact {

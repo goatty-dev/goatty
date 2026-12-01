@@ -927,6 +927,8 @@ impl SettingsWindow {
             || self.draft.is_some()
             || self.busy
             || self.applying
+            || self.path.has_staged()
+            || self.path.applying
             || self.plugins.follow.is_some()
             || self.plugins.batch.is_some()
             || self.plugins.is_loading()
@@ -987,6 +989,7 @@ impl SettingsWindow {
             self.prompt.modules_open = false;
             self.prompt.dialog = None;
             self.everywhere.dialog = false;
+            self.close_path_edit_modal(cx);
         }
         self.page = page;
         self.menu = None;
@@ -1430,6 +1433,8 @@ impl SettingsWindow {
             Some(self.shortcuts.modal_focus.clone())
         } else if self.everywhere_modal_open() {
             Some(self.everywhere.modal_focus.clone())
+        } else if self.path_modal_open() {
+            Some(self.path.modal_focus.clone())
         } else if self.drawer && f32::from(window.viewport_size().width) < chrome::RAIL_BELOW {
             Some(self.drawer_trap.clone())
         } else {
@@ -1468,6 +1473,7 @@ impl SettingsWindow {
             || self.prompt_modal_open()
             || self.shortcuts_modal_open()
             || self.everywhere_modal_open()
+            || self.path_modal_open()
     }
 
     /// `/` or Ctrl+F: focus the settings search, with its text selected so

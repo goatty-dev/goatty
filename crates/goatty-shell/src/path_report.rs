@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::doctor;
+use crate::path_edit::{self, EditSource, WindowsPathState};
 use crate::service::HostService;
 use crate::setup::tilde;
 
@@ -40,6 +41,9 @@ pub struct Report {
     pub problem: Option<String>,
     /// Sessions run goatty's managed zsh, the only shell that adds `folders`.
     pub managed: bool,
+    /// Windows Registry PATH snapshot (present on Windows hosts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<WindowsPathState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +55,9 @@ pub struct Entry {
     pub origin: Origin,
     /// It's a folder (else commands in it can't be found).
     pub exists: bool,
+    /// How this entry can be edited or removed on the host, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditSource>,
 }
 
 /// Which startup step put a folder on PATH.
@@ -119,6 +126,13 @@ pub enum FolderState {
 impl HostService {
     /// The PATH report. Starts a shell: call off the UI thread.
     pub fn path_report(&self) -> Report {
+        #[cfg(windows)]
+        {
+            let cur = self.launcher.refreshed_windows_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+            if let Ok(Some(refreshed)) = path_edit::reconcile_pending_windows_elevation(&cur) {
+                self.launcher.set_refreshed_windows_path(refreshed);
+            }
+        }
         let host = self.settings();
         let launch = self.launcher.launch(&host);
         let inherited = launch.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var("PATH").ok());
@@ -150,14 +164,60 @@ impl HostService {
         let mut steps = steps.unwrap_or_else(|| vec![("final".into(), inherited.clone())]);
         steps.insert(0, ("inherited".into(), inherited));
 
-        let files = Files::find(self);
+        let files = Files::find(self, home.as_deref());
+        #[cfg(windows)]
+        let win_snap = {
+            let snap = path_edit::read_windows_snapshot();
+            report.windows = Some(WindowsPathState {
+                elevated: snap.elevated,
+                user_entries: snap.user.iter().map(|(raw, _)| raw.clone()).collect(),
+                system_entries: snap.system.iter().map(|(raw, _)| raw.clone()).collect(),
+            });
+            snap
+        };
         report.entries = attribute(&steps)
             .into_iter()
-            .map(|(dir, step)| Entry {
-                exists: dir.is_empty() || Path::new(&dir).is_dir(),
-                shown: if dir.is_empty() { ".".into() } else { tilde(Path::new(&dir)) },
-                origin: files.origin(step),
-                dir,
+            .map(|(dir, step)| {
+                #[cfg(windows)]
+                let (origin, mut edit) = {
+                    let mut origin = files.origin(step);
+                    let mut edit = None;
+                    if step == "inherited" && !dir.is_empty() {
+                        let want = norm_win_path(&dir);
+                        if let Some((index, (raw, _))) = win_snap.system.iter().enumerate().find(|(_, (_, exp))| norm_win_path(exp) == want)
+                        {
+                            origin = Origin::System { file: "System PATH".into() };
+                            edit = Some(EditSource::WindowsSystem { raw: raw.clone(), index });
+                        } else if let Some((index, (raw, _))) =
+                            win_snap.user.iter().enumerate().find(|(_, (_, exp))| norm_win_path(exp) == want)
+                        {
+                            origin = Origin::User { file: "User PATH".into() };
+                            edit = Some(EditSource::WindowsUser { raw: raw.clone(), index });
+                        }
+                    }
+                    (origin, edit)
+                };
+                #[cfg(not(windows))]
+                let (origin, mut edit) = (files.origin(step), None);
+                if edit.is_none() && step == "settings" && !dir.is_empty() {
+                    let matched = host.value.shell.path.iter().find(|entry| {
+                        let exp = expand(entry, home.as_deref());
+                        if cfg!(windows) { norm_win_path(&exp) == norm_win_path(&dir) } else { Path::new(&exp) == Path::new(&dir) }
+                    });
+                    if let Some(entry) = matched {
+                        edit = Some(EditSource::Settings { entry: entry.clone() });
+                    }
+                }
+                if edit.is_none() && !dir.is_empty() {
+                    edit = files.find_file_edit(step, &dir, home.as_deref());
+                }
+                Entry {
+                    exists: dir.is_empty() || Path::new(&dir).is_dir(),
+                    shown: if dir.is_empty() { ".".into() } else { tilde(Path::new(&dir)) },
+                    origin,
+                    dir,
+                    edit,
+                }
             })
             .collect();
         report.folders = host
@@ -185,8 +245,14 @@ pub fn expand(entry: &str, home: Option<&Path>) -> String {
     }
 }
 
-fn norm_win_path(p: &str) -> String {
-    p.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase()
+pub(crate) fn norm_win_path(p: &str) -> String {
+    let had_sep = p.ends_with(['\\', '/']);
+    let mut s = p.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase();
+    let b = s.as_bytes();
+    if had_sep && b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        s.push('\\');
+    }
+    s
 }
 
 fn folder_state(dir: &Path, checked: bool, entries: &[Entry]) -> FolderState {
@@ -241,20 +307,76 @@ pub fn attribute_with(steps: &[(String, String)], sep: char) -> Vec<(String, &st
 struct Files {
     zdotdir: PathBuf,
     additions: String,
+    additions_path: Option<PathBuf>,
     /// Where imported PATH folders came from (`~/.zshrc (imported)`).
     imported: String,
+    imported_file: Option<(PathBuf, bool)>,
+    ps_profiles: Vec<PathBuf>,
 }
 
 impl Files {
-    fn find(svc: &HostService) -> Self {
+    fn find(svc: &HostService, home: Option<&Path>) -> Self {
         let zdotdir = std::env::var_os("ZDOTDIR").map(PathBuf::from).or_else(crate::dirs::Dirs::home_dir).unwrap_or_default();
+        let additions_path = svc.launcher.dirs().map(|d| if cfg!(windows) { d.user_ps_profile() } else { d.user_zshrc() });
         let additions = if cfg!(windows) {
-            svc.launcher.dirs().map_or_else(|| r"~\AppData\Roaming\goatty\profile.ps1".into(), |d| tilde(&d.user_ps_profile()))
+            additions_path.as_deref().map_or_else(|| r"~\AppData\Roaming\goatty\profile.ps1".into(), tilde)
         } else {
-            svc.launcher.dirs().map_or_else(|| "~/.config/goatty/zshrc".into(), |d| tilde(&d.user_zshrc()))
+            additions_path.as_deref().map_or_else(|| "~/.config/goatty/zshrc".into(), tilde)
         };
         let imported = svc.launcher.dirs().map_or_else(|| "your shell's startup files (imported)".into(), crate::import::path_origin);
-        Files { zdotdir, additions, imported }
+        let imported_file = svc.launcher.dirs().and_then(crate::import::path_origin_file);
+        let ps_profiles = if cfg!(windows) {
+            home.map(|h| {
+                let docs = h.join("Documents");
+                vec![
+                    docs.join("PowerShell").join("Microsoft.PowerShell_profile.ps1"),
+                    docs.join("WindowsPowerShell").join("Microsoft.PowerShell_profile.ps1"),
+                ]
+            })
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Files { zdotdir, additions, additions_path, imported, imported_file, ps_profiles }
+    }
+
+    fn find_file_edit(&self, step: &str, dir: &str, home: Option<&Path>) -> Option<EditSource> {
+        let mut candidates: Vec<(PathBuf, bool, bool)> = Vec::new();
+        match step {
+            "zshenv" => candidates.push((self.zdotdir.join(".zshenv"), false, false)),
+            "zprofile" => candidates.push((self.zdotdir.join(".zprofile"), false, false)),
+            "zshrc" => candidates.push((self.zdotdir.join(".zshrc"), false, false)),
+            "additions" => {
+                if let Some(p) = &self.additions_path {
+                    candidates.push((p.clone(), cfg!(windows), false));
+                }
+            }
+            "profile" => {
+                for p in &self.ps_profiles {
+                    candidates.push((p.clone(), true, false));
+                }
+            }
+            "imported" => {
+                if let Some((p, is_ps)) = &self.imported_file {
+                    candidates.push((p.clone(), *is_ps, true));
+                }
+            }
+            _ => return None,
+        }
+        for (path, is_ps, refresh_import) in candidates {
+            if let Some(m) = path_edit::find_in_file(&path, dir, home, is_ps) {
+                return Some(EditSource::File {
+                    shown: tilde(&path),
+                    path: path.to_string_lossy().into_owned(),
+                    line: m.line,
+                    raw: m.raw,
+                    line_text: Some(m.line_text),
+                    file_sha256: Some(m.file_sha256),
+                    refresh_import,
+                });
+            }
+        }
+        None
     }
 
     fn origin(&self, step: &str) -> Origin {
@@ -339,6 +461,8 @@ mod tests {
             "case-insensitive dedup with slash and trailing slash normalization"
         );
         assert_eq!(norm_win_path(r"C:\Users\u/bin/"), norm_win_path(r"c:\users\u\bin"));
+        assert_eq!(norm_win_path(r"C:\"), norm_win_path("c:/"));
+        assert_ne!(norm_win_path(r"C:\"), norm_win_path("C:"));
     }
 
     #[test]
@@ -369,7 +493,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let file = tmp.path().join("file");
         std::fs::write(&file, "").unwrap();
-        let entry = |origin| Entry { dir: dir.display().to_string(), shown: String::new(), origin, exists: true };
+        let entry = |origin| Entry { dir: dir.display().to_string(), shown: String::new(), origin, exists: true, edit: None };
         assert_eq!(folder_state(&tmp.path().join("nope"), true, &[]), FolderState::Missing);
         assert_eq!(folder_state(&file, true, &[]), FolderState::NotAFolder);
         assert_eq!(folder_state(&dir, false, &[]), FolderState::Unchecked);

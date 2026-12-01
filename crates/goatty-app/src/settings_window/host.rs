@@ -221,6 +221,15 @@ impl HostLink {
         }
     }
 
+    /// Apply staged edits to Windows Registry PATH and/or writable user
+    /// startup files on the host (#385).
+    pub fn edit_path(&self, edits: Vec<goatty_shell::path_edit::PathEdit>) -> Result<goatty_shell::path_edit::EditResult> {
+        match self.shell(setup::Request::EditPath { edits })? {
+            setup::Reply::PathEdited(r) => Ok(r),
+            other => bail!("unexpected reply from the host: {other:?}"),
+        }
+    }
+
     /// Ask the host's running managed shells to reload. Returns how many were asked.
     /// What the host imports from the user's own shell; `refresh` runs
     /// their shell there first (slow: off the UI thread).

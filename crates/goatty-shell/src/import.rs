@@ -1408,23 +1408,29 @@ pub fn refresh_in_background(dirs: Dirs, from: ImportFrom, ctx: Context) {
     }
 }
 
-/// Where a PATH folder imported from the user's shell came from, for the
-/// PATH page: their `.zshrc`, `.bashrc`, or PowerShell profile.
-pub fn path_origin(dirs: &Dirs) -> String {
+/// The user startup file a harvested PATH folder came from (plus whether it is
+/// a PowerShell `.ps1` file), when known.
+pub fn path_origin_file(dirs: &Dirs) -> Option<(PathBuf, bool)> {
     let record = Record::load(dirs);
-    let file = match record.harvest.as_ref().map(|h| h.source.kind) {
-        Some(Kind::Bash) => Dirs::home_dir().map(|h| tilde(&h.join(".bashrc"))),
+    match record.harvest.as_ref().map(|h| h.source.kind) {
+        Some(Kind::Bash) => Dirs::home_dir().map(|h| (h.join(".bashrc"), false)),
         Some(Kind::Zsh) => {
-            let zdotdir = record.harvest.as_ref().and_then(|h| h.zdotdir.clone()).map(PathBuf::from).or_else(Dirs::home_dir);
-            zdotdir.map(|z| tilde(&z.join(".zshrc")))
+            let zdotdir = record.harvest.as_ref().and_then(|h| h.zdotdir.clone()).map(PathBuf::from).or_else(Dirs::home_dir)?;
+            Some((zdotdir.join(".zshrc"), false))
         }
         Some(Kind::PowerShell) => Dirs::home_dir().map(|h| {
             let ps7 = h.join("Documents").join("PowerShell").join("Microsoft.PowerShell_profile.ps1");
             let ps5 = h.join("Documents").join("WindowsPowerShell").join("Microsoft.PowerShell_profile.ps1");
-            tilde(if ps7.is_file() || !ps5.is_file() { &ps7 } else { &ps5 })
+            (if ps7.is_file() || !ps5.is_file() { ps7 } else { ps5 }, true)
         }),
         None => None,
-    };
+    }
+}
+
+/// Where a PATH folder imported from the user's shell came from, for the
+/// PATH page: their `.zshrc`, `.bashrc`, or PowerShell profile.
+pub fn path_origin(dirs: &Dirs) -> String {
+    let file = path_origin_file(dirs).map(|(p, _)| tilde(&p));
     format!("{} (imported)", file.unwrap_or_else(|| "your shell's startup files".into()))
 }
 

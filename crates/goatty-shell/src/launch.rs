@@ -72,6 +72,9 @@ pub struct Launcher {
     /// Last activated generation, to skip re-rendering and re-reading every
     /// generated file on every new session when nothing changed.
     apply_cache: Arc<Mutex<Option<ApplyCache>>>,
+    /// Refreshed inherited Windows `PATH` after goatty edits the Windows
+    /// Registry, so new sessions see the change without restarting `goattyd`.
+    refreshed_windows_path: Arc<Mutex<Option<String>>>,
 }
 
 /// How [`Launcher`] knows whether a Nerd Font is installed.
@@ -101,7 +104,26 @@ impl Launcher {
     /// It imports nobody's shell setup ([`Self::from_env`] and
     /// [`Self::with_import_context`] do).
     pub fn new(dirs: Option<Dirs>, daemon_exe: Option<PathBuf>) -> Self {
-        Self { dirs, daemon_exe, import: ImportFrom::Nobody, nerd_font: NerdFont::Given(false), apply_cache: Arc::default() }
+        Self {
+            dirs,
+            daemon_exe,
+            import: ImportFrom::Nobody,
+            nerd_font: NerdFont::Given(false),
+            apply_cache: Arc::default(),
+            refreshed_windows_path: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Remember an updated Windows `PATH` after registry edits so new shells
+    /// inherit it immediately without restarting `goattyd`.
+    pub fn set_refreshed_windows_path(&self, path: String) {
+        *self.refreshed_windows_path.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path);
+    }
+
+    /// The refreshed Windows `PATH` if registry edits have been applied in this
+    /// process.
+    pub fn refreshed_windows_path(&self) -> Option<String> {
+        self.refreshed_windows_path.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Import the user's shell setup from `ctx` instead of this process's
@@ -290,6 +312,9 @@ impl Launcher {
         let mut launch = Launch { program, args, env: Vec::new(), managed: false };
         #[cfg(windows)]
         {
+            if let Some(refreshed) = self.refreshed_windows_path() {
+                launch.env.push(("PATH".into(), refreshed));
+            }
             if !(shell.managed && is_powershell(&launch.program)) {
                 return launch;
             }
@@ -420,7 +445,8 @@ impl Launcher {
                         }
                     }
                 }
-                let managed = crate::snippets::managed_path(dirs, settings);
+                let base = self.refreshed_windows_path().or_else(|| std::env::var("PATH").ok());
+                let managed = crate::snippets::managed_path_with(dirs, settings, base.as_deref());
                 env_map.insert("PATH".into(), managed.clone());
                 (managed, true)
             }
