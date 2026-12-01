@@ -926,6 +926,8 @@ impl SettingsWindow {
             || self.draft.is_some()
             || self.busy
             || self.applying
+            || self.path.has_staged()
+            || self.path.applying
             || self.plugins.follow.is_some()
             || self.plugins.batch.is_some()
             || self.plugins.is_loading()

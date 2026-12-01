@@ -739,9 +739,18 @@ impl SettingsWindow {
                 ButtonKind::Ghost,
                 ui,
                 self.act_window(cx, |v, window, cx| {
-                    // The bulk button disappears once all missing entries are staged: hand focus to Apply.
-                    focus::hand_over(&v.focus, focus::Handover::Control("path-staged-apply".into()), window, cx);
                     v.stage_remove_missing(cx);
+                    // The bulk button disappears once all missing entries are staged: hand focus
+                    // to the active Apply control (external PATH Apply, settings Apply, or the
+                    // adjacent filter chip if neither is visible).
+                    let target = if v.path.has_staged() {
+                        "path-staged-apply"
+                    } else if v.draft.is_some() && !v.applying {
+                        "apply"
+                    } else {
+                        "path-missing"
+                    };
+                    focus::hand_over(&v.focus, focus::Handover::Control(target.into()), window, cx);
                 }),
             ));
         }

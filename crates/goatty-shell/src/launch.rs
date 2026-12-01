@@ -321,7 +321,8 @@ impl Launcher {
                         }
                     }
                 }
-                let managed = crate::snippets::managed_path(dirs, settings);
+                let base = self.refreshed_windows_path().or_else(|| std::env::var("PATH").ok());
+                let managed = crate::snippets::managed_path_with(dirs, settings, base.as_deref());
                 env_map.insert("PATH".into(), managed.clone());
                 (managed, true)
             }

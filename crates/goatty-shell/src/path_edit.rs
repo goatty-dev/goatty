@@ -63,6 +63,10 @@ pub enum EditSource {
         /// to detect stale edits if the file changed before Apply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line_text: Option<String>,
+        /// SHA-256 hex digest of the file contents when discovered, so edits are
+        /// rejected if the file changed (e.g. a branch shifted to the same line).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_sha256: Option<String>,
         /// Entry came through `shell.import`: refresh the import after applying.
         #[serde(default)]
         refresh_import: bool,
@@ -407,6 +411,8 @@ pub struct FileMatch {
     pub raw: String,
     /// Exact original line text (without line ending).
     pub line_text: String,
+    /// SHA-256 hex digest of the full file text when matched.
+    pub file_sha256: String,
 }
 
 /// One edit targeting a line in a shell startup file.
@@ -415,6 +421,7 @@ pub struct FileLineEdit {
     pub line: usize,
     pub raw: String,
     pub line_text: Option<String>,
+    pub file_sha256: Option<String>,
     pub op: PathOp,
 }
 
@@ -445,29 +452,30 @@ fn scan_script_lines(text: &str, powershell: bool) -> Vec<bool> {
             }
         }
     } else {
-        let mut in_heredoc: Option<(String, bool)> = None;
+        let mut pending_heredocs: std::collections::VecDeque<(String, bool)> = std::collections::VecDeque::new();
         for line in text.lines() {
             let clean = line.trim_end_matches('\r');
-            if let Some((ref delim, strip_tabs)) = in_heredoc {
+            if let Some((delim, strip_tabs)) = pending_heredocs.front() {
                 active.push(false);
-                let candidate = if strip_tabs { clean.trim_start_matches('\t') } else { clean };
+                let candidate = if *strip_tabs { clean.trim_start_matches('\t') } else { clean };
                 if candidate == delim {
-                    in_heredoc = None;
+                    pending_heredocs.pop_front();
                 }
                 continue;
             }
             active.push(true);
-            if let Some(hd) = find_posix_heredoc_opener(clean) {
-                in_heredoc = Some(hd);
-            }
+            pending_heredocs.extend(find_posix_heredoc_openers(clean));
         }
     }
     active
 }
 
-/// Detect a POSIX here-document opener (`<<EOF`, `<<'EOF'`, `<<-EOF`, etc.) on
-/// `line` outside quotes and comments. Returns `(delimiter, strip_tabs)`.
-fn find_posix_heredoc_opener(line: &str) -> Option<(String, bool)> {
+/// Detect all POSIX here-document openers (`<<EOF`, `<<'EOF'`, `<<-EOF`,
+/// including multiple per command such as `cat <<FIRST <<SECOND`) on `line`
+/// outside quotes and comments. Returns `(delimiter, strip_tabs)` pairs in
+/// document order.
+fn find_posix_heredoc_openers(line: &str) -> Vec<(String, bool)> {
+    let mut openers = Vec::new();
     let bytes = line.as_bytes();
     let mut i = 0;
     let mut in_single = false;
@@ -520,7 +528,7 @@ fn find_posix_heredoc_opener(line: &str) -> Option<(String, bool)> {
                     j += 1;
                 }
                 if j >= bytes.len() {
-                    return None;
+                    break;
                 }
                 let delim = if bytes[j] == b'\'' || bytes[j] == b'"' {
                     let q = bytes[j];
@@ -530,9 +538,11 @@ fn find_posix_heredoc_opener(line: &str) -> Option<(String, bool)> {
                         j += 1;
                     }
                     if j >= bytes.len() {
-                        return None;
+                        break;
                     }
-                    line[start..j].to_owned()
+                    let d = line[start..j].to_owned();
+                    j += 1; // advance past closing quote
+                    d
                 } else {
                     let mut d = String::new();
                     while j < bytes.len() && !matches!(bytes[j], b' ' | b'\t' | b';' | b'&' | b'|' | b')' | b'>' | b'<') {
@@ -545,14 +555,14 @@ fn find_posix_heredoc_opener(line: &str) -> Option<(String, bool)> {
                     d
                 };
                 if !delim.is_empty() {
-                    return Some((delim, strip_tabs));
+                    openers.push((delim, strip_tabs));
                 }
                 i = j;
             }
             _ => i += 1,
         }
     }
-    None
+    openers
 }
 
 /// Find a literal PATH entry matching `target_dir` in `file` (when the file
@@ -569,6 +579,7 @@ pub fn find_in_file(file: &Path, target_dir: &str, home: Option<&Path>, powershe
 pub fn find_in_text(text: &str, target_dir: &str, home: Option<&Path>, powershell: bool) -> Option<FileMatch> {
     let want = normalize_compare(target_dir, powershell);
     let active = scan_script_lines(text, powershell);
+    let mut file_sha256: Option<String> = None;
     for (idx, line) in text.lines().enumerate() {
         if !active.get(idx).copied().unwrap_or(false) {
             continue;
@@ -576,10 +587,11 @@ pub fn find_in_text(text: &str, target_dir: &str, home: Option<&Path>, powershel
         let body = line.trim_end_matches('\r');
         let parsed = if powershell { parse_ps_path_line(body) } else { parse_unix_path_line(body) };
         let Some(p) = parsed else { continue };
-        for seg in p.entries() {
-            let Some(exp) = expand_file_segment(&seg, home, powershell) else { continue };
+        for (seg, quote) in p.entries_with_quotes() {
+            let Some(exp) = expand_file_segment(&seg, home, powershell, quote) else { continue };
             if normalize_compare(&exp, powershell) == want {
-                return Some(FileMatch { line: idx + 1, raw: seg, line_text: body.to_owned() });
+                let sha = file_sha256.get_or_insert_with(|| crate::install::sha256_hex(text.as_bytes())).clone();
+                return Some(FileMatch { line: idx + 1, raw: seg, line_text: body.to_owned(), file_sha256: sha });
             }
         }
     }
@@ -610,11 +622,17 @@ fn normalize_compare(dir: &str, windows: bool) -> String {
     }
 }
 
-/// Expand `~`, `$HOME`, `${HOME}`, `$env:USERPROFILE` in a literal segment.
-/// Returns `None` if the segment still contains an unknown variable reference.
-fn expand_file_segment(seg: &str, home: Option<&Path>, powershell: bool) -> Option<String> {
+/// Expand `~`, `$HOME`, `${HOME}`, `$env:USERPROFILE` in a literal segment
+/// according to its shell `quote` context. Returns `None` if the segment still
+/// contains an unknown expandable variable reference.
+fn expand_file_segment(seg: &str, home: Option<&Path>, powershell: bool, quote: Quote) -> Option<String> {
     if seg.is_empty() {
         return None;
+    }
+    // Single-quoted segments are literal in both POSIX/zsh and PowerShell:
+    // neither `$HOME` nor `~` expands inside `'...'`.
+    if quote == Quote::Single {
+        return Some(seg.to_owned());
     }
     let home_str = home.map(|h| h.to_string_lossy().into_owned());
     if powershell {
@@ -623,9 +641,11 @@ fn expand_file_segment(seg: &str, home: Option<&Path>, powershell: bool) -> Opti
             return None;
         }
         let expanded = if let Some(ref h) = home_str {
-            if seg == "~" {
+            if quote == Quote::None && seg == "~" {
                 h.clone()
-            } else if let Some(rest) = seg.strip_prefix("~/").or_else(|| seg.strip_prefix(r"~\")) {
+            } else if quote == Quote::None
+                && let Some(rest) = seg.strip_prefix("~/").or_else(|| seg.strip_prefix(r"~\"))
+            {
                 format!("{h}\\{rest}")
             } else if lower == "$home" {
                 h.clone()
@@ -649,7 +669,7 @@ fn expand_file_segment(seg: &str, home: Option<&Path>, powershell: bool) -> Opti
         if is_unix_path_ref(seg) {
             return None;
         }
-        let expanded = if seg == "~" || seg.starts_with("~/") {
+        let expanded = if quote == Quote::None && (seg == "~" || seg.starts_with("~/")) {
             expand(seg, home)
         } else if let Some(ref h) = home_str {
             if seg == "$HOME" || seg == "${HOME}" {
@@ -673,6 +693,14 @@ fn expand_file_segment(seg: &str, home: Option<&Path>, powershell: bool) -> Opti
 
 fn is_unix_path_ref(seg: &str) -> bool {
     matches!(seg, "$PATH" | "${PATH}" | "$path" | "${path}" | "${path[@]}" | "$^path")
+}
+
+fn is_live_unix_path_ref(seg: &str, quote: Quote) -> bool {
+    quote != Quote::Single && is_unix_path_ref(seg)
+}
+
+fn is_live_ps_path_ref(seg: &str, quote: Quote) -> bool {
+    quote != Quote::Single && seg.eq_ignore_ascii_case("$env:path")
 }
 
 /// Convert `~` / `~/rest` to `$HOME` / `$HOME/rest` for double-quoted POSIX/zsh strings.
@@ -719,16 +747,22 @@ enum ParsedLine {
 }
 
 impl ParsedLine {
-    fn entries(&self) -> Vec<String> {
+    fn entries_with_quotes(&self) -> Vec<(String, Quote)> {
         match self {
-            ParsedLine::UnixScalar { segments, .. } => segments.iter().filter(|s| !s.is_empty() && !is_unix_path_ref(s)).cloned().collect(),
-            ParsedLine::UnixArray { tokens, .. } => {
-                tokens.iter().map(|(t, _)| t).filter(|s| !s.is_empty() && !is_unix_path_ref(s)).cloned().collect()
+            ParsedLine::UnixScalar { quote, segments, .. } => {
+                segments.iter().filter(|s| !s.is_empty() && !is_live_unix_path_ref(s, *quote)).map(|s| (s.clone(), *quote)).collect()
             }
-            ParsedLine::PsPath { segments, .. } => {
-                segments.iter().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("$env:path")).cloned().collect()
+            ParsedLine::UnixArray { tokens, .. } => {
+                tokens.iter().filter(|(t, q)| !t.is_empty() && !is_live_unix_path_ref(t, *q)).cloned().collect()
+            }
+            ParsedLine::PsPath { quote, segments, .. } => {
+                segments.iter().filter(|s| !s.is_empty() && !is_live_ps_path_ref(s, *quote)).map(|s| (s.clone(), *quote)).collect()
             }
         }
+    }
+
+    fn entries(&self) -> Vec<String> {
+        self.entries_with_quotes().into_iter().map(|(s, _)| s).collect()
     }
 
     /// Apply `(raw_token, op)` edits to this parsed line.
@@ -789,9 +823,9 @@ impl ParsedLine {
                         }
                     }
                 }
-                let has_real = next.iter().any(|s| !s.is_empty() && !is_unix_path_ref(s));
+                let has_real = next.iter().any(|s| !s.is_empty() && !is_live_unix_path_ref(s, out_quote));
                 if !has_real {
-                    let preserves_existing = segments.iter().any(|s| is_unix_path_ref(s));
+                    let preserves_existing = segments.iter().any(|s| is_live_unix_path_ref(s, *quote));
                     if !preserves_existing {
                         bail!(
                             "can't remove the only folder from a PATH replacement without $PATH (deleting the line would restore inherited PATH instead; edit it instead)"
@@ -835,9 +869,9 @@ impl ParsedLine {
                         }
                     }
                 }
-                let has_real = next.iter().any(|(s, _)| !s.is_empty() && !is_unix_path_ref(s));
+                let has_real = next.iter().any(|(s, q)| !s.is_empty() && !is_live_unix_path_ref(s, *q));
                 if !has_real || (*append && next.is_empty()) {
-                    let preserves_existing = *append || tokens.iter().any(|(t, _)| is_unix_path_ref(t));
+                    let preserves_existing = *append || tokens.iter().any(|(t, q)| is_live_unix_path_ref(t, *q));
                     if !preserves_existing {
                         bail!(
                             "can't remove the only folder from a path=(…) replacement without $path (deleting the line would restore inherited PATH instead; edit it instead)"
@@ -893,9 +927,9 @@ impl ParsedLine {
                         }
                     }
                 }
-                let has_real = next.iter().any(|s| !s.is_empty() && !s.eq_ignore_ascii_case("$env:path"));
+                let has_real = next.iter().any(|s| !s.is_empty() && !is_live_ps_path_ref(s, out_quote));
                 if !has_real || (*append && next.is_empty()) {
-                    let preserves_existing = *append || segments.iter().any(|s| s.eq_ignore_ascii_case("$env:path"));
+                    let preserves_existing = *append || segments.iter().any(|s| is_live_ps_path_ref(s, *quote));
                     if !preserves_existing {
                         bail!(
                             "can't remove the only folder from a $env:PATH replacement without $env:PATH (deleting the line would restore inherited PATH instead; edit it instead)"
@@ -1001,7 +1035,7 @@ fn parse_unix_scalar_rhs(prefix: &str, rest: &str) -> Option<ParsedLine> {
         return None;
     }
     let segments: Vec<String> = inner.split(':').map(ToOwned::to_owned).collect();
-    if segments.iter().all(|s| s.is_empty() || is_unix_path_ref(s)) {
+    if segments.iter().all(|s| s.is_empty() || is_live_unix_path_ref(s, quote)) {
         return None;
     }
     Some(ParsedLine::UnixScalar { prefix: prefix.to_owned(), quote, segments, trailing: trailing.to_owned() })
@@ -1061,7 +1095,7 @@ fn parse_unix_array_rhs(prefix: &str, append: bool, rest: &str) -> Option<Parsed
     if !is_safe_trailing(trailing) {
         return None;
     }
-    if tokens.iter().all(|(t, _)| t.is_empty() || is_unix_path_ref(t)) {
+    if tokens.iter().all(|(t, q)| t.is_empty() || is_live_unix_path_ref(t, *q)) {
         return None;
     }
     Some(ParsedLine::UnixArray { prefix: prefix.to_owned(), append, tokens, trailing: trailing.to_owned() })
@@ -1115,7 +1149,7 @@ fn parse_ps_path_line(line: &str) -> Option<ParsedLine> {
     }
     let leading_semi = append && inner.starts_with(';');
     let segments: Vec<String> = inner.split(';').filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect();
-    if segments.iter().all(|s| s.eq_ignore_ascii_case("$env:path")) {
+    if segments.iter().all(|s| is_live_ps_path_ref(s, quote)) {
         return None;
     }
     Some(ParsedLine::PsPath { prefix, append, quote, leading_semi, segments, trailing: trailing.to_owned() })
@@ -1127,6 +1161,16 @@ fn parse_ps_path_line(line: &str) -> Option<ParsedLine> {
 ///
 /// Returns `(new_text, applied_count)`.
 pub fn apply_file_text_edits(text: &str, edits: &[FileLineEdit], powershell: bool) -> Result<(String, usize)> {
+    if edits.iter().any(|e| e.file_sha256.is_some()) {
+        let actual_sha = crate::install::sha256_hex(text.as_bytes());
+        for edit in edits {
+            if let Some(expected) = &edit.file_sha256
+                && !actual_sha.eq_ignore_ascii_case(expected)
+            {
+                bail!("file changed since PATH was last checked (click Check again and retry)");
+            }
+        }
+    }
     let raw_lines: Vec<&str> = text.split_inclusive('\n').collect();
     let active = scan_script_lines(text, powershell);
     let mut by_line: std::collections::BTreeMap<usize, Vec<(String, PathOp)>> = std::collections::BTreeMap::new();
@@ -1301,7 +1345,7 @@ pub fn apply_edits(dirs: &Dirs, edits: &[PathEdit], daemon_exe: Option<&Path>, c
             EditSource::WindowsUser { raw, index } => {
                 win_user_ops.push((WindowsRegistryOp { index: *index, raw: raw.clone(), op: edit.op.clone() }, edit.clone()));
             }
-            EditSource::File { path, shown, line, raw, line_text, refresh_import } => {
+            EditSource::File { path, shown, line, raw, line_text, file_sha256, refresh_import } => {
                 let entry = file_ops.entry(path.clone()).or_insert_with(|| FileEditBatch {
                     shown: shown.clone(),
                     refresh_import: false,
@@ -1309,7 +1353,13 @@ pub fn apply_edits(dirs: &Dirs, edits: &[PathEdit], daemon_exe: Option<&Path>, c
                     originals: Vec::new(),
                 });
                 entry.refresh_import |= *refresh_import;
-                entry.ops.push(FileLineEdit { line: *line, raw: raw.clone(), line_text: line_text.clone(), op: edit.op.clone() });
+                entry.ops.push(FileLineEdit {
+                    line: *line,
+                    raw: raw.clone(),
+                    line_text: line_text.clone(),
+                    file_sha256: file_sha256.clone(),
+                    op: edit.op.clone(),
+                });
                 entry.originals.push(edit.clone());
             }
         }
@@ -1431,28 +1481,63 @@ pub fn verify_plan_sha256(bytes: &[u8], expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+struct UserRebaseOutcome {
+    result: Result<(Vec<String>, bool, usize)>,
+    live_entries: Vec<String>,
+    live_expand: bool,
+}
+
+/// Rebase staged Windows User PATH edits against a live HKCU snapshot read
+/// after waiting for UAC elevation.
+///
+/// Always carries `live_entries` / `live_expand` so even when rebasing fails
+/// (e.g. a concurrent installer removed a targeted entry), the caller still
+/// refreshes the daemon's PATH from the live HKCU snapshot rather than the
+/// stale pre-UAC snapshot.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn rebase_user_path_after_elevation(live_entries: &[String], live_expand: bool, user_ops: &[WindowsRegistryOp]) -> UserRebaseOutcome {
+    let result = (|| {
+        let (rebased, cnt, untouched) = apply_windows_list_ops_inner(live_entries, user_ops, true)?;
+        let expand = choose_registry_expand_sz(live_expand, &untouched, user_ops)?;
+        Ok((rebased, expand, cnt))
+    })();
+    UserRebaseOutcome { result, live_entries: live_entries.to_vec(), live_expand }
+}
+
+/// If a previously timed-out Windows elevated System PATH helper is still
+/// running, returns an error blocking concurrent retries; once it has exited,
+/// cleans up its temp plan, broadcasts `WM_SETTINGCHANGE`, and returns a
+/// refreshed Windows `PATH` if it succeeded.
+pub fn reconcile_pending_windows_elevation(current_inherited_path: &str) -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        win::reconcile_pending_elevation(current_inherited_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = current_inherited_path;
+        Ok(None)
+    }
+}
+
 /// Entry point for the hidden `apply-system-path --plan … --result … --sha256 …`
 /// CLI subcommand on Windows (invoked via `ShellExecuteExW("runas")`).
 pub fn run_elevated_plan(plan_path: &Path, result_path: &Path, expected_sha256: &str) -> Result<()> {
     #[cfg(windows)]
     {
         use std::io::Write as _;
-        // Atomically create the result file with `create_new(true)` BEFORE
-        // touching HKLM so we never follow or truncate a pre-existing file or
-        // symlink at `result_path`, and we retain an open handle for the write.
-        let mut result_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(result_path)
-            .with_context(|| format!("create fresh elevated result file {}", result_path.display()))?;
+        // Open and validate the launcher-owned named pipe BEFORE touching HKLM
+        // so `--result` can never create, follow, or truncate any file or symlink.
+        let mut pipe = win::open_elevated_result_pipe(result_path)?;
         let outcome = win::execute_elevated_plan(plan_path, expected_sha256);
         let res = match &outcome {
             Ok(applied) => ElevatedResult { ok: true, applied: *applied, sha256: expected_sha256.trim().to_owned(), error: None },
             Err(e) => ElevatedResult { ok: false, applied: 0, sha256: expected_sha256.trim().to_owned(), error: Some(format!("{e:#}")) },
         };
         let json = serde_json::to_vec(&res).context("serialize elevated PATH result")?;
-        result_file.write_all(&json).with_context(|| format!("write elevated result {}", result_path.display()))?;
-        result_file.sync_all().with_context(|| format!("sync elevated result {}", result_path.display()))?;
+        pipe.write_all(&json).with_context(|| format!("write elevated result to {}", result_path.display()))?;
+        pipe.flush().with_context(|| format!("flush elevated result to {}", result_path.display()))?;
         outcome.map(|_| ())
     }
     #[cfg(not(windows))]
@@ -1482,31 +1567,42 @@ mod win {
     use std::ffi::OsStr;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use anyhow::{Context, Result, bail};
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE,
-        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_MORE_DATA,
+        ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_TYPE_PIPE, GetFileType, PIPE_ACCESS_INBOUND, ReadFile,
+    };
     use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
         RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
+        CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessId, OpenProcessToken, ResetEvent,
+        WaitForMultipleObjects, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SW_HIDE, SendMessageTimeoutW, WM_SETTINGCHANGE};
 
     use super::{
         ElevatedPlan, ElevatedResult, PathEdit, WindowsRegistryOp, WindowsSnapshot, apply_windows_list_ops_inner,
-        choose_registry_expand_sz, join_windows_path, merge_refreshed_windows_path, split_windows_path, unique_seq, verify_plan_sha256,
-        write_backup,
+        choose_registry_expand_sz, join_windows_path, merge_refreshed_windows_path, rebase_user_path_after_elevation, split_windows_path,
+        unique_seq, verify_plan_sha256, write_backup,
     };
     use crate::dirs::Dirs;
     use crate::setup::tilde;
@@ -1514,6 +1610,7 @@ mod win {
     const SYSTEM_ENV_SUBKEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
     const USER_ENV_SUBKEY: &str = "Environment";
     const ELEVATED_WAIT_MS: u32 = 60_000;
+    const MAX_RESULT_BYTES: usize = 64 * 1024;
 
     #[derive(Clone, Copy)]
     enum Scope {
@@ -1549,7 +1646,9 @@ mod win {
         }
     }
 
-    struct OwnedHandle(HANDLE);
+    pub(super) struct OwnedHandle(pub(super) HANDLE);
+    // SAFETY: Win32 kernel handles are process-wide and safe to send across threads.
+    unsafe impl Send for OwnedHandle {}
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
@@ -1597,6 +1696,7 @@ mod win {
         if value_type == REG_EXPAND_SZ { expand_env(raw) } else { raw.to_owned() }
     }
 
+    #[derive(Clone)]
     struct RegPathValue {
         entries: Vec<String>,
         value_type: REG_VALUE_TYPE,
@@ -1770,12 +1870,323 @@ mod win {
         out
     }
 
+    /// Launcher-owned single-instance inbound named pipe used to receive an
+    /// authenticated [`ElevatedResult`] from the UAC-launched helper process.
+    pub(super) struct ElevationPipeServer {
+        pub(super) pipe: OwnedHandle,
+        pub(super) name: String,
+    }
+
+    impl ElevationPipeServer {
+        pub(super) fn create_unique() -> Result<Self> {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let name = format!(r"\\.\pipe\goatty-path-{}-{}-{}", std::process::id(), unique_seq(), now.as_nanos());
+            let wide = wide_nul(&name);
+            // SAFETY: `wide` is NUL-terminated UTF-16; `FILE_FLAG_FIRST_PIPE_INSTANCE`
+            // guarantees no pre-existing pipe with this name can be hijacked, and
+            // `nMaxInstances = 1` prevents any second server instance.
+            let handle = unsafe {
+                CreateNamedPipeW(
+                    wide.as_ptr(),
+                    PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                    1,
+                    0,
+                    MAX_RESULT_BYTES as u32,
+                    0,
+                    null(),
+                )
+            };
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error()).with_context(|| format!("create named pipe {name}"));
+            }
+            Ok(Self { pipe: OwnedHandle(handle), name })
+        }
+    }
+
+    /// Open and verify the launcher's result pipe from inside the elevated helper.
+    pub(super) fn open_elevated_result_pipe(result_path: &Path) -> Result<std::fs::File> {
+        let path_str = result_path.to_string_lossy();
+        if !path_str.starts_with(r"\\.\pipe\") {
+            bail!("refusing to write elevated result to non-pipe target {}", result_path.display());
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let file = loop {
+            match std::fs::OpenOptions::new().write(true).open(result_path) {
+                Ok(f) => break f,
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => return Err(e).with_context(|| format!("open elevated result pipe {}", result_path.display())),
+            }
+        };
+        let raw = file.as_raw_handle() as HANDLE;
+        // SAFETY: `raw` is a valid open file handle owned by `file`.
+        let file_type = unsafe { GetFileType(raw) };
+        if file_type != FILE_TYPE_PIPE {
+            bail!("elevated result target {} is not a named pipe", result_path.display());
+        }
+        Ok(file)
+    }
+
+    #[derive(Debug)]
+    pub(super) enum WaitPipeOutcome {
+        Completed { exit_code: u32, result: Option<ElevatedResult> },
+        StillRunning,
+    }
+
+    fn remaining_ms(deadline: Instant) -> u32 {
+        deadline.saturating_duration_since(Instant::now()).as_millis().min(u128::from(u32::MAX - 1)) as u32
+    }
+
+    fn cancel_overlapped_and_drain(pipe: HANDLE, ov: &OVERLAPPED) {
+        // SAFETY: `pipe` is a valid overlapped handle and `ov` is still live on the caller's stack.
+        unsafe {
+            CancelIoEx(pipe, ov);
+            let mut transferred: u32 = 0;
+            let _ = GetOverlappedResult(pipe, ov, &mut transferred, 1);
+        }
+    }
+
+    /// Wait for the exact `expected_pid` process to connect to `pipe`, write an
+    /// [`ElevatedResult`] matching `expected_sha256`, and exit. Any other client
+    /// PID is disconnected and ignored. Never reports success before `proc_handle`
+    /// has actually exited.
+    pub(super) fn wait_for_helper_pipe(
+        pipe: HANDLE,
+        proc_handle: HANDLE,
+        expected_pid: u32,
+        expected_sha256: &str,
+        timeout_ms: u32,
+    ) -> Result<WaitPipeOutcome> {
+        // SAFETY: creating an unnamed manual-reset Win32 event object.
+        let ev_raw = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if ev_raw.is_null() {
+            return Err(io::Error::last_os_error()).context("create event for elevated helper pipe");
+        }
+        let event = OwnedHandle(ev_raw);
+        let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let wait_handles = [event.0, proc_handle];
+        let mut verified_result: Option<ElevatedResult> = None;
+
+        'connect: loop {
+            // SAFETY: `event.0` is a valid manual-reset event.
+            unsafe {
+                ResetEvent(event.0);
+            }
+            let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+            // SAFETY: `pipe` is a valid overlapped named pipe and `ov` remains live
+            // until the overlapped operation completes or is cancelled and drained.
+            let conn = unsafe { ConnectNamedPipe(pipe, &mut ov) };
+            if conn == 0 {
+                let err = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+                if err == ERROR_PIPE_CONNECTED {
+                    // Already connected before `ConnectNamedPipe` was called.
+                } else if err == ERROR_IO_PENDING {
+                    let rem = remaining_ms(deadline);
+                    // SAFETY: `wait_handles` contains two valid waitable handles.
+                    let w = unsafe { WaitForMultipleObjects(2, wait_handles.as_ptr(), 0, rem) };
+                    if w == WAIT_OBJECT_0 {
+                        let mut transferred: u32 = 0;
+                        // SAFETY: `event.0` signaled completion of `ov`.
+                        let ok = unsafe { GetOverlappedResult(pipe, &ov, &mut transferred, 0) };
+                        if ok == 0 {
+                            let ov_err = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+                            if ov_err != ERROR_PIPE_CONNECTED {
+                                return Err(io::Error::from_raw_os_error(ov_err as i32)).context("connect elevated result pipe");
+                            }
+                        }
+                    } else if w == WAIT_OBJECT_0 + 1 {
+                        cancel_overlapped_and_drain(pipe, &ov);
+                        let mut exit_code: u32 = 1;
+                        // SAFETY: `proc_handle` has exited; reading its exit code.
+                        unsafe {
+                            GetExitCodeProcess(proc_handle, &mut exit_code);
+                        }
+                        return Ok(WaitPipeOutcome::Completed { exit_code, result: None });
+                    } else {
+                        cancel_overlapped_and_drain(pipe, &ov);
+                        return Ok(WaitPipeOutcome::StillRunning);
+                    }
+                } else {
+                    return Err(io::Error::from_raw_os_error(err as i32)).context("wait for elevated helper connection");
+                }
+            }
+
+            let mut client_pid: u32 = 0;
+            // SAFETY: `pipe` has a connected client; querying its kernel-authenticated PID.
+            let got_pid = unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) };
+            if got_pid == 0 || client_pid != expected_pid {
+                // Reject any client other than the exact UAC-launched helper process.
+                // SAFETY: `pipe` is a valid connected named pipe handle.
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                }
+                if Instant::now() >= deadline {
+                    return Ok(WaitPipeOutcome::StillRunning);
+                }
+                continue 'connect;
+            }
+
+            // Authenticated client (`client_pid == expected_pid`): read the result JSON.
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                if buf.len() >= MAX_RESULT_BYTES {
+                    break;
+                }
+                // SAFETY: `event.0` is a valid manual-reset event.
+                unsafe {
+                    ResetEvent(event.0);
+                }
+                let mut read_ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+                let mut n_read: u32 = 0;
+                let max_chunk = chunk.len().min(MAX_RESULT_BYTES - buf.len()) as u32;
+                // SAFETY: `pipe` is valid, `chunk` has at least `max_chunk` bytes, and
+                // `read_ov` + `chunk` remain live until completion or cancellation.
+                let ok = unsafe { ReadFile(pipe, chunk.as_mut_ptr(), max_chunk, &mut n_read, &mut read_ov) };
+                if ok != 0 {
+                    if n_read == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n_read as usize]);
+                } else {
+                    let err = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+                    if err == ERROR_BROKEN_PIPE {
+                        break;
+                    } else if err == ERROR_IO_PENDING {
+                        let rem = remaining_ms(deadline);
+                        // SAFETY: `wait_handles` contains two valid waitable handles.
+                        let w = unsafe { WaitForMultipleObjects(2, wait_handles.as_ptr(), 0, rem) };
+                        if w == WAIT_OBJECT_0 {
+                            let mut transferred: u32 = 0;
+                            // SAFETY: `event.0` signaled completion of `read_ov`.
+                            let got = unsafe { GetOverlappedResult(pipe, &read_ov, &mut transferred, 0) };
+                            if got != 0 {
+                                if transferred == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&chunk[..transferred as usize]);
+                            } else {
+                                break;
+                            }
+                        } else if w == WAIT_OBJECT_0 + 1 {
+                            // Process exited while a read was pending: cancel and drain any final bytes.
+                            // SAFETY: `pipe`, `read_ov`, and `chunk` are valid and live.
+                            let mut transferred: u32 = 0;
+                            let got = unsafe {
+                                CancelIoEx(pipe, &read_ov);
+                                GetOverlappedResult(pipe, &read_ov, &mut transferred, 1)
+                            };
+                            if got != 0 && transferred > 0 {
+                                buf.extend_from_slice(&chunk[..transferred as usize]);
+                                continue;
+                            }
+                            break;
+                        } else {
+                            cancel_overlapped_and_drain(pipe, &read_ov);
+                            // Keep the pipe connected in `PendingElevation` so a still-running
+                            // helper can still write its result and exit cleanly.
+                            return Ok(WaitPipeOutcome::StillRunning);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            // SAFETY: `pipe` is a valid connected named pipe handle.
+            unsafe {
+                DisconnectNamedPipe(pipe);
+            }
+            if let Ok(res) = serde_json::from_slice::<ElevatedResult>(&buf)
+                && res.sha256.eq_ignore_ascii_case(expected_sha256)
+            {
+                verified_result = Some(res);
+            }
+            break 'connect;
+        }
+
+        // Always confirm the elevated helper process itself has exited before
+        // accepting its result as completed.
+        let rem = remaining_ms(deadline);
+        // SAFETY: `proc_handle` is a valid process handle.
+        let wait = unsafe { WaitForSingleObject(proc_handle, rem) };
+        if wait != WAIT_OBJECT_0 {
+            return Ok(WaitPipeOutcome::StillRunning);
+        }
+        let mut exit_code: u32 = 1;
+        // SAFETY: `proc_handle` has exited; reading its exit code.
+        unsafe {
+            GetExitCodeProcess(proc_handle, &mut exit_code);
+        }
+        Ok(WaitPipeOutcome::Completed { exit_code, result: verified_result })
+    }
+
+    struct PendingElevation {
+        proc_handle: OwnedHandle,
+        _pipe: OwnedHandle,
+        plan_path: PathBuf,
+        sys_before: RegPathValue,
+        user_before: RegPathValue,
+    }
+
+    static PENDING_ELEVATION: Mutex<Option<PendingElevation>> = Mutex::new(None);
+
+    pub(super) fn reconcile_pending_elevation(current_inherited_path: &str) -> Result<Option<String>> {
+        let mut guard = PENDING_ELEVATION.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pending) = guard.as_ref() else {
+            return Ok(None);
+        };
+        // SAFETY: `pending.proc_handle.0` is a valid owned process handle.
+        let status = unsafe { WaitForSingleObject(pending.proc_handle.0, 0) };
+        if status == WAIT_TIMEOUT {
+            bail!("a previous Windows system PATH update is still finishing; wait a moment and click Check again before retrying");
+        }
+        let finished = guard.take().expect("checked above");
+        drop(guard);
+
+        let mut exit_code: u32 = 1;
+        // SAFETY: `finished.proc_handle.0` has exited; reading its exit code.
+        unsafe {
+            GetExitCodeProcess(finished.proc_handle.0, &mut exit_code);
+        }
+        let _ = std::fs::remove_file(&finished.plan_path);
+
+        if exit_code == 0 {
+            broadcast_env_change();
+            if let (Ok(sys_now), Ok(user_now)) = (read_registry_path(Scope::System), read_registry_path(Scope::User)) {
+                let old_expanded: Vec<String> = finished
+                    .sys_before
+                    .entries
+                    .iter()
+                    .map(|e| expand_for_type(e, finished.sys_before.value_type))
+                    .chain(finished.user_before.entries.iter().map(|e| expand_for_type(e, finished.user_before.value_type)))
+                    .collect();
+                let new_expanded: Vec<String> = sys_now
+                    .entries
+                    .iter()
+                    .map(|e| expand_for_type(e, sys_now.value_type))
+                    .chain(user_now.entries.iter().map(|e| expand_for_type(e, user_now.value_type)))
+                    .collect();
+                return Ok(Some(merge_refreshed_windows_path(current_inherited_path, &old_expanded, &new_expanded)));
+            }
+        }
+        Ok(None)
+    }
+
     enum ElevationOutcome {
         Applied(usize),
         Cancelled,
     }
 
-    fn apply_system_path_elevated(dirs: &Dirs, ops: &[WindowsRegistryOp], helper_exe: &Path) -> Result<ElevationOutcome> {
+    fn apply_system_path_elevated(
+        dirs: &Dirs,
+        ops: &[WindowsRegistryOp],
+        helper_exe: &Path,
+        sys_before: &RegPathValue,
+        user_before: &RegPathValue,
+    ) -> Result<ElevationOutcome> {
         if !is_interactive_session() {
             bail!(
                 "Can't ask for administrator permission in a non-interactive session. Edit Windows system PATH from a local desktop session, or run goattyd as administrator."
@@ -1785,22 +2196,20 @@ mod win {
         std::fs::create_dir_all(&tmp_dir).with_context(|| format!("create {}", tmp_dir.display()))?;
         let tag = format!("{}-{}", std::process::id(), unique_seq());
         let plan_path = tmp_dir.join(format!(".system-path-plan-{tag}.json"));
-        let result_path = tmp_dir.join(format!(".system-path-result-{tag}.json"));
+        let pipe_server = ElevationPipeServer::create_unique()?;
 
         struct Cleanup<'a> {
             plan: &'a Path,
-            result: &'a Path,
             keep: bool,
         }
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
                 if !self.keep {
                     let _ = std::fs::remove_file(self.plan);
-                    let _ = std::fs::remove_file(self.result);
                 }
             }
         }
-        let mut cleanup = Cleanup { plan: &plan_path, result: &result_path, keep: false };
+        let mut cleanup = Cleanup { plan: &plan_path, keep: false };
 
         let plan_json = serde_json::to_vec(&ElevatedPlan { ops: ops.to_vec() })?;
         let plan_sha256 = crate::install::sha256_hex(&plan_json);
@@ -1811,7 +2220,7 @@ mod win {
         let params_str = format!(
             "apply-system-path --plan {} --result {} --sha256 {}",
             quote_win_arg(&plan_path.to_string_lossy()),
-            quote_win_arg(&result_path.to_string_lossy()),
+            quote_win_arg(&pipe_server.name),
             plan_sha256,
         );
         let params = wide_nul(&params_str);
@@ -1839,49 +2248,39 @@ mod win {
             bail!("elevated helper process didn't return a handle");
         }
         let proc_handle = OwnedHandle(sei.hProcess);
-
-        let read_verified_result = |path: &Path, expected_sha: &str| -> Option<ElevatedResult> {
-            let meta = std::fs::symlink_metadata(path).ok()?;
-            if !meta.file_type().is_file() {
-                return None;
-            }
-            let bytes = std::fs::read(path).ok()?;
-            let res: ElevatedResult = serde_json::from_slice(&bytes).ok()?;
-            res.sha256.eq_ignore_ascii_case(expected_sha).then_some(res)
-        };
-
         // SAFETY: `proc_handle.0` is a valid process handle from `ShellExecuteExW`.
-        let wait = unsafe { WaitForSingleObject(proc_handle.0, ELEVATED_WAIT_MS) };
-        if wait != WAIT_OBJECT_0 {
-            // Check if the helper wrote a verified result right at the timeout boundary.
-            if let Some(res) = read_verified_result(&result_path, &plan_sha256) {
-                if res.ok {
-                    return Ok(ElevationOutcome::Applied(res.applied));
-                }
-                bail!("{}", res.error.unwrap_or_else(|| "elevated helper failed".into()));
-            }
-            // Keep the plan/result files intact so a still-running helper isn't raced.
-            cleanup.keep = true;
-            bail!(
-                "timed out waiting for the administrator helper to finish updating Windows system PATH; wait a moment and click Check again before retrying"
-            );
-        }
-        let mut exit_code: u32 = 1;
-        // SAFETY: `proc_handle.0` has exited; reading its exit code.
-        unsafe {
-            GetExitCodeProcess(proc_handle.0, &mut exit_code);
-        }
+        let helper_pid = unsafe { GetProcessId(proc_handle.0) };
 
-        if let Some(res) = read_verified_result(&result_path, &plan_sha256) {
-            if exit_code == 0 && res.ok {
-                return Ok(ElevationOutcome::Applied(res.applied));
+        match wait_for_helper_pipe(pipe_server.pipe.0, proc_handle.0, helper_pid, &plan_sha256, ELEVATED_WAIT_MS)? {
+            WaitPipeOutcome::StillRunning => {
+                // Retain ownership of the running helper and plan file so we block
+                // concurrent retries and reconcile any late commit on the next check.
+                cleanup.keep = true;
+                let mut guard = PENDING_ELEVATION.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(PendingElevation {
+                    proc_handle,
+                    _pipe: pipe_server.pipe,
+                    plan_path: plan_path.clone(),
+                    sys_before: sys_before.clone(),
+                    user_before: user_before.clone(),
+                });
+                bail!(
+                    "timed out waiting for the administrator helper to finish updating Windows system PATH; wait a moment and click Check again before retrying"
+                );
             }
-            bail!("{}", res.error.unwrap_or_else(|| format!("elevated helper exited with status {exit_code}")));
-        }
-        if exit_code == 0 {
-            bail!("elevated helper exited without writing a verified result file")
-        } else {
-            bail!("failed to update Windows system PATH (exit status {exit_code})")
+            WaitPipeOutcome::Completed { exit_code, result } => {
+                if let Some(res) = result {
+                    if exit_code == 0 && res.ok {
+                        return Ok(ElevationOutcome::Applied(res.applied));
+                    }
+                    bail!("{}", res.error.unwrap_or_else(|| format!("elevated helper exited with status {exit_code}")));
+                }
+                if exit_code == 0 {
+                    bail!("elevated helper exited without writing an authenticated result")
+                } else {
+                    bail!("failed to update Windows system PATH (exit status {exit_code})")
+                }
+            }
         }
     }
 
@@ -1909,6 +2308,7 @@ mod win {
         daemon_exe: Option<&Path>,
         current_inherited_path: &str,
     ) -> Result<RegistryApplyOutcome> {
+        let _ = reconcile_pending_elevation(current_inherited_path)?;
         let sys_ops: Vec<WindowsRegistryOp> = sys_pairs.iter().map(|(o, _)| o.clone()).collect();
         let user_ops: Vec<WindowsRegistryOp> = user_pairs.iter().map(|(o, _)| o.clone()).collect();
 
@@ -1995,7 +2395,7 @@ mod win {
                         .or_else(|| std::env::current_exe().ok())
                         .context("couldn't locate goatty binary for elevation")?;
                     waited_for_elevation = true;
-                    match apply_system_path_elevated(dirs, &sys_ops, &helper)? {
+                    match apply_system_path_elevated(dirs, &sys_ops, &helper, &sys_before, &user_before)? {
                         ElevationOutcome::Cancelled => {
                             let _ = std::fs::remove_file(&bak_path);
                             outcome.backups.clear();
@@ -2019,16 +2419,30 @@ mod win {
         }
 
         // 2. User PATH (no elevation needed). If we waited for UAC, re-read
-        //    live User PATH and rebase operations so concurrent installer
-        //    additions aren't overwritten.
+        //    live User PATH right away so both rebasing and the refreshed PATH
+        //    always reflect concurrent installer changes — even on rebase error.
         let mut final_user_entries = user_before.entries.clone();
         let mut final_user_type = user_before.value_type;
+        let live_after_elevation = if waited_for_elevation {
+            match read_registry_path(Scope::User) {
+                Ok(live) => {
+                    final_user_entries = live.entries.clone();
+                    final_user_type = live.value_type;
+                    Some(Ok(live))
+                }
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            None
+        };
         if !user_ops.is_empty() {
             let user_write_res: Result<(Vec<String>, REG_VALUE_TYPE, usize)> = (|| {
-                let (live_user, entries_to_write, count, reg_type) = if waited_for_elevation {
-                    let live = read_registry_path(Scope::User)?;
-                    let (rebased, cnt, untouched) = apply_windows_list_ops_inner(&live.entries, &user_ops, true)?;
-                    let expand = choose_registry_expand_sz(live.value_type == REG_EXPAND_SZ, &untouched, &user_ops)?;
+                let (live_user, entries_to_write, count, reg_type) = if let Some(live_res) = live_after_elevation {
+                    let live = live_res?;
+                    let rebased = rebase_user_path_after_elevation(&live.entries, live.value_type == REG_EXPAND_SZ, &user_ops);
+                    final_user_entries = rebased.live_entries;
+                    final_user_type = if rebased.live_expand { REG_EXPAND_SZ } else { REG_SZ };
+                    let (rebased, expand, cnt) = rebased.result?;
                     if live.raw_string != user_before.raw_string || live.value_type != user_before.value_type {
                         let extra_bak = serde_json::to_vec_pretty(&serde_json::json!({
                             "user_path": live.raw_string,
@@ -2041,16 +2455,7 @@ mod win {
                     (live, rebased, cnt, rt)
                 } else {
                     let rt = if user_expand_initial { REG_EXPAND_SZ } else { REG_SZ };
-                    (
-                        RegPathValue {
-                            entries: user_before.entries.clone(),
-                            value_type: user_before.value_type,
-                            raw_string: user_before.raw_string.clone(),
-                        },
-                        user_after_initial,
-                        user_count_initial,
-                        rt,
-                    )
+                    (user_before.clone(), user_after_initial, user_count_initial, rt)
                 };
                 if count > 0 && entries_to_write != live_user.entries {
                     match write_registry_path(Scope::User, &entries_to_write, reg_type)? {
@@ -2189,6 +2594,7 @@ mod tests {
             line: 1,
             raw: "$HOME/bin".into(),
             line_text: None,
+            file_sha256: None,
             refresh_import: false,
         };
         assert_eq!(validate_edit_value(&unix_file, "$HOME/.local/bin", false), None);
@@ -2225,9 +2631,16 @@ mod tests {
                     line: 2,
                     raw: "/opt/old/bin".into(),
                     line_text: Some(m2.line_text),
+                    file_sha256: Some(m2.file_sha256),
                     op: PathOp::Replace { new_raw: "/opt/new/bin".into() },
                 },
-                FileLineEdit { line: 3, raw: "/dead/only".into(), line_text: Some(m3.line_text), op: PathOp::Remove },
+                FileLineEdit {
+                    line: 3,
+                    raw: "/dead/only".into(),
+                    line_text: Some(m3.line_text),
+                    file_sha256: Some(m3.file_sha256),
+                    op: PathOp::Remove,
+                },
             ],
             false,
         )
@@ -2247,7 +2660,13 @@ mod tests {
         let zsh = "export PATH=\"/opt/old:$PATH\"\n";
         let (updated, _) = apply_file_text_edits(
             zsh,
-            &[FileLineEdit { line: 1, raw: "/opt/old".into(), line_text: None, op: PathOp::Replace { new_raw: "~/bin".into() } }],
+            &[FileLineEdit {
+                line: 1,
+                raw: "/opt/old".into(),
+                line_text: None,
+                file_sha256: None,
+                op: PathOp::Replace { new_raw: "~/bin".into() },
+            }],
             false,
         )
         .unwrap();
@@ -2256,7 +2675,13 @@ mod tests {
         let ps = "$env:PATH = \"C:\\Old;$env:PATH\"\r\n";
         let (updated_ps, _) = apply_file_text_edits(
             ps,
-            &[FileLineEdit { line: 1, raw: r"C:\Old".into(), line_text: None, op: PathOp::Replace { new_raw: r"~\bin".into() } }],
+            &[FileLineEdit {
+                line: 1,
+                raw: r"C:\Old".into(),
+                line_text: None,
+                file_sha256: None,
+                op: PathOp::Replace { new_raw: r"~\bin".into() },
+            }],
             true,
         )
         .unwrap();
@@ -2269,7 +2694,13 @@ mod tests {
         assert!(
             apply_file_text_edits(
                 zsh,
-                &[FileLineEdit { line: 1, raw: "/opt/old".into(), line_text: None, op: PathOp::Replace { new_raw: "$HOME/new".into() } }],
+                &[FileLineEdit {
+                    line: 1,
+                    raw: "/opt/old".into(),
+                    line_text: None,
+                    file_sha256: None,
+                    op: PathOp::Replace { new_raw: "$HOME/new".into() },
+                }],
                 false,
             )
             .is_err()
@@ -2277,7 +2708,13 @@ mod tests {
         // Plain absolute replacement keeps single quotes intact.
         let (ok, _) = apply_file_text_edits(
             zsh,
-            &[FileLineEdit { line: 1, raw: "/opt/old".into(), line_text: None, op: PathOp::Replace { new_raw: "/opt/new".into() } }],
+            &[FileLineEdit {
+                line: 1,
+                raw: "/opt/old".into(),
+                line_text: None,
+                file_sha256: None,
+                op: PathOp::Replace { new_raw: "/opt/new".into() },
+            }],
             false,
         )
         .unwrap();
@@ -2287,7 +2724,13 @@ mod tests {
         assert!(
             apply_file_text_edits(
                 ps,
-                &[FileLineEdit { line: 1, raw: r"C:\Old".into(), line_text: None, op: PathOp::Replace { new_raw: r"$HOME\bin".into() } }],
+                &[FileLineEdit {
+                    line: 1,
+                    raw: r"C:\Old".into(),
+                    line_text: None,
+                    file_sha256: None,
+                    op: PathOp::Replace { new_raw: r"$HOME\bin".into() },
+                }],
                 true,
             )
             .is_err()
@@ -2300,6 +2743,11 @@ mod tests {
         let m = find_in_text(zsh, "/opt/tool", None, false).unwrap();
         assert_eq!(m.line, 4, "must skip line inside heredoc");
 
+        // Multiple here-documents on one command line must all be skipped.
+        let multi_hd = "cat <<FIRST <<SECOND\nignored\nFIRST\nexport PATH=\"/opt/tool:$PATH\"\nSECOND\nexport PATH=\"/opt/tool:$PATH\"\n";
+        let mh = find_in_text(multi_hd, "/opt/tool", None, false).unwrap();
+        assert_eq!(mh.line, 6, "must skip line inside second chained heredoc");
+
         // Multi-byte UTF-8 where byte 9 splits `é` must not panic.
         let ps = "Write-Éé 'hello'\n@\"\n$env:PATH = \"C:\\Tool;$env:PATH\"\n\"@\n$env:PATH = \"C:\\Tool;$env:PATH\"\n";
         let pm = find_in_text(ps, r"C:\Tool", None, true).unwrap();
@@ -2307,7 +2755,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_line_edit_is_rejected_instead_of_editing_another_branch() {
+    fn stale_line_and_shifted_branch_edits_are_rejected() {
         let text = "if true; then\n  export PATH=\"/opt/other:$PATH\"\nelse\n  export PATH=\"/opt/tool:$PATH\"\nfi\n";
         // Claiming line 2 originally held `/opt/tool` must fail instead of touching line 4.
         let err = apply_file_text_edits(
@@ -2316,11 +2764,75 @@ mod tests {
                 line: 2,
                 raw: "/opt/tool".into(),
                 line_text: Some("  export PATH=\"/opt/tool:$PATH\"".into()),
+                file_sha256: None,
                 op: PathOp::Remove,
             }],
             false,
         );
         assert!(err.is_err());
+
+        // Identical assignment moving onto line 2 from a different branch must be
+        // rejected via `file_sha256`, while an unchanged file succeeds.
+        let before = "if [ \"$mode\" = a ]; then\n  export PATH=\"/opt/tool:$PATH\"\nelse\n  export PATH=\"/opt/tool:$PATH\"\nfi\n";
+        let after = "if [ \"$mode\" != a ]; then\n  export PATH=\"/opt/tool:$PATH\"\nfi\n";
+        let m = find_in_text(before, "/opt/tool", None, false).unwrap();
+        assert_eq!(m.line, 2);
+        let edit =
+            FileLineEdit { line: m.line, raw: m.raw, line_text: Some(m.line_text), file_sha256: Some(m.file_sha256), op: PathOp::Remove };
+        assert!(apply_file_text_edits(after, std::slice::from_ref(&edit), false).is_err());
+        let (unchanged_updated, count) = apply_file_text_edits(before, &[edit], false).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(unchanged_updated, "if [ \"$mode\" = a ]; then\nelse\n  export PATH=\"/opt/tool:$PATH\"\nfi\n");
+    }
+
+    #[test]
+    fn quote_style_is_respected_for_matching_and_single_quoted_path_refs() {
+        let home = Path::new("/home/u");
+        let text = "export PATH='$HOME/bin'\nexport PATH=\"$HOME/bin:$PATH\"\n";
+        let m = find_in_text(text, "/home/u/bin", Some(home), false).unwrap();
+        assert_eq!(m.line, 2, "single-quoted '$HOME/bin' is literal and must not match /home/u/bin");
+
+        // Single-quoted `$PATH` is literal, NOT a reference to inherited PATH:
+        // removing `/opt/only` must keep `export PATH='$PATH'` instead of deleting the line.
+        let sq_unix = "export PATH='/opt/only:$PATH'\n";
+        let (kept, cnt) = apply_file_text_edits(
+            sq_unix,
+            &[FileLineEdit { line: 1, raw: "/opt/only".into(), line_text: None, file_sha256: None, op: PathOp::Remove }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(cnt, 1);
+        assert_eq!(kept, "export PATH='$PATH'\n");
+        // Removing both entries leaves no real entry and no live `$PATH`, so it must be refused.
+        assert!(
+            apply_file_text_edits(
+                sq_unix,
+                &[
+                    FileLineEdit { line: 1, raw: "/opt/only".into(), line_text: None, file_sha256: None, op: PathOp::Remove },
+                    FileLineEdit { line: 1, raw: "$PATH".into(), line_text: None, file_sha256: None, op: PathOp::Remove },
+                ],
+                false,
+            )
+            .is_err()
+        );
+
+        let sq_arr = "path=(/opt/only '$path')\n";
+        let (kept_arr, _) = apply_file_text_edits(
+            sq_arr,
+            &[FileLineEdit { line: 1, raw: "/opt/only".into(), line_text: None, file_sha256: None, op: PathOp::Remove }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(kept_arr, "path=('$path')\n");
+
+        let sq_ps = "$env:PATH = 'C:\\Only;$env:PATH'\n";
+        let (kept_ps, _) = apply_file_text_edits(
+            sq_ps,
+            &[FileLineEdit { line: 1, raw: r"C:\Only".into(), line_text: None, file_sha256: None, op: PathOp::Remove }],
+            true,
+        )
+        .unwrap();
+        assert_eq!(kept_ps, "$env:PATH = '$env:PATH'\n");
     }
 
     #[test]
@@ -2334,9 +2846,15 @@ mod tests {
         let (updated, count) = apply_file_text_edits(
             text,
             &[
-                FileLineEdit { line: 1, raw: "$HOME/bin".into(), line_text: None, op: PathOp::Replace { new_raw: "$HOME/my bin".into() } },
-                FileLineEdit { line: 1, raw: "/opt/dead".into(), line_text: None, op: PathOp::Remove },
-                FileLineEdit { line: 2, raw: "/opt/only-dead".into(), line_text: None, op: PathOp::Remove },
+                FileLineEdit {
+                    line: 1,
+                    raw: "$HOME/bin".into(),
+                    line_text: None,
+                    file_sha256: None,
+                    op: PathOp::Replace { new_raw: "$HOME/my bin".into() },
+                },
+                FileLineEdit { line: 1, raw: "/opt/dead".into(), line_text: None, file_sha256: None, op: PathOp::Remove },
+                FileLineEdit { line: 2, raw: "/opt/only-dead".into(), line_text: None, file_sha256: None, op: PathOp::Remove },
             ],
             false,
         )
@@ -2357,8 +2875,14 @@ mod tests {
         let (updated, count) = apply_file_text_edits(
             text,
             &[
-                FileLineEdit { line: 1, raw: r"C:\Old\bin".into(), line_text: None, op: PathOp::Replace { new_raw: r"C:\New\bin".into() } },
-                FileLineEdit { line: 2, raw: r"C:\Dead\Only".into(), line_text: None, op: PathOp::Remove },
+                FileLineEdit {
+                    line: 1,
+                    raw: r"C:\Old\bin".into(),
+                    line_text: None,
+                    file_sha256: None,
+                    op: PathOp::Replace { new_raw: r"C:\New\bin".into() },
+                },
+                FileLineEdit { line: 2, raw: r"C:\Dead\Only".into(), line_text: None, file_sha256: None, op: PathOp::Remove },
             ],
             true,
         )
@@ -2381,6 +2905,7 @@ mod tests {
                 line: 2,
                 raw: "/dead/bin".into(),
                 line_text: Some("export PATH=\"/dead/bin:$PATH\"".into()),
+                file_sha256: None,
                 refresh_import: false,
             },
             op: PathOp::Remove,
@@ -2403,6 +2928,7 @@ mod tests {
                 line: 1,
                 raw: "/opt/old".into(),
                 line_text: None,
+                file_sha256: None,
                 op: PathOp::Replace { new_raw: "/opt/tools/[v1]/bin".into() },
             }],
             false,
@@ -2419,19 +2945,124 @@ mod tests {
             ("path=(/opt/only)\n", "/opt/only", false),
             ("$env:PATH = \"C:\\Only\"\n", r"C:\Only", true),
         ] {
-            let err = apply_file_text_edits(text, &[FileLineEdit { line: 1, raw: raw.into(), line_text: None, op: PathOp::Remove }], is_ps);
+            let err = apply_file_text_edits(
+                text,
+                &[FileLineEdit { line: 1, raw: raw.into(), line_text: None, file_sha256: None, op: PathOp::Remove }],
+                is_ps,
+            );
             assert!(err.is_err(), "expected refusal for replacement assignment: {text}");
         }
     }
 
     #[test]
     fn windows_drive_root_does_not_match_drive_relative() {
-        // `C:` (drive-relative) precedes `C:\` (drive root) so shifted-index lookup
-        // must not confuse them.
+        // Exact match still removes `C:\` and preserves `C:`.
         let entries = vec!["C:".to_string(), r"C:\".to_string(), r"C:\Tools".to_string()];
         let (updated, applied) =
             apply_windows_list_ops(&entries, &[WindowsRegistryOp { index: 0, raw: r"C:\".into(), op: PathOp::Remove }]).unwrap();
         assert_eq!(applied, 1);
         assert_eq!(updated, vec!["C:".to_string(), r"C:\Tools".to_string()]);
+
+        // Normalized fallback with ONLY `C:` remaining must NOT match `C:\`.
+        let only_relative = vec!["C:".to_string(), r"C:\Tools".to_string()];
+        let err =
+            apply_windows_list_ops_inner(&only_relative, &[WindowsRegistryOp { index: 0, raw: r"C:\".into(), op: PathOp::Remove }], true);
+        assert!(err.is_err(), "fallback must not remove drive-relative C: when targeting drive-root C:\\");
+    }
+
+    #[test]
+    fn post_elevation_user_conflict_keeps_live_user_path_in_refresh() {
+        // Pre-UAC snapshot had C:\SysOld + C:\UserDead.
+        let old_sys = vec![r"C:\Windows\System32".to_string(), r"C:\SysOld".to_string()];
+        let old_user = vec![r"C:\UserDead".to_string(), r"C:\UserKeep".to_string()];
+        // While UAC was open, System PATH removed C:\SysOld, and an installer
+        // removed C:\UserDead and added C:\Installer\bin to User PATH.
+        let new_sys = vec![r"C:\Windows\System32".to_string()];
+        let live_user = vec![r"C:\UserKeep".to_string(), r"C:\Installer\bin".to_string()];
+        let user_ops = vec![WindowsRegistryOp { index: 0, raw: r"C:\UserDead".into(), op: PathOp::Remove }];
+
+        let rebase = rebase_user_path_after_elevation(&live_user, true, &user_ops);
+        assert!(rebase.result.is_err(), "strict rebase must report conflict when target disappeared during UAC");
+        assert!(rebase.live_expand);
+
+        let current = r"C:\Windows\System32;C:\SysOld;C:\UserDead;C:\UserKeep";
+        let old_all: Vec<String> = old_sys.into_iter().chain(old_user).collect();
+        let new_all: Vec<String> = new_sys.into_iter().chain(rebase.live_entries).collect();
+        let refreshed = merge_refreshed_windows_path(current, &old_all, &new_all);
+        assert_eq!(refreshed, r"C:\Windows\System32;C:\UserKeep;C:\Installer\bin");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn elevated_pipe_authenticates_client_pid_and_handles_delayed_helper() {
+        use std::io::Write as _;
+        use std::os::windows::io::AsRawHandle as _;
+
+        // 1. `run_elevated_plan` must refuse non-pipe `--result` targets without touching them.
+        let tmp = tempfile::tempdir().unwrap();
+        let plan_file = tmp.path().join("plan.json");
+        let regular_result = tmp.path().join("not-a-pipe.json");
+        std::fs::write(&plan_file, br#"{"ops":[]}"#).unwrap();
+        std::fs::write(&regular_result, b"untouched").unwrap();
+        let sha = crate::install::sha256_hex(br#"{"ops":[]}"#);
+        assert!(run_elevated_plan(&plan_file, &regular_result, &sha).is_err());
+        assert_eq!(std::fs::read(&regular_result).unwrap(), b"untouched");
+
+        // 2. An imposter client (wrong PID) writing a forged result must be rejected.
+        let srv = win::ElevationPipeServer::create_unique().unwrap();
+        let pipe_name = srv.name.clone();
+        let sha_for_imposter = sha.clone();
+        let mut child = std::process::Command::new("cmd").args(["/C", "ping -n 2 127.0.0.1 >nul"]).spawn().unwrap();
+        let child_pid = child.id();
+        let child_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let imposter = std::thread::spawn(move || {
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&pipe_name) {
+                let forged = serde_json::to_vec(&ElevatedResult { ok: true, applied: 99, sha256: sha_for_imposter, error: None }).unwrap();
+                let _ = f.write_all(&forged);
+            }
+        });
+        let outcome = win::wait_for_helper_pipe(srv.pipe.0, child_handle, child_pid, &sha, 5_000).unwrap();
+        let _ = imposter.join();
+        let _ = child.wait();
+        match outcome {
+            win::WaitPipeOutcome::Completed { result, .. } => {
+                assert!(result.is_none(), "forged result from wrong PID must be rejected");
+            }
+            other => panic!("expected Completed with None result, got {other:?}"),
+        }
+
+        // 3. A delayed helper exceeding the wait timeout must return StillRunning,
+        //    never accepting an unconfirmed or forged result.
+        let srv_slow = win::ElevationPipeServer::create_unique().unwrap();
+        let mut slow_child = std::process::Command::new("cmd").args(["/C", "ping -n 3 127.0.0.1 >nul"]).spawn().unwrap();
+        let slow_pid = slow_child.id();
+        let slow_handle = slow_child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let slow_outcome = win::wait_for_helper_pipe(srv_slow.pipe.0, slow_handle, slow_pid, &sha, 80).unwrap();
+        assert!(matches!(slow_outcome, win::WaitPipeOutcome::StillRunning), "delayed helper must report StillRunning");
+        let _ = slow_child.kill();
+        let _ = slow_child.wait();
+
+        // 4. Matching child PID writing a valid ElevatedResult and exiting 0 succeeds.
+        let srv_ok = win::ElevationPipeServer::create_unique().unwrap();
+        let payload = format!(r#"{{"ok":true,"applied":2,"sha256":"{sha}"}}"#);
+        let ps_cmd = format!(
+            "$p = [System.IO.File]::OpenWrite('{}'); $b = [System.Text.Encoding]::UTF8.GetBytes('{}'); $p.Write($b, 0, $b.Length); $p.Close()",
+            srv_ok.name, payload
+        );
+        let mut ok_child =
+            std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd]).spawn().unwrap();
+        let ok_pid = ok_child.id();
+        let ok_handle = ok_child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let ok_outcome = win::wait_for_helper_pipe(srv_ok.pipe.0, ok_handle, ok_pid, &sha, 10_000).unwrap();
+        let _ = ok_child.wait();
+        match ok_outcome {
+            win::WaitPipeOutcome::Completed { exit_code, result } => {
+                assert_eq!(exit_code, 0);
+                let res = result.expect("authenticated child PID result must be accepted");
+                assert!(res.ok);
+                assert_eq!(res.applied, 2);
+            }
+            other => panic!("expected Completed with valid result, got {other:?}"),
+        }
     }
 }

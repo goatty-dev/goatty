@@ -349,7 +349,11 @@ impl HostService {
     /// startup files on this host (#385).
     pub fn edit_path(&self, edits: &[crate::path_edit::PathEdit]) -> Result<crate::path_edit::EditResult> {
         let dirs = dirs_of(self)?;
-        let current_path = self.launcher.refreshed_windows_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+        let mut current_path = self.launcher.refreshed_windows_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+        if let Some(refreshed) = crate::path_edit::reconcile_pending_windows_elevation(&current_path)? {
+            self.launcher.set_refreshed_windows_path(refreshed.clone());
+            current_path = refreshed;
+        }
         let exe = self.launcher.daemon_exe().map(|p| {
             let s = p.to_string_lossy();
             s.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or_else(|| p.to_path_buf())
@@ -358,10 +362,11 @@ impl HostService {
         if let Some(refreshed) = applied.refreshed_windows_path {
             self.launcher.set_refreshed_windows_path(refreshed);
         }
-        if applied.result.refreshed_import {
-            let _ = self.import_status(true);
+        let mut res = applied.result;
+        if res.refreshed_import {
+            res.refreshed_import = self.import_status(true).is_ok();
         }
-        Ok(applied.result)
+        Ok(res)
     }
 
     /// Coding agents' session hooks on this host, after `action`.
@@ -951,6 +956,7 @@ mod tests {
                         line: 2,
                         raw: "/dead/one".into(),
                         line_text: Some("export PATH=\"/dead/one:/keep/two:$PATH\"".into()),
+                        file_sha256: None,
                         refresh_import: false,
                     },
                     op: PathOp::Replace { new_raw: "/fixed/one".into() },
@@ -962,6 +968,7 @@ mod tests {
                         line: 3,
                         raw: "/dead/only".into(),
                         line_text: Some("export PATH=\"/dead/only:$PATH\"".into()),
+                        file_sha256: None,
                         refresh_import: false,
                     },
                     op: PathOp::Remove,

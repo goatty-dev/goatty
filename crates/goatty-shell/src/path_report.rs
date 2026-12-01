@@ -126,6 +126,13 @@ pub enum FolderState {
 impl HostService {
     /// The PATH report. Starts a shell: call off the UI thread.
     pub fn path_report(&self) -> Report {
+        #[cfg(windows)]
+        {
+            let cur = self.launcher.refreshed_windows_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+            if let Ok(Some(refreshed)) = path_edit::reconcile_pending_windows_elevation(&cur) {
+                self.launcher.set_refreshed_windows_path(refreshed);
+            }
+        }
         let host = self.settings();
         let launch = self.launcher.launch(&host);
         let inherited = launch.env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var("PATH").ok());
@@ -364,6 +371,7 @@ impl Files {
                     line: m.line,
                     raw: m.raw,
                     line_text: Some(m.line_text),
+                    file_sha256: Some(m.file_sha256),
                     refresh_import,
                 });
             }
