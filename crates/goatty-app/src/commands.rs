@@ -831,12 +831,21 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
     // Pass 1: strictly read-only inspection (never sends Trust or Push).
     let refs: Vec<&dyn host_shared::Peer> = links.iter().map(|l| l as &dyn host_shared::Peer).collect();
     let mut x = host_shared::inspect(&refs);
-    let local_was_member = x.statuses[0].as_ref().is_some_and(|s| s.member == Some(true));
+    let local_st = x.statuses[0].as_ref();
+    let local_was_member = local_st.is_some_and(|s| s.member == Some(true));
+    let local_has_untrusted_me = local_st.is_some_and(|s| s.untrusted.iter().any(|u| u.device == me_id));
+    let me_decided_member = {
+        let mut roots: BTreeSet<String> = local_st.map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+        roots.insert(me_id.clone());
+        let trust = x.doc.trust(&roots);
+        x.doc.member(&me_id, &trust) == Some(true)
+    };
+    let local_member_effective = local_was_member || me_decided_member;
     let mut extra = Vec::new();
     let mut explicit_trust: BTreeSet<String> = BTreeSet::new();
     let mut explicit_push: BTreeSet<String> = BTreeSet::new();
 
-    if !local_was_member {
+    if !local_member_effective {
         if !trust.is_empty() {
             // Adopt an existing shared config by trusting the named devices (never seed defaults).
             // Only member hosts whose group trusts a named signer are written to; members of
@@ -885,9 +894,13 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
             }
         }
     } else {
-        let local_trust = x.trust_of(0);
+        let mut local_roots: BTreeSet<String> = x.statuses[0].as_ref().map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+        local_roots.insert(me_id.clone());
+        let local_trust = x.doc.trust(&local_roots);
         for d in &trust {
-            extra.extend(host_shared::trust_entries(&x.doc, &local_trust, d, true, &me));
+            if d != &me_id {
+                extra.extend(host_shared::trust_entries(&x.doc, &local_trust, d, true, &me));
+            }
         }
         if join || separate {
             for (i, h) in hosts.iter().enumerate() {
@@ -906,12 +919,10 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
         }
     }
 
-    if local_was_member || !extra.is_empty() {
+    if local_member_effective || local_has_untrusted_me || !extra.is_empty() {
         x.doc.merge(extra);
         let mut local_roots: BTreeSet<String> = x.statuses[0].as_ref().map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
-        if !local_was_member {
-            local_roots.insert(me_id.clone());
-        }
+        local_roots.insert(me_id.clone());
         let local_trust = x.doc.trust(&local_roots);
         let local_is_member = x.doc.member(&me_id, &local_trust) == Some(true);
         let mut access: Vec<(&dyn host_shared::Peer, PeerAccess)> = Vec::with_capacity(links.len());
@@ -980,6 +991,9 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
         }
         if i == 0 && local_member_now {
             for u in &st.untrusted {
+                if u.device == me_id {
+                    continue;
+                }
                 let name = u.name.clone().unwrap_or_default();
                 println!(
                     "  {} change(s) from an untrusted device {} {}: `goatty sync --trust {}` if it's yours",
