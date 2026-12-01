@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use gpui::accesskit::Live;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, FontWeight, Hsla, IntoElement, Render, Role, SharedString, SpringAnimation, SpringConfig,
-    Task, Transformation, Window, div, percentage, prelude::*, px,
+    AnimationExt, AnyElement, Context, FontWeight, Hsla, IntoElement, Render, Role, SharedString, SpringAnimation, SpringConfig, Task,
+    Window, div, prelude::*, px,
 };
 
 use super::stack::Stack;
@@ -164,19 +164,15 @@ impl ToastLayer {
             _ => ui.border,
         };
 
-        let icon = div().size(px(26.)).flex_none().rounded_full().bg(color.opacity(0.14)).flex().items_center().justify_center().child(
-            match toast.level {
-                Level::Loading => Icon::Loader
-                    .svg()
-                    .size(px(15.))
-                    .text_color(color)
-                    .with_animation(("toast-spin", id.0), Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-                        s.with_transformation(Transformation::rotate(percentage(t)))
-                    })
-                    .into_any_element(),
-                level => level_icon(level).svg().size(px(15.)).text_color(color).into_any_element(),
-            },
-        );
+        let icon = div()
+            .size(px(26.))
+            .flex_none()
+            .rounded_full()
+            .bg(color.opacity(0.14))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(level_icon(toast.level).show(|s| s.size(px(15.)).text_color(color)));
 
         let title = div()
             .flex()

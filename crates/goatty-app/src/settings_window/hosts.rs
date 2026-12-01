@@ -684,7 +684,7 @@ impl SettingsWindow {
             );
         let Some(state) = shared_sync::state(cx) else {
             return sec
-                .child(kit::empty(ui, Icon::Loader, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
+                .child(kit::empty(ui, Icon::Refresh, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
                 .footer(SHARED_FOOTER);
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -725,8 +725,10 @@ impl SettingsWindow {
                     let ids: Vec<&str> = st.needs_review.iter().map(|r| r.id.as_str()).collect();
                     detail.push(format!("needs review: {}", ids.join(", ")));
                 }
-                if let Some(a) = st.last_apply.as_ref().filter(|a| !a.ok) {
-                    detail.push(format!("last apply failed: {}", a.lines.first().cloned().unwrap_or_default()));
+                if let Some(problem) =
+                    st.last_apply.as_ref().filter(|a| !a.ok).and_then(|a| crate::shared_sync::apply_problems(&a.lines).into_iter().next())
+                {
+                    detail.push(format!("last apply failed: {problem}"));
                 }
             }
             if let Some(e) = known.and_then(|k| k.error.as_ref()) {
@@ -856,9 +858,7 @@ impl SettingsWindow {
         }
         // Devices whose changes wait to be trusted (only when this computer already follows a shared config).
         if state.is_local_member() {
-            let me = state.me.clone().unwrap_or_default();
-            let untrusted = state.hosts.get(&me).and_then(|k| k.status.as_ref()).map(|s| s.untrusted.clone()).unwrap_or_default();
-            for u in untrusted {
+            for u in state.untrusted_devices() {
                 let name = u.name.clone().unwrap_or_else(|| goatty_config::shared::short_id(&u.device).to_owned());
                 let (d1, d2) = (u.device.clone(), u.device.clone());
                 let ignored = state.ignored.contains(&u.device);

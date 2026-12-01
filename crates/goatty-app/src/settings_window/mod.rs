@@ -117,11 +117,16 @@ pub fn open(cx: &mut App) {
     open_at(cx, None);
 }
 
+fn current_host_is_windows(cx: &App) -> bool {
+    cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.as_ref()).map_or(cfg!(windows), HostLink::is_windows)
+}
+
 /// Open the settings window where the client setting `path` is edited,
 /// highlighting its row; the Profile page (which lists every problem) when
 /// no row edits it. For "Show" on a problem toast.
 pub fn open_issue(cx: &mut App, is_host: bool, path: &str) {
-    let entry = search::entry_for(is_host, path);
+    let windows = current_host_is_windows(cx);
+    let entry = search::entry_for_platform(is_host, path, windows);
     open_at(cx, Some(entry.map_or(Page::Profile, |e| e.page)));
     if let Some(e) = entry
         && let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
@@ -222,7 +227,7 @@ pub fn open_link_settings(cx: &mut App, page: Option<crate::links::PageTarget>, 
             }
         }
         (Some(PageTarget::Known(p)), Some(key)) => {
-            let entry = search::entry_for_page(p, &key);
+            let entry = search::entry_for_page_for(p, &key, current_host_is_windows(cx));
             open_at(cx, Some(p));
             if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
                 let _ = handle.update(cx, |view, window, cx| match entry {
@@ -235,7 +240,7 @@ pub fn open_link_settings(cx: &mut App, page: Option<crate::links::PageTarget>, 
             }
         }
         (None, Some(key)) => {
-            let entry = search::entry_for_key(&key);
+            let entry = search::entry_for_key_for(&key, current_host_is_windows(cx));
             open_at(cx, entry.map(|e| e.page));
             if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
                 let _ = handle.update(cx, |view, window, cx| match entry {
@@ -418,6 +423,14 @@ impl Page {
         }
     }
 
+    /// Page title adapted to the connected host's OS.
+    pub fn title_for(self, windows: bool) -> &'static str {
+        match self {
+            Page::Dotfiles if windows => "Shell profile",
+            _ => self.title(),
+        }
+    }
+
     /// One line under the page title, adapted to the connected host's OS.
     pub fn summary_for(self, windows: bool) -> &'static str {
         match self {
@@ -475,7 +488,8 @@ impl Page {
             "ssh" => Some(Page::Hosts),
             "tailscale" | "tailnet" | "pair" | "pairing" => Some(Page::Network),
             "path" | "env" | "environment" => Some(Page::Path),
-            "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell_profile" => Some(Page::Dotfiles),
+            "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell_profile" | "shell profile" | "shell-profile" | "shell_profile"
+            | "startup" => Some(Page::Dotfiles),
             "profiles" | "files" => Some(Page::Profile),
             "doctor" | "status" | "setup" => Some(Page::Diagnostics),
             "snippet" | "cheatsheet" => Some(Page::Snippets),
@@ -534,6 +548,9 @@ pub struct Outcome {
     pub diff: Vec<(String, String)>,
     /// The shell configuration changed: offer to reload running shells.
     pub reload: bool,
+    /// It worked, but not everywhere (a host couldn't apply a shared
+    /// change): a warning rather than a success.
+    pub warn: bool,
 }
 
 pub struct SettingsWindow {
@@ -682,9 +699,10 @@ impl SettingsWindow {
         let font_filter = cx.new(|cx| TextInput::new("Search fonts", "", cx).bare());
         let ui_font_filter = cx.new(|cx| TextInput::new("Search fonts", "", cx).bare());
         let search = cx.new(|cx| TextInput::new("Search settings", "", cx).bare());
-        let shell_path = cx.new(|cx| TextInput::new("/usr/bin/nu", "", cx).label("Shell program"));
+        let initial_windows = current_host_is_windows(cx);
+        let shell_path = cx.new(|cx| TextInput::new(shell_path_placeholder(initial_windows), "", cx).label("Shell program"));
         let restore_programs = cx.new(|cx| TextInput::new("lazygit, htop", "", cx).label("Programs to start again"));
-        let path_entry = cx.new(|cx| TextInput::new("~/bin or /opt/tool/bin", "", cx).label("Folder to add to PATH"));
+        let path_entry = cx.new(|cx| TextInput::new(path_entry_placeholder(initial_windows), "", cx).label("Folder to add to PATH"));
         let picker = cx.new(|cx| ColorPicker::new(cx.global::<AppSettings>().colors.get(ColorSlot::Background), cx));
         let theme_name = cx.new(|cx| TextInput::new("Name for a new theme", "", cx).label("Theme name"));
         let create_theme_name = cx.new(|cx| TextInput::new("My theme", "", cx).label("Theme name"));
@@ -921,6 +939,9 @@ impl SettingsWindow {
         // link never hops hosts on its own.
         let pending_link = if self.link.is_none() && link.is_some() { self.plugins.pending_link.take() } else { None };
         self.link = link;
+        let windows = self.host_is_windows();
+        self.shell_path.update(cx, |input, cx| input.set_placeholder(shell_path_placeholder(windows), cx));
+        self.path_entry.update(cx, |input, cx| input.set_placeholder(path_entry_placeholder(windows), cx));
         self.host = None;
         self.scope = None;
         self.link_settings = None;
@@ -1570,7 +1591,10 @@ impl SettingsWindow {
                             let line = format!("⚠ Not saved on this host: {}. Set them again once it answers.", values.join(", "));
                             match view.outcome.as_mut() {
                                 Some(o) => o.lines.push(line),
-                                None => view.outcome = Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false }),
+                                None => {
+                                    view.outcome =
+                                        Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false, warn: false })
+                                }
                             }
                         }
                     }
@@ -1608,7 +1632,7 @@ impl SettingsWindow {
     /// Ask the host what applying the draft would change.
     pub fn preview(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(why) = self.preview_unavailable(cx) {
-            self.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false });
+            self.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false, warn: false });
             cx.notify();
             return;
         }
@@ -1657,9 +1681,13 @@ impl SettingsWindow {
                         } else {
                             lines.push(format!("{} generated file(s) would change.", a.diff.len()));
                         }
-                        lines.extend(a.issues.iter().map(|i| format!("⚠ {i}")));
+                        // A preview lists what the host couldn't use; after an apply the
+                        // host's reload announces new problems in a toast (`announce_host_issues`).
+                        if !a.applied {
+                            lines.extend(a.issues.iter().map(|i| format!("⚠ {i}")));
+                        }
                         view.show_diff = !apply;
-                        view.outcome = Some(Outcome { ok: true, lines, diff: a.diff, reload: changed });
+                        view.outcome = Some(Outcome { ok: true, lines, diff: a.diff, reload: changed, warn: false });
                         if a.applied {
                             view.draft = None;
                             view.load_host(cx);
@@ -1668,7 +1696,10 @@ impl SettingsWindow {
                             crate::snippets::refresh(cx);
                         }
                     }
-                    Err(e) => view.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false }),
+                    Err(e) => {
+                        view.outcome =
+                            Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false })
+                    }
                 }
                 cx.notify();
             });
@@ -1723,8 +1754,9 @@ impl SettingsWindow {
                         )],
                         diff: Vec::new(),
                         reload: true,
+                        warn: false,
                     },
-                    Err(e) => Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false },
+                    Err(e) => Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false },
                 });
                 view.draft = None;
                 view.load_host(cx);
@@ -1810,11 +1842,16 @@ impl SettingsWindow {
                                 }
                             }
                         }
-                        view.outcome = Some(Outcome { ok: true, lines, diff: Vec::new(), reload: false });
+                        view.outcome = Some(Outcome { ok: true, lines, diff: Vec::new(), reload: false, warn: false });
                     }
                     Err(e) => {
-                        view.outcome =
-                            Some(Outcome { ok: false, lines: vec![format!("Not imported: {e}")], diff: Vec::new(), reload: false })
+                        view.outcome = Some(Outcome {
+                            ok: false,
+                            lines: vec![format!("Not imported: {e}")],
+                            diff: Vec::new(),
+                            reload: false,
+                            warn: false,
+                        })
                     }
                 }
                 cx.notify();
@@ -1914,8 +1951,16 @@ fn active_theme_id(cx: &App) -> String {
     app.client.theme.active_id(app.system_dark).to_string()
 }
 
+fn shell_path_placeholder(windows: bool) -> &'static str {
+    if windows { r"C:\Program Files\nu\bin\nu.exe" } else { "/usr/bin/nu" }
+}
+
+fn path_entry_placeholder(windows: bool) -> &'static str {
+    if windows { r"~\bin or C:\tools\bin" } else { "~/bin or /opt/tool/bin" }
+}
+
 fn dirs_home() -> std::path::PathBuf {
-    std::env::var_os("HOME").map(Into::into).unwrap_or_else(|| "/".into())
+    goatty_shell::dirs::Dirs::home_dir().unwrap_or_else(|| if cfg!(windows) { r"C:\".into() } else { "/".into() })
 }
 
 /// Connection-or-local, for the window: set once by `app::run`.

@@ -12,7 +12,7 @@ use super::kit::{self, search_field};
 use super::{Page, SettingsWindow};
 use crate::settings::AppSettings;
 use crate::ui::brand;
-use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap};
+use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap, spinner};
 use crate::ui::focus::{self, Ring};
 use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, radius, text};
@@ -136,10 +136,11 @@ impl SettingsWindow {
         // While search results show no page is selected, but focus still has a place.
         let ring = keyboard && page == self.page;
         let changed = self.page_changed(page);
+        let label = page.title_for(self.host_is_windows());
         div()
             .id(page.title())
             .role(gpui::Role::Link)
-            .aria_label(page.title())
+            .aria_label(label)
             .aria_selected(on)
             .flex()
             .items_center()
@@ -155,7 +156,7 @@ impl SettingsWindow {
             .when(on, |d| d.bg(ui.accent_soft).text_color(ui.accent_text).font_weight(FontWeight::SEMIBOLD))
             .when(!on, |d| d.text_color(ui.text).hover(|s| s.bg(ui.field)))
             .child(page.icon().svg().size(px(18.)).text_color(if on { ui.accent_text } else { ui.muted }))
-            .child(div().flex_1().child(page.title()))
+            .child(div().flex_1().child(label))
             .when(changed, |d| d.child(div().size(px(8.)).rounded_full().bg(ui.warning)))
             .on_click(cx.listener(move |v, _, window, cx| {
                 v.search.update(cx, |i, cx| i.set_text("", cx));
@@ -169,9 +170,11 @@ impl SettingsWindow {
     fn rail(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let searching = !self.search.read(cx).text().is_empty();
         let keyboard = self.nav_focus.is_focused(window) && window.last_input_was_keyboard();
+        let windows = self.host_is_windows();
         let item = |page: Page| {
             let on = page == self.page && !searching;
             let changed = self.page_changed(page);
+            let label = page.title_for(windows);
             div()
                 .id(SharedString::from(format!("rail-{}", page.title())))
                 .flex()
@@ -183,7 +186,7 @@ impl SettingsWindow {
                 .py(px(4.))
                 .cursor_pointer()
                 .role(gpui::Role::Link)
-                .aria_label(page.title())
+                .aria_label(label)
                 .aria_selected(on)
                 .when(keyboard && page == self.page, |d| d.rounded(px(radius::CONTROL)).shadow(focus::shadow(ui, Ring::Inner)))
                 .group(SharedString::from(format!("rail-{}", page.title())))
@@ -203,10 +206,11 @@ impl SettingsWindow {
                 )
                 .child(
                     div()
+                        .text_center()
                         .text_size(px(11.))
                         .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                         .text_color(if on { ui.accent_text } else { ui.muted })
-                        .child(page.title()),
+                        .child(label),
                 )
                 .on_click(cx.listener(move |v, _, window, cx| {
                     v.search.update(cx, |i, cx| i.set_text("", cx));
@@ -371,7 +375,8 @@ impl SettingsWindow {
         } else if let Some((title, summary)) = self.sub_view_title() {
             (title, summary)
         } else {
-            (self.page.title().into(), self.page.summary_for(self.host_is_windows()).into())
+            let windows = self.host_is_windows();
+            (self.page.title_for(windows).into(), self.page.summary_for(windows).into())
         };
         let back = !searching && self.sub_view_title().is_some();
         div()
@@ -502,7 +507,11 @@ impl SettingsWindow {
         }
         let mut stack = div().flex().flex_col().gap(px(10.)).w_full().max_w(px(720.));
         if let Some(o) = &self.outcome {
-            let tone = if o.ok { Tone::Success } else { Tone::Danger };
+            let tone = match (o.ok, o.warn) {
+                (true, false) => Tone::Success,
+                (true, true) => Tone::Warning,
+                (false, _) => Tone::Danger,
+            };
             let mut lines = o.lines.clone();
             let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
             let offer_reload = self.draft.is_none() && o.reload;
@@ -571,14 +580,24 @@ impl SettingsWindow {
                     .border_1()
                     .border_color(ui.border)
                     .shadow_xl()
-                    .child(div().size(px(8.)).rounded_full().bg(ui.warning))
+                    // While a preview or apply is on its way the pill says so where its
+                    // status dot is, and the buttons (which would only be refused) go away.
+                    .child(if self.applying {
+                        div().flex_none().child(spinner("bar-busy", 16., ui.accent_text)).into_any_element()
+                    } else {
+                        div().flex_none().size(px(8.)).mx(px(4.)).rounded_full().bg(ui.warning).into_any_element()
+                    })
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).child("Unapplied shell changes"))
+                            .child(div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).child(if self.applying {
+                                "Working on your changes…"
+                            } else {
+                                "Unapplied shell changes"
+                            }))
                             .child(
                                 div()
                                     .text_size(px(text::CAPTION))
@@ -587,10 +606,18 @@ impl SettingsWindow {
                                     .child(SharedString::from(format!("For new sessions on {}", self.draft_target(cx)))),
                             ),
                     )
-                    .when(self.busy, |d| d.child(div().text_size(px(text::SMALL)).text_color(ui.muted).child("Working…")))
-                    .child(button("discard", "Discard", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.discard(cx))))
-                    .child(button("preview", "Preview", ButtonKind::Normal, ui, self.act(cx, |v, cx| v.preview(cx))))
-                    .child(button_with("apply", Some(Icon::Check), "Apply", ButtonKind::Primary, ui, self.act(cx, |v, cx| v.apply(cx)))),
+                    .when(!self.applying, |d| {
+                        d.child(button("discard", "Discard", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.discard(cx))))
+                            .child(button("preview", "Preview", ButtonKind::Normal, ui, self.act(cx, |v, cx| v.preview(cx))))
+                            .child(button_with(
+                                "apply",
+                                Some(Icon::Check),
+                                "Apply",
+                                ButtonKind::Primary,
+                                ui,
+                                self.act(cx, |v, cx| v.apply(cx)),
+                            ))
+                    }),
             );
         }
         // In the flow below the page, not floating over it: the page's scroll area ends

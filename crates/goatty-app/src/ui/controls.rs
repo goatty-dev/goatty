@@ -7,12 +7,10 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyView, App, Bounds, Context, DispatchPhase, Div, ElementId, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString, Stateful, Toggled,
-    Transformation, Window, canvas, div, percentage, prelude::*, px, relative,
+    AnyView, App, Bounds, Context, DispatchPhase, Div, ElementId, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString, Stateful, Toggled, Window, canvas, div, prelude::*, px, relative,
 };
 
 use super::focus::{self, Ring, Scroller};
@@ -233,7 +231,7 @@ pub fn button_with(
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .when_some(icon, |d, i| d.child(i.svg().size(px(15.)).text_color(fg)))
+        .when_some(icon, |d, i| d.child(i.show(|s| s.size(px(15.)).text_color(fg))))
         .child(label)
         .on_click(move |_, window, cx| f(window, cx));
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
@@ -263,11 +261,14 @@ pub fn icon_button_tinted(
     let id: ElementId = id.into();
     // An svg doesn't inherit the text color: hover recolors it through the group.
     let group = SharedString::from(format!("icon-button-{}", hash_id(&id)));
-    let svg = icon.svg().size(px(16.));
-    let svg = match tint {
-        Some(c) => svg.text_color(c),
-        None => svg.text_color(ui.muted).group_hover(group.clone(), |s| s.text_color(ui.text)),
-    };
+    let hover = group.clone();
+    let svg = icon.show(|svg| {
+        let svg = svg.size(px(16.));
+        match tint {
+            Some(c) => svg.text_color(c),
+            None => svg.text_color(ui.muted).group_hover(hover, |s| s.text_color(ui.text)),
+        }
+    });
     let el = div()
         .id(id.clone())
         .role(Role::Button)
@@ -328,9 +329,7 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, ui: Ui) -> Div {
 
 /// An animated loading spinner.
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> impl IntoElement {
-    Icon::Loader.svg().size(px(size)).text_color(color).with_animation(id, Animation::new(Duration::from_millis(900)).repeat(), |s, t| {
-        s.with_transformation(Transformation::rotate(percentage(t)))
-    })
+    crate::ui::icons::spin(id, Icon::Loader.svg().size(px(size)).text_color(color))
 }
 
 /// A thin progress bar: `Some(fraction)` of 0..=1, or `None` while the

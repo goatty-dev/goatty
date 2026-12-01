@@ -386,7 +386,7 @@ impl RenderOnce for Row {
                         .gap(px(6.))
                         .text_size(px(text::SMALL))
                         .text_color(color)
-                        .child(icon.svg().flex_shrink_0().size(px(13.)).mt(px(2.)).text_color(color))
+                        .child(icon.show(|s| s.flex_shrink_0().size(px(13.)).mt(px(2.)).text_color(color)))
                         .child(div().min_w_0().child(t))
                 };
                 div()
@@ -446,7 +446,7 @@ impl RenderOnce for Row {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(i.svg().size(px(17.)).text_color(ui.muted)),
+                        .child(i.show(|s| s.size(px(17.)).text_color(ui.muted))),
                 )
             })
             .child(text_col.when(self.disabled, |d| d.opacity(0.55)).children(notes))
@@ -539,7 +539,7 @@ pub fn empty(ui: Ui, icon: Icon, title: impl Into<SharedString>, desc: impl Into
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon.svg().size(px(20.)).text_color(ui.muted)),
+                .child(icon.show(|s| s.size(px(20.)).text_color(ui.muted))),
         )
         .child(div().text_size(px(text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(title.into()))
         .child(div().text_size(px(text::SMALL)).text_color(ui.muted).text_center().max_w(px(420.)).child(desc.into()))

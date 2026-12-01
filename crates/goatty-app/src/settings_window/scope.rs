@@ -15,7 +15,8 @@ use gpui::{AnyElement, App, Context, SharedString};
 use super::kit::{NoteAction, RowNote, ScopeNote, opt};
 use super::search::INDEX;
 use super::{HostView, Outcome, Page, SettingsWindow};
-use crate::shared_sync;
+use crate::shared_sync::{self, HostProblem};
+use crate::toast::{self, Toast};
 
 /// What the shell pages edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,7 +117,7 @@ impl SettingsWindow {
             } else {
                 "Wait until the running change is done, then pick other hosts."
             };
-            self.outcome = Some(Outcome { ok: false, lines: vec![why.into()], diff: Vec::new(), reload: false });
+            self.outcome = Some(Outcome { ok: false, lines: vec![why.into()], diff: Vec::new(), reload: false, warn: false });
             cx.notify();
             return;
         }
@@ -258,7 +259,8 @@ impl SettingsWindow {
         let Some(scope) = self.scope.clone() else { return };
         let Some(state) = shared_sync::state(cx) else { return };
         let link_id = self.link_host_id(cx);
-        for e in INDEX.iter().filter(|e| e.page == page && !e.keys.is_empty()) {
+        let windows = self.host_is_windows();
+        for e in INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows) && !e.keys.is_empty()) {
             let machine = e.keys.iter().all(|k| HostSettings::scope(k) == SettingScope::Machine);
             let note = match &scope {
                 Scope::All if machine => Some(ScopeNote {
@@ -327,14 +329,15 @@ impl SettingsWindow {
                 lines: vec!["Apply or discard the changes first, then use the shared value.".into()],
                 diff: Vec::new(),
                 reload: false,
+                warn: false,
             });
             cx.notify();
             return;
         }
         match shared_sync::reset_overrides(host, keys, cx) {
-            Ok(entries) => self.publish_entries(entries, "Uses the shared value again.".into(), None, cx),
+            Ok(entries) => self.publish_entries(entries, Done::new("Uses the shared value again", ""), None, cx),
             Err(e) => {
-                self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false });
+                self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false });
                 cx.notify();
             }
         }
@@ -350,7 +353,7 @@ impl SettingsWindow {
         let link_id = self.link_host_id(cx);
         let refuse = |view: &mut Self, why: String, cx: &mut Context<'_, Self>| {
             // The draft stays, to review or discard.
-            view.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false });
+            view.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false, warn: false });
             cx.notify();
             true
         };
@@ -376,7 +379,7 @@ impl SettingsWindow {
             Scope::All => (
                 shared_sync::shared_edit(&base, &draft, cx),
                 None,
-                "Shared with every host that follows the shared config. Hosts not connected now get it when they next connect.".to_string(),
+                Done::new("Shared with all synced hosts", "Hosts that aren't connected get it when they next connect."),
             ),
             Scope::Host(id) => {
                 let label = state.label(id);
@@ -389,6 +392,7 @@ impl SettingsWindow {
                         lines: vec![format!("{label} keeps its own settings: open a tab there to change them.")],
                         diff: Vec::new(),
                         reload: false,
+                        warn: false,
                     });
                     cx.notify();
                     return true;
@@ -399,13 +403,15 @@ impl SettingsWindow {
                 (
                     shared_sync::override_edit(id, &base, &draft, cx),
                     machine.then_some(patch),
-                    format!("Set on {label} only. Other hosts keep the shared values."),
+                    Done::new(format!("Set on {label} only"), "Other hosts keep the shared values."),
                 )
             }
         };
         match entries {
             Ok(entries) => self.publish_entries(entries, done, machine_json, cx),
-            Err(e) => self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false }),
+            Err(e) => {
+                self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false })
+            }
         }
         cx.notify();
         true
@@ -427,7 +433,7 @@ impl SettingsWindow {
 
     /// Spread signed entries, then (optionally) apply machine-only values
     /// on the active tab's host, and show the scope again.
-    fn publish_entries(&mut self, entries: Vec<model::Entry>, done: String, machine: Option<MachinePatch>, cx: &mut Context<'_, Self>) {
+    fn publish_entries(&mut self, entries: Vec<model::Entry>, done: Done, machine: Option<MachinePatch>, cx: &mut Context<'_, Self>) {
         self.busy = true;
         self.applying = true;
         let link = self.link.clone();
@@ -441,6 +447,9 @@ impl SettingsWindow {
                 view.busy = false;
                 view.applying = false;
                 let mut lines = Vec::new();
+                let mut warn = false;
+                // Said once this host's own values are in too (if any).
+                let mut success = None;
                 let ok = match &result {
                     Ok(o) if !o.saved_anywhere() => {
                         // Not stored anywhere: keep the draft to try again.
@@ -449,17 +458,14 @@ impl SettingsWindow {
                         false
                     }
                     Ok(o) => {
-                        lines.push(done);
-                        let failed: Vec<String> =
-                            o.x.statuses
-                                .iter()
-                                .flatten()
-                                .filter_map(|s| s.last_apply.as_ref())
-                                .filter(|a| !a.ok)
-                                .flat_map(|a| a.lines.clone())
-                                .collect();
-                        lines.extend(failed.into_iter().map(|l| format!("⚠ {l}")));
-                        lines.extend(o.x.errors.iter().map(|(i, e)| format!("⚠ {}: {e}", o.links[*i].label())));
+                        let problems = o.host_problems();
+                        if problems.is_empty() {
+                            // Everything took it: a toast, not a card over the page.
+                            success = Some(done.toast());
+                        } else {
+                            warn = true;
+                            lines = problem_lines(&problems);
+                        }
                         true
                     }
                     Err(e) => {
@@ -467,7 +473,7 @@ impl SettingsWindow {
                         false
                     }
                 };
-                view.outcome = Some(Outcome { ok, lines, diff: Vec::new(), reload: false });
+                view.outcome = (!lines.is_empty()).then(|| Outcome { ok, lines, diff: Vec::new(), reload: false, warn });
                 if ok {
                     view.draft = None;
                 }
@@ -475,6 +481,7 @@ impl SettingsWindow {
                     view.busy = true;
                     view.applying = true;
                     let retry = (link.clone(), patch.clone());
+                    let success = success.take();
                     cx.spawn(async move |this, cx| {
                         // Only the machine values changed here, onto what the host has now.
                         let r = cx
@@ -503,18 +510,34 @@ impl SettingsWindow {
                             if !view.leave_unavailable_scope(cx) {
                                 view.reload_scope(cx);
                             }
-                            if let Err(e) = r
-                                && let Some(o) = view.outcome.as_mut()
+                            if r.is_ok()
+                                && let Some(t) = success
                             {
-                                o.ok = false;
-                                o.lines
-                                    .push(format!("⚠ This host's own settings weren't applied: {e:#}. They come back into the draft once the host's settings load."));
+                                toast::show(cx, t);
+                            }
+                            if let Err(e) = r {
+                                let line = format!(
+                                    "This host's own settings weren't applied: {e:#}. They come back into the draft once the host's settings load."
+                                );
+                                match view.outcome.as_mut() {
+                                    Some(o) => {
+                                        o.ok = false;
+                                        o.lines.push(line);
+                                    }
+                                    None => {
+                                        view.outcome =
+                                            Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false, warn: false })
+                                    }
+                                }
                             }
                         });
                     })
                     .detach();
                 } else if !view.leave_unavailable_scope(cx) {
                     view.reload_scope(cx);
+                }
+                if let Some(t) = success {
+                    toast::show(cx, t);
                 }
                 crate::plugin_commands::refresh(cx);
                 crate::snippets::refresh(cx);
@@ -567,4 +590,42 @@ impl SettingsWindow {
             _ => None,
         }
     }
+}
+
+/// What a shared change says when every host took it (as a toast).
+struct Done {
+    title: String,
+    body: String,
+}
+
+impl Done {
+    fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self { title: title.into(), body: body.into() }
+    }
+
+    fn toast(self) -> Toast {
+        let t = Toast::success(self.title).key("settings.shared-apply");
+        if self.body.is_empty() { t } else { t.body(self.body) }
+    }
+}
+
+/// Most lines shown for one host; the rest are on the Hosts page.
+const PROBLEMS_PER_HOST: usize = 2;
+
+/// The result card for a shared change some hosts couldn't apply: a title
+/// that says it was still stored, then a short line per problem, by host.
+fn problem_lines(problems: &[HostProblem]) -> Vec<String> {
+    let title = match problems {
+        [one] => format!("Saved, but {} couldn't apply it", one.host),
+        many => format!("Saved, but {} hosts couldn't apply it", many.len()),
+    };
+    let mut lines = vec![title];
+    for p in problems {
+        lines.extend(p.problems.iter().take(PROBLEMS_PER_HOST).map(|l| format!("{}: {l}", p.host)));
+        if p.problems.len() > PROBLEMS_PER_HOST {
+            lines.push(format!("{}: {} more under Hosts", p.host, p.problems.len() - PROBLEMS_PER_HOST));
+        }
+    }
+    lines.push("The change stays in the shared config; they try again on their next sync.".into());
+    lines
 }

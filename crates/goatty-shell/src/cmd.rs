@@ -23,7 +23,7 @@ use crate::setup::{self, FeatureState, ToolLocation, size, tilde};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn dirs_of(launcher: &Launcher) -> Result<&Dirs> {
-    launcher.dirs().context("$HOME is not set, so goatty has nowhere to keep its shell environment")
+    launcher.dirs().context("no home directory on this host, so goatty has nowhere to keep its shell environment")
 }
 
 /// `goattyd shell import [--refresh]`.
@@ -114,7 +114,9 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
             (false, ..) => "not there",
             (true, true, ..) => "sourced",
             (true, false, true, _) => "not sourced (`goattyd shell import` brings what it sets up; GOATTY_ZSH_USER_RC=1 runs it)",
-            (true, false, false, true) => "not sourced (`goattyd shell import` brings what it sets up; Settings → Dotfiles can source it)",
+            (true, false, false, true) => {
+                "not sourced (`goattyd shell import` brings what it sets up; Settings → Shell profile can source it)"
+            }
             (true, false, false, false) => "not sourced",
         };
         println!("  {:<10}  {}: {what}", if i == 0 { "your files" } else { "" }, f.path);
@@ -151,7 +153,12 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
                         _ => format!("\u{2713} managed {} {v}", f.name),
                     },
                     FeatureState::Loaded { detail, .. } => format!("\u{2713} {detail}"),
-                    FeatureState::Off if f.is_rc_skipped() => "- skipped in your .zshrc: goatty loads its own".into(),
+                    FeatureState::Off if f.is_rc_skipped() => if cfg!(windows) {
+                        "- skipped in your profile: goatty loads its own"
+                    } else {
+                        "- skipped in your .zshrc: goatty loads its own"
+                    }
+                    .into(),
                     FeatureState::Off => "- off".into(),
                     FeatureState::Missing if f.is_import() => "- nothing imported yet (`goattyd shell import --refresh`)".into(),
                     FeatureState::Missing if f.is_helper() => {

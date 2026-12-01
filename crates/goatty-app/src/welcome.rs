@@ -1084,7 +1084,11 @@ impl Welcome {
         sec = match &self.import_error {
             Some(e) if e.starts_with("Saved") => sec.footer(e.clone()),
             Some(e) => sec.footer(format!("Couldn't save that: {e}")),
-            None => sec.footer("Your files are never modified. Change anytime in Settings → Dotfiles."),
+            None => sec.footer(if windows {
+                "Your files are never modified. Change anytime in Settings → Shell profile."
+            } else {
+                "Your files are never modified. Change anytime in Settings → Dotfiles."
+            }),
         };
         Some(sec)
     }

@@ -2996,7 +2996,7 @@ fn waiting_badge(status: &crate::agent::AgentStatus, ui: Ui, font: gpui::SharedS
         .font_family(font)
         .text_size(px(crate::ui::style::text::CAPTION))
         .text_color(ui.text)
-        .child(icon.svg().size(px(12.)).text_color(ui.warning))
+        .child(icon.show(|s| s.size(px(12.)).text_color(ui.warning)))
         .child(format!("{} · {}", status.who(), status.summary()));
     div().absolute().inset_0().border_2().border_color(ui.warning.opacity(0.7)).child(pill)
 }
