@@ -369,8 +369,8 @@ pub enum Renderer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorShape {
-    #[default]
     Block,
+    #[default]
     Bar,
     Underline,
 }
@@ -408,7 +408,7 @@ impl Default for TerminalSettings {
         Self {
             renderer: Renderer::Glyphs,
             padding: Padding::all(6.0),
-            cursor_shape: CursorShape::Block,
+            cursor_shape: CursorShape::default(),
             cursor_blink: true,
             opacity: 1.0,
             blur: false,
