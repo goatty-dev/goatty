@@ -3600,6 +3600,7 @@ impl Workspace {
         let (leaves, dividers) = if tab.zoomed { (vec![(tiled_focused, Rect::FULL)], Vec::new()) } else { tab.tree.layout(Rect::FULL) };
         let split = leaves.len() > 1;
         let multi_pane = leaves.len() + visible_floating.len() > 1;
+        let clip_tiled_dividers = translucent && !all_floating_rects.is_empty();
         for (id, r) in leaves {
             let Some(pane) = tab.pane(id) else { continue };
             let faded = multi_pane && dim > 0.0 && id != tab.focused;
@@ -3618,27 +3619,64 @@ impl Workspace {
             // In a split, the pane whose agent waits for the user says so.
             let waiting =
                 split.then(|| pane.view.read(cx).agent_status(u64::MAX)).flatten().filter(|s| s.state == goatty_term::StatusState::Blocked);
-            area = area.child(
-                div()
-                    .id(gpui::ElementId::NamedInteger("pane".into(), id))
+            let has_left = r.x > 1e-4;
+            let has_top = r.y > 1e-4;
+            let mut tiled = div()
+                .id(gpui::ElementId::NamedInteger("pane".into(), id))
+                .absolute()
+                .left(relative(r.x))
+                .top(relative(r.y))
+                .w(relative(r.w))
+                .h(relative(r.h))
+                // Paint only the 1 px split divider edges so the pane area
+                // stays clear behind translucent terminals (#377). When
+                // translucent floating panes sit above, clip those 1 px lines
+                // around the floating panes too so they never bleed through.
+                .when(!clip_tiled_dividers, |d| {
+                    d.border_color(ui.border).when(has_left, |d| d.border_l(px(DIVIDER))).when(has_top, |d| d.border_t(px(DIVIDER)))
+                })
+                .when(clip_tiled_dividers, |d| d.when(has_left, |d| d.pl(px(DIVIDER))).when(has_top, |d| d.pt(px(DIVIDER))))
+                .child(
+                    div()
+                        .size_full()
+                        .relative()
+                        .child(pane.view.clone())
+                        .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone()))),
+                );
+            if clip_tiled_dividers && (has_left || has_top) {
+                let pb = self.panes_bounds.clone();
+                let rects = all_floating_rects.clone();
+                let border = ui.border;
+                tiled = tiled.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |pane_bounds, _, window, _| {
+                            let panes = pb.get();
+                            let holes = floating::rounded_cutout_holes(&rects, panes);
+                            let scale = window.scale_factor();
+                            if has_left {
+                                let line = gpui::Bounds::new(pane_bounds.origin, gpui::size(px(DIVIDER), pane_bounds.size.height));
+                                for strip in floating::subtract_bounds_snapped(line, &holes, scale) {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                                        window.paint_quad(gpui::fill(line, border));
+                                    });
+                                }
+                            }
+                            if has_top {
+                                let line = gpui::Bounds::new(pane_bounds.origin, gpui::size(pane_bounds.size.width, px(DIVIDER)));
+                                for strip in floating::subtract_bounds_snapped(line, &holes, scale) {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                                        window.paint_quad(gpui::fill(line, border));
+                                    });
+                                }
+                            }
+                        },
+                    )
                     .absolute()
-                    .left(relative(r.x))
-                    .top(relative(r.y))
-                    .w(relative(r.w))
-                    .h(relative(r.h))
-                    // Paint only the 1 px split divider edges so the pane area
-                    // stays clear behind translucent terminals (#377).
-                    .border_color(ui.border)
-                    .when(r.x > 1e-4, |d| d.border_l(px(DIVIDER)))
-                    .when(r.y > 1e-4, |d| d.border_t(px(DIVIDER)))
-                    .child(
-                        div()
-                            .size_full()
-                            .relative()
-                            .child(pane.view.clone())
-                            .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone()))),
-                    ),
-            );
+                    .inset_0(),
+                );
+            }
+            area = area.child(tiled);
         }
         for (n, d) in dividers.into_iter().enumerate() {
             let drag = DividerDrag { tab: tab.id, path: d.path.clone(), index: d.index, axis: d.axis, split: d.split };
@@ -3694,21 +3732,24 @@ impl Workspace {
                 let is_focused = tab.focused == pane_id;
                 let faded = multi_pane && dim > 0.0 && !is_focused;
                 let above: Vec<Rect> = if translucent { visible_floating[z + 1..].iter().map(|f| f.rect).collect() } else { Vec::new() };
+                let has_above = translucent && !above.is_empty();
                 {
                     let surface = pane.view.read(cx).surface();
                     let mut s = surface.borrow_mut();
                     s.bottom_radius = inner_radius;
-                    s.cutouts = above;
-                    s.panes_bounds = (!s.cutouts.is_empty()).then(|| self.panes_bounds.clone());
+                    s.cutouts.clone_from(&above);
+                    s.panes_bounds = has_above.then(|| self.panes_bounds.clone());
                     s.dim = if faded { dim } else { 0.0 };
                 }
                 let shadows = floating_shadows(ui.dark, is_focused);
                 if translucent {
-                    // Paint drop shadow only OUTSIDE the floating pane's rounded
-                    // border (snapped in device pixels so clip strips never
-                    // overlap or leave horizontal corner seams).
+                    // Paint drop shadow only OUTSIDE this floating pane AND
+                    // outside every floating pane stacked above it (snapped in
+                    // device pixels so clip strips never overlap or bleed
+                    // through upper translucent panes).
                     let pb = self.panes_bounds.clone();
                     let sh = shadows.clone();
+                    let above_for_shadow = above.clone();
                     area = area.child(
                         gpui::canvas(
                             |_, _, _| (),
@@ -3718,7 +3759,9 @@ impl Workspace {
                                     return;
                                 }
                                 let card = floating::to_pixel_bounds(r, panes);
-                                let holes = floating::rounded_interior_rects(card, floating::BORDER_WIDTH, floating::CORNER_RADIUS);
+                                let mut holes = Vec::with_capacity(3 + above_for_shadow.len() * 3);
+                                holes.extend(floating::rounded_interior_rects(card, floating::BORDER_WIDTH, floating::CORNER_RADIUS));
+                                holes.extend(floating::rounded_cutout_holes(&above_for_shadow, panes));
                                 let outer = card.dilate(px(28.));
                                 let radii = gpui::Corners::all(px(floating::CORNER_RADIUS));
                                 for strip in floating::subtract_bounds_snapped(outer, &holes, window.scale_factor()) {
@@ -3736,12 +3779,8 @@ impl Workspace {
                 let view_ref = pane.view.read(cx);
                 let label = pane_label(view_ref);
                 let (cols, rows) = view_ref.session().terminal.size();
-                let icon = if let Some(agent) = view_ref.agent().filter(|_| show_icons) {
-                    agent.logo().element(13.0, ui.text)
-                } else {
-                    self.process_icon(view_ref.process(), 13.0, None, colors, cx)
-                        .unwrap_or_else(|| crate::ui::icons::Icon::Terminal.svg().size(px(13.)).text_color(ui.muted).into_any_element())
-                };
+                let header_agent = view_ref.agent().filter(|_| show_icons);
+                let header_glyph = if header_agent.is_none() { self.process_glyph(view_ref.process(), colors, cx) } else { None };
                 let resizing_this =
                     self.floating_drag.as_ref().is_some_and(|d| d.pane == pane_id && matches!(d.kind, FloatingDragKind::Resize(_)));
                 let moving_this =
@@ -3750,129 +3789,159 @@ impl Workspace {
 
                 let header_bg = if translucent { ui.surface.opacity((opacity + 0.06).min(0.96)) } else { ui.surface };
                 let border_color = if is_focused { ui.accent.opacity(if ui.dark { 0.55 } else { 0.65 }) } else { ui.border.opacity(0.85) };
-
-                let header_drag = div()
-                    .id(gpui::ElementId::NamedInteger("floating-drag".into(), pane_id))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .pl(px(10.))
-                    .pr(px(6.))
-                    .cursor(if moving_this { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
-                    .tooltip(crate::ui::controls::tooltip(
-                        "Drag to move (or Alt+drag anywhere) · double-click to maximize · middle-click to close",
-                    ))
-                    .child(icon)
-                    .child(
+                let ws_header = cx.entity().downgrade();
+                let ui_font_header = ui_font.clone();
+                let mono_font_header = mono_font.clone();
+                let build_header = move |strip_ix: usize| -> gpui::AnyElement {
+                    let id_key = pane_id.wrapping_mul(32) + strip_ix as u64;
+                    let icon: gpui::AnyElement = if let Some(agent) = &header_agent {
+                        agent.logo().element(13.0, ui.text)
+                    } else if let Some((glyph, own)) = header_glyph {
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(crate::ui::style::text::CAPTION))
-                            .font_weight(if is_focused { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
-                            .text_color(if is_focused { ui.text } else { ui.muted })
-                            .child(label),
-                    )
-                    .when(resizing_this, |d| {
-                        d.child(
+                            .flex_none()
+                            .w(px(15.))
+                            .flex()
+                            .justify_center()
+                            .font(crate::fonts::icons())
+                            .text_size(px(13.))
+                            .line_height(px(15.))
+                            .text_color(own)
+                            .child(gpui::SharedString::from(glyph.to_string()))
+                            .into_any_element()
+                    } else {
+                        crate::ui::icons::Icon::Terminal.svg().size(px(13.)).text_color(ui.muted).into_any_element()
+                    };
+
+                    let ws_l = ws_header.clone();
+                    let ws_m = ws_header.clone();
+                    let ws_r = ws_header.clone();
+                    let header_drag = div()
+                        .id(gpui::ElementId::NamedInteger("floating-drag".into(), id_key))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .pl(px(10.))
+                        .pr(px(6.))
+                        .cursor(if moving_this { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
+                        .tooltip(crate::ui::controls::tooltip(
+                            "Drag to move (or Alt+drag anywhere) · double-click to maximize · middle-click to close",
+                        ))
+                        .child(icon)
+                        .child(
                             div()
-                                .flex_none()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(crate::ui::style::radius::SMALL))
-                                .bg(ui.accent_soft)
-                                .font(mono_font.clone())
-                                .text_size(px(11.0))
-                                .text_color(ui.accent_text)
-                                .child(format!("{cols} × {rows}")),
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(crate::ui::style::text::CAPTION))
+                                .font_weight(if is_focused { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
+                                .text_color(if is_focused { ui.text } else { ui.muted })
+                                .child(label.clone()),
                         )
-                    })
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        .when(resizing_this, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(crate::ui::style::radius::SMALL))
+                                    .bg(ui.accent_soft)
+                                    .font(mono_font_header.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(ui.accent_text)
+                                    .child(format!("{cols} × {rows}")),
+                            )
+                        })
+                        .on_mouse_down(gpui::MouseButton::Left, move |ev: &gpui::MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            if ev.click_count == 2 {
-                                this.toggle_floating_maximize(tab_id, pane_id, cx);
-                            } else {
-                                this.start_floating_drag(tab_id, pane_id, FloatingDragKind::Move, ev.position, window, cx);
-                            }
-                        }),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| {
+                            let _ = ws_l.update(cx, |this, cx| {
+                                if ev.click_count == 2 {
+                                    this.toggle_floating_maximize(tab_id, pane_id, cx);
+                                } else {
+                                    this.start_floating_drag(tab_id, pane_id, FloatingDragKind::Move, ev.position, window, cx);
+                                }
+                            });
+                        })
+                        .on_mouse_down(gpui::MouseButton::Middle, move |_, window, cx| {
                             cx.stop_propagation();
-                            this.close_pane_by_id(pane_id, window, cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                            let _ = ws_m.update(cx, |this, cx| this.close_pane_by_id(pane_id, window, cx));
+                        })
+                        .on_mouse_down(gpui::MouseButton::Right, move |ev: &gpui::MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.open_pane_menu(pane_id, ev.position, false, window, cx);
-                        }),
-                    );
+                            let _ = ws_r.update(cx, |this, cx| this.open_pane_menu(pane_id, ev.position, false, window, cx));
+                        });
 
-                let actions = div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .pr(px(6.))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        floating_header_button(
-                            gpui::ElementId::NamedInteger("floating-embed".into(), pane_id),
-                            crate::ui::icons::Icon::SquareArrowInDownLeft,
-                            "Dock into tab split",
-                            ui,
-                            false,
+                    let ws_embed = ws_header.clone();
+                    let ws_hide = ws_header.clone();
+                    let ws_close = ws_header.clone();
+                    let actions = div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .pr(px(6.))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            floating_header_button(
+                                gpui::ElementId::NamedInteger("floating-embed".into(), id_key),
+                                crate::ui::icons::Icon::SquareArrowInDownLeft,
+                                "Dock into tab split",
+                                ui,
+                                false,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = ws_embed.update(cx, |this, cx| this.embed_floating_pane(tab_id, pane_id, window, cx));
+                            }),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.embed_floating_pane(tab_id, pane_id, window, cx);
-                        })),
-                    )
-                    .child(
-                        floating_header_button(
-                            gpui::ElementId::NamedInteger("floating-hide".into(), pane_id),
-                            crate::ui::icons::Icon::WindowMinimize,
-                            "Minimize floating pane",
-                            ui,
-                            false,
+                        .child(
+                            floating_header_button(
+                                gpui::ElementId::NamedInteger("floating-hide".into(), id_key),
+                                crate::ui::icons::Icon::WindowMinimize,
+                                "Minimize floating pane",
+                                ui,
+                                false,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = ws_hide.update(cx, |this, cx| this.hide_floating_pane(tab_id, pane_id, window, cx));
+                            }),
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.hide_floating_pane(tab_id, pane_id, window, cx);
-                        })),
-                    )
-                    .child(
-                        floating_header_button(
-                            gpui::ElementId::NamedInteger("floating-close".into(), pane_id),
-                            crate::ui::icons::Icon::Close,
-                            "Close floating pane",
-                            ui,
-                            true,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_pane_by_id(pane_id, window, cx);
-                        })),
-                    );
+                        .child(
+                            floating_header_button(
+                                gpui::ElementId::NamedInteger("floating-close".into(), id_key),
+                                crate::ui::icons::Icon::Close,
+                                "Close floating pane",
+                                ui,
+                                true,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = ws_close.update(cx, |this, cx| this.close_pane_by_id(pane_id, window, cx));
+                            }),
+                        );
 
-                let header = div()
-                    .flex_none()
-                    .w_full()
-                    .h(px(floating::HEADER_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .rounded_t(inner_radius)
-                    .bg(header_bg)
-                    .border_b_1()
-                    .border_color(ui.divider.opacity(0.9))
-                    .font_family(ui_font.clone())
-                    .child(header_drag)
-                    .child(actions);
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h(px(floating::HEADER_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .rounded_t(inner_radius)
+                        .bg(header_bg)
+                        .border_b_1()
+                        .border_color(ui.divider.opacity(0.9))
+                        .font_family(ui_font_header.clone())
+                        .child(header_drag)
+                        .child(actions)
+                        .into_any_element()
+                };
+
+                let header: gpui::AnyElement = if has_above {
+                    floating::cutout_box(px(floating::HEADER_HEIGHT), self.panes_bounds.clone(), above.clone(), build_header)
+                        .into_any_element()
+                } else {
+                    build_header(0)
+                };
 
                 let body = div()
                     .flex_1()
@@ -3889,12 +3958,15 @@ impl Workspace {
                 } else {
                     card.left(relative(r.x)).top(relative(r.y)).w(relative(r.w)).h(relative(r.h))
                 };
-                let card = card
+                let mut card = card
                     .flex()
                     .flex_col()
                     .rounded(px(floating::CORNER_RADIUS))
-                    .border_1()
-                    .border_color(border_color)
+                    // When translucent floating panes sit above this one, reserve
+                    // the 1 px border space with padding and paint the border
+                    // clipped around upper panes so outlines never bleed through.
+                    .when(!has_above, |d| d.border_1().border_color(border_color))
+                    .when(has_above, |d| d.p(px(floating::BORDER_WIDTH)))
                     .when(!translucent, |d| d.shadow(shadows))
                     .occlude()
                     .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -3909,8 +3981,36 @@ impl Workspace {
                         }
                     }))
                     .child(header)
-                    .child(body)
-                    .children(self.floating_resize_handles(tab_id, pane_id, cx));
+                    .child(body);
+                if has_above {
+                    let pb = self.panes_bounds.clone();
+                    let above_for_border = above;
+                    card = card.child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |card_bounds, _, window, _| {
+                                let panes = pb.get();
+                                let holes = floating::rounded_cutout_holes(&above_for_border, panes);
+                                let radii = gpui::Corners::all(px(floating::CORNER_RADIUS));
+                                for strip in floating::subtract_bounds_snapped(card_bounds, &holes, window.scale_factor()) {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                                        window.paint_quad(gpui::quad(
+                                            card_bounds,
+                                            radii,
+                                            gpui::Hsla::transparent_black(),
+                                            gpui::Edges::all(px(floating::BORDER_WIDTH)),
+                                            border_color,
+                                            gpui::BorderStyle::Solid,
+                                        ));
+                                    });
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                }
+                let card = card.children(self.floating_resize_handles(tab_id, pane_id, cx));
 
                 area = area.child(card);
             }

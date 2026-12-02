@@ -633,15 +633,8 @@ impl Element for TerminalElement {
         if let (Some(bg), Some(pb)) = (self.cutout_bg, &self.panes_bounds)
             && !self.cutouts.is_empty()
         {
-            use crate::workspace::floating::{
-                BORDER_WIDTH, CORNER_RADIUS, rounded_interior_rects, subtract_bounds_snapped, to_pixel_bounds,
-            };
-            let panes = pb.get();
-            let mut holes = Vec::with_capacity(self.cutouts.len() * 3);
-            for r in &self.cutouts {
-                let card = to_pixel_bounds(*r, panes);
-                holes.extend(rounded_interior_rects(card, BORDER_WIDTH, CORNER_RADIUS));
-            }
+            use crate::workspace::floating::{rounded_cutout_holes, subtract_bounds_snapped};
+            let holes = rounded_cutout_holes(&self.cutouts, pb.get());
             let strips = subtract_bounds_snapped(bounds, &holes, window.scale_factor());
             for strip in strips {
                 window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {

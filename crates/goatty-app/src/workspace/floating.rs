@@ -12,8 +12,14 @@
 //! native window blur shines cleanly through the floating pane with no ghost
 //! text or double-blending.
 
+use std::cell::Cell as StdCell;
+use std::rc::Rc;
+
 use goatty_config::PaneSettings;
-use gpui::{Bounds, CursorStyle, Pixels, Size, point, px};
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, CursorStyle, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Size, Style, Window, point, px, relative,
+};
 
 use super::layout::{Direction, PaneId, Rect};
 
@@ -271,6 +277,106 @@ pub fn rounded_interior_rects(card: Bounds<Pixels>, border: f32, radius: f32) ->
         Bounds::new(point(card.origin.x + ix, card.origin.y + iy), gpui::size(w, h))
     };
     [inset_xy(b, r), inset_xy(r, b), inset_xy(diag, diag)]
+}
+
+/// Collect the rounded interior cutout rectangles for every floating pane in
+/// `rects` mapped against `panes`.
+pub fn rounded_cutout_holes(rects: &[Rect], panes: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    if panes.size.width <= px(0.) || panes.size.height <= px(0.) {
+        return Vec::new();
+    }
+    let mut holes = Vec::with_capacity(rects.len() * 3);
+    for r in rects {
+        let card = to_pixel_bounds(*r, panes);
+        holes.extend(rounded_interior_rects(card, BORDER_WIDTH, CORNER_RADIUS));
+    }
+    holes
+}
+
+/// Fixed-height full-width container that clips its built child element around
+/// translucent floating panes stacked above it (cutting out both pixels and
+/// hitboxes per disjoint device-pixel strip).
+pub struct CutoutBox {
+    height: Pixels,
+    panes_bounds: Rc<StdCell<Bounds<Pixels>>>,
+    cutouts: Vec<Rect>,
+    build: Box<dyn FnMut(usize) -> AnyElement>,
+}
+
+pub fn cutout_box(
+    height: Pixels,
+    panes_bounds: Rc<StdCell<Bounds<Pixels>>>,
+    cutouts: Vec<Rect>,
+    build: impl FnMut(usize) -> AnyElement + 'static,
+) -> CutoutBox {
+    CutoutBox { height, panes_bounds, cutouts, build: Box::new(build) }
+}
+
+impl Element for CutoutBox {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<(Bounds<Pixels>, AnyElement)>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style { flex_shrink: 0.0, ..Default::default() };
+        style.size.width = relative(1.0).into();
+        style.size.height = self.height.into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let panes = self.panes_bounds.get();
+        let holes = rounded_cutout_holes(&self.cutouts, panes);
+        let strips = subtract_bounds_snapped(bounds, &holes, window.scale_factor());
+        let avail = gpui::size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::Definite(bounds.size.height));
+        let mut painted = Vec::with_capacity(strips.len());
+        for (ix, strip) in strips.into_iter().enumerate() {
+            let mut el = (self.build)(ix);
+            window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+                el.prepaint_as_root(bounds.origin, avail, window, cx);
+            });
+            painted.push((strip, el));
+        }
+        painted
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut (),
+        prepaint_state: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for (strip, mut el) in prepaint_state.drain(..) {
+            window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+                el.paint(window, cx);
+            });
+        }
+    }
 }
 
 /// Subtract `cutouts` from `bounds` in integer device pixels (at display
