@@ -191,15 +191,16 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Install with irm | iex, then a pinned version
+      - name: Install a pinned version, then upgrade with irm | iex
+        # In this order: the MSI doesn't downgrade.
         run: |
-          # What `irm <url> | iex` runs.
-          Get-Content -Raw scripts/get-goatty.ps1 | Invoke-Expression
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\goatty\goatty.exe'
-          & $exe --version | Out-String
           & ([scriptblock]::Create((Get-Content -Raw scripts/get-goatty.ps1))) -Version 0.4.0 -Force
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\goatty\goatty.exe'
           $got = (& $exe --version | Out-String).Trim()
           if ($got -ne 'goatty 0.4.0') { throw "goatty.exe --version says '$got'" }
+          # What `irm <url> | iex` runs.
+          Get-Content -Raw scripts/get-goatty.ps1 | Invoke-Expression
+          & $exe --version | Out-String
       - name: Same in Windows PowerShell 5.1
         shell: powershell
         run: Get-Content -Raw scripts/get-goatty.ps1 | Invoke-Expression
