@@ -161,20 +161,13 @@ impl Workspace {
         if !only {
             if source.is_floating(id) {
                 source.floating.retain(|f| f.id != id);
-                if source.floating.is_empty() {
-                    source.floating_visible = false;
-                }
                 if source.focused == id {
-                    source.focused =
-                        source.floating.last().filter(|_| source.floating_visible).map(|f| f.id).unwrap_or_else(|| source.tiled_focused());
+                    source.focused = source.top_visible_floating().unwrap_or_else(|| source.tiled_focused());
                 }
             } else if source.tree == Node::Leaf(id) {
                 // Only tiled pane left, but floating panes remain: promote the topmost one.
                 if let Some(promoted) = source.floating.pop() {
                     source.tree = Node::Leaf(promoted.id);
-                    if source.floating.is_empty() {
-                        source.floating_visible = false;
-                    }
                     source.last_tiled_focused = Some(promoted.id);
                     if source.focused == id {
                         source.focused = promoted.id;
@@ -243,14 +236,12 @@ impl Workspace {
         let panes = std::mem::take(&mut source.panes);
         let tree = std::mem::replace(&mut source.tree, Node::Leaf(0));
         let floating = std::mem::take(&mut source.floating);
-        let floating_visible = source.floating_visible;
         let focused = source.focused;
         let dest = &mut self.tabs[b];
         dest.tree.join(tree, Direction::Right);
         dest.panes.extend(panes);
         if !floating.is_empty() {
             dest.floating.extend(floating);
-            dest.floating_visible |= floating_visible;
         }
         dest.focused = focused;
         if !dest.is_floating(focused) {
@@ -326,7 +317,6 @@ impl Tab {
             tree: Node::Leaf(pane_id),
             panes: vec![pane],
             floating: Vec::new(),
-            floating_visible: false,
             last_tiled_focused: Some(pane_id),
             focused: pane_id,
             zoomed: false,

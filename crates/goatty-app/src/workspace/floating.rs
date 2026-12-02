@@ -8,7 +8,7 @@
 //!
 //! When the terminal window is translucent (`terminal.opacity < 1.0`, with
 //! or without `terminal.blur`), panes underneath a floating pane clip their
-//! painting to [`subtract_bounds`] around the floating pane's interior so
+//! painting to [`subtract_bounds_snapped`] around the floating pane's interior so
 //! native window blur shines cleanly through the floating pane with no ghost
 //! text or double-blending.
 
@@ -21,11 +21,8 @@ use super::layout::{Direction, PaneId, Rect};
 pub const HEADER_HEIGHT: f32 = 28.0;
 /// Outer corner radius of a floating pane card (px).
 pub const CORNER_RADIUS: f32 = 10.0;
-/// Inset of the blur/transparency cutout from the floating pane's outer
-/// bounds (px). For `CORNER_RADIUS = 10`, `10 * (1 - 1/sqrt(2)) = 2.93`, so
-/// an inset of `3.0` lies strictly inside the rounded corners with zero
-/// outside notch while keeping the entire terminal interior clear for blur.
-pub const CUTOUT_INSET: f32 = 3.0;
+/// Outer border thickness of a floating pane card (px).
+pub const BORDER_WIDTH: f32 = 1.0;
 /// Resize grab zone extending outside the floating pane border (px).
 pub const RESIZE_OUTER: f32 = 5.0;
 /// Resize grab zone extending inside the floating pane border (px).
@@ -241,53 +238,104 @@ pub fn persisted_fraction(v: f32) -> f32 {
     rounded.clamp(PaneSettings::MIN_FLOATING_SIZE, PaneSettings::MAX_FLOATING_SIZE)
 }
 
-/// Convert a normalized floating rect inside `panes_bounds` to pixel bounds.
+/// Convert a normalized floating rect inside `#panes` of `area` size to
+/// integer-snapped local pixel bounds (origin relative to `#panes`).
+pub fn to_local_pixel_rect(rect: Rect, area: Size<Pixels>) -> Bounds<Pixels> {
+    let w_total = f32::from(area.width);
+    let h_total = f32::from(area.height);
+    let x0 = (w_total * rect.x).round();
+    let y0 = (h_total * rect.y).round();
+    let x1 = (w_total * (rect.x + rect.w)).round();
+    let y1 = (h_total * (rect.y + rect.h)).round();
+    Bounds::new(point(px(x0), px(y0)), gpui::size(px((x1 - x0).max(0.0)), px((y1 - y0).max(0.0))))
+}
+
+/// Convert a normalized floating rect inside `panes_bounds` to window pixel
+/// bounds, matching [`to_local_pixel_rect`] exactly.
 pub fn to_pixel_bounds(rect: Rect, panes: Bounds<Pixels>) -> Bounds<Pixels> {
-    let x = panes.origin.x + panes.size.width * rect.x;
-    let y = panes.origin.y + panes.size.height * rect.y;
-    let w = panes.size.width * rect.w;
-    let h = panes.size.height * rect.h;
-    Bounds::new(point(x, y), gpui::size(w, h))
+    let local = to_local_pixel_rect(rect, panes.size);
+    Bounds::new(point(panes.origin.x + local.origin.x, panes.origin.y + local.origin.y), local.size)
 }
 
-/// Inset pixel bounds by `inset` on every side (clamping to non-negative size).
-pub fn inset_bounds(bounds: Bounds<Pixels>, inset: Pixels) -> Bounds<Pixels> {
-    let w = (bounds.size.width - inset * 2.0).max(px(0.));
-    let h = (bounds.size.height - inset * 2.0).max(px(0.));
-    Bounds::new(point(bounds.origin.x + inset, bounds.origin.y + inset), gpui::size(w, h))
+/// Approximate the interior of a rounded rectangle (`card`, `border` width,
+/// outer corner `radius`) with three overlapping axis-aligned rectangles that
+/// reach all the way to the inner edge of the 1 px border along all four
+/// straight edges while staying strictly inside the rounded corners.
+pub fn rounded_interior_rects(card: Bounds<Pixels>, border: f32, radius: f32) -> [Bounds<Pixels>; 3] {
+    let b = px(border);
+    let r = px(radius.max(border));
+    let diag = px((radius * (1.0 - std::f32::consts::FRAC_1_SQRT_2)).ceil().max(border));
+    let inset_xy = |ix: Pixels, iy: Pixels| {
+        let w = (card.size.width - ix * 2.0).max(px(0.));
+        let h = (card.size.height - iy * 2.0).max(px(0.));
+        Bounds::new(point(card.origin.x + ix, card.origin.y + iy), gpui::size(w, h))
+    };
+    [inset_xy(b, r), inset_xy(r, b), inset_xy(diag, diag)]
 }
 
-/// Subtract `cutouts` from `bounds`, returning disjoint rectangles covering
-/// `bounds \ union(cutouts)`. Used to punch clean holes in translucent panes
-/// and drop shadows beneath floating panes so native OS blur shows through
-/// with no double-blending or ghost text.
-pub fn subtract_bounds(bounds: Bounds<Pixels>, cutouts: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+/// Subtract `cutouts` from `bounds` in integer device pixels (at display
+/// `scale`) and return logical bounds nudged inward by 0.25 device pixels so
+/// GPUI's outward-rounding `cover_bounds` (`floor` on min, `ceil` on max)
+/// recovers the exact disjoint, seam-free device-pixel partition at every
+/// display scale (including fractional scales like 1.25x and 1.5x).
+pub fn subtract_bounds_snapped(bounds: Bounds<Pixels>, cutouts: &[Bounds<Pixels>], scale: f32) -> Vec<Bounds<Pixels>> {
     if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
         return Vec::new();
     }
-    let mut regions = vec![bounds];
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct IRect {
+        l: i32,
+        t: i32,
+        r: i32,
+        b: i32,
+    }
+    let to_outer = |b: Bounds<Pixels>| IRect {
+        l: (f32::from(b.left()) * scale).floor() as i32,
+        t: (f32::from(b.top()) * scale).floor() as i32,
+        r: (f32::from(b.right()) * scale).ceil() as i32,
+        b: (f32::from(b.bottom()) * scale).ceil() as i32,
+    };
+    let to_hole = |b: Bounds<Pixels>| IRect {
+        l: (f32::from(b.left()) * scale).round() as i32,
+        t: (f32::from(b.top()) * scale).round() as i32,
+        r: (f32::from(b.right()) * scale).round() as i32,
+        b: (f32::from(b.bottom()) * scale).round() as i32,
+    };
+    let outer = to_outer(bounds);
+    if outer.r <= outer.l || outer.b <= outer.t {
+        return Vec::new();
+    }
+    let mut regions = vec![outer];
     for &cut in cutouts {
         if cut.size.width <= px(0.) || cut.size.height <= px(0.) {
             continue;
         }
+        let c = to_hole(cut);
+        if c.r <= c.l || c.b <= c.t {
+            continue;
+        }
         let mut next = Vec::with_capacity(regions.len());
         for r in regions {
-            let ix = r.intersect(&cut);
-            if ix.size.width <= px(0.) || ix.size.height <= px(0.) {
+            let il = r.l.max(c.l);
+            let it = r.t.max(c.t);
+            let ir = r.r.min(c.r);
+            let ib = r.b.min(c.b);
+            if ir <= il || ib <= it {
                 next.push(r);
                 continue;
             }
-            if ix.top() > r.top() {
-                next.push(Bounds::from_corners(r.origin, point(r.right(), ix.top())));
+            if it > r.t {
+                next.push(IRect { l: r.l, t: r.t, r: r.r, b: it });
             }
-            if ix.bottom() < r.bottom() {
-                next.push(Bounds::from_corners(point(r.left(), ix.bottom()), r.bottom_right()));
+            if ib < r.b {
+                next.push(IRect { l: r.l, t: ib, r: r.r, b: r.b });
             }
-            if ix.left() > r.left() {
-                next.push(Bounds::from_corners(point(r.left(), ix.top()), point(ix.left(), ix.bottom())));
+            if il > r.l {
+                next.push(IRect { l: r.l, t: it, r: il, b: ib });
             }
-            if ix.right() < r.right() {
-                next.push(Bounds::from_corners(point(ix.right(), ix.top()), point(r.right(), ix.bottom())));
+            if ir < r.r {
+                next.push(IRect { l: ir, t: it, r: r.r, b: ib });
             }
         }
         regions = next;
@@ -296,6 +344,19 @@ pub fn subtract_bounds(bounds: Bounds<Pixels>, cutouts: &[Bounds<Pixels>]) -> Ve
         }
     }
     regions
+        .into_iter()
+        .filter(|r| r.r > r.l && r.b > r.t)
+        .map(|r| {
+            // Nudge inward by 0.25 device px so GPUI's floor/ceil cover_bounds
+            // maps [l, r) × [t, b) back to the exact same integer pixels with
+            // zero 1 px overlap or gap along shared strip boundaries.
+            let l = (r.l as f32 + 0.25) / scale;
+            let t = (r.t as f32 + 0.25) / scale;
+            let right = (r.r as f32 - 0.25) / scale;
+            let bottom = (r.b as f32 - 0.25) / scale;
+            Bounds::from_corners(point(px(l), px(t)), point(px(right), px(bottom)))
+        })
+        .collect()
 }
 
 fn sanitize_size(v: f32, default: f32) -> f32 {
@@ -394,23 +455,91 @@ mod tests {
     }
 
     #[test]
-    fn subtract_bounds_punches_disjoint_strips() {
+    fn subtract_bounds_snapped_partitions_device_pixels_without_seams() {
         let full = Bounds::new(point(px(0.), px(0.)), gpui::size(px(100.), px(100.)));
-        let hole = Bounds::new(point(px(20.), px(30.)), gpui::size(px(40.), px(50.)));
-        let strips = subtract_bounds(full, &[hole]);
-        assert_eq!(strips.len(), 4);
-        let total_area: f32 = strips.iter().map(|b| f32::from(b.size.width) * f32::from(b.size.height)).sum();
-        assert!(close(total_area, 100.0 * 100.0 - 40.0 * 50.0));
-        for s in &strips {
-            let ix = s.intersect(&hole);
-            assert!(ix.size.width <= px(0.) || ix.size.height <= px(0.));
+        let hole = Bounds::new(point(px(20.3), px(30.7)), gpui::size(px(40.2), px(50.1)));
+        // Verify across integer and fractional display scales that GPUI's
+        // outward-rounding cover_bounds (`floor` on min, `ceil` on max) yields
+        // zero overlap and zero gap between strips.
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let strips = subtract_bounds_snapped(full, &[hole], scale);
+            assert_eq!(strips.len(), 4);
+            let snapped: Vec<(i32, i32, i32, i32)> = strips
+                .iter()
+                .map(|s| {
+                    (
+                        (f32::from(s.left()) * scale).floor() as i32,
+                        (f32::from(s.top()) * scale).floor() as i32,
+                        (f32::from(s.right()) * scale).ceil() as i32,
+                        (f32::from(s.bottom()) * scale).ceil() as i32,
+                    )
+                })
+                .collect();
+            for i in 0..snapped.len() {
+                for j in (i + 1)..snapped.len() {
+                    let a = snapped[i];
+                    let b = snapped[j];
+                    let overlap_w = (a.2.min(b.2) - a.0.max(b.0)).max(0);
+                    let overlap_h = (a.3.min(b.3) - a.1.max(b.1)).max(0);
+                    assert_eq!(overlap_w * overlap_h, 0, "strips overlapped at scale {scale}: {a:?} vs {b:?}");
+                }
+            }
+            let hl = (f32::from(hole.left()) * scale).round() as i32;
+            let ht = (f32::from(hole.top()) * scale).round() as i32;
+            let hr = (f32::from(hole.right()) * scale).round() as i32;
+            let hb = (f32::from(hole.bottom()) * scale).round() as i32;
+            let total_px: i32 = snapped.iter().map(|s| (s.2 - s.0) * (s.3 - s.1)).sum();
+            let expected = (100.0 * scale).ceil() as i32 * (100.0 * scale).ceil() as i32 - (hr - hl) * (hb - ht);
+            assert_eq!(total_px, expected, "total area mismatch at scale {scale}");
         }
 
         // Completely covered returns empty.
-        assert!(subtract_bounds(hole, &[full]).is_empty());
-        // Disjoint cutout leaves bounds unchanged.
+        assert!(subtract_bounds_snapped(hole, &[full], 1.0).is_empty());
+        // Disjoint cutout leaves one strip covering `full`.
         let away = Bounds::new(point(px(200.), px(200.)), gpui::size(px(20.), px(20.)));
-        assert_eq!(subtract_bounds(full, &[away]), vec![full]);
+        assert_eq!(subtract_bounds_snapped(full, &[away], 1.0).len(), 1);
+    }
+
+    #[test]
+    fn rounded_interior_reaches_straight_borders_and_stays_inside_corners() {
+        let card = Bounds::new(point(px(10.), px(20.)), gpui::size(px(200.), px(120.)));
+        let rects = rounded_interior_rects(card, BORDER_WIDTH, CORNER_RADIUS);
+        // Straight left/right reach 1px inside border.
+        assert_eq!(rects[0].left(), px(11.));
+        assert_eq!(rects[0].right(), px(209.));
+        // Straight top/bottom reach 1px inside border.
+        assert_eq!(rects[1].top(), px(21.));
+        assert_eq!(rects[1].bottom(), px(139.));
+        // Every corner of every interior rect lies strictly inside the rounded card.
+        let r = CORNER_RADIUS;
+        let cx_l = 10.0 + r;
+        let cx_r = 210.0 - r;
+        let cy_t = 20.0 + r;
+        let cy_b = 140.0 - r;
+        for b in rects {
+            for (x, y) in [
+                (f32::from(b.left()), f32::from(b.top())),
+                (f32::from(b.right()), f32::from(b.top())),
+                (f32::from(b.left()), f32::from(b.bottom())),
+                (f32::from(b.right()), f32::from(b.bottom())),
+            ] {
+                let dx = if x < cx_l {
+                    cx_l - x
+                } else if x > cx_r {
+                    x - cx_r
+                } else {
+                    0.0
+                };
+                let dy = if y < cy_t {
+                    cy_t - y
+                } else if y > cy_b {
+                    y - cy_b
+                } else {
+                    0.0
+                };
+                assert!(dx * dx + dy * dy <= r * r + 1e-3, "corner ({x}, {y}) poked outside rounded card");
+            }
+        }
     }
 
     #[test]

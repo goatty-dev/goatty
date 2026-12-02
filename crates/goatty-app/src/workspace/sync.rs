@@ -764,22 +764,26 @@ impl Workspace {
         self.tabs = rest;
         let pos = pos.min(self.tabs.len());
         // What stays this window's, by tab id.
-        #[derive(Clone, Copy)]
         struct KeptTab {
             focused: Option<SessionId>,
             last_tiled: Option<SessionId>,
             zoomed: bool,
-            floating_visible: bool,
+            /// Per-floating-session `(hidden, hidden_by_toggle)` state.
+            floating_state: HashMap<SessionId, (bool, bool)>,
             activity: Option<Activity>,
         }
         let mut kept: HashMap<u64, KeptTab> = HashMap::new();
         for t in &mine {
             let focused = t.pane(t.focused).and_then(|p| p.view.read(cx).session().daemon_id());
             let last_tiled = t.last_tiled_focused.and_then(|id| t.pane(id)).and_then(|p| p.view.read(cx).session().daemon_id());
-            kept.insert(
-                t.id,
-                KeptTab { focused, last_tiled, zoomed: t.zoomed, floating_visible: t.floating_visible, activity: t.activity },
-            );
+            let floating_state: HashMap<SessionId, (bool, bool)> = t
+                .floating
+                .iter()
+                .filter_map(|f| {
+                    t.pane(f.id).and_then(|p| p.view.read(cx).session().daemon_id()).map(|sid| (sid, (f.hidden, f.hidden_by_toggle)))
+                })
+                .collect();
+            kept.insert(t.id, KeptTab { focused, last_tiled, zoomed: t.zoomed, floating_state, activity: t.activity });
         }
         let (mut pool, _) = panes_by_session(mine, cx);
         // Panes this window keeps elsewhere (a parked workspace's tabs that
@@ -828,27 +832,29 @@ impl Workspace {
                 panes.push(pane);
                 Some(id)
             };
+            let prev = kept.get(&st.id);
             let tree = st.tree.map_leaves(&mut |sid| take_pane(self, sid));
             let mut floating = Vec::new();
             for sf in &st.floating {
                 if let Some(id) = take_pane(self, sf.session) {
-                    floating.push(super::FloatingSlot { id, rect: sf.rect(), restore: None });
+                    let (hidden, hidden_by_toggle) =
+                        prev.and_then(|k| k.floating_state.get(&sf.session).copied()).unwrap_or((false, false));
+                    floating.push(super::FloatingSlot { id, rect: sf.rect(), restore: None, hidden, hidden_by_toggle });
                 }
             }
             let Some(tree) = tree.or_else(|| floating.pop().map(|f| Node::Leaf(f.id))) else { continue };
-            let prev = kept.get(&st.id).copied();
-            let (focused, last_tiled, zoomed, floating_visible, activity) = match prev {
-                Some(k) => (k.focused, k.last_tiled, k.zoomed, k.floating_visible, k.activity),
-                None => (None, None, false, !floating.is_empty(), None),
+            let (focused, last_tiled, zoomed, activity) = match prev {
+                Some(k) => (k.focused, k.last_tiled, k.zoomed, k.activity),
+                None => (None, None, false, None),
             };
-            let floating_visible = floating_visible && !floating.is_empty();
             let last_tiled_focused = last_tiled
                 .and_then(|s| pane_of.get(&s).copied())
                 .filter(|id| tree.contains(*id))
                 .or_else(|| tree.leaves().first().copied());
             let mut focused = focused.and_then(|s| pane_of.get(&s).copied()).unwrap_or_else(|| tree.leaves()[0]);
-            if !floating_visible && floating.iter().any(|f| f.id == focused) {
-                focused = last_tiled_focused.unwrap_or_else(|| tree.leaves()[0]);
+            if floating.iter().any(|f| f.id == focused && f.hidden) {
+                focused =
+                    floating.iter().rev().find(|f| !f.hidden).map(|f| f.id).or(last_tiled_focused).unwrap_or_else(|| tree.leaves()[0]);
             }
             let host = match &st.plain {
                 Some(h) => Spawner::Plain { host: h.clone(), base: Box::new(Spawner::Daemon(conn.clone())) },
@@ -860,7 +866,6 @@ impl Workspace {
                 tree,
                 panes,
                 floating,
-                floating_visible,
                 last_tiled_focused,
                 focused,
                 zoomed,
@@ -1128,7 +1133,6 @@ impl Workspace {
                 last_tiled_focused: Some(pane.id),
                 panes: vec![pane],
                 floating: Vec::new(),
-                floating_visible: false,
                 zoomed: false,
                 name: None,
                 host: Some(host),
@@ -1904,19 +1908,13 @@ impl Workspace {
         if tab.is_floating(id) {
             tab.floating.retain(|f| f.id != id);
             tab.panes.retain(|pane| pane.id != id);
-            if tab.floating.is_empty() {
-                tab.floating_visible = false;
-            }
             if tab.focused == id {
-                tab.focused = tab.floating.last().map(|f| f.id).unwrap_or_else(|| tab.tiled_focused());
+                tab.focused = tab.top_visible_floating().unwrap_or_else(|| tab.tiled_focused());
             }
         } else if tab.tree == Node::Leaf(id) {
             if let Some(promoted) = tab.floating.pop() {
                 tab.tree = Node::Leaf(promoted.id);
                 tab.panes.retain(|pane| pane.id != id);
-                if tab.floating.is_empty() {
-                    tab.floating_visible = false;
-                }
                 tab.last_tiled_focused = Some(promoted.id);
                 if tab.focused == id {
                     tab.focused = promoted.id;

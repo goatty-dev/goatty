@@ -233,51 +233,175 @@ impl Workspace {
         let mut entries = view.update(cx, |v, cx| v.menu_entries(cx));
 
         let tab = &self.tabs[index];
+        let tab_id = tab.id;
         let is_floating = tab.is_floating(pane);
         let split = tab.panes.len() > 1;
         let tiled_split = !matches!(tab.tree, super::layout::Node::Leaf(_));
-        entries.push(Entry::Separator);
         if is_floating {
-            let maximized = tab.floating.iter().any(|f| f.id == pane && f.restore.is_some());
-            entries.push(Item::action("Embed into split", "toggle_pane_floating", cx).icon(Icon::Columns2).into());
-            entries.push(Item::action("Hide floating panes", "toggle_floating_panes", cx).icon(Icon::WindowMinimize).into());
-            let mut pane_items: Vec<Entry> = vec![
-                Item::action("New floating pane", "new_floating_pane", cx).icon(Icon::AppWindow).into(),
-                Item::action(if maximized { "Restore floating size" } else { "Maximize floating pane" }, "toggle_pane_zoom", cx)
-                    .icon(Icon::Maximize2)
-                    .into(),
-                Entry::Separator,
-                Item::action("New tab", "new_tab", cx).icon(Icon::Plus).into(),
-                Entry::Separator,
-            ];
-            {
+            let slot = tab.floating.iter().find(|f| f.id == pane).copied();
+            let is_hidden = slot.is_some_and(|s| s.hidden);
+            let maximized = slot.is_some_and(|s| s.restore.is_some());
+            let visible_count = tab.floating.iter().filter(|f| !f.hidden).count();
+            let hidden_count = tab.floating.iter().filter(|f| f.hidden).count();
+            if is_hidden {
+                // Right-clicked a minimized floating pane's pill: compact,
+                // directly actionable menu without terminal text items.
+                entries.clear();
                 let me = cx.entity().downgrade();
-                let mut item = Item::new("Detach the pane", move |window: &mut Window, cx: &mut gpui::App| {
-                    let _ = me.update(cx, |this, cx| this.detach_pane_by_id(pane, window, cx));
-                })
-                .icon(Icon::Unlink)
-                .disabled(self.cannot_detach_pane(pane, cx));
-                item.shortcut = context_menu::shortcut("detach_pane", cx);
-                pane_items.push(item.into());
+                entries.push(
+                    Item::new("Open floating pane", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.show_floating_pane(tab_id, pane, window, cx));
+                    })
+                    .icon(Icon::AppWindow)
+                    .into(),
+                );
+                let me = cx.entity().downgrade();
+                entries.push(
+                    Item::new("Dock into tab split", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.embed_floating_pane(tab_id, pane, window, cx));
+                    })
+                    .icon(Icon::SquareArrowInDownLeft)
+                    .into(),
+                );
+                if hidden_count > 1 {
+                    let me = cx.entity().downgrade();
+                    entries.push(
+                        Item::new("Show all floating panes", move |window, cx| {
+                            let _ = me.update(cx, |this, cx| this.show_all_floating_panes(tab_id, window, cx));
+                        })
+                        .icon(Icon::AppWindow)
+                        .into(),
+                    );
+                }
+                entries.push(Entry::Separator);
+                let me = cx.entity().downgrade();
+                entries.push(
+                    Item::new("Detach the pane", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.detach_pane_by_id(pane, window, cx));
+                    })
+                    .icon(Icon::Unlink)
+                    .disabled(self.cannot_detach_pane(pane, cx))
+                    .into(),
+                );
+                let me = cx.entity().downgrade();
+                entries.push(
+                    Item::new("Close floating pane", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.close_pane_by_id(pane, window, cx));
+                    })
+                    .icon(Icon::Close)
+                    .danger()
+                    .into(),
+                );
+            } else {
+                entries.push(Entry::Separator);
+                {
+                    let me = cx.entity().downgrade();
+                    let mut item = Item::new("Dock into tab split", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.embed_floating_pane(tab_id, pane, window, cx));
+                    })
+                    .icon(Icon::SquareArrowInDownLeft);
+                    item.shortcut = context_menu::shortcut("toggle_pane_floating", cx);
+                    entries.push(item.into());
+                }
+                {
+                    let me = cx.entity().downgrade();
+                    entries.push(
+                        Item::new("Minimize floating pane", move |window, cx| {
+                            let _ = me.update(cx, |this, cx| this.hide_floating_pane(tab_id, pane, window, cx));
+                        })
+                        .icon(Icon::WindowMinimize)
+                        .into(),
+                    );
+                }
+                let mut pane_items: Vec<Entry> = vec![
+                    Item::action("New floating pane", "new_floating_pane", cx).icon(Icon::AppWindow).into(),
+                    Item::action(if maximized { "Restore floating size" } else { "Maximize floating pane" }, "toggle_pane_zoom", cx)
+                        .icon(Icon::Maximize2)
+                        .into(),
+                ];
+                if visible_count > 1 {
+                    let me = cx.entity().downgrade();
+                    let mut item = Item::new("Hide all floating panes", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.hide_visible_floating_panes(tab_id, true, window, cx));
+                    })
+                    .icon(Icon::WindowMinimize);
+                    item.shortcut = context_menu::shortcut("toggle_floating_panes", cx);
+                    pane_items.push(item.into());
+                }
+                if hidden_count > 0 {
+                    let me = cx.entity().downgrade();
+                    pane_items.push(
+                        Item::new(
+                            if hidden_count == 1 { "Show hidden floating pane" } else { "Show all floating panes" },
+                            move |window, cx| {
+                                let _ = me.update(cx, |this, cx| this.show_all_floating_panes(tab_id, window, cx));
+                            },
+                        )
+                        .icon(Icon::AppWindow)
+                        .into(),
+                    );
+                }
+                pane_items.push(Entry::Separator);
+                pane_items.push(Item::action("New tab", "new_tab", cx).icon(Icon::Plus).into());
+                pane_items.push(Entry::Separator);
+                {
+                    let me = cx.entity().downgrade();
+                    let mut item = Item::new("Detach the pane", move |window: &mut Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |this, cx| this.detach_pane_by_id(pane, window, cx));
+                    })
+                    .icon(Icon::Unlink)
+                    .disabled(self.cannot_detach_pane(pane, cx));
+                    item.shortcut = context_menu::shortcut("detach_pane", cx);
+                    pane_items.push(item.into());
+                }
+                {
+                    let me = cx.entity().downgrade();
+                    let mut item = Item::new("Close the pane", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.close_pane_by_id(pane, window, cx));
+                    })
+                    .icon(Icon::Close)
+                    .danger();
+                    item.shortcut = context_menu::shortcut("close_pane", cx);
+                    pane_items.push(item.into());
+                }
+                entries.push(Item::submenu("Pane", pane_items).icon(Icon::AppWindow).into());
             }
-            pane_items.push(Item::action("Close the pane", "close_pane", cx).icon(Icon::Close).danger().into());
-            entries.push(Item::submenu("Pane", pane_items).icon(Icon::AppWindow).into());
         } else {
+            entries.push(Entry::Separator);
             entries.push(Item::action("Split right", "split_right", cx).icon(Icon::Columns2).into());
             entries.push(Item::action("Split down", "split_down", cx).icon(Icon::Rows2).into());
-            let float_label = if tab.floating.is_empty() {
-                "New floating pane"
-            } else if tab.floating_visible {
-                "Hide floating panes"
-            } else {
-                "Show floating panes"
-            };
             let mut pane_items: Vec<Entry> = vec![
                 Item::action("Split left", "split_left", cx).icon(Icon::Columns2).into(),
                 Item::action("Split up", "split_up", cx).icon(Icon::Rows2).into(),
                 Entry::Separator,
-                Item::action(float_label, "toggle_floating_panes", cx).icon(Icon::AppWindow).into(),
+                Item::action("New floating pane", "new_floating_pane", cx).icon(Icon::AppWindow).into(),
             ];
+            if tab.has_visible_floating() {
+                let me = cx.entity().downgrade();
+                let label = if tab.floating.iter().filter(|f| !f.hidden).count() == 1 {
+                    "Minimize floating pane"
+                } else {
+                    "Hide all floating panes"
+                };
+                let mut item = Item::new(label, move |window, cx| {
+                    let _ = me.update(cx, |this, cx| this.hide_visible_floating_panes(tab_id, true, window, cx));
+                })
+                .icon(Icon::WindowMinimize);
+                item.shortcut = context_menu::shortcut("toggle_floating_panes", cx);
+                pane_items.push(item.into());
+            }
+            if tab.has_hidden_floating() {
+                let me = cx.entity().downgrade();
+                let label =
+                    if tab.floating.iter().filter(|f| f.hidden).count() == 1 { "Show floating pane" } else { "Show all floating panes" };
+                pane_items.push(
+                    Item::new(label, move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.show_all_floating_panes(tab_id, window, cx));
+                    })
+                    .icon(Icon::AppWindow)
+                    .into(),
+                );
+            }
             if tiled_split {
                 pane_items.push(Item::action("Float this pane", "toggle_pane_floating", cx).icon(Icon::SquareArrowOutUpRight).into());
             }
