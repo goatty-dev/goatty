@@ -103,6 +103,7 @@ icons! {
     Shield => "shield.svg",
     ShieldCheck => "shield-check.svg",
     Sliders => "sliders.svg",
+    SquareArrowInDownLeft => "square-arrow-in-down-left.svg",
     SquareArrowOutUpRight => "square-arrow-out-up-right.svg",
     SquareTerminal => "square-terminal.svg",
     TextCursorInput => "text-cursor-input.svg",

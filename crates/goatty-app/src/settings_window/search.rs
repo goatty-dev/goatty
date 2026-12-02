@@ -176,6 +176,9 @@ pub const INDEX: &[Entry] = &[
     e(Page::Workspace, "Tabs", "Mark tabs with activity", "activity output command finished done notify background osc 133")
         .keys(&["tabs.mark_activity"]),
     e(Page::Workspace, "Panes", "Fade inactive panes", "dim split focus").keys(&["panes.dim_inactive"]),
+    e(Page::Workspace, "Panes", "Floating pane width", "floating popup overlay size width resize zellij").keys(&["panes.floating_width"]),
+    e(Page::Workspace, "Panes", "Floating pane height", "floating popup overlay size height resize zellij")
+        .keys(&["panes.floating_height"]),
     e(Page::Workspace, "Panes", "Ask before closing a running program", "confirm close quit").keys(&["panes.confirm_close"]),
     e(Page::Workspace, "Notifications", "Notifications in goatty", "notify toast alert agent claude codex in-app message")
         .keys(&["notifications.in_app"]),

@@ -25,7 +25,8 @@ use goatty_term::TermSize;
 use gpui::{WindowBounds, px, size};
 use serde::{Deserialize, Serialize};
 
-use super::layout::{Direction, Node};
+use super::floating;
+use super::layout::{Direction, Node, Rect};
 use crate::session::{AttachMode, Session};
 
 /// v1 was the window layout of goatty before workspaces; it isn't read.
@@ -42,6 +43,34 @@ pub struct Layout {
     pub detached: Vec<SavedTab>,
 }
 
+/// A floating pane in a saved tab: its session id and normalized bounds (`0..1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedFloatingPane {
+    pub session: SessionId,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl SavedFloatingPane {
+    pub fn from_rect(session: SessionId, r: Rect) -> Self {
+        Self { session, x: r.x, y: r.y, w: r.w, h: r.h }
+    }
+
+    pub fn rect(&self) -> Rect {
+        floating::sanitize_rect(Rect { x: self.x, y: self.y, w: self.w, h: self.h })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.session == other.session
+            && (self.x - other.x).abs() < 1e-4
+            && (self.y - other.y).abs() < 1e-4
+            && (self.w - other.w).abs() < 1e-4
+            && (self.h - other.h).abs() < 1e-4
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedTab {
     /// Stable across windows and saves (random).
@@ -51,6 +80,9 @@ pub struct SavedTab {
     pub name: Option<String>,
     /// Leaves are session ids.
     pub tree: Node,
+    /// Floating panes overlaid on this tab, in z-order (last = topmost).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<SavedFloatingPane>,
     /// A plain SSH tab (`ssh HOST` in a session of this goattyd), shown in
     /// that host's group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,14 +93,31 @@ pub struct SavedTab {
 }
 
 impl SavedTab {
-    /// The same tab, ignoring float noise in split sizes.
+    /// Every session in this tab: tiled leaves followed by floating panes.
+    pub fn sessions(&self) -> Vec<SessionId> {
+        let mut out = self.tree.leaves();
+        out.extend(self.floating.iter().map(|f| f.session));
+        out
+    }
+
+    /// Whether `session` is in this tab (tiled or floating).
+    pub fn contains_session(&self, session: SessionId) -> bool {
+        self.tree.contains(session) || self.floating.iter().any(|f| f.session == session)
+    }
+
+    /// The same tab, ignoring float noise in split sizes and floating rects.
     fn same(&self, other: &SavedTab) -> bool {
         self.id == other.id
             && self.name == other.name
             && self.plain == other.plain
             && self.detached_at == other.detached_at
             && same_tree(&self.tree, &other.tree)
+            && same_floating(&self.floating, &other.floating)
     }
+}
+
+fn same_floating(a: &[SavedFloatingPane], b: &[SavedFloatingPane]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same(y))
 }
 
 /// Two trees are the same up to tiny differences in sizes (they go through
@@ -141,11 +190,27 @@ impl Layout {
             tabs.retain_mut(|t| {
                 let leaves = t.tree.leaves();
                 let unique = leaves.iter().collect::<HashSet<_>>().len() == leaves.len();
+                let mut tree_ok = true;
                 if !leaves.is_empty() && tree_valid(&t.tree) && unique && leaves.iter().all(|s| alive.contains(s) && !seen.contains(s)) {
                     seen.extend(leaves);
                 } else {
                     match t.tree.map_leaves(&mut |s| (alive.contains(&s) && seen.insert(s)).then_some(s)) {
                         Some(tree) => t.tree = tree,
+                        None => tree_ok = false,
+                    }
+                }
+                t.floating.retain_mut(|f| {
+                    if !alive.contains(&f.session) || !seen.insert(f.session) {
+                        return false;
+                    }
+                    let r = f.rect();
+                    (f.x, f.y, f.w, f.h) = (r.x, r.y, r.w, r.h);
+                    true
+                });
+                if !tree_ok {
+                    // All tiled panes ended, but a floating pane survived: promote the topmost one.
+                    match t.floating.pop() {
+                        Some(promoted) => t.tree = Node::Leaf(promoted.session),
                         None => return false,
                     }
                 }
@@ -162,9 +227,9 @@ impl Layout {
         keep(&mut self.detached);
     }
 
-    /// Every session it shows, detached tabs' too.
+    /// Every session it shows, detached tabs' and floating panes' too.
     pub fn sessions(&self) -> Vec<SessionId> {
-        self.tabs.iter().chain(&self.detached).flat_map(|t| t.tree.leaves()).collect()
+        self.tabs.iter().chain(&self.detached).flat_map(SavedTab::sessions).collect()
     }
 
     /// The same layout, ignoring float noise in split sizes.
@@ -259,10 +324,26 @@ fn merge_tabs(
 /// `None`: every pane left the tab (each side moved some elsewhere).
 fn merge_tab(base: &SavedTab, mine: &SavedTab, theirs: &SavedTab) -> Option<SavedTab> {
     let pick = |m: &Option<String>, b: &Option<String>, t: &Option<String>| if m != b { m.clone() } else { t.clone() };
+    let mut floating = if same_floating(&mine.floating, &base.floating) {
+        theirs.floating.clone()
+    } else if same_floating(&theirs.floating, &base.floating) {
+        mine.floating.clone()
+    } else {
+        let base_ids: HashSet<SessionId> = base.floating.iter().map(|f| f.session).collect();
+        let their_ids: HashSet<SessionId> = theirs.floating.iter().map(|f| f.session).collect();
+        let mut merged = mine.floating.clone();
+        for f in &theirs.floating {
+            if !base_ids.contains(&f.session) && !merged.iter().any(|m| m.session == f.session) {
+                merged.push(f.clone());
+            }
+        }
+        merged.retain(|f| !base_ids.contains(&f.session) || their_ids.contains(&f.session));
+        merged
+    };
     let tree = if same_tree(&mine.tree, &base.tree) {
-        theirs.tree.clone()
+        Some(theirs.tree.clone())
     } else if same_tree(&theirs.tree, &base.tree) {
-        mine.tree.clone()
+        Some(mine.tree.clone())
     } else {
         // Both changed the splits: mine, with theirs' new and closed panes.
         // New ones first: removing a pane never empties the tree then.
@@ -274,18 +355,22 @@ fn merge_tab(base: &SavedTab, mine: &SavedTab, theirs: &SavedTab) -> Option<Save
                 tree.split(last, *new, Direction::Right);
             }
         }
+        let mut emptied = false;
         for gone in b.iter().filter(|s| !t.contains(s)) {
             if tree.leaves() == [*gone] {
-                return None;
+                emptied = true;
+                break;
             }
             tree.remove(*gone);
         }
-        tree
+        (!emptied).then_some(tree)
     };
+    let tree = tree.or_else(|| floating.pop().map(|f| Node::Leaf(f.session)))?;
     Some(SavedTab {
         id: mine.id,
         name: pick(&mine.name, &base.name, &theirs.name),
         tree,
+        floating,
         plain: pick(&mine.plain, &base.plain, &theirs.plain),
         detached_at: if mine.detached_at != base.detached_at { mine.detached_at } else { theirs.detached_at },
     })
@@ -510,16 +595,16 @@ fn joined(
         show.undetach(&all);
     }
     if let AttachMode::Id(session) = mode
-        && let Some(t) = show.detached.iter().find(|t| t.tree.contains(session))
+        && let Some(t) = show.detached.iter().find(|t| t.contains_session(session))
     {
         let id = t.id;
         show.undetach(&[id]);
     }
-    let ids: Vec<SessionId> = show.tabs.iter().flat_map(|t| t.tree.leaves()).collect();
+    let ids: Vec<SessionId> = show.tabs.iter().flat_map(SavedTab::sessions).collect();
     let sessions = attach_all(conn, size, &ids)?;
     sessions.values().for_each(|s| held.keep(s));
     let attached: HashSet<SessionId> = sessions.keys().copied().collect();
-    let detached: HashSet<SessionId> = show.detached.iter().flat_map(|t| t.tree.leaves()).collect();
+    let detached: HashSet<SessionId> = show.detached.iter().flat_map(SavedTab::sessions).collect();
     let mut kept = show.clone();
     kept.prune(&attached.union(&detached).copied().collect());
     show.tabs = kept.tabs;
@@ -594,7 +679,7 @@ pub fn loose_detached(sessions: &[goatty_proto::SessionInfo], shown: &HashSet<Se
 /// What a list of tabs holds, for lists: (tabs, panes, the tabs' names:
 /// their own or their focused session's title).
 pub fn summary(tabs: &[SavedTab], title: impl Fn(SessionId) -> Option<String>) -> (usize, usize, Vec<String>) {
-    let panes = tabs.iter().map(|t| t.tree.leaves().len()).sum();
+    let panes = tabs.iter().map(|t| t.tree.leaves().len() + t.floating.len()).sum();
     let names = tabs
         .iter()
         .map(|t| {
@@ -613,7 +698,7 @@ mod tests {
     use super::*;
 
     fn tab(id: u64, tree: Node) -> SavedTab {
-        SavedTab { id, name: None, tree, plain: None, detached_at: None }
+        SavedTab { id, name: None, tree, floating: Vec::new(), plain: None, detached_at: None }
     }
 
     fn split(a: SessionId, b: SessionId) -> Node {
@@ -888,5 +973,30 @@ mod tests {
         // X11: fullscreen only from `is_fullscreen`.
         let full = SavedWindow::merge(WindowBounds::Windowed(b(2560.0, 1440.0)), true, max);
         assert_eq!(full, SavedWindow { state: WindowState::Fullscreen, ..windowed });
+    }
+
+    #[test]
+    fn floating_panes_round_trip_prune_and_merge() {
+        let f1 = SavedFloatingPane { session: 10, x: 0.15, y: 0.15, w: 0.7, h: 0.7 };
+        let f2 = SavedFloatingPane { session: 11, x: 0.2, y: 0.2, w: 0.6, h: 0.6 };
+        let base = Layout::new(vec![SavedTab { floating: vec![f1.clone()], ..tab(1, Node::Leaf(1)) }], Vec::new());
+        let json = base.to_json();
+        assert_eq!(Layout::parse(&json, &[1, 10].into()), base);
+        assert_eq!(base.sessions(), [1, 10]);
+
+        // If the tiled session dies while a floating pane survives, promote it.
+        let mut promoted = base.clone();
+        promoted.prune(&[10].into());
+        assert_eq!(promoted.tabs[0].tree, Node::Leaf(10));
+        assert!(promoted.tabs[0].floating.is_empty());
+
+        // Merging: mine adds f2, theirs renames the tab; both survive.
+        let mut mine = base.clone();
+        mine.tabs[0].floating.push(f2.clone());
+        let mut theirs = base.clone();
+        theirs.tabs[0].name = Some("work".into());
+        let merged = merge(&base, &mine, &theirs);
+        assert_eq!(merged.tabs[0].name.as_deref(), Some("work"));
+        assert_eq!(merged.tabs[0].floating, [f1, f2]);
     }
 }

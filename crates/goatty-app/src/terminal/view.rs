@@ -269,6 +269,20 @@ impl RemoteStatCache {
     }
 }
 
+/// Per-frame surface hints shared between [`Workspace`] and [`TerminalView`]:
+/// bottom corner rounding inside a floating pane card, and normalized cutout
+/// regions of translucent floating panes painted above this pane so native
+/// window blur shows through them without double-blending or ghost text.
+#[derive(Clone, Default)]
+pub struct PaneSurface {
+    pub bottom_radius: Pixels,
+    pub cutouts: Vec<crate::workspace::layout::Rect>,
+    pub panes_bounds: Option<Rc<StdCell<Bounds<Pixels>>>>,
+    /// Inactive-pane fade (`panes.dim_inactive`), painted inside the pane's
+    /// rounded/cutout mask so it never bleeds into floating panes above it.
+    pub dim: f32,
+}
+
 pub struct TerminalView {
     session: Arc<Session>,
     focus: FocusHandle,
@@ -369,6 +383,8 @@ pub struct TerminalView {
     /// The pane came into view ([`Self::claim_size`]): its next layout
     /// takes the session's size from another client (#361).
     claim_size: bool,
+    /// Surface hints from the workspace (floating card rounding and cutouts).
+    surface: Rc<RefCell<PaneSurface>>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -404,8 +420,15 @@ impl TerminalView {
         let (ui_cursor, title) = session.ui_cursor();
         static TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let token = TOKENS.fetch_add(1, Ordering::Relaxed);
-        // The pane that has focus sets the session's size.
-        cx.on_focus_in(&focus, window, |view: &mut Self, _, _| view.session.own_size(view.token)).detach();
+        // The pane that has focus sets the session's size, and both focus
+        // gain/loss redraw right away so the cursor updates without waiting
+        // for the blink timer.
+        cx.on_focus_in(&focus, window, |view: &mut Self, _, cx| {
+            view.session.own_size(view.token);
+            cx.notify();
+        })
+        .detach();
+        cx.on_focus_out(&focus, window, |_: &mut Self, _, _, cx| cx.notify()).detach();
         cx.on_release(|view: &mut Self, cx| {
             view.session.disown_size(view.token);
             view.images.borrow_mut().clear(cx);
@@ -513,9 +536,16 @@ impl TerminalView {
             preedit: String::new(),
             dead_key_pending: false,
             claim_size: false,
+            surface: Rc::new(RefCell::new(PaneSurface::default())),
         };
         view.apply_settings(&app);
         view
+    }
+
+    /// Surface hints shared with the workspace for floating-pane rounding and
+    /// translucent blur cutouts.
+    pub fn surface(&self) -> Rc<RefCell<PaneSurface>> {
+        self.surface.clone()
     }
 
     /// Take font, layout, cursor and colors from the settings. Called at
@@ -2674,7 +2704,8 @@ impl Render for TerminalView {
         // Only the default background is see-through; colored cells and
         // text stay opaque (the window is transparent, see `Workspace`).
         let opacity = if crate::window_effects::WindowEffects::current(cx).supports_opacity() { self.opacity } else { 1.0 };
-        let bg = hsla(self.session.terminal.palette().background).opacity(opacity);
+        let base_bg = hsla(self.session.terminal.palette().background);
+        let bg = base_bg.opacity(opacity);
         let focused = self.focus.is_focused(window);
         let hint = self.hovered_target().map(|t| {
             let how = match self.link_click {
@@ -2694,12 +2725,25 @@ impl Render for TerminalView {
         });
         let link_spans = self.hover_shown().map(|(spans, _)| spans).unwrap_or_default();
         let ui = Ui::get(cx);
+        let (bottom_radius, cutouts, panes_bounds, dim) = {
+            let s = self.surface.borrow();
+            let use_cutouts = opacity < 1.0 && !s.cutouts.is_empty() && s.panes_bounds.is_some();
+            (
+                s.bottom_radius,
+                if use_cutouts { s.cutouts.clone() } else { Vec::new() },
+                if use_cutouts { s.panes_bounds.clone() } else { None },
+                s.dim,
+            )
+        };
+        let has_cutouts = !cutouts.is_empty();
+        let dim_overlay = (dim > 0.0).then(|| base_bg.opacity(dim));
         if let Some((viewer, _)) = &self.viewer {
             // The viewer covers the grid; the pane's shortcuts that make
             // sense there stay (the workspace's bubble up as usual).
             return div()
                 .id("terminal-pane")
                 .size_full()
+                .when(bottom_radius > px(0.), |d| d.rounded_b(bottom_radius).overflow_hidden())
                 .key_context(TERMINAL_CONTEXT)
                 .track_focus(&self.focus)
                 .on_action(cx.listener(Self::find))
@@ -2716,7 +2760,7 @@ impl Render for TerminalView {
             .id("terminal-pane")
             .size_full()
             .relative()
-            .bg(bg)
+            .when(!has_cutouts, |d| d.bg(bg).when(bottom_radius > px(0.), |d| d.rounded_b(bottom_radius)))
             .cursor(if link_spans.is_empty() { CursorStyle::IBeam } else { CursorStyle::PointingHand })
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
@@ -2775,6 +2819,11 @@ impl Render for TerminalView {
                 images: self.images.clone(),
                 cursor_visible: self.cursor_visible,
                 link_spans,
+                cutout_bg: has_cutouts.then_some(bg),
+                cutouts,
+                panes_bounds,
+                bottom_radius,
+                dim_overlay,
             })
             .when(self.selecting, |d| {
                 // While selecting, follow the drag across the whole window:

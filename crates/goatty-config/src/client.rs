@@ -740,15 +740,30 @@ pub struct PaneSettings {
     /// Ask before closing a pane or tab whose shell is running a program
     /// (a build, an editor, an SSH session).
     pub confirm_close: bool,
+    /// Remembered width of a floating pane as a share of the panes area
+    /// (`0.2`–`0.98`). Updated whenever you resize a floating pane.
+    pub floating_width: f32,
+    /// Remembered height of a floating pane as a share of the panes area
+    /// (`0.2`–`0.98`). Updated whenever you resize a floating pane.
+    pub floating_height: f32,
 }
 
 impl PaneSettings {
     pub const MAX_DIM: f32 = 0.6;
+    pub const MIN_FLOATING_SIZE: f32 = 0.2;
+    pub const MAX_FLOATING_SIZE: f32 = 0.98;
+    pub const DEFAULT_FLOATING_WIDTH: f32 = 0.72;
+    pub const DEFAULT_FLOATING_HEIGHT: f32 = 0.70;
 }
 
 impl Default for PaneSettings {
     fn default() -> Self {
-        Self { dim_inactive: 0.2, confirm_close: true }
+        Self {
+            dim_inactive: 0.2,
+            confirm_close: true,
+            floating_width: Self::DEFAULT_FLOATING_WIDTH,
+            floating_height: Self::DEFAULT_FLOATING_HEIGHT,
+        }
     }
 }
 
@@ -1285,6 +1300,20 @@ impl Document for ClientSettings {
             }
         }
         clamp(&mut self.panes.dim_inactive, 0.0, PaneSettings::MAX_DIM, "panes.dim_inactive", &mut issues);
+        clamp(
+            &mut self.panes.floating_width,
+            PaneSettings::MIN_FLOATING_SIZE,
+            PaneSettings::MAX_FLOATING_SIZE,
+            "panes.floating_width",
+            &mut issues,
+        );
+        clamp(
+            &mut self.panes.floating_height,
+            PaneSettings::MIN_FLOATING_SIZE,
+            PaneSettings::MAX_FLOATING_SIZE,
+            "panes.floating_height",
+            &mut issues,
+        );
         clamp(
             &mut self.tabs.sidebar_width,
             TabSettings::MIN_SIDEBAR_WIDTH,
@@ -2223,5 +2252,21 @@ mod tests {
         let saved = store::to_json(&set.value, &set.unknown);
         let unset = store::unset_key::<ClientSettings>(&saved, "commands.open_in.plugin.docker.ps").unwrap();
         assert!(!unset.value.commands.open_in.contains_key("plugin.docker.ps"));
+    }
+
+    #[test]
+    fn floating_pane_size_settings_validate_and_round_trip() {
+        let loaded = crate::store::parse::<ClientSettings>(r#"{"panes":{"floating_width":0.05,"floating_height":2.0}}"#);
+        assert_eq!(loaded.value.panes.floating_width, PaneSettings::MIN_FLOATING_SIZE);
+        assert_eq!(loaded.value.panes.floating_height, PaneSettings::MAX_FLOATING_SIZE);
+        assert!(loaded.issues.iter().any(|i| i.path == "panes.floating_width"));
+        assert!(loaded.issues.iter().any(|i| i.path == "panes.floating_height"));
+
+        let ok = crate::store::parse::<ClientSettings>(r#"{"panes":{"floating_width":0.64,"floating_height":0.58}}"#);
+        assert!(ok.issues.is_empty());
+        assert_eq!(ok.value.panes.floating_width, 0.64);
+        assert_eq!(ok.value.panes.floating_height, 0.58);
+        let saved = crate::store::to_json(&ok.value, &ok.unknown);
+        assert!(saved.contains("floating_width") && saved.contains("floating_height"), "{saved}");
     }
 }

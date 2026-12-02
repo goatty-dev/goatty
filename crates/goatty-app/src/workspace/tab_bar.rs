@@ -532,7 +532,7 @@ impl Workspace {
     }
 
     /// The program's glyph and color, unless icons are off or it has none.
-    fn process_glyph(&self, process: Option<&str>, c: Colors, cx: &App) -> Option<(char, Hsla)> {
+    pub(super) fn process_glyph(&self, process: Option<&str>, c: Colors, cx: &App) -> Option<(char, Hsla)> {
         if !cx.global::<AppSettings>().client.tabs.icons {
             return None;
         }
