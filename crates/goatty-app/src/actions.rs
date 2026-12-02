@@ -326,6 +326,8 @@ pub fn apply_keybindings(overrides: &BTreeMap<String, Option<String>>, cx: &mut 
     cx.bind_keys(crate::connect::bindings());
     cx.bind_keys(crate::paste_confirm::bindings());
     cx.bind_keys(crate::close_confirm::bindings());
+    #[cfg(target_os = "macos")]
+    cx.bind_keys(crate::app_menu::bindings());
     let palette_keys = goatty_config::keys::keys_for("command_palette", overrides);
     let palette = crate::command_palette::bindings(&palette_keys, cx);
     cx.bind_keys(palette);
@@ -352,7 +354,8 @@ mod tests {
 
     #[test]
     fn default_keys_parse() {
-        for (key, _) in goatty_config::keys::DEFAULT_BINDINGS {
+        let tables = [goatty_config::keys::DEFAULT_BINDINGS, goatty_config::keys::MACOS_DEFAULT_BINDINGS];
+        for (key, _) in tables.into_iter().flatten() {
             assert!(gpui::Keystroke::parse(key).is_ok(), "{key}");
         }
     }

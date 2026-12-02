@@ -909,6 +909,11 @@ impl SettingsWindow {
                 (TitleBar::System, "The desktop's", "Windows title bar above the tabs (applies to new windows)"),
                 (TitleBar::Goatty, "goatty's, with the tabs", "Window buttons next to the tabs (applies to new windows)"),
             ])
+        } else if cfg!(target_os = "macos") {
+            opts(&[
+                (TitleBar::System, "The standard one", "macOS's title bar above the tabs (applies to new windows)"),
+                (TitleBar::Goatty, "goatty's, with the tabs", "The tabs beside the window buttons (applies to new windows)"),
+            ])
         } else {
             opts(&[
                 (TitleBar::System, "The desktop's", "Above the tabs. goatty draws one only where the desktop doesn't (GNOME)"),

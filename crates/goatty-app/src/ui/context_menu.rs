@@ -112,6 +112,18 @@ pub fn shortcut(name: &str, cx: &App) -> Option<SharedString> {
     goatty_config::keys::keys_for(name, overrides).first().map(|k| crate::ui::controls::pretty_keys(k).into())
 }
 
+/// `" (Ctrl+Shift+H)"`: the first key bound to the action `name` in
+/// parentheses, with a leading space, for hints in sentences; empty when
+/// nothing is bound.
+pub fn shortcut_hint(name: &str, cx: &App) -> String {
+    shortcut(name, cx).map(|k| format!(" ({k})")).unwrap_or_default()
+}
+
+/// The first key bound to the action `name`, or `fallback` when none is.
+pub fn shortcut_or(name: &str, fallback: &str, cx: &App) -> String {
+    shortcut(name, cx).map_or_else(|| fallback.to_string(), |k| k.to_string())
+}
+
 /// `entries` without separators at the ends or next to each other, and
 /// without headings that head nothing (built lists add them freely).
 pub fn tidy(entries: Vec<Entry>) -> Vec<Entry> {

@@ -41,28 +41,36 @@ actions!(
 );
 
 pub fn bindings() -> Vec<KeyBinding> {
+    use super::platform_key as k;
     let c = Some(CONTEXT);
-    vec![
+    let mut v = vec![
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("delete", Delete, c),
-        KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
-        KeyBinding::new("ctrl-delete", DeleteWordRight, c),
-        KeyBinding::new("ctrl-left", WordLeft, c),
-        KeyBinding::new("ctrl-right", WordRight, c),
-        KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
-        KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
+        // Word motions: Ctrl elsewhere, Option on a Mac.
+        KeyBinding::new(k("ctrl-backspace", "alt-backspace"), DeleteWordLeft, c),
+        KeyBinding::new(k("ctrl-delete", "alt-delete"), DeleteWordRight, c),
+        KeyBinding::new(k("ctrl-left", "alt-left"), WordLeft, c),
+        KeyBinding::new(k("ctrl-right", "alt-right"), WordRight, c),
+        KeyBinding::new(k("ctrl-shift-left", "alt-shift-left"), SelectWordLeft, c),
+        KeyBinding::new(k("ctrl-shift-right", "alt-shift-right"), SelectWordRight, c),
         KeyBinding::new("left", Left, c),
         KeyBinding::new("right", Right, c),
         KeyBinding::new("shift-left", SelectLeft, c),
         KeyBinding::new("shift-right", SelectRight, c),
-        KeyBinding::new("ctrl-a", SelectAll, c),
-        KeyBinding::new("ctrl-v", Paste, c),
-        KeyBinding::new("ctrl-c", Copy, c),
-        KeyBinding::new("ctrl-x", Cut, c),
+        // Cmd on a Mac, Ctrl elsewhere.
+        KeyBinding::new("secondary-a", SelectAll, c),
+        KeyBinding::new("secondary-v", Paste, c),
+        KeyBinding::new("secondary-c", Copy, c),
+        KeyBinding::new("secondary-x", Cut, c),
         KeyBinding::new("home", Home, c),
         KeyBinding::new("end", End, c),
         KeyBinding::new("enter", Submit, c),
-    ]
+    ];
+    if cfg!(target_os = "macos") {
+        // Cmd+Left/Right go to the start and end of the line.
+        v.extend([KeyBinding::new("cmd-left", Home, c), KeyBinding::new("cmd-right", End, c)]);
+    }
+    v
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- goatty.app's Info.plist. scripts/package-macos.sh fills in @VERSION@. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>goatty</string>
+	<key>CFBundleExecutable</key>
+	<string>goatty</string>
+	<key>CFBundleIconFile</key>
+	<string>goatty</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.goatty.goatty</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>goatty</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<!-- goatty:// links (crates/goatty-app/src/links.rs, docs/links.md). -->
+			<key>CFBundleURLName</key>
+			<string>dev.goatty.goatty</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>goatty</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT OR Apache-2.0</string>
+	<!-- Programs run in goatty's shells ask macOS for these through goatty
+	     (it's their responsible app): without the text, macOS denies them
+	     without asking. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program running in goatty wants to control another app.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A program running in goatty wants to use Bluetooth.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>A program running in goatty wants to access your calendars.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A program running in goatty wants to use the camera.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>A program running in goatty wants to access your contacts.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>A program running in goatty wants to access files on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>A program running in goatty wants to access files in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>A program running in goatty wants to access files in your Downloads folder.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A program running in goatty wants to connect to devices on your local network.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>A program running in goatty wants to know your location.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in goatty wants to use the microphone.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>A program running in goatty wants to access files on a network volume.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A program running in goatty wants to access your photos.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>A program running in goatty wants to access your reminders.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>A program running in goatty wants to access files on a removable volume.</string>
+	<key>NSSystemAdministrationUsageDescription</key>
+	<string>A program running in goatty wants to change system settings.</string>
+</dict>
+</plist>

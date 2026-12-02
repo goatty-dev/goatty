@@ -189,7 +189,18 @@ pub fn is_valid_action(name: &str) -> bool {
     find_action(name).is_some() || parse_plugin_action(name).is_some() || parse_custom_action(name).is_some()
 }
 
-/// Default keystroke → action table (canonical spellings).
+/// The default keystroke → action table on this platform: [`MACOS_DEFAULT_BINDINGS`]
+/// on macOS, [`DEFAULT_BINDINGS`] elsewhere. Keybinding overrides in
+/// `settings.json` are relative to it.
+pub fn default_bindings() -> &'static [(&'static str, &'static str)] {
+    #[cfg(test)]
+    if let Some(table) = tests::TABLE.with(std::cell::Cell::get) {
+        return table;
+    }
+    if cfg!(target_os = "macos") { MACOS_DEFAULT_BINDINGS } else { DEFAULT_BINDINGS }
+}
+
+/// Default keystroke → action table on Linux and Windows (canonical spellings).
 pub static DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl-shift-c", "copy"),
     ("ctrl-c", "copy_or_interrupt"),
@@ -260,6 +271,71 @@ pub static DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("alt-shift-up", "resize_pane_up"),
     ("alt-shift-down", "resize_pane_down"),
     ("ctrl-shift-z", "toggle_pane_zoom"),
+];
+
+/// Default keystroke → action table on macOS (canonical spellings, `super`
+/// is Cmd): the Mac's own shortcuts (Cmd+C/V/T/W/N/,), iTerm2's for panes
+/// (Cmd+D splits, Cmd+Option+arrows focus, Cmd+Ctrl+arrows resize,
+/// Cmd+Shift+Enter zooms). Ctrl and Option keep reaching the terminal:
+/// Ctrl+C interrupts, Ctrl+R searches history, and Option types characters
+/// (`[`, `@`, `|` on many layouts) unless it's set to act as Meta.
+pub static MACOS_DEFAULT_BINDINGS: &[(&str, &str)] = &[
+    ("super-c", "copy"),
+    ("super-v", "paste"),
+    ("shift-pageup", "scroll_page_up"),
+    ("shift-pagedown", "scroll_page_down"),
+    ("super-up", "previous_prompt"),
+    ("super-down", "next_prompt"),
+    ("super-f", "find"),
+    ("shift-super-l", "view_last_output"),
+    // Cmd with the plus/minus keys, with or without Shift, on any layout.
+    ("super-=", "increase_font_size"),
+    ("super-+", "increase_font_size"),
+    ("super-*", "increase_font_size"),
+    ("super--", "decrease_font_size"),
+    ("super-_", "decrease_font_size"),
+    ("super-0", "reset_font_size"),
+    ("super-,", "open_settings"),
+    ("shift-super-p", "command_palette"),
+    ("shift-super-h", "connect_to_host"),
+    ("shift-super-s", "snippets"),
+    ("shift-f10", "context_menu"),
+    ("super-t", "new_tab"),
+    ("super-n", "new_window"),
+    ("shift-super-r", "reattach_detached"),
+    ("super-w", "close_pane"),
+    ("shift-super-w", "close_tab"),
+    ("ctrl-tab", "next_tab"),
+    ("ctrl-shift-tab", "previous_tab"),
+    // Cmd+Shift+] / Cmd+Shift+[ (reported as Cmd+} / Cmd+{), like Safari and Terminal.
+    ("super-}", "next_tab"),
+    ("super-{", "previous_tab"),
+    ("ctrl-shift-pageup", "move_tab_left"),
+    ("ctrl-shift-pagedown", "move_tab_right"),
+    ("ctrl-alt-pagedown", "next_workspace"),
+    ("ctrl-alt-pageup", "previous_workspace"),
+    ("alt-super-w", "switch_workspace"),
+    ("super-1", "select_tab_1"),
+    ("super-2", "select_tab_2"),
+    ("super-3", "select_tab_3"),
+    ("super-4", "select_tab_4"),
+    ("super-5", "select_tab_5"),
+    ("super-6", "select_tab_6"),
+    ("super-7", "select_tab_7"),
+    ("super-8", "select_tab_8"),
+    ("super-9", "select_last_tab"),
+    ("shift-super-b", "toggle_tab_sidebar"),
+    ("super-d", "split_right"),
+    ("shift-super-d", "split_down"),
+    ("alt-super-left", "focus_pane_left"),
+    ("alt-super-right", "focus_pane_right"),
+    ("alt-super-up", "focus_pane_up"),
+    ("alt-super-down", "focus_pane_down"),
+    ("ctrl-super-left", "resize_pane_left"),
+    ("ctrl-super-right", "resize_pane_right"),
+    ("ctrl-super-up", "resize_pane_up"),
+    ("ctrl-super-down", "resize_pane_down"),
+    ("shift-super-enter", "toggle_pane_zoom"),
 ];
 
 /// Modifiers in canonical order, with the spellings accepted for each.
@@ -368,7 +444,7 @@ pub fn canonicalize_overrides(overrides: &mut BTreeMap<String, Option<String>>) 
 /// The defaults with `overrides` applied: a keystroke mapped to an action
 /// (re)binds it, mapped to `null` unbinds it. Sorted by keystroke.
 pub fn effective_bindings(overrides: &BTreeMap<String, Option<String>>) -> Vec<(String, String)> {
-    let mut map: BTreeMap<String, String> = DEFAULT_BINDINGS.iter().map(|(k, a)| (k.to_string(), a.to_string())).collect();
+    let mut map: BTreeMap<String, String> = default_bindings().iter().map(|(k, a)| (k.to_string(), a.to_string())).collect();
     for (key, action) in overrides {
         let key = normalize_keystroke(key);
         match action {
@@ -396,7 +472,7 @@ pub fn action_for(key: &str, overrides: &BTreeMap<String, Option<String>>) -> Op
 }
 
 fn default_action(key: &str) -> Option<&'static str> {
-    DEFAULT_BINDINGS.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
+    default_bindings().iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
 }
 
 /// Whether `key` → `action` is one of the defaults.
@@ -494,6 +570,14 @@ fn ctrl_key_use(key: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The defaults the tests in this thread see: the Linux/Windows table
+        /// on every OS (the expectations below are written for it), unless
+        /// a test picks another one.
+        pub(super) static TABLE: Cell<Option<&'static [(&'static str, &'static str)]>> = const { Cell::new(Some(DEFAULT_BINDINGS)) };
+    }
 
     #[test]
     fn every_action_has_a_known_group() {
@@ -504,10 +588,48 @@ mod tests {
 
     #[test]
     fn defaults_name_real_actions() {
-        for (k, a) in DEFAULT_BINDINGS {
-            assert!(find_action(a).is_some(), "{k} -> {a}");
-            assert_eq!(canonical_keystroke(k).as_deref(), Ok(*k));
+        for table in [DEFAULT_BINDINGS, MACOS_DEFAULT_BINDINGS] {
+            let mut seen = std::collections::HashSet::new();
+            for (k, a) in table {
+                assert!(find_action(a).is_some(), "{k} -> {a}");
+                assert_eq!(canonical_keystroke(k).as_deref(), Ok(*k));
+                assert!(seen.insert(*k), "{k} is bound twice");
+            }
         }
+    }
+
+    #[test]
+    fn platform_defaults() {
+        TABLE.with(|t| t.set(None));
+        let expected = if cfg!(target_os = "macos") { MACOS_DEFAULT_BINDINGS } else { DEFAULT_BINDINGS };
+        assert_eq!(default_bindings(), expected);
+    }
+
+    #[test]
+    fn macos_defaults_use_cmd_and_leave_ctrl_and_option_to_the_terminal() {
+        TABLE.with(|t| t.set(Some(MACOS_DEFAULT_BINDINGS)));
+        let none = BTreeMap::new();
+        assert_eq!(keys_for("copy", &none), ["super-c"]);
+        assert_eq!(keys_for("paste", &none), ["super-v"]);
+        assert_eq!(keys_for("new_tab", &none), ["super-t"]);
+        assert_eq!(keys_for("close_pane", &none), ["super-w"]);
+        assert_eq!(keys_for("open_settings", &none), ["super-,"]);
+        // gpui reports Cmd+Shift+] as cmd-} on macOS.
+        assert_eq!(action_for("cmd-}", &none).as_deref(), Some("next_tab"));
+        assert_eq!(action_for("Cmd-Option-Left", &none).as_deref(), Some("focus_pane_left"));
+        // Every Ctrl+letter and Option+letter reaches the shell (Ctrl+C,
+        // Ctrl+R; Option types characters on many layouts).
+        for c in 'a'..='z' {
+            assert_eq!(action_for(&format!("ctrl-{c}"), &none), None, "ctrl-{c}");
+            assert_eq!(action_for(&format!("alt-{c}"), &none), None, "alt-{c}");
+        }
+        for d in '0'..='9' {
+            assert_eq!(action_for(&format!("alt-{d}"), &none), None, "alt-{d}");
+        }
+        // An override equal to a macOS default isn't stored.
+        let mut o = BTreeMap::new();
+        set_binding(&mut o, "cmd-t", Some("new_tab"));
+        assert!(o.is_empty(), "{o:?}");
     }
 
     #[test]

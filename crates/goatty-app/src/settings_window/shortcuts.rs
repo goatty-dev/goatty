@@ -217,7 +217,7 @@ fn is_row_visible(
 fn action_is_changed(name: &str, overrides: &BTreeMap<String, Option<String>>) -> bool {
     overrides
         .iter()
-        .any(|(k, v)| v.as_deref() == Some(name) || (v.is_none() && keys::DEFAULT_BINDINGS.iter().any(|(dk, da)| dk == k && *da == name)))
+        .any(|(k, v)| v.as_deref() == Some(name) || (v.is_none() && keys::default_bindings().iter().any(|(dk, da)| dk == k && *da == name)))
 }
 
 #[cfg(test)]

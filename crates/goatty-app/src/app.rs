@@ -59,6 +59,9 @@ pub fn run(
             }
         }
     });
+    // macOS: a click on the Dock icon with no window open opens one.
+    #[cfg(target_os = "macos")]
+    app.on_reopen(crate::app_menu::reopen);
     app.run(move |cx: &mut App| {
         // Before anything can save settings.json without the old sync choices (#313).
         crate::shared_sync::migrate_once();
@@ -128,6 +131,8 @@ pub fn run(
         .detach();
         cx.on_action(|_: &OpenSettings, cx| settings_window::open(cx));
         cx.on_action(|_: &ReloadShells, cx| reload_shells(cx));
+        #[cfg(target_os = "macos")]
+        crate::app_menu::init(cx);
         command_palette::register_builtins(cx);
         crate::custom_commands::init(cx);
         crate::plugin_commands::init(cx);
@@ -141,10 +146,11 @@ pub fn run(
             open_terminal_window_with(cx, initial, pre, Vec::new(), false);
         }
         // Quit with the last window (the settings window may outlive the
-        // terminal window briefly, or close first).
+        // terminal window briefly, or close first). macOS apps keep running
+        // without windows: the Dock icon or the menu bar opens one again.
         cx.on_window_closed(|cx, id| {
             crate::workspace::reopen::window_closed(cx, id);
-            if cx.windows().is_empty() {
+            if cx.windows().is_empty() && !cfg!(target_os = "macos") {
                 cx.quit();
             }
         })
@@ -207,6 +213,9 @@ fn open_terminal_window_with(
             window_background: crate::window_effects::WindowEffects::current(cx)
                 .background_appearance(&cx.global::<AppSettings>().client.terminal),
             window_decorations: Some(crate::workspace::requested_decorations(title_bar)),
+            // macOS: goatty's title bar moves the window itself, so clicks on
+            // the tabs in it aren't delayed or taken for a window drag.
+            app_owns_titlebar_drag: crate::workspace::caption(title_bar) == crate::workspace::Caption::Mac,
             ..Default::default()
         },
         |window, cx| {

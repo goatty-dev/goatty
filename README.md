@@ -45,7 +45,7 @@ To try reattaching: run something in goatty, close the window, start `goatty` ag
 
 ## Install with one command
 
-On Linux (x86_64, glibc 2.35+), without root:
+On Linux (x86_64, glibc 2.35+) or macOS 11+, without root:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.sh | sh
@@ -57,7 +57,7 @@ On Windows 10/11, in PowerShell, without administrator rights:
 irm https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.ps1 | iex
 ```
 
-Both download the latest release, check it against the release's `SHA256SUMS` and install it for your user: on Linux the release archive's `install.sh` (below), on Windows the MSI. Run them again to upgrade. Pick a release with `sh -s -- --version 0.4.0` (Linux) or `& ([scriptblock]::Create((irm <url>))) -Version 0.4.0` (Windows).
+Both download the latest release, check it against the release's `SHA256SUMS` and install it for your user: on Linux the release archive's `install.sh` (below), on a Mac `goatty.app` into `/Applications`, on Windows the MSI. Run them again to upgrade. Pick a release with `sh -s -- --version 0.4.0` (Linux) or `& ([scriptblock]::Create((irm <url>))) -Version 0.4.0` (Windows).
 
 ## Install a Linux release
 
@@ -73,15 +73,19 @@ The packages install into `/usr`, with a launcher, an icon and shell completions
 
 Releases also have Windows 10/11 x86_64 builds. `goatty-<version>-x86_64-windows.msi` installs goatty for your user only, without administrator rights: into `%LOCALAPPDATA%\Programs\goatty`, on your `PATH`, and in the Start Menu. Uninstall it from *Settings → Apps*. Or extract `goatty-<version>-x86_64-windows.zip` anywhere and run `goatty.exe`. The builds aren't code-signed yet, so SmartScreen may warn about the installer (*More info → Run anyway*).
 
+## Install on macOS (preview)
+
+Releases have one `goatty.app` for Apple silicon and Intel Macs (macOS 11 or newer): open `goatty-<version>-universal-macos.dmg` and drag goatty to Applications, or use the one-line installer above, which also puts `goatty` and `goattyd` into `~/.local/bin`. On macOS the shortcuts use Cmd (Cmd+C, Cmd+V, Cmd+T, Cmd+W, Cmd+, …), so Ctrl and Option keep reaching the terminal; Option types characters unless you turn on *Settings → Terminal → Use Option as Meta*. Building and testing it on your own Mac: [docs/macos.md](docs/macos.md).
+
 Environment variables: `GOATTY_FONT`, `GOATTY_FONT_SIZE`, `GOATTY_SHELL`, `GOATTY_SOCKET`, `GOATTY_STATS=1` (prints per-second frame stats to stderr), `GOATTY_RENDER=shaped` (ligature-capable line shaping instead of the glyph cache).
 
-Keys: `Ctrl+C` copies when text is selected and sends an interrupt otherwise. `Ctrl+V` / `Ctrl+Shift+V` paste, `Ctrl+Shift+C` copies, `Shift+PgUp/PgDn` scroll back, `Ctrl` with `+`/`-` (with or without Shift, on US and German layouts) changes the font size, `Ctrl+0` resets it. `Ctrl+Shift+P` opens the command palette (fuzzy search over every command), `Ctrl+,` opens settings.
+Keys (Linux and Windows; macOS uses Cmd instead, see above): `Ctrl+C` copies when text is selected and sends an interrupt otherwise. `Ctrl+V` / `Ctrl+Shift+V` paste, `Ctrl+Shift+C` copies, `Shift+PgUp/PgDn` scroll back, `Ctrl` with `+`/`-` (with or without Shift, on US and German layouts) changes the font size, `Ctrl+0` resets it. `Ctrl+Shift+P` opens the command palette (fuzzy search over every command), `Ctrl+,` opens settings.
 
 Tabs and panes: `Ctrl+Shift+T` new tab (right-click the `+` for a tab on another host, detached tabs or a new window), `Ctrl+Shift+N` new window, `Ctrl+Shift+R` reattaches what was detached last on this host (detach toasts have an Undo too), `Ctrl+Shift+W` closes the pane (and the tab with its last pane), `Ctrl+Tab` / `Ctrl+PgDn` and `Ctrl+Shift+Tab` / `Ctrl+PgUp` switch tabs, `Alt+1`…`Alt+8` go to a tab (`Alt+9` the last), `Ctrl+Shift+PgUp/PgDn` move it. `Ctrl+Shift+E` splits right, `Ctrl+Shift+O` down; `Alt+arrows` move between panes, `Alt+Shift+arrows` resize, `Ctrl+Shift+Z` zooms a pane. Tabs come in two styles (Settings → Workspace): modern browser-like tabs or a compact one-line bar, both with Nerd Font icons for the running program. Closing a window keeps its shells running; the next `goatty` reopens every window with its tabs on every host, this computer and your SSH and tailnet hosts alike.
 
 ## Development environment
 
-With [nix](https://nixos.org) (flakes enabled), `nix develop` (or [direnv](https://direnv.net) with the checked-in `.envrc`) provides the Rust toolchain, [`just`](https://just.systems) and the system libraries GPUI needs. Run `just` to list the common tasks (`just build`, `just run`, `just test`, `just ci`). Without nix, install the libraries with `scripts/ci-deps.sh` and Rust with rustup.
+With [nix](https://nixos.org) (flakes enabled), `nix develop` (or [direnv](https://direnv.net) with the checked-in `.envrc`) provides the Rust toolchain, [`just`](https://just.systems) and the system libraries GPUI needs. Run `just` to list the common tasks (`just build`, `just run`, `just test`, `just ci`). Without nix, install the libraries with `scripts/ci-deps.sh` and Rust with rustup. On a Mac you need Xcode and rustup instead ([docs/macos.md](docs/macos.md)).
 
 ## Test & benchmark
 

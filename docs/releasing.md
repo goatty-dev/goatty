@@ -17,8 +17,11 @@ The script branches `release/v0.2.0` off `origin/main`, sets the version in `Car
    **test-aur** builds the AUR package (`packaging/aur/PKGBUILD`) with makepkg from this run's archive, then installs and runs it on a clean Arch.
 5. **windows** builds `goatty.exe` and `goattyd.exe` with the `dist` profile on windows-latest, with the C runtime linked statically (a fresh Windows has no `vcruntime140.dll`; the job checks with `dumpbin`). `scripts/package-windows.ps1` makes the per-user MSI (WiX 5, `packaging/windows/goatty.wxs`), the portable `.zip` and `goattyd-x86_64-windows.exe` for remote Windows hosts. It also builds the same MSI as version 0.0.1 for the next step.
    **test-windows** runs `scripts/test-windows-install.ps1` on a clean runner: the `.zip` runs, the MSI upgrades the 0.0.1 install while its goattyd is running (no reboot, one installed product afterwards), puts goatty on `PATH` and in the Start Menu, and uninstalling removes all of it.
-6. **publish** creates the tag on the merge commit and the GitHub release. The release notes start with install commands, followed by the pull requests merged since the previous release. The assets are the Linux and Windows packages, the goattyds for remote hosts and `SHA256SUMS`.
-7. **aur** updates [goatty-bin](https://aur.archlinux.org/packages/goatty-bin) on the AUR for stable releases (not pre-releases). It needs the `AUR_SSH_PRIVATE_KEY` secret; without it, the job only prints a warning.
+6. **macos** builds `goatty` and `goattyd` with the `dist` profile on macos-latest for aarch64 and x86_64 (macOS 11 or newer) and runs `scripts/package-macos.sh --universal`: one universal `goatty.app` (both programs in `Contents/MacOS`, the static Linux goattyds in `Contents/Resources/remote`), as `goatty-<version>-universal-macos.dmg` and `.zip`, plus `goattyd-<arch>-macos`. With the [signing secrets](#macos-signing) it signs with the Developer ID and notarizes; without them it signs ad hoc and warns.
+   **test-macos** copies the app out of the `.dmg` and the `.zip` on an Apple silicon and an Intel runner, checks the signature (and Gatekeeper's verdict when notarized) and runs both programs.
+7. **publish** creates the tag on the merge commit and the GitHub release. The release notes start with install commands, followed by the pull requests merged since the previous release. The assets are the Linux, Windows and macOS packages, the goattyds for remote hosts and `SHA256SUMS`.
+8. **aur** updates [goatty-bin](https://aur.archlinux.org/packages/goatty-bin) on the AUR for stable releases (not pre-releases). It needs the `AUR_SSH_PRIVATE_KEY` secret; without it, the job only prints a warning.
+   **homebrew** does the same for the Homebrew cask in [goatty-dev/homebrew-tap](https://github.com/goatty-dev/homebrew-tap) (`brew install --cask goatty-dev/tap/goatty`). It needs the `HOMEBREW_TAP_TOKEN` secret.
 
 Pushing a `v*` tag by hand also publishes, but only if the tag matches the version in `Cargo.toml`. Tags created by the workflow's token don't start other workflows, so the merge never triggers a second run.
 
@@ -33,13 +36,15 @@ Pushing a `v*` tag by hand also publishes, but only if the tag matches the versi
 | launcher, icon | `/usr/share/applications`, `/usr/share/icons/hicolor` | `$XDG_DATA_HOME` |
 | bash/zsh/fish completions | yes | no (the managed zsh has them) |
 
+On macOS, `goatty.app` goes into `/Applications` (drag it from the `.dmg`; `get-goatty.sh` falls back to `~/Applications` when `/Applications` isn't writable). Its `Contents/MacOS` holds `goatty` and `goattyd`, and `Contents/Resources/remote` the static Linux goattyds. `get-goatty.sh` and the Homebrew cask also link `goatty` and `goattyd` onto `PATH` (`~/.local/bin`, Homebrew's `bin`); goatty canonicalizes its own path, so either link finds the bundle.
+
 On Windows, the MSI installs into `%LOCALAPPDATA%\Programs\goatty` without an Administrator prompt: `goatty.exe`, `goattyd.exe`, the static Linux goattyds in `remote\`, the licenses and the README. It adds that folder to the user's `PATH` and a Start Menu shortcut whose App User Model ID (`dev.goatty.goatty`) lets goatty show toast notifications. The `.zip` has the same files.
 
 ## One-line installers
 
-`scripts/get-goatty.sh` (Linux, and macOS once a release has a macOS archive) and `scripts/get-goatty.ps1` (Windows) install a published release for the current user: they read the release's `SHA256SUMS`, download the archive (`goatty-<version>-<arch>-<os>.tar.gz`) or the MSI it lists for this platform, check its checksum and run the archive's `install.sh` or the MSI. They take the release from `releases/latest/download/`, so they need no GitHub API. The website's `/install.sh` and `/install.ps1` redirect to these files on `main` (goatty-website `public/_redirects`), so a change to them is live once merged and must keep working with every published release. CI (`installer-linux`, `installer-windows`) runs both against the published releases. A new platform needs no change to the shell script as long as its archive follows that name and contains an `install.sh`.
+`scripts/get-goatty.sh` (Linux and macOS) and `scripts/get-goatty.ps1` (Windows) install a published release for the current user: they read the release's `SHA256SUMS`, download the archive (`goatty-<version>-<arch>-<os>.tar.gz`) or the MSI it lists for this platform, check its checksum and run the archive's `install.sh` or the MSI. On a Mac, the shell script installs `goatty.app` from `goatty-<version>-<universal|arch>-macos.zip` instead (see above). They take the release from `releases/latest/download/`, so they need no GitHub API. The website's `/install.sh` and `/install.ps1` redirect to these files on `main` (goatty-website `public/_redirects`), so a change to them is live once merged and must keep working with every published release. CI (`installer-linux`, `installer-macos`, `installer-windows`) runs both against the published releases. A new platform needs no change to the shell script as long as its archive follows that name and contains an `install.sh`.
 
-goatty finds the remote goattyds in `remote/` or `../lib/goatty/remote/` next to its binary (`goatty_client::remote::find_bundled`).
+goatty finds the remote goattyds in `remote/`, `../lib/goatty/remote/` or (in `goatty.app`) `../Resources/remote/` next to its binary (`goatty_client::remote::find_bundled`).
 
 The `dist` profile is the release profile without debug info. The binary keeps its symbol names, so backtraces still name functions. On 2026-11-15 it shrank `goatty` from 327 MB to 66 MB (x86_64).
 
@@ -64,6 +69,26 @@ cd /tmp/goatty-bin && makepkg --printsrcinfo > .SRCINFO
 git clone ssh://aur@aur.archlinux.org/goatty-bin.git aur && cp PKGBUILD .SRCINFO aur/
 cd aur && git add PKGBUILD .SRCINFO && git commit -m "Update to <version>" && git push origin HEAD:master
 ```
+
+## macOS signing
+
+Without signing, Gatekeeper refuses a downloaded `goatty.app` ("can't be opened") until the user removes the quarantine flag. A release needs a Developer ID certificate (Apple Developer Program, paid) and an App Store Connect API key for notarization. Keep both out of the repository; they live only in repository secrets.
+
+One-time setup, done by the account holder:
+
+1. In the [Apple Developer portal](https://developer.apple.com/account/resources/certificates), create a **Developer ID Application** certificate. Import it into Keychain Access on any Mac, then export it with its private key as a `.p12` with a password.
+2. Store it: `base64 -i goatty.p12 | gh secret set MACOS_CERTIFICATE -R goatty-dev/goatty` and `gh secret set MACOS_CERTIFICATE_PASSWORD -R goatty-dev/goatty`.
+3. In [App Store Connect → Users and Access → Integrations](https://appstoreconnect.apple.com/access/integrations/api), create a Team API key with the Developer role. Download the `.p8` (only possible once) and note its key ID and the issuer ID.
+4. Store them: `gh secret set MACOS_NOTARY_KEY -R goatty-dev/goatty < AuthKey_XXXX.p8` (the file's text, not base64), `gh secret set MACOS_NOTARY_KEY_ID` and `gh secret set MACOS_NOTARY_ISSUER`.
+5. Do a dry run: the macos job then logs `Signing as Developer ID Application: …`, notarizes, and test-macos checks Gatekeeper's verdict (`spctl`).
+
+The macos job imports the certificate into a temporary keychain that it deletes at the end. With the certificate but no API key it signs without notarizing; a rejected notarization fails the release (`notarytool log` is printed).
+
+The app is signed with the hardened runtime and `packaging/macos/goatty.entitlements`, and `packaging/macos/Info.plist` carries the usage descriptions macOS shows when a program in goatty asks for the camera, the microphone, contacts or other protected data: programs started in a terminal ask for access in the terminal app's name. Add an entitlement and a description together when a new kind of access is needed.
+
+For the Homebrew cask, create the repository `goatty-dev/homebrew-tap` (Homebrew finds it as `goatty-dev/tap`) and a fine-grained token with *Contents: read and write* on it, then `gh secret set HOMEBREW_TAP_TOKEN -R goatty-dev/goatty`. The homebrew job writes `Casks/goatty.rb` from `packaging/homebrew/goatty.rb` (`scripts/homebrew-cask.sh`); change the template here, not in the tap.
+
+The icon, `packaging/macos/goatty.icns`, is made from `packaging/macos/icon.svg` with `just icns` (`scripts/make-icns.py`, needs `rsvg-convert`). Building the app locally is in [macos.md](macos.md).
 
 ## Windows installer
 

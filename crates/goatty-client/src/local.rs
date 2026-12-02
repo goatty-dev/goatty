@@ -27,7 +27,7 @@ pub fn installed_daemon() -> Option<PathBuf> {
         return service::service_program();
     }
     let name = format!("goattyd{}", std::env::consts::EXE_SUFFIX);
-    std::env::current_exe().ok().map(|e| e.with_file_name(name)).filter(|d| d.exists())
+    crate::sibling(&name)
 }
 
 /// The running local daemon is an older build than [`installed_daemon`].

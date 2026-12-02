@@ -24,12 +24,19 @@
 //!   corners, and resize borders automatically when `appears_transparent` is
 //!   set on `TitlebarOptions`.
 //!
+//! - On macOS (#225) the title bar is transparent and the system draws the
+//!   traffic lights over the left end of the tab bar (or the header), which
+//!   keeps room for them. goatty moves the window when its empty space is
+//!   dragged (`app_owns_titlebar_drag`) and double-clicking it does what
+//!   the user picked in System Settings (zoom or minimize).
+//!
 //! The settings window gets the same ([`secondary_window`]): a
 //! slim header with its title and the window buttons, in the same frame on
-//! Linux, and with the caption buttons on Windows. On macOS the system draws
-//! theirs.
+//! Linux, with the caption buttons on Windows, and beside the traffic
+//! lights on macOS.
 //!
-//! `window.title_bar` is `goatty` by default on Windows, `system` elsewhere.
+//! `window.title_bar` is `goatty` by default on Windows and macOS, `system`
+//! elsewhere.
 
 use goatty_config::TitleBar;
 use gpui::{
@@ -50,7 +57,7 @@ use crate::ui::style::text;
 const SHADOW: Pixels = px(10.);
 const ROUNDING: Pixels = px(10.);
 const BORDER: Pixels = px(1.);
-const HEADER_HEIGHT: f32 = 34.;
+pub(super) const HEADER_HEIGHT: f32 = 34.;
 const BUTTON_GAP: f32 = 8.;
 const BUTTON_PAD: f32 = 8.;
 /// Windows caption button width (Minimize, Maximize, Close): narrower than
@@ -59,6 +66,34 @@ const WIN_BUTTON_WIDTH: f32 = 36.;
 /// The caption glyphs' size. They fill half their 24-unit box, so they draw
 /// about 8 px wide, with a stroke close to the settings button's.
 const WIN_ICON_SIZE: f32 = 16.;
+
+/// The traffic lights on macOS: where the close button sits, from the left,
+/// and how much of the bar they take (three 14 px buttons with their gaps,
+/// and room on both sides).
+const TRAFFIC_LIGHT_X: f32 = 12.;
+const TRAFFIC_LIGHT_SIZE: f32 = 14.;
+const TRAFFIC_LIGHTS_WIDTH: f32 = 78.;
+
+/// Who draws the window buttons when goatty draws the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Caption {
+    /// The desktop's title bar, or (Linux, where the desktop leaves the
+    /// decorations to goatty) goatty's own window buttons ([`csd`]).
+    #[default]
+    Desktop,
+    /// goatty's title bar on Windows: the native caption buttons on its right
+    /// (`appears_transparent`, so DWM still draws the frame and snaps).
+    Windows,
+    /// goatty's title bar on macOS: transparent, the traffic lights on its left.
+    Mac,
+}
+
+impl Caption {
+    /// Whether this bar has the system's buttons drawn over goatty's title bar.
+    pub(crate) fn native(self) -> bool {
+        self != Caption::Desktop
+    }
+}
 
 /// When the desktop doesn't say where the window buttons go.
 const DEFAULT_LAYOUT: WindowButtonLayout =
@@ -72,26 +107,56 @@ pub fn requested(title_bar: TitleBar) -> WindowDecorations {
     }
 }
 
-/// Whether a window opened now gets goatty's own title bar on Windows (with
-/// `appears_transparent`, so DWM still draws the frame and handles snapping).
-pub(crate) fn windows_title_bar(title_bar: TitleBar) -> bool {
-    cfg!(target_os = "windows") && title_bar == TitleBar::Goatty
+/// The title bar a window opened now gets ([`Caption`]): changing it on
+/// Windows and macOS takes a new window.
+pub(crate) fn caption(title_bar: TitleBar) -> Caption {
+    caption_for(title_bar, cfg!(target_os = "windows"), cfg!(target_os = "macos"))
 }
 
-/// Titlebar options passed to `WindowOptions` (Windows uses
-/// `appears_transparent` to extend the DWM client area into the title bar).
+fn caption_for(title_bar: TitleBar, windows: bool, mac: bool) -> Caption {
+    match title_bar {
+        TitleBar::Goatty if windows => Caption::Windows,
+        TitleBar::Goatty if mac => Caption::Mac,
+        _ => Caption::Desktop,
+    }
+}
+
+/// Titlebar options passed to `WindowOptions`: Windows and macOS use
+/// `appears_transparent` to draw goatty's bar where the system's was.
 pub fn titlebar_options(title_bar: TitleBar) -> TitlebarOptions {
-    titlebar_options_for(title_bar, cfg!(target_os = "windows"))
+    titlebar_options_for(caption(title_bar))
 }
 
-fn titlebar_options_for(title_bar: TitleBar, windows: bool) -> TitlebarOptions {
-    TitlebarOptions { title: Some("goatty".into()), appears_transparent: windows && title_bar == TitleBar::Goatty, ..Default::default() }
+fn titlebar_options_for(caption: Caption) -> TitlebarOptions {
+    TitlebarOptions {
+        title: Some("goatty".into()),
+        appears_transparent: caption.native(),
+        traffic_light_position: (caption == Caption::Mac).then(|| traffic_lights_at(HEADER_HEIGHT)),
+    }
+}
+
+/// Where the traffic lights go in a bar `height` px tall: centered.
+fn traffic_lights_at(height: f32) -> Point<Pixels> {
+    point(px(TRAFFIC_LIGHT_X), px(((height - TRAFFIC_LIGHT_SIZE) / 2.).max(0.)))
+}
+
+/// Keep the traffic lights centered in the bar the window shows now (the
+/// tab bar's height depends on its style; vertical tabs get the header).
+pub(crate) fn place_traffic_lights<V: Chromed>(view: &mut V, caption: Caption, height: f32, window: &Window) {
+    if caption != Caption::Mac || view.chrome().traffic_lights == Some(height.to_bits()) {
+        return;
+    }
+    view.chrome().traffic_lights = Some(height.to_bits());
+    #[cfg(target_os = "macos")]
+    window.set_traffic_light_position(traffic_lights_at(height));
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
 }
 
 /// Options for a secondary window (settings): the decorations
-/// `window.title_bar` asks for. On macOS the system draws its title bar; on
-/// Windows, [`secondary_window`] draws one when `window.title_bar` is
-/// `goatty`; on Linux, where the desktop leaves that to goatty.
+/// `window.title_bar` asks for. [`secondary_window`] draws a title bar when
+/// `window.title_bar` is `goatty` on Windows and macOS, and on Linux where
+/// the desktop leaves that to goatty.
 pub(crate) fn secondary_window_options(title: &'static str, cx: &App) -> WindowOptions {
     let title_bar = cx.global::<AppSettings>().client.window.title_bar;
     let mut titlebar = titlebar_options(title_bar);
@@ -100,6 +165,7 @@ pub(crate) fn secondary_window_options(title: &'static str, cx: &App) -> WindowO
         app_id: Some("dev.goatty.goatty".into()),
         titlebar: Some(titlebar),
         window_decorations: Some(requested(title_bar)),
+        app_owns_titlebar_drag: caption(title_bar) == Caption::Mac,
         ..Default::default()
     }
 }
@@ -143,9 +209,11 @@ fn side_buttons(side: Side, window: &Window, cx: &App) -> Vec<WindowButton> {
 }
 
 /// How wide [`window_buttons`] are at both ends, `size` px buttons.
-pub(super) fn buttons_width(size: f32, windows_bar: bool, window: &Window, cx: &App) -> f32 {
-    if windows_bar {
-        return 3.0 * WIN_BUTTON_WIDTH;
+pub(super) fn buttons_width(size: f32, bar: Caption, window: &Window, cx: &App) -> f32 {
+    match bar {
+        Caption::Windows => return 3.0 * WIN_BUTTON_WIDTH,
+        Caption::Mac => return traffic_lights_width(window),
+        Caption::Desktop => {}
     }
     [Side::Left, Side::Right]
         .into_iter()
@@ -156,11 +224,26 @@ pub(super) fn buttons_width(size: f32, windows_bar: bool, window: &Window, cx: &
         .sum()
 }
 
+/// The room the traffic lights take: none in full screen, where macOS
+/// shows them in its own bar.
+fn traffic_lights_width(window: &Window) -> f32 {
+    if window.is_fullscreen() { 0.0 } else { TRAFFIC_LIGHTS_WIDTH }
+}
+
 /// The window buttons for one end of the title bar, `size` px each, when
-/// goatty draws the decorations and the desktop puts some there.
-pub(super) fn window_buttons(side: Side, size: f32, windows_bar: bool, c: Colors, window: &Window, cx: &App) -> Option<AnyElement> {
-    if windows_bar {
-        return matches!(side, Side::Right).then(|| windows_caption_buttons(c, window));
+/// goatty draws the decorations and the desktop puts some there. On macOS,
+/// the room the traffic lights take on the left.
+pub(super) fn window_buttons(side: Side, size: f32, bar: Caption, c: Colors, window: &Window, cx: &App) -> Option<AnyElement> {
+    match bar {
+        Caption::Windows => return matches!(side, Side::Right).then(|| windows_caption_buttons(c, window)),
+        Caption::Mac => {
+            let width = traffic_lights_width(window);
+            return (matches!(side, Side::Left) && width > 0.0).then(|| {
+                // Part of the title bar: dragging here moves the window too.
+                div().flex_none().h_full().w(px(width)).into_any_element()
+            });
+        }
+        Caption::Desktop => {}
     }
     let maximized = window.is_maximized();
     let buttons: Vec<AnyElement> = side_buttons(side, window, cx).into_iter().map(|b| window_button(b, maximized, size, c)).collect();
@@ -297,10 +380,11 @@ pub(crate) struct ChromeState {
     resize_edge: Option<ResizeEdge>,
     /// The frame last told to the platform: goatty's (with the tiling) or none.
     frame_applied: Option<Option<Tiling>>,
-    /// The window has goatty's title bar on Windows ([`windows_title_bar`]
-    /// when it opened: changing it needs a new window). `None` before the
-    /// first frame.
-    windows_bar: Option<bool>,
+    /// The window's title bar ([`caption`] when it opened: changing it on
+    /// Windows and macOS needs a new window). `None` before the first frame.
+    bar: Option<Caption>,
+    /// The bar height the traffic lights were last centered in (macOS), as bits.
+    traffic_lights: Option<u32>,
 }
 
 /// A view whose window may get goatty's title bar and frame.
@@ -321,7 +405,7 @@ pub(crate) fn observe<V: Chromed>(window: &mut Window, cx: &mut Context<'_, V>) 
             let wanted = cx.global::<AppSettings>().client.window.title_bar;
             if wanted != title_bar {
                 title_bar = wanted;
-                if !cfg!(target_os = "windows") {
+                if !cfg!(any(target_os = "windows", target_os = "macos")) {
                     window.request_decorations(requested(wanted));
                 }
             }
@@ -331,14 +415,15 @@ pub(crate) fn observe<V: Chromed>(window: &mut Window, cx: &mut Context<'_, V>) 
 
 /// Make `el` the title bar's empty space: drag to move the window,
 /// double-click to maximize, right-click for the window menu.
-/// `windows_bar`: goatty's own title bar on Windows (DWM handles it all).
+/// `bar`: on Windows, DWM handles it all; on macOS, double-clicking does
+/// what System Settings says (zoom, minimize or nothing).
 pub(crate) fn title_bar_area<V: Chromed>(
     el: gpui::Stateful<gpui::Div>,
-    windows_bar: bool,
+    bar: Caption,
     window: &Window,
     cx: &mut Context<'_, V>,
 ) -> gpui::Stateful<gpui::Div> {
-    if windows_bar {
+    if bar == Caption::Windows {
         // On Windows, `WindowControlArea::Drag` returns `HTCAPTION` from
         // `WM_NCHITTEST`, so Windows natively handles dragging, Aero Snap,
         // double-click maximize/restore, and right-click system menu.
@@ -356,7 +441,12 @@ pub(crate) fn title_bar_area<V: Chromed>(
             }
         }))
         .on_click(move |ev, window, _| {
-            if zoom && ev.click_count() == 2 {
+            if ev.click_count() != 2 {
+                return;
+            }
+            if bar == Caption::Mac {
+                window.titlebar_double_click();
+            } else if zoom {
                 window.zoom_window();
             }
         })
@@ -380,10 +470,12 @@ pub(crate) fn secondary_window<V: Chromed>(
     cx: &mut Context<'_, V>,
 ) -> AnyElement {
     let title_bar = cx.global::<AppSettings>().client.window.title_bar;
-    let windows_bar = *view.chrome().windows_bar.get_or_insert_with(|| windows_title_bar(title_bar));
-    if !windows_bar && csd(window).is_none() {
+    let bar = *view.chrome().bar.get_or_insert_with(|| caption(title_bar));
+    if !bar.native() && csd(window).is_none() {
         return window_frame(view, content, window, cx);
     }
+    place_traffic_lights(view, bar, HEADER_HEIGHT, window);
+    let windows_bar = bar == Caption::Windows;
     let c = Colors::get(cx);
     let area = div()
         .id("title-header-drag")
@@ -397,7 +489,7 @@ pub(crate) fn secondary_window<V: Chromed>(
         .text_size(px(text::SMALL))
         .text_color(c.ui.muted)
         .child(div().min_w_0().truncate().child(title));
-    let area = title_bar_area(area, windows_bar, window, cx);
+    let area = title_bar_area(area, bar, window, cx);
     let header = div()
         .id("title-header")
         .flex_none()
@@ -406,9 +498,9 @@ pub(crate) fn secondary_window<V: Chromed>(
         .flex()
         .bg(bg)
         .font_family(cx.global::<AppSettings>().ui_font.clone())
-        .children(window_buttons(Side::Left, 22., windows_bar, c, window, cx))
+        .children(window_buttons(Side::Left, 22., bar, c, window, cx))
         .child(area)
-        .children(window_buttons(Side::Right, 22., windows_bar, c, window, cx));
+        .children(window_buttons(Side::Right, 22., bar, c, window, cx));
     let header = round_top(header, window);
     let body = div().size_full().flex().flex_col().child(header).child(div().flex_1().min_h_0().child(content)).into_any_element();
     window_frame(view, body, window, cx)
@@ -421,7 +513,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        title_bar_area(el, self.windows_custom_title_bar, window, cx)
+        title_bar_area(el, self.caption, window, cx)
     }
 
     /// The header goatty draws when it draws the title bar but the tab bar
@@ -436,7 +528,8 @@ impl Workspace {
             self.active_tab().map(|t| self.tab_label(t, cx)).unwrap_or_default()
         };
         let bg = if onboarding { c.ui.bg } else { c.bar };
-        let win_bar = self.windows_custom_title_bar;
+        let bar = self.caption;
+        let win_bar = bar == Caption::Windows;
         let area = div()
             .id("title-header-drag")
             .flex_1()
@@ -458,9 +551,9 @@ impl Workspace {
             .flex()
             .bg(bg)
             .font_family(cx.global::<AppSettings>().ui_font.clone())
-            .children(window_buttons(Side::Left, 22., win_bar, c, window, cx))
+            .children(window_buttons(Side::Left, 22., bar, c, window, cx))
             .child(area)
-            .children(window_buttons(Side::Right, 22., win_bar, c, window, cx));
+            .children(window_buttons(Side::Right, 22., bar, c, window, cx));
         round_top(header, window).into_any_element()
     }
 }
@@ -609,8 +702,21 @@ mod tests {
         assert_eq!(at(797., 3., left), Some(ResizeEdge::Right));
         assert_eq!(requested(TitleBar::System), WindowDecorations::Server);
         assert_eq!(requested(TitleBar::Goatty), WindowDecorations::Client);
-        assert!(!titlebar_options_for(TitleBar::System, true).appears_transparent);
-        assert!(titlebar_options_for(TitleBar::Goatty, true).appears_transparent);
-        assert!(!titlebar_options_for(TitleBar::Goatty, false).appears_transparent);
+    }
+
+    #[test]
+    fn title_bars_per_platform() {
+        assert_eq!(caption_for(TitleBar::System, true, false), Caption::Desktop);
+        assert_eq!(caption_for(TitleBar::Goatty, true, false), Caption::Windows);
+        assert_eq!(caption_for(TitleBar::Goatty, false, true), Caption::Mac);
+        assert_eq!(caption_for(TitleBar::System, false, true), Caption::Desktop);
+        assert_eq!(caption_for(TitleBar::Goatty, false, false), Caption::Desktop, "Linux asks the desktop instead");
+        assert!(!titlebar_options_for(Caption::Desktop).appears_transparent);
+        let win = titlebar_options_for(Caption::Windows);
+        assert!(win.appears_transparent && win.traffic_light_position.is_none());
+        let mac = titlebar_options_for(Caption::Mac);
+        assert!(mac.appears_transparent);
+        assert_eq!(mac.traffic_light_position, Some(point(px(12.), px(10.))), "centered in the 34 px header");
+        assert_eq!(traffic_lights_at(40.), point(px(12.), px(13.)));
     }
 }

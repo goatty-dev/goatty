@@ -44,7 +44,7 @@ actions!(welcome, [CloseWelcome, FocusNext, FocusPrev]);
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("escape", CloseWelcome, Some(CONTEXT)),
-        KeyBinding::new("ctrl-w", CloseWelcome, Some(CONTEXT)),
+        KeyBinding::new("secondary-w", CloseWelcome, Some(CONTEXT)),
         // Every control is a tab stop (`ui::focus`); Enter and Space press it.
         KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrev, Some(CONTEXT)),

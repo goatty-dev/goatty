@@ -259,16 +259,18 @@ pub struct Bundled {
 
 /// The goattyd to upload for `target`. Release archives carry static
 /// builds in `remote/goattyd-<target>` next to the `goatty` binary
-/// (packages may use `../lib/goatty/remote/`).
+/// (packages may use `../lib/goatty/remote/`, and the macOS app bundle
+/// `Contents/Resources/remote/`, since `Contents/MacOS` holds only its own
+/// signed programs).
 pub fn find_bundled(target: &str) -> Option<Bundled> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = crate::own_exe()?;
     find_bundled_near(exe.parent()?, target)
 }
 
 fn find_bundled_near(dir: &Path, target: &str) -> Option<Bundled> {
     let exe = if target.ends_with("-windows") { ".exe" } else { "" };
     let name = format!("goattyd-{target}{exe}");
-    for candidate in [dir.join("remote").join(&name), dir.join("../lib/goatty/remote").join(&name)] {
+    for candidate in [dir.join("remote"), dir.join("../lib/goatty/remote"), dir.join("../Resources/remote")].map(|d| d.join(&name)) {
         if candidate.is_file() {
             return Some(Bundled { path: candidate, this_build: false });
         }
@@ -741,6 +743,13 @@ mod tests {
         assert_eq!(find_bundled_near(dir.path(), "mips-linux"), None);
         std::fs::write(dir.path().join("remote/goattyd-x86_64-windows.exe"), "x").unwrap();
         assert!(find_bundled_near(dir.path(), "x86_64-windows").unwrap().path.ends_with("goattyd-x86_64-windows.exe"));
+        // In a macOS app bundle: Contents/MacOS/goatty, Contents/Resources/remote/.
+        let bundle = tempfile::tempdir().unwrap();
+        let macos = bundle.path().join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(bundle.path().join("Contents/Resources/remote")).unwrap();
+        std::fs::write(bundle.path().join("Contents/Resources/remote/goattyd-aarch64-linux"), "x").unwrap();
+        assert!(find_bundled_near(&macos, "aarch64-linux").unwrap().path.ends_with("Resources/remote/goattyd-aarch64-linux"));
         assert_eq!(last_words(b"\n", b"a\nb\nc\nd\n"), "b / c / d");
         let with_backtrace = b"Error: not a goattyd\n\nStack backtrace:\n   0: main\n   1: _start\n";
         assert_eq!(last_words(with_backtrace, b""), "Error: not a goattyd");

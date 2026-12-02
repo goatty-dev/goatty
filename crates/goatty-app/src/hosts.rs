@@ -2,7 +2,7 @@
 //! ones added in the settings (`ssh.hosts`) and, with `ssh.discover`, the
 //! ones in `~/.ssh/config`.
 //!
-//! The command palette lists them. Ctrl+Shift+H is the host switcher: the
+//! The command palette lists them. Ctrl+Shift+H (Cmd+Shift+H on a Mac) is the host switcher: the
 //! hosts with user@host, OS and round-trip time for the ones goatty is
 //! connected to, and for each host its sessions to attach to or a new one
 //! (`command_palette::Scope::Sessions`). The settings window's Hosts page
@@ -514,7 +514,10 @@ pub fn ask_add_host(window: &mut gpui::Window, cx: &mut App) {
         toast::show(
             cx,
             Toast::success(format!("Added {label} to your hosts"))
-                .body("It's in the host switcher (Ctrl+Shift+H) and in Settings → Hosts.")
+                .body(format!(
+                    "It's in the host switcher{} and in Settings → Hosts.",
+                    crate::ui::context_menu::shortcut_hint("connect_to_host", cx)
+                ))
                 .action("Connect", move |_, cx| connect(cx, &host))
                 .key("ssh.add_host"),
         );

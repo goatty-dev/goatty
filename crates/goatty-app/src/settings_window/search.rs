@@ -156,6 +156,9 @@ pub const INDEX: &[Entry] = &[
     e(Page::Terminal, "Mouse", "Wheel scrolls", "scroll speed wheel lines notch mouse scrolling fast slow").keys(&["mouse.scroll_lines"]),
     e(Page::Terminal, "Pasting", "Middle click pastes", "middle mouse button paste").keys(&["paste.middle_click"]),
     e(Page::Terminal, "Pasting", "Ask before pasting", "paste confirm protection bracketed multiline").keys(&["paste.confirm"]),
+    // The row exists only on macOS.
+    #[cfg(target_os = "macos")]
+    e(Page::Terminal, "Keyboard", "Use Option as Meta", "option alt meta esc word mac keyboard").keys(&["keyboard.option_as_meta"]),
     e(Page::Terminal, "Keyboard", "Ctrl+Backspace", "ctrl backspace delete word kill backward bash ssh").keys(&["keyboard.ctrl_backspace"]),
     e(Page::Terminal, "Keyboard", "Ctrl+Delete", "ctrl delete del word kill forward bash ssh").keys(&["keyboard.ctrl_delete"]),
     e(

@@ -9,6 +9,8 @@
 mod actions;
 mod agent;
 mod app;
+#[cfg(target_os = "macos")]
+mod app_menu;
 mod askpass;
 mod cli;
 mod close_confirm;
@@ -72,7 +74,10 @@ fn main() -> Result<()> {
     // opening the GUI window.
     #[cfg(windows)]
     let parent_console = attach_parent_console();
-    let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    macos_gui_path();
+    // Finder on old macOS versions passes `-psn_<n>_<n>` to apps it starts.
+    let cli = Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
     // Subcommands work without a window (and without a display).
     // `goatty open <URL>` and bare `goatty goatty://…` hand off to a running
     // GUI if one is reachable, or fall through to start the GUI normally.
@@ -244,7 +249,7 @@ fn main() -> Result<()> {
             // No daemon: this process owns the shell and the host settings.
             // Initial size is a guess; the terminal resizes on first layout.
             let daemon_name = if cfg!(windows) { "goattyd.exe" } else { "goattyd" };
-            let daemon = std::env::current_exe().ok().map(|e| e.with_file_name(daemon_name)).filter(|d| d.exists());
+            let daemon = goatty_client::sibling(daemon_name);
             let host = Arc::new(HostService::from_env(daemon));
             log::info!("backend: local pty");
             let session = Session::local(TermSize::new(100, 30), &host, None)?;
@@ -268,6 +273,24 @@ fn main() -> Result<()> {
     };
     app::run(initial, Vec::new(), initial_links, Some((settings_path, loaded_settings)));
     Ok(())
+}
+
+/// macOS: an app started from Finder or the Dock gets launchd's PATH
+/// (`/usr/bin:/bin:/usr/sbin:/sbin`), and so would the goattyd it starts and
+/// the programs either runs directly (editors for links, `ssh`, plugin
+/// tools). Started from a terminal (`TERM` set), PATH stays.
+#[cfg(target_os = "macos")]
+fn macos_gui_path() {
+    if std::env::var_os("TERM").is_some() {
+        return;
+    }
+    let current = std::env::var("PATH").unwrap_or_default();
+    let path = goatty_term::pty::login_path(&current);
+    if path != current {
+        // SAFETY: called first thing in `main`, before goatty starts any
+        // thread, so nothing reads the environment concurrently.
+        unsafe { std::env::set_var("PATH", path) };
+    }
 }
 
 /// Single-threaded pre-GUI setup (called only when this process will actually

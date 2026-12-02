@@ -541,8 +541,8 @@ pub struct WindowSettings {
     pub title_bar: TitleBar,
 }
 
-/// Who draws the window's title bar (#120). goatty's on Windows (#375), the
-/// desktop's elsewhere.
+/// Who draws the window's title bar (#120). goatty's on Windows (#375) and
+/// macOS (#225, the tabs beside the traffic lights), the desktop's elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleBar {
@@ -558,7 +558,7 @@ pub enum TitleBar {
 
 impl Default for TitleBar {
     fn default() -> Self {
-        if cfg!(target_os = "windows") { TitleBar::Goatty } else { TitleBar::System }
+        if cfg!(any(target_os = "windows", target_os = "macos")) { TitleBar::Goatty } else { TitleBar::System }
     }
 }
 
@@ -1102,6 +1102,10 @@ pub enum CtrlDelete {
 pub struct KeyboardSettings {
     pub ctrl_backspace: CtrlBackspace,
     pub ctrl_delete: CtrlDelete,
+    /// macOS: the Option key acts as Meta (Alt) in the terminal: Option+F
+    /// sends Esc F (word forward in the shell) instead of typing "ƒ". Off by
+    /// default, because many layouts type `@`, `[`, `|` or `~` with Option.
+    pub option_as_meta: bool,
 }
 
 /// The hosts goatty offers to connect to (command palette, settings).
@@ -1653,7 +1657,7 @@ mod tests {
     #[test]
     fn title_bar_setting() {
         use crate::store;
-        let default = if cfg!(target_os = "windows") { TitleBar::Goatty } else { TitleBar::System };
+        let default = if cfg!(any(target_os = "windows", target_os = "macos")) { TitleBar::Goatty } else { TitleBar::System };
         assert_eq!(ClientSettings::default().window.title_bar, default);
         let l = store::parse::<ClientSettings>(r#"{"window": {"title_bar": "goatty"}}"#);
         assert!(l.issues.is_empty(), "{:?}", l.issues);
@@ -2128,6 +2132,10 @@ mod tests {
         let l = store::parse::<ClientSettings>(r#"{"keyboard":{"ctrl_backspace":"bogus"}}"#);
         assert_eq!(l.value.keyboard.ctrl_backspace, CtrlBackspace::EscBackspace);
         assert!(!l.issues.is_empty());
+        assert!(!def.keyboard.option_as_meta, "Option types characters by default");
+        let l = store::parse::<ClientSettings>(r#"{"keyboard":{"option_as_meta":true}}"#);
+        assert!(l.issues.is_empty(), "{:?}", l.issues);
+        assert!(l.value.keyboard.option_as_meta);
     }
 
     #[test]
