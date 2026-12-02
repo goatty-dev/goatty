@@ -2173,6 +2173,11 @@ impl TerminalView {
             // Typed text goes to the input method, which composes dead keys
             // and Option characters and commits through `EntityInputHandler`.
             if super::keys::mac_input_method_key(&ev.keystroke, ev.is_held, raw_mode, self.option_as_meta) {
+                // The input method commits through this pane: a composition
+                // left open in another pane must not take the text.
+                if let Some(pane) = self.composing_elsewhere(window, cx) {
+                    pane.update(cx, |v, cx| v.end_composition(cx));
+                }
                 return;
             }
             if !raw_mode && let Some(bytes) = super::keys::mac_line_edit(&ev.keystroke) {

@@ -84,11 +84,15 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$out" "$stage/bin"
 
+# Cargo builds the dev profile into debug/.
+dir=$profile
+[ "$profile" != dev ] || dir=debug
+
 # One binary per program, with every CPU's code in it.
 for b in goatty goattyd; do
     inputs=()
     for t in "${targets[@]}"; do
-        f=target/$t/$profile/$b
+        f=target/$t/$dir/$b
         [ -x "$f" ] || { echo "missing $f (build it, or drop --no-build)" >&2; exit 1; }
         inputs+=("$f")
     done
@@ -109,7 +113,8 @@ sign() {
 # goatty.app
 app=$stage/goatty.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-sed "s/@VERSION@/$version/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
+# Apple wants numbers only in bundle versions: 0.3.0-rc.1 is 0.3.0 there.
+sed "s/@VERSION@/${version%%[-+]*}/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 printf 'APPL????' >"$app/Contents/PkgInfo"
 install -m 755 "$stage/bin/goatty" "$stage/bin/goattyd" "$app/Contents/MacOS/"
@@ -121,7 +126,7 @@ if [ -n "$remote_dir" ]; then
     mkdir -p "$app/Contents/Resources/remote"
     install -m 755 "${remotes[@]}" "$app/Contents/Resources/remote/"
 else
-    echo "no static goattyds for remote hosts (--remote DIR): goatty will offer only this Mac's goattyd to remote hosts" >&2
+    echo "no static goattyds for remote hosts (--remote DIR): this goatty.app can't install goattyd on remote hosts" >&2
 fi
 # Inside out: the programs, then the bundle that seals them and the resources.
 sign "$app/Contents/MacOS/goattyd"

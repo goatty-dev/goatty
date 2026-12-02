@@ -26,7 +26,7 @@ scripts/package-macos.sh  # what a release does: dist profile, .dmg and .zip
 
 `scripts/package-macos.sh --help` lists the options. Without `MACOS_SIGN_IDENTITY` it signs ad hoc: the app runs on the Mac that built it. If you copy it to another Mac and Gatekeeper says it can't be opened, remove the quarantine flag: `xattr -dr com.apple.quarantine goatty.app`. Signing with a Developer ID and notarizing is in [releasing.md](releasing.md#macos-signing).
 
-To bundle the static Linux goattyds that goatty installs on remote hosts, put them into `remote/` (download `goattyd-x86_64-linux` and `goattyd-aarch64-linux` from a release) before running the script. Without them, goatty offers to install the remote host's goattyd from the release instead.
+To bundle the static Linux goattyds that goatty installs on remote hosts, put them into `remote/` (download `goattyd-x86_64-linux` and `goattyd-aarch64-linux` from a release) before running the script. Without them, goatty can't install goattyd on a remote host: it explains how to install it there by hand, or connects with plain SSH.
 
 `goatty` in `goatty.app/Contents/MacOS` finds `goattyd` beside it. A symlink to it (`~/.local/bin/goatty` from `get-goatty.sh`, Homebrew's `bin`) works too: goatty resolves its own path before looking.
 

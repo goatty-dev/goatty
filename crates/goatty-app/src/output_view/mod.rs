@@ -1343,9 +1343,14 @@ impl OutputView {
                             .child(caption),
                     )
                     .when_some(caption_badge, |d, (label, tone)| d.child(badge(label, tone, ui)))
-                    .child(tinted("output-wrap", Stop::Wrap, Icon::WrapText, "Wrap long lines (Alt+Z)", self.wrap, |v, _, cx| {
-                        v.toggle_wrap(cx)
-                    }))
+                    .child(tinted(
+                        "output-wrap",
+                        Stop::Wrap,
+                        Icon::WrapText,
+                        crate::ui::platform_key("Wrap long lines (Alt+Z)", "Wrap long lines (Cmd+Option+Z)"),
+                        self.wrap,
+                        |v, _, cx| v.toggle_wrap(cx),
+                    ))
                     .child(self.stop(
                         icon_button("output-refresh", Icon::Refresh, "Read the terminal again", ui, on(|v, _, cx| v.refresh(cx))),
                         Stop::Refresh,
@@ -1412,13 +1417,18 @@ impl OutputView {
                         "output-case",
                         Stop::Case,
                         Icon::CaseSensitive,
-                        "Match case (Alt+C)",
+                        crate::ui::platform_key("Match case (Alt+C)", "Match case (Cmd+Option+C)"),
                         self.query.case_sensitive,
                         |v, _, cx| v.toggle(|v| &mut v.query.case_sensitive, cx),
                     ))
-                    .child(tinted("output-regex", Stop::Regex, Icon::Regex, "Regular expression (Alt+R)", self.query.regex, |v, _, cx| {
-                        v.toggle(|v| &mut v.query.regex, cx)
-                    }))
+                    .child(tinted(
+                        "output-regex",
+                        Stop::Regex,
+                        Icon::Regex,
+                        crate::ui::platform_key("Regular expression (Alt+R)", "Regular expression (Cmd+Option+R)"),
+                        self.query.regex,
+                        |v, _, cx| v.toggle(|v| &mut v.query.regex, cx),
+                    ))
                     .child(
                         self.stop(
                             button_with(
@@ -1433,7 +1443,10 @@ impl OutputView {
                             ui,
                         )
                         .aria_toggled(if self.only_matching { gpui::Toggled::True } else { gpui::Toggled::False })
-                        .tooltip(tooltip("Hide the lines without a match, like grep (Alt+L)")),
+                        .tooltip(tooltip(crate::ui::platform_key(
+                            "Hide the lines without a match, like grep (Alt+L)",
+                            "Hide the lines without a match, like grep (Cmd+Option+L)",
+                        ))),
                     )
                     .child(
                         self.stop(

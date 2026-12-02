@@ -107,7 +107,8 @@ pub fn login_path(current: &str) -> String {
 /// appended, in order.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn merged_path(current: &str, extra: &[String], exists: impl Fn(&str) -> bool) -> String {
-    let mut parts: Vec<&str> = current.split(':').filter(|p| !p.is_empty()).collect();
+    // An empty entry is the current directory: keep those, but an empty PATH has none.
+    let mut parts: Vec<&str> = if current.is_empty() { Vec::new() } else { current.split(':').collect() };
     for dir in extra {
         if !parts.contains(&dir.as_str()) && exists(dir) {
             parts.push(dir);
@@ -1084,6 +1085,8 @@ mod tests {
             "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
         );
         assert_eq!(merged_path("", &extra, exists), "/usr/local/bin:/opt/homebrew/bin:/usr/bin");
+        // Empty entries (the current directory) stay.
+        assert_eq!(merged_path(":/usr/bin", &extra, exists), ":/usr/bin:/usr/local/bin:/opt/homebrew/bin");
     }
 
     #[test]

@@ -59,8 +59,12 @@ deps:
 
 # macOS: build goatty.app (ad-hoc signed) into dist/ and open it (docs/macos.md); e.g. `just app --universal`.
 app *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=dist prev=
+    for a in {{args}}; do [ "$prev" != --out ] || out=$a; prev=$a; done
     scripts/package-macos.sh --profile release --no-dmg {{args}}
-    open dist/goatty.app
+    open "$out/goatty.app"
 
 # Regenerate packaging/macos/goatty.icns from packaging/macos/icon.svg (needs rsvg-convert).
 icns:

@@ -142,10 +142,15 @@ install_macos() {
         apps=$HOME/Applications
         mkdir -p "$apps"
     fi
-    # Swap the whole bundle: a running goatty keeps its open files.
+    # Swap the whole bundle: a running goatty keeps its open files. The old
+    # one comes back if the new one can't be moved in.
     rm -rf "$apps/.goatty.app.old"
     [ ! -e "$apps/goatty.app" ] || mv "$apps/goatty.app" "$apps/.goatty.app.old"
-    mv "$tmp/x/goatty.app" "$apps/goatty.app"
+    if ! mv "$tmp/x/goatty.app" "$apps/goatty.app"; then
+        rm -rf "$apps/goatty.app"
+        [ ! -e "$apps/.goatty.app.old" ] || mv "$apps/.goatty.app.old" "$apps/goatty.app"
+        die "couldn't install goatty.app into $apps"
+    fi
     rm -rf "$apps/.goatty.app.old"
 
     bin=$HOME/.local/bin

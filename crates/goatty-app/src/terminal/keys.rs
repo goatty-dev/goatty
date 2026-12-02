@@ -119,13 +119,15 @@ pub fn terminal_key(ks: &Keystroke, kind: KeyKind, os: KeyOs) -> Option<KeyEvent
 /// keys without text (arrows, Enter), which keep Alt.
 fn mac_option_key(ks: &Keystroke, kind: KeyKind, option_as_meta: bool) -> Option<KeyEvent<'_>> {
     let m = ks.modifiers;
-    let key = single_char(&ks.key)?;
-    if option_as_meta {
-        let text = if m.shift && key.is_ascii_lowercase() { UPPER[(key as u8 - b'a') as usize] } else { ks.key.as_str() };
-        return Some(KeyEvent { key: Key::Text(text), mods: Mods { alt: true, ..Mods::default() }, kind, base: Some(key) });
+    if !option_as_meta {
+        // Before the key's name: Option+Space types a no-break space.
+        let t = ks.key_char.as_deref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control))?;
+        return Some(KeyEvent { key: Key::Text(t), mods: Mods { shift: m.shift, ..Mods::default() }, kind, base: single_char(&ks.key) });
     }
-    let t = ks.key_char.as_deref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control))?;
-    Some(KeyEvent { key: Key::Text(t), mods: Mods { shift: m.shift, ..Mods::default() }, kind, base: Some(key) })
+    let key = single_char(&ks.key)?;
+    let text = if m.shift && key.is_ascii_lowercase() { UPPER[(key as u8 - b'a') as usize] } else { ks.key.as_str() };
+    // Shift stays for the kitty protocol, which tells Option+F and Option+Shift+F apart.
+    Some(KeyEvent { key: Key::Text(text), mods: Mods { alt: true, shift: m.shift, ..Mods::default() }, kind, base: Some(key) })
 }
 
 const UPPER: [&str; 26] =
@@ -286,6 +288,13 @@ mod tests {
         ks.key_char = Some("Ï".into());
         let ev = terminal_key(&ks, KeyKind::Press, KeyOs::Mac { option_as_meta: true }).unwrap();
         assert_eq!(encode_key_event(&ev, TermMode::empty()).unwrap(), b"\x1bF");
+        // Shift stays, for the kitty protocol.
+        assert!(ev.mods.alt && ev.mods.shift);
+        // Option+Space types a no-break space.
+        let mut ks = Keystroke::parse("alt-space").unwrap();
+        ks.key_char = Some("\u{a0}".into());
+        let ev = terminal_key(&ks, KeyKind::Press, KeyOs::Mac { option_as_meta: false }).unwrap();
+        assert!(matches!(ev.key, goatty_term::input::Key::Text("\u{a0}")) && !ev.mods.alt);
         // Keys without text keep Alt either way.
         let (key, m) = mac_key("alt-left", None, false).unwrap();
         assert_eq!((key.as_str(), m.alt), ("Left", true));

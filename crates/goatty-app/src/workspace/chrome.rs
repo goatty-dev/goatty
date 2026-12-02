@@ -230,19 +230,23 @@ fn traffic_lights_width(window: &Window) -> f32 {
     if window.is_fullscreen() { 0.0 } else { TRAFFIC_LIGHTS_WIDTH }
 }
 
+/// On macOS, the room the traffic lights take at the left of the title
+/// bar. It's part of the title bar: dragging it moves the window.
+pub(super) fn traffic_light_room<V: Chromed>(bar: Caption, window: &Window, cx: &mut Context<'_, V>) -> Option<AnyElement> {
+    let width = traffic_lights_width(window);
+    (bar == Caption::Mac && width > 0.0).then(|| {
+        let room = div().id("traffic-lights").flex_none().h_full().w(px(width));
+        title_bar_area(room, bar, window, cx).into_any_element()
+    })
+}
+
 /// The window buttons for one end of the title bar, `size` px each, when
-/// goatty draws the decorations and the desktop puts some there. On macOS,
-/// the room the traffic lights take on the left.
+/// goatty draws the decorations and the desktop puts some there. None on
+/// macOS: the traffic lights are the system's ([`traffic_light_room`]).
 pub(super) fn window_buttons(side: Side, size: f32, bar: Caption, c: Colors, window: &Window, cx: &App) -> Option<AnyElement> {
     match bar {
         Caption::Windows => return matches!(side, Side::Right).then(|| windows_caption_buttons(c, window)),
-        Caption::Mac => {
-            let width = traffic_lights_width(window);
-            return (matches!(side, Side::Left) && width > 0.0).then(|| {
-                // Part of the title bar: dragging here moves the window too.
-                div().flex_none().h_full().w(px(width)).into_any_element()
-            });
-        }
+        Caption::Mac => return None,
         Caption::Desktop => {}
     }
     let maximized = window.is_maximized();
@@ -498,6 +502,7 @@ pub(crate) fn secondary_window<V: Chromed>(
         .flex()
         .bg(bg)
         .font_family(cx.global::<AppSettings>().ui_font.clone())
+        .children(traffic_light_room(bar, window, cx))
         .children(window_buttons(Side::Left, 22., bar, c, window, cx))
         .child(area)
         .children(window_buttons(Side::Right, 22., bar, c, window, cx));
@@ -551,6 +556,7 @@ impl Workspace {
             .flex()
             .bg(bg)
             .font_family(cx.global::<AppSettings>().ui_font.clone())
+            .children(traffic_light_room(bar, window, cx))
             .children(window_buttons(Side::Left, 22., bar, c, window, cx))
             .child(area)
             .children(window_buttons(Side::Right, 22., bar, c, window, cx));

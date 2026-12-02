@@ -350,7 +350,7 @@ impl Render for RecentNotifications {
                         button_with("recent-copy-all", Some(Icon::Copy), "Copy all", ButtonKind::Ghost, ui, move |_, cx| {
                             let _ = copy_all.update(cx, |this, cx| this.copy_all(cx));
                         })
-                        .aria_keyshortcuts("Control+Shift+C"),
+                        .aria_keyshortcuts(crate::ui::platform_key("Control+Shift+C", "Meta+Shift+C")),
                     )
                 })
                 .when(!self.entries.is_empty(), |d| {
@@ -358,7 +358,7 @@ impl Render for RecentNotifications {
                         button_with("recent-clear", Some(Icon::Trash), "Clear", ButtonKind::Ghost, ui, move |_, cx| {
                             let _ = clear.update(cx, |this, cx| this.clear(cx));
                         })
-                        .aria_keyshortcuts("Control+Shift+Backspace"),
+                        .aria_keyshortcuts(crate::ui::platform_key("Control+Shift+Backspace", "Meta+Shift+Backspace")),
                     )
                 })
         };

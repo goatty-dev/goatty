@@ -351,6 +351,7 @@ impl Workspace {
             .when(!modern, |d| d.items_stretch().text_size(px(12.)))
             // The seam to the panes, which the active tab opens.
             .child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(seam(c)))
+            .children(chrome::traffic_light_room(bar, window, cx))
             .children(left)
             .children(
                 self.workspace_chip(false, cx)
