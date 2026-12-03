@@ -80,11 +80,12 @@ jobs:
           FLOOD_MB=50 cargo run --release --locked -p goatty-daemon --example netbench -- proxy
 
   macos:
-    # goattyd on macOS (#97): plugin packages in every format, the managed
-    # zsh, sessions. The GUI isn't built here.
-    name: goattyd + plugins (macos)
+    # goatty on macOS (#97, #225): goattyd, plugin packages in every format,
+    # the managed zsh, sessions, the GUI, and goatty.app (ad-hoc signed, the
+    # way docs/macos.md builds it locally).
+    name: clippy + tests + app (macos)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -94,9 +95,19 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
-        run: cargo clippy --locked --workspace --exclude goatty-app --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --locked --no-fail-fast -p goatty-plugin -p goatty-shell -p goatty-term -p goatty-client -p goatty-daemon
+        run: >-
+          cargo test --locked --no-fail-fast -p goatty-plugin -p goatty-shell -p goatty-term
+          -p goatty-client -p goatty-daemon -p goatty-config -p goatty-app
+      - name: goatty.app
+        run: |
+          scripts/package-macos.sh --profile release --no-dmg --out "$RUNNER_TEMP/dist"
+          app="$RUNNER_TEMP/dist/goatty.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/goatty" --version
+          "$app/Contents/MacOS/goattyd" --version
+          plutil -p "$app/Contents/Info.plist"
 
   windows:
     # Full Windows build & tests: core platform, ConPTY, Named Pipes IPC, local
@@ -138,6 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: shellcheck -s sh scripts/get-goatty.sh
+      - run: shellcheck scripts/package-macos.sh scripts/version.sh
       - name: Install into a sandboxed HOME
         run: |
           export HOME="$RUNNER_TEMP/home" && unset XDG_DATA_HOME && mkdir -p "$HOME"
@@ -149,6 +161,27 @@ jobs:
           test -f "$HOME/.local/share/applications/dev.goatty.goatty.desktop"
           if sh scripts/get-goatty.sh --version 0.0.0; then exit 1; fi
 
+  installer-macos:
+    name: installer (macos)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install into a sandboxed HOME
+        # Releases before the first macOS one have no .zip: then the script
+        # must say so.
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          if out=$(sh scripts/get-goatty.sh 2>&1); then
+            echo "$out"
+            "$HOME/.local/bin/goatty" --version
+            "$HOME/.local/bin/goattyd" --version
+            test -d /Applications/goatty.app || test -d "$HOME/Applications/goatty.app"
+          else
+            echo "$out"
+            echo "$out" | grep -q "has no macOS build yet"
+          fi
+
   installer-windows:
     name: installer (windows)
     runs-on: windows-latest
@@ -159,10 +192,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install a pinned version, then upgrade with irm | iex
+        # In this order: the MSI doesn't downgrade.
         run: |
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\goatty\goatty.exe'
-          # Install a pinned older release first (MSI blocks downgrades), then upgrade to latest.
           & ([scriptblock]::Create((Get-Content -Raw scripts/get-goatty.ps1))) -Version 0.4.0 -Force
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\goatty\goatty.exe'
           $got = (& $exe --version | Out-String).Trim()
           if ($got -ne 'goatty 0.4.0') { throw "goatty.exe --version says '$got'" }
           # What `irm <url> | iex` runs.

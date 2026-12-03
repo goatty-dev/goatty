@@ -134,12 +134,13 @@ impl Askpass {
                 self.secret.pop();
             }
             "u" if m.control => self.secret.clear(),
-            "v" if m.control => {
+            // Ctrl+V, and Cmd+V on a Mac.
+            "v" if m.control || (cfg!(target_os = "macos") && m.platform) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c: ClipboardItem| c.text()) {
                     self.secret.push_str(text.lines().next().unwrap_or(""));
                 }
             }
-            _ if crate::terminal::keys::is_windows_altgr(ks) => {
+            _ if crate::terminal::keys::is_layout_character(ks) => {
                 if let Some(c) = &ks.key_char {
                     self.secret.push_str(c);
                 }

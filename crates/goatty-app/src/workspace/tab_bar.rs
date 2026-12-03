@@ -211,6 +211,11 @@ pub(super) enum Axis {
     Column,
 }
 
+/// The horizontal tab bar's height in `style`.
+pub(super) fn bar_height(style: TabStyle) -> f32 {
+    if style == TabStyle::Compact { COMPACT_HEIGHT } else { MODERN_HEIGHT }
+}
+
 impl Workspace {
     pub(super) fn render_tab_bar(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let strip = self.strip_items(cx);
@@ -222,14 +227,15 @@ impl Workspace {
             StripItem::Tab(_) => (l, t + 1),
         });
         let active_at = strip.iter().position(|i| matches!(i, StripItem::Tab(t) if t.active));
-        let win_bar = self.windows_custom_title_bar;
+        let bar = self.caption;
+        let win_bar = bar == chrome::Caption::Windows;
         let csd = self.has_custom_title_bar(window);
         let control = if modern { 24.0 } else { 18.0 };
-        let left = chrome::window_buttons(chrome::Side::Left, control, win_bar, c, window, cx);
-        let right = chrome::window_buttons(chrome::Side::Right, control, win_bar, c, window, cx);
+        let left = chrome::window_buttons(chrome::Side::Left, control, bar, c, window, cx);
+        let right = chrome::window_buttons(chrome::Side::Right, control, bar, c, window, cx);
         // The settings button, the new-tab menu's chevron, and the window
         // buttons when goatty draws them.
-        let chrome_room = 32.0 + 12.0 + chrome::buttons_width(control, win_bar, window, cx) + self.chip_width();
+        let chrome_room = 32.0 + 12.0 + chrome::buttons_width(control, bar, window, cx) + self.chip_width();
         let room = f32::from(window.viewport_size().width) - chrome::frame_width(window) - labels - chrome_room;
         let width = modern_tab_width(room, tabs);
         let height = if modern { MODERN_HEIGHT } else { COMPACT_HEIGHT };
@@ -345,6 +351,7 @@ impl Workspace {
             .when(!modern, |d| d.items_stretch().text_size(px(12.)))
             // The seam to the panes, which the active tab opens.
             .child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(seam(c)))
+            .children(chrome::traffic_light_room(bar, window, cx))
             .children(left)
             .children(
                 self.workspace_chip(false, cx)

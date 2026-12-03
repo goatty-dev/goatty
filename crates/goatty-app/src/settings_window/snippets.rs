@@ -505,7 +505,10 @@ impl SettingsWindow {
                     ui,
                     Icon::Code,
                     "No snippets of your own yet",
-                    "A snippet is a command with blanks: write {name} where a value goes, and goatty asks for it. Ctrl+Shift+S finds and fills them in.",
+                    format!(
+                        "A snippet is a command with blanks: write {{name}} where a value goes, and goatty asks for it. {} finds and fills them in.",
+                        crate::ui::context_menu::shortcut_or("snippets", "The snippet picker", cx)
+                    ),
                 )));
             } else if !rows.is_empty() {
                 let mut c = card(ui);
@@ -557,7 +560,11 @@ impl SettingsWindow {
                 "Search looks at titles, descriptions, tags and the commands.",
             )));
         }
-        page.child(kit::hint(ui, "Ctrl+Shift+S in a terminal finds a snippet and fills it in.").px(px(4.))).into_any_element()
+        let hint = format!(
+            "{} in a terminal finds a snippet and fills it in.",
+            crate::ui::context_menu::shortcut_or("snippets", "The snippet picker", cx)
+        );
+        page.child(kit::hint(ui, hint).px(px(4.))).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]

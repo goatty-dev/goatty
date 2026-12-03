@@ -324,9 +324,151 @@ jobs:
           path: upgrade-test
       - run: scripts/test-windows-install.ps1 -Packages packages -UpgradeTest upgrade-test
 
+  # goatty.app for Apple silicon and Intel in one bundle, as a .dmg and a
+  # .zip, plus goattyd-<arch>-macos for remote Macs (scripts/package-macos.sh).
+  # Signed with a Developer ID and notarized when the repository secrets are
+  # set (docs/releasing.md, "macOS signing"); ad-hoc signed otherwise.
+  macos:
+    name: macos universal packages
+    needs: [plan, remote-goattyd]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    outputs:
+      signed: ${{ steps.package.outputs.signed }}
+      notarized: ${{ steps.package.outputs.notarized }}
+    env:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY }}
+      MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+      MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dist-macos
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: goattyd-*-linux
+          path: remote
+          merge-multiple: true
+      - run: chmod 755 remote/goattyd-*
+      - name: Signing keychain
+        run: |
+          if [ -z "$MACOS_CERTIFICATE" ]; then
+            echo "::warning::MACOS_CERTIFICATE isn't set: goatty.app is signed ad hoc and Gatekeeper blocks downloaded copies (docs/releasing.md)."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          pass=$(openssl rand -hex 24)
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
+          # shellcheck disable=SC2046 # the keychain list, one word each
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n1)
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE has no Developer ID Application identity."
+            exit 1
+          fi
+          echo "Signing as $identity"
+          echo "MACOS_SIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+          echo "KEYCHAIN=$keychain" >>"$GITHUB_ENV"
+          if [ -n "$MACOS_NOTARY_KEY_P8" ] && [ -n "$MACOS_NOTARY_KEY_ID" ] && [ -n "$MACOS_NOTARY_ISSUER" ]; then
+            install -m 600 /dev/null "$RUNNER_TEMP/notary.p8"
+            printf '%s\n' "$MACOS_NOTARY_KEY_P8" >"$RUNNER_TEMP/notary.p8"
+            echo "MACOS_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >>"$GITHUB_ENV"
+          else
+            echo "::warning::MACOS_NOTARY_KEY, MACOS_NOTARY_KEY_ID or MACOS_NOTARY_ISSUER isn't set: goatty.app isn't notarized and Gatekeeper warns about it (docs/releasing.md)."
+          fi
+      - name: Package
+        id: package
+        run: |
+          scripts/package-macos.sh --universal --remote remote --out dist
+          rm -rf dist/goatty.app
+          ls -l dist
+      - name: Clean up the keychain
+        if: always()
+        run: |
+          [ -z "${KEYCHAIN:-}" ] || security delete-keychain "$KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-packages
+          path: dist/*
+          if-no-files-found: error
+
+  # The .dmg and the .zip on clean Macs, both CPUs: the app is intact and
+  # signed, both programs run, and the remote goattyds are in it.
+  test-macos:
+    name: install on ${{ matrix.runner }}
+    needs: macos
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    env:
+      NOTARIZED: ${{ needs.macos.outputs.notarized }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-packages
+          path: packages
+      - name: From the .dmg
+        run: |
+          set -x
+          mnt="$RUNNER_TEMP/mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" packages/goatty-*-universal-macos.dmg
+          test -L "$mnt/Applications"
+          mkdir -p "$RUNNER_TEMP/dmg"
+          cp -R "$mnt/goatty.app" "$RUNNER_TEMP/dmg/"
+          hdiutil detach "$mnt"
+          app="$RUNNER_TEMP/dmg/goatty.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo -archs "$app/Contents/MacOS/goatty" | grep -q arm64
+          lipo -archs "$app/Contents/MacOS/goatty" | grep -q x86_64
+          "$app/Contents/MacOS/goatty" --version
+          "$app/Contents/MacOS/goattyd" --version
+          "$app/Contents/MacOS/goatty" completions zsh >/dev/null
+          test -x "$app/Contents/Resources/remote/goattyd-x86_64-linux"
+          test -x "$app/Contents/Resources/remote/goattyd-aarch64-linux"
+          test -f "$app/Contents/Resources/goatty.icns"
+          plutil -lint "$app/Contents/Info.plist"
+          if [ "$NOTARIZED" = true ]; then
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+            xcrun stapler validate packages/goatty-*-universal-macos.dmg
+          fi
+      - name: From the .zip
+        run: |
+          set -x
+          mkdir -p "$RUNNER_TEMP/zip"
+          ditto -x -k packages/goatty-*-universal-macos.zip "$RUNNER_TEMP/zip"
+          app="$RUNNER_TEMP/zip/goatty.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/goatty" --version
+          [ "$NOTARIZED" != true ] || spctl --assess --type execute --verbose=2 "$app"
+      - name: goattyd for remote Macs
+        run: |
+          set -x
+          case $(uname -m) in arm64) a=aarch64 ;; *) a=x86_64 ;; esac
+          chmod 755 packages/goattyd-*-macos
+          codesign --verify --strict "packages/goattyd-$a-macos"
+          "packages/goattyd-$a-macos" --version
+
   publish:
     name: Publish
-    needs: [plan, remote-goattyd, linux, test-packages, test-aur, windows, test-windows]
+    needs: [plan, remote-goattyd, linux, test-packages, test-aur, windows, test-windows, macos, test-macos]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -337,6 +479,7 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       VERSION: ${{ needs.plan.outputs.version }}
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
     steps:
       # Not windows-upgrade-test: that's only for test-windows.
       - uses: actions/download-artifact@v8
@@ -352,6 +495,10 @@ jobs:
         with:
           name: windows-packages
           path: assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-packages
+          path: assets
       - name: Checksums
         working-directory: assets
         run: |
@@ -362,6 +509,7 @@ jobs:
         run: |
           deb=$(echo goatty_*.deb) rpm=$(echo goatty-*.rpm) pkg=$(echo goatty-*.pkg.tar.zst) tgz=$(echo goatty-*-linux.tar.gz)
           msi=$(echo goatty-*-windows.msi) zip=$(echo goatty-*-windows.zip)
+          dmg=$(echo goatty-*-macos.dmg) maczip=$(echo goatty-*-macos.zip)
           url="https://github.com/$GH_REPO/releases/download/$TAG"
           {
             echo "## Install (Linux x86_64)"
@@ -378,7 +526,16 @@ jobs:
             echo
             echo "The Windows builds aren't code-signed yet: if SmartScreen stops the installer, choose *More info → Run anyway*. Upgrading or uninstalling stops the running goattyd, which ends its sessions."
             echo
-            echo "\`goattyd-<arch>-linux\` and \`goattyd-x86_64-windows.exe\` are the daemons goatty installs on remote hosts over SSH. Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
+            echo "## Install (macOS 11+, Apple silicon and Intel, preview)"
+            echo
+            echo "- **Disk image**: open [\`$dmg\`]($url/$dmg) and drag goatty to Applications."
+            echo "- **Terminal**: \`curl -fsSL https://raw.githubusercontent.com/$GH_REPO/main/scripts/get-goatty.sh | sh\` installs goatty.app into /Applications and links \`goatty\` and \`goattyd\` into \`~/.local/bin\` ([\`$maczip\`]($url/$maczip))."
+            echo
+            if [ "$MACOS_NOTARIZED" != true ]; then
+              echo "This macOS build isn't notarized by Apple yet: if macOS says goatty can't be opened, run \`xattr -dr com.apple.quarantine /Applications/goatty.app\` once."
+              echo
+            fi
+            echo "\`goattyd-<arch>-linux\` and \`goattyd-x86_64-windows.exe\` are the daemons goatty installs on remote hosts over SSH; \`goattyd-<arch>-macos\` is goattyd on its own for a Mac. Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
             echo
             gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body
           } >"$RUNNER_TEMP/notes.md"
@@ -451,3 +608,52 @@ jobs:
           fi
           git commit -m "Update to $VERSION"
           git push origin HEAD:master
+
+  # Update the Homebrew cask (packaging/homebrew/goatty.rb) in the tap
+  # goatty-dev/homebrew-tap to a stable release. Needs the repository secret
+  # HOMEBREW_TAP_TOKEN: a fine-grained token with contents write access to
+  # that repository (docs/releasing.md).
+  homebrew:
+    name: Push the Homebrew cask
+    needs: [plan, publish]
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - id: token
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN isn't set: the Homebrew cask stays as it is (docs/releasing.md)."
+            echo "push=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "push=true" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.push == 'true'
+        uses: actions/checkout@v7
+      - name: Cask for the published .zip
+        if: steps.token.outputs.push == 'true'
+        run: |
+          archive="goatty-$VERSION-universal-macos.zip"
+          curl -fsSLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$archive"
+          scripts/homebrew-cask.sh "$RUNNER_TEMP/goatty.rb" "$archive"
+          cat "$RUNNER_TEMP/goatty.rb"
+      - name: Push
+        if: steps.token.outputs.push == 'true'
+        run: |
+          git clone "https://x-access-token:$TAP_TOKEN@github.com/goatty-dev/homebrew-tap.git" "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Casks"
+          cp "$RUNNER_TEMP/goatty.rb" "$RUNNER_TEMP/tap/Casks/goatty.rb"
+          cd "$RUNNER_TEMP/tap"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Casks/goatty.rb
+          if git diff --cached --quiet; then
+            echo "The cask is already at $VERSION"
+            exit 0
+          fi
+          git commit -m "goatty $VERSION"
+          git push origin HEAD

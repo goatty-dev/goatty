@@ -88,22 +88,25 @@ actions!(
 );
 
 pub fn bindings() -> Vec<KeyBinding> {
+    use crate::ui::platform_key as k;
     let c = Some(CONTEXT);
     vec![
         KeyBinding::new("escape", Close, c),
         KeyBinding::new("enter", NextMatch, c),
         KeyBinding::new("f3", NextMatch, c),
-        KeyBinding::new("ctrl-g", NextMatch, c),
+        KeyBinding::new("secondary-g", NextMatch, c),
         KeyBinding::new("shift-enter", PreviousMatch, c),
         KeyBinding::new("shift-f3", PreviousMatch, c),
-        KeyBinding::new("ctrl-shift-g", PreviousMatch, c),
-        KeyBinding::new("ctrl-f", FocusSearch, c),
-        KeyBinding::new("alt-c", ToggleCaseSensitive, c),
-        KeyBinding::new("alt-r", ToggleRegex, c),
-        KeyBinding::new("alt-l", ToggleOnlyMatching, c),
-        KeyBinding::new("alt-z", ToggleWrap, c),
-        KeyBinding::new("ctrl-up", PreviousCommand, c),
-        KeyBinding::new("ctrl-down", NextCommand, c),
+        KeyBinding::new("secondary-shift-g", PreviousMatch, c),
+        KeyBinding::new("secondary-f", FocusSearch, c),
+        // Option alone types characters on a Mac.
+        KeyBinding::new(k("alt-c", "cmd-alt-c"), ToggleCaseSensitive, c),
+        KeyBinding::new(k("alt-r", "cmd-alt-r"), ToggleRegex, c),
+        KeyBinding::new(k("alt-l", "cmd-alt-l"), ToggleOnlyMatching, c),
+        KeyBinding::new(k("alt-z", "cmd-alt-z"), ToggleWrap, c),
+        // Ctrl+Up/Down are Mission Control on a Mac.
+        KeyBinding::new(k("ctrl-up", "cmd-up"), PreviousCommand, c),
+        KeyBinding::new(k("ctrl-down", "cmd-down"), NextCommand, c),
         KeyBinding::new("up", ScrollUp, c),
         KeyBinding::new("down", ScrollDown, c),
         KeyBinding::new("pageup", PageUp, c),
@@ -115,7 +118,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", ScrollRight, c),
         KeyBinding::new("home", ScrollToTop, c),
         KeyBinding::new("end", ScrollToBottom, c),
-        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("secondary-a", SelectAll, c),
         KeyBinding::new("tab", FocusNextControl, c),
         KeyBinding::new("shift-tab", FocusPreviousControl, c),
     ]
@@ -836,7 +839,7 @@ impl OutputView {
             return;
         }
         let k = &ev.keystroke;
-        if (k.modifiers.control || k.modifiers.alt || k.modifiers.platform) && !crate::terminal::keys::is_windows_altgr(k) {
+        if (k.modifiers.control || k.modifiers.alt || k.modifiers.platform) && !crate::terminal::keys::is_layout_character(k) {
             return;
         }
         let Some(ch) = k.key_char.as_ref().filter(|c| !c.chars().any(char::is_control)) else { return };
@@ -1315,7 +1318,7 @@ impl OutputView {
                         "output-prev-command",
                         Stop::PrevCommand,
                         Icon::ChevronUp,
-                        "Previous command (Ctrl+Up)",
+                        if cfg!(target_os = "macos") { "Previous command (Cmd+Up)" } else { "Previous command (Ctrl+Up)" },
                         has_prev,
                         |v, _, cx| v.step_command(-1, cx),
                     ))
@@ -1324,7 +1327,7 @@ impl OutputView {
                             "output-next-command",
                             Stop::NextCommand,
                             Icon::ChevronDown,
-                            "Next command (Ctrl+Down)",
+                            if cfg!(target_os = "macos") { "Next command (Cmd+Down)" } else { "Next command (Ctrl+Down)" },
                             has_next,
                             |v, _, cx| v.step_command(1, cx),
                         ))
@@ -1340,9 +1343,14 @@ impl OutputView {
                             .child(caption),
                     )
                     .when_some(caption_badge, |d, (label, tone)| d.child(badge(label, tone, ui)))
-                    .child(tinted("output-wrap", Stop::Wrap, Icon::WrapText, "Wrap long lines (Alt+Z)", self.wrap, |v, _, cx| {
-                        v.toggle_wrap(cx)
-                    }))
+                    .child(tinted(
+                        "output-wrap",
+                        Stop::Wrap,
+                        Icon::WrapText,
+                        crate::ui::platform_key("Wrap long lines (Alt+Z)", "Wrap long lines (Cmd+Option+Z)"),
+                        self.wrap,
+                        |v, _, cx| v.toggle_wrap(cx),
+                    ))
                     .child(self.stop(
                         icon_button("output-refresh", Icon::Refresh, "Read the terminal again", ui, on(|v, _, cx| v.refresh(cx))),
                         Stop::Refresh,
@@ -1409,13 +1417,18 @@ impl OutputView {
                         "output-case",
                         Stop::Case,
                         Icon::CaseSensitive,
-                        "Match case (Alt+C)",
+                        crate::ui::platform_key("Match case (Alt+C)", "Match case (Cmd+Option+C)"),
                         self.query.case_sensitive,
                         |v, _, cx| v.toggle(|v| &mut v.query.case_sensitive, cx),
                     ))
-                    .child(tinted("output-regex", Stop::Regex, Icon::Regex, "Regular expression (Alt+R)", self.query.regex, |v, _, cx| {
-                        v.toggle(|v| &mut v.query.regex, cx)
-                    }))
+                    .child(tinted(
+                        "output-regex",
+                        Stop::Regex,
+                        Icon::Regex,
+                        crate::ui::platform_key("Regular expression (Alt+R)", "Regular expression (Cmd+Option+R)"),
+                        self.query.regex,
+                        |v, _, cx| v.toggle(|v| &mut v.query.regex, cx),
+                    ))
                     .child(
                         self.stop(
                             button_with(
@@ -1430,7 +1443,10 @@ impl OutputView {
                             ui,
                         )
                         .aria_toggled(if self.only_matching { gpui::Toggled::True } else { gpui::Toggled::False })
-                        .tooltip(tooltip("Hide the lines without a match, like grep (Alt+L)")),
+                        .tooltip(tooltip(crate::ui::platform_key(
+                            "Hide the lines without a match, like grep (Alt+L)",
+                            "Hide the lines without a match, like grep (Cmd+Option+L)",
+                        ))),
                     )
                     .child(
                         self.stop(

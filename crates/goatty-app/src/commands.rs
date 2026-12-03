@@ -73,7 +73,7 @@ impl Host {
     fn open(endpoint: Option<Endpoint>) -> Result<Self> {
         let local_daemon = || {
             let name = if cfg!(windows) { "goattyd.exe" } else { "goattyd" };
-            std::env::current_exe().ok().map(|e| e.with_file_name(name)).filter(|d| d.exists())
+            goatty_client::sibling(name)
         };
         match endpoint {
             None => Ok(Host::Local(Box::new(HostService::from_env(local_daemon())))),

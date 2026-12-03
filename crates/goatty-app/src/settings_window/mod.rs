@@ -74,9 +74,10 @@ actions!(settings_window, [CloseSettings, FocusNextControl, FocusPrevControl, Fo
 
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
-        // Disabled while recording a shortcut so Ctrl+W / Ctrl+, can be bound.
-        KeyBinding::new("ctrl-w", CloseSettings, Some(NAVIGATING)),
-        KeyBinding::new("ctrl-,", CloseSettings, Some(NAVIGATING)),
+        // Disabled while recording a shortcut so Ctrl+W / Ctrl+, can be
+        // bound. Cmd on a Mac.
+        KeyBinding::new("secondary-w", CloseSettings, Some(NAVIGATING)),
+        KeyBinding::new("secondary-,", CloseSettings, Some(NAVIGATING)),
         // Not while a shortcut is being recorded: then these are the keys to record.
         KeyBinding::new("tab", FocusNextControl, Some(NAVIGATING)),
         KeyBinding::new("shift-tab", FocusPrevControl, Some(NAVIGATING)),
@@ -84,7 +85,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-pageup", PrevPage, Some(NAVIGATING)),
         // `/` jumps to search, except where it's text: in a text field it types a slash.
         KeyBinding::new("/", FocusSearch, Some("SettingsWindow && !recording && !TextInput")),
-        KeyBinding::new("ctrl-f", FocusSearch, Some(NAVIGATING)),
+        KeyBinding::new("secondary-f", FocusSearch, Some(NAVIGATING)),
     ]
 }
 

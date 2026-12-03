@@ -409,10 +409,9 @@ fn frontier<'a>(accepted: &[&'a Entry]) -> Vec<&'a Entry> {
             if !reach[i][k] {
                 continue;
             }
-            for j in 0..n {
-                if reach[k][j] {
-                    reach[i][j] = true;
-                }
+            let via = reach[k].clone();
+            for (r, v) in reach[i].iter_mut().zip(via) {
+                *r |= v;
             }
         }
     }

@@ -57,6 +57,19 @@ bench-net *args:
 deps:
     ./scripts/ci-deps.sh
 
+# macOS: build goatty.app (ad-hoc signed) into dist/ and open it (docs/macos.md); e.g. `just app --universal`.
+app *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=dist prev=
+    for a in {{args}}; do [ "$prev" != --out ] || out=$a; prev=$a; done
+    scripts/package-macos.sh --profile release --no-dmg {{args}}
+    open "$out/goatty.app"
+
+# Regenerate packaging/macos/goatty.icns from packaging/macos/icon.svg (needs rsvg-convert).
+icns:
+    python3 scripts/make-icns.py
+
 # Open the pull request that releases VERSION (e.g. `just bump 0.2.0`); merging it tags vVERSION and publishes.
 bump version:
     scripts/bump-version.sh {{version}}

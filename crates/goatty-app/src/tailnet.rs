@@ -290,7 +290,7 @@ pub fn pair_token(cx: &mut App, token_str: String) {
             Ok(h) => {
                 let (dns, host_name) = (h.dns.clone(), h.name.clone());
                 let t = Toast::success(format!("Paired with {}", h.name))
-                    .body("It's in the host switcher (Ctrl+Shift+H) now.")
+                    .body(format!("It's in the host switcher{} now.", crate::ui::context_menu::shortcut_hint("connect_to_host", cx)))
                     .key(key)
                     .action("Connect", move |_, cx| connect(cx, &dns, &host_name));
                 toast::update(cx, id, t);
@@ -490,7 +490,10 @@ fn pair_ssh_connection_in(conn: Arc<Connection>, existing_toast: Option<toast::T
             Ok(DirectPairOutcome::Paired { host, reachability }) => {
                 let (dns, name) = (host.dns.clone(), host.name.clone());
                 let body = match reachability {
-                    Ok(via) => format!("Reachable over Tailscale ({via}). You can connect without SSH from Ctrl+Shift+H."),
+                    Ok(via) => format!(
+                        "Reachable over Tailscale ({via}). You can connect without SSH from the host switcher{}.",
+                        crate::ui::context_menu::shortcut_hint("connect_to_host", cx)
+                    ),
                     Err(note) => note,
                 };
                 let t = Toast::success(format!("Paired {} over Tailscale", host.name))
@@ -682,7 +685,7 @@ fn finish(
                 Some(Ok(h)) => {
                     let (dns, host_name) = (h.dns.clone(), h.name.clone());
                     let t = Toast::success(format!("Paired with {name}"))
-                        .body("It's in the host switcher (Ctrl+Shift+H) now.")
+                        .body(format!("It's in the host switcher{} now.", crate::ui::context_menu::shortcut_hint("connect_to_host", cx)))
                         .key(key.to_string())
                         .action("Connect", move |_, cx| connect(cx, &dns, &host_name));
                     stage(cx, window, state, t);

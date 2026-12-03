@@ -69,6 +69,7 @@ pub mod saved;
 pub(crate) use chrome::observe as observe_chrome;
 pub use chrome::requested as requested_decorations;
 pub use chrome::titlebar_options;
+pub(crate) use chrome::{Caption, caption};
 pub(crate) use chrome::{ChromeState, Chromed, secondary_window, secondary_window_options};
 mod sidebar;
 mod switcher;
@@ -390,9 +391,9 @@ pub struct Workspace {
     moved_unpainted: bool,
     /// goatty's title bar and frame, when it draws them (`chrome`).
     chrome: chrome::ChromeState,
-    /// On Windows, `gpui_windows` decides whether to hide the system title bar
+    /// goatty's title bar with the system's buttons (Windows, macOS): decided
     /// when the window is created (`TitlebarOptions::appears_transparent`).
-    windows_custom_title_bar: bool,
+    caption: chrome::Caption,
     /// The vertical sidebar while its edge is being dragged (as it was when
     /// the drag started, and now); saved to the settings shortly after it
     /// stops and when the drag ends.
@@ -498,7 +499,7 @@ impl Workspace {
         });
         let button_layout = cx.observe_button_layout_changed(window, |_, _, cx| cx.notify());
         let mut title_bar = cx.global::<AppSettings>().client.window.title_bar;
-        let windows_custom_title_bar = chrome::windows_title_bar(title_bar);
+        let caption = chrome::caption(title_bar);
         // `terminal.opacity` / `terminal.blur`, live, gated by platform support (#377).
         let current_bg = |cx: &gpui::App| {
             crate::window_effects::WindowEffects::current(cx).background_appearance(&cx.global::<AppSettings>().client.terminal)
@@ -514,7 +515,7 @@ impl Workspace {
             let wanted = cx.global::<AppSettings>().client.window.title_bar;
             if wanted != title_bar {
                 title_bar = wanted;
-                if cfg!(target_os = "windows") {
+                if cfg!(any(target_os = "windows", target_os = "macos")) {
                     toast::show(
                         cx,
                         Toast::info("Title bar style updated").body("Open a new window to use the new title bar.").key("window.title_bar"),
@@ -593,7 +594,7 @@ impl Workspace {
             dragging: None,
             moved_unpainted: false,
             chrome: chrome::ChromeState::default(),
-            windows_custom_title_bar,
+            caption,
             sidebar_drag: None,
             save_sidebar: None,
             menu: None,
@@ -681,7 +682,7 @@ impl Workspace {
     }
 
     pub(super) fn has_custom_title_bar(&self, window: &Window) -> bool {
-        self.windows_custom_title_bar || chrome::csd(window).is_some()
+        self.caption.native() || chrome::csd(window).is_some()
     }
 
     /// The window went away with its tabs (closed while goatty runs on, or
@@ -2870,7 +2871,10 @@ impl Workspace {
         let Some(tab) = self.active_tab() else { return };
         if tab.is_floating(tab.focused) {
             let toast = Toast::info("Can't split a floating pane")
-                .body("Embed it into the tab first, or open another floating pane (Ctrl+Alt+Shift+F).")
+                .body(format!(
+                    "Embed it into the tab first, or open another floating pane ({}).",
+                    crate::ui::context_menu::shortcut_or("new_floating_pane", "command palette", cx)
+                ))
                 .key("pane.split");
             toast::show_in(window, cx, toast);
             return;
@@ -3184,7 +3188,10 @@ impl Workspace {
         let Some(i) = self.tab_index(tab_id) else { return };
         if self.tabs[i].tree == Node::Leaf(pane_id) {
             let toast = Toast::info("Can't float the only tiled pane")
-                .body("Open a new floating pane (Ctrl+Alt+F) or split this tab first.")
+                .body(format!(
+                    "Open a new floating pane ({}) or split this tab first.",
+                    crate::ui::context_menu::shortcut_or("new_floating_pane", "command palette", cx)
+                ))
                 .key("workspace.floating");
             toast::show_in(window, cx, toast);
             return;
@@ -4440,6 +4447,9 @@ impl Render for Workspace {
             }
         }
         self.moved_unpainted = false;
+        if self.welcome.is_some() {
+            chrome::place_traffic_lights(self, self.caption, chrome::HEADER_HEIGHT, window);
+        }
         if let Some((welcome, _)) = &self.welcome {
             let header = self.has_custom_title_bar(window);
             let root = div()
@@ -4461,6 +4471,8 @@ impl Render for Workspace {
         let vertical = show_bar && tabs.style == TabStyle::Vertical;
         // goatty draws the title bar, and the tab bar can't be it.
         let header = self.has_custom_title_bar(window) && (vertical || !show_bar);
+        let bar_height = if header { chrome::HEADER_HEIGHT } else { tab_bar::bar_height(tabs.style) };
+        chrome::place_traffic_lights(self, self.caption, bar_height, window);
         // Where the panes start: the palette centers over them.
         let panes_left = if vertical { self.sidebar_width(window, cx) } else { 0.0 };
         let root = div().id("workspace").size_full().relative().flex();

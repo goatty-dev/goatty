@@ -52,7 +52,7 @@ use gpui::{
 use super::element::{Geom, TerminalElement, hsla};
 use super::glyphs::GlyphCache;
 use super::images::ImageTextures;
-use super::keys::{mods, terminal_key};
+use super::keys::{KeyOs, mods, terminal_key};
 use super::links::{self, Place, RemoteAction, RemoteLookup, Target};
 use super::stats::Stats;
 use crate::actions::{
@@ -341,6 +341,8 @@ pub struct TerminalView {
     // Links.
     link_click: LinkClick,
     key_options: KeyOptions,
+    /// `keyboard.option_as_meta` (macOS).
+    option_as_meta: bool,
     /// The cell under the mouse, while it's over the pane.
     mouse_cell: Option<(usize, usize)>,
     modifiers: Modifiers,
@@ -519,6 +521,7 @@ impl TerminalView {
             exited: false,
             link_click: settings.links.open_on,
             key_options: KeyOptions::default(),
+            option_as_meta: false,
             mouse_cell: None,
             modifiers: Modifiers::default(),
             hover: None,
@@ -580,6 +583,7 @@ impl TerminalView {
             self.pending_open = None;
             self.pressed_pending_link = None;
         }
+        self.option_as_meta = s.keyboard.option_as_meta;
         self.key_options = KeyOptions {
             ctrl_backspace: match s.keyboard.ctrl_backspace {
                 CtrlBackspace::EscBackspace => goatty_term::input::CtrlBackspace::EscBackspace,
@@ -2195,8 +2199,27 @@ impl TerminalView {
                 return;
             }
         }
+        if cfg!(target_os = "macos") {
+            // Typed text goes to the input method, which composes dead keys
+            // and Option characters and commits through `EntityInputHandler`.
+            if super::keys::mac_input_method_key(&ev.keystroke, ev.is_held, raw_mode, self.option_as_meta) {
+                // The input method commits through this pane: a composition
+                // left open in another pane must not take the text.
+                if let Some(pane) = self.composing_elsewhere(window, cx) {
+                    pane.update(cx, |v, cx| v.end_composition(cx));
+                }
+                return;
+            }
+            if !raw_mode && let Some(bytes) = super::keys::mac_line_edit(&ev.keystroke) {
+                cx.stop_propagation();
+                self.end_composition(cx);
+                self.session.terminal.selection_clear();
+                self.send(bytes, cx);
+                return;
+            }
+        }
         let kind = if ev.is_held { KeyKind::Repeat } else { KeyKind::Press };
-        let Some(key) = terminal_key(&ev.keystroke, kind) else { return };
+        let Some(key) = terminal_key(&ev.keystroke, kind, KeyOs::current(self.option_as_meta)) else { return };
         if let Some(bytes) = encode_key_event_with(&key, mode, self.key_options) {
             cx.stop_propagation();
             // A dead key's composition ends with the composed key itself,
@@ -2230,7 +2253,7 @@ impl TerminalView {
         // with Super held now (`terminal_key` leaves Super combos alone).
         let mut ks = ev.keystroke.clone();
         let logo = std::mem::take(&mut ks.modifiers.platform);
-        let Some(mut key) = terminal_key(&ks, KeyKind::Release) else { return };
+        let Some(mut key) = terminal_key(&ks, KeyKind::Release, KeyOs::current(self.option_as_meta)) else { return };
         key.mods.logo = logo;
         if let Some(bytes) = encode_key_event_with(&key, self.session.terminal.mode(), self.key_options) {
             self.session.write(&bytes);

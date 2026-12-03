@@ -8,8 +8,10 @@
 #
 # It picks the release archive for this OS and CPU, checks it against the
 # release's SHA256SUMS and runs the archive's own install.sh, which installs
-# into ~/.local (docs/releasing.md, "What gets installed"). Running it again
-# upgrades. The website's /install.sh redirects to this file on main
+# into ~/.local (docs/releasing.md, "What gets installed"). On a Mac it
+# installs goatty.app from the release's .zip into /Applications (or
+# ~/Applications when that isn't writable) and links goatty and goattyd into
+# ~/.local/bin. Running it again upgrades. The website's /install.sh redirects to this file on main
 # (goatty-website public/_redirects), so keep it working for every published
 # release. scripts/get-goatty.ps1 is the Windows counterpart.
 #
@@ -26,7 +28,7 @@ has() { command -v "$1" >/dev/null 2>&1; }
 
 usage() {
     cat <<EOF
-Install goatty into ~/.local (no root needed).
+Install goatty into ~/.local, or goatty.app on a Mac (no root needed).
 
 Usage: install.sh [--version VERSION]
 
@@ -117,6 +119,55 @@ check_libraries() {
     [ -z "$hint" ] || say "install them with: $hint"
 }
 
+# install_macos URL: goatty.app from the release's macOS .zip.
+# (POSIX sh has no local variables: the names here must not clash with main's.)
+install_macos() {
+    line=$(grep -E "  goatty-[^ ]+-(universal|$arch)-macos\.zip\$" "$tmp/SHA256SUMS" | head -n1) || line=
+    if [ -z "$line" ]; then
+        die "this release has no macOS build yet. See https://github.com/$repo/releases"
+    fi
+    want=${line%% *}
+    archive=${line##* }
+    say "downloading $archive"
+    fetch "$1/$archive" "$tmp/$archive" progress || die "couldn't download $1/$archive"
+    got=$(sha256 "$tmp/$archive")
+    [ "$got" = "$want" ] || die "$archive doesn't match SHA256SUMS (got $got, expected $want); try again"
+
+    mkdir "$tmp/x"
+    if has ditto; then ditto -x -k "$tmp/$archive" "$tmp/x"; else unzip -q "$tmp/$archive" -d "$tmp/x"; fi
+    [ -x "$tmp/x/goatty.app/Contents/MacOS/goatty" ] || die "$archive has no goatty.app"
+
+    apps=/Applications
+    if [ ! -w "$apps" ] || { [ -e "$apps/goatty.app" ] && [ ! -w "$apps/goatty.app" ]; }; then
+        apps=$HOME/Applications
+        mkdir -p "$apps"
+    fi
+    # Swap the whole bundle: a running goatty keeps its open files. The old
+    # one comes back if the new one can't be moved in.
+    rm -rf "$apps/.goatty.app.old"
+    [ ! -e "$apps/goatty.app" ] || mv "$apps/goatty.app" "$apps/.goatty.app.old"
+    if ! mv "$tmp/x/goatty.app" "$apps/goatty.app"; then
+        rm -rf "$apps/goatty.app"
+        [ ! -e "$apps/.goatty.app.old" ] || mv "$apps/.goatty.app.old" "$apps/goatty.app"
+        die "couldn't install goatty.app into $apps"
+    fi
+    rm -rf "$apps/.goatty.app.old"
+
+    bin=$HOME/.local/bin
+    mkdir -p "$bin"
+    for b in goatty goattyd; do
+        ln -sf "$apps/goatty.app/Contents/MacOS/$b" "$bin/$b"
+    done
+    case ":$PATH:" in
+        *":$bin:"*) ;;
+        *) say "add $bin to your PATH to run goatty and goattyd from a terminal" ;;
+    esac
+    if has pgrep && pgrep -x goattyd >/dev/null 2>&1; then
+        say "goattyd is running. To switch it to this version, run: $bin/goattyd restart (your sessions keep running)"
+    fi
+    say "installed $("$bin/goatty" --version 2>/dev/null || echo goatty) into $apps/goatty.app"
+}
+
 main() {
     version=
     while [ $# -gt 0 ]; do
@@ -161,6 +212,11 @@ main() {
     if [ -n "$version" ]; then say "looking up goatty $version"; else say "looking up the latest goatty release"; fi
     fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" ||
         die "couldn't download $url/SHA256SUMS${version:+ (is $version a goatty release?)}"
+
+    if [ "$os" = macos ]; then
+        install_macos "$url"
+        return
+    fi
 
     # The archive's name carries the version: goatty-<version>-<target>.tar.gz.
     line=$(grep -E "  goatty-[^ ]+-$target\.tar\.gz\$" "$tmp/SHA256SUMS" | head -n1) || line=

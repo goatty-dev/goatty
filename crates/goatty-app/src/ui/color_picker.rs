@@ -46,7 +46,7 @@ actions!(color_picker, [PasteColor, CopyColor]);
 
 pub fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    vec![KeyBinding::new("ctrl-v", PasteColor, c), KeyBinding::new("ctrl-c", CopyColor, c)]
+    vec![KeyBinding::new("secondary-v", PasteColor, c), KeyBinding::new("secondary-c", CopyColor, c)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -217,7 +217,7 @@ fn is_row_visible(
 fn action_is_changed(name: &str, overrides: &BTreeMap<String, Option<String>>) -> bool {
     overrides
         .iter()
-        .any(|(k, v)| v.as_deref() == Some(name) || (v.is_none() && keys::DEFAULT_BINDINGS.iter().any(|(dk, da)| dk == k && *da == name)))
+        .any(|(k, v)| v.as_deref() == Some(name) || (v.is_none() && keys::default_bindings().iter().any(|(dk, da)| dk == k && *da == name)))
 }
 
 #[cfg(test)]
@@ -2058,7 +2058,9 @@ mod tests {
         );
 
         // When Reset restores a default key that matches the pressed search, land on the newly revealed row instead of `sc-all`.
-        let hijacked_default = BTreeMap::from([("ctrl-shift-t".to_string(), Some("plugin.docker.exec".to_string()))]);
+        // New Tab's default key on this platform.
+        let new_tab_key = keys::keys_for("new_tab", &BTreeMap::new()).remove(0);
+        let hijacked_default = BTreeMap::from([(new_tab_key.clone(), Some("plugin.docker.exec".to_string()))]);
         assert_eq!(
             focus_target_no_cmds(
                 "plugin.docker.exec",
@@ -2069,7 +2071,7 @@ mod tests {
                 Sort::Group,
                 &collapsed,
                 "",
-                Some("ctrl-shift-t"),
+                Some(new_tab_key.as_str()),
             ),
             row_elem_id("new_tab"),
         );
@@ -2083,7 +2085,7 @@ mod tests {
                 Sort::Name,
                 &collapsed,
                 "",
-                Some("ctrl-shift-t"),
+                Some(new_tab_key.as_str()),
             ),
             row_elem_id("new_tab"),
         );
@@ -2184,11 +2186,13 @@ mod tests {
         let all = lines(&overrides, None);
 
         let (title, desc) = empty_state_message(&all, Filter::Unbound, "", Some("ctrl-alt-e"));
-        assert!(title.contains("Ctrl+Alt+E") && title.contains("docker: exec"), "{title}");
+        // Alt is Option on a Mac.
+        let alt = crate::ui::platform_key("Alt", "Option");
+        assert!(title.contains(&format!("Ctrl+{alt}+E")) && title.contains("docker: exec"), "{title}");
         assert!(desc.contains("All"), "{desc}");
 
         let (title, desc) = empty_state_message(&all, Filter::All, "", Some("ctrl-alt-q"));
-        assert!(title.contains("Nothing uses Ctrl+Alt+Q"), "{title}");
+        assert!(title.contains(&format!("Nothing uses Ctrl+{alt}+Q")), "{title}");
         assert!(desc.contains("goes to the shell"), "{desc}");
     }
 

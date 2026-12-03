@@ -50,8 +50,8 @@ pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-home", SelectFirst, c),
         KeyBinding::new("ctrl-end", SelectLast, c),
         KeyBinding::new("escape", Dismiss, c),
-        KeyBinding::new("ctrl-shift-c", CopyAll, c),
-        KeyBinding::new("ctrl-shift-backspace", ClearAll, c),
+        KeyBinding::new("secondary-shift-c", CopyAll, c),
+        KeyBinding::new("secondary-shift-backspace", ClearAll, c),
     ];
     let ctx = gpui::KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new);
     for k in toggle_keys {
@@ -324,7 +324,14 @@ impl Render for RecentNotifications {
         });
         let footer = {
             let (copy_all, clear) = (me.clone(), me);
-            let hint = self.status.clone().unwrap_or_else(|| "Enter: copy · Ctrl+Shift+C: copy all · Esc: close".into());
+            let hint = self.status.clone().unwrap_or_else(|| {
+                if cfg!(target_os = "macos") {
+                    "Enter: copy · Cmd+Shift+C: copy all · Esc: close"
+                } else {
+                    "Enter: copy · Ctrl+Shift+C: copy all · Esc: close"
+                }
+                .into()
+            });
             div()
                 .id("recent-footer")
                 .role(Role::Status)
@@ -343,7 +350,7 @@ impl Render for RecentNotifications {
                         button_with("recent-copy-all", Some(Icon::Copy), "Copy all", ButtonKind::Ghost, ui, move |_, cx| {
                             let _ = copy_all.update(cx, |this, cx| this.copy_all(cx));
                         })
-                        .aria_keyshortcuts("Control+Shift+C"),
+                        .aria_keyshortcuts(crate::ui::platform_key("Control+Shift+C", "Meta+Shift+C")),
                     )
                 })
                 .when(!self.entries.is_empty(), |d| {
@@ -351,7 +358,7 @@ impl Render for RecentNotifications {
                         button_with("recent-clear", Some(Icon::Trash), "Clear", ButtonKind::Ghost, ui, move |_, cx| {
                             let _ = clear.update(cx, |this, cx| this.clear(cx));
                         })
-                        .aria_keyshortcuts("Control+Shift+Backspace"),
+                        .aria_keyshortcuts(crate::ui::platform_key("Control+Shift+Backspace", "Meta+Shift+Backspace")),
                     )
                 })
         };

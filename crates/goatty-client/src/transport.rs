@@ -505,7 +505,7 @@ fn spawn_daemon(daemon_exe: Option<PathBuf>, dir: &std::path::Path, log_path: &s
     let daemon = match daemon_exe {
         Some(p) => p,
         None => {
-            let exe = std::env::current_exe()?;
+            let exe = crate::own_exe().context("where is this program")?;
             let d = exe.with_file_name(&daemon_name);
             if !d.exists() {
                 bail!("{daemon_name} not found next to {} (build it with `cargo build -p goatty-daemon`)", exe.display());

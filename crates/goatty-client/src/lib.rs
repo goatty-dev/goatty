@@ -41,6 +41,20 @@ pub use control::Control;
 pub use goatty_proto::{RemotePathInfo, TopLineCause};
 pub use ipc::{LocalListener, LocalStream};
 
+/// This executable's path with symlinks resolved. Programs look for their
+/// siblings (`goattyd` next to `goatty`, the remote goattyds) next to it, and
+/// on macOS `goatty` is often started through a symlink into the app bundle
+/// (Homebrew's cask, `~/.local/bin`), where `current_exe` names the link.
+pub fn own_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(std::fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+/// `name` next to this executable ([`own_exe`]), if it's there.
+pub fn sibling(name: &str) -> Option<std::path::PathBuf> {
+    own_exe().map(|e| e.with_file_name(name)).filter(|p| p.exists())
+}
+
 /// This computer's host name (`gethostname` / `/etc/hostname` on Unix;
 /// `GetComputerNameExW` / `COMPUTERNAME` on Windows); empty when unavailable.
 pub fn hostname() -> String {

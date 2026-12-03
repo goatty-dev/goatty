@@ -5,6 +5,7 @@ paths:
 # goatty-app (GPUI client)
 
 - Shortcuts are GPUI actions (`actions.rs`, `Terminal` key context), never `match` arms in `on_key`. Bound actions run before the raw key handler. Unbound keys go to the shell through `terminal/keys.rs`.
+- macOS has its own default shortcuts (`goatty_config::keys::MACOS_DEFAULT_BINDINGS`, Cmd-based, leaving Ctrl and Option to the terminal); a new default binding goes into both tables. Fixed in-widget keys use gpui's `secondary-` (Cmd on macOS, Ctrl elsewhere) or `ui::platform_key`. Labels and tooltips show the user's binding through `context_menu::shortcut_hint`/`shortcut_or`, never a hard-coded "Ctrl+…" (`docs/macos.md`).
 - Every new user-facing action gets a `Command` in `command_palette::registry::builtins` with a stable `area.name` id (ids are stored in the recently-used list). Bindable actions also go through `goatty_config::keys::ACTIONS` and `actions::action_by_name` so the palette shows their shortcut.
 - Anything that finishes without a visible result reports through `toast`:
   - `toast::show(cx, Toast::success("…"))` for a plain result

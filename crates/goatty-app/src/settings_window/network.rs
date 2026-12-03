@@ -382,7 +382,10 @@ impl SettingsWindow {
             out.push(
                 row(ui, "Waiting for a device")
                     .icon(Icon::Loader)
-                    .desc("Paste the pairing code on the other computer, run `goatty net pair <code>`, or pick this host in Ctrl+Shift+H")
+                    .desc(format!(
+                        "Paste the pairing code on the other computer, run `goatty net pair <code>`, or pick this host in the host switcher{}",
+                        crate::ui::context_menu::shortcut_hint("connect_to_host", cx)
+                    ))
                     .into_any_element(),
             );
             return out;
@@ -484,7 +487,10 @@ impl SettingsWindow {
                 div()
                     .text_size(px(text::SMALL))
                     .text_color(ui.muted)
-                    .child("If the server is reachable over SSH right now, you can also run \"Tailnet: Pair an SSH host over Tailscale…\" in Ctrl+Shift+P."),
+                    .child(format!(
+                        "If the server is reachable over SSH right now, you can also run \"Tailnet: Pair an SSH host over Tailscale…\" in the command palette{}.",
+                        crate::ui::context_menu::shortcut_hint("command_palette", cx)
+                    )),
             );
         let mut sec = section(ui, "Your other computers")
             .desc("Connect to headless servers and other computers over Tailscale without SSH")
@@ -560,9 +566,10 @@ impl SettingsWindow {
                 )));
             }
         }
-        sec.footer(
-            "Ctrl+Shift+H lists paired and discovered hosts. From a terminal: `goatty net pair <code|host>`, `goatty net pair --ssh HOST`, or `goatty --tailnet HOST`.",
-        )
+        sec.footer(format!(
+            "The host switcher{} lists paired and discovered hosts. From a terminal: `goatty net pair <code|host>`, `goatty net pair --ssh HOST`, or `goatty --tailnet HOST`.",
+            crate::ui::context_menu::shortcut_hint("connect_to_host", cx)
+        ))
     }
 
     fn host_sections(&self, ui: Ui, s: &NetStatus, label: &str, local: bool, cx: &Context<'_, Self>) -> Vec<AnyElement> {

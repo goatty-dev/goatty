@@ -194,6 +194,19 @@ impl SettingsWindow {
                 |v, _, cx| AppSettings::update(cx, |s| s.paste.confirm = v),
             )));
         let keyboard = section(ui, "Keyboard")
+            // Only Macs have an Option key that types characters.
+            .when(cfg!(target_os = "macos"), |sec| {
+                sec.child(
+                    row(ui, "Use Option as Meta")
+                        .desc("Option+F moves a word, Option+B back; off, Option types characters like @ and [")
+                        .control(toggle(
+                            "keyboard-option-as-meta",
+                            s.keyboard.option_as_meta,
+                            ui,
+                            client(|s| s.keyboard.option_as_meta = !s.keyboard.option_as_meta),
+                        )),
+                )
+            })
             .child(
                 row(ui, "Ctrl+Backspace")
                     .desc("What Ctrl+Backspace sends to the shell or program")
@@ -353,7 +366,11 @@ impl SettingsWindow {
             )
             .child(
                 row(ui, "Fold the sidebar to icons")
-                    .desc(if vertical { "Ctrl+Shift+B folds and unfolds it" } else { "Only with vertical tabs" })
+                    .desc(if vertical {
+                        format!("{} folds and unfolds it", crate::ui::context_menu::shortcut_or("toggle_tab_sidebar", "A shortcut", cx))
+                    } else {
+                        "Only with vertical tabs".to_string()
+                    })
                     .disabled(!vertical)
                     .control(toggle(
                         "tabs-sidebar-collapsed",
@@ -482,7 +499,16 @@ impl SettingsWindow {
             )
             .child(
                 row(ui, "Split, float and move between panes")
-                    .desc("Ctrl+Shift+E splits right, Ctrl+Shift+O down, Ctrl+Alt+F toggles floating panes, Alt+arrows move")
+                    .desc({
+                        let k = |a| crate::ui::context_menu::shortcut_or(a, "unbound", cx);
+                        format!(
+                            "{} splits right, {} down, {} toggles floating panes, {} moves left",
+                            k("split_right"),
+                            k("split_down"),
+                            k("toggle_floating_panes"),
+                            k("focus_pane_left")
+                        )
+                    })
                     .icon(Icon::Keyboard)
                     .on_click("panes-shortcuts", self.listener_go(cx, Page::Shortcuts)),
             );

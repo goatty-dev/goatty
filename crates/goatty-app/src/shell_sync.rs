@@ -262,7 +262,10 @@ fn sync_link(link: HostLink, cx: &mut App) {
         toast::show(
             cx,
             Toast::info("This is the computer the setup comes from")
-                .body("Open a tab on another host (Ctrl+Shift+H), then sync from there.")
+                .body(format!(
+                    "Open a tab on another host{}, then sync from there.",
+                    crate::ui::context_menu::shortcut_hint("connect_to_host", cx)
+                ))
                 .key("shell.sync"),
         );
         return;

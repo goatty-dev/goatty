@@ -33,6 +33,90 @@ pub const TERMINAL_ENV: [(&str, &str); 4] = [
     ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
 ];
 
+/// The locale a pane's shell gets on macOS when goattyd has none: apps
+/// started from Finder or the Dock (and launchd agents) get no `LANG`, so
+/// without this, zsh and the programs in it run in the C locale and
+/// mangle non-ASCII text. Terminal.app and iTerm2 do the same. `None`
+/// elsewhere, or when `LANG`, `LC_ALL` or `LC_CTYPE` is set already.
+pub fn default_locale() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        static LOCALE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if ["LANG", "LC_ALL", "LC_CTYPE"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty())) {
+            return None;
+        }
+        Some(LOCALE.get_or_init(|| {
+            // The language and region picked in System Settings: `en_US`, `de_DE`, `en_DE@rg=dezzzz`.
+            let apple = std::process::Command::new("/usr/bin/defaults")
+                .args(["read", "-g", "AppleLocale"])
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+            utf8_locale(apple.as_deref(), |l| std::path::Path::new("/usr/share/locale").join(l).is_dir())
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// `<lang>_<REGION>.UTF-8` for macOS's `AppleLocale`, if the system has
+/// that locale (`exists`), else `en_US.UTF-8`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn utf8_locale(apple_locale: Option<&str>, exists: impl Fn(&str) -> bool) -> String {
+    const FALLBACK: &str = "en_US.UTF-8";
+    let Some(base) = apple_locale.map(|l| l.split('@').next().unwrap_or(l).trim()).filter(|l| !l.is_empty()) else {
+        return FALLBACK.into();
+    };
+    let candidate = format!("{base}.UTF-8");
+    if exists(&candidate) { candidate } else { FALLBACK.into() }
+}
+
+/// `current` (a `PATH`) with what a macOS login shell gets from
+/// `/etc/paths` and `/etc/paths.d` (path_helper) and Homebrew's folders
+/// appended, where missing: apps started from Finder or the Dock and launchd
+/// agents get only `/usr/bin:/bin:/usr/sbin:/sbin`. A pane's shell builds its
+/// own PATH from its startup files on top of this. `current` unchanged
+/// elsewhere.
+pub fn login_path(current: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let mut extra: Vec<String> = Vec::new();
+        let mut read = |file: &std::path::Path| {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                extra.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from));
+            }
+        };
+        read(std::path::Path::new("/etc/paths"));
+        if let Ok(dir) = std::fs::read_dir("/etc/paths.d") {
+            let mut files: Vec<_> = dir.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for f in files {
+                read(&f);
+            }
+        }
+        extra.extend(["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"].map(String::from));
+        merged_path(current, &extra, |d| std::path::Path::new(d).is_dir())
+    }
+    #[cfg(not(target_os = "macos"))]
+    current.to_string()
+}
+
+/// `current` with the folders in `extra` that exist and aren't in it yet
+/// appended, in order.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn merged_path(current: &str, extra: &[String], exists: impl Fn(&str) -> bool) -> String {
+    // An empty entry is the current directory: keep those, but an empty PATH has none.
+    let mut parts: Vec<&str> = if current.is_empty() { Vec::new() } else { current.split(':').collect() };
+    for dir in extra {
+        if !parts.contains(&dir.as_str()) && exists(dir) {
+            parts.push(dir);
+        }
+    }
+    parts.join(":")
+}
+
 #[derive(Debug, Clone)]
 pub struct ShellCommand {
     pub program: String,
@@ -165,6 +249,13 @@ mod unix {
             }
             for (k, v) in TERMINAL_ENV {
                 b.env(k, v);
+            }
+            if let Some(locale) = super::default_locale() {
+                b.env("LANG", locale);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(path) = std::env::var_os("PATH") {
+                b.env("PATH", super::login_path(&path.to_string_lossy()));
             }
             // The pane's own terminal: goatty's shell sends goatty-only escape
             // codes only while `$TTY` is this one. Programs it starts inherit
@@ -984,6 +1075,32 @@ mod tests {
 
     use super::*;
     use crate::TermSize;
+
+    #[test]
+    fn login_path_appends_missing_folders_in_order() {
+        let extra: Vec<String> = ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/nowhere"].map(String::from).to_vec();
+        let exists = |d: &str| d != "/nowhere";
+        assert_eq!(
+            merged_path("/usr/bin:/bin:/usr/sbin:/sbin", &extra, exists),
+            "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+        );
+        assert_eq!(merged_path("", &extra, exists), "/usr/local/bin:/opt/homebrew/bin:/usr/bin");
+        // Empty entries (the current directory) stay.
+        assert_eq!(merged_path(":/usr/bin", &extra, exists), ":/usr/bin:/usr/local/bin:/opt/homebrew/bin");
+    }
+
+    #[test]
+    fn macos_locale_from_system_settings() {
+        let have = |l: &str| ["en_US.UTF-8", "de_DE.UTF-8"].contains(&l);
+        assert_eq!(utf8_locale(Some("de_DE"), have), "de_DE.UTF-8");
+        assert_eq!(utf8_locale(Some("de_DE@rg=atzzzz"), have), "de_DE.UTF-8");
+        assert_eq!(utf8_locale(Some("en_DE"), have), "en_US.UTF-8", "a region macOS has no locale for");
+        assert_eq!(utf8_locale(None, have), "en_US.UTF-8");
+        assert_eq!(utf8_locale(Some(""), have), "en_US.UTF-8");
+        if !cfg!(target_os = "macos") {
+            assert_eq!(default_locale(), None);
+        }
+    }
 
     #[cfg(unix)]
     fn sh(script: &str) -> ShellCommand {

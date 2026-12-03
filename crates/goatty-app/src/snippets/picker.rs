@@ -49,6 +49,9 @@ pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
         KeyBinding::new("pageup", PageUp, c),
         KeyBinding::new("ctrl-home", First, c),
         KeyBinding::new("ctrl-end", Last, c),
+        // Macs without Home/End keys.
+        KeyBinding::new(crate::ui::platform_key("ctrl-home", "cmd-up"), First, c),
+        KeyBinding::new(crate::ui::platform_key("ctrl-end", "cmd-down"), Last, c),
         KeyBinding::new("tab", NextFilter, c),
         KeyBinding::new("shift-tab", PreviousFilter, c),
         KeyBinding::new("escape", Close, c),
