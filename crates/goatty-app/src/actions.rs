@@ -169,8 +169,10 @@ actions!(
         RotatePanes,
         /// Every pane of the tab one place back.
         RotatePanesBack,
-        /// Open a floating pane, or show/hide this tab's floating panes.
+        /// Open a floating pane, or focus/show/hide this tab's floating panes.
         ToggleFloatingPanes,
+        /// Minimize the focused floating pane to its pill.
+        MinimizeFloatingPane,
         /// Open a new floating pane in the active tab.
         NewFloatingPane,
         /// Float the focused tiled pane, or embed the focused floating pane into the split.
@@ -287,6 +289,7 @@ pub fn action_by_name(name: &str) -> Option<Box<dyn Action>> {
         "rotate_panes_back" => Box::new(RotatePanesBack),
         "toggle_floating_panes" => Box::new(ToggleFloatingPanes),
         "new_floating_pane" => Box::new(NewFloatingPane),
+        "minimize_floating_pane" => Box::new(MinimizeFloatingPane),
         "toggle_pane_floating" => Box::new(TogglePaneFloating),
         _ => {
             if goatty_config::keys::parse_plugin_action(name).is_some() {
