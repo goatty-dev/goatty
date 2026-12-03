@@ -235,24 +235,27 @@ impl Workspace {
         let tab = &self.tabs[index];
         let tab_id = tab.id;
         let is_floating = tab.is_floating(pane);
+        // A minimized floating pane's pill.
+        let pill = tab.floating_slot(pane).is_some_and(|s| s.hidden);
         let split = tab.panes.len() > 1;
         let tiled_split = !matches!(tab.tree, super::layout::Node::Leaf(_));
         if is_floating {
-            let slot = tab.floating.iter().find(|f| f.id == pane).copied();
-            let is_hidden = slot.is_some_and(|s| s.hidden);
+            let slot = tab.floating_slot(pane).copied();
             let maximized = slot.is_some_and(|s| s.restore.is_some());
             let visible_count = tab.floating.iter().filter(|f| !f.hidden).count();
             let hidden_count = tab.floating.iter().filter(|f| f.hidden).count();
-            if is_hidden {
-                // Right-clicked a minimized floating pane's pill: compact,
-                // directly actionable menu without terminal text items.
+            if pill {
+                // Right-clicked a minimized floating pane's pill: a short menu
+                // about that pane alone (its terminal items, plugin commands
+                // and mouse notes would act on whatever pane has focus).
                 entries.clear();
+                entries.push(Entry::Header(super::pane_label(view.read(cx)).into()));
                 let me = cx.entity().downgrade();
                 entries.push(
                     Item::new("Open floating pane", move |window, cx| {
                         let _ = me.update(cx, |this, cx| this.show_floating_pane(tab_id, pane, window, cx));
                     })
-                    .icon(Icon::AppWindow)
+                    .icon(Icon::WindowRestore)
                     .into(),
                 );
                 let me = cx.entity().downgrade();
@@ -266,33 +269,15 @@ impl Workspace {
                 if hidden_count > 1 {
                     let me = cx.entity().downgrade();
                     entries.push(
-                        Item::new("Show all floating panes", move |window, cx| {
+                        Item::new(format!("Open all {hidden_count} minimized panes"), move |window, cx| {
                             let _ = me.update(cx, |this, cx| this.show_all_floating_panes(tab_id, window, cx));
                         })
                         .icon(Icon::AppWindow)
                         .into(),
                     );
                 }
-                entries.push(Entry::Separator);
-                let me = cx.entity().downgrade();
-                entries.push(
-                    Item::new("Detach the pane", move |window, cx| {
-                        let _ = me.update(cx, |this, cx| this.detach_pane_by_id(pane, window, cx));
-                    })
-                    .icon(Icon::Unlink)
-                    .disabled(self.cannot_detach_pane(pane, cx))
-                    .into(),
-                );
-                let me = cx.entity().downgrade();
-                entries.push(
-                    Item::new("Close floating pane", move |window, cx| {
-                        let _ = me.update(cx, |this, cx| this.close_pane_by_id(pane, window, cx));
-                    })
-                    .icon(Icon::Close)
-                    .danger()
-                    .into(),
-                );
             } else {
+                // The window-like moves come first: dock, minimize, maximize.
                 entries.push(Entry::Separator);
                 {
                     let me = cx.entity().downgrade();
@@ -305,20 +290,24 @@ impl Workspace {
                 }
                 {
                     let me = cx.entity().downgrade();
-                    entries.push(
-                        Item::new("Minimize floating pane", move |window, cx| {
-                            let _ = me.update(cx, |this, cx| this.hide_floating_pane(tab_id, pane, window, cx));
-                        })
-                        .icon(Icon::WindowMinimize)
-                        .into(),
-                    );
+                    let mut item = Item::new("Minimize", move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.hide_floating_pane(tab_id, pane, window, cx));
+                    })
+                    .icon(Icon::WindowMinimize);
+                    item.shortcut = context_menu::shortcut("minimize_floating_pane", cx);
+                    entries.push(item.into());
                 }
-                let mut pane_items: Vec<Entry> = vec![
-                    Item::action("New floating pane", "new_floating_pane", cx).icon(Icon::AppWindow).into(),
-                    Item::action(if maximized { "Restore floating size" } else { "Maximize floating pane" }, "toggle_pane_zoom", cx)
-                        .icon(Icon::Maximize2)
-                        .into(),
-                ];
+                {
+                    let me = cx.entity().downgrade();
+                    let mut item = Item::new(if maximized { "Restore size" } else { "Maximize" }, move |_, cx| {
+                        let _ = me.update(cx, |this, cx| this.toggle_floating_maximize(tab_id, pane, cx));
+                    })
+                    .icon(if maximized { Icon::WindowRestore } else { Icon::WindowMaximize });
+                    item.shortcut = context_menu::shortcut("toggle_pane_zoom", cx);
+                    entries.push(item.into());
+                }
+                let mut pane_items: Vec<Entry> =
+                    vec![Item::action("New floating pane", "new_floating_pane", cx).icon(Icon::AppWindow).into()];
                 if visible_count > 1 {
                     let me = cx.entity().downgrade();
                     let mut item = Item::new("Hide all floating panes", move |window, cx| {
@@ -332,12 +321,12 @@ impl Workspace {
                     let me = cx.entity().downgrade();
                     pane_items.push(
                         Item::new(
-                            if hidden_count == 1 { "Show hidden floating pane" } else { "Show all floating panes" },
+                            if hidden_count == 1 { "Open the minimized pane" } else { "Open all minimized panes" },
                             move |window, cx| {
                                 let _ = me.update(cx, |this, cx| this.show_all_floating_panes(tab_id, window, cx));
                             },
                         )
-                        .icon(Icon::AppWindow)
+                        .icon(Icon::WindowRestore)
                         .into(),
                     );
                 }
@@ -376,29 +365,41 @@ impl Workspace {
                 Entry::Separator,
                 Item::action("New floating pane", "new_floating_pane", cx).icon(Icon::AppWindow).into(),
             ];
-            if tab.has_visible_floating() {
+            if let Some(top) = tab.top_visible_floating() {
+                // From the split, the toggle shortcut goes to the floating panes first.
+                let me = cx.entity().downgrade();
+                let mut item = Item::new("Focus the floating pane", move |window, cx| {
+                    let _ = me.update(cx, |this, cx| this.focus_floating_pane(tab_id, top, window, cx));
+                })
+                .icon(Icon::WindowRestore);
+                item.shortcut = context_menu::shortcut("toggle_floating_panes", cx);
+                pane_items.push(item.into());
                 let me = cx.entity().downgrade();
                 let label = if tab.floating.iter().filter(|f| !f.hidden).count() == 1 {
-                    "Minimize floating pane"
+                    "Minimize the floating pane"
                 } else {
                     "Hide all floating panes"
                 };
-                let mut item = Item::new(label, move |window, cx| {
-                    let _ = me.update(cx, |this, cx| this.hide_visible_floating_panes(tab_id, true, window, cx));
-                })
-                .icon(Icon::WindowMinimize);
-                item.shortcut = context_menu::shortcut("toggle_floating_panes", cx);
-                pane_items.push(item.into());
+                pane_items.push(
+                    Item::new(label, move |window, cx| {
+                        let _ = me.update(cx, |this, cx| this.hide_visible_floating_panes(tab_id, true, window, cx));
+                    })
+                    .icon(Icon::WindowMinimize)
+                    .into(),
+                );
             }
             if tab.has_hidden_floating() {
                 let me = cx.entity().downgrade();
-                let label =
-                    if tab.floating.iter().filter(|f| f.hidden).count() == 1 { "Show floating pane" } else { "Show all floating panes" };
+                let label = if tab.floating.iter().filter(|f| f.hidden).count() == 1 {
+                    "Open the minimized pane"
+                } else {
+                    "Open all minimized panes"
+                };
                 pane_items.push(
                     Item::new(label, move |window, cx| {
                         let _ = me.update(cx, |this, cx| this.show_all_floating_panes(tab_id, window, cx));
                     })
-                    .icon(Icon::AppWindow)
+                    .icon(Icon::WindowRestore)
                     .into(),
                 );
             }
@@ -471,6 +472,30 @@ impl Workspace {
                 );
             }
             entries.push(Item::submenu("Move pane to", moves).icon(Icon::SquareArrowOutUpRight).into());
+        }
+
+        if pill {
+            entries.push(Entry::Separator);
+            let me = cx.entity().downgrade();
+            entries.push(
+                Item::new("Detach the pane", move |window, cx| {
+                    let _ = me.update(cx, |this, cx| this.detach_pane_by_id(pane, window, cx));
+                })
+                .icon(Icon::Unlink)
+                .disabled(self.cannot_detach_pane(pane, cx))
+                .into(),
+            );
+            let me = cx.entity().downgrade();
+            entries.push(
+                Item::new("Close floating pane", move |window, cx| {
+                    let _ = me.update(cx, |this, cx| this.close_pane_by_id(pane, window, cx));
+                })
+                .icon(Icon::Close)
+                .danger()
+                .into(),
+            );
+            self.open_menu(MenuOwner::Pane(pane), entries, at, keyboard, window, cx);
+            return;
         }
 
         let plugins = plugin_entries(&view, cx);

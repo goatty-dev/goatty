@@ -647,6 +647,8 @@ pub fn builtins() -> Vec<Command> {
             "open",
             "create",
         ]),
+        Command::action("pane.minimize_floating", "Panes", "Minimize the floating pane", "minimize_floating_pane")
+            .keywords(&["float", "floating", "hide", "pill", "collapse", "popup"]),
         Command::action("pane.float_or_embed", "Panes", "Float or embed the pane", "toggle_pane_floating")
             .keywords(&["float", "floating", "embed", "dock", "tile", "unfloat", "popup"]),
         Command::action("tab.merge", "Tabs", "Bring another tab into this one…", "merge_tab").keywords(&[

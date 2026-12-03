@@ -30,10 +30,11 @@
 //!   dragged (`app_owns_titlebar_drag`) and double-clicking it does what
 //!   the user picked in System Settings (zoom or minimize).
 //!
-//! The settings window gets the same ([`secondary_window`]): a
-//! slim header with its title and the window buttons, in the same frame on
-//! Linux, with the caption buttons on Windows, and beside the traffic
-//! lights on macOS.
+//! The settings window gets the same frame and buttons but no header
+//! ([`secondary_caption`]): its sidebar runs to the top of the window, and
+//! the strip above the sidebar and the page ([`title_strip`]) moves the
+//! window and holds the window buttons (the traffic lights on macOS, the
+//! caption buttons on Windows).
 //!
 //! `window.title_bar` is `goatty` by default on Windows and macOS, `system`
 //! elsewhere.
@@ -154,7 +155,7 @@ pub(crate) fn place_traffic_lights<V: Chromed>(view: &mut V, caption: Caption, h
 }
 
 /// Options for a secondary window (settings): the decorations
-/// `window.title_bar` asks for. [`secondary_window`] draws a title bar when
+/// `window.title_bar` asks for. [`secondary_caption`] gives it a title bar when
 /// `window.title_bar` is `goatty` on Windows and macOS, and on Linux where
 /// the desktop leaves that to goatty.
 pub(crate) fn secondary_window_options(title: &'static str, cx: &App) -> WindowOptions {
@@ -232,7 +233,7 @@ fn traffic_lights_width(window: &Window) -> f32 {
 
 /// On macOS, the room the traffic lights take at the left of the title
 /// bar. It's part of the title bar: dragging it moves the window.
-pub(super) fn traffic_light_room<V: Chromed>(bar: Caption, window: &Window, cx: &mut Context<'_, V>) -> Option<AnyElement> {
+pub(super) fn traffic_light_room<V: Chromed>(bar: Caption, window: &Window, cx: &Context<'_, V>) -> Option<AnyElement> {
     let width = traffic_lights_width(window);
     (bar == Caption::Mac && width > 0.0).then(|| {
         let room = div().id("traffic-lights").flex_none().h_full().w(px(width));
@@ -367,9 +368,15 @@ pub(super) fn frame_width(window: &Window) -> f32 {
 
 /// Round `el`'s top corners like the window's, when goatty draws its frame
 /// (the topmost bar paints over the frame's corners).
-pub(super) fn round_top<E: Styled>(el: E, window: &Window) -> E {
+pub(crate) fn round_top<E: Styled>(el: E, window: &Window) -> E {
     let (left, right) = top_radii(window);
     el.rounded_tl(left).rounded_tr(right)
+}
+
+/// Round `el`'s top-left corner like the window's: [`round_top`] for
+/// something along the left edge only (the settings sidebar).
+pub(crate) fn round_top_left<E: Styled>(el: E, window: &Window) -> E {
+    el.rounded_tl(top_radii(window).0)
 }
 
 /// How round the window's top-left and top-right corners are drawn.
@@ -431,7 +438,7 @@ pub(crate) fn title_bar_area<V: Chromed>(
     el: gpui::Stateful<gpui::Div>,
     bar: Caption,
     window: &Window,
-    cx: &mut Context<'_, V>,
+    cx: &Context<'_, V>,
 ) -> gpui::Stateful<gpui::Div> {
     if bar == Caption::Windows {
         // On Windows, `WindowControlArea::Drag` returns `HTCAPTION` from
@@ -468,53 +475,34 @@ pub(crate) fn title_bar_area<V: Chromed>(
         })
 }
 
-/// A secondary window's (settings) decorations when goatty draws
-/// them: a slim header with `title` and the window buttons above `content`,
-/// in goatty's frame. `content` as is when the desktop decorates the window.
-pub(crate) fn secondary_window<V: Chromed>(
-    view: &mut V,
-    title: &'static str,
-    bg: gpui::Hsla,
-    content: AnyElement,
-    window: &mut Window,
-    cx: &mut Context<'_, V>,
-) -> AnyElement {
+/// A secondary window's (settings) title bar, when goatty draws it: the
+/// window gets no header of its own (#416). Its content runs to the top of
+/// the window and puts [`title_strip`]s where it has nothing to click.
+/// `None` when the desktop decorates the window. Wrap the content in
+/// [`window_frame`] either way.
+pub(crate) fn secondary_caption<V: Chromed>(view: &mut V, window: &Window, cx: &App) -> Option<Caption> {
     let title_bar = cx.global::<AppSettings>().client.window.title_bar;
     let bar = *view.chrome().bar.get_or_insert_with(|| caption(title_bar));
     if !bar.native() && csd(window).is_none() {
-        return window_frame(view, content, window, cx);
+        return None;
     }
     place_traffic_lights(view, bar, HEADER_HEIGHT, window);
-    let windows_bar = bar == Caption::Windows;
+    Some(bar)
+}
+
+/// A strip of title bar along the top of a secondary window, as tall as the
+/// header and as wide as it's given, with no background of its own: its
+/// space moves the window (on macOS, the traffic lights sit in it), and with
+/// `buttons` the window buttons sit at its ends.
+pub(crate) fn title_strip<V: Chromed>(id: &'static str, bar: Caption, buttons: bool, window: &Window, cx: &Context<'_, V>) -> AnyElement {
     let c = Colors::get(cx);
-    let area = div()
-        .id("title-header-drag")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .flex()
-        .items_center()
-        .when(windows_bar, |d| d.pl(px(12.)).pr(px(8.)))
-        .when(!windows_bar, |d| d.justify_center().px(px(8.)))
-        .text_size(px(text::SMALL))
-        .text_color(c.ui.muted)
-        .child(div().min_w_0().truncate().child(title));
-    let area = title_bar_area(area, bar, window, cx);
-    let header = div()
-        .id("title-header")
-        .flex_none()
-        .w_full()
-        .h(px(HEADER_HEIGHT))
-        .flex()
-        .bg(bg)
-        .font_family(cx.global::<AppSettings>().ui_font.clone())
-        .children(traffic_light_room(bar, window, cx))
-        .children(window_buttons(Side::Left, 22., bar, c, window, cx))
-        .child(area)
-        .children(window_buttons(Side::Right, 22., bar, c, window, cx));
-    let header = round_top(header, window);
-    let body = div().size_full().flex().flex_col().child(header).child(div().flex_1().min_h_0().child(content)).into_any_element();
-    window_frame(view, body, window, cx)
+    let area = title_bar_area(div().id(id).flex_1().min_w_0().h_full(), bar, window, cx);
+    let (left, right) = if buttons {
+        (window_buttons(Side::Left, 22., bar, c, window, cx), window_buttons(Side::Right, 22., bar, c, window, cx))
+    } else {
+        (None, None)
+    };
+    div().flex_none().w_full().h(px(HEADER_HEIGHT)).flex().children(left).child(area).children(right).into_any_element()
 }
 
 impl Workspace {
