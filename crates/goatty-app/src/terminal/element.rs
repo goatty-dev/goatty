@@ -148,8 +148,9 @@ pub struct TerminalElement {
     pub cutout_bg: Option<Hsla>,
     pub cutouts: Vec<crate::workspace::layout::Rect>,
     pub panes_bounds: Option<Rc<StdCell<Bounds<Pixels>>>>,
-    /// Bottom corner radius when hosted in a floating pane card.
-    pub bottom_radius: Pixels,
+    /// Corner radii: the bottom ones in a floating pane card, the panes
+    /// card's outer ones in a see-through sidebar layout.
+    pub corners: Corners<Pixels>,
     /// Optional inactive-pane fade painted inside the pane's rounded/cutout mask.
     pub dim_overlay: Option<Hsla>,
 }
@@ -629,7 +630,7 @@ impl Element for TerminalElement {
         let paint_start = Instant::now();
         window.handle_input(&self.focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
         let mask = layout.letterbox.map(|_| ContentMask { bounds });
-        let corners = Corners { top_left: px(0.), top_right: px(0.), bottom_left: self.bottom_radius, bottom_right: self.bottom_radius };
+        let corners = self.corners;
         if let (Some(bg), Some(pb)) = (self.cutout_bg, &self.panes_bounds)
             && !self.cutouts.is_empty()
         {

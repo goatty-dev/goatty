@@ -90,6 +90,13 @@ impl WindowEffects {
         if self.supports_opacity() { t.opacity } else { 1.0 }
     }
 
+    /// The opacity the window's chrome (tab bar, sidebar, goatty's title
+    /// bar) paints with: the terminal's with `terminal.translucent_chrome`
+    /// (#415), else opaque.
+    pub fn chrome_opacity(&self, t: &TerminalSettings) -> f32 {
+        if t.translucent_chrome { self.effective_opacity(t) } else { 1.0 }
+    }
+
     /// The GPUI `WindowBackgroundAppearance` to request for `t` on this session.
     pub fn background_appearance(&self, t: &TerminalSettings) -> WindowBackgroundAppearance {
         if !self.supports_opacity() || !t.is_transparent() {
@@ -660,6 +667,9 @@ mod tests {
             assert!(fx.supports_opacity());
             assert!(fx.supports_blur());
             assert_eq!(fx.effective_opacity(&transparent_blur), 0.85);
+            assert_eq!(fx.chrome_opacity(&transparent_blur), 0.85);
+            let terminal_only = TerminalSettings { translucent_chrome: false, ..transparent_blur.clone() };
+            assert_eq!(fx.chrome_opacity(&terminal_only), 1.0);
             assert_eq!(fx.background_appearance(&transparent_blur), WindowBackgroundAppearance::Blurred);
             assert_eq!(fx.background_appearance(&transparent_only), WindowBackgroundAppearance::Transparent);
             assert_eq!(fx.background_appearance(&opaque), WindowBackgroundAppearance::Opaque);
@@ -670,6 +680,7 @@ mod tests {
         assert!(!win_no_dc.supports_opacity());
         assert!(!win_no_dc.supports_blur());
         assert_eq!(win_no_dc.effective_opacity(&transparent_blur), 1.0);
+        assert_eq!(win_no_dc.chrome_opacity(&transparent_blur), 1.0);
         assert_eq!(win_no_dc.background_appearance(&transparent_blur), WindowBackgroundAppearance::Opaque);
 
         // Wayland with ext-background-effect (KDE Plasma, Niri 26.04+, GNOME 51+) supports both.

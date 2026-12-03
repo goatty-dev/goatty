@@ -178,7 +178,7 @@ impl Workspace {
                 // the active tab's outline and flared corners, where a
                 // translucent color would show darker seams.
                 let c = super::tab_bar::Colors::get(cx);
-                c.bar.blend(c.ui.muted.opacity(0.5))
+                super::tab_bar::Colors::solid(c.bar).blend(c.ui.muted.opacity(0.5))
             } else {
                 host_color(&label, settings)
             };

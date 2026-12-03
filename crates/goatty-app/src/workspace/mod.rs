@@ -56,6 +56,7 @@
 //! host (`settings_window::set_host_link`).
 
 mod arrange;
+mod backdrop;
 mod chrome;
 pub(crate) mod floating;
 mod gestures;
@@ -403,6 +404,9 @@ pub struct Workspace {
     menu: Option<menu::OpenMenu>,
     /// Where the panes were last painted, for sizes in cells.
     panes_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Where the active tab was laid out this frame, for the see-through
+    /// tab bar's fill (`backdrop`).
+    active_tab_slot: backdrop::TabSlot,
     /// The host groups folded down to their label.
     folded: Vec<groups::HostKey>,
     /// The tab last active in each host's group (by id).
@@ -599,6 +603,7 @@ impl Workspace {
             save_sidebar: None,
             menu: None,
             panes_bounds: Rc::default(),
+            active_tab_slot: Rc::default(),
             folded: Vec::new(),
             group_focus: Vec::new(),
             host_epochs: Vec::new(),
@@ -3580,7 +3585,10 @@ impl Workspace {
 
     // ---- rendering ------------------------------------------------------------------
 
-    fn render_panes(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// The panes area. `card_radius`: it's the sidebar layout's rounded
+    /// card and the sidebar is see-through, so the panes round its corners
+    /// themselves (nothing may paint over them, see `backdrop`).
+    fn render_panes(&self, card_radius: Option<gpui::Pixels>, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let ui = Ui::get(cx);
         let app = cx.global::<AppSettings>();
         let dim = app.client.panes.dim_inactive;
@@ -3595,7 +3603,7 @@ impl Workspace {
         let bounds = self.panes_bounds.clone();
         area = area.child(gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full());
         let Some(tab) = self.active_tab() else {
-            return area.bg(bg.opacity(opacity));
+            return area.bg(bg.opacity(opacity)).when_some(card_radius, |d, r| d.rounded(r));
         };
         if let Some((view, _)) = &tab.connecting {
             return area.child(view.clone());
@@ -3611,14 +3619,15 @@ impl Workspace {
         for (id, r) in leaves {
             let Some(pane) = tab.pane(id) else { continue };
             let faded = multi_pane && dim > 0.0 && id != tab.focused;
-            // Update surface hints: tiled panes are square, punch out visible
+            // Update surface hints: tiled panes are square (but round the
+            // see-through card's corners they touch), punch out visible
             // floating panes above them when translucent/blurred, and paint any
             // inactive-pane fade inside the same mask so it never bleeds into
             // floating panes above.
             {
                 let surface = pane.view.read(cx).surface();
                 let mut s = surface.borrow_mut();
-                s.bottom_radius = px(0.);
+                s.corners = card_radius.map_or_else(gpui::Corners::default, |radius| card_corners(r, radius));
                 s.cutouts.clone_from(&all_floating_rects);
                 s.panes_bounds = (!all_floating_rects.is_empty()).then(|| self.panes_bounds.clone());
                 s.dim = if faded { dim } else { 0.0 };
@@ -3743,7 +3752,7 @@ impl Workspace {
                 {
                     let surface = pane.view.read(cx).surface();
                     let mut s = surface.borrow_mut();
-                    s.bottom_radius = inner_radius;
+                    s.corners = gpui::Corners { bottom_left: inner_radius, bottom_right: inner_radius, ..Default::default() };
                     s.cutouts.clone_from(&above);
                     s.panes_bounds = has_above.then(|| self.panes_bounds.clone());
                     s.dim = if faded { dim } else { 0.0 };
@@ -4174,6 +4183,21 @@ impl Workspace {
 }
 
 /// Subtle multi-layer elevation shadow for a floating pane card.
+/// The corners of the panes card that the tiled pane at `r` touches,
+/// rounded by `radius`.
+fn card_corners(r: Rect, radius: gpui::Pixels) -> gpui::Corners<gpui::Pixels> {
+    const EDGE: f32 = 1e-4;
+    let (left, top) = (r.x <= EDGE, r.y <= EDGE);
+    let (right, bottom) = (r.x + r.w >= 1.0 - EDGE, r.y + r.h >= 1.0 - EDGE);
+    let at = |touches: bool| if touches { radius } else { px(0.) };
+    gpui::Corners {
+        top_left: at(top && left),
+        top_right: at(top && right),
+        bottom_left: at(bottom && left),
+        bottom_right: at(bottom && right),
+    }
+}
+
 fn floating_shadows(dark: bool, focused: bool) -> Vec<gpui::BoxShadow> {
     let (contact, ambient) = match (dark, focused) {
         (true, true) => (0.20, 0.24),
@@ -4491,7 +4515,7 @@ impl Render for Workspace {
             root.flex_col()
                 .when(header, |d| d.child(self.render_title_header(window, cx)))
                 .when(show_bar, |d| d.child(self.render_tab_bar(window, cx)))
-                .child(self.render_panes(cx))
+                .child(self.render_panes(None, cx))
         };
         let root = root
             .on_action(cx.listener(Self::toggle_palette))

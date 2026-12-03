@@ -137,6 +137,13 @@ pub const INDEX: &[Entry] = &[
     e(Page::Appearance, "Window", "Padding", "margin spacing border inset").keys(&["terminal.padding"]),
     e(Page::Appearance, "Window", "Background opacity", "transparency transparent alpha see through").keys(&["terminal.opacity"]),
     e(Page::Appearance, "Window", "Blur behind the window", "blur frosted glass").keys(&["terminal.blur"]),
+    e(
+        Page::Appearance,
+        "Window",
+        "Tabs and title bar see-through too",
+        "transparent translucent opacity blur chrome sidebar tab bar whole window",
+    )
+    .keys(&["terminal.translucent_chrome"]),
     e(Page::Terminal, "Links", "Open links", "url hyperlink click osc 8").keys(&["links.open_on"]),
     e(Page::Terminal, "Links", "Open files with", "editor file opener path vscode").keys(&["links.file_opener"]),
     e(Page::Terminal, "Links", "Remote files", "ssh remote file fetch download read-only copy").keys(&["links.remote_files"]),

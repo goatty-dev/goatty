@@ -49,11 +49,11 @@ use gpui::{
 
 use goatty_term::{ProgressState, StatusState};
 
-use super::chrome;
 use super::gestures::{Wheel, reorder_target};
 use super::groups::{Group, StripItem};
 use super::icons::{IconColor, icon_for};
 use super::{DraggedTab, Tab, Workspace, marks};
+use super::{backdrop, chrome};
 use crate::actions::{NewTab, OpenSettings};
 use crate::agent::{self, AgentStatus, Identity};
 use crate::settings::AppSettings;
@@ -69,6 +69,9 @@ const MODERN_TAB_HEIGHT: f32 = 34.0;
 const MODERN_BACK_HEIGHT: f32 = 28.0;
 /// How far the active modern tab's bottom corners curve out.
 const FLARE: f32 = 8.0;
+/// The active tab's shape, for the see-through bar's fill.
+const ACTIVE_MODERN: backdrop::TabShape = backdrop::TabShape { radius: px(10.), flare: px(FLARE) };
+const ACTIVE_COMPACT: backdrop::TabShape = backdrop::TabShape { radius: px(4.), flare: px(0.) };
 /// How far background modern tabs float above the bar's bottom edge.
 const MODERN_LIFT: f32 = MODERN_TAB_HEIGHT - MODERN_BACK_HEIGHT - 2.0;
 const COMPACT_HEIGHT: f32 = 26.0;
@@ -90,6 +93,11 @@ pub(crate) struct Colors {
     /// A faint line around raised things (the active tab in the sidebar,
     /// the panes card): lighter in dark themes, darker in light ones.
     pub edge: Hsla,
+    /// The fills above (`bar`, `terminal`, `hover`) are see-through:
+    /// `terminal.opacity` with `terminal.translucent_chrome` (#415). Each
+    /// spot of the window then gets exactly one fill (see `backdrop`), as
+    /// stacked translucent fills would show darker.
+    pub translucent: bool,
 }
 
 impl Colors {
@@ -108,7 +116,16 @@ impl Colors {
         // Between the bar and the terminal: a hovered tab never outshines the active one.
         let hover = if colors.is_dark() { Hsla { l: (bar.l + 0.03).min(1.0), ..bar } } else { Hsla { l: (bar.l - 0.05).max(0.0), ..bar } };
         let edge = ui.text.opacity(if colors.is_dark() { 0.07 } else { 0.1 });
-        Self { ui, bar, terminal, hover, edge }
+        let opacity = crate::window_effects::WindowEffects::current(cx).chrome_opacity(&cx.global::<AppSettings>().client.terminal);
+        let see_through = |c: Hsla| c.opacity(opacity);
+        Self { ui, bar: see_through(bar), terminal: see_through(terminal), hover: see_through(hover), edge, translucent: opacity < 1.0 }
+    }
+
+    /// `color` fully opaque: lines that meet or cross others (the seam,
+    /// outlines, group lines), where translucent ones would show darker
+    /// overlaps.
+    pub fn solid(color: Hsla) -> Hsla {
+        Hsla { a: 1.0, ..color }
     }
 
     pub fn icon(&self, color: IconColor, cx: &App) -> Hsla {
@@ -142,7 +159,7 @@ impl Render for DraggedTab {
             .h(px(32.))
             .px(px(12.))
             .rounded(px(radius::CONTROL))
-            .bg(c.terminal)
+            .bg(Colors::solid(c.terminal))
             .border_1()
             .border_color(c.ui.accent.opacity(0.6))
             .shadow_md()
@@ -222,6 +239,8 @@ impl Workspace {
         let c = Colors::get(cx);
         let style = cx.global::<AppSettings>().client.tabs.style;
         let modern = style != TabStyle::Compact;
+        // The active tab records itself during prepaint, if it's shown.
+        self.active_tab_slot.set(None);
         let (labels, tabs) = strip.iter().fold((0.0, 0), |(l, t), i| match i {
             StripItem::Group(g) => (l + group_label_width(g), t),
             StripItem::Tab(_) => (l, t + 1),
@@ -344,13 +363,19 @@ impl Workspace {
             .w_full()
             .relative()
             .flex()
-            .bg(c.bar)
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .on_scroll(cx.listener(Self::on_tabs_scroll))
             .when(modern, |d| d.items_end().pl(px(6.)).when(!win_bar, |d| d.pr(px(6.))).gap(px(2.)))
             .when(!modern, |d| d.items_stretch().text_size(px(12.)))
-            // The seam to the panes, which the active tab opens.
-            .child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(seam(c)))
+            .map(|d| {
+                if c.translucent {
+                    let shape = if modern { ACTIVE_MODERN } else { ACTIVE_COMPACT };
+                    d.child(backdrop::tab_bar(self.active_tab_slot.clone(), shape, chrome::top_radii(window), c.bar, c.terminal, seam(c)))
+                } else {
+                    // The seam to the panes, which the active tab opens.
+                    d.bg(c.bar).child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(seam(c)))
+                }
+            })
             .children(chrome::traffic_light_room(bar, window, cx))
             .children(left)
             .children(
@@ -709,7 +734,7 @@ impl Workspace {
                 .pl(px(10. - w))
                 .pr(px(6. - w))
                 .pb(px(2. + w))
-                .rounded_t(px(10.))
+                .rounded_t(ACTIVE_MODERN.radius)
                 .bg(c.terminal)
                 .border_t(px(w))
                 .border_l(px(w))
@@ -717,6 +742,7 @@ impl Workspace {
                 .border_color(line)
                 .text_color(c.ui.text)
                 .font_weight(gpui::FontWeight::MEDIUM)
+                .when(c.translucent, |d| d.child(backdrop::record(self.active_tab_slot.clone())))
                 .child(flare(true, w, line, c))
                 .child(flare(false, w, line, c))
         } else {
@@ -775,12 +801,13 @@ impl Workspace {
                     .mt(px(2.))
                     .px(px(10. - w))
                     .pb(px(2. + w))
-                    .rounded_t(px(4.))
+                    .rounded_t(ACTIVE_COMPACT.radius)
                     .border_t(px(w))
                     .border_l(px(w))
                     .border_r(px(w))
                     .border_color(line)
                     .font_weight(gpui::FontWeight::MEDIUM)
+                    .when(c.translucent, |d| d.child(backdrop::record(self.active_tab_slot.clone())))
             })
             .when(!t.active, |d| d.px(px(10.)).hover(|s| s.bg(c.hover).text_color(c.ui.text)))
             .when(waiting, |d| d.bg(c.ui.warning.opacity(0.16)).text_color(c.ui.text))
@@ -960,7 +987,7 @@ pub(super) fn outline(t: &TabView, c: Colors) -> (f32, Hsla) {
 /// Opaque (blended onto the bar): it meets the active tab's outline and
 /// flared corners, where a translucent line would show darker overlaps.
 pub(super) fn seam(c: Colors) -> Hsla {
-    c.bar.blend(c.ui.text.opacity(if c.ui.dark { 0.1 } else { 0.12 }))
+    Colors::solid(c.bar).blend(c.ui.text.opacity(if c.ui.dark { 0.1 } else { 0.12 }))
 }
 
 /// The faint line between two background tabs, `left` px off the tab's
@@ -988,10 +1015,12 @@ pub(super) fn quiet_icon(icon: AnyElement, active: bool, hover_group: SharedStri
 /// One of the active modern tab's flared bottom corners, curving its
 /// sides out into the bar like a browser tab. Its edge, `w` px of `line`,
 /// carries the tab's outline on into the bar's seam or group line.
+///
+/// See-through, only the edge: `backdrop` paints the fills around it.
 fn flare(left: bool, w: f32, line: Hsla, c: Colors) -> impl IntoElement {
-    let cut = div().size_full().bg(c.bar).border_b(px(w)).border_color(line);
+    let cut = div().size_full().when(!c.translucent, |d| d.bg(c.bar)).border_b(px(w)).border_color(line);
     let cut = if left { cut.border_r(px(w)).rounded_br(px(FLARE)) } else { cut.border_l(px(w)).rounded_bl(px(FLARE)) };
-    let corner = div().absolute().bottom_0().size(px(FLARE)).bg(c.terminal).child(cut);
+    let corner = div().absolute().bottom_0().size(px(FLARE)).when(!c.translucent, |d| d.bg(c.terminal)).child(cut);
     if left { corner.left(px(-FLARE)) } else { corner.right(px(-FLARE)) }
 }
 
