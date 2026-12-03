@@ -121,6 +121,9 @@ pub static ACTIONS: &[ActionInfo] = &[
     ActionInfo { name: "move_pane_to_tab", label: "Move the pane to another tab", group: "Panes" },
     ActionInfo { name: "rotate_panes", label: "Rotate the panes (each one place on)", group: "Panes" },
     ActionInfo { name: "rotate_panes_back", label: "Rotate the panes back", group: "Panes" },
+    ActionInfo { name: "toggle_floating_panes", label: "Toggle floating panes (open, show, or hide)", group: "Panes" },
+    ActionInfo { name: "new_floating_pane", label: "New floating pane", group: "Panes" },
+    ActionInfo { name: "toggle_pane_floating", label: "Float the pane, or embed a floating pane into the split", group: "Panes" },
 ];
 
 pub fn find_action(name: &str) -> Option<&'static ActionInfo> {
@@ -271,6 +274,9 @@ pub static DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("alt-shift-up", "resize_pane_up"),
     ("alt-shift-down", "resize_pane_down"),
     ("ctrl-shift-z", "toggle_pane_zoom"),
+    // Floating panes: toggle (open/show/hide) and open an additional one.
+    ("ctrl-alt-f", "toggle_floating_panes"),
+    ("ctrl-alt-shift-f", "new_floating_pane"),
 ];
 
 /// Default keystroke → action table on macOS (canonical spellings, `super`
@@ -336,6 +342,9 @@ pub static MACOS_DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl-super-up", "resize_pane_up"),
     ("ctrl-super-down", "resize_pane_down"),
     ("shift-super-enter", "toggle_pane_zoom"),
+    // Floating panes (Ctrl+Cmd+F is the Mac's full-screen key).
+    ("alt-super-f", "toggle_floating_panes"),
+    ("alt-shift-super-f", "new_floating_pane"),
 ];
 
 /// Modifiers in canonical order, with the spellings accepted for each.

@@ -628,6 +628,27 @@ pub fn builtins() -> Vec<Command> {
         Command::action("pane.rotate", "Panes", "Rotate the panes", "rotate_panes").keywords(&["cycle", "shift", "reorder", "move"]),
         Command::action("pane.rotate_back", "Panes", "Rotate the panes back", "rotate_panes_back")
             .keywords(&["cycle", "shift", "reorder", "move", "reverse"]),
+        Command::action("pane.toggle_floating", "Panes", "Toggle floating panes", "toggle_floating_panes").keywords(&[
+            "float",
+            "floating",
+            "popup",
+            "overlay",
+            "scratchpad",
+            "zellij",
+            "show",
+            "hide",
+        ]),
+        Command::action("pane.new_floating", "Panes", "New floating pane", "new_floating_pane").keywords(&[
+            "float",
+            "floating",
+            "popup",
+            "overlay",
+            "scratchpad",
+            "open",
+            "create",
+        ]),
+        Command::action("pane.float_or_embed", "Panes", "Float or embed the pane", "toggle_pane_floating")
+            .keywords(&["float", "floating", "embed", "dock", "tile", "unfloat", "popup"]),
         Command::action("tab.merge", "Tabs", "Bring another tab into this one…", "merge_tab").keywords(&[
             "join",
             "combine",

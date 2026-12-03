@@ -169,6 +169,12 @@ actions!(
         RotatePanes,
         /// Every pane of the tab one place back.
         RotatePanesBack,
+        /// Open a floating pane, or show/hide this tab's floating panes.
+        ToggleFloatingPanes,
+        /// Open a new floating pane in the active tab.
+        NewFloatingPane,
+        /// Float the focused tiled pane, or embed the focused floating pane into the split.
+        TogglePaneFloating,
     ]
 );
 
@@ -279,6 +285,9 @@ pub fn action_by_name(name: &str) -> Option<Box<dyn Action>> {
         "merge_tab" => Box::new(MergeTab),
         "rotate_panes" => Box::new(RotatePanes),
         "rotate_panes_back" => Box::new(RotatePanesBack),
+        "toggle_floating_panes" => Box::new(ToggleFloatingPanes),
+        "new_floating_pane" => Box::new(NewFloatingPane),
+        "toggle_pane_floating" => Box::new(TogglePaneFloating),
         _ => {
             if goatty_config::keys::parse_plugin_action(name).is_some() {
                 return Some(Box::new(RunPluginCommand { id: name.to_string() }));

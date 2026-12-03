@@ -413,6 +413,8 @@ impl SettingsWindow {
             )))
             .footer("Double-click a tab to rename it, middle-click to close it, right-click for more, drag to move it.");
         let max = PaneSettings::MAX_DIM;
+        let (f_min, f_max) = (PaneSettings::MIN_FLOATING_SIZE, PaneSettings::MAX_FLOATING_SIZE);
+        let (fw, fh) = (s.panes.floating_width, s.panes.floating_height);
         let panes = section(ui, "Panes")
             .child(
                 row(ui, "Fade inactive panes").desc("How much the panes you're not typing in fade").control(
@@ -438,6 +440,54 @@ impl SettingsWindow {
                 ),
             )
             .child(
+                row(ui, "Floating pane width").desc("Or drag a floating pane's edges — your last size is remembered").control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(slider("panes-floating-width", (fw - f_min) / (f_max - f_min), ui, move |t, done, _, cx| {
+                            let v = ((f_min + t * (f_max - f_min)) * 100.0).round() / 100.0;
+                            let v = v.clamp(f_min, f_max);
+                            if done {
+                                AppSettings::update(cx, |s| s.panes.floating_width = v);
+                            } else if cx.global::<AppSettings>().file.value.panes.floating_width != v {
+                                AppSettings::preview(cx, |s| s.panes.floating_width = v);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .text_size(px(text::LABEL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(SharedString::from(format!("{:.0} %", fw * 100.0))),
+                        ),
+                ),
+            )
+            .child(
+                row(ui, "Floating pane height").desc("Height of new floating panes as a share of the window").control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(slider("panes-floating-height", (fh - f_min) / (f_max - f_min), ui, move |t, done, _, cx| {
+                            let v = ((f_min + t * (f_max - f_min)) * 100.0).round() / 100.0;
+                            let v = v.clamp(f_min, f_max);
+                            if done {
+                                AppSettings::update(cx, |s| s.panes.floating_height = v);
+                            } else if cx.global::<AppSettings>().file.value.panes.floating_height != v {
+                                AppSettings::preview(cx, |s| s.panes.floating_height = v);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .text_size(px(text::LABEL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(SharedString::from(format!("{:.0} %", fh * 100.0))),
+                        ),
+                ),
+            )
+            .child(
                 row(ui, "Ask before closing a running program")
                     .desc("When a pane still runs something besides its shell: a build, an editor, ssh")
                     .control(toggle(
@@ -448,10 +498,16 @@ impl SettingsWindow {
                     )),
             )
             .child(
-                row(ui, "Split and move between panes")
+                row(ui, "Split, float and move between panes")
                     .desc({
                         let k = |a| crate::ui::context_menu::shortcut_or(a, "unbound", cx);
-                        format!("{} splits right, {} down, {} moves left", k("split_right"), k("split_down"), k("focus_pane_left"))
+                        format!(
+                            "{} splits right, {} down, {} toggles floating panes, {} moves left",
+                            k("split_right"),
+                            k("split_down"),
+                            k("toggle_floating_panes"),
+                            k("focus_pane_left")
+                        )
                     })
                     .icon(Icon::Keyboard)
                     .on_click("panes-shortcuts", self.listener_go(cx, Page::Shortcuts)),

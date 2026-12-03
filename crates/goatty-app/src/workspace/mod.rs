@@ -57,10 +57,11 @@
 
 mod arrange;
 mod chrome;
+pub(crate) mod floating;
 mod gestures;
 pub(crate) mod groups;
 pub(crate) mod icons;
-mod layout;
+pub(crate) mod layout;
 mod menu;
 mod notices;
 pub mod reopen;
@@ -148,12 +149,50 @@ struct Pane {
     _subscriptions: [Subscription; 2],
 }
 
+/// A floating pane's placement inside its tab's panes area.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FloatingSlot {
+    pub id: PaneId,
+    /// Normalized bounds (`0..1` of the panes area).
+    pub rect: Rect,
+    /// Normal bounds to return to while maximized via header double-click or zoom.
+    pub restore: Option<Rect>,
+    /// Whether this floating pane is minimized to a pill (per-window).
+    pub hidden: bool,
+    /// Whether this pane was hidden by `ToggleFloatingPanes` (`Ctrl+Alt+F`),
+    /// so pressing the toggle again restores the same batch without popping
+    /// open panes the user individually minimized.
+    pub hidden_by_toggle: bool,
+}
+
+/// Active mouse drag moving or resizing a floating pane.
+#[derive(Debug, Clone, Copy)]
+enum FloatingDragKind {
+    Move,
+    Resize(floating::ResizeEdge),
+}
+
+#[derive(Debug, Clone)]
+struct FloatingDrag {
+    tab: u64,
+    pane: PaneId,
+    kind: FloatingDragKind,
+    start_mouse: gpui::Point<gpui::Pixels>,
+    start_rect: Rect,
+}
+
 struct Tab {
     id: u64,
     tree: Node,
     panes: Vec<Pane>,
+    /// Floating panes overlaid on this tab, in z-order (last = topmost).
+    /// Their [`Pane`] entries live in `panes`, not in `tree`.
+    floating: Vec<FloatingSlot>,
+    /// Most recently focused tiled pane, so hiding/closing floating panes
+    /// returns focus where the user was working.
+    last_tiled_focused: Option<PaneId>,
     focused: PaneId,
-    /// The focused pane fills the tab.
+    /// The focused tiled pane fills the tab.
     zoomed: bool,
     /// Set by renaming; otherwise the focused pane's title.
     name: Option<String>,
@@ -185,9 +224,61 @@ impl Tab {
         self.pane(self.focused).map(|p| &p.view)
     }
 
-    /// Is pane `id` drawn when the tab is (not hidden by a zoomed pane)?
+    pub(super) fn is_floating(&self, id: PaneId) -> bool {
+        self.floating.iter().any(|f| f.id == id)
+    }
+
+    pub(super) fn is_floating_visible(&self, id: PaneId) -> bool {
+        self.floating.iter().any(|f| f.id == id && !f.hidden)
+    }
+
+    pub(super) fn has_visible_floating(&self) -> bool {
+        self.floating.iter().any(|f| !f.hidden)
+    }
+
+    pub(super) fn has_hidden_floating(&self) -> bool {
+        self.floating.iter().any(|f| f.hidden)
+    }
+
+    pub(super) fn top_visible_floating(&self) -> Option<PaneId> {
+        self.floating.iter().rev().find(|f| !f.hidden).map(|f| f.id)
+    }
+
+    fn floating_slot(&self, id: PaneId) -> Option<&FloatingSlot> {
+        self.floating.iter().find(|f| f.id == id)
+    }
+
+    pub(super) fn floating_slot_mut(&mut self, id: PaneId) -> Option<&mut FloatingSlot> {
+        self.floating.iter_mut().find(|f| f.id == id)
+    }
+
+    /// Move floating pane `id` to the top of the z-order. Returns true if it moved.
+    pub(super) fn bring_floating_to_front(&mut self, id: PaneId) -> bool {
+        let Some(pos) = self.floating.iter().position(|f| f.id == id) else { return false };
+        if pos + 1 == self.floating.len() {
+            return false;
+        }
+        let slot = self.floating.remove(pos);
+        self.floating.push(slot);
+        true
+    }
+
+    /// The tiled pane that currently holds (or last held) focus in this tab.
+    pub(super) fn tiled_focused(&self) -> PaneId {
+        if let Some(id) = self.last_tiled_focused
+            && self.tree.contains(id)
+        {
+            return id;
+        }
+        if self.tree.contains(self.focused) {
+            return self.focused;
+        }
+        self.tree.leaves().into_iter().next().unwrap_or(self.focused)
+    }
+
+    /// Is pane `id` drawn when the tab is (not hidden by a zoomed pane or minimized)?
     fn shows(&self, id: PaneId) -> bool {
-        !self.zoomed || self.focused == id
+        if self.is_floating(id) { self.is_floating_visible(id) } else { !self.zoomed || self.tiled_focused() == id }
     }
 }
 
@@ -200,6 +291,10 @@ enum Placement {
         tab: u64,
         of: PaneId,
         dir: Direction,
+    },
+    /// As a floating pane overlaid on tab `tab`.
+    Floating {
+        tab: u64,
     },
 }
 
@@ -274,6 +369,10 @@ pub struct Workspace {
     /// A divider is being dragged: split sizes are saved when it ends, and
     /// changes from other windows wait for it.
     divider_dragging: bool,
+    /// A floating pane is being moved or resized with the mouse.
+    floating_drag: Option<FloatingDrag>,
+    /// Debounced save of `panes.floating_width` / `panes.floating_height` while resizing.
+    save_floating_size: Option<Task<()>>,
     /// The workspace switcher's popover.
     switcher: Option<switcher::OpenSwitcher>,
     /// The window's size and state, recorded for reopening.
@@ -441,6 +540,8 @@ impl Workspace {
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
                 this.window_activated(window, cx);
+            } else if this.floating_drag.is_some() {
+                this.finish_floating_drag(window, cx);
             }
         });
         let bounds = cx.observe_window_bounds(window, |this: &mut Self, window, cx| this.window_bounds_changed(window, cx));
@@ -483,6 +584,8 @@ impl Workspace {
             join,
             window_handle: window.window_handle(),
             divider_dragging: false,
+            floating_drag: None,
+            save_floating_size: None,
             switcher: None,
             window: SavedWindow::from_bounds(window.window_bounds()),
             save_window: None,
@@ -803,9 +906,15 @@ impl Workspace {
     fn pane_focused(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some((index, _)) = self.find_pane(id) else { return };
         let tab = &mut self.tabs[index];
-        if tab.focused != id {
+        if tab.is_floating(id) {
+            tab.bring_floating_to_front(id);
             tab.focused = id;
-            tab.zoomed = false;
+        } else {
+            if tab.focused != id && !tab.is_floating(tab.focused) {
+                tab.zoomed = false;
+            }
+            tab.focused = id;
+            tab.last_tiled_focused = Some(id);
         }
         self.active = index;
         self.update_window_title(window, cx);
@@ -927,6 +1036,8 @@ impl Workspace {
             id,
             tree: Node::Leaf(placeholder),
             panes: Vec::new(),
+            floating: Vec::new(),
+            last_tiled_focused: None,
             focused: placeholder,
             zoomed: false,
             name: None,
@@ -970,7 +1081,7 @@ impl Workspace {
                 let at = self.tabs.iter().position(|t| {
                     sync::on_conn(t, &conn) && t.panes.iter().any(|p| p.view.read(cx).session().daemon_id() == Some(session))
                 });
-                let detached = self.shown[i].detached.iter().find(|t| t.tree.contains(session)).map(|t| t.id);
+                let detached = self.shown[i].detached.iter().find(|t| t.contains_session(session)).map(|t| t.id);
                 let elsewhere = self.shown[i].list.iter().find(|w| w.id != current && w.sessions.contains(&session)).map(|w| w.id);
                 match (at, detached, elsewhere) {
                     (Some(at), _, _) => self.activate(at, window, cx),
@@ -1026,6 +1137,7 @@ impl Workspace {
             id: saved::new_id(),
             name: None,
             tree: Node::Leaf(s),
+            floating: Vec::new(),
             plain: None,
             detached_at: None,
         }));
@@ -1134,8 +1246,9 @@ impl Workspace {
         let was_active = index == self.active;
         let pane = self.make_pane(session, window, cx);
         let tab = &mut self.tabs[index];
-        (tab.tree, tab.focused) = (Node::Leaf(pane.id), pane.id);
+        (tab.tree, tab.focused, tab.last_tiled_focused) = (Node::Leaf(pane.id), pane.id, Some(pane.id));
         tab.panes = vec![pane];
+        tab.floating.clear();
         tab.connecting = None;
         tab.host = Some(spawner);
         if was_active {
@@ -1254,18 +1367,19 @@ impl Workspace {
         let host = self.active_tab().and_then(|t| t.host.clone());
         let host = match placement {
             Placement::NewTab => host.or_else(|| self.home.clone()),
-            Placement::Split { .. } => host,
+            Placement::Split { .. } | Placement::Floating { .. } => host,
         };
         let Some(spawner) = host else {
             let toast =
-                Toast::info("Still connecting").body("New tabs and splits can open once this tab is connected.").key("workspace.spawn");
+                Toast::info("Still connecting").body("New tabs and panes can open once this tab is connected.").key("workspace.spawn");
             toast::show_in(window, cx, toast);
             return;
         };
         let spawn_epoch = self.host_epoch(&groups::HostKey::of(&spawner));
-        // Same size and directory as the focused pane; the new pane resizes
-        // itself on its first layout.
-        let (size, cwd) = match self.focused_view() {
+        // Same size and directory as the focused pane; for floating panes,
+        // estimate cols/rows from the remembered floating dimensions so the
+        // shell opens close to its target size right away.
+        let (mut size, cwd) = match self.focused_view() {
             Some(v) => {
                 let v = v.read(cx);
                 let (cols, rows) = v.session().terminal.size();
@@ -1273,6 +1387,23 @@ impl Workspace {
             }
             None => (TermSize::new(100, 30), None),
         };
+        if matches!(placement, Placement::Floating { .. }) {
+            let panes = &cx.global::<AppSettings>().client.panes;
+            let area = self.panes_bounds.get().size;
+            if let Some(v) = self.focused_view()
+                && let Some(cell) = v.read(cx).cell_size()
+                && area.width > px(0.)
+                && area.height > px(0.)
+            {
+                let pad = v.read(cx).padding();
+                let fw = (f32::from(area.width) * panes.floating_width - f32::from(pad.left + pad.right) - 2.0).max(0.0);
+                let fh = (f32::from(area.height) * panes.floating_height - floating::HEADER_HEIGHT - f32::from(pad.top + pad.bottom) - 2.0)
+                    .max(0.0);
+                let cols = ((fw / f32::from(cell.width)).floor() as u16).max(20);
+                let rows = ((fh / f32::from(cell.height)).floor() as u16).max(5);
+                size = TermSize::new(cols, rows);
+            }
+        }
         let task = {
             let spawner = spawner.clone();
             cx.background_executor().spawn(async move { spawner.spawn(size, cwd) })
@@ -1323,6 +1454,7 @@ impl Workspace {
         }
         let tab_id = tab.id;
         let focused_id = tab.focused;
+        let split_of = tab.tiled_focused();
         let min = self.min_pane_size(cx);
         let return_focus = Some(focused_id);
         let placement = match spec.open_in {
@@ -1335,13 +1467,13 @@ impl Workspace {
                     goatty_config::CommandOpenIn::SplitUp => Direction::Up,
                     _ => Direction::Right,
                 };
-                if tab.connecting.is_none() && !tab.tree.can_split(focused_id, dir, min) {
+                if tab.connecting.is_none() && !tab.tree.can_split(split_of, dir, min) {
                     let toast =
                         Toast::info("Opened in a new tab").body("Not enough room for another split pane here.").key("workspace.command");
                     toast::show_in(window, cx, toast);
                     Placement::NewTab
                 } else {
-                    Placement::Split { tab: tab_id, of: focused_id, dir }
+                    Placement::Split { tab: tab_id, of: split_of, dir }
                 }
             }
         };
@@ -1446,8 +1578,13 @@ impl Workspace {
 
         // A split whose source tab still exists but no longer has room (or
         // whose target pane was removed from that tab's split) opens a tab; a
-        // split whose source tab was closed or detached is discarded so it
-        // cannot reopen a departed tab or host group.
+        // split or floating pane whose source tab was closed or detached is
+        // discarded so it cannot reopen a departed tab or host group.
+        enum Target {
+            Split(usize, PaneId, Direction),
+            Floating(usize),
+            NewTab,
+        }
         let target = match placement {
             Placement::Split { tab, of, dir } => {
                 let Some(tab_ix) = self.tab_index(tab) else {
@@ -1460,29 +1597,61 @@ impl Workspace {
                     let toast = Toast::info("Opened in a new tab").body("There was no longer room for another pane there.");
                     toast::show_in(window, cx, toast.key("pane.split"));
                 }
-                fits.map(|i| (i, of, dir))
+                match fits {
+                    Some(i) => Target::Split(i, of, dir),
+                    None => Target::NewTab,
+                }
             }
-            Placement::NewTab => None,
+            Placement::Floating { tab } => {
+                let Some(tab_ix) = self.tab_index(tab) else {
+                    self.discard_spawned_session(session, cx);
+                    return;
+                };
+                Target::Floating(tab_ix)
+            }
+            Placement::NewTab => Target::NewTab,
         };
         let mut pane = self.make_pane(session, window, cx);
         pane.return_focus = return_focus;
         pane.launched = launched;
         let id = pane.id;
         let index = match target {
-            Some((i, of, dir)) => {
+            Target::Split(i, of, dir) => {
                 let tab = &mut self.tabs[i];
                 tab.tree.split(of, id, dir);
                 tab.panes.push(pane);
                 tab.focused = id;
+                tab.last_tiled_focused = Some(id);
                 tab.zoomed = false;
                 i
             }
-            None => {
+            Target::Floating(i) => {
+                let (w, h) = {
+                    let p = &cx.global::<AppSettings>().client.panes;
+                    (p.floating_width, p.floating_height)
+                };
+                let area = self.panes_area_f32();
+                let min_px = self.min_floating_px(cx);
+                let tab = &mut self.tabs[i];
+                let existing: Vec<Rect> = tab.floating.iter().filter(|f| !f.hidden).map(|f| f.rect).collect();
+                let rect = floating::clamp_rect(floating::cascaded_rect(w, h, &existing), area, min_px);
+                if !tab.is_floating(tab.focused) && tab.tree.contains(tab.focused) {
+                    tab.last_tiled_focused = Some(tab.focused);
+                }
+                tab.panes.push(pane);
+                tab.floating.push(FloatingSlot { id, rect, restore: None, hidden: false, hidden_by_toggle: false });
+                tab.focused = id;
+                self.size_claimed = None;
+                i
+            }
+            Target::NewTab => {
                 let tab_id = saved::new_id();
                 let tab = Tab {
                     id: tab_id,
                     tree: Node::Leaf(id),
                     panes: vec![pane],
+                    floating: Vec::new(),
+                    last_tiled_focused: Some(id),
                     focused: id,
                     zoomed: false,
                     name: None,
@@ -1507,14 +1676,68 @@ impl Workspace {
         // whatever pane has focus next, a divider's on a shifted split.
         let tab_id = self.tabs[index].id;
         self.close_menu_of_tab(tab_id, window, cx);
-        let tab = &mut self.tabs[index];
-        if tab.tree == Node::Leaf(id) {
+        if self.floating_drag.as_ref().is_some_and(|d| d.pane == id) {
+            self.floating_drag = None;
+        }
+        let is_floating = self.tabs[index].is_floating(id);
+        let return_focus = self.tabs[index].pane(id).and_then(|p| p.return_focus);
+        if is_floating {
+            let tab = &mut self.tabs[index];
+            tab.floating.retain(|f| f.id != id);
+            tab.panes.retain(|p| p.id != id);
+            self.forget_notices(id, cx);
+            if self.paste.as_ref().is_some_and(|(_, pane, _)| *pane == id) {
+                self.paste = None;
+            }
+            if self.close.as_ref().is_some_and(|(_, target, _)| *target == CloseTarget::Pane(id)) {
+                self.close = None;
+            }
+            let tab = &mut self.tabs[index];
+            if tab.focused == id {
+                tab.focused = return_focus
+                    .filter(|&rf| tab.pane(rf).is_some() && tab.shows(rf))
+                    .or_else(|| tab.top_visible_floating())
+                    .unwrap_or_else(|| tab.tiled_focused());
+            }
+            if index == self.active {
+                self.focus_active(window, cx);
+                self.update_window_title(window, cx);
+            }
+            self.save_layout(cx);
+            cx.notify();
+            return;
+        }
+        if self.tabs[index].tree == Node::Leaf(id) {
+            if let Some(promoted) = self.tabs[index].floating.pop() {
+                let tab = &mut self.tabs[index];
+                tab.tree = Node::Leaf(promoted.id);
+                tab.panes.retain(|p| p.id != id);
+                tab.last_tiled_focused = Some(promoted.id);
+                tab.zoomed = false;
+                if tab.focused == id {
+                    tab.focused = promoted.id;
+                }
+                self.forget_notices(id, cx);
+                if self.paste.as_ref().is_some_and(|(_, pane, _)| *pane == id) {
+                    self.paste = None;
+                }
+                if self.close.as_ref().is_some_and(|(_, target, _)| *target == CloseTarget::Pane(id)) {
+                    self.close = None;
+                }
+                if index == self.active {
+                    self.focus_active(window, cx);
+                    self.update_window_title(window, cx);
+                }
+                self.save_layout(cx);
+                cx.notify();
+                return;
+            }
             self.remove_tab(index, window, cx);
             return;
         }
+        let tab = &mut self.tabs[index];
         let order = tab.tree.leaves();
         let pos = order.iter().position(|&p| p == id).unwrap_or(0);
-        let return_focus = tab.pane(id).and_then(|p| p.return_focus);
         tab.tree.remove(id);
         tab.panes.retain(|p| p.id != id);
         self.forget_notices(id, cx);
@@ -1525,9 +1748,13 @@ impl Workspace {
         if self.close.as_ref().is_some_and(|(_, target, _)| *target == CloseTarget::Pane(id)) {
             self.close = None;
         }
+        let left = tab.tree.leaves();
+        let next_tiled = return_focus.filter(|rf| left.contains(rf)).unwrap_or_else(|| left[pos.saturating_sub(1).min(left.len() - 1)]);
+        if tab.last_tiled_focused == Some(id) {
+            tab.last_tiled_focused = Some(next_tiled);
+        }
         if tab.focused == id {
-            let left = tab.tree.leaves();
-            tab.focused = return_focus.filter(|rf| left.contains(rf)).unwrap_or_else(|| left[pos.saturating_sub(1).min(left.len() - 1)]);
+            tab.focused = next_tiled;
             tab.zoomed = false;
         }
         if index == self.active {
@@ -1555,6 +1782,9 @@ impl Workspace {
         }
         if self.rename.as_ref().is_some_and(|r| r.tab == tab.id) {
             self.rename = None;
+        }
+        if self.floating_drag.as_ref().is_some_and(|d| d.tab == tab.id) {
+            self.floating_drag = None;
         }
         if self.paste.as_ref().is_some_and(|(_, pane, _)| tab.pane(*pane).is_some()) {
             self.paste = None;
@@ -1824,7 +2054,7 @@ impl Workspace {
             toast::show_in(window, cx, toast);
             return;
         }
-        if self.tabs[index].tree == Node::Leaf(id) {
+        if self.tabs[index].panes.len() == 1 && self.tabs[index].tree == Node::Leaf(id) {
             let tab = self.tabs[index].id;
             self.detach_tabs(vec![tab], window, cx);
             return;
@@ -1838,7 +2068,14 @@ impl Workspace {
             Some(Spawner::Plain { host, .. }) => Some(host.clone()),
             _ => None,
         };
-        let tab = SavedTab { id: saved::new_id(), name: None, tree: Node::Leaf(session), plain, detached_at: Some(saved::now_ms()) };
+        let tab = SavedTab {
+            id: saved::new_id(),
+            name: None,
+            tree: Node::Leaf(session),
+            floating: Vec::new(),
+            plain,
+            detached_at: Some(saved::now_ms()),
+        };
         let undo = vec![Undo::Tabs { conn: conn.clone(), workspace: self.shown[i].id, ids: vec![tab.id] }];
         self.shown[i].detached.push(tab);
         self.note_detached(&undo);
@@ -2632,6 +2869,16 @@ impl Workspace {
     fn split(&mut self, dir: Direction, window: &mut Window, cx: &mut Context<'_, Self>) {
         let min = self.min_pane_size(cx);
         let Some(tab) = self.active_tab() else { return };
+        if tab.is_floating(tab.focused) {
+            let toast = Toast::info("Can't split a floating pane")
+                .body(format!(
+                    "Embed it into the tab first, or open another floating pane ({}).",
+                    crate::ui::context_menu::shortcut_or("new_floating_pane", "command palette", cx)
+                ))
+                .key("pane.split");
+            toast::show_in(window, cx, toast);
+            return;
+        }
         // A zoomed pane fills the tab, but splitting it goes back to the split.
         if tab.connecting.is_none() && !tab.tree.can_split(tab.focused, dir, min) {
             let way = if dir.axis() == Axis::Horizontal { "side by side" } else { "on top of each other" };
@@ -2644,11 +2891,17 @@ impl Workspace {
         self.spawn(Placement::Split { tab: tab.id, of: tab.focused, dir }, window, cx);
     }
 
-    /// Alt+arrow: the neighbouring pane, or the key goes to the shell when
-    /// there is none (so a single pane loses no shortcut).
+    /// Alt+arrow: the neighbouring pane (or neighbouring visible floating pane),
+    /// or the key goes to the shell when there is none (so a single pane loses no shortcut).
     fn focus_pane(&mut self, dir: Direction, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(tab) = self.active_tab() else { return };
-        match (!tab.zoomed).then(|| tab.tree.neighbor(tab.focused, dir)).flatten() {
+        let next = if tab.is_floating(tab.focused) {
+            let rects: Vec<(PaneId, Rect)> = tab.floating.iter().filter(|f| !f.hidden).map(|f| (f.id, f.rect)).collect();
+            if rects.len() > 1 { floating::neighbor(&rects, tab.focused, dir) } else { None }
+        } else {
+            (!tab.zoomed).then(|| tab.tree.neighbor(tab.focused, dir)).flatten()
+        };
+        match next {
             Some(id) => {
                 if let Some(p) = tab.pane(id) {
                     p.view.focus_handle(cx).focus(window, cx);
@@ -2659,9 +2912,21 @@ impl Workspace {
     }
 
     fn resize_pane(&mut self, dir: Direction, cx: &mut Context<'_, Self>) {
-        let (step, min) = (self.resize_step(dir, cx), self.min_pane_size(cx));
+        let step = self.resize_step(dir, cx);
+        let min = self.min_pane_size(cx);
+        let area = self.panes_area_f32();
+        let min_px = self.min_floating_px(cx);
         let Some(tab) = self.active_tab_mut() else { return };
         let focused = tab.focused;
+        if let Some(slot) = tab.floating_slot_mut(focused) {
+            let next = floating::resize_keyboard(slot.rect, dir, step, area, min_px);
+            slot.rect = next;
+            slot.restore = None;
+            self.persist_floating_size(next.w, next.h, cx);
+            self.save_layout(cx);
+            cx.notify();
+            return;
+        }
         if tab.zoomed || !tab.tree.resize(focused, dir, step, min) {
             cx.propagate();
             return;
@@ -2671,6 +2936,12 @@ impl Workspace {
     }
 
     fn toggle_pane_zoom(&mut self, _: &TogglePaneZoom, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let (tab_id, focused) = (tab.id, tab.focused);
+        if tab.is_floating(focused) {
+            self.toggle_floating_maximize(tab_id, focused, cx);
+            return;
+        }
         let Some(tab) = self.active_tab_mut() else { return };
         if matches!(tab.tree, Node::Leaf(_)) {
             toast::show_in(window, cx, Toast::info("Nothing to zoom").body("Zoom lets one pane of a split fill the tab.").key("pane.zoom"));
@@ -2679,6 +2950,365 @@ impl Workspace {
         tab.zoomed = !tab.zoomed;
         // Unzoomed, the other panes are on screen again.
         self.notices_seen(window, cx);
+        self.save_layout(cx);
+        cx.notify();
+    }
+
+    // ---- actions: floating panes ------------------------------------------------
+
+    fn panes_area_f32(&self) -> gpui::Size<f32> {
+        let s = self.panes_bounds.get().size;
+        gpui::size(f32::from(s.width), f32::from(s.height))
+    }
+
+    fn min_floating_px(&self, cx: &gpui::App) -> (f32, f32) {
+        let min = self.min_pane_size(cx);
+        let area = self.panes_area_f32();
+        let w = (min.w * area.width).max(floating::MIN_WIDTH_PX);
+        let h = (min.h * area.height + floating::HEADER_HEIGHT).max(floating::MIN_HEIGHT_PX);
+        (w, h)
+    }
+
+    /// Persist a newly chosen floating pane size into client settings (`settings.json`).
+    fn persist_floating_size(&self, w: f32, h: f32, cx: &mut gpui::App) {
+        let w = floating::persisted_fraction(w);
+        let h = floating::persisted_fraction(h);
+        let panes = &cx.global::<AppSettings>().client.panes;
+        if (panes.floating_width - w).abs() >= 1e-4 || (panes.floating_height - h).abs() >= 1e-4 {
+            AppSettings::update(cx, |s| {
+                s.panes.floating_width = w;
+                s.panes.floating_height = h;
+            });
+        }
+    }
+
+    /// Ctrl+Alt+F: open a floating pane if this tab has none, hide all visible
+    /// floating panes (remembering them as a batch), or restore the hidden
+    /// batch (or topmost individually minimized floating pane).
+    fn toggle_floating_panes(&mut self, _: &ToggleFloatingPanes, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.connecting.is_some() {
+            let toast =
+                Toast::info("Still connecting").body("Floating panes can open once this tab is connected.").key("workspace.floating");
+            toast::show_in(window, cx, toast);
+            return;
+        }
+        let tab_id = tab.id;
+        if tab.floating.is_empty() {
+            self.spawn(Placement::Floating { tab: tab_id }, window, cx);
+        } else if tab.has_visible_floating() {
+            self.hide_visible_floating_panes(tab_id, true, window, cx);
+        } else {
+            self.restore_toggled_floating_panes(tab_id, window, cx);
+        }
+    }
+
+    /// Ctrl+Alt+Shift+F: always open another floating pane in the active tab.
+    fn new_floating_pane(&mut self, _: &NewFloatingPane, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.connecting.is_some() {
+            let toast =
+                Toast::info("Still connecting").body("Floating panes can open once this tab is connected.").key("workspace.floating");
+            toast::show_in(window, cx, toast);
+            return;
+        }
+        let tab_id = tab.id;
+        self.spawn(Placement::Floating { tab: tab_id }, window, cx);
+    }
+
+    /// Turn the focused tiled pane into a floating pane, or embed the focused
+    /// floating pane back into the tab's split layout.
+    fn toggle_pane_floating(&mut self, _: &TogglePaneFloating, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.connecting.is_some() {
+            return;
+        }
+        let (tab_id, focused) = (tab.id, tab.focused);
+        if tab.is_floating(focused) {
+            self.embed_floating_pane(tab_id, focused, window, cx);
+        } else {
+            self.float_tiled_pane(tab_id, focused, window, cx);
+        }
+    }
+
+    /// Show one minimized floating pane, bring it to front, and focus it.
+    pub(super) fn show_floating_pane(&mut self, tab_id: u64, pane_id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        let tab = &mut self.tabs[i];
+        let Some(slot) = tab.floating_slot_mut(pane_id) else { return };
+        slot.hidden = false;
+        slot.hidden_by_toggle = false;
+        if !tab.is_floating(tab.focused) && tab.tree.contains(tab.focused) {
+            tab.last_tiled_focused = Some(tab.focused);
+        }
+        tab.bring_floating_to_front(pane_id);
+        tab.focused = pane_id;
+        self.size_claimed = None;
+        if i == self.active {
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+            self.notices_seen(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Minimize one floating pane to its bottom-right pill without hiding others.
+    pub(super) fn hide_floating_pane(&mut self, tab_id: u64, pane_id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        if self.floating_drag.as_ref().is_some_and(|d| d.tab == tab_id && d.pane == pane_id) {
+            self.finish_floating_drag(window, cx);
+        }
+        let tab = &mut self.tabs[i];
+        let Some(slot) = tab.floating_slot_mut(pane_id) else { return };
+        if slot.hidden {
+            return;
+        }
+        slot.hidden = true;
+        slot.hidden_by_toggle = false;
+        if tab.focused == pane_id {
+            tab.focused = tab.top_visible_floating().unwrap_or_else(|| tab.tiled_focused());
+        }
+        if i == self.active {
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Hide every currently visible floating pane in `tab_id`.
+    pub(super) fn hide_visible_floating_panes(&mut self, tab_id: u64, mark_toggled: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        if self.floating_drag.as_ref().is_some_and(|d| d.tab == tab_id) {
+            self.finish_floating_drag(window, cx);
+        }
+        let tab = &mut self.tabs[i];
+        let mut changed = false;
+        for f in &mut tab.floating {
+            if !f.hidden {
+                f.hidden = true;
+                f.hidden_by_toggle = mark_toggled;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        if tab.is_floating(tab.focused) {
+            tab.focused = tab.tiled_focused();
+        }
+        if i == self.active {
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Restore floating panes hidden together by `ToggleFloatingPanes`, or if
+    /// all floating panes were individually minimized, restore the topmost one.
+    fn restore_toggled_floating_panes(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        let tab = &mut self.tabs[i];
+        let any_toggled = tab.floating.iter().any(|f| f.hidden && f.hidden_by_toggle);
+        let mut top = None;
+        if any_toggled {
+            for f in &mut tab.floating {
+                if f.hidden && f.hidden_by_toggle {
+                    f.hidden = false;
+                    f.hidden_by_toggle = false;
+                    top = Some(f.id);
+                }
+            }
+        } else if let Some(last) = tab.floating.last_mut() {
+            last.hidden = false;
+            last.hidden_by_toggle = false;
+            top = Some(last.id);
+        }
+        let Some(top) = top else { return };
+        if !tab.is_floating(tab.focused) && tab.tree.contains(tab.focused) {
+            tab.last_tiled_focused = Some(tab.focused);
+        }
+        tab.focused = top;
+        self.size_claimed = None;
+        if i == self.active {
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+            self.notices_seen(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show every hidden floating pane in `tab_id` and focus the topmost one.
+    pub(super) fn show_all_floating_panes(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        let tab = &mut self.tabs[i];
+        let Some(top) = tab.floating.last().map(|f| f.id) else { return };
+        for f in &mut tab.floating {
+            f.hidden = false;
+            f.hidden_by_toggle = false;
+        }
+        if !tab.is_floating(tab.focused) && tab.tree.contains(tab.focused) {
+            tab.last_tiled_focused = Some(tab.focused);
+        }
+        tab.focused = top;
+        self.size_claimed = None;
+        if i == self.active {
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+            self.notices_seen(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Move floating pane `pane_id` into its tab's tiled split tree.
+    pub(super) fn embed_floating_pane(&mut self, tab_id: u64, pane_id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        let min = self.min_pane_size(cx);
+        let tab = &mut self.tabs[i];
+        let Some(pos) = tab.floating.iter().position(|f| f.id == pane_id) else { return };
+        let anchor = tab.tiled_focused();
+        let dir = [Direction::Right, Direction::Down].into_iter().find(|&d| tab.tree.can_split(anchor, d, min)).unwrap_or(Direction::Right);
+        tab.floating.remove(pos);
+        tab.tree.split(anchor, pane_id, dir);
+        tab.focused = pane_id;
+        tab.last_tiled_focused = Some(pane_id);
+        tab.zoomed = false;
+        if self.floating_drag.as_ref().is_some_and(|d| d.pane == pane_id) {
+            self.floating_drag = None;
+        }
+        if i == self.active {
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+        }
+        self.save_layout(cx);
+        cx.notify();
+    }
+
+    /// Move tiled pane `pane_id` out of its split into the floating layer.
+    fn float_tiled_pane(&mut self, tab_id: u64, pane_id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        if self.tabs[i].tree == Node::Leaf(pane_id) {
+            let toast = Toast::info("Can't float the only tiled pane")
+                .body(format!(
+                    "Open a new floating pane ({}) or split this tab first.",
+                    crate::ui::context_menu::shortcut_or("new_floating_pane", "command palette", cx)
+                ))
+                .key("workspace.floating");
+            toast::show_in(window, cx, toast);
+            return;
+        }
+        let (w, h) = {
+            let p = &cx.global::<AppSettings>().client.panes;
+            (p.floating_width, p.floating_height)
+        };
+        let area = self.panes_area_f32();
+        let min_px = self.min_floating_px(cx);
+        let tab = &mut self.tabs[i];
+        let order = tab.tree.leaves();
+        let pos = order.iter().position(|&p| p == pane_id).unwrap_or(0);
+        if !tab.tree.remove(pane_id) {
+            return;
+        }
+        let left = tab.tree.leaves();
+        let next_tiled = left[pos.saturating_sub(1).min(left.len() - 1)];
+        tab.last_tiled_focused = Some(next_tiled);
+        tab.zoomed = false;
+        let existing: Vec<Rect> = tab.floating.iter().filter(|f| !f.hidden).map(|f| f.rect).collect();
+        let rect = floating::clamp_rect(floating::cascaded_rect(w, h, &existing), area, min_px);
+        tab.floating.push(FloatingSlot { id: pane_id, rect, restore: None, hidden: false, hidden_by_toggle: false });
+        tab.focused = pane_id;
+        if i == self.active {
+            self.focus_active(window, cx);
+            self.update_window_title(window, cx);
+        }
+        self.save_layout(cx);
+        cx.notify();
+    }
+
+    /// Double-clicking a floating pane's header (or pressing `TogglePaneZoom` on it):
+    /// toggle between maximized inside `#panes` and its normal size.
+    fn toggle_floating_maximize(&mut self, tab_id: u64, pane_id: PaneId, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        let Some(slot) = self.tabs[i].floating_slot_mut(pane_id) else { return };
+        if let Some(prev) = slot.restore.take() {
+            slot.rect = prev;
+        } else {
+            slot.restore = Some(slot.rect);
+            slot.rect = floating::MAXIMIZED_RECT;
+        }
+        self.save_layout(cx);
+        cx.notify();
+    }
+
+    /// Begin dragging (moving or resizing) floating pane `pane_id`.
+    fn start_floating_drag(
+        &mut self,
+        tab_id: u64,
+        pane_id: PaneId,
+        kind: FloatingDragKind,
+        start_mouse: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        let Some(rect) = self.tabs[i].floating_slot(pane_id).map(|s| s.rect) else { return };
+        self.tabs[i].bring_floating_to_front(pane_id);
+        self.tabs[i].focused = pane_id;
+        if let Some(p) = self.tabs[i].pane(pane_id) {
+            p.view.focus_handle(cx).focus(window, cx);
+        }
+        self.floating_drag = Some(FloatingDrag { tab: tab_id, pane: pane_id, kind, start_mouse, start_rect: rect });
+        cx.notify();
+    }
+
+    fn update_floating_drag(&mut self, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<'_, Self>) {
+        let Some(drag) = self.floating_drag.clone() else { return };
+        let Some(i) = self.tab_index(drag.tab) else {
+            self.floating_drag = None;
+            return;
+        };
+        let area = self.panes_area_f32();
+        let delta = (f32::from(pos.x - drag.start_mouse.x), f32::from(pos.y - drag.start_mouse.y));
+        let next = match drag.kind {
+            FloatingDragKind::Move => floating::move_rect(drag.start_rect, delta, area),
+            FloatingDragKind::Resize(edge) => {
+                let min_px = self.min_floating_px(cx);
+                floating::resize_rect(drag.start_rect, edge, delta, area, min_px)
+            }
+        };
+        let Some(slot) = self.tabs[i].floating_slot_mut(drag.pane) else {
+            self.floating_drag = None;
+            return;
+        };
+        if slot.rect == next {
+            return;
+        }
+        slot.rect = next;
+        if matches!(drag.kind, FloatingDragKind::Resize(_)) {
+            slot.restore = None;
+            let (w, h) = (next.w, next.h);
+            self.save_floating_size = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                let _ = this.update(cx, |this, cx| this.persist_floating_size(w, h, cx));
+            }));
+        }
+        cx.notify();
+    }
+
+    fn finish_floating_drag(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(drag) = self.floating_drag.take() else { return };
+        self.save_floating_size = None;
+        if matches!(drag.kind, FloatingDragKind::Resize(_))
+            && let Some(i) = self.tab_index(drag.tab)
+            && let Some(slot) = self.tabs[i].floating_slot(drag.pane)
+        {
+            let (w, h) = (slot.rect.w, slot.rect.h);
+            self.persist_floating_size(w, h, cx);
+        }
+        let pending: Vec<(usize, goatty_proto::WorkspaceLayout)> =
+            self.shown.iter_mut().filter_map(|s| s.pending.take().map(|p| (s.conn.key(), p))).collect();
+        for (key, layout) in pending {
+            self.on_workspace_event(key, goatty_client::WorkspaceEvent::Changed(layout), window, cx);
+        }
         self.save_layout(cx);
         cx.notify();
     }
@@ -2954,49 +3584,106 @@ impl Workspace {
         let ui = Ui::get(cx);
         let app = cx.global::<AppSettings>();
         let dim = app.client.panes.dim_inactive;
+        let show_icons = app.client.tabs.icons;
         let ui_font = app.ui_font.clone();
+        let mono_font = crate::fonts::terminal(app.client.font.family.as_deref().unwrap_or("monospace"));
         let bg = gpui::Hsla::from(gpui::rgb(app.colors.background.0));
+        let opacity = crate::window_effects::WindowEffects::current(cx).effective_opacity(&app.client.terminal);
+        let translucent = opacity < 1.0;
         let mut area =
             div().id("panes").flex_1().min_h_0().min_w_0().relative().overflow_hidden().on_drag_move(cx.listener(Self::on_divider_drag));
         let bounds = self.panes_bounds.clone();
         area = area.child(gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full());
         let Some(tab) = self.active_tab() else {
-            let opacity = crate::window_effects::WindowEffects::current(cx).effective_opacity(&app.client.terminal);
             return area.bg(bg.opacity(opacity));
         };
         if let Some((view, _)) = &tab.connecting {
             return area.child(view.clone());
         }
-        let (leaves, dividers) = if tab.zoomed { (vec![(tab.focused, Rect::FULL)], Vec::new()) } else { tab.tree.layout(Rect::FULL) };
+        let visible_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| !f.hidden).collect();
+        let hidden_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| f.hidden).collect();
+        let all_floating_rects: Vec<Rect> = if translucent { visible_floating.iter().map(|f| f.rect).collect() } else { Vec::new() };
+        let tiled_focused = tab.tiled_focused();
+        let (leaves, dividers) = if tab.zoomed { (vec![(tiled_focused, Rect::FULL)], Vec::new()) } else { tab.tree.layout(Rect::FULL) };
         let split = leaves.len() > 1;
+        let multi_pane = leaves.len() + visible_floating.len() > 1;
+        let clip_tiled_dividers = translucent && !all_floating_rects.is_empty();
         for (id, r) in leaves {
             let Some(pane) = tab.pane(id) else { continue };
-            let faded = split && dim > 0.0 && id != tab.focused;
+            let faded = multi_pane && dim > 0.0 && id != tab.focused;
+            // Update surface hints: tiled panes are square, punch out visible
+            // floating panes above them when translucent/blurred, and paint any
+            // inactive-pane fade inside the same mask so it never bleeds into
+            // floating panes above.
+            {
+                let surface = pane.view.read(cx).surface();
+                let mut s = surface.borrow_mut();
+                s.bottom_radius = px(0.);
+                s.cutouts.clone_from(&all_floating_rects);
+                s.panes_bounds = (!all_floating_rects.is_empty()).then(|| self.panes_bounds.clone());
+                s.dim = if faded { dim } else { 0.0 };
+            }
             // In a split, the pane whose agent waits for the user says so.
             let waiting =
                 split.then(|| pane.view.read(cx).agent_status(u64::MAX)).flatten().filter(|s| s.state == goatty_term::StatusState::Blocked);
-            area = area.child(
-                div()
-                    .id(gpui::ElementId::NamedInteger("pane".into(), id))
+            let has_left = r.x > 1e-4;
+            let has_top = r.y > 1e-4;
+            let mut tiled = div()
+                .id(gpui::ElementId::NamedInteger("pane".into(), id))
+                .absolute()
+                .left(relative(r.x))
+                .top(relative(r.y))
+                .w(relative(r.w))
+                .h(relative(r.h))
+                // Paint only the 1 px split divider edges so the pane area
+                // stays clear behind translucent terminals (#377). When
+                // translucent floating panes sit above, clip those 1 px lines
+                // around the floating panes too so they never bleed through.
+                .when(!clip_tiled_dividers, |d| {
+                    d.border_color(ui.border).when(has_left, |d| d.border_l(px(DIVIDER))).when(has_top, |d| d.border_t(px(DIVIDER)))
+                })
+                .when(clip_tiled_dividers, |d| d.when(has_left, |d| d.pl(px(DIVIDER))).when(has_top, |d| d.pt(px(DIVIDER))))
+                .child(
+                    div()
+                        .size_full()
+                        .relative()
+                        .child(pane.view.clone())
+                        .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone()))),
+                );
+            if clip_tiled_dividers && (has_left || has_top) {
+                let pb = self.panes_bounds.clone();
+                let rects = all_floating_rects.clone();
+                let border = ui.border;
+                tiled = tiled.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |pane_bounds, _, window, _| {
+                            let panes = pb.get();
+                            let holes = floating::rounded_cutout_holes(&rects, panes);
+                            let scale = window.scale_factor();
+                            if has_left {
+                                let line = gpui::Bounds::new(pane_bounds.origin, gpui::size(px(DIVIDER), pane_bounds.size.height));
+                                for strip in floating::subtract_bounds_snapped(line, &holes, scale) {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                                        window.paint_quad(gpui::fill(line, border));
+                                    });
+                                }
+                            }
+                            if has_top {
+                                let line = gpui::Bounds::new(pane_bounds.origin, gpui::size(pane_bounds.size.width, px(DIVIDER)));
+                                for strip in floating::subtract_bounds_snapped(line, &holes, scale) {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                                        window.paint_quad(gpui::fill(line, border));
+                                    });
+                                }
+                            }
+                        },
+                    )
                     .absolute()
-                    .left(relative(r.x))
-                    .top(relative(r.y))
-                    .w(relative(r.w))
-                    .h(relative(r.h))
-                    // Paint only the 1 px split divider edges so the pane area
-                    // stays clear behind translucent terminals (#377).
-                    .border_color(ui.border)
-                    .when(r.x > 1e-4, |d| d.border_l(px(DIVIDER)))
-                    .when(r.y > 1e-4, |d| d.border_t(px(DIVIDER)))
-                    .child(
-                        div()
-                            .size_full()
-                            .relative()
-                            .child(pane.view.clone())
-                            .when(faded, |d| d.child(div().absolute().inset_0().bg(bg.opacity(dim))))
-                            .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone()))),
-                    ),
-            );
+                    .inset_0(),
+                );
+            }
+            area = area.child(tiled);
         }
         for (n, d) in dividers.into_iter().enumerate() {
             let drag = DividerDrag { tab: tab.id, path: d.path.clone(), index: d.index, axis: d.axis, split: d.split };
@@ -3037,8 +3724,503 @@ impl Workspace {
                 );
             area = area.child(handle.on_drag(drag, |_, _, _, cx| cx.new(|_| gpui::EmptyView)));
         }
+
+        // Floating panes, drawn back-to-front above tiled panes and dividers.
+        let tab_id = tab.id;
+        let colors = tab_bar::Colors::get(cx);
+        let panes_size = self.panes_bounds.get().size;
+        let has_panes_size = panes_size.width > px(0.) && panes_size.height > px(0.);
+        if !visible_floating.is_empty() {
+            let inner_radius = px(floating::CORNER_RADIUS - floating::BORDER_WIDTH);
+            for (z, slot) in visible_floating.iter().enumerate() {
+                let Some(pane) = tab.pane(slot.id) else { continue };
+                let pane_id = slot.id;
+                let r = slot.rect;
+                let is_focused = tab.focused == pane_id;
+                let faded = multi_pane && dim > 0.0 && !is_focused;
+                let above: Vec<Rect> = if translucent { visible_floating[z + 1..].iter().map(|f| f.rect).collect() } else { Vec::new() };
+                let has_above = translucent && !above.is_empty();
+                {
+                    let surface = pane.view.read(cx).surface();
+                    let mut s = surface.borrow_mut();
+                    s.bottom_radius = inner_radius;
+                    s.cutouts.clone_from(&above);
+                    s.panes_bounds = has_above.then(|| self.panes_bounds.clone());
+                    s.dim = if faded { dim } else { 0.0 };
+                }
+                let shadows = floating_shadows(ui.dark, is_focused);
+                if translucent {
+                    // Paint drop shadow only OUTSIDE this floating pane AND
+                    // outside every floating pane stacked above it (snapped in
+                    // device pixels so clip strips never overlap or bleed
+                    // through upper translucent panes).
+                    let pb = self.panes_bounds.clone();
+                    let sh = shadows.clone();
+                    let above_for_shadow = above.clone();
+                    area = area.child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| {
+                                let panes = pb.get();
+                                if panes.size.width <= px(0.) || panes.size.height <= px(0.) {
+                                    return;
+                                }
+                                let card = floating::to_pixel_bounds(r, panes);
+                                let mut holes = Vec::with_capacity(3 + above_for_shadow.len() * 3);
+                                holes.extend(floating::rounded_interior_rects(card, floating::BORDER_WIDTH, floating::CORNER_RADIUS));
+                                holes.extend(floating::rounded_cutout_holes(&above_for_shadow, panes));
+                                let outer = card.dilate(px(28.));
+                                let radii = gpui::Corners::all(px(floating::CORNER_RADIUS));
+                                for strip in floating::subtract_bounds_snapped(outer, &holes, window.scale_factor()) {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                                        window.paint_drop_shadows(card, radii, &sh);
+                                    });
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    );
+                }
+
+                let view_ref = pane.view.read(cx);
+                let label = pane_label(view_ref);
+                let (cols, rows) = view_ref.session().terminal.size();
+                let header_agent = view_ref.agent().filter(|_| show_icons);
+                let header_glyph = if header_agent.is_none() { self.process_glyph(view_ref.process(), colors, cx) } else { None };
+                let resizing_this =
+                    self.floating_drag.as_ref().is_some_and(|d| d.pane == pane_id && matches!(d.kind, FloatingDragKind::Resize(_)));
+                let moving_this =
+                    self.floating_drag.as_ref().is_some_and(|d| d.pane == pane_id && matches!(d.kind, FloatingDragKind::Move));
+                let waiting = view_ref.agent_status(u64::MAX).filter(|s| s.state == goatty_term::StatusState::Blocked);
+
+                let header_bg = if translucent { ui.surface.opacity((opacity + 0.06).min(0.96)) } else { ui.surface };
+                let border_color = if is_focused { ui.accent.opacity(if ui.dark { 0.55 } else { 0.65 }) } else { ui.border.opacity(0.85) };
+                let ws_header = cx.entity().downgrade();
+                let ui_font_header = ui_font.clone();
+                let mono_font_header = mono_font.clone();
+                let build_header = move |strip_ix: usize| -> gpui::AnyElement {
+                    let id_key = pane_id.wrapping_mul(32) + strip_ix as u64;
+                    let icon: gpui::AnyElement = if let Some(agent) = &header_agent {
+                        agent.logo().element(13.0, ui.text)
+                    } else if let Some((glyph, own)) = header_glyph {
+                        div()
+                            .flex_none()
+                            .w(px(15.))
+                            .flex()
+                            .justify_center()
+                            .font(crate::fonts::icons())
+                            .text_size(px(13.))
+                            .line_height(px(15.))
+                            .text_color(own)
+                            .child(gpui::SharedString::from(glyph.to_string()))
+                            .into_any_element()
+                    } else {
+                        crate::ui::icons::Icon::Terminal.svg().size(px(13.)).text_color(ui.muted).into_any_element()
+                    };
+
+                    let ws_l = ws_header.clone();
+                    let ws_m = ws_header.clone();
+                    let ws_r = ws_header.clone();
+                    let header_drag = div()
+                        .id(gpui::ElementId::NamedInteger("floating-drag".into(), id_key))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .pl(px(10.))
+                        .pr(px(6.))
+                        .cursor(if moving_this { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
+                        .tooltip(crate::ui::controls::tooltip(
+                            "Drag to move (or Alt+drag anywhere) · double-click to maximize · middle-click to close",
+                        ))
+                        .child(icon)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(crate::ui::style::text::CAPTION))
+                                .font_weight(if is_focused { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
+                                .text_color(if is_focused { ui.text } else { ui.muted })
+                                .child(label.clone()),
+                        )
+                        .when(resizing_this, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(crate::ui::style::radius::SMALL))
+                                    .bg(ui.accent_soft)
+                                    .font(mono_font_header.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(ui.accent_text)
+                                    .child(format!("{cols} × {rows}")),
+                            )
+                        })
+                        .on_mouse_down(gpui::MouseButton::Left, move |ev: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let _ = ws_l.update(cx, |this, cx| {
+                                if ev.click_count == 2 {
+                                    this.toggle_floating_maximize(tab_id, pane_id, cx);
+                                } else {
+                                    this.start_floating_drag(tab_id, pane_id, FloatingDragKind::Move, ev.position, window, cx);
+                                }
+                            });
+                        })
+                        .on_mouse_down(gpui::MouseButton::Middle, move |_, window, cx| {
+                            cx.stop_propagation();
+                            let _ = ws_m.update(cx, |this, cx| this.close_pane_by_id(pane_id, window, cx));
+                        })
+                        .on_mouse_down(gpui::MouseButton::Right, move |ev: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let _ = ws_r.update(cx, |this, cx| this.open_pane_menu(pane_id, ev.position, false, window, cx));
+                        });
+
+                    let ws_embed = ws_header.clone();
+                    let ws_hide = ws_header.clone();
+                    let ws_close = ws_header.clone();
+                    let actions = div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .pr(px(6.))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            floating_header_button(
+                                gpui::ElementId::NamedInteger("floating-embed".into(), id_key),
+                                crate::ui::icons::Icon::SquareArrowInDownLeft,
+                                "Dock into tab split",
+                                ui,
+                                false,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = ws_embed.update(cx, |this, cx| this.embed_floating_pane(tab_id, pane_id, window, cx));
+                            }),
+                        )
+                        .child(
+                            floating_header_button(
+                                gpui::ElementId::NamedInteger("floating-hide".into(), id_key),
+                                crate::ui::icons::Icon::WindowMinimize,
+                                "Minimize floating pane",
+                                ui,
+                                false,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = ws_hide.update(cx, |this, cx| this.hide_floating_pane(tab_id, pane_id, window, cx));
+                            }),
+                        )
+                        .child(
+                            floating_header_button(
+                                gpui::ElementId::NamedInteger("floating-close".into(), id_key),
+                                crate::ui::icons::Icon::Close,
+                                "Close floating pane",
+                                ui,
+                                true,
+                            )
+                            .on_click(move |_, window, cx| {
+                                let _ = ws_close.update(cx, |this, cx| this.close_pane_by_id(pane_id, window, cx));
+                            }),
+                        );
+
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h(px(floating::HEADER_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .rounded_t(inner_radius)
+                        .bg(header_bg)
+                        .border_b_1()
+                        .border_color(ui.divider.opacity(0.9))
+                        .font_family(ui_font_header.clone())
+                        .child(header_drag)
+                        .child(actions)
+                        .into_any_element()
+                };
+
+                let header: gpui::AnyElement = if has_above {
+                    floating::cutout_box(px(floating::HEADER_HEIGHT), self.panes_bounds.clone(), above.clone(), build_header)
+                        .into_any_element()
+                } else {
+                    build_header(0)
+                };
+
+                let body = div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(pane.view.clone())
+                    .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone())));
+
+                let card = div().id(gpui::ElementId::NamedInteger("floating-pane".into(), pane_id)).absolute();
+                let card = if has_panes_size {
+                    let b = floating::to_local_pixel_rect(r, panes_size);
+                    card.left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+                } else {
+                    card.left(relative(r.x)).top(relative(r.y)).w(relative(r.w)).h(relative(r.h))
+                };
+                let mut card = card
+                    .flex()
+                    .flex_col()
+                    .rounded(px(floating::CORNER_RADIUS))
+                    // When translucent floating panes sit above this one, reserve
+                    // the 1 px border space with padding and paint the border
+                    // clipped around upper panes so outlines never bleed through.
+                    .when(!has_above, |d| d.border_1().border_color(border_color))
+                    .when(has_above, |d| d.p(px(floating::BORDER_WIDTH)))
+                    .when(!translucent, |d| d.shadow(shadows))
+                    .occlude()
+                    .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        if let Some(i) = this.tab_index(tab_id)
+                            && this.tabs[i].bring_floating_to_front(pane_id)
+                        {
+                            cx.notify();
+                        }
+                        if ev.button == gpui::MouseButton::Left && ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.platform {
+                            this.start_floating_drag(tab_id, pane_id, FloatingDragKind::Move, ev.position, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(header)
+                    .child(body);
+                if has_above {
+                    let pb = self.panes_bounds.clone();
+                    let above_for_border = above;
+                    card = card.child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |card_bounds, _, window, _| {
+                                let panes = pb.get();
+                                let holes = floating::rounded_cutout_holes(&above_for_border, panes);
+                                let radii = gpui::Corners::all(px(floating::CORNER_RADIUS));
+                                for strip in floating::subtract_bounds_snapped(card_bounds, &holes, window.scale_factor()) {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+                                        window.paint_quad(gpui::quad(
+                                            card_bounds,
+                                            radii,
+                                            gpui::Hsla::transparent_black(),
+                                            gpui::Edges::all(px(floating::BORDER_WIDTH)),
+                                            border_color,
+                                            gpui::BorderStyle::Solid,
+                                        ));
+                                    });
+                                }
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                }
+                let card = card.children(self.floating_resize_handles(tab_id, pane_id, cx));
+
+                area = area.child(card);
+            }
+        }
+
+        // Minimized floating panes: one compact pill per pane in the bottom-right
+        // corner (left-click to reopen, middle-click to close, right-click for menu).
+        if !hidden_floating.is_empty() {
+            let pill_bg = if translucent { ui.menu.opacity((opacity + 0.08).min(0.95)) } else { ui.menu };
+            let mut tray = div()
+                .id("floating-hidden-tray")
+                .absolute()
+                .bottom(px(10.))
+                .right(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .font_family(ui_font);
+            for slot in hidden_floating {
+                let Some(pane) = tab.pane(slot.id) else { continue };
+                let pane_id = slot.id;
+                let view_ref = pane.view.read(cx);
+                let label = pane_label(view_ref);
+                let icon = if let Some(agent) = view_ref.agent().filter(|_| show_icons) {
+                    agent.logo().element(12.0, ui.accent_text)
+                } else {
+                    self.process_icon(view_ref.process(), 12.0, None, colors, cx).unwrap_or_else(|| {
+                        crate::ui::icons::Icon::AppWindow.svg().size(px(12.)).text_color(ui.accent_text).into_any_element()
+                    })
+                };
+                let waiting = view_ref.agent_status(u64::MAX).is_some_and(|s| s.state == goatty_term::StatusState::Blocked);
+                tray = tray.child(
+                    div()
+                        .id(gpui::ElementId::NamedInteger("floating-pill".into(), pane_id))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .bg(pill_bg)
+                        .border_1()
+                        .border_color(if waiting { ui.warning.opacity(0.7) } else { ui.border })
+                        .shadow_sm()
+                        .cursor_pointer()
+                        .text_size(px(crate::ui::style::text::CAPTION))
+                        .text_color(ui.muted)
+                        .hover(|s| s.bg(ui.surface_hover).text_color(ui.text).border_color(ui.accent.opacity(0.5)))
+                        .tooltip(crate::ui::controls::tooltip("Click to open · middle-click to close · right-click for menu"))
+                        .occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| this.show_floating_pane(tab_id, pane_id, window, cx)))
+                        .on_mouse_down(
+                            gpui::MouseButton::Middle,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_pane_by_id(pane_id, window, cx);
+                            }),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_pane_menu(pane_id, ev.position, false, window, cx);
+                            }),
+                        )
+                        .child(icon)
+                        .child(div().max_w(px(140.)).truncate().child(label))
+                        .when(waiting, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.warning))),
+                );
+            }
+            area = area.child(tray);
+        }
+
+        // Window-wide pointer tracking while moving or resizing a floating pane.
+        if let Some(drag) = &self.floating_drag {
+            let ws = cx.entity().downgrade();
+            let cursor = match drag.kind {
+                FloatingDragKind::Move => gpui::CursorStyle::ClosedHand,
+                FloatingDragKind::Resize(edge) => edge.cursor(),
+            };
+            area = area.child(
+                gpui::canvas(
+                    |_, window, _| {
+                        window
+                            .insert_hitbox(gpui::Bounds::new(gpui::Point::default(), window.viewport_size()), gpui::HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        window.set_cursor_style(cursor, &hitbox);
+                        let ws_move = ws.clone();
+                        window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            let _ = ws_move.update(cx, |this, cx| {
+                                if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                                    this.update_floating_drag(ev.position, cx);
+                                } else {
+                                    this.finish_floating_drag(window, cx);
+                                }
+                            });
+                            cx.stop_propagation();
+                        });
+                        let ws_up = ws.clone();
+                        window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Capture || ev.button != gpui::MouseButton::Left {
+                                return;
+                            }
+                            let _ = ws_up.update(cx, |this, cx| this.finish_floating_drag(window, cx));
+                            cx.stop_propagation();
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
+
         area
     }
+
+    /// 8 invisible edge and corner resize grab strips straddling a floating pane's outer rim.
+    fn floating_resize_handles(&self, tab_id: u64, pane_id: PaneId, cx: &mut Context<'_, Self>) -> Vec<gpui::AnyElement> {
+        use floating::{CORNER_GRAB, RESIZE_INNER, RESIZE_OUTER, ResizeEdge};
+        let band = RESIZE_OUTER + RESIZE_INNER;
+        let corner_inset = CORNER_GRAB - RESIZE_OUTER;
+        ResizeEdge::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(ix, edge)| {
+                let id = gpui::ElementId::NamedInteger("floating-resize".into(), pane_id.wrapping_mul(16) + ix as u64);
+                let mut el = div().id(id).absolute().cursor(edge.cursor()).occlude();
+                el = match edge {
+                    ResizeEdge::Top => el.top(px(-RESIZE_OUTER)).left(px(corner_inset)).right(px(corner_inset)).h(px(band)),
+                    ResizeEdge::Bottom => el.bottom(px(-RESIZE_OUTER)).left(px(corner_inset)).right(px(corner_inset)).h(px(band)),
+                    ResizeEdge::Left => el.left(px(-RESIZE_OUTER)).top(px(corner_inset)).bottom(px(corner_inset)).w(px(band)),
+                    ResizeEdge::Right => el.right(px(-RESIZE_OUTER)).top(px(corner_inset)).bottom(px(corner_inset)).w(px(band)),
+                    ResizeEdge::TopLeft => el.top(px(-RESIZE_OUTER)).left(px(-RESIZE_OUTER)).size(px(CORNER_GRAB)),
+                    ResizeEdge::TopRight => el.top(px(-RESIZE_OUTER)).right(px(-RESIZE_OUTER)).size(px(CORNER_GRAB)),
+                    ResizeEdge::BottomLeft => el.bottom(px(-RESIZE_OUTER)).left(px(-RESIZE_OUTER)).size(px(CORNER_GRAB)),
+                    ResizeEdge::BottomRight => el.bottom(px(-RESIZE_OUTER)).right(px(-RESIZE_OUTER)).size(px(CORNER_GRAB)),
+                };
+                el.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.start_floating_drag(tab_id, pane_id, FloatingDragKind::Resize(edge), ev.position, window, cx);
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect()
+    }
+}
+
+/// Subtle multi-layer elevation shadow for a floating pane card.
+fn floating_shadows(dark: bool, focused: bool) -> Vec<gpui::BoxShadow> {
+    let (contact, ambient) = match (dark, focused) {
+        (true, true) => (0.20, 0.24),
+        (true, false) => (0.12, 0.14),
+        (false, true) => (0.07, 0.11),
+        (false, false) => (0.04, 0.06),
+    };
+    vec![
+        gpui::BoxShadow {
+            color: gpui::black().opacity(contact),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(4.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::black().opacity(ambient),
+            offset: gpui::point(px(0.), px(5.)),
+            blur_radius: px(14.),
+            spread_radius: px(-2.),
+            inset: false,
+        },
+    ]
+}
+
+fn floating_header_button(
+    id: gpui::ElementId,
+    icon: crate::ui::icons::Icon,
+    tip: &'static str,
+    ui: Ui,
+    danger: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let group: gpui::SharedString = format!("{id:?}").into();
+    let hover_bg = if danger { ui.danger.opacity(0.16) } else { ui.surface_hover };
+    let hover_fg = if danger { ui.danger } else { ui.text };
+    div()
+        .id(id)
+        .group(group.clone())
+        .size(px(20.))
+        .rounded(px(crate::ui::style::radius::SMALL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .tooltip(crate::ui::controls::tooltip(tip))
+        .child(icon.svg().size(px(12.)).text_color(ui.muted).group_hover(group, move |s| s.text_color(hover_fg)))
 }
 
 /// A ring around a split pane whose agent waits for the user, and a pill
@@ -3088,11 +4270,13 @@ fn host_ref_of(spawner: &Spawner) -> Option<HostRef> {
 fn saved_tab(t: &Tab, cx: &gpui::App) -> Option<SavedTab> {
     let session_of = |id: PaneId| t.pane(id).and_then(|p| p.view.read(cx).session().daemon_id());
     let tree = t.tree.map_leaves(&mut |id| session_of(id))?;
+    let floating: Vec<saved::SavedFloatingPane> =
+        t.floating.iter().filter_map(|f| session_of(f.id).map(|sid| saved::SavedFloatingPane::from_rect(sid, f.rect))).collect();
     let plain = match &t.host {
         Some(Spawner::Plain { host, .. }) => Some(host.clone()),
         _ => None,
     };
-    Some(SavedTab { id: t.id, name: t.name.clone(), tree, plain, detached_at: None })
+    Some(SavedTab { id: t.id, name: t.name.clone(), tree, floating, plain, detached_at: None })
 }
 
 fn waiting_badge(status: &crate::agent::AgentStatus, ui: Ui, font: gpui::SharedString) -> impl IntoElement {
@@ -3219,8 +4403,8 @@ impl Render for Workspace {
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 tab.activity = None;
                 if looking {
-                    let (zoomed, focused) = (tab.zoomed, tab.focused);
-                    for pane in tab.panes.iter_mut().filter(|p| !zoomed || p.id == focused) {
+                    let visible_ids: Vec<PaneId> = tab.panes.iter().map(|p| p.id).filter(|&id| tab.shows(id)).collect();
+                    for pane in tab.panes.iter_mut().filter(|p| visible_ids.contains(&p.id)) {
                         pane.seen = pane.view.read(cx).program_status().latest;
                     }
                     // The window in use sizes the sessions it shows (#361): its
@@ -3234,7 +4418,7 @@ impl Render for Workspace {
                         self.size_claimed = None;
                     } else if self.size_claimed != Some(tab.id) {
                         self.size_claimed = Some(tab.id);
-                        for pane in tab.panes.iter().filter(|p| !zoomed || p.id == focused) {
+                        for pane in tab.panes.iter().filter(|p| visible_ids.contains(&p.id)) {
                             pane.view.update(cx, |view, _| view.claim_size());
                         }
                     }
@@ -3375,6 +4559,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &MergeTab, w, cx| this.ask_merge_tab(w, cx)))
             .on_action(cx.listener(|this, _: &RotatePanes, w, cx| this.rotate_panes(true, w, cx)))
             .on_action(cx.listener(|this, _: &RotatePanesBack, w, cx| this.rotate_panes(false, w, cx)))
+            .on_action(cx.listener(Self::toggle_floating_panes))
+            .on_action(cx.listener(Self::new_floating_pane))
+            .on_action(cx.listener(Self::toggle_pane_floating))
             .on_action(cx.listener(|this, _: &NextHost, w, cx| this.step_group(1, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousHost, w, cx| this.step_group(-1, w, cx)))
             .on_action(cx.listener(|this, _: &ShowOnlyThisHost, w, cx| match this.active_group_key(cx) {

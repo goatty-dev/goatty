@@ -1935,6 +1935,7 @@ mod tests {
             id,
             name: None,
             tree: crate::workspace::saved::leaf(s),
+            floating: Vec::new(),
             plain: None,
             detached_at: Some(1),
         };
@@ -2002,6 +2003,7 @@ mod tests {
                     id: 1,
                     name: None,
                     tree: crate::workspace::saved::leaf(1),
+                    floating: Vec::new(),
                     plain: None,
                     detached_at: Some(1),
                 }]

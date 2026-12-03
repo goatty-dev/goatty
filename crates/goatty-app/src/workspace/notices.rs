@@ -120,9 +120,17 @@ impl Workspace {
     pub fn show_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some((index, _)) = self.find_pane(pane) else { return };
         let tab = &mut self.tabs[index];
-        if tab.focused != pane {
+        if let Some(slot) = tab.floating_slot_mut(pane) {
+            slot.hidden = false;
+            slot.hidden_by_toggle = false;
+            tab.bring_floating_to_front(pane);
             tab.focused = pane;
-            tab.zoomed = false;
+        } else {
+            if tab.focused != pane {
+                tab.focused = pane;
+                tab.zoomed = false;
+            }
+            tab.last_tiled_focused = Some(pane);
         }
         self.activate(index, window, cx);
     }

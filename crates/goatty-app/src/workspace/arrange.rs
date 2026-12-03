@@ -73,6 +73,10 @@ impl Workspace {
     pub(super) fn swap_pane(&mut self, dir: Direction, cx: &mut Context<'_, Self>) {
         let Some(tab) = self.active_tab_mut() else { return };
         let focused = tab.focused;
+        if tab.is_floating(focused) {
+            cx.propagate();
+            return;
+        }
         let Some(other) = (!tab.zoomed).then(|| tab.tree.neighbor(focused, dir)).flatten() else {
             cx.propagate();
             return;
@@ -155,13 +159,33 @@ impl Workspace {
         let Some(at) = source.panes.iter().position(|p| p.id == id) else { return };
         let pane = source.panes.remove(at);
         if !only {
-            let pos = source.tree.leaves().iter().position(|&p| p == id).unwrap_or(0);
-            source.tree.remove(id);
-            if source.focused == id {
+            if source.is_floating(id) {
+                source.floating.retain(|f| f.id != id);
+                if source.focused == id {
+                    source.focused = source.top_visible_floating().unwrap_or_else(|| source.tiled_focused());
+                }
+            } else if source.tree == Node::Leaf(id) {
+                // Only tiled pane left, but floating panes remain: promote the topmost one.
+                if let Some(promoted) = source.floating.pop() {
+                    source.tree = Node::Leaf(promoted.id);
+                    source.last_tiled_focused = Some(promoted.id);
+                    if source.focused == id {
+                        source.focused = promoted.id;
+                    }
+                }
+            } else {
+                let pos = source.tree.leaves().iter().position(|&p| p == id).unwrap_or(0);
+                source.tree.remove(id);
                 let left = source.tree.leaves();
-                source.focused = left[pos.saturating_sub(1).min(left.len() - 1)];
+                let next_tiled = left[pos.saturating_sub(1).min(left.len() - 1)];
+                if source.last_tiled_focused == Some(id) {
+                    source.last_tiled_focused = Some(next_tiled);
+                }
+                if source.focused == id {
+                    source.focused = next_tiled;
+                }
+                source.zoomed = false;
             }
-            source.zoomed = false;
         }
         let host = source.host.clone();
 
@@ -175,14 +199,16 @@ impl Workspace {
             Some(t) => {
                 let i = self.tab_index(t).expect("checked above");
                 let dest = &mut self.tabs[i];
-                // Beside the focused pane when there's room, else below it.
+                let anchor = dest.tiled_focused();
+                // Beside the focused tiled pane when there's room, else below it.
                 let dir = [Direction::Right, Direction::Down]
                     .into_iter()
-                    .find(|&d| dest.tree.can_split(dest.focused, d, min))
+                    .find(|&d| dest.tree.can_split(anchor, d, min))
                     .unwrap_or(Direction::Right);
-                dest.tree.split(dest.focused, id, dir);
+                dest.tree.split(anchor, id, dir);
                 dest.panes.push(pane);
                 dest.focused = id;
+                dest.last_tiled_focused = Some(id);
                 dest.zoomed = false;
                 t
             }
@@ -209,11 +235,18 @@ impl Workspace {
         let source = &mut self.tabs[a];
         let panes = std::mem::take(&mut source.panes);
         let tree = std::mem::replace(&mut source.tree, Node::Leaf(0));
+        let floating = std::mem::take(&mut source.floating);
         let focused = source.focused;
         let dest = &mut self.tabs[b];
         dest.tree.join(tree, Direction::Right);
         dest.panes.extend(panes);
+        if !floating.is_empty() {
+            dest.floating.extend(floating);
+        }
         dest.focused = focused;
+        if !dest.is_floating(focused) {
+            dest.last_tiled_focused = Some(focused);
+        }
         dest.zoomed = false;
         self.remove_tab(a, window, cx);
         if let Some(i) = self.tab_index(into) {
@@ -283,6 +316,8 @@ impl Tab {
             id,
             tree: Node::Leaf(pane_id),
             panes: vec![pane],
+            floating: Vec::new(),
+            last_tiled_focused: Some(pane_id),
             focused: pane_id,
             zoomed: false,
             name: None,

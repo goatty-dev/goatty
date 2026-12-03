@@ -140,6 +140,18 @@ pub struct TerminalElement {
     /// it's committed (empty: none).
     pub preedit: SharedString,
     pub preedit_fg: Rgb,
+    /// When translucent panes sit below a floating pane, the outer `div`
+    /// leaves its background unpainted and passes it here along with the
+    /// normalized cutout rects and shared `#panes` bounds so the background
+    /// and grid clip cleanly around floating panes (preserving native blur
+    /// with zero ghost text or double-blending).
+    pub cutout_bg: Option<Hsla>,
+    pub cutouts: Vec<crate::workspace::layout::Rect>,
+    pub panes_bounds: Option<Rc<StdCell<Bounds<Pixels>>>>,
+    /// Bottom corner radius when hosted in a floating pane card.
+    pub bottom_radius: Pixels,
+    /// Optional inactive-pane fade painted inside the pane's rounded/cutout mask.
+    pub dim_overlay: Option<Hsla>,
 }
 
 struct GlyphDraw {
@@ -617,10 +629,56 @@ impl Element for TerminalElement {
         let paint_start = Instant::now();
         window.handle_input(&self.focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
         let mask = layout.letterbox.map(|_| ContentMask { bounds });
-        window.with_content_mask(mask, |window| self.paint_grid(layout, window, cx));
-        self.images.borrow_mut().sweep(window, cx);
-        if let Some(grid) = layout.letterbox {
-            paint_letterbox(bounds, grid, window);
+        let corners = Corners { top_left: px(0.), top_right: px(0.), bottom_left: self.bottom_radius, bottom_right: self.bottom_radius };
+        if let (Some(bg), Some(pb)) = (self.cutout_bg, &self.panes_bounds)
+            && !self.cutouts.is_empty()
+        {
+            use crate::workspace::floating::{rounded_cutout_holes, subtract_bounds_snapped};
+            let holes = rounded_cutout_holes(&self.cutouts, pb.get());
+            let strips = subtract_bounds_snapped(bounds, &holes, window.scale_factor());
+            for strip in strips {
+                window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+                    window.paint_quad(gpui::quad(
+                        bounds,
+                        corners,
+                        bg,
+                        gpui::Edges::default(),
+                        Hsla::transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
+                    window.with_content_mask(mask, |window| self.paint_grid(layout, Some(strip), window, cx));
+                    if let Some(grid) = layout.letterbox {
+                        paint_letterbox(bounds, grid, window);
+                    }
+                    if let Some(dim) = self.dim_overlay {
+                        window.paint_quad(gpui::quad(
+                            bounds,
+                            corners,
+                            dim,
+                            gpui::Edges::default(),
+                            Hsla::transparent_black(),
+                            gpui::BorderStyle::default(),
+                        ));
+                    }
+                });
+            }
+            self.images.borrow_mut().sweep(window, cx);
+        } else {
+            window.with_content_mask(mask, |window| self.paint_grid(layout, None, window, cx));
+            self.images.borrow_mut().sweep(window, cx);
+            if let Some(grid) = layout.letterbox {
+                paint_letterbox(bounds, grid, window);
+            }
+            if let Some(dim) = self.dim_overlay {
+                window.paint_quad(gpui::quad(
+                    bounds,
+                    corners,
+                    dim,
+                    gpui::Edges::default(),
+                    Hsla::transparent_black(),
+                    gpui::BorderStyle::default(),
+                ));
+            }
         }
         let mut st = self.stats.borrow_mut();
         let pre = paint_start.duration_since(layout.started).as_micros() as u64;
@@ -687,24 +745,37 @@ impl TerminalElement {
         }
     }
 
-    fn paint_grid(&mut self, layout: &mut Layout, window: &mut Window, cx: &mut App) {
+    fn paint_grid(&self, layout: &Layout, clip: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) {
         Self::paint_images(layout, ImageLayer::BelowBackground, window);
-        for (b, color) in layout.rects.drain(..) {
+        for &(b, color) in &layout.rects {
+            if clip.is_some_and(|c| !b.intersects(&c)) {
+                continue;
+            }
             window.paint_quad(fill(b, color));
         }
         Self::paint_images(layout, ImageLayer::BelowText, window);
-        for (b, color) in layout.fg_rects.drain(..) {
+        for &(b, color) in &layout.fg_rects {
+            if clip.is_some_and(|c| !b.intersects(&c)) {
+                continue;
+            }
             window.paint_quad(fill(b, color));
         }
-        let paint_path = |p: PathDraw, window: &mut Window| {
+        let paint_path = |p: &PathDraw, window: &mut Window| {
             let mask = p.clip.map(|bounds| ContentMask { bounds });
-            window.with_content_mask(mask, |window| window.paint_path(p.path, p.color));
+            window.with_content_mask(mask, |window| window.paint_path(p.path.clone(), p.color));
         };
-        for p in layout.paths.drain(..) {
+        for p in &layout.paths {
+            if clip.is_some_and(|c| p.clip.is_some_and(|b| !b.intersects(&c))) {
+                continue;
+            }
             paint_path(p, window);
         }
+        let lh = layout.line_height;
         for (origin, line) in &layout.lines {
-            let _ = line.paint(*origin, layout.line_height, gpui::TextAlign::Left, None, window, cx);
+            if clip.is_some_and(|c| origin.y >= c.bottom() || origin.y + lh <= c.top()) {
+                continue;
+            }
+            let _ = line.paint(*origin, lh, gpui::TextAlign::Left, None, window, cx);
         }
         let font_size = self.font_size;
         let paint_glyph = |d: &GlyphDraw, window: &mut Window| {
@@ -715,17 +786,37 @@ impl TerminalElement {
             };
         };
         for d in &layout.glyphs {
+            if clip.is_some_and(|c| {
+                d.origin.y + lh < c.top()
+                    || d.origin.y - lh > c.bottom()
+                    || d.origin.x + font_size * 2.0 < c.left()
+                    || d.origin.x - font_size > c.right()
+            }) {
+                continue;
+            }
             paint_glyph(d, window);
         }
-        for d in layout.decos.drain(..) {
+        for d in &layout.decos {
             match d {
-                Deco::Underline(o, w, st) => window.paint_underline(o, w, &st),
-                Deco::Strike(o, w, st) => window.paint_strikethrough(o, w, &st),
+                Deco::Underline(o, w, st) => {
+                    if clip.is_some_and(|c| o.y + lh < c.top() || o.y - lh > c.bottom() || o.x + *w < c.left() || o.x > c.right()) {
+                        continue;
+                    }
+                    window.paint_underline(*o, *w, st);
+                }
+                Deco::Strike(o, w, st) => {
+                    if clip.is_some_and(|c| o.y + lh < c.top() || o.y - lh > c.bottom() || o.x + *w < c.left() || o.x > c.right()) {
+                        continue;
+                    }
+                    window.paint_strikethrough(*o, *w, st);
+                }
             }
         }
         Self::paint_images(layout, ImageLayer::AboveText, window);
         // While composing, the composition stands where the cursor is.
-        let cursor = layout.cursor.take().filter(|_| (self.cursor_visible || !self.focused) && layout.preedit.is_none());
+        let cursor = layout.cursor.as_ref().filter(|cur| {
+            (self.cursor_visible || !self.focused) && layout.preedit.is_none() && clip.is_none_or(|c| cur.bounds.intersects(&c))
+        });
         if let Some(cur) = cursor {
             let b = cur.bounds;
             let c = layout.cursor_color;
@@ -733,13 +824,13 @@ impl TerminalElement {
             match (cur.shape, self.focused) {
                 (CursorKind::Block, true) => {
                     window.paint_quad(fill(b, c));
-                    for (r, color) in cur.rects {
+                    for &(r, color) in &cur.rects {
                         window.paint_quad(fill(r, color));
                     }
-                    for p in cur.paths {
+                    for p in &cur.paths {
                         paint_path(p, window);
                     }
-                    if let Some(g) = cur.line {
+                    if let Some(g) = &cur.line {
                         let _ = g.paint(b.origin, layout.line_height, gpui::TextAlign::Left, None, window, cx);
                     }
                     for d in &cur.glyphs {
@@ -760,9 +851,9 @@ impl TerminalElement {
                 }
             }
         }
-        if let Some((bg, bg_color, line)) = layout.preedit.take() {
-            window.with_content_mask(Some(ContentMask { bounds: bg }), |window| {
-                window.paint_quad(fill(bg, bg_color));
+        if let Some((bg, bg_color, line)) = &layout.preedit {
+            window.with_content_mask(Some(ContentMask { bounds: *bg }), |window| {
+                window.paint_quad(fill(*bg, *bg_color));
                 let _ = line.paint(bg.origin, layout.line_height, gpui::TextAlign::Left, None, window, cx);
             });
         }
