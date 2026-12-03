@@ -406,12 +406,34 @@ pub fn keycap(label: impl Into<SharedString>, ui: Ui) -> Div {
 /// A horizontal slider over `0.0..=1.0`. `f(value, done)` runs while
 /// dragging (`done == false`, for a live preview) and once more when the
 /// mouse is released (`done == true`, to save).
+///
+/// Material 3 Expressive: an accent track up to the value, a gap, a thin
+/// upright handle, another gap, then the quiet rest of the track. No two shapes
+/// overlap and every color is opaque. That matters because a disabled row fades
+/// its control with `opacity`, which GPUI applies to each shape on its own.
+/// A thumb drawn on top of the track would let the track show through it.
 pub fn slider(id: impl Into<ElementId>, value: f32, ui: Ui, f: impl Fn(f32, bool, &mut Window, &mut App) + 'static) -> impl IntoElement {
     let id: ElementId = id.into();
     let key = hash_id(&id);
     let f = Rc::new(f);
     let t = value.clamp(0.0, 1.0);
-    const THUMB: f32 = 18.0;
+    const WIDTH: f32 = 180.0;
+    const HEIGHT: f32 = 28.0;
+    const HANDLE: f32 = 4.0;
+    const HANDLE_H: f32 = 24.0;
+    const GAP: f32 = 4.0;
+    const TRACK_H: f32 = 12.0;
+    let dragging = DRAGGING.get() == Some(key);
+    // Where the handle's center sits; the handle stays inside the slider at both ends.
+    let center = HANDLE / 2.0 + t * (WIDTH - HANDLE);
+    let active_w = (center - HANDLE / 2.0 - GAP).max(0.0);
+    let inactive_left = center + HANDLE / 2.0 + GAP;
+    let inactive_w = (WIDTH - inactive_left).max(0.0);
+    // Outer track ends are round; the ends at the handle are nearly square.
+    let (outer, inner) = (px(TRACK_H / 2.0), px(2.0));
+    let track_top = (HEIGHT - TRACK_H) / 2.0;
+    // The handle narrows while it's held, like Material's pressed state.
+    let handle_w = if dragging { HANDLE / 2.0 } else { HANDLE };
     let keys = f.clone();
     let el = div()
         .id(id.clone())
@@ -439,42 +461,44 @@ pub fn slider(id: impl Into<ElementId>, value: f32, ui: Ui, f: impl Fn(f32, bool
             keys(to.clamp(0.0, 1.0), true, window, cx);
         })
         .relative()
-        .w(px(180.))
-        .h(px(28.))
+        .w(px(WIDTH))
+        .h(px(HEIGHT))
         .flex_shrink_0()
         .cursor_pointer()
-        .child(
-            // Track, inset by half a thumb on both ends.
-            div()
-                .absolute()
-                .left(px(THUMB / 2.))
-                .right(px(THUMB / 2.))
-                .top(px(11.))
-                .h(px(6.))
-                .rounded_full()
-                .bg(ui.field_hover)
-                .child(div().h_full().w(relative(t)).rounded_full().bg(ui.accent)),
-        )
-        .child(
-            div().absolute().top(px(5.)).left(px(THUMB / 2.)).right(px(THUMB / 2.)).h(px(THUMB)).child(
+        .when(active_w > 0.0, |d| {
+            d.child(
+                div().absolute().left_0().top(px(track_top)).w(px(active_w)).h(px(TRACK_H)).rounded_l(outer).rounded_r(inner).bg(ui.accent),
+            )
+        })
+        .when(inactive_w > 0.0, |d| {
+            d.child(
                 div()
                     .absolute()
-                    .left(relative(t))
-                    .ml(px(-THUMB / 2.))
-                    .size(px(THUMB))
-                    .rounded_full()
-                    .bg(ui.accent)
-                    .border_3()
-                    .border_color(ui.card)
-                    .shadow_sm(),
-            ),
+                    .left(px(inactive_left))
+                    .top(px(track_top))
+                    .w(px(inactive_w))
+                    .h(px(TRACK_H))
+                    .rounded_l(inner)
+                    .rounded_r(outer)
+                    .bg(ui.field_hover),
+            )
+        })
+        .child(
+            div()
+                .absolute()
+                .left(px(center - handle_w / 2.0))
+                .top(px((HEIGHT - HANDLE_H) / 2.0))
+                .w(px(handle_w))
+                .h(px(HANDLE_H))
+                .rounded_full()
+                .bg(ui.accent),
         )
         .child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     let f = f.clone();
-                    slider_listeners(window, bounds, key, THUMB, f);
+                    slider_listeners(window, bounds, key, HANDLE, f);
                 },
             )
             .absolute()
