@@ -2891,13 +2891,17 @@ impl Workspace {
         self.spawn(Placement::Split { tab: tab.id, of: tab.focused, dir }, window, cx);
     }
 
-    /// Alt+arrow: the neighbouring pane (or neighbouring visible floating pane),
-    /// or the key goes to the shell when there is none (so a single pane loses no shortcut).
+    /// Alt+arrow: the neighbouring pane (or neighbouring visible floating pane,
+    /// then the split pane past the floating pane's edge), or the key goes to
+    /// the shell when there is none (so a single pane loses no shortcut).
     fn focus_pane(&mut self, dir: Direction, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(tab) = self.active_tab() else { return };
-        let next = if tab.is_floating(tab.focused) {
+        let next = if let Some(slot) = tab.floating_slot(tab.focused) {
             let rects: Vec<(PaneId, Rect)> = tab.floating.iter().filter(|f| !f.hidden).map(|f| (f.id, f.rect)).collect();
-            if rects.len() > 1 { floating::neighbor(&rects, tab.focused, dir) } else { None }
+            floating::neighbor(&rects, tab.focused, dir).or_else(|| {
+                let leaves = if tab.zoomed { vec![(tab.tiled_focused(), Rect::FULL)] } else { tab.tree.layout(Rect::FULL).0 };
+                floating::tiled_beside(slot.rect, dir, &leaves)
+            })
         } else {
             (!tab.zoomed).then(|| tab.tree.neighbor(tab.focused, dir)).flatten()
         };
@@ -2982,9 +2986,11 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+Alt+F: open a floating pane if this tab has none, hide all visible
-    /// floating panes (remembering them as a batch), or restore the hidden
-    /// batch (or topmost individually minimized floating pane).
+    /// Ctrl+Alt+F: open a floating pane if this tab has none; with floating
+    /// panes on screen, focus the topmost one when the split has focus (like
+    /// an editor's panel toggle), else hide them all (remembering them as a
+    /// batch); with none on screen, restore the hidden batch (or the topmost
+    /// individually minimized floating pane).
     fn toggle_floating_panes(&mut self, _: &ToggleFloatingPanes, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(tab) = self.active_tab() else { return };
         if tab.connecting.is_some() {
@@ -2996,6 +3002,8 @@ impl Workspace {
         let tab_id = tab.id;
         if tab.floating.is_empty() {
             self.spawn(Placement::Floating { tab: tab_id }, window, cx);
+        } else if let Some(top) = tab.top_visible_floating().filter(|_| !tab.is_floating(tab.focused)) {
+            self.focus_floating_pane(tab_id, top, window, cx);
         } else if tab.has_visible_floating() {
             self.hide_visible_floating_panes(tab_id, true, window, cx);
         } else {
@@ -3029,6 +3037,40 @@ impl Workspace {
         } else {
             self.float_tiled_pane(tab_id, focused, window, cx);
         }
+    }
+
+    /// Bring visible floating pane `pane_id` to the front and give it focus.
+    pub(super) fn focus_floating_pane(&mut self, tab_id: u64, pane_id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = self.tab_index(tab_id) else { return };
+        let tab = &mut self.tabs[i];
+        if !tab.is_floating_visible(pane_id) {
+            return;
+        }
+        tab.bring_floating_to_front(pane_id);
+        tab.focused = pane_id;
+        if let Some(p) = tab.pane(pane_id) {
+            p.view.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Minimize the focused floating pane to its pill.
+    fn minimize_floating_pane(&mut self, _: &MinimizeFloatingPane, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let (tab_id, focused) = (tab.id, tab.focused);
+        if tab.is_floating(focused) {
+            self.hide_floating_pane(tab_id, focused, window, cx);
+            return;
+        }
+        let body = if tab.has_visible_floating() {
+            format!(
+                "Only floating panes minimize. Focus one first ({}), or hide them all from the pane's menu.",
+                crate::ui::context_menu::shortcut_or("toggle_floating_panes", "command palette", cx)
+            )
+        } else {
+            "Only floating panes minimize.".to_string()
+        };
+        toast::show_in(window, cx, Toast::info("Nothing to minimize").body(body).key("workspace.floating"));
     }
 
     /// Show one minimized floating pane, bring it to front, and focus it.
@@ -3251,11 +3293,7 @@ impl Workspace {
     ) {
         let Some(i) = self.tab_index(tab_id) else { return };
         let Some(rect) = self.tabs[i].floating_slot(pane_id).map(|s| s.rect) else { return };
-        self.tabs[i].bring_floating_to_front(pane_id);
-        self.tabs[i].focused = pane_id;
-        if let Some(p) = self.tabs[i].pane(pane_id) {
-            p.view.focus_handle(cx).focus(window, cx);
-        }
+        self.focus_floating_pane(tab_id, pane_id, window, cx);
         self.floating_drag = Some(FloatingDrag { tab: tab_id, pane: pane_id, kind, start_mouse, start_rect: rect });
         cx.notify();
     }
@@ -3601,7 +3639,10 @@ impl Workspace {
             return area.child(view.clone());
         }
         let visible_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| !f.hidden).collect();
-        let hidden_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| f.hidden).collect();
+        // Pills keep the order the panes were opened in (pane ids only grow),
+        // not the z-order, which changes whenever a pane is shown or clicked.
+        let mut hidden_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| f.hidden).collect();
+        hidden_floating.sort_by_key(|f| f.id);
         let all_floating_rects: Vec<Rect> = if translucent { visible_floating.iter().map(|f| f.rect).collect() } else { Vec::new() };
         let tiled_focused = tab.tiled_focused();
         let (leaves, dividers) = if tab.zoomed { (vec![(tiled_focused, Rect::FULL)], Vec::new()) } else { tab.tree.layout(Rect::FULL) };
@@ -3877,7 +3918,12 @@ impl Workspace {
                         })
                         .on_mouse_down(gpui::MouseButton::Right, move |ev: &gpui::MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            let _ = ws_r.update(cx, |this, cx| this.open_pane_menu(pane_id, ev.position, false, window, cx));
+                            let _ = ws_r.update(cx, |this, cx| {
+                                // Like a window's title bar: the pane the menu is about gets focus,
+                                // so its terminal items (copy, paste, find) act on it.
+                                this.focus_floating_pane(tab_id, pane_id, window, cx);
+                                this.open_pane_menu(pane_id, ev.position, false, window, cx);
+                            });
                         });
 
                     let ws_embed = ws_header.clone();
@@ -4066,7 +4112,7 @@ impl Workspace {
                         .text_size(px(crate::ui::style::text::CAPTION))
                         .text_color(ui.muted)
                         .hover(|s| s.bg(ui.surface_hover).text_color(ui.text).border_color(ui.accent.opacity(0.5)))
-                        .tooltip(crate::ui::controls::tooltip("Click to open · middle-click to close · right-click for menu"))
+                        .tooltip(crate::ui::controls::tooltip(format!("{label} · click to open, middle-click to close")))
                         .occlude()
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| this.show_floating_pane(tab_id, pane_id, window, cx)))
@@ -4085,7 +4131,7 @@ impl Workspace {
                             }),
                         )
                         .child(icon)
-                        .child(div().max_w(px(140.)).truncate().child(label))
+                        .child(div().max_w(px(140.)).truncate().child(label.clone()))
                         .when(waiting, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.warning))),
                 );
             }
@@ -4561,6 +4607,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &RotatePanesBack, w, cx| this.rotate_panes(false, w, cx)))
             .on_action(cx.listener(Self::toggle_floating_panes))
             .on_action(cx.listener(Self::new_floating_pane))
+            .on_action(cx.listener(Self::minimize_floating_pane))
             .on_action(cx.listener(Self::toggle_pane_floating))
             .on_action(cx.listener(|this, _: &NextHost, w, cx| this.step_group(1, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousHost, w, cx| this.step_group(-1, w, cx)))

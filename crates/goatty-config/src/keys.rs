@@ -121,8 +121,9 @@ pub static ACTIONS: &[ActionInfo] = &[
     ActionInfo { name: "move_pane_to_tab", label: "Move the pane to another tab", group: "Panes" },
     ActionInfo { name: "rotate_panes", label: "Rotate the panes (each one place on)", group: "Panes" },
     ActionInfo { name: "rotate_panes_back", label: "Rotate the panes back", group: "Panes" },
-    ActionInfo { name: "toggle_floating_panes", label: "Toggle floating panes (open, show, or hide)", group: "Panes" },
+    ActionInfo { name: "toggle_floating_panes", label: "Toggle floating panes (open, focus, show, or hide)", group: "Panes" },
     ActionInfo { name: "new_floating_pane", label: "New floating pane", group: "Panes" },
+    ActionInfo { name: "minimize_floating_pane", label: "Minimize the floating pane", group: "Panes" },
     ActionInfo { name: "toggle_pane_floating", label: "Float the pane, or embed a floating pane into the split", group: "Panes" },
 ];
 

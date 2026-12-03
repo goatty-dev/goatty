@@ -237,6 +237,25 @@ pub fn neighbor(panes: &[(PaneId, Rect)], from: PaneId, dir: Direction) -> Optio
         .map(|(id, _)| id)
 }
 
+/// The tiled pane just past floating pane `from`'s edge on the `dir` side
+/// (probed at the middle of that edge), for `Alt+Arrow` from a floating pane
+/// with no floating neighbour that way. `None` when that edge touches the
+/// window's edge.
+pub fn tiled_beside(from: Rect, dir: Direction, leaves: &[(PaneId, Rect)]) -> Option<PaneId> {
+    const PROBE: f32 = 0.002;
+    let (cx, cy) = (from.x + from.w * 0.5, from.y + from.h * 0.5);
+    let (px, py) = match dir {
+        Direction::Left => (from.x - PROBE, cy),
+        Direction::Right => (from.x + from.w + PROBE, cy),
+        Direction::Up => (cx, from.y - PROBE),
+        Direction::Down => (cx, from.y + from.h + PROBE),
+    };
+    if !(0.0..1.0).contains(&px) || !(0.0..1.0).contains(&py) {
+        return None;
+    }
+    leaves.iter().find(|(_, r)| px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h).map(|(id, _)| *id)
+}
+
 /// Round a normalized floating pane dimension to 3 decimal places and clamp
 /// to the persisted settings range so `settings.json` stays tidy.
 pub fn persisted_fraction(v: f32) -> f32 {
@@ -558,6 +577,20 @@ mod tests {
         assert_eq!(neighbor(&panes, 2, Direction::Down), Some(3));
         assert_eq!(neighbor(&panes, 3, Direction::Up), Some(2));
         assert_eq!(neighbor(&panes, 1, Direction::Left), None);
+    }
+
+    #[test]
+    fn tiled_beside_finds_the_split_pane_past_an_edge() {
+        let leaves = vec![(10, Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }), (11, Rect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 })];
+        let float = Rect { x: 0.2, y: 0.2, w: 0.5, h: 0.5 };
+        assert_eq!(tiled_beside(float, Direction::Left, &leaves), Some(10));
+        assert_eq!(tiled_beside(float, Direction::Right, &leaves), Some(11));
+        // Up probes above the middle of the top edge (x = 0.45).
+        assert_eq!(tiled_beside(float, Direction::Up, &leaves), Some(10));
+        // A pane flush against the window edge has nothing beyond it.
+        assert_eq!(tiled_beside(Rect { x: 0.0, y: 0.2, w: 0.5, h: 0.5 }, Direction::Left, &leaves), None);
+        // A maximized pane still reaches the split behind its thin margin.
+        assert_eq!(tiled_beside(MAXIMIZED_RECT, Direction::Right, &leaves), Some(11));
     }
 
     #[test]
