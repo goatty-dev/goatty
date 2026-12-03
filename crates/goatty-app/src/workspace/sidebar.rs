@@ -33,6 +33,9 @@
 //!   card's radius plus the margin, which leaves exactly the card's radius
 //!   on its inner edge (GPUI's quads shrink the inner radius by the border
 //!   width).
+//!   See-through (`terminal.translucent_chrome`, #415), nothing may paint
+//!   over the terminal: the panes round the card's corners themselves and
+//!   the sidebar's color around the card is one fill (`backdrop`).
 
 use std::time::Duration;
 
@@ -99,9 +102,13 @@ impl Workspace {
     /// The window's root in the vertical style: a row that follows a drag of
     /// the sidebar's edge. Left uncolored so the panes card can stay
     /// transparent behind translucent terminals (#377); the sidebar and card
-    /// frame paint `c.bar` around the panes instead.
+    /// frame paint `c.bar` around the panes instead (see-through, one
+    /// backdrop here does, #415).
     pub(super) fn sidebar_frame(&self, root: gpui::Stateful<gpui::Div>, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
+        let c = Colors::get(cx);
         root.flex_row()
+            // See-through, the sidebar's color around the card is one fill.
+            .when(c.translucent, |d| d.child(super::backdrop::around_card(self.panes_bounds.clone(), px(CARD_RADIUS), c.bar)))
             .on_drag_move(cx.listener(Self::on_sidebar_drag))
             .on_drop(cx.listener(|this, _: &SidebarDrag, _, cx| this.finish_sidebar_drag(cx)))
     }
@@ -156,7 +163,7 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .bg(c.bar)
+            .when(!c.translucent, |d| d.bg(c.bar))
             .font_family(ui_font)
             .text_color(c.ui.text)
             .on_scroll(cx.listener(Self::on_tabs_scroll));
@@ -320,7 +327,10 @@ impl Workspace {
             .gap(px(10.))
             .rounded(px(radius::CONTROL))
             // Raised in the terminal's color.
-            .when(t.active, |d| d.bg(c.terminal).shadow_sm().text_color(c.ui.text).font_weight(gpui::FontWeight::MEDIUM))
+            // (A shadow would show through it when see-through.)
+            .when(t.active, |d| {
+                d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()).text_color(c.ui.text).font_weight(gpui::FontWeight::MEDIUM)
+            })
             .when(!t.active, |d| d.text_color(c.ui.muted).hover(|s| s.bg(c.hover).text_color(c.ui.text)))
             .when(waiting, |d| d.bg(c.ui.warning.opacity(0.12)).text_color(c.ui.text))
             .child(icon)
@@ -465,8 +475,9 @@ impl Workspace {
                 .child(div().absolute().left(px(-rail_x - 1.)).top(px(6.)).bottom(px(-4.)).w(px(2.)).bg(g.color))
                 .into_any_element();
         }
-        let dot = group_mark(&g, c)
-            .map(|color| div().absolute().top(px(3.)).right(px(3.)).size(px(9.)).rounded_full().border_2().border_color(c.bar).bg(color));
+        let dot = group_mark(&g, c).map(|color| {
+            div().absolute().top(px(3.)).right(px(3.)).size(px(9.)).rounded_full().border_2().border_color(Colors::solid(c.bar)).bg(color)
+        });
         base.relative()
             .h(px(TILE))
             .bg(g.color.opacity(0.14))
@@ -508,7 +519,15 @@ impl Workspace {
         // An agent's state as a small badge on the corner, else the activity dot.
         let badge = t.status.as_ref().map(|s| rail_badge(s.state, s.icon(), c));
         let dot = t.activity.filter(|_| badge.is_none()).map(|a| {
-            div().absolute().top(px(3.)).right(px(3.)).size(px(9.)).rounded_full().border_2().border_color(c.bar).bg(activity_look(a, c).1)
+            div()
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .size(px(9.))
+                .rounded_full()
+                .border_2()
+                .border_color(Colors::solid(c.bar))
+                .bg(activity_look(a, c).1)
         });
         let tip = match &t.status {
             Some(s) => format!("{tip}\n{}", s.tooltip()),
@@ -519,7 +538,7 @@ impl Workspace {
             .size(px(TILE))
             .justify_center()
             .rounded(px(radius::CONTROL))
-            .when(t.active, |d| d.bg(c.terminal).shadow_sm())
+            .when(t.active, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
             .when(!t.active, |d| d.hover(|s| s.bg(c.hover)))
             .tooltip(tooltip(tip))
             .when(!t.active && is_waiting(&t), |d| d.bg(c.ui.warning.opacity(0.14)))
@@ -545,24 +564,30 @@ impl Workspace {
             .pr(px(MARGIN))
             .pb(px(MARGIN))
             // Paint only the outer MARGIN strips (never behind the panes) so
-            // translucent terminals show through the card (#377).
-            .child(div().absolute().top_0().left_0().right_0().h(px(MARGIN)).bg(c.bar))
-            .child(div().absolute().top_0().bottom_0().right_0().w(px(MARGIN)).bg(c.bar))
-            .child(div().absolute().bottom_0().left_0().right_0().h(px(MARGIN)).bg(c.bar))
-            .child(self.render_panes(cx))
+            // translucent terminals show through the card (#377). With a
+            // see-through sidebar, `sidebar_frame`'s backdrop paints them
+            // and the panes round the corners.
+            .when(!c.translucent, |d| {
+                d.child(div().absolute().top_0().left_0().right_0().h(px(MARGIN)).bg(c.bar))
+                    .child(div().absolute().top_0().bottom_0().right_0().w(px(MARGIN)).bg(c.bar))
+                    .child(div().absolute().bottom_0().left_0().right_0().h(px(MARGIN)).bg(c.bar))
+            })
+            .child(self.render_panes(c.translucent.then_some(px(CARD_RADIUS)), cx))
             // The corners: see the module docs. The ring reaches left over
             // the sidebar's padding, which is the same color.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
-                    .left(px(-MARGIN))
-                    .border(px(MARGIN))
-                    .border_color(c.bar)
-                    .rounded(px(CARD_RADIUS + MARGIN)),
-            )
+            .when(!c.translucent, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .left(px(-MARGIN))
+                        .border(px(MARGIN))
+                        .border_color(c.bar)
+                        .rounded(px(CARD_RADIUS + MARGIN)),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -634,7 +659,7 @@ fn rail_badge(state: StatusState, icon: Option<Icon>, c: Colors) -> AnyElement {
         .size(px(14.))
         .rounded_full()
         .border_2()
-        .border_color(c.bar)
+        .border_color(Colors::solid(c.bar))
         .bg(color)
         .flex()
         .items_center()
@@ -642,7 +667,7 @@ fn rail_badge(state: StatusState, icon: Option<Icon>, c: Colors) -> AnyElement {
     match (state, icon) {
         // A spinner reads badly at this size: a plain dot.
         (StatusState::Working, _) | (_, None) => disc.size(px(10.)).top(px(3.)).right(px(3.)).into_any_element(),
-        (_, Some(icon)) => disc.child(icon.svg().size(px(8.)).text_color(c.bar)).into_any_element(),
+        (_, Some(icon)) => disc.child(icon.svg().size(px(8.)).text_color(Colors::solid(c.bar))).into_any_element(),
     }
 }
 

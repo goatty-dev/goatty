@@ -904,6 +904,23 @@ impl SettingsWindow {
                 }
             }
         };
+        // Like a compositor's window opacity rule (#415).
+        let chrome_row = {
+            let r = row(ui, "Tabs and title bar see-through too");
+            let r = if !effects.supports_opacity() {
+                r.desc("Needs window transparency").disabled(true)
+            } else if !s.terminal.is_transparent() {
+                r.desc("Lower the background opacity first").disabled(true)
+            } else {
+                r.desc("The tab bar, sidebar and title bar follow the opacity, not only the terminal")
+            };
+            r.control(toggle(
+                "translucent-chrome",
+                s.terminal.translucent_chrome,
+                ui,
+                client(|s| s.terminal.translucent_chrome = !s.terminal.translucent_chrome),
+            ))
+        };
         let title_bar_opts = if cfg!(target_os = "windows") {
             opts(&[
                 (TitleBar::System, "The desktop's", "Windows title bar above the tabs (applies to new windows)"),
@@ -932,6 +949,7 @@ impl SettingsWindow {
             .child(self.padding_row(ui, cx))
             .child(opacity_row)
             .child(blur_row)
+            .child(chrome_row)
     }
 }
 

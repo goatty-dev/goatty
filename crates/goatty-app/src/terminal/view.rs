@@ -42,11 +42,11 @@ use goatty_term::input::{
 use goatty_term::paste::{self, PasteRisk};
 use goatty_term::{CursorKind, Frame, Link, LinkKind, ProgramStatus, PromptJump, PromptJumped, SelectKind, TermMode, UiEvent};
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, Font, Global, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent,
-    MouseButton as GMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, StatefulInteractiveElement, Styled, Subscription, Task, UTF16Selection, WeakEntity, Window, canvas, div, point,
-    prelude::FluentBuilder, px,
+    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Corners, CursorStyle, DispatchPhase, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, Font, Global, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
+    ModifiersChangedEvent, MouseButton as GMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, Task, UTF16Selection, WeakEntity, Window, canvas, div,
+    point, prelude::FluentBuilder, px,
 };
 
 use super::element::{Geom, TerminalElement, hsla};
@@ -275,7 +275,9 @@ impl RemoteStatCache {
 /// window blur shows through them without double-blending or ghost text.
 #[derive(Clone, Default)]
 pub struct PaneSurface {
-    pub bottom_radius: Pixels,
+    /// Rounded corners: the bottom ones inside a floating pane card, the
+    /// panes card's outer ones when the sidebar around it is see-through.
+    pub corners: Corners<Pixels>,
     pub cutouts: Vec<crate::workspace::layout::Rect>,
     pub panes_bounds: Option<Rc<StdCell<Bounds<Pixels>>>>,
     /// Inactive-pane fade (`panes.dim_inactive`), painted inside the pane's
@@ -2748,11 +2750,11 @@ impl Render for TerminalView {
         });
         let link_spans = self.hover_shown().map(|(spans, _)| spans).unwrap_or_default();
         let ui = Ui::get(cx);
-        let (bottom_radius, cutouts, panes_bounds, dim) = {
+        let (corners, cutouts, panes_bounds, dim) = {
             let s = self.surface.borrow();
             let use_cutouts = opacity < 1.0 && !s.cutouts.is_empty() && s.panes_bounds.is_some();
             (
-                s.bottom_radius,
+                s.corners,
                 if use_cutouts { s.cutouts.clone() } else { Vec::new() },
                 if use_cutouts { s.panes_bounds.clone() } else { None },
                 s.dim,
@@ -2766,7 +2768,7 @@ impl Render for TerminalView {
             return div()
                 .id("terminal-pane")
                 .size_full()
-                .when(bottom_radius > px(0.), |d| d.rounded_b(bottom_radius).overflow_hidden())
+                .when(corners != Corners::default(), |d| rounded(d, corners).overflow_hidden())
                 .key_context(TERMINAL_CONTEXT)
                 .track_focus(&self.focus)
                 .on_action(cx.listener(Self::find))
@@ -2783,7 +2785,7 @@ impl Render for TerminalView {
             .id("terminal-pane")
             .size_full()
             .relative()
-            .when(!has_cutouts, |d| d.bg(bg).when(bottom_radius > px(0.), |d| d.rounded_b(bottom_radius)))
+            .when(!has_cutouts, |d| d.bg(bg).when(corners != Corners::default(), |d| rounded(d, corners)))
             .cursor(if link_spans.is_empty() { CursorStyle::IBeam } else { CursorStyle::PointingHand })
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
@@ -2845,7 +2847,7 @@ impl Render for TerminalView {
                 cutout_bg: has_cutouts.then_some(bg),
                 cutouts,
                 panes_bounds,
-                bottom_radius,
+                corners,
                 dim_overlay,
             })
             .when(self.selecting, |d| {
@@ -2995,6 +2997,11 @@ fn stroke_key(key: KeyName, buf: &mut [u8; 4]) -> Key<'_> {
         KeyName::Delete => Key::Delete,
         KeyName::F(n) => Key::F(n),
     }
+}
+
+/// `el` with each of `corners` rounded.
+fn rounded<E: Styled>(el: E, corners: Corners<Pixels>) -> E {
+    el.rounded_tl(corners.top_left).rounded_tr(corners.top_right).rounded_bl(corners.bottom_left).rounded_br(corners.bottom_right)
 }
 
 #[cfg(test)]

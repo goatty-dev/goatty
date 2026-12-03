@@ -393,6 +393,10 @@ pub struct TerminalSettings {
     /// Wayland compositors advertising `ext-background-effect-v1` or
     /// `org_kde_kwin_blur`, such as KDE Plasma, Niri 26.04+, and GNOME 51+).
     pub blur: bool,
+    /// `opacity` (and so `blur`) also applies to the tab bar, the sidebar
+    /// and goatty's title bar, like a compositor's window opacity rule, not
+    /// only to the terminal (#415). Popovers and dialogs stay opaque.
+    pub translucent_chrome: bool,
 }
 
 impl TerminalSettings {
@@ -414,6 +418,7 @@ impl Default for TerminalSettings {
             cursor_blink: true,
             opacity: 1.0,
             blur: false,
+            translucent_chrome: true,
         }
     }
 }

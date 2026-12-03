@@ -369,16 +369,21 @@ pub(super) fn frame_width(window: &Window) -> f32 {
 /// Round `el`'s top corners like the window's, when goatty draws its frame
 /// (the topmost bar paints over the frame's corners).
 pub(crate) fn round_top<E: Styled>(el: E, window: &Window) -> E {
-    let el = round_top_left(el, window);
-    let Some(tiling) = csd(window) else { return el };
-    if !tiling.top && !tiling.right { el.rounded_tr(ROUNDING - BORDER) } else { el }
+    let (left, right) = top_radii(window);
+    el.rounded_tl(left).rounded_tr(right)
 }
 
 /// Round `el`'s top-left corner like the window's: [`round_top`] for
 /// something along the left edge only (the settings sidebar).
 pub(crate) fn round_top_left<E: Styled>(el: E, window: &Window) -> E {
-    let Some(tiling) = csd(window) else { return el };
-    if !tiling.top && !tiling.left { el.rounded_tl(ROUNDING - BORDER) } else { el }
+    el.rounded_tl(top_radii(window).0)
+}
+
+/// How round the window's top-left and top-right corners are drawn.
+pub(super) fn top_radii(window: &Window) -> (Pixels, Pixels) {
+    let Some(tiling) = csd(window) else { return (px(0.), px(0.)) };
+    let r = |round: bool| if round { ROUNDING - BORDER } else { px(0.) };
+    (r(!tiling.top && !tiling.left), r(!tiling.top && !tiling.right))
 }
 
 /// What goatty's title bar and frame keep between frames, in any window
