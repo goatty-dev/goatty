@@ -70,7 +70,9 @@ pub(crate) use chrome::observe as observe_chrome;
 pub use chrome::requested as requested_decorations;
 pub use chrome::titlebar_options;
 pub(crate) use chrome::{Caption, caption};
-pub(crate) use chrome::{ChromeState, Chromed, secondary_window, secondary_window_options};
+pub(crate) use chrome::{
+    ChromeState, Chromed, round_top, round_top_left, secondary_caption, secondary_window_options, title_strip, window_frame,
+};
 mod sidebar;
 mod switcher;
 mod sync;

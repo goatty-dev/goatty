@@ -16,6 +16,7 @@ use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_bu
 use crate::ui::focus::{self, Ring};
 use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, radius, text};
+use crate::workspace::{Caption, title_strip};
 use gpui::Focusable;
 
 /// Narrower windows get a navigation rail instead of the sidebar.
@@ -170,7 +171,7 @@ impl SettingsWindow {
     }
 
     /// The narrow window's navigation: icons with short labels (Material 3's rail).
-    fn rail(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn rail(&self, ui: Ui, bar: Option<Caption>, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let searching = !self.search.read(cx).text().is_empty();
         let keyboard = self.nav_focus.is_focused(window) && window.last_input_was_keyboard();
         let windows = self.host_is_windows();
@@ -229,17 +230,13 @@ impl SettingsWindow {
                 cx.notify();
             })
         };
-        div()
-            .w(px(80.))
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .bg(ui.sidebar)
-            .border_r_1()
-            .border_color(ui.divider)
-            .pt(px(14.))
+        let rail =
+            div().w(px(80.)).flex_shrink_0().h_full().flex().flex_col().items_center().bg(ui.sidebar).border_r_1().border_color(ui.divider);
+        crate::workspace::round_top_left(rail, window)
+            .map(|d| match bar {
+                Some(bar) => d.child(title_strip("rail-title-bar", bar, false, window, cx)),
+                None => d.pt(px(14.)),
+            })
             .gap(px(4.))
             .child(icon_button("rail-menu", Icon::Menu, "Show the sidebar", ui, |_, _| {}).size(px(40.)).on_click(open_drawer(false)))
             .child(
@@ -279,7 +276,14 @@ impl SettingsWindow {
             )
     }
 
-    fn sidebar(&self, ui: Ui, handle: &gpui::FocusHandle, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn sidebar(
+        &self,
+        ui: Ui,
+        handle: &gpui::FocusHandle,
+        bar: Option<Caption>,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
         let keyboard = handle.is_focused(window) && window.last_input_was_keyboard();
         let (client, host, bottom): (Vec<Page>, Vec<Page>, Vec<Page>) = (
             Page::ALL.into_iter().filter(|p| !p.is_host() && !matches!(p, Page::Profile | Page::About)).collect(),
@@ -298,7 +302,8 @@ impl SettingsWindow {
                 .truncate()
                 .child(SharedString::from(t))
         };
-        div()
+        let in_drawer = handle == &self.drawer_focus;
+        let sidebar = div()
             .w(px(252.))
             .flex_shrink_0()
             .h_full()
@@ -307,7 +312,11 @@ impl SettingsWindow {
             .flex_col()
             .bg(ui.sidebar)
             .border_r_1()
-            .border_color(ui.divider)
+            .border_color(ui.divider);
+        // Where goatty draws the title bar, the sidebar runs to the top of
+        // the window and its top moves the window (#416).
+        crate::workspace::round_top_left(sidebar, window)
+            .children(bar.map(|bar| title_strip(if in_drawer { "drawer-title-bar" } else { "sidebar-title-bar" }, bar, false, window, cx)))
             .child(
                 div()
                     .flex()
@@ -315,7 +324,7 @@ impl SettingsWindow {
                     .flex_shrink_0()
                     .gap(px(16.))
                     .px(px(14.))
-                    .pt(px(20.))
+                    .pt(px(if bar.is_some() { 2. } else { 20. }))
                     .pb(px(6.))
                     .child(
                         div()
@@ -774,13 +783,15 @@ impl SettingsWindow {
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let ui = Ui::get(cx);
-        let content = self.content(ui, window, cx);
-        crate::workspace::secondary_window(self, "goatty settings", ui.bg, content, window, cx)
+        let bar = crate::workspace::secondary_caption(self, window, cx);
+        let content = self.content(ui, bar, window, cx);
+        crate::workspace::window_frame(self, content, window, cx)
     }
 }
 
 impl SettingsWindow {
-    fn content(&mut self, ui: Ui, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// The window's content; `title_bar`: goatty draws the title bar, along its top.
+    fn content(&mut self, ui: Ui, title_bar: Option<Caption>, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         // The page's own close button is only for desktops that draw no
         // window buttons at all (niri, Hyprland). On Windows the system's or
         // goatty's caption buttons are always there, the traffic lights on
@@ -851,13 +862,13 @@ impl SettingsWindow {
         let compact = f32::from(window.viewport_size().width) < RAIL_BELOW;
         let gutter = if compact { 24. } else { 40. };
         let nav = if compact {
-            self.rail(ui, window, cx).into_any_element()
+            self.rail(ui, title_bar, window, cx).into_any_element()
         } else {
-            self.sidebar(ui, &self.nav_focus, window, cx).into_any_element()
+            self.sidebar(ui, &self.nav_focus, title_bar, window, cx).into_any_element()
         };
         // The drawer: the full sidebar over the page, closed by a click beside it.
         let drawer = (compact && self.drawer).then(|| {
-            div()
+            crate::workspace::round_top(div(), window)
                 .id("drawer-scrim")
                 .absolute()
                 .inset_0()
@@ -876,11 +887,11 @@ impl SettingsWindow {
                         .w(px(280.))
                         .occlude()
                         .shadow_2xl()
-                        .child(self.sidebar(ui, &self.drawer_focus, window, cx))
+                        .child(self.sidebar(ui, &self.drawer_focus, title_bar, window, cx))
                         .on_click(|_, _, cx| cx.stop_propagation()),
                 )
         });
-        let root = div()
+        let root = crate::workspace::round_top(div(), window)
             .size_full()
             .relative()
             .flex()
@@ -912,6 +923,8 @@ impl SettingsWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    // Over the page: the window buttons, in the page's color.
+                    .children(title_bar.map(|bar| title_strip("page-title-bar", bar, true, window, cx)))
                     .child(
                         // Toasts sit over the page's corner, above the bar.
                         div()
@@ -927,7 +940,7 @@ impl SettingsWindow {
                                             .flex()
                                             .flex_col()
                                             .gap(px(28.))
-                                            .pt(px(30.))
+                                            .pt(px(if title_bar.is_some() { 12. } else { 30. }))
                                             .pb(px(48.))
                                             .child(self.header(ui, cx))
                                             .children(query.is_empty().then(|| self.shared_page_banner(ui, cx)).flatten())
