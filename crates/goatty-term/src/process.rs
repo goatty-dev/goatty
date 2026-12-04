@@ -3,7 +3,9 @@
 //! icon), `goattyd list` reports it.
 //!
 //! On Unix, the foreground process group comes from the PTY (`tcgetpgrp`), the
-//! name from `/proc` on Linux and libproc on macOS. On Windows, we walk the
+//! name and arguments from `/proc` on Linux, libproc and `KERN_PROCARGS2` on
+//! macOS, and `sysctl(kern.proc…)` on FreeBSD and NetBSD (one module per
+//! platform under `process/`). On Windows, we walk the
 //! session shell's Win32 process tree (`CreateToolhelp32Snapshot` +
 //! `QueryFullProcessImageNameW` + `NtQueryInformationProcess` with
 //! `ProcessCommandLineInformation` for coding agents under `node`/`python`)
@@ -20,70 +22,77 @@ use std::time::{Duration, Instant};
 const FIRST_CHECK: Duration = Duration::from_millis(40);
 const SECOND_CHECK: Duration = Duration::from_millis(450);
 
-/// The name to show for process `pid`, if it can be found.
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as sys;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as sys;
+#[cfg(target_os = "freebsd")]
+mod freebsd;
+#[cfg(target_os = "freebsd")]
+use freebsd as sys;
+#[cfg(target_os = "netbsd")]
+mod netbsd;
+#[cfg(target_os = "netbsd")]
+use netbsd as sys;
+
+/// Platforms without a reader (Windows has its own below; OpenBSD,
+/// DragonFly, illumos…): nothing is known.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "netbsd")))]
+mod sys {
+    use std::path::PathBuf;
+
+    #[cfg(not(windows))]
+    pub(super) fn comm(_pid: u32) -> Option<String> {
+        None
+    }
+    #[cfg(not(windows))]
+    pub(super) fn args(_pid: u32) -> Option<Vec<String>> {
+        None
+    }
+    pub(super) fn env(_pid: u32) -> Option<Vec<String>> {
+        None
+    }
+    pub(super) fn cwd(_pid: u32) -> Option<PathBuf> {
+        None
+    }
+    pub(super) fn children() -> impl Fn(u32) -> Vec<u32> {
+        |_| Vec::new()
+    }
+    pub(super) fn open_files(_pid: u32, _max: usize) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
+
+/// The name to show for process `pid`, if it can be found: the kernel's
+/// name for it and its arguments, through [`display_name`].
 pub fn process_name(pid: u32) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok();
-        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        display_name(comm.as_deref().unwrap_or("").trim_end_matches('\n'), &cmdline)
-    }
-    // macOS: the kernel's name (`proc_name`, up to 32 bytes), and the
-    // arguments (`KERN_PROCARGS2`) for a coding agent under a runtime.
-    #[cfg(target_os = "macos")]
-    {
-        let mut buf = [0u8; 64];
-        // SAFETY: `buf` is valid for writes of the size passed.
-        let n = unsafe { libc::proc_name(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
-        let cmdline = procargs(pid).map(|(args, _)| args.join("\0")).unwrap_or_default();
-        display_name(&String::from_utf8_lossy(&buf[..(n.max(0) as usize).min(buf.len())]), cmdline.as_bytes())
-    }
     #[cfg(windows)]
     {
         windows_impl::process_name(pid)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(windows))]
     {
-        let _ = pid;
-        None
+        let comm = sys::comm(pid).unwrap_or_default();
+        let cmdline = sys::args(pid).map(|a| a.join("\0")).unwrap_or_default();
+        display_name(&comm, cmdline.as_bytes())
     }
 }
 
-/// The working directory of process `pid` (`/proc/<pid>/cwd`; libproc on
-/// macOS; `None` on Windows where goatty relies on OSC 7).
+/// The working directory of process `pid` (`/proc` on Linux and NetBSD,
+/// libproc on macOS, `kern.proc.cwd` on FreeBSD; `None` on Windows where
+/// goatty relies on OSC 7).
 pub fn cwd(pid: u32) -> Option<std::path::PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: `info` is plain data valid for writes of the size passed.
-        let info = unsafe {
-            let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
-            let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
-            if libc::proc_pidinfo(pid as i32, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size) != size {
-                return None;
-            }
-            info
-        };
-        // SAFETY: vip_path is a NUL-terminated C string of MAXPATHLEN bytes.
-        let path = unsafe { std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
-        use std::os::unix::ffi::OsStrExt;
-        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
-        (!path.as_os_str().is_empty()).then(|| path.to_path_buf())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = pid;
-        None
-    }
+    sys::cwd(pid)
 }
 
 /// What a process looks like from outside, for telling which program runs
 /// and how to start it again (`goattyd`'s session resurrection, #344).
-/// Each read is a few small `/proc` files on Linux; elsewhere only what the
-/// platform offers cheaply (macOS: the name, no arguments).
+/// Each read is a few small `/proc` files on Linux, libproc and `sysctl`
+/// calls on macOS and the BSDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Process(pub u32);
 
@@ -93,109 +102,81 @@ impl Process {
         process_name(self.0)
     }
 
-    /// Its arguments, `argv[0]` first (Linux, macOS, Windows).
+    /// Its arguments, `argv[0]` first (Linux, macOS, FreeBSD, NetBSD, Windows).
     pub fn args(self) -> Option<Vec<String>> {
-        #[cfg(target_os = "linux")]
-        {
-            let raw = std::fs::read(format!("/proc/{}/cmdline", self.0)).ok()?;
-            let raw = raw.strip_suffix(&[0]).unwrap_or(&raw);
-            (!raw.is_empty()).then(|| raw.split(|&b| b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
-        }
-        #[cfg(target_os = "macos")]
-        {
-            procargs(self.0).map(|(args, _)| args).filter(|a| !a.is_empty())
-        }
         #[cfg(windows)]
-        {
-            windows_impl::read_cmdline(self.0).map(|c| split_windows_cmdline(&c)).filter(|a| !a.is_empty())
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        None
+        let args = windows_impl::read_cmdline(self.0).map(|c| split_windows_cmdline(&c));
+        #[cfg(not(windows))]
+        let args = sys::args(self.0);
+        args.filter(|a| !a.is_empty())
     }
 
-    /// One of its environment variables as it started (Linux, macOS).
+    /// One of its environment variables as it started (Linux, macOS,
+    /// FreeBSD, NetBSD; only a process of the same user).
     pub fn env(self, name: &str) -> Option<String> {
-        let find = |kv: &[u8]| {
-            let rest = kv.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?;
-            Some(String::from_utf8_lossy(rest).into_owned())
-        };
-        #[cfg(target_os = "linux")]
-        {
-            let raw = std::fs::read(format!("/proc/{}/environ", self.0)).ok()?;
-            raw.split(|&b| b == 0).find_map(find)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            procargs(self.0)?.1.iter().find_map(|kv| find(kv.as_bytes()))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = find;
-            None
-        }
+        sys::env(self.0)?.iter().find_map(|kv| Some(kv.strip_prefix(name)?.strip_prefix('=')?.to_string()))
     }
 
-    /// The process and its descendants, parents first, at most `max` (Linux only;
-    /// needs `/proc/<pid>/task/<tid>/children`).
+    /// The process and its descendants, parents first, at most `max` (Linux,
+    /// macOS, FreeBSD, NetBSD; elsewhere only the process).
     pub fn tree(self, max: usize) -> Vec<Process> {
-        #[cfg(target_os = "linux")]
-        {
-            let mut out = vec![self];
-            let mut i = 0;
-            while i < out.len() && out.len() < max {
-                let pid = out[i].0;
-                i += 1;
-                let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { continue };
-                for task in tasks.flatten() {
-                    let Ok(children) = std::fs::read_to_string(task.path().join("children")) else { continue };
-                    for c in children.split_whitespace().filter_map(|c| c.parse().ok()) {
-                        if out.len() < max && !out.contains(&Process(c)) {
-                            out.push(Process(c));
-                        }
-                    }
+        let children = sys::children();
+        let mut out = vec![self];
+        let mut i = 0;
+        while i < out.len() && out.len() < max {
+            let pid = out[i].0;
+            i += 1;
+            for c in children(pid) {
+                if out.len() < max && !out.contains(&Process(c)) {
+                    out.push(Process(c));
                 }
             }
-            out
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = max;
-            vec![self]
-        }
+        out
     }
 
-    /// The files it has open, at most `max` (Linux only).
+    /// The files (and directories) it has open, at most `max` (Linux, macOS,
+    /// FreeBSD).
     pub fn open_files(self, max: usize) -> Vec<std::path::PathBuf> {
-        #[cfg(target_os = "linux")]
-        {
-            let Ok(fds) = std::fs::read_dir(format!("/proc/{}/fd", self.0)) else { return Vec::new() };
-            fds.flatten().take(max).filter_map(|fd| std::fs::read_link(fd.path()).ok()).filter(|p| p.is_absolute()).collect()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = max;
-            Vec::new()
-        }
+        sys::open_files(self.0, max)
     }
 }
 
-/// A process's arguments and environment on macOS (`KERN_PROCARGS2`: argc,
-/// the executable's path, padding, then argv and envp, NUL-separated).
-#[cfg(target_os = "macos")]
-fn procargs(pid: u32) -> Option<(Vec<String>, Vec<String>)> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
-    let mut size: libc::size_t = 0;
-    // SAFETY: a null buffer asks for the size needed; `mib` and `size` are valid.
-    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &raw mut size, std::ptr::null_mut(), 0) } != 0 {
-        return None;
+/// Split NUL-separated strings (`/proc/<pid>/cmdline`, `kern.proc.args`):
+/// the last one ends in a NUL too, and an empty argument stays.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", test))]
+fn split_nul(raw: &[u8]) -> Vec<String> {
+    let raw = raw.strip_suffix(&[0]).unwrap_or(raw);
+    if raw.is_empty() {
+        return Vec::new();
     }
-    let mut buf = vec![0u8; size];
-    // SAFETY: `buf` is valid for writes of `size` bytes.
-    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &raw mut size, std::ptr::null_mut(), 0) } != 0 {
-        return None;
+    raw.split(|&b| b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
+}
+
+/// Read a `sysctl` by its MIB. The size is asked for first; a value that
+/// grew since (a process table) is read again with more room.
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+fn sysctl(mib: &[libc::c_int]) -> Option<Vec<u8>> {
+    let mut mib = mib.to_vec();
+    let len = mib.len() as libc::c_uint;
+    for _ in 0..4 {
+        let mut size: libc::size_t = 0;
+        // SAFETY: a null buffer asks for the size needed; `mib` and `size` are valid.
+        if unsafe { libc::sysctl(mib.as_mut_ptr(), len, std::ptr::null_mut(), &raw mut size, std::ptr::null_mut(), 0) } != 0 {
+            return None;
+        }
+        size += size / 8 + 64;
+        let mut buf = vec![0u8; size];
+        // SAFETY: `buf` is valid for writes of `size` bytes.
+        if unsafe { libc::sysctl(mib.as_mut_ptr(), len, buf.as_mut_ptr().cast(), &raw mut size, std::ptr::null_mut(), 0) } == 0 {
+            buf.truncate(size);
+            return Some(buf);
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOMEM) {
+            return None;
+        }
     }
-    buf.truncate(size);
-    parse_procargs(&buf)
+    None
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -667,6 +648,45 @@ mod tests {
         assert_eq!(args, ["claude", "--resume", "abc"]);
         assert_eq!(env, ["HOME=/Users/me", "CLAUDE_CONFIG_DIR=/c"]);
         assert_eq!(parse_procargs(&[1, 0]), None);
+    }
+
+    #[test]
+    fn nul_separated() {
+        assert_eq!(split_nul(b"vim\0\0file.rs\0"), ["vim", "", "file.rs"]);
+        assert_eq!(split_nul(b"a\0b"), ["a", "b"]);
+        assert!(split_nul(b"").is_empty());
+        assert!(split_nul(b"\0").is_empty());
+    }
+
+    /// The test process itself: its name, arguments, environment, cwd, a
+    /// child, and a file it holds open.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+    #[test]
+    fn reads_a_live_process() {
+        let me = Process(std::process::id());
+        assert!(me.name().is_some_and(|n| !n.is_empty()));
+        let exe = std::env::current_exe().unwrap();
+        let args = me.args().unwrap();
+        assert!(exe.ends_with(std::path::Path::new(&args[0]).file_name().unwrap()), "{args:?}");
+        assert_eq!(me.env("PATH"), std::env::var("PATH").ok());
+        #[cfg(not(target_os = "netbsd"))]
+        assert_eq!(cwd(me.0).map(|p| p.canonicalize().unwrap()), Some(std::env::current_dir().unwrap().canonicalize().unwrap()));
+
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let tree = me.tree(4096);
+        child.kill().ok();
+        child.wait().ok();
+        assert!(tree.contains(&Process(child.id())), "{tree:?}");
+
+        #[cfg(not(target_os = "netbsd"))]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("held"), b"x").unwrap();
+            let path = dir.path().join("held").canonicalize().unwrap();
+            let _held = std::fs::File::open(&path).unwrap();
+            let open: Vec<_> = me.open_files(4096).into_iter().filter_map(|p| p.canonicalize().ok()).collect();
+            assert!(open.contains(&path), "{open:?}");
+        }
     }
 
     #[test]
