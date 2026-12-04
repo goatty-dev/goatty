@@ -137,17 +137,26 @@ fn remote_command_failed(exit: Option<i32>) -> bool {
     exit.is_some_and(|code| code != 0 && code != 255)
 }
 
+/// goattyds installed system-wide on a Mac that a non-interactive SSH
+/// session doesn't have in `PATH` (sshd gives it only `/usr/bin:/bin:…`):
+/// Homebrew's links (Apple silicon, Intel) and goatty.app dragged from the
+/// disk image. Checked last.
+pub const MACOS_CANDIDATES: [&str; 3] =
+    ["/opt/homebrew/bin/goattyd", "/usr/local/bin/goattyd", "/Applications/goatty.app/Contents/MacOS/goattyd"];
+
 /// Shell snippet run on the remote host: use this build's installed
 /// goattyd, else an older goatty-installed one (`$HOME/{BIN_DIR}/goattyd`),
 /// else one in `PATH`, `~/.local/bin` or `~/.cargo/bin` (non-interactive SSH
-/// often lacks those in PATH). Plain POSIX sh, since the user's login shell
-/// may be fish.
+/// often lacks those in PATH), else a Mac's system-wide one
+/// ([`MACOS_CANDIDATES`]). Plain POSIX sh, since the user's login shell may
+/// be fish.
 pub(crate) fn proxy_script(remote_daemon: Option<&str>) -> String {
     let candidates = match remote_daemon {
         Some(p) => sh_quote(p),
         None => format!(
-            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\"",
-            binary_name()
+            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\" {}",
+            binary_name(),
+            MACOS_CANDIDATES.join(" ")
         ),
     };
     format!(
@@ -167,19 +176,35 @@ pub struct Platform {
 
 impl Platform {
     /// The goattyd build for this platform (`x86_64-linux`,
-    /// `x86_64-windows`), if goatty has one.
+    /// `aarch64-macos`, `x86_64-windows`), if goatty has one.
     pub fn target(&self) -> Option<&'static str> {
-        let windows = self.is_windows();
-        if !windows && !self.os.eq_ignore_ascii_case("linux") {
+        let os = if self.is_windows() {
+            "windows"
+        } else if self.os.eq_ignore_ascii_case("linux") {
+            "linux"
+        } else if self.is_macos() {
+            "macos"
+        } else {
             return None;
-        }
-        match (self.arch.to_ascii_lowercase().as_str(), windows) {
-            ("x86_64" | "amd64", false) => Some("x86_64-linux"),
-            ("aarch64" | "arm64", false) => Some("aarch64-linux"),
-            ("x86_64" | "amd64", true) => Some("x86_64-windows"),
-            ("aarch64" | "arm64", true) => Some("aarch64-windows"),
-            _ => None,
-        }
+        };
+        let arch = match self.arch.to_ascii_lowercase().as_str() {
+            "x86_64" | "amd64" => "x86_64",
+            "aarch64" | "arm64" => "aarch64",
+            _ => return None,
+        };
+        Some(match (arch, os) {
+            ("x86_64", "linux") => "x86_64-linux",
+            ("aarch64", "linux") => "aarch64-linux",
+            ("x86_64", "macos") => "x86_64-macos",
+            ("aarch64", "macos") => "aarch64-macos",
+            ("x86_64", _) => "x86_64-windows",
+            _ => "aarch64-windows",
+        })
+    }
+
+    /// macOS, as its `uname -s` says (`Darwin`).
+    pub fn is_macos(&self) -> bool {
+        self.os.eq_ignore_ascii_case("darwin")
     }
 
     /// Windows, as the Windows probe reports it, or as Git Bash, MSYS2 and
@@ -298,18 +323,24 @@ case "$v" in "goattyd {version}"*) ;; *) echo "unexpected goattyd version: $v" >
 mv -f "$t" "$d/$n"
 echo "installed $d/$n"
 if [ -L "$d/goattyd" ] || [ ! -e "$d/goattyd" ]; then ln -sf "$n" "$d/.goattyd.$$" && mv -f "$d/.goattyd.$$" "$d/goattyd"; fi
-if [ -e /proc/self/exe ]; then
-  pd=$(cd "$d" && pwd -P)
-  for f in "$d"/goattyd-*; do
-    b=${{f##*/}}
-    [ -f "$f" ] && [ "$b" != "$n" ] || continue
-    keep=
+pd=$(cd "$d" && pwd -P)
+running() {{
+  if [ -e /proc/self/exe ]; then
     for e in /proc/[0-9]*/exe; do
-      [ "$(readlink "$e" 2>/dev/null)" = "$pd/$b" ] && {{ keep=1; break; }}
+      [ "$(readlink "$e" 2>/dev/null)" = "$pd/$1" ] && return 0
     done
-    [ -n "$keep" ] || {{ rm -f "$f" && echo "removed $f"; }} || :
-  done
-fi
+    return 1
+  fi
+  # No /proc (macOS, BSD): lsof names the processes running it. Any output,
+  # an error or a missing lsof included, keeps the file.
+  o=$(lsof -t -- "$pd/$1" 2>&1) || :
+  [ -n "$o" ]
+}}
+for f in "$d"/goattyd-*; do
+  b=${{f##*/}}
+  [ -f "$f" ] && [ "$b" != "$n" ] || continue
+  running "$b" || {{ rm -f "$f" && echo "removed $f"; }} || :
+done
 "#
     )
 }
@@ -320,8 +351,8 @@ fi
 /// `goattyd` works in the host's managed zsh (which has that folder on
 /// `PATH`). A `goattyd` there that isn't a symlink is left alone.
 /// Afterwards, older `goattyd-*` builds in [`BIN_DIR`] are deleted unless a
-/// running process uses them (found through `/proc`; hosts without it keep
-/// everything).
+/// running process uses them (found through `/proc`, or `lsof` on hosts
+/// without it, such as macOS; when neither can tell, they're kept).
 ///
 /// On a Windows host ([`SshTarget::is_windows`], or a `.exe` to upload) it
 /// goes to [`WINDOWS_BIN_DIR`] as [`windows_binary_name`], with the same
@@ -581,7 +612,9 @@ mod tests {
         assert_eq!(t("Linux", "x86_64"), Some("x86_64-linux"));
         assert_eq!(t("Linux", "arm64"), Some("aarch64-linux"));
         assert_eq!(t("Linux", "armv7l"), None);
-        assert_eq!(t("Darwin", "arm64"), None);
+        assert_eq!(t("Darwin", "arm64"), Some("aarch64-macos"));
+        assert_eq!(t("Darwin", "x86_64"), Some("x86_64-macos"));
+        assert_eq!(t("Darwin", "Power Macintosh"), None);
         assert_eq!(t("Windows", "AMD64"), Some("x86_64-windows"));
         assert_eq!(t("Windows", "ARM64"), Some("aarch64-windows"));
         assert_eq!(t("MINGW64_NT-10.0-19045", "x86_64"), Some("x86_64-windows"));
@@ -702,6 +735,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn proxy_script_reports_a_missing_daemon() {
+        if MACOS_CANDIDATES.iter().any(|p| Path::new(p).exists()) {
+            eprintln!("skipped: this computer has a goattyd the script finds anyway");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let sysbin = dir.path().join("sysbin");
@@ -788,6 +825,29 @@ mod tests {
         std::fs::write(bin.join("goattyd"), "mine").unwrap();
         run_install(dir.path());
         assert_eq!(std::fs::read_to_string(bin.join("goattyd")).unwrap(), "mine");
+    }
+
+    /// Older builds go unless a process runs them: through `/proc` on Linux,
+    /// `lsof` on macOS.
+    #[cfg(unix)]
+    #[test]
+    fn install_removes_older_builds_nobody_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(BIN_DIR);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("goattyd-0.0.1-p1"), "old").unwrap();
+        let running = bin.join("goattyd-0.0.2-p1");
+        // Copied by a child process: a write fd held here could leak into a
+        // concurrent test's fork and make running it fail (ETXTBSY).
+        assert!(std::process::Command::new("cp").arg(find_tool("sleep")).arg(&running).status().unwrap().success());
+        // `spawn` returns once the program was executed, so it shows as running.
+        let mut sleeper = std::process::Command::new(&running).arg("30").spawn().unwrap();
+        run_install(dir.path());
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert!(!bin.join("goattyd-0.0.1-p1").exists(), "an unused old build stays");
+        assert!(running.exists(), "a running old build was removed");
+        assert!(bin.join(binary_name()).is_file());
     }
 
     #[cfg(unix)]

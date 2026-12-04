@@ -39,7 +39,7 @@
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="goatty">
-          <!-- Static goattyds that goatty uploads to Linux hosts over SSH
+          <!-- The goattyds that goatty uploads to Linux and macOS hosts over SSH
                (goatty_client::remote::find_bundled). -->
           <Directory Id="RemoteDir" Name="remote" />
           <!-- Microsoft's ConPTY (scripts/fetch-conpty.ps1, #356): conpty.dll
@@ -72,6 +72,8 @@
       <RegistryValue Root="HKCU" Key="Software\goatty" Name="Remote" Type="integer" Value="1" KeyPath="yes" />
       <File Id="goattyd_x86_64_linux" Source="$(Source)\remote\goattyd-x86_64-linux" />
       <File Id="goattyd_aarch64_linux" Source="$(Source)\remote\goattyd-aarch64-linux" />
+      <File Id="goattyd_x86_64_macos" Source="$(Source)\remote\goattyd-x86_64-macos" />
+      <File Id="goattyd_aarch64_macos" Source="$(Source)\remote\goattyd-aarch64-macos" />
       <RemoveFolder Id="RemoveRemoteDir" On="uninstall" />
     </Component>
 

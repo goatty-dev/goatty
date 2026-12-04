@@ -92,7 +92,7 @@ Expand-Archive $zip.FullName $portable -Force
 $pdir = Join-Path $portable "goatty-$version-x86_64-windows"
 Check-Version (Join-Path $pdir "goatty.exe") goatty
 Check-Version (Join-Path $pdir "goattyd.exe") goattyd
-foreach ($r in "goattyd-x86_64-linux", "goattyd-aarch64-linux") {
+foreach ($r in "goattyd-x86_64-linux", "goattyd-aarch64-linux", "goattyd-x86_64-macos", "goattyd-aarch64-macos") {
     if (-not (Test-Path (Join-Path $pdir "remote\$r"))) { throw "the archive has no remote\$r" }
 }
 Check-ConPty $pdir
@@ -114,7 +114,7 @@ Write-Output "installed: $products"
 Step "installed files"
 Check-Version (Join-Path $dir "goatty.exe") goatty
 Check-Version (Join-Path $dir "goattyd.exe") goattyd
-foreach ($r in "goattyd-x86_64-linux", "goattyd-aarch64-linux") {
+foreach ($r in "goattyd-x86_64-linux", "goattyd-aarch64-linux", "goattyd-x86_64-macos", "goattyd-aarch64-macos") {
     if (-not (Test-Path (Join-Path $dir "remote\$r"))) { throw "no remote\$r installed" }
 }
 Check-ConPty $dir

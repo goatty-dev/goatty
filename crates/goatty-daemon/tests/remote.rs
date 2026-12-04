@@ -44,6 +44,15 @@ impl Host {
                 .unwrap_or_else(|()| panic!("{tool} not found in PATH or /usr/bin:/bin"));
             std::os::unix::fs::symlink(src, dir.path().join("sysbin").join(tool)).unwrap();
         }
+        // What the install script uses when it has them: the `goattyd` link,
+        // and finding running builds where there's no /proc (macOS).
+        for tool in ["ln", "lsof"] {
+            if let Ok(src) = which(tool).or_else(|()| {
+                ["/usr/bin", "/bin", "/usr/sbin"].into_iter().map(|d| Path::new(d).join(tool)).find(|p| p.is_file()).ok_or(())
+            }) {
+                std::os::unix::fs::symlink(src, dir.path().join("sysbin").join(tool)).unwrap();
+            }
+        }
         let ssh = dir.path().join("bin/ssh");
         let p = dir.path().display();
         let script = format!(
@@ -117,18 +126,22 @@ impl Collect {
     }
 }
 
-// The fake host is this machine, and goatty installs goattyd only on Linux
-// hosts so far.
-#[cfg(target_os = "linux")]
+// The fake host is this machine: a Linux or macOS host, whichever runs the
+// test.
 #[test]
 fn ssh_host_without_goattyd_gets_it_installed() {
+    if remote::MACOS_CANDIDATES.iter().any(|p| Path::new(p).exists()) {
+        eprintln!("skipped: this computer has a goattyd that the connect script finds");
+        return;
+    }
     let host = Host::new();
     let endpoint = Endpoint::Ssh(host.target());
 
     let err = Connection::open(endpoint.clone(), "test").err().expect("no goattyd yet");
     let Some(RemoteProblem::NotInstalled { host: name, platform }) = err.downcast_ref::<RemoteProblem>() else { panic!("{err:#}") };
     assert_eq!(name, "fakehost");
-    assert_eq!(platform.os, "Linux");
+    let here = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    assert_eq!(platform.target(), Some(here.as_str()), "{platform}");
 
     remote::install(&host.target(), Path::new(env!("CARGO_BIN_EXE_goattyd"))).unwrap();
     assert!(host.installed().is_file());
