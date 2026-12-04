@@ -122,9 +122,58 @@ jobs:
           path: out/goattyd-${{ matrix.name }}
           if-no-files-found: error
 
+  # goattyd for remote Macs, one per CPU: what goatty on Linux and Windows
+  # uploads to a Mac without goattyd (#227). Signed ad hoc, which Apple silicon
+  # needs and which is enough there: a file copied over SSH carries no
+  # quarantine attribute, so Gatekeeper never looks at it. goatty.app and the
+  # goattyd-<arch>-macos release assets come from the macos job, Developer ID
+  # signed (scripts/package-macos.sh).
+  remote-goattyd-macos:
+    name: goattyd ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, name: aarch64-macos }
+          - { target: x86_64-apple-darwin, name: x86_64-macos }
+    env:
+      # goatty.app's LSMinimumSystemVersion.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dist-${{ matrix.target }}
+      - run: cargo build --profile dist --locked -p goatty-daemon --target ${{ matrix.target }}
+      - name: Sign ad hoc
+        run: |
+          set -x
+          f=target/${{ matrix.target }}/dist/goattyd
+          codesign --force --sign - "$f"
+          codesign --verify --strict "$f"
+          lipo -archs "$f"
+          mkdir -p out && cp "$f" "out/goattyd-${{ matrix.name }}"
+          # The runner is Apple silicon: the Intel build runs only under Rosetta.
+          if [ "${{ matrix.name }}" = aarch64-macos ] || arch -x86_64 /usr/bin/true 2>/dev/null; then
+            "out/goattyd-${{ matrix.name }}" --version
+          fi
+      # Not goattyd-*: publish takes the Developer ID signed goattyd-<arch>-macos
+      # from the macos job.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: remote-goattyd-${{ matrix.name }}
+          path: out/goattyd-${{ matrix.name }}
+          if-no-files-found: error
+
   linux:
     name: linux x86_64 packages
-    needs: [plan, remote-goattyd]
+    needs: [plan, remote-goattyd, remote-goattyd-macos]
     # The oldest supported runner: the binaries need this glibc (2.35) or newer.
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -150,6 +199,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: goattyd-*
+          path: remote
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: remote-goattyd-*
           path: remote
           merge-multiple: true
       - run: chmod 755 remote/goattyd-*
@@ -202,6 +256,8 @@ jobs:
           goattyd --version
           ls -l /usr/lib/goatty/remote/
           /usr/lib/goatty/remote/goattyd-x86_64-linux --version
+          test -x /usr/lib/goatty/remote/goattyd-aarch64-macos
+          test -x /usr/lib/goatty/remote/goattyd-x86_64-macos
           test -f /usr/share/applications/dev.goatty.goatty.desktop
           test -f /usr/share/icons/hicolor/scalable/apps/goatty.svg
           goatty completions zsh >/dev/null
@@ -236,16 +292,18 @@ jobs:
           goatty --version
           goattyd --version
           /usr/lib/goatty/remote/goattyd-x86_64-linux --version
+          test -x /usr/lib/goatty/remote/goattyd-aarch64-macos
           test -f /usr/share/applications/dev.goatty.goatty.desktop
           test -f /usr/share/zsh/site-functions/_goatty
 
   # goatty.exe and goattyd.exe, packaged as a per-user MSI
   # (packaging/windows/goatty.wxs) and a portable .zip, both with the static
-  # Linux goattyds for remote hosts; plus goattyd-x86_64-windows.exe for
-  # remote Windows hosts (scripts/package-windows.ps1).
+  # Linux goattyds and the macOS goattyds for remote hosts; plus
+  # goattyd-x86_64-windows.exe for remote Windows hosts
+  # (scripts/package-windows.ps1).
   windows:
     name: windows x86_64 packages
-    needs: [plan, remote-goattyd]
+    needs: [plan, remote-goattyd, remote-goattyd-macos]
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -278,6 +336,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: goattyd-*-linux
+          path: remote
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: remote-goattyd-*
           path: remote
           merge-multiple: true
       - name: Install WiX
@@ -325,7 +388,8 @@ jobs:
       - run: scripts/test-windows-install.ps1 -Packages packages -UpgradeTest upgrade-test
 
   # goatty.app for Apple silicon and Intel in one bundle, as a .dmg and a
-  # .zip, plus goattyd-<arch>-macos for remote Macs (scripts/package-macos.sh).
+  # .zip, plus goattyd-<arch>-macos for Macs on their own; the app carries
+  # those and the static Linux goattyds for remote hosts (scripts/package-macos.sh).
   # Signed with a Developer ID and notarized when the repository secrets are
   # set (docs/releasing.md, "macOS signing"); ad-hoc signed otherwise.
   macos:
@@ -442,6 +506,11 @@ jobs:
           "$app/Contents/MacOS/goatty" completions zsh >/dev/null
           test -x "$app/Contents/Resources/remote/goattyd-x86_64-linux"
           test -x "$app/Contents/Resources/remote/goattyd-aarch64-linux"
+          for a in aarch64 x86_64; do
+            codesign --verify --strict "$app/Contents/Resources/remote/goattyd-$a-macos"
+          done
+          case $(uname -m) in arm64) a=aarch64 ;; *) a=x86_64 ;; esac
+          "$app/Contents/Resources/remote/goattyd-$a-macos" --version
           test -f "$app/Contents/Resources/goatty.icns"
           plutil -lint "$app/Contents/Info.plist"
           if [ "$NOTARIZED" = true ]; then
@@ -468,7 +537,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [plan, remote-goattyd, linux, test-packages, test-aur, windows, test-windows, macos, test-macos]
+    needs: [plan, remote-goattyd, remote-goattyd-macos, linux, test-packages, test-aur, windows, test-windows, macos, test-macos]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -481,7 +550,8 @@ jobs:
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
       MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
     steps:
-      # Not windows-upgrade-test: that's only for test-windows.
+      # Not windows-upgrade-test: that's only for test-windows, nor
+      # remote-goattyd-*: the macos job's goattyd-<arch>-macos are signed.
       - uses: actions/download-artifact@v8
         with:
           pattern: goattyd-*
@@ -535,7 +605,7 @@ jobs:
               echo "This macOS build isn't notarized by Apple yet: if macOS says goatty can't be opened, run \`xattr -dr com.apple.quarantine /Applications/goatty.app\` once."
               echo
             fi
-            echo "\`goattyd-<arch>-linux\` and \`goattyd-x86_64-windows.exe\` are the daemons goatty installs on remote hosts over SSH; \`goattyd-<arch>-macos\` is goattyd on its own for a Mac. Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
+            echo "\`goattyd-<arch>-linux\`, \`goattyd-<arch>-macos\` and \`goattyd-x86_64-windows.exe\` are the daemons goatty installs on remote hosts over SSH (every package carries the Linux and macOS ones); they also run on their own. Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
             echo
             gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body
           } >"$RUNNER_TEMP/notes.md"

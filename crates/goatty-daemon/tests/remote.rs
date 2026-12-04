@@ -38,11 +38,19 @@ impl Host {
         for d in ["home", "run", "bin", "sysbin"] {
             std::fs::create_dir(dir.path().join(d)).unwrap();
         }
-        for tool in ["sh", "uname", "mkdir", "cat", "wc", "chmod", "mv", "readlink", "rm"] {
-            let src = which(tool)
-                .or_else(|()| ["/usr/bin", "/bin"].into_iter().map(|d| Path::new(d).join(tool)).find(|p| p.is_file()).ok_or(()))
-                .unwrap_or_else(|()| panic!("{tool} not found in PATH or /usr/bin:/bin"));
+        let find = |tool: &str| {
+            which(tool).or_else(|()| {
+                ["/usr/bin", "/bin", "/usr/sbin"].into_iter().map(|d| Path::new(d).join(tool)).find(|p| p.is_file()).ok_or(())
+            })
+        };
+        for tool in ["sh", "uname", "mkdir", "cat", "wc", "chmod", "mv", "readlink", "rm", "ln"] {
+            let src = find(tool).unwrap_or_else(|()| panic!("{tool} not found in PATH or /usr/bin:/bin:/usr/sbin"));
             std::os::unix::fs::symlink(src, dir.path().join("sysbin").join(tool)).unwrap();
+        }
+        // What install uses to find builds still running where there's no
+        // /proc (macOS); a host may lack it.
+        if let Ok(src) = find("lsof") {
+            std::os::unix::fs::symlink(src, dir.path().join("sysbin/lsof")).unwrap();
         }
         let ssh = dir.path().join("bin/ssh");
         let p = dir.path().display();
@@ -117,9 +125,7 @@ impl Collect {
     }
 }
 
-// The fake host is this machine, and goatty installs goattyd only on Linux
-// hosts so far.
-#[cfg(target_os = "linux")]
+// The fake host is this machine: a Linux or macOS host, whichever runs the test.
 #[test]
 fn ssh_host_without_goattyd_gets_it_installed() {
     let host = Host::new();
@@ -128,7 +134,8 @@ fn ssh_host_without_goattyd_gets_it_installed() {
     let err = Connection::open(endpoint.clone(), "test").err().expect("no goattyd yet");
     let Some(RemoteProblem::NotInstalled { host: name, platform }) = err.downcast_ref::<RemoteProblem>() else { panic!("{err:#}") };
     assert_eq!(name, "fakehost");
-    assert_eq!(platform.os, "Linux");
+    let here = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    assert_eq!(platform.target(), Some(here.as_str()), "{platform}");
 
     remote::install(&host.target(), Path::new(env!("CARGO_BIN_EXE_goattyd"))).unwrap();
     assert!(host.installed().is_file());
@@ -153,6 +160,55 @@ fn ssh_host_without_goattyd_gets_it_installed() {
     }
     // Nothing to stop is fine for `stop --force` (the update path runs it blindly).
     remote::stop_daemon(&host.target()).unwrap();
+}
+
+/// A goattyd that `goattyd proxy` started over SSH outlives the SSH
+/// session (#227): when it ends, the session's processes are hung up and
+/// killed (sshd, logind without lingering on Linux, the end of an SSH login
+/// on macOS), but goattyd started itself in a session of its own.
+#[test]
+fn a_daemon_started_over_ssh_outlives_the_session() {
+    use std::os::unix::process::CommandExt;
+    let host = Host::new();
+    remote::install(&host.target(), Path::new(env!("CARGO_BIN_EXE_goattyd"))).unwrap();
+    let mut ssh = Command::new(host.dir.path().join("bin/ssh"));
+    ssh.args(["fakehost", &format!("{} proxy", host.installed().display())])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe. The "SSH session": the remote
+    // command and whatever it starts that doesn't leave.
+    unsafe {
+        ssh.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut ssh = ssh.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(host.sock()).is_err() {
+        assert!(Instant::now() < deadline, "the proxy started no daemon");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A shell session in that daemon, to find again afterwards.
+    let conn = Connection::open(Endpoint::Ssh(host.target()), "test").unwrap();
+    let sink = Arc::new(Collect::default());
+    let id = conn.create(SIZE, None, sink.clone()).unwrap();
+    conn.input(id, b"echo alive-$((40+2))\r");
+    sink.wait_for("alive-42");
+    drop(conn);
+
+    let session = libc::pid_t::try_from(ssh.id()).unwrap();
+    // SAFETY: signals to the process group setsid made above, nothing else.
+    unsafe {
+        libc::kill(-session, libc::SIGHUP);
+        libc::kill(-session, libc::SIGKILL);
+    }
+    let _ = ssh.wait();
+    std::thread::sleep(Duration::from_millis(200));
+    let conn = Connection::open(Endpoint::Ssh(host.target()), "test").expect("the daemon outlived the SSH session");
+    let ids: Vec<_> = conn.list_sessions().unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, [id]);
 }
 
 #[test]

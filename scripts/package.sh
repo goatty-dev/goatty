@@ -3,7 +3,8 @@
 # (install.sh into ~/.local) and, with nfpm on PATH, .deb, .rpm and Arch
 # packages (packaging/nfpm.yaml). release.yml runs this; locally:
 #   cargo build --profile dist --locked -p goatty-app -p goatty-daemon
-#   # static goattyds for remote hosts in remote/goattyd-<arch>-linux (see release.yml)
+#   # goattyds for remote hosts in remote/: static goattyd-<arch>-linux, and
+#   # goattyd-<arch>-macos built on a Mac (see release.yml)
 #   scripts/package.sh
 set -euo pipefail
 
@@ -28,6 +29,18 @@ remotes=(remote/goattyd-*-linux)
 for r in "${remotes[@]}"; do
     file "$r" | grep -Eq 'static(ally|-pie) linked' || { echo "$r isn't statically linked" >&2; exit 1; }
 done
+# goattyds for remote Macs: only a Mac builds them, so a local package may
+# go without (this goatty then can't install goattyd on Macs).
+macs=()
+for a in aarch64 x86_64; do
+    r=remote/goattyd-$a-macos
+    if [ -f "$r" ]; then
+        file "$r" | grep -q 'Mach-O 64-bit' || { echo "$r isn't a macOS program" >&2; exit 1; }
+        macs+=("$r")
+    else
+        echo "no $r: this package can't install goattyd on Macs with that CPU" >&2
+    fi
+done
 
 mkdir -p "$out" "$bin/completions"
 for b in goatty goattyd; do
@@ -45,7 +58,7 @@ mkdir -p "$stage/$name/remote" "$stage/$name/completions"
 install -m 755 "$bin/goatty" "$bin/goattyd" scripts/install.sh "$stage/$name/"
 install -m 644 README.md LICENSE-MIT LICENSE-APACHE crates/goatty-app/assets/brand/goatty.svg \
     packaging/linux/dev.goatty.goatty.desktop "$stage/$name/"
-install -m 755 "${remotes[@]}" "$stage/$name/remote/"
+install -m 755 "${remotes[@]}" ${macs[@]+"${macs[@]}"} "$stage/$name/remote/"
 install -m 644 "$bin"/completions/* "$stage/$name/completions/"
 tar -C "$stage" -czf "$out/$name.tar.gz" --owner=0 --group=0 "$name"
 echo "$out/$name.tar.gz"
