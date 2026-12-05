@@ -189,7 +189,7 @@ After an install, the first connection brings this computer's shell setup along 
 
 - The goattyds for Macs are built on a Mac (`remote-goattyd-macos` in `release.yml`) and signed ad hoc, which Apple silicon requires and which is enough: a file that arrives over SSH has no quarantine attribute, so Gatekeeper never assesses it. `goatty.app` carries Developer ID signed copies (notarization checks every program in the bundle).
 - Without `/proc`, the install finds old builds still running with `lsof` (always there on macOS: `/usr/sbin` is on the non-interactive SSH `PATH`).
-- Non-interactive SSH on macOS has `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, so the connect script also looks in Homebrew's `bin` directories, where the cask links `goattyd`.
+- Non-interactive SSH on macOS has `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, so the connect script also looks in Homebrew's `bin` directories, where the cask links `goattyd`, and in `/Applications/goatty.app` for an app dragged from the disk image (`remote::MACOS_CANDIDATES`).
 - The daemon `goattyd proxy` starts calls `setsid` like everywhere, so it outlives the SSH session (`tests/remote.rs::a_daemon_started_over_ssh_outlives_the_session`). macOS has no logind and no lingering to set up. A reboot still ends the sessions, as on Linux. The launchd agent (§5b) lives in the `gui/$UID` domain, which exists only while the user is logged in at the Mac; without it, clients start the detached daemon even when the agent is installed.
 - The socket is `~/Library/Caches/goatty/goattyd.sock` (no `XDG_RUNTIME_DIR` over SSH), the same one goatty.app's daemon uses, so SSH clients and a GUI on that Mac share sessions.
 

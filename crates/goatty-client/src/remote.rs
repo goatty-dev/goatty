@@ -137,19 +137,26 @@ fn remote_command_failed(exit: Option<i32>) -> bool {
     exit.is_some_and(|code| code != 0 && code != 255)
 }
 
+/// goattyds installed system-wide on a Mac that a non-interactive SSH
+/// session doesn't have in `PATH` (there it is only
+/// `/usr/bin:/bin:/usr/sbin:/sbin`): Homebrew's links (Apple silicon, Intel)
+/// and goatty.app dragged from the disk image without linking anything.
+pub const MACOS_CANDIDATES: [&str; 3] =
+    ["/opt/homebrew/bin/goattyd", "/usr/local/bin/goattyd", "/Applications/goatty.app/Contents/MacOS/goattyd"];
+
 /// Shell snippet run on the remote host: use this build's installed
 /// goattyd, else an older goatty-installed one (`$HOME/{BIN_DIR}/goattyd`),
-/// else one in `PATH`, `~/.local/bin`, `~/.cargo/bin` or Homebrew's bin
-/// directories (non-interactive SSH often lacks those in PATH; on macOS it
-/// is only `/usr/bin:/bin:/usr/sbin:/sbin`). Plain POSIX sh, since the
-/// user's login shell may be fish.
+/// else one in `PATH`, `~/.local/bin` or `~/.cargo/bin` (non-interactive SSH
+/// often lacks those in PATH), else a Mac's system-wide one
+/// ([`MACOS_CANDIDATES`]). Plain POSIX sh, since the user's login shell may
+/// be fish.
 pub(crate) fn proxy_script(remote_daemon: Option<&str>) -> String {
     let candidates = match remote_daemon {
         Some(p) => sh_quote(p),
         None => format!(
-            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\" \
-             /opt/homebrew/bin/goattyd /usr/local/bin/goattyd",
-            binary_name()
+            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\" {}",
+            binary_name(),
+            MACOS_CANDIDATES.join(" ")
         ),
     };
     format!(
@@ -742,6 +749,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn proxy_script_reports_a_missing_daemon() {
+        if MACOS_CANDIDATES.iter().any(|p| Path::new(p).exists()) {
+            eprintln!("skipped: this computer has a goattyd the script finds anyway");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let sysbin = dir.path().join("sysbin");

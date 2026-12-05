@@ -27,7 +27,7 @@ depends=(
 optdepends=('zsh: the managed shell (without it goatty starts your login shell)')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
-# Already stripped (the dist profile); the static remote goattyds must stay as built.
+# Already stripped (the dist profile); the remote goattyds (static Linux, signed macOS) must stay as built.
 options=('!strip' '!debug')
 source=("https://github.com/goatty-dev/goatty/releases/download/v$pkgver/$_pkgname-$pkgver-x86_64-linux.tar.gz")
 sha256sums=('SKIP')

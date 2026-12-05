@@ -25,7 +25,8 @@ contents:
   - src: target/dist/goattyd
     dst: /usr/bin/goattyd
     file_info: { mode: 0755 }
-  # Static goattyds that goatty uploads to remote hosts; it looks for them in
+  # The goattyds that goatty uploads to remote hosts (static Linux ones, and
+  # goattyd-<arch>-macos for Macs); it looks for them in
   # ../lib/goatty/remote next to its binary (goatty_client::remote::find_bundled).
   - src: remote/goattyd-*
     dst: /usr/lib/goatty/remote/
