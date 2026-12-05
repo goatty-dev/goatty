@@ -4,8 +4,8 @@
 //!
 //! On Unix, the foreground process group comes from the PTY (`tcgetpgrp`), the
 //! name and arguments from `/proc` on Linux, libproc and `KERN_PROCARGS2` on
-//! macOS, and `sysctl(kern.proc…)` on FreeBSD and NetBSD (one module per
-//! platform under `process/`). On Windows, we walk the
+//! macOS, and `sysctl(kern.proc…)` on FreeBSD, NetBSD, OpenBSD and DragonFly
+//! (one module per platform under `process/`). On Windows, we walk the
 //! session shell's Win32 process tree (`CreateToolhelp32Snapshot` +
 //! `QueryFullProcessImageNameW` + `NtQueryInformationProcess` with
 //! `ProcessCommandLineInformation` for coding agents under `node`/`python`)
@@ -38,10 +38,25 @@ use freebsd as sys;
 mod netbsd;
 #[cfg(target_os = "netbsd")]
 use netbsd as sys;
+#[cfg(target_os = "openbsd")]
+mod openbsd;
+#[cfg(target_os = "openbsd")]
+use openbsd as sys;
+#[cfg(target_os = "dragonfly")]
+mod dragonfly;
+#[cfg(target_os = "dragonfly")]
+use dragonfly as sys;
 
-/// Platforms without a reader (Windows has its own below; OpenBSD,
-/// DragonFly, illumos…): nothing is known.
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "netbsd")))]
+/// Platforms without a reader (Windows has its own below; illumos…):
+/// nothing is known.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+)))]
 mod sys {
     use std::path::PathBuf;
 
@@ -82,9 +97,9 @@ pub fn process_name(pid: u32) -> Option<String> {
     }
 }
 
-/// The working directory of process `pid` (`/proc` on Linux and NetBSD,
-/// libproc on macOS, `kern.proc.cwd` on FreeBSD; `None` on Windows where
-/// goatty relies on OSC 7).
+/// The working directory of process `pid` (`/proc` on Linux, libproc on
+/// macOS, `kern.proc.cwd` or `kern.proc_cwd` on the BSDs; `None` on Windows
+/// where goatty relies on OSC 7).
 pub fn cwd(pid: u32) -> Option<std::path::PathBuf> {
     sys::cwd(pid)
 }
@@ -102,7 +117,7 @@ impl Process {
         process_name(self.0)
     }
 
-    /// Its arguments, `argv[0]` first (Linux, macOS, FreeBSD, NetBSD, Windows).
+    /// Its arguments, `argv[0]` first (Linux, macOS, the BSDs, Windows).
     pub fn args(self) -> Option<Vec<String>> {
         #[cfg(windows)]
         let args = windows_impl::read_cmdline(self.0).map(|c| split_windows_cmdline(&c));
@@ -112,7 +127,7 @@ impl Process {
     }
 
     /// One of its environment variables as it started (Linux, macOS,
-    /// FreeBSD, NetBSD; only a process of the same user).
+    /// FreeBSD, NetBSD, OpenBSD; only a process of the same user).
     pub fn env(self, name: &str) -> Option<String> {
         sys::env(self.0)?.iter().find_map(|kv| Some(kv.strip_prefix(name)?.strip_prefix('=')?.to_string()))
     }
@@ -144,7 +159,7 @@ impl Process {
 
 /// Split NUL-separated strings (`/proc/<pid>/cmdline`, `kern.proc.args`):
 /// the last one ends in a NUL too, and an empty argument stays.
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", test))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", target_os = "dragonfly", test))]
 fn split_nul(raw: &[u8]) -> Vec<String> {
     let raw = raw.strip_suffix(&[0]).unwrap_or(raw);
     if raw.is_empty() {
@@ -155,7 +170,7 @@ fn split_nul(raw: &[u8]) -> Vec<String> {
 
 /// Read a `sysctl` by its MIB. The size is asked for first; a value that
 /// grew since (a process table) is read again with more room.
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))]
 fn sysctl(mib: &[libc::c_int]) -> Option<Vec<u8>> {
     let mut mib = mib.to_vec();
     let len = mib.len() as libc::c_uint;
@@ -177,6 +192,28 @@ fn sysctl(mib: &[libc::c_int]) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// OpenBSD's `KERN_PROC_ARGS`: a NULL-terminated array of pointers, then the
+/// strings they point at, all inside the buffer, which the kernel placed at
+/// address `base`. Pointers are turned into offsets and bounds-checked
+/// rather than followed.
+#[cfg(any(target_os = "openbsd", test))]
+fn parse_ptr_vector(buf: &[u8], base: usize, ptr_size: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for chunk in buf.chunks_exact(ptr_size) {
+        let ptr = match ptr_size {
+            8 => u64::from_ne_bytes(chunk.try_into().unwrap_or_default()) as usize,
+            _ => u32::from_ne_bytes(chunk.try_into().unwrap_or_default()) as usize,
+        };
+        if ptr == 0 {
+            break;
+        }
+        let Some(s) = ptr.checked_sub(base).and_then(|off| buf.get(off..)) else { break };
+        let s = s.split(|&b| b == 0).next().unwrap_or_default();
+        out.push(String::from_utf8_lossy(s).into_owned());
+    }
+    out
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -648,6 +685,22 @@ mod tests {
         assert_eq!(args, ["claude", "--resume", "abc"]);
         assert_eq!(env, ["HOME=/Users/me", "CLAUDE_CONFIG_DIR=/c"]);
         assert_eq!(parse_procargs(&[1, 0]), None);
+    }
+
+    #[test]
+    fn openbsd_args() {
+        // Two pointers and a NULL, then the strings, at address 0x1000.
+        let base = 0x1000usize;
+        let mut buf = Vec::new();
+        for p in [base + 24, base + 29, 0] {
+            buf.extend_from_slice(&(p as u64).to_ne_bytes());
+        }
+        buf.extend_from_slice(b"nvim\0a.rs\0");
+        assert_eq!(parse_ptr_vector(&buf, base, 8), ["nvim", "a.rs"]);
+        // A pointer outside the buffer ends the list instead of being read.
+        let mut bad = (base as u64 - 8).to_ne_bytes().to_vec();
+        bad.extend_from_slice(&[0; 8]);
+        assert!(parse_ptr_vector(&bad, base, 8).is_empty());
     }
 
     #[test]

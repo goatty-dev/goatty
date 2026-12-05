@@ -1,6 +1,7 @@
 //! NetBSD: `sysctl(kern.proc2)` for the name and parent, `kern.proc_args`
-//! for argv and the environment. The working directory comes from procfs
-//! when it is mounted (the default); open files aren't listed.
+//! for argv, the environment and (NetBSD 10+) the working directory, which
+//! older releases only show through procfs when it is mounted (the default).
+//! Open files aren't listed.
 
 use std::ffi::CStr;
 use std::path::PathBuf;
@@ -25,7 +26,15 @@ pub(super) fn env(pid: u32) -> Option<Vec<String>> {
 }
 
 pub(super) fn cwd(pid: u32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    use std::os::unix::ffi::OsStrExt;
+    /// NetBSD 10's `KERN_PROC_CWD` under `kern.proc_args` (not in libc yet).
+    const KERN_PROC_CWD: c_int = 6;
+    super::sysctl(&[CTL_KERN, libc::KERN_PROC_ARGS, pid as c_int, KERN_PROC_CWD])
+        .and_then(|raw| {
+            let path = CStr::from_bytes_until_nul(&raw).ok()?.to_bytes();
+            (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+        })
+        .or_else(|| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
 }
 
 /// One snapshot of the process table, then the children of any pid in it.
