@@ -1,14 +1,54 @@
 ---
-import { Code, TabItem, Tabs } from "@astrojs/starlight/components";
+import { Code, Icon } from "@astrojs/starlight/components";
 
 const site =
   Astro.site ?? new URL("https://goatty-website.goatty-dev.workers.dev");
 const installSh = new URL("/install.sh", site).href;
 const installPs1 = new URL("/install.ps1", site).href;
+const releasesUrl = "https://github.com/goatty-dev/goatty/releases/latest";
+
+const platforms = [
+  { id: "macos", label: "macOS", icon: "apple" },
+  { id: "linux", label: "Linux", icon: "linux" },
+  { id: "windows", label: "Windows", icon: "seti:windows" },
+] as const;
+
+const linuxMethods = [
+  { id: "arch", label: "Arch Linux" },
+  { id: "debian", label: "Ubuntu / Debian" },
+  { id: "fedora", label: "Fedora" },
+  { id: "tarball", label: "Tarball" },
+] as const;
 ---
 
-<Tabs syncKey="install-platform">
-  <TabItem label="macOS" icon="apple">
+<div class="install-switcher" data-install-switcher>
+  <div class="os-tablist-wrap not-content">
+    <div class="os-tablist" role="tablist" aria-label="Operating system">
+      {platforms.map((platform, idx) => (
+        <button
+          type="button"
+          role="tab"
+          class="os-tab"
+          id={`install-os-tab-${platform.id}`}
+          aria-controls={`install-os-panel-${platform.id}`}
+          aria-selected={idx === 0 ? "true" : "false"}
+          tabindex={idx === 0 ? 0 : -1}
+          data-os-tab={platform.id}
+        >
+          <Icon name={platform.icon} size="1rem" />
+          <span>{platform.label}</span>
+        </button>
+      ))}
+    </div>
+  </div>
+
+  <div
+    class="os-panel"
+    role="tabpanel"
+    id="install-os-panel-macos"
+    aria-labelledby="install-os-tab-macos"
+    data-os-panel="macos"
+  >
     <p>
       macOS 11 (Big Sur) or newer — one universal app for Apple silicon and
       Intel. Installs <code>goatty.app</code> into <code>/Applications</code>
@@ -21,18 +61,20 @@ const installPs1 = new URL("/install.ps1", site).href;
     <Code code="brew install --cask goatty-dev/tap/goatty" lang="bash" />
     <p>
       Prefer a manual download? Grab the universal <code>.dmg</code> from{" "}
-      <a
-        href="https://github.com/goatty-dev/goatty/releases/latest"
-        target="_blank"
-        rel="noopener"
-      >
-        GitHub Releases
-      </a>{" "}
+      <a href={releasesUrl} target="_blank" rel="noopener">GitHub Releases</a>
+      {" "}
       and drag <strong>goatty</strong> into Applications.
     </p>
-  </TabItem>
+  </div>
 
-  <TabItem label="Linux (one command)" icon="linux">
+  <div
+    class="os-panel"
+    role="tabpanel"
+    id="install-os-panel-linux"
+    aria-labelledby="install-os-tab-linux"
+    data-os-panel="linux"
+    hidden
+  >
     <p>
       Any x86_64 distro with glibc 2.35+, no root required. Verifies{" "}
       <code>SHA256SUMS</code> and installs into <code>~/.local</code>. Run it
@@ -43,9 +85,120 @@ const installPs1 = new URL("/install.ps1", site).href;
       Pin a specific release with{" "}
       <code>{`curl -fsSL ${installSh} | sh -s -- --version 0.4.1`}</code>.
     </p>
-  </TabItem>
 
-  <TabItem label="Windows (one command)" icon="seti:windows">
+    <div class="linux-methods" data-linux-methods>
+      <div class="linux-methods-header not-content">
+        <span class="linux-methods-label">Packages &amp; manual install</span>
+        <div
+          class="method-pills"
+          role="tablist"
+          aria-label="Linux package format"
+        >
+          {linuxMethods.map((method, idx) => (
+            <button
+              type="button"
+              role="tab"
+              class="method-pill"
+              id={`install-linux-tab-${method.id}`}
+              aria-controls={`install-linux-panel-${method.id}`}
+              aria-selected={idx === 0 ? "true" : "false"}
+              tabindex={idx === 0 ? 0 : -1}
+              data-linux-tab={method.id}
+            >
+              {method.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div
+        class="method-panel"
+        role="tabpanel"
+        id="install-linux-panel-arch"
+        aria-labelledby="install-linux-tab-arch"
+        data-linux-panel="arch"
+      >
+        <p>From the AUR:</p>
+        <Code
+          code="paru -S goatty-bin    # or: yay -S goatty-bin"
+          lang="bash"
+        />
+      </div>
+
+      <div
+        class="method-panel"
+        role="tabpanel"
+        id="install-linux-panel-debian"
+        aria-labelledby="install-linux-tab-debian"
+        data-linux-panel="debian"
+        hidden
+      >
+        <p>
+          Ubuntu 22.04+ and Debian 12+. Download the <code>.deb</code> from{" "}
+          <a href={releasesUrl} target="_blank" rel="noopener">
+            GitHub Releases
+          </a>
+          :
+        </p>
+        <Code
+          code="sudo apt install ./goatty_<version>-1_amd64.deb"
+          lang="bash"
+        />
+      </div>
+
+      <div
+        class="method-panel"
+        role="tabpanel"
+        id="install-linux-panel-fedora"
+        aria-labelledby="install-linux-tab-fedora"
+        data-linux-panel="fedora"
+        hidden
+      >
+        <p>
+          Download the <code>.rpm</code> from{" "}
+          <a href={releasesUrl} target="_blank" rel="noopener">
+            GitHub Releases
+          </a>
+          :
+        </p>
+        <Code
+          code="sudo dnf install ./goatty-<version>-1.x86_64.rpm"
+          lang="bash"
+        />
+      </div>
+
+      <div
+        class="method-panel"
+        role="tabpanel"
+        id="install-linux-panel-tarball"
+        aria-labelledby="install-linux-tab-tarball"
+        data-linux-panel="tarball"
+        hidden
+      >
+        <p>
+          Works on any Linux distro without root. Installs into{" "}
+          <code>~/.local/bin</code> and adds a desktop launcher:
+        </p>
+        <Code
+          code="tar -xzf goatty-<version>-x86_64-linux.tar.gz && ./install.sh"
+          lang="bash"
+        />
+        <p>
+          Add <code>~/.local/bin</code> to your <code>PATH</code> to start
+          goatty from a terminal.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div
+    class="os-panel"
+    role="tabpanel"
+    id="install-os-panel-windows"
+    aria-labelledby="install-os-tab-windows"
+    data-os-panel="windows"
+    hidden
+  >
     <p>
       Windows 10/11 in PowerShell, no administrator rights required. Verifies{" "}
       <code>SHA256SUMS</code>, installs into{" "}
@@ -57,65 +210,279 @@ const installPs1 = new URL("/install.ps1", site).href;
     <p>
       Prefer a manual download? Grab the <code>.msi</code> installer or portable{" "}
       <code>.zip</code> from{" "}
-      <a
-        href="https://github.com/goatty-dev/goatty/releases/latest"
-        target="_blank"
-        rel="noopener"
-      >
-        GitHub Releases
-      </a>{" "}
+      <a href={releasesUrl} target="_blank" rel="noopener">GitHub Releases</a>
+      {" "}
       (unsigned builds may show a SmartScreen warning: choose{" "}
       <em>More info → Run anyway</em>).
     </p>
-  </TabItem>
+  </div>
+</div>
 
-  <TabItem label="Arch Linux" icon="linux">
-    <p>From the AUR:</p>
-    <Code code="paru -S goatty-bin    # or: yay -S goatty-bin" lang="bash" />
-  </TabItem>
+<script>
+import { detectPlatform } from "@/scripts/platform";
 
-  <TabItem label="Ubuntu / Debian" icon="linux">
-    <p>
-      Ubuntu 22.04+ and Debian 12+. Download the <code>.deb</code> from{" "}
-      <a
-        href="https://github.com/goatty-dev/goatty/releases/latest"
-        target="_blank"
-        rel="noopener"
-      >
-        GitHub Releases
-      </a>
-      :
-    </p>
-    <Code code="sudo apt install ./goatty_<version>-1_amd64.deb" lang="bash" />
-  </TabItem>
+const OS_STORAGE_KEY = "goatty-docs-install-os";
+const LINUX_STORAGE_KEY = "goatty-docs-install-linux-method";
 
-  <TabItem label="Fedora" icon="linux">
-    <p>
-      Download the <code>.rpm</code> from{" "}
-      <a
-        href="https://github.com/goatty-dev/goatty/releases/latest"
-        target="_blank"
-        rel="noopener"
-      >
-        GitHub Releases
-      </a>
-      :
-    </p>
-    <Code code="sudo dnf install ./goatty-<version>-1.x86_64.rpm" lang="bash" />
-  </TabItem>
+function readStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
-  <TabItem label="Tarball" icon="seti:zip">
-    <p>
-      Works on any Linux distro without root. Installs into{" "}
-      <code>~/.local/bin</code> and adds a desktop launcher:
-    </p>
-    <Code
-      code="tar -xzf goatty-<version>-x86_64-linux.tar.gz && ./install.sh"
-      lang="bash"
-    />
-    <p>
-      Add <code>~/.local/bin</code> to your <code>PATH</code> to start goatty
-      from a terminal.
-    </p>
-  </TabItem>
-</Tabs>
+function writeStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors (private browsing, quota, etc.)
+  }
+}
+
+function wireTabGroup(
+  tabs: HTMLButtonElement[],
+  panels: HTMLElement[],
+  getTabId: (tab: HTMLButtonElement) => string | undefined,
+  getPanelId: (panel: HTMLElement) => string | undefined,
+  storageKey: string,
+  initialId: string | null,
+): void {
+  if (tabs.length === 0) return;
+
+  const activate = (id: string, focus = false, persist = true) => {
+    const target = tabs.find((tab) => getTabId(tab) === id);
+    if (!target) return;
+
+    for (const tab of tabs) {
+      const selected = tab === target;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+
+    for (const panel of panels) {
+      panel.hidden = getPanelId(panel) !== id;
+    }
+
+    if (focus) target.focus();
+    if (persist) writeStorage(storageKey, id);
+  };
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => {
+      const id = getTabId(tab);
+      if (id) activate(id);
+    });
+
+    tab.addEventListener("keydown", (event) => {
+      let nextIndex: number | null = null;
+      if (event.key === "ArrowRight") {
+        nextIndex = (index + 1) % tabs.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIndex = (index - 1 + tabs.length) % tabs.length;
+      } else if (event.key === "Home") {
+        nextIndex = 0;
+      } else if (event.key === "End") {
+        nextIndex = tabs.length - 1;
+      }
+
+      if (nextIndex === null) return;
+      event.preventDefault();
+      const nextId = getTabId(tabs[nextIndex]);
+      if (nextId) activate(nextId, true);
+    });
+  });
+
+  if (initialId) {
+    activate(initialId, false, false);
+  }
+}
+
+function initInstallSwitcher(root: HTMLElement): void {
+  const osTabs = Array.from(
+    root.querySelectorAll<HTMLButtonElement>("[data-os-tab]"),
+  );
+  const osPanels = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-os-panel]"),
+  );
+
+  const savedOs = readStorage(OS_STORAGE_KEY);
+  const detected = detectPlatform();
+  const preferredOs =
+    savedOs ??
+    (detected === "windows"
+      ? "windows"
+      : detected === "linux"
+        ? "linux"
+        : "macos");
+
+  wireTabGroup(
+    osTabs,
+    osPanels,
+    (tab) => tab.dataset.osTab,
+    (panel) => panel.dataset.osPanel,
+    OS_STORAGE_KEY,
+    preferredOs,
+  );
+
+  const linuxRoot = root.querySelector<HTMLElement>("[data-linux-methods]");
+  if (!linuxRoot) return;
+
+  const methodTabs = Array.from(
+    linuxRoot.querySelectorAll<HTMLButtonElement>("[data-linux-tab]"),
+  );
+  const methodPanels = Array.from(
+    linuxRoot.querySelectorAll<HTMLElement>("[data-linux-panel]"),
+  );
+
+  wireTabGroup(
+    methodTabs,
+    methodPanels,
+    (tab) => tab.dataset.linuxTab,
+    (panel) => panel.dataset.linuxPanel,
+    LINUX_STORAGE_KEY,
+    readStorage(LINUX_STORAGE_KEY),
+  );
+}
+
+for (const root of document.querySelectorAll<HTMLElement>(
+  "[data-install-switcher]",
+)) {
+  initInstallSwitcher(root);
+}
+</script>
+
+<style>
+.install-switcher {
+  display: block;
+}
+
+.os-tablist-wrap {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.os-tablist-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.os-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  box-shadow: inset 0 -1px 0 #202026;
+}
+
+.os-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+  white-space: nowrap;
+  background: none;
+  border: none;
+  padding: 0.55rem 1rem 0.7rem;
+  font-family: var(--sl-font);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #7a7a85;
+  box-shadow: inset 0 -2px 0 transparent;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.os-tab:hover {
+  color: #f2f2f0;
+}
+
+.os-tab[aria-selected="true"] {
+  color: #f2f2f0;
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 #ff5a00;
+}
+
+.os-panel {
+  margin-top: 1.15rem;
+}
+
+.os-panel[hidden],
+.method-panel[hidden] {
+  display: none;
+}
+
+.linux-methods {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid #202026;
+}
+
+.linux-methods-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.linux-methods-label {
+  font-family: "Silkscreen", monospace;
+  font-size: 0.7rem;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #7a7a85;
+}
+
+.method-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.method-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0.35rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid #202026;
+  background-color: #0f0f12;
+  color: #b2b2ba;
+  font-family: var(--sl-font);
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.method-pill:hover {
+  background-color: #141418;
+  border-color: #32323c;
+  color: #f2f2f0;
+}
+
+.method-pill[aria-selected="true"] {
+  background-color: rgba(255, 90, 0, 0.12);
+  border-color: rgba(255, 90, 0, 0.45);
+  color: #f2f2f0;
+}
+
+.method-panel {
+  margin-top: 0.9rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .os-tab,
+  .method-pill {
+    transition: none;
+  }
+}
+</style>

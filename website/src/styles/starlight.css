@@ -516,11 +516,21 @@
   /* Tabs matching InstallBar.astro */
   starlight-tabs .tablist-wrapper {
     border-bottom-color: #202026;
+    scrollbar-width: none;
+  }
+
+  starlight-tabs .tablist-wrapper::-webkit-scrollbar {
+    display: none;
+  }
+
+  starlight-tabs .tab {
+    flex-shrink: 0;
   }
 
   starlight-tabs .tab > [role="tab"] {
     color: #7a7a85;
     font-weight: 500;
+    white-space: nowrap;
     border-bottom-width: 2px;
     transition:
       color 140ms ease,
