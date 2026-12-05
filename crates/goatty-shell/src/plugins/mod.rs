@@ -446,10 +446,17 @@ impl Plugins<'_> {
                     bail!("{} has no goatty-managed build for {target}: install it with your package manager", p.id);
                 }
                 if let Some(a) = a.filter(|a| system.is_none() && a.target != target && a.target != "any") {
-                    warnings.push(format!(
-                        "{} has no build for {target}: goatty installs the {} build, which this computer runs emulated (slower).",
-                        p.id, a.target
-                    ));
+                    let translated = a.target.ends_with("-macos");
+                    if translated && !rosetta_installed() {
+                        bail!(
+                            "{} has no build for {target}, only for Intel Macs, which needs Rosetta 2: \
+                             install it with `softwareupdate --install-rosetta --agree-to-license`",
+                            p.id
+                        );
+                    }
+                    let how = if translated { "runs under Rosetta 2" } else { "this computer runs emulated" };
+                    warnings
+                        .push(format!("{} has no build for {target}: goatty installs the {} build, which {how} (slower).", p.id, a.target));
                 }
                 Ok(Download {
                     package: p.id.clone(),
@@ -936,7 +943,7 @@ impl Plugins<'_> {
                     continue;
                 }
                 let Some((v, ver)) = s.index.latest(id) else { continue };
-                let incompatible = snapshot_incompatible(s, id, v, ver, &target);
+                let incompatible = snapshot_incompatible(self.dirs, s, id, v, ver, &target, env_path);
                 available.push(Available {
                     id: id.clone(),
                     name: entry.name.clone(),
@@ -967,10 +974,15 @@ impl Plugins<'_> {
     /// is fetched), can't be installed here: another OS or shell, no build.
     pub fn not_for_this_host(&self) -> BTreeSet<String> {
         let target = current_target();
+        let path = std::env::var("PATH").ok();
         let mut out = BTreeSet::new();
         for snap in self.sources().0.iter().filter_map(|s| registry::load(self.dirs, s).ok().flatten()) {
             for id in snap.index.plugins.keys() {
-                if snap.index.latest(id).is_some_and(|(v, ver)| snapshot_incompatible(&snap, id, v, ver, &target).is_some()) {
+                if snap
+                    .index
+                    .latest(id)
+                    .is_some_and(|(v, ver)| snapshot_incompatible(self.dirs, &snap, id, v, ver, &target, path.as_deref()).is_some())
+                {
                     out.insert(id.clone());
                 }
             }
@@ -987,10 +999,11 @@ impl Plugins<'_> {
             return None;
         }
         let target = current_target();
+        let path = std::env::var("PATH").ok();
         let (snaps, _, _) = self.snapshots(false, false);
         snaps.iter().find_map(|snap| {
             let ver = snap.index.plugins.get(id)?.versions.get(version)?;
-            Some(snapshot_incompatible(snap, id, version, ver, &target))
+            Some(snapshot_incompatible(self.dirs, snap, id, version, ver, &target, path.as_deref()))
         })?
     }
 
@@ -1188,16 +1201,64 @@ fn for_clients(mut m: Manifest) -> Manifest {
 /// index from before goatty wrote `os`/`shells` there can't tell, so the
 /// stored manifest decides (as the install plan would), which keeps a
 /// Linux-only or zsh-only plugin from looking installable on Windows.
-fn snapshot_incompatible(snap: &Snapshot, id: &str, v: &str, ver: &goatty_plugin::index::Version, target: &str) -> Option<String> {
+/// A plugin that takes a system copy where goatty has no build
+/// ([`manifest::system_copy_suffices`]: eza on macOS) can't be installed
+/// until that copy is on `env_path`.
+fn snapshot_incompatible(
+    dirs: &Dirs,
+    snap: &Snapshot,
+    id: &str,
+    v: &str,
+    ver: &goatty_plugin::index::Version,
+    target: &str,
+    env_path: Option<&str>,
+) -> Option<String> {
     if let Some(why) = ver.incompatible(GOATTY_VERSION, target) {
         return Some(why);
     }
     // Indexes that write `shells` write everything the manifest check needs.
-    if !ver.shells.is_empty() {
+    let complete = !ver.shells.is_empty();
+    if complete && ver.has_build_for(target) {
         return None;
     }
     let text = std::fs::read_to_string(snap.plugin_dir(id, v).join(manifest::FILE)).ok()?;
-    manifest::parse(&text, None).ok()?.compatible(GOATTY_VERSION, target).err()
+    let m = manifest::parse(&text, None).ok()?;
+    if !complete && let Err(why) = m.compatible(GOATTY_VERSION, target) {
+        return Some(why);
+    }
+    let missing = missing_system_copies(dirs, &m, target, env_path);
+    (!missing.is_empty()).then(|| format!("no build for {target}: install {} with your package manager", missing.join(", ")))
+}
+
+/// The packages of `m` that `target` has no build for and that aren't on
+/// `env_path` either (nor goatty's copy from before).
+fn missing_system_copies(dirs: &Dirs, m: &Manifest, target: &str, env_path: Option<&str>) -> Vec<String> {
+    m.for_platform(&Platform::of_target(target))
+        .packages
+        .iter()
+        .filter(|p| p.asset_for(target).is_none() && packages::locate(dirs, p, env_path) == Location::Missing)
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+/// Whether this Mac runs Intel programs, that is, has Rosetta 2: asked the
+/// way installers do, by running the universal `/usr/bin/true` as Intel.
+#[cfg(target_os = "macos")]
+fn rosetta_installed() -> bool {
+    use std::process::{Command, Stdio};
+    Command::new("/usr/bin/arch")
+        .args(["-x86_64", "/usr/bin/true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Only Macs run another CPU's programs through Rosetta.
+#[cfg(not(target_os = "macos"))]
+fn rosetta_installed() -> bool {
+    true
 }
 
 /// The plugin id of [`active`]'s issue about settings of a plugin that

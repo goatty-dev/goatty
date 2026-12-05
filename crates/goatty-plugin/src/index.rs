@@ -115,8 +115,7 @@ impl Version {
         if !self.shells.is_empty() && !self.shells.iter().any(|s| s == platform.shell) {
             return Some(format!("integrates with {} only; goatty's managed shell here is {}", self.shells.join(", "), platform.shell));
         }
-        let fallback = manifest::fallback_target(target);
-        if !self.targets.is_empty() && !self.targets.iter().any(|t| t == target || t == "any" || Some(t.as_str()) == fallback) {
+        if !self.has_build_for(target) && !manifest::system_copy_suffices(&self.os, &platform.os) {
             return Some(format!("no build for {target}"));
         }
         if !self.goatty.is_empty()
@@ -126,6 +125,14 @@ impl Version {
             return Some(format!("needs goatty {}", self.goatty));
         }
         None
+    }
+
+    /// Whether every download it might need exists for `target`: it has no
+    /// packages, or one of its builds is for `target`, its
+    /// [`fallback_target`](manifest::fallback_target), or `any`.
+    pub fn has_build_for(&self, target: &str) -> bool {
+        let fallback = manifest::fallback_target(target);
+        self.targets.is_empty() || self.targets.iter().any(|t| t == target || t == "any" || Some(t.as_str()) == fallback)
     }
 }
 
@@ -441,8 +448,33 @@ pub(crate) mod tests {
         assert_eq!(old.incompatible("0.1.0", "x86_64-windows"), None);
         let json = serde_json::to_value(&old).unwrap();
         assert!(json.get("os").is_none() && json.get("shells").is_none(), "{json}");
-        let newer = Version { goatty: ">=9".into(), ..v };
+        let newer = Version { goatty: ">=9".into(), ..v.clone() };
         assert!(newer.incompatible("0.1.0", "x86_64-linux").unwrap().contains("needs goatty"));
+
+        // macOS: no compat.os (the builds decide), and the example has no Mac build.
+        assert!(v.incompatible("0.1.0", "aarch64-macos").unwrap().contains("no build for aarch64-macos"));
+        assert!(v.incompatible("0.1.0", "x86_64-macos").unwrap().contains("no build for x86_64-macos"));
+        let targets = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        // A universal build, listed under both targets.
+        let universal = Version { targets: targets(&["aarch64-macos", "x86_64-linux", "x86_64-macos"]), ..v.clone() };
+        assert_eq!(universal.incompatible("0.1.0", "aarch64-macos"), None);
+        assert_eq!(universal.incompatible("0.1.0", "x86_64-macos"), None);
+        // Only an Apple silicon build (registry delta 1.3.0): Intel Macs can't download one.
+        let arm = Version { targets: targets(&["aarch64-macos", "x86_64-linux"]), ..v.clone() };
+        assert_eq!(arm.incompatible("0.1.0", "aarch64-macos"), None);
+        assert!(arm.incompatible("0.1.0", "x86_64-macos").unwrap().contains("no build for x86_64-macos"));
+        // Only an Intel build: Apple silicon runs it under Rosetta 2.
+        let intel = Version { targets: targets(&["x86_64-linux", "x86_64-macos"]), ..v.clone() };
+        assert_eq!(intel.incompatible("0.1.0", "aarch64-macos"), None);
+        // compat.os without macos.
+        let linux = Version { os: vec!["linux".into()], targets: targets(&["aarch64-macos", "x86_64-linux"]), ..v.clone() };
+        assert!(linux.incompatible("0.1.0", "aarch64-macos").unwrap().contains("supports linux only"));
+        // compat.os naming macos, no Mac build (registry eza 1.2.0): the plan decides (system copy).
+        let os = vec!["linux".into(), "macos".into(), "windows".into()];
+        let eza = Version { os, targets: targets(&["aarch64-linux", "x86_64-linux", "x86_64-windows"]), ..v };
+        assert_eq!(eza.incompatible("0.1.0", "aarch64-macos"), None);
+        assert_eq!(eza.incompatible("0.1.0", "x86_64-macos"), None);
+        assert!(!eza.has_build_for("aarch64-macos"));
     }
 
     #[test]

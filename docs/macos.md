@@ -55,7 +55,7 @@ Settings → Shortcuts shows and changes all of them; an override applies on top
 
 **The menu bar** (`crates/goatty-app/src/app_menu.rs`) has the app menu (About, Settings…, Services, Hide, Quit), Shell, Edit, View, Window and Help, running the same actions as the shortcuts. Closing the last window keeps goatty running, like other Mac apps; click the Dock icon or press Cmd+N for a new window, Cmd+Q quits. Your shells keep running in goattyd either way.
 
-**Environment.** An app started from Finder or the Dock gets launchd's minimal environment. goatty adds what a login shell gets from `/etc/paths`, `/etc/paths.d` and Homebrew to `PATH` (`goatty_term::pty::login_path`), for itself and for every pane's shell, also when goattyd runs as a launchd agent. When there's no `LANG`, panes get a UTF-8 locale from the language and region in System Settings (`goatty_term::pty::default_locale`).
+**Environment.** An app started from Finder or the Dock gets launchd's minimal environment. goatty adds what a login shell gets from `/etc/paths`, `/etc/paths.d` and Homebrew to `PATH` (`goatty_term::pty::login_path`), for itself and for every pane's shell. goattyd does the same for its own `PATH` when it starts (launchd agent, over SSH), so plugin plans find Homebrew's copies of tools: for eza, which has no macOS build, that copy is the only one. When there's no `LANG`, panes get a UTF-8 locale from the language and region in System Settings (`goatty_term::pty::default_locale`).
 
 **Privacy prompts.** When a program in a pane asks for the camera, the microphone, contacts, or files in Documents, Desktop or Downloads, macOS asks in goatty's name. `packaging/macos/Info.plist` explains each in the prompt, and the hardened runtime's entitlements (`packaging/macos/goatty.entitlements`) allow them. Users can change their answers in *System Settings → Privacy & Security*.
 
@@ -71,4 +71,5 @@ CI builds the app, runs the tests and signs the bundle, but can't use the GUI. A
 - The title bar: traffic lights centered in the tab bar in both tab styles, dragging, double-click, full screen; the settings and welcome windows.
 - The menu bar items; closing the last window and clicking the Dock icon; Cmd+Q.
 - Starting from Finder: `echo $PATH` and `locale` in a pane, `brew` found.
+- Settings → Plugins lists the official registry: ripgrep installs its `aarch64-macos` build; eza says to use the package manager until `brew install eza`, then installs using Homebrew's copy (also with goattyd as a launchd agent); on Apple silicon without Rosetta, a plugin with only an Intel build says how to install Rosetta.
 - `goatty --ssh host` installs the bundled goattyd on a remote Linux host and on another Mac (a Mac mini: Settings → General → Sharing → Remote Login), and the Mac's sessions are still there after closing the window and connecting again.

@@ -660,9 +660,23 @@ impl Platform {
 }
 
 /// A target whose builds goatty also takes when a package has none of its
-/// own: Windows on ARM runs x64 programs (emulated).
+/// own: Windows on ARM runs x64 programs (emulated), and Apple silicon runs
+/// Intel programs under Rosetta 2 (the install plan checks that it's there).
 pub fn fallback_target(target: &str) -> Option<&'static str> {
-    (target == "aarch64-windows").then_some("x86_64-windows")
+    match target {
+        "aarch64-windows" => Some("x86_64-windows"),
+        "aarch64-macos" => Some("x86_64-macos"),
+        _ => None,
+    }
+}
+
+/// Whether a plugin whose `compat.os` lists `os` explicitly (not just
+/// "anywhere") takes a system copy of a program goatty has no build for:
+/// the author says it supports that OS, so the install plan decides (it
+/// uses the copy on `PATH`, or asks for the package manager). eza has no
+/// macOS build upstream; Homebrew's is used there.
+pub fn system_copy_suffices(compat_os: &[String], os: &str) -> bool {
+    compat_os.iter().any(|o| o == os)
 }
 
 impl Manifest {
@@ -719,6 +733,9 @@ impl Manifest {
         let managed_shell = Self::managed_shell_for(target);
         if !self.shells().contains(&managed_shell) {
             return Err(format!("integrates with {} only; goatty's managed shell is {managed_shell}", self.shells().join(", ")));
+        }
+        if system_copy_suffices(&self.compat.os, os) {
+            return Ok(());
         }
         for p in self.packages.iter().filter(|p| p.applies_to_shell(managed_shell)) {
             if p.asset_for(target).is_none() {
@@ -1615,6 +1632,59 @@ binaries = "eza is a program: goatty downloads it from its GitHub releases."
         assert_eq!(command_name("starship"), "starship");
     }
 
+    /// EXAMPLE with its one build swapped for builds for `targets` (and
+    /// `compat` added when it isn't empty).
+    fn with_builds(targets: &[&str], compat: &str) -> Manifest {
+        let assets: String = targets
+            .iter()
+            .map(|t| {
+                format!(
+                    "[[package.asset]]\ntarget = \"{t}\"\nurl = \"https://example.com/eza-universal.tar.gz\"\n\
+                     sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\nsize = 100\n"
+                )
+            })
+            .collect();
+        let old = "[[package.asset]]\ntarget = \"x86_64-linux\"\nurl = \"https://example.com/eza.tar.gz\"\n\
+                   sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\nsize = 100\n";
+        assert!(EXAMPLE.contains(old));
+        let mut text = EXAMPLE.replace(old, &assets);
+        if !compat.is_empty() {
+            text = text.replace("[[package]]", &format!("[compat]\n{compat}\n\n[[package]]"));
+        }
+        parse(&text, None).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn macos_builds() {
+        let v = "0.1.0";
+        // A universal build is listed under both targets (same URL and checksum).
+        let universal = with_builds(&["x86_64-macos", "aarch64-macos"], "");
+        assert!(universal.compatible(v, "x86_64-macos").is_ok());
+        assert!(universal.compatible(v, "aarch64-macos").is_ok());
+        assert!(universal.compatible(v, "x86_64-linux").unwrap_err().contains("no build for x86_64-linux"));
+
+        // Apple silicon takes an Intel-only build (Rosetta 2); Intel Macs don't take an Apple silicon one.
+        let intel = with_builds(&["x86_64-linux", "x86_64-macos"], "");
+        assert!(intel.compatible(v, "aarch64-macos").is_ok());
+        assert_eq!(intel.packages[0].asset_for("aarch64-macos").map(|a| a.target.as_str()), Some("x86_64-macos"));
+        assert!(intel.packages[0].asset_for("aarch64-linux").is_none(), "only Macs and Windows fall back");
+        let arm = with_builds(&["x86_64-linux", "aarch64-macos"], "");
+        assert!(arm.compatible(v, "x86_64-macos").unwrap_err().contains("no build for x86_64-macos"));
+
+        // compat.os without macos: not for Macs, builds or not.
+        let linux = with_builds(&["x86_64-linux", "aarch64-macos"], "os = [\"linux\"]");
+        assert!(linux.compatible(v, "aarch64-macos").unwrap_err().contains("supports linux only"));
+
+        // compat.os naming macos with no build for it (eza): the plan uses the
+        // system copy (Homebrew's) or asks for the package manager.
+        let eza = with_builds(&["x86_64-linux", "x86_64-windows"], "os = [\"linux\", \"macos\", \"windows\"]");
+        assert!(eza.compatible(v, "aarch64-macos").is_ok());
+        assert!(eza.compatible(v, "x86_64-macos").is_ok());
+        assert!(eza.packages[0].asset_for("aarch64-macos").is_none());
+        assert!(system_copy_suffices(&eza.compat.os, "macos"));
+        assert!(!system_copy_suffices(&[], "macos"), "no compat.os: builds decide");
+    }
+
     /// A plugin for zsh and PowerShell with Unix-only parts.
     const CROSS: &str = r#"
 schema = 1
@@ -1710,6 +1780,18 @@ binaries = "bat is a program: goatty downloads it from its GitHub releases."
         assert_eq!(linux.commands.len(), 1);
         assert!(linux.snippets.is_empty());
         assert!(linux.settings.iter().all(|s| s.os.is_empty()));
+
+        // macOS gets the Unix-only items (`os = ["linux", "macos"]`) and the zsh ones.
+        let mac = m.for_platform(&Platform::of_target("aarch64-macos"));
+        assert_eq!(mac.settings.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["man_pages", "exclude"]);
+        assert_eq!(mac.setting("exclude").unwrap().separator.as_deref(), Some(":"));
+        assert_eq!(mac.env.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["MANPAGER", "BAT_EXCLUDE", "BAT_PAGER"]);
+        assert_eq!(mac.commands.len(), 1);
+        assert!(mac.snippets.is_empty());
+        assert_eq!(mac.packages[0].completions, Completions::Command(vec!["bat".into(), "--completion".into(), "zsh".into()]));
+        let linux_only = parse(&CROSS.replace("os = [\"linux\", \"macos\"]", "os = [\"linux\"]"), None).unwrap_or_else(|e| panic!("{e}"));
+        let mac = linux_only.for_platform(&Platform::of_target("aarch64-macos"));
+        assert_eq!(mac.settings.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["exclude"], "os = [\"linux\"] leaves Macs out");
 
         // What's left serializes without the new fields.
         let json = serde_json::to_string(&win).unwrap();

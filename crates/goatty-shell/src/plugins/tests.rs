@@ -910,11 +910,60 @@ fn the_catalog_marks_plugins_for_other_platforms() {
     }
     let old = |id: &str| {
         let ver = &snap.index.plugins[id].versions["1.0.0"];
-        super::snapshot_incompatible(&snap, id, "1.0.0", ver, &goatty_plugin::current_target())
+        super::snapshot_incompatible(&dirs, &snap, id, "1.0.0", ver, &goatty_plugin::current_target(), Some(""))
     };
     assert_eq!(old("winonly").as_deref(), Some("supports windows only"));
     assert!(old("psonly").unwrap().contains("integrates with powershell only"), "{:?}", old("psonly"));
     assert_eq!(old("both"), None);
+}
+
+/// A plugin that names this host's OS in `compat.os` but has no build for it
+/// (registry eza on macOS, #412) takes the system copy: until there is one
+/// the catalog says to use the package manager, and the plan refuses.
+#[test]
+fn a_plugin_without_a_build_here_takes_the_system_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::under(&tmp.path().join("host"));
+    let target = goatty_plugin::current_target();
+    let host_os = manifest::Platform::host().os;
+    // A build for some other Linux, never this host's (nor its fallback).
+    let other = if target == "riscv64-linux" { "arm-linux" } else { "riscv64-linux" };
+    let os = if host_os == "linux" { "\"linux\"".to_owned() } else { format!("\"linux\", \"{host_os}\"") };
+    let text = format!(
+        "schema = 1\nid = \"sysonly\"\nname = \"Sysonly\"\nversion = \"1.0.0\"\nsummary = \"x\"\npublisher = \"tests\"\n\n\
+         [compat]\nos = [{os}]\nshells = [\"zsh\", \"powershell\"]\n\n\
+         [[package]]\nid = \"sysonly\"\nversion = \"1.0\"\nbin = [\"goatty-test-sysonly-xyz\"]\n\
+         [[package.asset]]\ntarget = \"{other}\"\nurl = \"https://example.com/sysonly.tar.gz\"\nsha256 = \"{}\"\nsize = 10\n\n\
+         [permissions]\nbinaries = \"sysonly is the program this plugin is about\"\n",
+        "a".repeat(64)
+    );
+    let reg = tmp.path().join("registry");
+    let (public, _) = make_registry(&reg, &[("sysonly", "1.0.0", &text, &[])]);
+    let fetch = Fixed(BTreeMap::new());
+    let sources = vec![Source { name: "test".into(), url: reg.to_string_lossy().into_owned(), keys: vec![public], builtin: true }];
+    let p = Plugins { dirs: &dirs, fetch: &fetch, builtin: &sources };
+    let settings = HostSettings::default();
+
+    let cat = p.catalog_with_env_path(true, &settings, Some(""));
+    let why = cat.available.iter().find(|a| a.id == "sysonly").unwrap().incompatible.clone().unwrap();
+    assert_eq!(why, format!("no build for {target}: install sysonly with your package manager"));
+    assert!(p.not_for_this_host().contains("sysonly"));
+    assert!(p.incompatible("sysonly", "1.0.0").is_some());
+    let c = p.find("sysonly", None).unwrap();
+    assert!(p.plan(&c, &settings).unwrap_err().to_string().contains("install it with your package manager"));
+
+    // Once the program is on PATH, it's installable (the plan would use that copy).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sys = tmp.path().join("sysbin");
+        std::fs::create_dir_all(&sys).unwrap();
+        let exe = sys.join("goatty-test-sysonly-xyz");
+        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cat = p.catalog_with_env_path(false, &settings, Some(sys.to_str().unwrap()));
+        assert_eq!(cat.available.iter().find(|a| a.id == "sysonly").unwrap().incompatible, None);
+    }
 }
 
 /// Removing a system binary that an installed registry plugin previously used
