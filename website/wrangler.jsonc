@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "goatty-website",
+  "name": "goatty",
   "compatibility_date": "2026-11-17",
   // Keep workers_dev enabled until a custom domain is connected.
   // Once a custom domain is configured via `routes`, set `"workers_dev": false`

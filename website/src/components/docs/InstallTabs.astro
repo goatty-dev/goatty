@@ -1,8 +1,7 @@
 ---
 import { Code, Icon } from "@astrojs/starlight/components";
 
-const site =
-  Astro.site ?? new URL("https://goatty-website.goatty-dev.workers.dev");
+const site = Astro.site ?? new URL("https://goatty.leon-goett.workers.dev");
 const installSh = new URL("/install.sh", site).href;
 const installPs1 = new URL("/install.ps1", site).href;
 const releasesUrl = "https://github.com/goatty-dev/goatty/releases/latest";

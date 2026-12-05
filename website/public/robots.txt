@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://goatty-website.goatty-dev.workers.dev/sitemap-index.xml
+Sitemap: https://goatty.leon-goett.workers.dev/sitemap-index.xml

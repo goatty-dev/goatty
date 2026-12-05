@@ -4,8 +4,7 @@ import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 
 // Update this URL once your Cloudflare Workers subdomain or custom domain is finalized.
-const site =
-  process.env.SITE_URL ?? "https://goatty-website.goatty-dev.workers.dev";
+const site = process.env.SITE_URL ?? "https://goatty.leon-goett.workers.dev";
 
 export default defineConfig({
   site,
