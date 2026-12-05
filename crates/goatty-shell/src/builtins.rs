@@ -151,6 +151,14 @@ mod tests {
             assert!(m.compatible(goatty_plugin::GOATTY_VERSION, "x86_64-linux").is_ok(), "{}: linux compat", b.id);
             assert!(m.compatible(goatty_plugin::GOATTY_VERSION, "x86_64-windows").is_ok(), "{}: windows compat", b.id);
             assert!(m.compatible(goatty_plugin::GOATTY_VERSION, "aarch64-windows").is_ok(), "{}: aarch64 windows compat", b.id);
+            for mac in ["x86_64-macos", "aarch64-macos"] {
+                assert!(m.compatible(goatty_plugin::GOATTY_VERSION, mac).is_ok(), "{}: {mac} compat", b.id);
+                // Native builds only: no built-in tool needs Rosetta.
+                for p in &m.packages {
+                    let a = p.asset_for(mac).unwrap_or_else(|| panic!("{}: {} has no build for {mac}", b.id, p.id));
+                    assert!(a.target == mac || a.target == "any", "{}: {} takes the {} build on {mac}", b.id, p.id, a.target);
+                }
+            }
             for p in &m.packages {
                 assert!(!p.assets.is_empty(), "{}", b.id);
                 for a in &p.assets {

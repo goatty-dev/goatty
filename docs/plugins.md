@@ -82,7 +82,9 @@ completions = ["eza", "--completions", "zsh"]   # optional: prints the completio
 [[package.asset]]
 target = "x86_64-linux"         # x86_64/aarch64 × linux/macos/windows, arm-linux (32-bit, armv6+ hard
 #                                 float), riscv64-linux, or "any" (Windows on ARM takes the x86_64-windows
-#                                 build when there's no aarch64 one: it runs emulated). Goatty 0.4.0 and
+#                                 build when there's no aarch64 one: it runs emulated; Apple silicon takes
+#                                 x86_64-macos the same way, under Rosetta 2). A universal macOS build is
+#                                 listed twice, as x86_64-macos and aarch64-macos. Goatty 0.4.0 and
 #                                 older refuse the arm and riscv64 targets
 url = "https://github.com/…/eza_x86_64-unknown-linux-musl.tar.gz"   # https only
 sha256 = "e06eeb…"              # checked before anything is unpacked
@@ -272,6 +274,13 @@ One manifest serves every host: a plugin lists the OSes and shells it supports i
 goattyd narrows each manifest to its own OS and managed shell before it does anything with it (`Manifest::for_platform`): the limited items of other platforms are left out, and so is every item whose `when` tests a setting that was left out (`MANPAGER` with `when = "man_pages"` goes with `man_pages`); packages of another shell are left out, `separator = "path"` becomes the host's separator, and `completions` the host shell's command. That view is what renders, what plans show, and what clients get in `Installed::manifest`, so a GUI on Linux looking at a Windows host shows that host's settings, and older GUIs can still read it (the view has none of the new fields). A stored value for a setting the host doesn't have is kept and not reported: the shared shell config carries it to the hosts that use it.
 
 The registry index records each version's `os` and `shells` (`goatty-plugin index build`), so the catalog marks a plugin that isn't for a host as such before planning it (for an index built before that, which records neither, the manifest in the host's registry snapshot decides, without fetching). A host following the shared shell config skips shared plugins that aren't for it instead of retrying them, and doesn't report their settings as belonging to a plugin that isn't installed. Neither counts as a failed apply of the shared config, and neither do the parts of an applied config a host can't use (zsh aliases under PowerShell): the host's own settings pages show those, and the settings window's result after a shared change lists only real failures, per host (#381).
+
+**macOS.** goatty's managed shell there is zsh, as on Linux, so a plugin that works on Linux usually only needs Mac builds:
+
+- Upstream's macOS archives go under `x86_64-macos` (Intel) and `aarch64-macos` (Apple silicon). A universal build (one Mach-O for both CPUs) is listed under both targets, with the same URL and checksum.
+- Apple silicon takes the `x86_64-macos` build when there's no `aarch64-macos` one (`manifest::fallback_target`): the plan says it runs under Rosetta 2, and refuses with the `softwareupdate --install-rosetta` command when Rosetta isn't installed. Intel Macs never take an Apple silicon build (registry delta 1.3.0 only has `aarch64-macos`, so an Intel Mac uses Homebrew's delta).
+- Items for Unix tools (`sudo`, `col`, `less`, `MANPAGER` pipelines) use `os = ["linux", "macos"]`, not `["linux"]`: macOS has them too, and `["linux"]` leaves them out on a Mac.
+- When upstream publishes no macOS build at all (eza: Homebrew, MacPorts and `cargo install` only), list `macos` in `compat.os` anyway and say in the description how to install the tool. A plugin whose `compat.os` names the host's OS isn't refused for a missing build (`manifest::system_copy_suffices`, also in `index::Version::incompatible`): the plan uses the copy on `PATH` (Homebrew's `bin` is there, `goatty_term::pty::login_path`). Until there is one, the catalog says "no build for aarch64-macos: install eza with your package manager", the plan refuses the same way, and the plugin's Tools section says to use the package manager. The same holds on any OS a plugin names without a build for every CPU. Without `compat.os` (or without the host's OS in it), the builds decide as before.
 
 On Windows an `[[alias]]` replaces PowerShell's own alias of the same name (`ls` → `Get-ChildItem`, `cat`, `man`, …); the plan says so (`goatty_plugin::powershell::BUILTIN_ALIASES`). A package's `applets` come first on goatty shells' `PATH`, and the plan names any program of the same name they hide (on Windows `find.exe`, `sort.exe`); note that PowerShell's own aliases still win at the prompt unless a plugin `[[alias]]` replaces them.
 

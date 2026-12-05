@@ -542,7 +542,24 @@ fn edit_scope(shared: bool) -> goatty_shell::cmd::EditScope {
     if shared { goatty_shell::cmd::EditScope::Shared } else { goatty_shell::cmd::EditScope::Host }
 }
 
+/// macOS: a goattyd started by launchd or over SSH gets
+/// `/usr/bin:/bin:/usr/sbin:/sbin`, so plugin plans wouldn't find
+/// Homebrew's copies of the tools (the only copy of eza on a Mac, #412).
+/// Appends what a login shell has, where missing, as goatty.app does.
+#[cfg(target_os = "macos")]
+fn macos_login_path() {
+    let current = std::env::var("PATH").unwrap_or_default();
+    let path = goatty_term::pty::login_path(&current);
+    if path != current {
+        // SAFETY: called first thing in `main`, before goattyd starts any
+        // thread, so nothing reads the environment concurrently.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
 fn main() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    macos_login_path();
     let cli = Cli::parse();
     let cmd = cli.cmd.unwrap_or(Cmd::Serve { restore: None, log: None });
     if matches!(cmd, Cmd::Serve { .. }) {
