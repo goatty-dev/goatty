@@ -98,6 +98,10 @@ ed25519-dalek = "3"
 # Icon and version info in goatty.exe / goattyd.exe (build.rs; does nothing
 # when the target isn't Windows).
 winresource = { version = "0.1", default-features = false }
+# Allocator for the static Linux musl goattyd build (#132): musl's default
+# mallocng slows flood/restore and retains hundreds of MiB across PTY output
+# frame churn.
+mimalloc = "0.1"
 
 goatty-term = { path = "crates/goatty-term" }
 goatty-proto = { path = "crates/goatty-proto" }

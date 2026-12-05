@@ -1,5 +1,9 @@
 //! `goattyd`: run the goatty session daemon, or talk to a running one.
 
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use goatty_client::Control;
