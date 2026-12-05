@@ -1,0 +1,164 @@
+<!doctype html>
+<!--
+  Source for the README banner and the GitHub social preview.
+  Render with .github/assets/render.sh, which opens this page as
+  brand.html#banner and brand.html#social in headless Chrome.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Epilogue:wght@500;600;700&family=JetBrains+Mono:wght@400;500&family=Silkscreen:wght@400;700&display=swap">
+<style>
+  :root {
+    --bg: #080809;
+    --surface: #101013;
+    --hairline: #202026;
+    --ink: #f2f2f0;
+    --ink-2: #b2b2ba;
+    --ink-3: #7a7a85;
+    --orange: #ff5a00;
+    --orange-deep: #8f3200;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; }
+  .card {
+    position: relative;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: Epilogue, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+  .content { position: relative; display: flex; flex-direction: column; align-items: center; }
+  .lockup { display: flex; align-items: center; }
+  .wordmark { font-family: Silkscreen, monospace; font-weight: 400; letter-spacing: 0.015em; line-height: 1; }
+  .tagline { font-weight: 600; letter-spacing: -0.035em; line-height: 1.05; }
+  .tagline em { font-style: normal; color: var(--orange); }
+  .sub { color: var(--ink-2); font-weight: 500; letter-spacing: -0.01em; }
+  .chips { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  .chip {
+    font-family: "JetBrains Mono", monospace;
+    color: var(--ink-2);
+    background: rgba(16, 16, 19, 0.85);
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 15px;
+    white-space: nowrap;
+  }
+  .chip b { color: var(--orange); font-weight: 500; }
+  .url { font-family: "JetBrains Mono", monospace; color: var(--ink-2); background: rgba(8, 8, 9, 0.9); border: 1px solid var(--hairline); border-radius: 999px; padding: 6px 16px; }
+  .url b { color: var(--orange); font-weight: 400; }
+
+  /* README banner: 1280 x 400 */
+  .banner { width: 1280px; height: 400px; border-radius: 28px; border: 1px solid var(--hairline); }
+  .banner .lockup { gap: 26px; margin-bottom: 26px; }
+  .banner .logo { width: 104px; height: 104px; }
+  .banner .wordmark { font-size: 92px; }
+  .banner .tagline { font-size: 40px; margin-bottom: 26px; }
+
+  /* Social preview: 1280 x 640 (GitHub's recommended size) */
+  .social { width: 1280px; height: 640px; }
+  .social .lockup { gap: 34px; margin-bottom: 38px; }
+  .social .logo { width: 150px; height: 150px; }
+  .social .wordmark { font-size: 132px; }
+  .social .tagline { font-size: 54px; margin-bottom: 18px; }
+  .social .sub { font-size: 26px; margin-bottom: 34px; }
+  .social .chip { font-size: 17px; padding: 8px 16px; }
+  .social .url { position: absolute; bottom: 34px; font-size: 18px; }
+</style>
+</head>
+<body>
+<template id="logo">
+  <svg class="logo" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M88 83C66 80 53 65 58 49C62 35 79 31 88 41C92 45 91 51 87 55" stroke="#ff5a00" stroke-width="17" stroke-linecap="round"/>
+    <path d="M168 83C190 80 203 65 198 49C194 35 177 31 168 41C164 45 165 51 169 55" stroke="#ff5a00" stroke-width="17" stroke-linecap="round"/>
+    <path d="M61 106C49 97 32 95 20 99C13 101 17 110 23 117C33 130 46 136 61 129V106Z" fill="#ff5a00"/>
+    <path d="M29 107C38 106 48 110 54 117C43 118 35 114 29 107Z" fill="#8f3200"/>
+    <path d="M195 106C207 97 224 95 236 99C243 101 239 110 233 117C223 130 210 136 195 129V106Z" fill="#ff5a00"/>
+    <path d="M227 107C218 106 208 110 202 117C213 118 221 114 227 107Z" fill="#8f3200"/>
+    <path d="M113 201H143C142 215 137 224 128 230C119 224 114 215 113 201Z" fill="#ff5a00"/>
+    <path d="M90 73H166C189.196 73 208 91.804 208 115V167C208 190.196 189.196 209 166 209H90C66.804 209 48 190.196 48 167V115C48 91.804 66.804 73 90 73Z" fill="#16161b" stroke="#2f2f38" stroke-width="6"/>
+    <path d="M83 109L106 130L83 151" stroke="#f2f2f0" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M146 133H174" stroke="#f2f2f0" stroke-width="13" stroke-linecap="round"/>
+    <path d="M115 188.5H143C145.167 188 149.7 186 150.5 182" stroke="#f2f2f0" stroke-width="8" stroke-linecap="round"/>
+  </svg>
+</template>
+
+<div id="card" class="card">
+  <canvas id="dither"></canvas>
+  <div class="content">
+    <div class="lockup"><span id="logo-slot"></span><span class="wordmark">goatty</span></div>
+    <h1 class="tagline">A terminal that's <em>ready</em> when you open it.</h1>
+    <p class="sub">A fast GPU terminal for Linux, macOS and Windows.</p>
+    <div class="chips">
+      <span class="chip"><b>❯</b> zsh, set up</span>
+      <span class="chip"><b>●</b> sessions that survive</span>
+      <span class="chip"><b>⇄</b> SSH &amp; Tailscale</span>
+      <span class="chip"><b>⚙</b> a GUI for every setting</span>
+    </div>
+  </div>
+  <span class="url"><b>↗</b> goatty.leon-goett.workers.dev</span>
+</div>
+
+<script>
+  const variant = location.hash === "#social" ? "social" : "banner";
+  const card = document.getElementById("card");
+  card.classList.add(variant);
+  document.getElementById("logo-slot").replaceWith(document.getElementById("logo").content.cloneNode(true));
+  if (variant === "banner") {
+    document.querySelector(".sub").remove();
+    document.querySelector(".url").remove();
+  }
+
+  // Ordered-dither glow in the style of goatty.leon-goett.workers.dev:
+  // square orange dots on a grid, thresholded against a Bayer matrix.
+  const W = card.offsetWidth, H = card.offsetHeight, S = 2; // render at 2x
+  const canvas = document.getElementById("dither");
+  canvas.width = W * S; canvas.height = H * S;
+  const ctx = canvas.getContext("2d");
+  const bayer = [
+    [0, 32, 8, 40, 2, 34, 10, 42], [48, 16, 56, 24, 50, 18, 58, 26],
+    [12, 44, 4, 36, 14, 46, 6, 38], [60, 28, 52, 20, 62, 30, 54, 22],
+    [3, 35, 11, 43, 1, 33, 9, 41], [51, 19, 59, 27, 49, 17, 57, 25],
+    [15, 47, 7, 39, 13, 45, 5, 37], [63, 31, 55, 23, 61, 29, 53, 21],
+  ];
+  const step = 7, dot = 2.6;
+  // Two glows that sit behind the left and right of the content, fading upward.
+  const glows = variant === "social"
+    ? [{ x: 0.5, y: 1.08, rx: 0.62, ry: 0.55, a: 1.0 }, { x: 0.02, y: 0.1, rx: 0.3, ry: 0.35, a: 0.55 }, { x: 0.98, y: 0.1, rx: 0.3, ry: 0.35, a: 0.55 }]
+    : [{ x: 0.5, y: 1.2, rx: 0.55, ry: 0.75, a: 1.0 }, { x: 0.0, y: 0.5, rx: 0.2, ry: 0.7, a: 0.6 }, { x: 1.0, y: 0.5, rx: 0.2, ry: 0.7, a: 0.6 }];
+  for (let gy = 0, j = 0; gy < H; gy += step, j++) {
+    for (let gx = 0, i = 0; gx < W; gx += step, i++) {
+      let v = 0;
+      for (const g of glows) {
+        const dx = (gx / W - g.x) / g.rx, dy = (gy / H - g.y) / g.ry;
+        v = Math.max(v, g.a * Math.exp(-2.4 * (dx * dx + dy * dy)));
+      }
+      const t = (bayer[j % 8][i % 8] + 0.5) / 64;
+      if (v * 0.95 <= t) continue;
+      const bright = 0.35 + 0.65 * Math.min(1, v * 1.15);
+      ctx.fillStyle = `rgba(255, ${Math.round(70 + 30 * bright)}, 0, ${bright.toFixed(3)})`;
+      ctx.fillRect(gx * S, gy * S, dot * S, dot * S);
+    }
+  }
+  // Keep the middle readable: a soft, wide, flat dark ellipse behind the text.
+  ctx.save();
+  ctx.translate(W * S / 2, H * S * 0.47);
+  ctx.scale(1, variant === "social" ? 0.5 : 0.36);
+  const r = W * S * 0.44;
+  const shade = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+  shade.addColorStop(0, "rgba(8, 8, 9, 0.95)");
+  shade.addColorStop(0.6, "rgba(8, 8, 9, 0.75)");
+  shade.addColorStop(1, "rgba(8, 8, 9, 0)");
+  ctx.fillStyle = shade;
+  ctx.fillRect(-r, -r, 2 * r, 2 * r);
+  ctx.restore();
+</script>
+</body>
+</html>
