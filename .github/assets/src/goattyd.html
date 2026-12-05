@@ -1,0 +1,142 @@
+<!doctype html>
+<!--
+  Source for the README's goattyd diagram (goattyd.png).
+  Render with .github/assets/render.sh.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Epilogue:wght@500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+  :root {
+    --bg: #080809;
+    --surface: #101013;
+    --raised: #16161b;
+    --hairline: #202026;
+    --border: #2f2f38;
+    --ink: #f2f2f0;
+    --ink-2: #b2b2ba;
+    --ink-3: #7a7a85;
+    --orange: #ff5a00;
+    --green: #5fd38d;
+    --blue: #6cc7e0;
+    --violet: #b99cff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; }
+  .card {
+    position: relative; width: 1280px; height: 560px; overflow: hidden;
+    background: var(--bg); border: 1px solid var(--hairline); border-radius: 28px;
+    color: var(--ink); font-family: Epilogue, sans-serif;
+  }
+  svg.wires { position: absolute; inset: 0; }
+  .mono { font-family: "JetBrains Mono", monospace; }
+
+  /* The goatty window */
+  .win {
+    position: absolute; left: 56px; top: 118px; width: 430px; height: 300px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
+    box-shadow: 0 30px 80px rgba(255, 90, 0, 0.08);
+  }
+  .tabs { display: flex; height: 38px; border-bottom: 1px solid var(--hairline); font-size: 13px; color: var(--ink-3); }
+  .tab { display: flex; align-items: center; gap: 7px; padding: 0 16px; border-right: 1px solid var(--hairline); }
+  .tab.on { color: var(--ink); background: var(--raised); box-shadow: inset 0 -2px 0 var(--orange); }
+  .tab i { font-style: normal; width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .screen { font-family: "JetBrains Mono", monospace; padding: 16px 18px; font-size: 13.5px; line-height: 1.75; color: var(--ink-2); white-space: pre; }
+  .c-b { color: var(--blue); } .c-v { color: var(--violet); } .c-g { color: var(--green); } .c-o { color: var(--orange); } .c-w { color: var(--ink); } .c-m { color: var(--ink-3); }
+  .cursor { display: inline-block; width: 8px; height: 16px; background: var(--ink); vertical-align: -3px; }
+  .caption { position: absolute; font-size: 15px; line-height: 1.55; color: var(--ink-3); }
+  .caption b { color: var(--ink); font-weight: 600; }
+
+  /* Hosts */
+  .host {
+    position: absolute; left: 790px; width: 434px; height: 108px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px;
+  }
+  .host h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; display: flex; justify-content: space-between; align-items: baseline; }
+  .host h3 span { font-family: "JetBrains Mono", monospace; font-size: 12.5px; font-weight: 400; color: var(--ink-3); }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+  .daemon {
+    font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 14px; color: #160800;
+    background: var(--orange); border-radius: 8px; padding: 7px 12px;
+  }
+  .arrow { color: var(--ink-3); font-family: "JetBrains Mono", monospace; font-size: 14px; padding: 0 2px; }
+  .sess {
+    font-family: "JetBrains Mono", monospace; font-size: 13px; color: var(--ink-2);
+    background: var(--raised); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+  }
+  .sess::before { content: "●"; color: var(--green); font-size: 9px; margin-right: 6px; vertical-align: 2px; }
+
+  .label {
+    position: absolute; font-family: "JetBrains Mono", monospace; font-size: 13px; color: var(--ink-2);
+    background: var(--bg); border: 1px solid var(--hairline); border-radius: 999px; padding: 4px 12px;
+    transform: translate(-50%, -50%); white-space: nowrap;
+  }
+  .label b { color: var(--orange); font-weight: 500; }
+  .title { position: absolute; left: 56px; top: 40px; font-size: 26px; font-weight: 600; letter-spacing: -0.03em; }
+  .title em { font-style: normal; color: var(--orange); }
+</style>
+</head>
+<body>
+<div class="card">
+  <svg class="wires" width="1280" height="560" viewBox="0 0 1280 560">
+    <defs>
+      <pattern id="dots" width="7" height="7" patternUnits="userSpaceOnUse">
+        <rect width="2.4" height="2.4" fill="#ff5a00" opacity="0.18"/>
+      </pattern>
+      <radialGradient id="fade" cx="0.5" cy="1" r="0.75">
+        <stop offset="0" stop-color="#fff" stop-opacity="1"/>
+        <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+      </radialGradient>
+      <mask id="fademask"><rect width="1280" height="560" fill="url(#fade)"/></mask>
+      <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 Z" fill="#ff5a00"/>
+      </marker>
+    </defs>
+    <rect width="1280" height="560" fill="url(#dots)" mask="url(#fademask)"/>
+    <g stroke="#ff5a00" stroke-width="2" fill="none" marker-end="url(#tip)">
+      <path d="M486 228 C 640 228, 640 148, 786 148"/>
+      <path d="M486 268 C 640 268, 640 288, 786 288"/>
+      <path d="M486 308 C 640 308, 640 428, 786 428" stroke-dasharray="6 6"/>
+    </g>
+  </svg>
+
+  <div class="title">One window, <em>every</em> session, on every machine.</div>
+
+  <div class="win">
+    <div class="tabs">
+      <div class="tab on"><i style="background:var(--orange)"></i>api</div>
+      <div class="tab"><i style="background:var(--violet)"></i>prod-eu</div>
+      <div class="tab"><i style="background:var(--blue)"></i>homelab</div>
+      <div class="tab">+</div>
+    </div>
+<div class="screen"><span class="c-b">~/code/api</span>  <span class="c-v">main</span> <span class="c-o">!1</span>  <span class="c-m">took 3s</span>
+<span class="c-g">❯</span> <span class="c-g">cargo</span> <span class="c-w">test --workspace</span>
+<span class="c-m">   Compiling api v0.3.0</span>
+<span class="c-m">    Finished test [unoptimized] in 2.91s</span>
+<span class="c-g">test result: ok.</span> <span class="c-w">128 passed</span>
+<span class="c-b">~/code/api</span>  <span class="c-v">main</span> <span class="c-o">!1</span>
+<span class="c-g">❯</span> <span class="cursor"></span></div>
+  </div>
+  <div class="caption" style="left:56px; top:438px; width:430px;"><b>goatty</b> only draws, on your GPU.<br>Close it any time.</div>
+
+  <div class="host" style="top:88px;">
+    <h3>This computer <span>~/.local/…/goattyd.sock</span></h3>
+    <div class="row"><span class="daemon">goattyd</span><span class="arrow">→</span><span class="sess">zsh</span><span class="sess">claude</span><span class="sess">htop</span></div>
+  </div>
+  <div class="host" style="top:228px;">
+    <h3>prod-eu <span>ssh prod-eu goattyd proxy</span></h3>
+    <div class="row"><span class="daemon">goattyd</span><span class="arrow">→</span><span class="sess">zsh</span><span class="sess">cargo build</span></div>
+  </div>
+  <div class="host" style="top:368px;">
+    <h3>homelab <span>paired over Tailscale</span></h3>
+    <div class="row"><span class="daemon">goattyd</span><span class="arrow">→</span><span class="sess">zsh</span><span class="sess">btop</span></div>
+  </div>
+  <div class="caption" style="left:790px; top:506px;"><b>goattyd</b> keeps the shells running in the background.</div>
+
+  <span class="label" style="left:636px; top:188px;"><b>⌁</b> local socket</span>
+  <span class="label" style="left:636px; top:278px;"><b>⇄</b> SSH</span>
+  <span class="label" style="left:636px; top:368px;"><b>◆</b> Tailscale</span>
+</div>
+</body>
+</html>

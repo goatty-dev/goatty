@@ -194,23 +194,7 @@ cargo build --release --workspace
 
 goatty splits the terminal in two. The window you see only draws. The shells belong to `goattyd`, a small daemon that goatty starts the first time you open it and that keeps running in the background. It's what tmux or screen do, without a prefix key or a config file to learn.
 
-```mermaid
-%%{init: {"theme": "base", "themeVariables": {"background": "#080809", "primaryColor": "#16161b", "primaryTextColor": "#f2f2f0", "primaryBorderColor": "#ff5a00", "lineColor": "#ff5a00", "secondaryColor": "#16161b", "tertiaryColor": "#101013", "clusterBkg": "#101013", "clusterBorder": "#2f2f38", "fontFamily": "JetBrains Mono, monospace"}}}%%
-flowchart LR
-  gui["goatty window<br/>(GPU client)"]
-  subgraph laptop ["this computer"]
-    d1["goattyd"] --> s1["zsh"] & s2["claude"] & s3["htop"]
-  end
-  subgraph server ["SSH server"]
-    d2["goattyd"] --> s4["zsh"] & s5["cargo build"]
-  end
-  subgraph tailnet ["Tailscale host"]
-    d3["goattyd"] --> s6["zsh"]
-  end
-  gui -- "local socket" --> d1
-  gui -- "ssh" --> d2
-  gui -- "Tailscale" --> d3
-```
+<img src=".github/assets/goattyd.png" alt="One goatty window shows sessions from three goattyd daemons: this computer over a local socket, a server over SSH and a home server over Tailscale" width="100%">
 
 - **Close the window, keep the work.** A long build, an SSH session or a coding agent keeps running after you close goatty. The next `goatty` restores every window with its tabs and splits, on every host.
 - **Detach and reattach.** Detach a tab and pick it up later from any window (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> reattaches the last one). Detach toasts have an Undo button.
