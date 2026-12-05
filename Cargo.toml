@@ -33,7 +33,7 @@ serde_bytes = "0.11"
 zstd = { version = "0.14", default-features = false }
 libc = "0.2"
 getrandom = "0.4"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -71,7 +71,7 @@ fontdb = "0.24"
 image = { version = "0.25", default-features = false }
 # Checks for a running X11 compositor (`_NET_WM_CM_S<n>`) so the settings
 # window knows whether X11 transparency can work (already in the tree through gpui).
-x11rb = { version = "0.13", default-features = false }
+x11rb = { version = "0.14", default-features = false }
 serde_json = "1"
 # The output viewer (goatty-app): search with regular expressions, and column
 # widths for wrapping (both already in the tree through gpui).
@@ -89,8 +89,8 @@ base64 = "0.23"
 tar = "0.4"
 # Plugin packages in other formats (goatty-plugin `archive`): .zip and .tar.xz,
 # both pure Rust (the static goattyd build has no C toolchain to spare).
-zip = { version = "~9.8", default-features = false, features = ["deflate-flate2"] }
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+zip = { version = "~9.9", default-features = false, features = ["deflate-flate2"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 # Plugins (goatty-plugin): TOML manifests, version requirements, signed registry indexes.
 toml = "1.1"
 semver = "1"
