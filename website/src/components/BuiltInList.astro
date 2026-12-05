@@ -29,8 +29,8 @@ const rows = [
   },
   {
     name: "Snippets & expansions",
-    sample: `${t("t-dim", "|")} ${t("t-snip", "first 20 lines")} ${then("becomes")} ${t("t-dim", "|")} ${t("t-ok", "head")} ${t("t-flag", "-n")} 20`,
-    desc: "Say what you want in plain English and get the real command. Nothing runs until you press Enter yourself.",
+    sample: `${t("t-dim", "|")} ${t("t-snip", "top 20")} ${then("becomes")} ${t("t-dim", "|")} ${t("t-ok", "head")} ${t("t-flag", "-n")} 20`,
+    desc: "Expand short phrases as you type or search guided snippets with fillable blanks. Nothing runs until you press Enter.",
   },
   {
     name: "Fuzzy search",
@@ -45,7 +45,7 @@ const rows = [
   {
     name: "Shortcuts you already know",
     sample: `${k("Ctrl", "C")} ${then("copies,")} ${k("Ctrl", "V")} ${then("pastes")}`,
-    desc: "With text selected, Ctrl+C copies instead of stopping your program. Rebind any key in Settings.",
+    desc: "With text selected, Ctrl+C copies instead of stopping your program (Cmd+C/V on macOS). Rebind any key in Settings.",
   },
 ];
 ---
@@ -55,9 +55,9 @@ const rows = [
     <header class="bi-head">
       <h2>Works on the first command</h2>
       <p>
-        The shell setup people spend a weekend wiring together ships turned on.
-        Your <code>~/.zshrc</code> is never edited, and each piece can be
-        switched off in Settings.
+        The shell setup people spend a weekend wiring together ships turned on
+        (zsh on Linux &amp; macOS, PowerShell on Windows). Your dotfiles stay
+        untouched, and every piece can be switched off in Settings.
       </p>
     </header>
 

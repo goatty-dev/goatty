@@ -5,10 +5,10 @@ description: Every goatty and goattyd command, grouped by what you want to do.
 
 Two binaries ship with goatty:
 
-- **`goatty`** is the desktop window plus client-side commands (`settings`, `theme`, `net`, `sync`, `open`, `icat`).
-- **`goattyd`** is the background daemon on each host — handy locally and over SSH.
+- **`goatty`** — the desktop app plus client-side commands (`settings`, `theme`, `net`, `sync`, `open`, `icat`).
+- **`goattyd`** — the background daemon on each host, handy locally and over SSH.
 
-Run either with `--help` for full flags. goatty's managed shell includes completions for both, and `goatty completions <shell>` / `goattyd completions <shell>` generate scripts for zsh, bash, fish, elvish, and PowerShell.
+Run either with `--help` for full flags. goatty's managed shell includes completions for both, and `goatty completions <shell>` / `goattyd completions <shell>` print scripts for zsh, bash, fish, elvish, and PowerShell.
 
 ## Start goatty & connect
 
@@ -67,14 +67,14 @@ goattyd kill ID                                    # end a session
 goattyd send ID 'ls\r'                             # type into a session (\r = Enter)
 goattyd restart [--force]                          # restart daemon (keeps live sessions)
 goattyd stop [--force]                             # stop daemon (tabs resume on next start)
-goattyd service install | uninstall | status       # manage user service (systemd / launchd / Task)
+goattyd service install | uninstall | status       # user service (systemd / launchd / Scheduled Task)
 
 goattyd agent-hooks status                         # detected coding agents and hook status
 goattyd agent-hooks install [AGENT] [--yes]        # add session hook (claude|codex|copilot|agy|opencode)
 goattyd agent-hooks remove [AGENT]                 # remove goatty's hook cleanly
 ```
 
-## `goattyd`: shell, settings, aliases & snippets
+## `goattyd`: shell, settings, aliases, expansions & snippets
 
 ```bash
 goattyd shell status                               # loaded tools, missing tools, startup time
@@ -89,6 +89,7 @@ goattyd settings set KEY VALUE [--shared | --host]
 goattyd settings unset KEY [--shared | --host]
 
 goattyd alias list | add NAME CMD… | edit NAME | rm NAME… | enable | disable
+goattyd expansion list | add SAY TO [--command|--anywhere] | rm ID… | enable | disable
 goattyd snippet list | show ID | add TITLE LINE | rm ID… | export [FILE] | import FILE
 ```
 

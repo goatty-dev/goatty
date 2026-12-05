@@ -1,71 +1,72 @@
 ---
 title: Getting started
-description: Install goatty on Linux or Windows, take the first-run tour, and learn the handful of ideas and shortcuts that matter on day one.
+description: Install goatty on Linux, macOS, or Windows, take the quick first-run tour, and learn the handful of shortcuts that matter on day one.
 ---
 
 import { Aside, Card, CardGrid, LinkCard, Steps } from "@astrojs/starlight/components";
 import InstallTabs from "@/components/docs/InstallTabs.astro";
 
-goatty is a fast GPU terminal for Linux and Windows (macOS is planned). It ships with a ready-to-use shell, a visual settings window for everything, and sessions that keep running when you close the window — and come back after a reboot.
+goatty is a fast GPU terminal for **Linux, macOS, and Windows**. It ships with a ready-to-use shell, a visual settings window for everything, and sessions that keep running when you close the window — and come back after a reboot.
 
 ## Install
 
 <InstallTabs />
 
-Each [GitHub release](https://github.com/goatty-dev/goatty/releases) also lists exact package commands and checksums.
+Every [GitHub release](https://github.com/goatty-dev/goatty/releases) also lists exact install commands and checksums.
 
 ## First launch
 
 <Steps>
-1. **Open goatty** from your application launcher, the Start Menu, or by running `goatty`.
+1. **Open goatty** from Applications (macOS), your launcher (Linux), the Start Menu (Windows), or by running `goatty`.
 
-2. **Take the welcome tour.**
+2. **Take the 4-step welcome tour.**
 
-   On first start, goatty walks you through picking a theme and text size, installing shell tools into goatty's own folder (no `sudo`), and importing your existing `PATH`. Reopen it any time from the command palette: **Welcome and setup**.
+   On first start, goatty sets up your managed shell, imports your existing `PATH`, and lets you pick a theme and look & feel. Reopen it any time from the command palette: **Welcome and setup**.
 
 3. **Start typing.**
 
-   You get inline autosuggestions, live syntax highlighting, fuzzy history search on <kbd>Ctrl</kbd>+<kbd>R</kbd>, a Starship prompt, and built-in `copy` and `icat` helpers. See [Managed shell](/docs/using/managed-zsh).
+   You get inline autosuggestions, syntax highlighting, fuzzy history search on <kbd>Ctrl</kbd>+<kbd>R</kbd>, a Starship prompt, and built-in `copy` and `icat` helpers. See [Managed shell](/docs/using/managed-zsh).
 
-4. **Open settings** with <kbd>Ctrl</kbd>+<kbd>,</kbd>.
+4. **Open settings** with <kbd>Ctrl</kbd>+<kbd>,</kbd> (<kbd>Cmd</kbd>+<kbd>,</kbd> on macOS).
 
-   Press <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> inside Settings to search any setting by name or by what it does.
+   Press <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> (<kbd>Cmd</kbd>+<kbd>F</kbd>) inside Settings to search by name or by what a setting does.
 </Steps>
 
 <Aside type="tip" title="Your dotfiles stay untouched">
-  goatty never edits your `~/.zshrc` or other dotfiles unless you explicitly opt in: [using goatty's shell in every terminal](/docs/using/managed-zsh#goattys-shell-in-every-terminal) adds one guarded line to `.zshenv`, and [agent session hooks](/docs/using/coding-agents#agent-session-hooks) add one hook entry to a coding agent's config (with an automatic backup). Both undo cleanly when turned off.
+  goatty never edits your `~/.zshrc` or `$PROFILE` unless you explicitly opt in: [using goatty's shell in every terminal](/docs/using/managed-zsh#goattys-shell-in-every-terminal) adds one guarded line to `.zshenv`, and [agent session hooks](/docs/using/coding-agents#agent-session-hooks) add one entry to an agent's config (with a backup). Both undo cleanly.
 </Aside>
 
 ## Core concepts
 
 <CardGrid>
   <Card title="Panes, tabs & workspaces" icon="list-format">
-    A **pane** is one shell. A **tab** holds split panes. A **workspace** is a named set of tabs shared live across every window that shows it.
+    A **pane** is one shell (tiled or floating). A **tab** holds split panes. A **workspace** is a named set of tabs shared live across windows.
   </Card>
   <Card title="goattyd (the daemon)" icon="rocket">
-    A small background process that starts automatically and owns your shells. Closing a window only *detaches* — reopen goatty and everything is right where you left it.
+    A background process that starts automatically and owns your shells. Closing a window only *detaches* — reopen goatty and everything is still there.
   </Card>
   <Card title="Hosts" icon="laptop">
-    Any computer running `goattyd` — this machine, or another over [SSH or Tailscale](/docs/using/remote-hosts). One window can hold tabs on multiple hosts side by side.
+    Any computer running `goattyd` — this machine, or Linux, macOS, and Windows machines over [SSH or Tailscale](/docs/using/remote-hosts).
   </Card>
   <Card title="Reboot recovery" icon="approve-check-circle">
-    Even after a reboot or crash, goatty reopens your tabs in their folders, resumes [coding agents](/docs/using/coding-agents), and restarts safe interactive tools.
+    Even after a reboot or crash, goatty reopens your tabs in their folders, resumes [coding agents](/docs/using/coding-agents), and restarts safe TUI tools.
   </Card>
 </CardGrid>
 
 ## Shortcuts worth learning first
 
-| Keys | Does |
-| --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Command palette — search every action, host, session, and plugin command |
-| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | New tab |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> / <kbd>O</kbd> | Split right / down |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | [Snippets](/docs/using/snippets) — find a command and fill in the blanks |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | Connect to a host or pick a session |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copies when text is selected, interrupts otherwise |
+| Linux & Windows | macOS | Does |
+| --- | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Command palette — search every action, host, and command |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | <kbd>Cmd</kbd>+<kbd>,</kbd> | Open Settings |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | <kbd>Cmd</kbd>+<kbd>T</kbd> | New tab |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> / <kbd>O</kbd> | <kbd>Cmd</kbd>+<kbd>D</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Split right / down |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>F</kbd> | Toggle [floating panes](/docs/using/tabs-workspaces#floating-panes) |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | [Snippets](/docs/using/snippets) — find a command and fill in blanks |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | Connect to a host or pick a session |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | <kbd>Cmd</kbd>+<kbd>C</kbd> | Copy (on Linux/Windows, interrupts when nothing is selected) |
 
-Every shortcut is rebindable on [Settings → Shortcuts](goatty://settings/shortcuts). See the full [shortcuts reference](/docs/reference/shortcuts).
+Rebind any key on [Settings → Shortcuts](goatty://settings/shortcuts), or see the full [shortcuts reference](/docs/reference/shortcuts).
 
 ## Next steps
 
@@ -76,18 +77,18 @@ Every shortcut is rebindable on [Settings → Shortcuts](goatty://settings/short
     href="/docs/using/terminal"
   />
   <LinkCard
+    title="Tabs, panes & workspaces"
+    description="Splits, floating panes, tab styles, and shared workspaces."
+    href="/docs/using/tabs-workspaces"
+  />
+  <LinkCard
     title="Sessions & resuming"
-    description="How shells survive closing the window, detaching, and even a reboot."
+    description="How shells survive closing the window, detaching, and a reboot."
     href="/docs/using/sessions"
   />
   <LinkCard
-    title="Coding agents"
-    description="Live status badges, notifications, and session hooks for exact resume."
-    href="/docs/using/coding-agents"
-  />
-  <LinkCard
     title="Remote hosts"
-    description="Open servers over SSH or Tailscale with the same shell everywhere."
+    description="Open Linux, macOS, and Windows hosts over SSH or Tailscale."
     href="/docs/using/remote-hosts"
   />
 </CardGrid>

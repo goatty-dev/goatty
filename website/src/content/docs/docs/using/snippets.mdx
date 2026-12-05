@@ -1,61 +1,77 @@
 ---
 title: Snippets & expansions
-description: Search commands in plain English, fill in the blanks one at a time, and expand everyday phrases as you type — nothing runs until you press Enter.
+description: Search commands in plain English, fill in blanks one at a time, and expand short triggers as you type — nothing runs until you press Enter.
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components";
 
-Snippets and expansions help you write commands you don't have memorized yet. **Nothing executes until you press Enter yourself.**
+Snippets and expansions help you write commands without memorizing every flag. **Nothing runs until you press Enter yourself.**
 
 ## Snippets
 
-A snippet is a command template with named blanks. Search by what you want to do, answer each prompt, and goatty inserts the finished command on your prompt.
+A snippet is a reusable command with named blanks. Search by what you want to do, fill in each prompt, and goatty places the finished command on your prompt.
 
 <Steps>
-1. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> (or run **Snippets: Find and fill in a command** from the palette).
+1. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> on macOS).
 
 2. Search in plain words — try *"find big files"*, *"extract"*, or *"stop a program"*.
 
-   Search matches titles, descriptions, tags, and commands. Filter by topic chips with <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>. Recently used snippets appear first.
+   Filter by topic chips with <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>. Recently used snippets appear first.
 
-3. Press <kbd>Enter</kbd> and fill in the blanks.
+3. Press <kbd>Enter</kbd> and fill in each blank.
 
-   goatty asks one question per blank while previewing the final command above. Where supported, it suggests live values (running processes, git branches, files) — press <kbd>Tab</kbd> to accept or <kbd>Esc</kbd> to step back.
+   The finished command updates live above the input. Where supported, goatty suggests live values (running processes, git branches, files) — press <kbd>Tab</kbd> to accept or <kbd>Esc</kbd> to step back.
 
 4. Inspect the command, then run it.
 
-   The final <kbd>Enter</kbd> places the command on your prompt at the cursor (still subject to [paste protection](goatty://settings/terminal?setting=paste.confirm)).
+   The final <kbd>Enter</kbd> puts the command on your prompt (still checked by [paste protection](goatty://settings/terminal?setting=paste.confirm)).
 </Steps>
 
-Destructive snippets carry a red trash icon and a warning. Snippets for programs not installed on the current host appear dimmed at the bottom (e.g. *"Needs docker"*).
+Destructive snippets show a red trash icon and warning. Snippets for missing tools appear dimmed at the bottom (e.g. *"Needs docker"*).
 
 ### Creating your own snippets
 
-- **From your last command:** choose **Snippets: Save the last command as a snippet…** in the palette. Replace any variable part with `{name}` to turn it into a fillable blank.
-- **In Settings:** open [Settings → Snippets](goatty://settings/snippets?setting=snippets) to add, edit, disable, or duplicate built-in snippets (*Make my own copy*).
-- **From the CLI:** `goattyd snippet list | show | add | rm | export | import` — export/import uses the same TOML format as plugins.
-
-<Aside type="tip">
-  Snippets are part of your shell config, so they travel automatically when you [sync across hosts](/docs/customize/sync).
-</Aside>
+- **From your last command:** run **Snippets: Save the last command as a snippet…** from the command palette, then replace variable parts with `{name}` to make them fillable blanks.
+- **In Settings:** manage, edit, or customize copies of built-in snippets on [Settings → Snippets](goatty://settings/snippets?setting=snippets).
+- **From the CLI:** `goattyd snippet list | show | add | rm | export | import`.
 
 ## Expansions
 
-Expansions rewrite plain words into shell syntax right as you type. With the built-in **Basics** pack enabled:
+Expansions rewrite short triggers into full commands as you type (like fish abbreviations), in both zsh and PowerShell:
 
 ```text
-| first 20 lines␣      →   | head -n 20
+ls -la | top 20␣   →   ls -la | head -n 20
+gc␣                →   git commit -m "▏"
 ```
 
-- Press <kbd>Space</kbd> after the phrase to expand it.
-- Press <kbd>Enter</kbd> on a line ending with an expansion to expand and **pause**, letting you review before pressing <kbd>Enter</kbd> again to run.
+- Press <kbd>Space</kbd> to expand. If a rule includes `{cursor}` (or ends with an open quote, `=`, or `/`), the cursor lands right where you keep typing with no extra space added.
+- Press <kbd>Enter</kbd> on a line ending with a rule to expand and **pause** so you can review before running.
 - Press <kbd>Backspace</kbd> right after an expansion to undo it back to what you typed.
 - Nothing expands inside quotes or pasted text.
 
-Toggle or test rules in the **Try it** box under [Expand plain words while typing](goatty://settings/snippets?setting=shell.expansions).
+### Managing & creating expansions
+
+Open [Settings → Expansions](goatty://settings/expansions?setting=shell.expansions) to:
+
+- Test any rule live in the **Try it** box (shows exactly where the cursor lands).
+- Toggle individual rules — yours or a plugin's — on or off with per-row switches, or pick a **starter chip** (`gc`, `dcu`, `serve {port}`, …) to add common shortcuts in one click.
+- Choose where a rule expands: **Start of a command** (so a single word like `gc` expands in `gc` or `sudo gc`, never in `echo gc`) or **Anywhere** (for pipe helpers like `| top {n}` or `2null`).
+- Place `{cursor}` in the output and add typed placeholders (`{n}` for whole numbers, `{word}` for any word).
+
+From the CLI:
+
+```bash
+goattyd expansion list
+goattyd expansion add gc 'git commit -m "{cursor}"' --command
+goattyd expansion disable top --plugin basics
+```
+
+<Aside type="tip">
+  Both snippets and expansions are part of your shell config and travel automatically when you [sync across hosts](/docs/customize/sync).
+</Aside>
 
 ## Built-in pack & plugins
 
-The built-in **Basics** plugin ships ~35 everyday snippets and a dozen expansions, working in both zsh and PowerShell. [Plugins](/docs/customize/plugins) from the registry can contribute their own, and you can disable Basics like any other built-in plugin.
+The built-in **Basics** plugin includes ~35 everyday snippets and 10 curated expansions (`| top`, `| bottom`, `| lines`, `| without`, `| biggest`, `| unique`, `| freq`, `| json`, `| save`, `2null`), working in both zsh and PowerShell. [Plugins](/docs/customize/plugins) can add more, and you can switch off individual rules or the whole Basics pack any time.
 
-See the [snippets technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/snippets.md) for the TOML schema and custom suggestion sources.
+See the [snippets technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/snippets.md) for the full TOML format.

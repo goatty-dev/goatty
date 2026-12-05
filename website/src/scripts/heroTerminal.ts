@@ -35,7 +35,7 @@ export interface TermState {
 }
 
 const KNOWN_COMMANDS = new Set(["git", "cargo", "journalctl", "head"]);
-const PLAIN_ENGLISH = new Set(["first"]);
+const PLAIN_ENGLISH = new Set(["top"]);
 
 /** Nerd Font glyphs, as Starship draws them with a patched font. */
 export const ICONS = {
@@ -94,9 +94,9 @@ const SCRIPT: readonly Op[] = [
     ],
   },
   { op: "pause", ms: 700 },
-  { op: "type", text: "journalctl -u nginx | first 20 lines" },
+  { op: "type", text: "journalctl -u nginx | top 20" },
   { op: "pause", ms: 420 },
-  { op: "expand", from: "first 20 lines", to: "head -n 20" },
+  { op: "expand", from: "top 20", to: "head -n 20" },
   { op: "pause", ms: 1100 },
   { op: "agent", state: "waiting" },
 ];

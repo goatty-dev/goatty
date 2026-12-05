@@ -11,27 +11,27 @@ goatty detects coding agents running in any tab — local or over SSH — shows 
 
 | Agent | Live status & progress | Reboot resume |
 | --- | --- | --- |
-| **Claude Code** | <Badge text="No setup" variant="success" /> | Exact (out of the box on Linux, or via hook) |
-| **Codex CLI** | <Badge text="No setup" variant="success" /> | Exact with hook, or latest in folder |
+| **Claude Code** | <Badge text="No setup" variant="success" /> | Exact (out of the box on Linux & macOS, or via hook) |
+| **Codex CLI** | <Badge text="No setup" variant="success" /> | Exact (Linux/macOS open file or hook), or latest in folder |
 | **OpenCode** | <Badge text="No setup" variant="success" /> | Exact with hook, or latest in folder |
 | **Antigravity (`agy`)** | <Badge text="No setup" variant="success" /> | Exact with hook, or latest in folder |
-| **GitHub Copilot CLI** | Logo only | Exact (Linux open file / hook), or latest in folder |
+| **GitHub Copilot CLI** | Logo only | Exact (Linux/macOS open file or hook), or latest in folder |
 | **Goose** | Logo only | — |
 
 Agents without live status still get their logo from the process name, and goatty forwards their desktop notifications (`OSC 9` / `OSC 777`) when enabled in the agent.
 
 <Aside type="note">
-  Live state travels through the terminal stream (`OSC 7501`), so it works automatically inside `goattyd` sessions and over SSH with zero configuration.
+  Live state travels through the terminal stream (`OSC 7501`), so it works inside `goattyd` sessions and over SSH with zero setup.
 </Aside>
 
 ## What you see
 
 <CardGrid>
   <Card title="Tab icon & status mark" icon="approve-check-circle">
-    Shows the agent's logo plus a live spinner while working, a warning badge when blocked (permission, question, or login), and a check or cross when done or failed until you view the tab.
+    Shows the agent's logo plus a spinner while working, a warning badge when blocked (permission, question, or login), and a check or cross when done or failed until you view the tab.
   </Card>
   <Card title="Background alerts" icon="warning">
-    Tabs waiting for you are tinted in the warning color. In [vertical tabs](goatty://settings/workspace?setting=tabs.style), a second line describes what it needs — e.g. *"Waiting for permission · Bash: cargo test"*.
+    Tabs waiting for you tint in the warning color. In [vertical tabs](goatty://settings/workspace?setting=tabs.style), a second line explains what it needs — e.g. *"Waiting for permission · Bash: cargo test"*.
   </Card>
   <Card title="Progress bar" icon="bars">
     A thin progress line along the bottom of the tab tracks the agent's reported progress.
@@ -43,48 +43,44 @@ Agents without live status still get their logo from the process name, and goatt
 
 ## Notifications
 
-goatty can alert you both **in-app** (toast) and on the **desktop**. Configure each independently under [Settings → Workspace → Notifications](goatty://settings/workspace?setting=notifications.in_app):
+Configure **in-app** (toast) and **desktop** alerts independently under [Settings → Workspace → Notifications](goatty://settings/workspace?setting=notifications.in_app):
 
-| Option | When it notifies |
-| --- | --- |
-| **Never** | Off. |
-| **When not looking** | The pane isn't visible (another tab or unfocused window). *Default in-app.* |
-| **When unfocused** | Only when goatty isn't the focused window. *Default on desktop.* |
-| **Always** | Every time. |
+- **Never** — off.
+- **When not looking** — the pane isn't visible (*default in-app*).
+- **When unfocused** — only when goatty isn't focused (*default on desktop*).
+- **Always** — every time.
 
-Pick which events trigger alerts: [agent waiting for you](goatty://settings/workspace?setting=notifications.agent_waiting), [agent finishes](goatty://settings/workspace?setting=notifications.agent_done), and [other programs](goatty://settings/workspace?setting=notifications.programs). Clicking a desktop notification jumps straight to that window, tab, and pane. Reattaching never replays old notifications.
+Pick which events notify: [agent waiting](goatty://settings/workspace?setting=notifications.agent_waiting), [agent finishes](goatty://settings/workspace?setting=notifications.agent_done), and [other programs](goatty://settings/workspace?setting=notifications.programs). Clicking a desktop notification jumps straight to that window, tab, and pane.
 
 ## Resuming conversations after a reboot
 
-Closing a window or losing SSH never stops a running agent — it keeps going inside `goattyd`. When the machine **reboots** or `goattyd` stops, goatty reopens each tab in its folder and resumes the agent automatically ([Resume coding agents](goatty://settings/shell?setting=restore.agents), on by default). See [Sessions & resuming](/docs/using/sessions#how-tabs--commands-are-resumed) for how command resumption works.
+Closing a window or losing SSH never stops a running agent. After a **reboot** or `goattyd stop`, goatty reopens each tab in its folder and resumes the agent automatically ([Resume coding agents](goatty://settings/shell?setting=restore.agents), on by default).
 
-How goatty knows *which* conversation to resume:
+How goatty picks the conversation:
 
-1. **Agent session hook (recommended, exact on every OS):** if you install goatty's opt-in hook for an agent, the agent tells goatty its exact conversation ID the moment it starts, resumes, or `/clear`s.
-2. **Automatic fallback (no setup):** without a hook, goatty checks what it can see from outside — session IDs on the command line, Claude Code's `sessions/<pid>.json`, or open session files on Linux — and otherwise falls back to the agent's "continue last conversation in this folder" flag (`--continue` / `resume --last`).
+1. **Agent session hook (recommended, exact on every OS):** an opt-in hook tells goatty the exact conversation ID whenever the agent starts, resumes, or `/clear`s — even with multiple tabs in the same repo.
+2. **Automatic fallback (no setup):** without a hook, goatty inspects command-line IDs, session files, and open files on Linux & macOS, or falls back to the agent's *"continue last conversation here"* flag.
 
 ### Agent session hooks
 
-<Badge text="Opt-in" variant="tip" /> Installing a hook gives goatty the exact conversation ID on **Linux, macOS, and Windows**, including when you have **multiple tabs of the same agent in the same repository**.
+<Badge text="Opt-in" variant="tip" /> Works on **Linux, macOS, and Windows**.
 
-| Agent | Hook config file | Event | Zero-setup fallback |
-| --- | --- | --- | --- |
-| **Claude Code** | `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR`) | `SessionStart` | `claude --resume <id>` (from PID file / CLI) or `claude --continue` |
-| **Codex** | `~/.codex/hooks.json` (`$CODEX_HOME`)* | `SessionStart` | `codex resume <id>` (Linux open file / CLI) or `codex resume --last` |
-| **Copilot CLI** | `~/.copilot/settings.json` (`$COPILOT_HOME`) | `SessionStart` | `copilot --resume=<id>` (Linux open file / CLI) or `copilot --continue` |
-| **Antigravity** | `~/.gemini/config/hooks.json` (`goatty` block) | `PreInvocation` | `agy --conversation <id>` (CLI) or `agy --continue` |
-| **OpenCode** | `~/.config/opencode/plugins/goatty-resume.js` | `session.created` / `updated` | `opencode --session <id>` (CLI) or `opencode --continue` |
+| Agent | Hook config file | Event |
+| --- | --- | --- |
+| **Claude Code** | `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR`) | `SessionStart` |
+| **Codex** | `~/.codex/hooks.json` (`$CODEX_HOME`)* | `SessionStart` |
+| **Copilot CLI** | `~/.copilot/settings.json` (`$COPILOT_HOME`) | `SessionStart` |
+| **Antigravity** | `~/.gemini/config/hooks.json` (`goatty` block) | `PreInvocation` |
+| **OpenCode** | `~/.config/opencode/plugins/goatty-resume.js` | `session.created` / `updated` |
 
 *\*Codex asks you once to trust a newly added hook.*
-
-#### Install or remove hooks
 
 <Tabs syncKey="ui-or-cli">
   <TabItem label="Settings (GUI)" icon="setting">
     <Steps>
     1. Open [Settings → Shell → After a restart](goatty://settings/shell?setting=restore.agents).
-    2. Each coding agent detected on the current host gets its own row naming the exact file it will edit.
-    3. Click **Install hook** (or **Update hook** if `goattyd` moved). Click **Remove** any time to take goatty's entry back out.
+    2. Each agent detected on this host has a row naming the exact file it will edit.
+    3. Click **Install hook** (or **Update hook** if `goattyd` moved). Click **Remove** any time.
     </Steps>
   </TabItem>
 
@@ -95,15 +91,13 @@ How goatty knows *which* conversation to resume:
     goattyd agent-hooks status                # show detected agents and hook state
     goattyd agent-hooks install               # install for every detected agent (asks first)
     goattyd agent-hooks install claude        # install for one agent (--yes skips prompt)
-    goattyd agent-hooks remove [agent]        # cleanly remove goatty's hook
+    goattyd agent-hooks remove [agent]        # remove goatty's hook cleanly
     ```
   </TabItem>
 </Tabs>
 
-<Aside type="tip" title="How hooks stay safe & clean">
-  - **Only runs inside goatty:** `goattyd` sets `GOATTY_AGENT_REPORT` in each session pointing to a per-session report file. Outside goatty, the hook does nothing.
-  - **Automatic backups:** before modifying any config file, goatty saves a copy in `$XDG_STATE_HOME/goatty/agent-hooks/`.
-  - **Surgical edits:** goatty preserves your existing keys, key order, and file permissions, and only adds or removes its own `goattyd … agent-hook` entry (an existing custom `goatty-resume.js` for OpenCode is never overwritten).
+<Aside type="tip" title="Safe and reversible">
+  Hooks only run inside goatty sessions (`GOATTY_AGENT_REPORT`), back up the original file before editing, preserve your existing settings, and remove cleanly.
 </Aside>
 
-For protocol specs (`OSC 7501`) and implementation details, see the [coding agents technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/coding-agents.md).
+For protocol details (`OSC 7501`), see the [coding agents technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/coding-agents.md).

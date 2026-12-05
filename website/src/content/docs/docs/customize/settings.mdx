@@ -1,13 +1,13 @@
 ---
 title: Settings & profiles
-description: Configure everything visually, preview shell changes before applying, roll back generations, and export profiles across machines.
+description: Configure everything visually, customize themes and window opacity, preview shell changes before applying, roll back generations, and export profiles.
 ---
 
 import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 
-Open Settings with <kbd>Ctrl</kbd>+<kbd>,</kbd>. Press <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> to search any setting by name or by what it does (<kbd>Ctrl</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> switch pages, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes).
+Open Settings with <kbd>Ctrl</kbd>+<kbd>,</kbd> (<kbd>Cmd</kbd>+<kbd>,</kbd> on macOS). Press <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> (<kbd>Cmd</kbd>+<kbd>F</kbd>) to search any setting by name or by what it does (<kbd>Ctrl</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd> switch pages, <kbd>Ctrl</kbd>+<kbd>W</kbd> / <kbd>Cmd</kbd>+<kbd>W</kbd> closes).
 
-Dotted links throughout these docs — like [Open links](goatty://settings/terminal?setting=links.open_on) — jump straight to that setting in your running goatty. See [goatty:// links](/docs/reference/links).
+Links like [Open links](goatty://settings/terminal?setting=links.open_on) jump straight to that setting in your running goatty. See [goatty:// links](/docs/reference/links).
 
 ## Window settings vs. shell settings
 
@@ -18,34 +18,34 @@ Dotted links throughout these docs — like [Open links](goatty://settings/termi
     Live on **this computer** in `settings.json` and apply **immediately**.
   </Card>
   <Card title="Shell settings" icon="seti:shell">
-    **Pages:** [Shell](goatty://settings/shell), [Dotfiles](goatty://settings/dotfiles), [PATH](goatty://settings/path), [Prompt](goatty://settings/prompt), [History](goatty://settings/history), [Aliases](goatty://settings/aliases), [Snippets](goatty://settings/snippets), [Plugins](goatty://settings/plugins)
+    **Pages:** [Shell](goatty://settings/shell), [Dotfiles](goatty://settings/dotfiles) (*Shell profile* on Windows), [PATH](goatty://settings/path), [Prompt](goatty://settings/prompt), [History](goatty://settings/history), [Aliases](goatty://settings/aliases), [Expansions](goatty://settings/expansions), [Snippets](goatty://settings/snippets), [Plugins](goatty://settings/plugins)
 
-    Live on **each host** in `host.json` (plus the [shared config](/docs/customize/sync)), follow the active tab's host, and apply via **Preview → Apply**.
+    Live on **each host** in `host.json` (plus your [shared config](/docs/customize/sync)), follow the active tab's host, and apply via **Preview → Apply**.
   </Card>
 </CardGrid>
 
-Settings live in `~/.config/goatty/` (`%APPDATA%\goatty` on Windows) as readable JSON. Only non-default values are written, so improved defaults reach you automatically. See exact paths, problems, and version history on [Profile](goatty://settings/profile), and shell health on [Diagnostics](goatty://settings/diagnostics).
+Settings are plain JSON in `~/.config/goatty/` (`%APPDATA%\goatty` on Windows). Only non-default values are written, so improved defaults reach you automatically. Check paths and version history on [Profile](goatty://settings/profile), and shell health on [Diagnostics](goatty://settings/diagnostics).
 
-## Themes
+## Appearance, themes & opacity
 
-goatty ships with its matte orange-black default theme plus a built-in gallery under [Settings → Appearance](goatty://settings/appearance?setting=theme.follow_system). Pick one theme, or enable **Follow the system** to switch between your light and dark choices automatically.
+Customize how goatty looks on [Settings → Appearance](goatty://settings/appearance):
 
-- **Import** base16 (YAML/JSON), iTerm2 `.itermcolors`, or Windows Terminal schemes — in the GUI or with `goatty theme import FILE`.
-- **Customize colors** via [Appearance → Customize colors](goatty://settings/appearance?setting=theme.overrides) with built-in contrast checks, and save as your own theme.
-- Drop any theme file into `~/.config/goatty/themes/` to make it appear in the gallery.
+- **Themes:** ships with goatty's matte orange-black default plus a built-in gallery. Enable [Follow the system](goatty://settings/appearance?setting=theme.follow_system) to switch between light and dark themes automatically. Import base16 (YAML/JSON), iTerm2 `.itermcolors`, or Windows Terminal schemes — or tweak individual colors with built-in contrast checks and save your own theme.
+- **Opacity & blur:** window background opacity and blur work on Linux, macOS, and Windows. By default, the tab bar, sidebar, and title bar match your window opacity cleanly ([Translucent chrome](goatty://settings/appearance?setting=terminal.translucent_chrome)).
+- **Cursor & title bar:** goatty defaults to a bar caret cursor and uses its own integrated title bar by default on macOS and Windows (or the system title bar on Linux) — switch either any time on [Appearance](goatty://settings/appearance).
 
 ## Preview, apply & roll back
 
-Window settings take effect live. Shell settings batch into a draft so nothing breaks mid-edit:
+Window settings take effect immediately. Shell settings stage into a draft so nothing breaks mid-edit:
 
 <Steps>
 1. Edit settings on any shell page (pages with pending edits are marked in the sidebar).
-2. Click **Preview** to inspect a colored diff of the generated shell files.
-3. Click **Apply** (validated first — invalid configs never activate) or **Discard**.
+2. Click **Preview** to inspect a diff of the generated shell files.
+3. Click **Apply** (validated first — broken configs never activate) or **Discard**.
 4. Click **Reload running shells** when offered so open tabs pick up the change at their next idle prompt.
 </Steps>
 
-Every applied shell config is saved as a **generation** (last 10 kept). On [Settings → Profile](goatty://settings/profile), inspect diffs, name a generation, or roll back to any earlier one — restoring the exact settings it was built from:
+Every applied shell config is saved as a **generation** (last 10 kept). On [Settings → Profile](goatty://settings/profile), inspect diffs, name a generation, or roll back to an earlier one:
 
 ```bash
 goattyd shell generations               # list generations
@@ -56,18 +56,18 @@ goattyd shell rollback                  # revert to previous generation
 
 ## Export & import profiles
 
-**Profile → Export** writes your non-default settings (excluding machine-specific entries) to one JSON file. **Import** applies window settings immediately and stages shell settings as a draft for review. Great for setting up a new computer; to keep shells continuously synced across machines, use [Sync across hosts](/docs/customize/sync).
+**Profile → Export** writes your non-default settings (excluding machine-specific paths) to one JSON file. **Import** applies window settings right away and stages shell settings as a draft for review. Great for setting up a new computer; to keep shells continuously synced across machines, use [Sync across hosts](/docs/customize/sync).
 
 ## Invalid values & environment overrides
 
-- **Invalid JSON values:** goatty falls back to the default for *just that setting*, keeps everything else, leaves your file untouched, and lists the problem on [Profile](goatty://settings/profile) with a **Show** button.
-- **Environment overrides:** variables like `GOATTY_FONT_SIZE` override a setting for one run without saving; the row shows *Set by GOATTY_… for this run*.
+- **Invalid JSON values:** goatty falls back to the default for *just that setting*, keeps everything else, leaves your file untouched, and lists the problem on [Profile](goatty://settings/profile).
+- **Environment overrides:** variables like `GOATTY_FONT_SIZE` override a setting for one run without saving; the row notes which variable set it.
 
 ## From the command line
 
 ```bash
 goatty settings show font          # inspect stored values
-goatty settings set font.size 15   # running goatty picks it up automatically
+goatty settings set font.size 15   # running goatty picks it up live
 goatty settings unset font.size
 goatty settings validate           # exits 1 on problems
 goatty settings export profile.json
@@ -77,7 +77,3 @@ goatty theme set nord --for dark
 ```
 
 Use `goattyd settings …` for a host's shell settings. See the [CLI reference](/docs/reference/cli).
-
-<Aside type="tip">
-  Deep details of the settings document model live in the [profiles technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/profiles.md).
-</Aside>

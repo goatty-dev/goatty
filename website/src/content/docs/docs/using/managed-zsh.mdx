@@ -1,43 +1,42 @@
 ---
 title: Managed shell
-description: The shell goatty sets up for you on Linux (zsh) and Windows (PowerShell) with suggestions, highlighting, fzf, Starship, copy, and icat — without touching your dotfiles.
+description: The ready-to-use shell goatty sets up on Linux, macOS (zsh), and Windows (PowerShell) with suggestions, highlighting, fzf, Starship, copy, and icat.
 ---
 
 import { Aside, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
 
-Every goatty pane starts a preconfigured shell: **zsh** on Linux and **PowerShell** on Windows (PowerShell 7 if installed, otherwise Windows PowerShell 5.1). Your own `~/.zshrc` and dotfiles are never edited.
+Every goatty pane starts a preconfigured shell: **zsh** on Linux and macOS, and **PowerShell** on Windows (PowerShell 7 if installed, otherwise Windows PowerShell 5.1). Your own dotfiles stay untouched.
 
 ## What you get
 
 | Tool | What it does |
 | --- | --- |
 | **Autosuggestions** | Ghost-text suggestions from your history as you type. |
-| **Syntax highlighting** | Valid commands turn green, typos red, before you press Enter. |
-| **fzf** | Fuzzy search for history (<kbd>Ctrl</kbd>+<kbd>R</kbd>), files (<kbd>Ctrl</kbd>+<kbd>T</kbd>), and folders (<kbd>Alt</kbd>+<kbd>C</kbd>). |
+| **Syntax highlighting** | Valid commands turn green, unknown commands and typos turn red, before you press Enter. |
+| **fzf** | Fuzzy search for history (<kbd>Ctrl</kbd>+<kbd>R</kbd>), files (<kbd>Ctrl</kbd>+<kbd>T</kbd>), and folders (<kbd>Alt</kbd>+<kbd>C</kbd>) — works inline in PowerShell too. |
 | **fzf-tab** | Searchable Tab completion with live file, folder, and git previews. |
-| **Starship** | Fast prompt with git, language, and duration info. |
-| **Snippets & expansions** | Plain-English command helpers. See [Snippets & expansions](/docs/using/snippets). |
+| **Starship** | Fast prompt showing directory, git branch, language version, and command duration. |
+| **Snippets & expansions** | Guided command templates and inline phrase expansions. See [Snippets & expansions](/docs/using/snippets). |
 | **`copy` & `icat`** | Copy to your local clipboard from any host, and display inline images in the terminal. |
 
-The shell tools are built-in [plugins](/docs/customize/plugins) you can toggle individually under [Settings → Plugins](goatty://settings/plugins). Missing tools download into goatty's own directory without `sudo`.
+Each shell tool is a built-in [plugin](/docs/customize/plugins) you can tweak or turn off under [Settings → Plugins](goatty://settings/plugins). Missing tools download into goatty's own folder without `sudo`.
 
-Shell integration (`OSC 133` / `OSC 7`) also tells goatty where each command starts and which directory you're in — powering prompt jumping, the output viewer, new tabs opening in the same folder, and [resuming commands after a reboot](/docs/using/sessions#how-tabs--commands-are-resumed).
+Shell integration (`OSC 133` / `OSC 7`) tells goatty where each prompt starts and which folder you're in — powering prompt jumping, the output viewer, new tabs opening in the same folder, and [reboot recovery](/docs/using/sessions#how-reboot-recovery-works).
 
 ## Your existing setup
 
-goatty brings your existing tools along without taking over your config:
+goatty brings your existing tools along without modifying your config files:
 
-- **PATH & environment variables are imported.** Folders added to `~/.zshrc` or `~/.bashrc` by installers (`rustup`, `nvm`, `bun`, `pnpm`, Homebrew, conda) are harvested once, cached, and applied so tools work in your first tab. Review them under [Settings → Dotfiles](goatty://settings/dotfiles?setting=shell.import.enabled).
-- **Aliases copy over cleanly.** [Settings → Aliases](goatty://settings/aliases) offers to copy aliases from `~/.zshrc` once; your file stays untouched.
-- **`~/.zshenv` and `~/.zprofile` run normally.**
-- **`~/.zshrc` is off by default** so old prompts or frameworks don't clash. [Turn it on](goatty://settings/dotfiles?setting=shell.zsh.user_rc) to run it in guarded mode before goatty's plugins (skipping conflicting frameworks like oh-my-zsh or p10k while keeping your functions and bindings).
+- **PATH & environment variables are imported.** Folders added to `~/.zshrc`, `~/.bashrc`, or your PowerShell `$PROFILE` by installers (`rustup`, `nvm`, `bun`, `pnpm`, Homebrew, conda) are harvested, cached, and applied so tools work in your first tab. On macOS, apps launched from Finder or the Dock also get `/etc/paths`, `/etc/paths.d`, Homebrew, and a UTF-8 locale automatically. Review imported items under [Settings → Dotfiles](goatty://settings/dotfiles?setting=shell.import.enabled) (titled **Shell profile** on Windows).
+- **Aliases copy over once.** [Settings → Aliases](goatty://settings/aliases) offers to import aliases from your existing shell config; your original file stays untouched.
+- **`~/.zshrc` / `$PROFILE` stay off by default** so old prompts or frameworks don't clash. Turn on [guarded `.zshrc`](goatty://settings/dotfiles?setting=shell.zsh.user_rc) to keep your custom functions and bindings while skipping conflicting frameworks like oh-my-zsh or p10k.
 
 <Tabs syncKey="os">
-  <TabItem label="Linux (zsh)" icon="linux">
-    Put your own extra functions, key bindings, or overrides in `~/.config/goatty/zshrc`. It loads last, so it can override anything.
+  <TabItem label="Linux & macOS (zsh)" icon="linux">
+    `~/.zshenv` and `~/.zprofile` run normally. Put extra functions, key bindings, or overrides in `~/.config/goatty/zshrc` — it loads last.
   </TabItem>
   <TabItem label="Windows (PowerShell)" icon="seti:windows">
-    Put your own PowerShell additions in `%APPDATA%\goatty\profile.ps1`. Your existing `$PROFILE` stays off by default so it doesn't fight goatty's prompt.
+    Put your own PowerShell additions in `%APPDATA%\goatty\profile.ps1`. Your existing `$PROFILE` stays off by default so it doesn't fight goatty's prompt (if PowerShell's execution policy blocks a profile import, goatty keeps your previous import safely).
   </TabItem>
 </Tabs>
 
@@ -45,32 +44,28 @@ Shell *functions* and hooks (`nvm`, `conda activate`, `direnv`) aren't imported 
 
 ## goatty's shell in every terminal
 
-Optional and off by default. Enable **Use goatty's shell in every terminal** on [Settings → Shell](goatty://settings/shell) (or run `goattyd shell everywhere on`) to load goatty's managed zsh inside VS Code, other terminal emulators, tmux, and SSH logins too.
+Optional and off by default (zsh on Linux & macOS). Enable **Use goatty's shell in every terminal** on [Settings → Shell](goatty://settings/shell) (or run `goattyd shell everywhere on`) to get goatty's managed zsh inside VS Code, other terminals, tmux, and SSH logins too.
 
-It adds **one guarded line to `~/.zshenv`** (showing you the exact file and line first, with a backup) and never changes your login shell. Turning it off removes the line cleanly. Prompt icons fall back automatically in terminals without a Nerd Font ([Icons in other terminals](goatty://settings/prompt?setting=prompt.icons_elsewhere)).
+It adds **one guarded line to `~/.zshenv`** (showing the exact change first, with a backup) and removes it cleanly when switched off. Prompt icons fall back automatically in terminals without a Nerd Font ([Icons in other terminals](goatty://settings/prompt?setting=prompt.icons_elsewhere)).
 
-## Prompt, history & PATH
+## Prompt, history & editable PATH
 
-- [**Prompt**](goatty://settings/prompt) — live preview with styles (`rich`, `lean`, `classic`, `rainbow`), symbol sets, one- or two-line layout, and per-module toggles. Prefer your own Starship file? Enable [Use my own starship.toml](goatty://settings/prompt?setting=plugins.starship.settings.prefer_user_config), or switch Starship off to use another prompt.
+- [**Prompt**](goatty://settings/prompt) — live preview with styles (`rich`, `lean`, `classic`, `rainbow`), symbol sets, one- or two-line layout, and per-module toggles. Prefer your own Starship file? Enable [Use my own starship.toml](goatty://settings/prompt?setting=plugins.starship.settings.prefer_user_config).
 - [**History**](goatty://settings/history) — size ([100,000 by default](goatty://settings/history?setting=history.size)), duplicate skipping, ignoring space-prefixed commands, and live sharing across tabs.
-- [**PATH**](goatty://settings/path) — add, reorder, or remove folders, and inspect the exact `PATH` a new shell receives plus where each folder came from.
+- [**PATH**](goatty://settings/path) — inspect the exact `PATH` every new shell receives and where each folder comes from. Add, reorder, edit, or remove folders — including entries in writable dotfiles (`.zshenv`, `.zprofile`, `.zshrc`, `$PROFILE`) and the Windows User & System Registry (applied in one click, prompting once for admin rights only if Windows System PATH changes).
 
 ## Applying changes & diagnostics
 
-Shell edits are staged in a draft so you can [preview the diff and roll back](/docs/customize/settings#preview-apply--roll-back). Choose **Reload running shells** when offered (or run `goattyd shell reload`, or `goatty-reload` in one tab) — idle shells reload immediately and busy ones reload at their next prompt.
+Shell edits stage into a draft so you can [preview the diff and roll back](/docs/customize/settings#preview-apply--roll-back). Click **Reload running shells** when offered (or run `goattyd shell reload` / `goatty-reload`).
 
 <Steps>
-1. Open [Settings → Diagnostics](goatty://settings/diagnostics) (or run `goatty-status` in a shell).
+1. Open [Settings → Diagnostics](goatty://settings/diagnostics) (or run `goatty-status`).
 2. Click **Install** or **Update** for any missing or outdated tools (or run `goatty-setup`).
 3. Use **Copy report** if you need to attach diagnostics to a bug report.
 </Steps>
 
-## Using plain zsh or another shell
+## Using another shell
 
-- Turn off [goatty's managed zsh](goatty://settings/shell?setting=shell.managed) to run plain zsh with your own dotfiles.
+- Turn off [managed shell](goatty://settings/shell?setting=shell.managed) to run plain zsh or PowerShell with your own dotfiles.
 - Bypass it for one shell with `GOATTY_SHELL_MANAGED=0 zsh`.
-- Pick bash, fish, or a custom program under [Settings → Shell → Shell](goatty://settings/shell?setting=shell.program).
-
-<Aside type="note">
-  Startup file order, guarded `.zshrc` rules, and generated files are documented in the [managed zsh technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/managed-zsh.md).
-</Aside>
+- Pick bash, fish, or any custom program under [Settings → Shell → Shell](goatty://settings/shell?setting=shell.program).

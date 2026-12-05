@@ -1,90 +1,92 @@
 ---
 title: Tabs, panes & workspaces
-description: Split your terminal into panes, pick your tab layout, and organize separate contexts into named workspaces shared across windows.
+description: Split tabs into panes, pop open floating scratchpad panes, pick a tab layout, and organize work into named workspaces.
 ---
 
 import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 
 ```text
 goattyd
- └─ workspace   named set of tabs, shared live by every window showing it
+ └─ workspace   named set of tabs, shared live across windows
      └─ tab
-         └─ pane   one shell (split a tab to get more)
+         ├─ tiled panes     split layout
+         └─ floating panes  resizable overlays above the tab
 ```
 
 ## Tabs
 
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> opens a tab in the current pane's directory. Right-click **+** for a tab on another host, detached tabs, or a new window. Right-click any tab to rename, duplicate, detach, or close it.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> (<kbd>Cmd</kbd>+<kbd>T</kbd> on macOS) opens a tab in the current directory. Right-click **+** for another host, detached tabs, or a new window. Right-click any tab to rename, duplicate, detach, or close it.
 
-| Keys | Does |
-| --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> | Next tab |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> | Previous tab |
-| <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>8</kbd>, <kbd>Alt</kbd>+<kbd>9</kbd> | Jump to tab 1–8, or the last tab |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Move tab left / right |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | Close pane (and tab with its last pane) |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | New window on the same workspace |
+| Linux & Windows | macOS | Does |
+| --- | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>]</kbd> / <kbd>Ctrl</kbd>+<kbd>Tab</kbd> | Next tab |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> | Previous tab |
+| <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>8</kbd>, <kbd>Alt</kbd>+<kbd>9</kbd> | <kbd>Cmd</kbd>+<kbd>1</kbd>…<kbd>8</kbd>, <kbd>Cmd</kbd>+<kbd>9</kbd> | Tab 1–8, or last tab |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Move tab left / right |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>W</kbd> (pane), <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> (tab) | Close pane / tab |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | <kbd>Cmd</kbd>+<kbd>N</kbd> | New window (same workspace) |
 
-Background tabs show marks when a command finishes or fails ([Mark tabs with activity](goatty://settings/workspace?setting=tabs.mark_activity)) or rings the bell ([Mark tabs that ring the bell](goatty://settings/workspace?setting=tabs.mark_bell)). Tabs running [coding agents](/docs/using/coding-agents) show live agent status.
+Background tabs mark finished or failed commands ([Mark tabs with activity](goatty://settings/workspace?setting=tabs.mark_activity)), bells ([Mark tabs that ring the bell](goatty://settings/workspace?setting=tabs.mark_bell)), and live [coding agent](/docs/using/coding-agents) status.
 
-Choose your tab bar under [Workspace → Style](goatty://settings/workspace?setting=tabs.style): **modern** browser-style tabs, a **compact** one-line bar, or a **vertical** sidebar that folds down to icons with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>. Remote tabs are grouped by host, and you can [give each host a color](goatty://settings/hosts?setting=ssh.hosts).
+Pick your tab bar under [Workspace → Style](goatty://settings/workspace?setting=tabs.style): **modern** browser tabs, a **compact** one-line bar, or a **vertical** sidebar that folds to icons with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>). Remote tabs group by host with optional [host colors](goatty://settings/hosts?setting=ssh.hosts).
 
 <Aside type="tip">
-  <kbd>Alt</kbd>+digit and <kbd>Alt</kbd>+arrow only trigger when that tab or pane exists. Otherwise the key passes straight through to your shell or editor.
+  On Linux and Windows, <kbd>Alt</kbd>+digit and <kbd>Alt</kbd>+arrow only trigger when that tab or pane exists — otherwise the key passes through to your shell or editor.
 </Aside>
 
-## Panes
+## Split panes
 
-| Keys | Does |
-| --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | Split right |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | Split down |
-| <kbd>Alt</kbd>+<kbd>←↑↓→</kbd> | Focus pane in that direction |
-| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | Resize pane |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Zoom pane to fill the tab, and back |
+| Linux & Windows | macOS | Does |
+| --- | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | <kbd>Cmd</kbd>+<kbd>D</kbd> | Split right |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Split down |
+| <kbd>Alt</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>←↑↓→</kbd> | Focus pane |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>←↑↓→</kbd> | Resize pane |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Zoom pane, and back |
 
-New panes open in the focused pane's directory on the same host. The command palette also has split left/up, swap, rotate, equalize, move pane to another tab, and merge tab. Bind any of them on [Settings → Shortcuts](goatty://settings/shortcuts), or toggle [Fade inactive panes](goatty://settings/workspace?setting=panes.dim_inactive).
+New panes open in the focused pane's folder on the same host. The palette also has split left/up, swap, rotate, equalize, move pane to another tab, and merge tab. Dim unfocused splits with [Fade inactive panes](goatty://settings/workspace?setting=panes.dim_inactive).
 
-Closing a pane ends its shell. If a program is running, goatty asks first and offers **Detach** to keep it alive. See [Sessions & resuming](/docs/using/sessions).
+Closing a pane with a running program asks first and offers **Detach** to keep it alive. See [Sessions & resuming](/docs/using/sessions).
+
+## Floating panes
+
+Floating panes sit above your split layout — handy for a quick shell, logs, or `lazygit` without disturbing your splits.
+
+| Linux & Windows | macOS | Does |
+| --- | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>F</kbd> | Open, focus, show, or hide floating panes |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Open another floating pane |
+
+- **Move & resize:** drag the header to move and any edge or corner to resize — sizes and positions are saved with the tab.
+- **Minimize, maximize, or dock:** use the header buttons or right-click menu to minimize a pane to a pill at the bottom, maximize it, or **Dock** it into the tiled layout (and **Float** any tiled pane back out).
+- **Keyboard focus:** press the toggle shortcut while focused in a tiled pane to jump into your floating panes (press again to hide them), or use the pane-focus arrow keys to step cleanly back into a tiled pane.
 
 ## Workspaces
 
-A workspace is a named set of tabs and splits living on a host's `goattyd` — like a tmux *session* (where a goatty *tab* is a tmux *window*).
-
-You start with one workspace (**Main**) and see zero workspace UI until you create a second one.
+A workspace is a named set of tabs on a host's `goattyd` (like a tmux *session*). You start with one (**Main**) and see zero workspace UI until you create a second one.
 
 <CardGrid>
   <Card title="Shared live" icon="random">
-    Every window viewing the same workspace shares its tabs, splits, and names immediately.
+    Every window viewing a workspace shares its tabs, splits, and floating panes immediately.
   </Card>
   <Card title="Independent per window" icon="laptop">
     Active tab, focused pane, zoom, scroll position, and window size stay independent per window.
   </Card>
 </CardGrid>
 
-A single window can show tabs from multiple hosts — one workspace per host. Switching workspaces only swaps that host's tabs.
+One window can hold tabs from several hosts — one workspace per host. Switching workspaces swaps only that host's tabs.
 
-### Switching & managing workspaces
+| Linux & Windows | macOS | Does |
+| --- | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>W</kbd> | Workspace switcher |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | <kbd>Ctrl</kbd>+<kbd>Option</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous workspace |
 
-| Keys | Does |
-| --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | Open the workspace switcher |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous workspace |
-
-Create, rename, or close workspaces from the command palette (**New workspace**, **Switch workspace…**) or the **+** menu's **Workspace** submenu.
-
-Once you have two or more workspaces, a workspace chip appears on the tab bar (with an activity dot when something happens in a background workspace). Click it to switch, double-click to rename, or pick **Open in new window** from the switcher to view two workspaces side by side.
-
-Closing a workspace with running shells asks whether to move its tabs to another workspace (default) or end them. A host's last workspace can't be closed.
+Create, rename, or close workspaces from the palette (**New workspace**, **Switch workspace…**) or the **+** menu's **Workspace** submenu. With two or more workspaces, a chip appears on the tab bar (click to switch, double-click to rename, or pick **Open in new window** to view two side by side).
 
 ### Startup behavior
 
-[Workspace → When goatty starts](goatty://settings/workspace?setting=workspace.on_launch) controls what opens when you launch `goatty`:
+Pick what happens when you launch `goatty` under [Workspace → When goatty starts](goatty://settings/workspace?setting=workspace.on_launch):
 
-| Option | Result |
-| --- | --- |
-| **Restore every window** *(default)* | Reopens every window with its workspace on every host, local and remote. |
-| **Restore this computer's tabs** | Restores only this machine's most recent workspace; remote hosts wait until you connect. |
-| **Start a new session** | Opens a fresh tab in your latest workspace (`goatty --new` forces this for one launch). |
-
-Run `goattyd workspaces` to inspect workspaces, tabs, and attached windows from the CLI.
+- **Restore every window** *(default)* — reopens every window and workspace on local and remote hosts.
+- **Restore this computer's tabs** — restores only this machine's latest workspace; remote hosts wait until you connect.
+- **Start a new session** — opens a fresh tab in your latest workspace (`goatty --new` for one launch).

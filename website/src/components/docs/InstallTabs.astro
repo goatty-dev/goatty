@@ -8,16 +8,40 @@ const installPs1 = new URL("/install.ps1", site).href;
 ---
 
 <Tabs syncKey="install-platform">
+  <TabItem label="macOS" icon="apple">
+    <p>
+      macOS 11 (Big Sur) or newer — one universal app for Apple silicon and
+      Intel. Installs <code>goatty.app</code> into <code>/Applications</code>
+      {" "}
+      and links <code>goatty</code> and <code>goattyd</code> into{" "}
+      <code>~/.local/bin</code>. Run it again to upgrade.
+    </p>
+    <Code code={`curl -fsSL ${installSh} | sh`} lang="bash" />
+    <p>Or install with Homebrew:</p>
+    <Code code="brew install --cask goatty-dev/tap/goatty" lang="bash" />
+    <p>
+      Prefer a manual download? Grab the universal <code>.dmg</code> from{" "}
+      <a
+        href="https://github.com/goatty-dev/goatty/releases/latest"
+        target="_blank"
+        rel="noopener"
+      >
+        GitHub Releases
+      </a>{" "}
+      and drag <strong>goatty</strong> into Applications.
+    </p>
+  </TabItem>
+
   <TabItem label="Linux (one command)" icon="linux">
     <p>
-      Any x86_64 distro with glibc 2.35+, no root required. Downloads the latest
-      release, verifies <code>SHA256SUMS</code>, and installs into{" "}
-      <code>~/.local</code>. Run it again to upgrade.
+      Any x86_64 distro with glibc 2.35+, no root required. Verifies{" "}
+      <code>SHA256SUMS</code> and installs into <code>~/.local</code>. Run it
+      again to upgrade.
     </p>
     <Code code={`curl -fsSL ${installSh} | sh`} lang="bash" />
     <p>
       Pin a specific release with{" "}
-      <code>{`curl -fsSL ${installSh} | sh -s -- --version 0.4.0`}</code>.
+      <code>{`curl -fsSL ${installSh} | sh -s -- --version 0.4.1`}</code>.
     </p>
   </TabItem>
 
@@ -25,8 +49,9 @@ const installPs1 = new URL("/install.ps1", site).href;
     <p>
       Windows 10/11 in PowerShell, no administrator rights required. Verifies{" "}
       <code>SHA256SUMS</code>, installs into{" "}
-      <code>%LOCALAPPDATA%\Programs\goatty</code>, and adds goatty to{" "}
-      <code>PATH</code> and the Start Menu. Run it again to upgrade.
+      <code>%LOCALAPPDATA%\Programs\goatty</code> (with bundled ConPTY for
+      images and clean resizes), and adds goatty to <code>PATH</code> and the
+      Start Menu. Run it again to upgrade.
     </p>
     <Code code={`irm ${installPs1} | iex`} lang="powershell" />
     <p>

@@ -11,8 +11,8 @@ import { RELEASES_URL, REPO_URL } from "@/scripts/platform";
 ---
 
 <BaseLayout
-  title="goatty — A GPU terminal for Linux and Windows that's ready when you open it"
-  description="goatty is a fast GPU terminal for Linux and Windows. Autosuggestions, syntax highlighting, fuzzy search and a prompt work from the first command, every setting is in a visual GUI, and sessions keep running after you close the window."
+  title="goatty — A GPU terminal for Linux, macOS, and Windows that's ready when you open it"
+  description="goatty is a fast GPU terminal for Linux, macOS, and Windows. Autosuggestions, syntax highlighting, fuzzy search and a prompt work from the first command, every setting is in a visual GUI, and sessions keep running after you close the window."
 >
   <a class="skip-link" href="#main">Skip to content</a>
 
@@ -58,8 +58,8 @@ import { RELEASES_URL, REPO_URL } from "@/scripts/platform";
 
           <div class="hero-row">
             <p class="hero-lead">
-              A fast GPU terminal for Linux and Windows. Your shell, prompt and
-              plugins come set up, with no dotfiles to write.
+              A fast GPU terminal for Linux, macOS, and Windows. Your shell,
+              prompt and plugins come set up, with no dotfiles to write.
             </p>
 
             <div class="hero-actions">
@@ -67,6 +67,10 @@ import { RELEASES_URL, REPO_URL } from "@/scripts/platform";
                 <span class="cta-variant" data-cta="default">
                   <Icon name="download" size={17} />
                   <span>Get goatty</span>
+                </span>
+                <span class="cta-variant" data-cta="mac" hidden>
+                  <Icon name="apple" size={17} />
+                  <span>Install on macOS</span>
                 </span>
                 <span class="cta-variant" data-cta="windows" hidden>
                   <Icon name="windows" size={17} />
@@ -105,9 +109,10 @@ import { RELEASES_URL, REPO_URL } from "@/scripts/platform";
           <div class="closing-copy">
             <h2>Get goatty</h2>
             <p>
-              One command on Linux and Windows, no root or administrator rights
-              needed, plus packages for the major Linux distributions. Your
-              existing shell and dotfiles stay exactly as they are.
+              One command on Linux, macOS, and Windows — no root or
+              administrator rights needed — plus a macOS .dmg, Homebrew, and
+              packages for the major Linux distributions. Your existing shell
+              and dotfiles stay untouched.
             </p>
             <p class="closing-links">
               <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
@@ -128,7 +133,7 @@ import { RELEASES_URL, REPO_URL } from "@/scripts/platform";
       <div class="footer-brand">
         <GoattyLogo size={22} />
         <span class="footer-note">
-          A GPU terminal for Linux and Windows. macOS is planned.
+          A GPU terminal for Linux, macOS, and Windows.
         </span>
       </div>
 
@@ -161,7 +166,9 @@ const cta = document.querySelector<HTMLAnchorElement>("[data-platform-cta]");
 if (cta) {
   const platform = detectPlatform();
   const variant =
-    platform === "windows" || platform === "linux" ? platform : "default";
+    platform === "windows" || platform === "linux" || platform === "mac"
+      ? platform
+      : "default";
   for (const el of cta.querySelectorAll<HTMLElement>("[data-cta]")) {
     el.hidden = el.dataset.cta !== variant;
   }

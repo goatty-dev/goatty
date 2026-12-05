@@ -17,16 +17,22 @@ const installPs1 = new URL("/install.ps1", site).href;
 
 const options: InstallOption[] = [
   {
-    id: "windows",
-    label: "Windows",
-    command: `irm ${installPs1} | iex`,
-    note: "In PowerShell. Installs for your user only, with no administrator rights, and adds goatty to your PATH and the Start Menu. Run it again to upgrade.",
+    id: "macos",
+    label: "macOS",
+    command: `curl -fsSL ${installSh} | sh`,
+    note: "macOS 11+ universal (Apple silicon & Intel). Installs goatty.app into /Applications and links goatty into ~/.local/bin. Also on Homebrew (brew install --cask goatty-dev/tap/goatty) and as a .dmg on GitHub Releases.",
   },
   {
     id: "linux",
     label: "Linux",
     command: `curl -fsSL ${installSh} | sh`,
     note: "Any distro with glibc 2.35+ (x86_64). No root needed: installs into ~/.local. Run it again to upgrade.",
+  },
+  {
+    id: "windows",
+    label: "Windows",
+    command: `irm ${installPs1} | iex`,
+    note: "In PowerShell (Windows 10/11). Installs for your user only, with no administrator rights, and adds goatty to your PATH and the Start Menu. Run it again to upgrade.",
   },
   {
     id: "arch",
@@ -37,13 +43,13 @@ const options: InstallOption[] = [
   {
     id: "debian",
     label: "Ubuntu / Debian",
-    command: "sudo apt install ./goatty_0.1.0-1_amd64.deb",
+    command: "sudo apt install ./goatty_<version>-1_amd64.deb",
     note: "Ubuntu 22.04+ and Debian 12+. Get the .deb from GitHub Releases.",
   },
   {
     id: "fedora",
     label: "Fedora",
-    command: "sudo dnf install ./goatty-0.1.0-1.x86_64.rpm",
+    command: "sudo dnf install ./goatty-<version>-1.x86_64.rpm",
     note: "Installs goatty, goattyd, the desktop launcher and shell completions.",
   },
 ];
@@ -148,9 +154,10 @@ function initInstall(root: HTMLElement): void {
     }
   });
 
-  // Start on the visitor's platform: Windows, or the Linux one-liner for
-  // everyone else.
-  const preferred = detectPlatform() === "windows" ? "windows" : "linux";
+  // Start on the visitor's platform: macOS, Windows, or Linux.
+  const platform = detectPlatform();
+  const preferred =
+    platform === "windows" ? "windows" : platform === "mac" ? "macos" : "linux";
   const initial = tabs.find((t) => t.dataset.installTab === preferred);
   if (initial) select(initial);
 }

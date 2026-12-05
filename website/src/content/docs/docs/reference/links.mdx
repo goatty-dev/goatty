@@ -7,7 +7,7 @@ import { Aside } from "@astrojs/starlight/components";
 
 A `goatty://` link navigates straight to a specific place inside goatty. These docs and the plugin registry use them so you can jump from an explanation to the exact setting in one click.
 
-Try one: [Settings → Terminal → Open links](goatty://settings/terminal?setting=links.open_on) or [Settings → Shell → Resume coding agents](goatty://settings/shell?setting=restore.agents).
+Try one: [Settings → Terminal → Open links](goatty://settings/terminal?setting=links.open_on) or [Settings → Expansions](goatty://settings/expansions).
 
 If goatty is already running, the link opens in the most recently focused window. Otherwise goatty starts and navigates once ready.
 
@@ -27,9 +27,9 @@ If goatty is already running, the link opens in the most recently focused window
 
 Valid `<page>` names (case-insensitive):
 
-`appearance`, `terminal`, `workspace`, `shortcuts`, `hosts`, `network`, `shell`, `dotfiles`, `path`, `prompt`, `history`, `aliases`, `snippets`, `plugins`, `diagnostics`, `profile`, `about`
+`appearance`, `terminal`, `workspace`, `shortcuts`, `hosts`, `network`, `shell`, `dotfiles`, `path`, `prompt`, `history`, `aliases`, `expansions`, `snippets`, `plugins`, `diagnostics`, `profile`, `about`
 
-Handy aliases also work: `theme`/`colors`/`font` → `appearance`, `tabs`/`panes` → `workspace`, `keys`/`keybindings` → `shortcuts`, `ssh` → `hosts`, `tailscale`/`tailnet`/`pair` → `network`, `zshrc`/`bashrc`/`import` → `dotfiles`, `env` → `path`, `doctor`/`status` → `diagnostics`.
+Handy aliases also work: `theme`/`colors`/`font` → `appearance`, `tabs`/`panes` → `workspace`, `keys`/`keybindings` → `shortcuts`, `ssh` → `hosts`, `tailscale`/`tailnet`/`pair` → `network`, `zshrc`/`bashrc`/`import`/`shell-profile`/`ps1` → `dotfiles`, `env` → `path`, `abbr`/`abbreviations` → `expansions`, `doctor`/`status` → `diagnostics`.
 
 The `setting` parameter uses the dotted key from `settings.json` or `host.json` (`goatty settings show --all` and `goattyd settings show --all` print every key). If a link names a page, key, or plugin newer than your installed build, goatty lands on the closest valid page and shows a toast.
 
@@ -49,7 +49,7 @@ goatty open "goatty://settings/shell?setting=restore.agents"
 goatty "goatty://plugins/eza"        # shorthand
 ```
 
-Linux packages and the one-line installer register the `goatty://` URL scheme automatically so browser clicks work out of the box. On Windows, scheme registration isn't in the installer yet — use `goatty open` from PowerShell.
+**Linux** packages/installers and **macOS** (`goatty.app`) register the `goatty://` URL scheme automatically so browser clicks work out of the box. On Windows, scheme registration isn't in the installer yet — use `goatty open` from PowerShell.
 
 <Aside type="note">
   Your browser may ask for confirmation before opening goatty. That's standard for custom desktop app links.

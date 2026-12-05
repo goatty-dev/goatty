@@ -12,9 +12,8 @@ const final = finalState();
     <figcaption class="sr-only">
       A goatty window with a Starship prompt drawn in JetBrains Mono Nerd Font.
       A typo in a command shows in red, then a suggestion from history completes
-      a cargo test command, and the plain-English phrase “first 20 lines”
-      expands to head -n 20. Meanwhile a Claude Code session in another tab asks
-      for permission.
+      a cargo test command, and the expansion “| top 20” expands to | head -n
+      20. Meanwhile a Claude Code session in another tab asks for permission.
     </figcaption>
 
     <div class="term-bar" aria-hidden="true">
@@ -281,15 +280,11 @@ if (term && screen && !reducedMotion) {
 
 .term-screen :global(.t-cursor) {
   display: inline-block;
-  width: 0.6em;
+  width: 2px;
   height: 1.15em;
   margin-bottom: -0.2em;
   background-color: var(--ink-primary);
   animation: cursor-blink 1.1s steps(1) infinite;
-}
-
-.term-screen :global(.t-ghost) {
-  margin-left: -0.6em;
 }
 
 .term.is-playing .term-screen :global(.t-cursor) {

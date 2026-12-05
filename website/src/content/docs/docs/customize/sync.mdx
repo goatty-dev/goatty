@@ -1,11 +1,11 @@
 ---
 title: Sync across hosts
-description: Share one shell setup across every machine you connect to, with per-host overrides and device-signed trust.
+description: Opt in to share one shell setup across any machines you connect to, with per-host overrides, device trust, and safe conflict resolution.
 ---
 
 import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 
-goatty can keep your prompt, aliases, snippets, history settings, and [plugins](/docs/customize/plugins) in sync across every [host](/docs/using/remote-hosts). Change something once and it follows you everywhere.
+goatty can keep your prompt, aliases, snippets, expansions, history settings, and [plugins](/docs/customize/plugins) in sync across every [host](/docs/using/remote-hosts) you choose. Change a setting once and it follows you everywhere.
 
 ## What syncs vs. stays local
 
@@ -14,30 +14,38 @@ goatty can keep your prompt, aliases, snippets, history settings, and [plugins](
     Prompt, aliases, snippets & expansions, history settings, [PATH folders](goatty://settings/path), managed-shell options, and registry plugins with their settings.
   </Card>
   <Card title="Stays per machine" icon="laptop">
-    [Shell program](goatty://settings/shell?setting=shell.program), dotfile imports for that host, and window settings (theme, fonts, shortcuts — move those with [profiles](/docs/customize/settings#export--import-profiles)).
+    [Shell program](goatty://settings/shell?setting=shell.program), dotfile/profile imports for that host, and window settings (theme, fonts, shortcuts — move those with [profiles](/docs/customize/settings#export--import-profiles)).
   </Card>
 </CardGrid>
 
-## Follow or stay separate
+## Opt-in membership
 
-The first time you connect to an existing host, goatty asks whether to **Follow shared config** or **Keep separate** (and if the host already has custom settings, lets you keep them as overrides or replace them). A fresh host where goatty just installed `goattyd` joins automatically.
+Sync is **opt-in** — fresh installs start local-only and never silently overwrite another machine's config.
 
-Toggle any host's membership, check last sync time, or click **Sync now** under [Settings → Hosts](goatty://settings/hosts).
+- **Connecting to a host:** goatty asks once whether to **Sync shell config** (choosing which side to start from or keeping differences as overrides) or **Keep separate**.
+- **Installing `goattyd` on a new host:** if this computer already syncs, the install prompt offers a single opt-in toggle to include the new host.
+- **Managing hosts:** view every host's live status (**Synced**, **Shared config available**, **Waiting to sync**, **Separate**, **Offline**), join or leave, or click **Sync now** under [Settings → Hosts](goatty://settings/hosts).
 
 ## Edit once, or override per host
 
-Shell pages show a **scope picker** in the header:
+Once this computer follows a shared config, shell pages show a **scope picker** in the header:
 
 - **All synced hosts:** edits the shared config; every following host receives the change. Installing or removing a registry plugin here updates every host (skipping platforms a plugin doesn't support).
-- **A single host:** sets a per-host override. Rows clearly show their source (*Overridden on myserver*, *Only on myserver · Use shared value*, or *This host only*).
+- **A single host:** sets a per-host override. Rows clearly show whether a value is shared or overridden on that host.
 
-Edits made directly on a host (via `goattyd settings set` or a rollback) become that host's override, and [Settings → Hosts](goatty://settings/hosts) lets you **Share** it or keep it local.
+Edits made directly on a host (via `goattyd settings set` or a rollback) stay as that host's override until you choose **Share** or **Keep** on [Settings → Hosts](goatty://settings/hosts).
 
-**No merge conflicts:** changes to different settings all merge cleanly. If two devices edit the same setting, the newer edit wins and the displaced value is saved in generation history on [Profile](goatty://settings/profile) so nothing is lost.
+## Safe conflict resolution
+
+Changes to different settings merge automatically. If two devices concurrently edit the **same** setting to different values, goatty **never silently overwrites either side**:
+
+- Each host safely keeps its current value.
+- A non-blocking toast points you to [Settings → Hosts](goatty://settings/hosts), which shows the conflicting values side by side.
+- Pick **Keep X**, **Keep Y**, or keep one shared and the other as a host override in one click.
 
 ## How & when it syncs
 
-Hosts never talk to each other directly — your goatty window carries signed updates whenever you connect, reconnect, apply an edit, or press **Sync now**. Offline hosts catch up on next connect.
+Hosts never talk to each other directly — your goatty window carries signed updates whenever you connect, reconnect, apply an edit, or click **Sync now**. Offline hosts catch up on next connect.
 
 Shared plugins install automatically on a following host only if they come from a trusted registry on that host and match your approved plan; anything else waits on [Settings → Hosts](goatty://settings/hosts) for review.
 
@@ -46,7 +54,7 @@ Shared plugins install automatically on a following host only if they come from 
 Every edit is cryptographically signed by the device that made it. A machine only accepts changes from itself, clients that have connected to its `goattyd`, and devices those vouch for.
 
 <Aside type="tip" title="Servers can't push onto your laptop">
-  Even if someone modifies files on a remote server you connect to, it cannot push settings back onto your laptop. Changes from another computer of yours that this machine doesn't recognize yet prompt once: **Trust** or **Ignore**.
+  Even if someone edits files on a remote server you connect to, it cannot push settings back onto your laptop. Changes from another computer of yours that this machine doesn't recognize yet prompt once: **Trust** (or **Trust & merge** if both already sync) or **Ignore**.
 </Aside>
 
 ## From the command line
