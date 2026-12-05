@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and package goatty for macOS: goatty.app (goatty and goattyd in
-# Contents/MacOS, the static Linux goattyds for remote hosts in
-# Contents/Resources/remote), as a .dmg and a .zip, signed, and notarized
+# Contents/MacOS; goattyds for remote hosts in Contents/Resources/remote: the
+# static Linux ones, and with --universal one per Mac CPU), as a .dmg and a
+# .zip, plus goattyd-<arch>-macos on its own (--universal), signed, and notarized
 # when the credentials are there. Runs on a Mac with Xcode (the Metal shader
 # compiler); release.yml runs it on macos-latest, and docs/macos.md shows
 # how to use it locally.
@@ -110,6 +111,22 @@ sign() {
     codesign "${flags[@]}" "$@"
 }
 
+# goattyd alone, one file per CPU: for remote Macs (in the app) and for
+# headless use (release assets). Signed like the app, as notarization checks
+# every program in it. A single-CPU build's own goattyd serves Macs with that
+# CPU (goatty_client::remote::find_bundled).
+macs=()
+if $universal; then
+    mkdir -p "$stage/macos"
+    for t in "${targets[@]}"; do
+        arch=${t%%-*}
+        f=$stage/macos/goattyd-$arch-macos
+        lipo "$stage/bin/goattyd" -thin "$( [ "$arch" = aarch64 ] && echo arm64 || echo x86_64 )" -output "$f"
+        sign "$f"
+        macs+=("$f")
+    done
+fi
+
 # goatty.app
 app=$stage/goatty.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -126,7 +143,11 @@ if [ -n "$remote_dir" ]; then
     mkdir -p "$app/Contents/Resources/remote"
     install -m 755 "${remotes[@]}" "$app/Contents/Resources/remote/"
 else
-    echo "no static goattyds for remote hosts (--remote DIR): this goatty.app can't install goattyd on remote hosts" >&2
+    echo "no static goattyds for remote hosts (--remote DIR): this goatty.app can't install goattyd on Linux hosts" >&2
+fi
+if [ ${#macs[@]} -gt 0 ]; then
+    mkdir -p "$app/Contents/Resources/remote"
+    install -m 755 "${macs[@]}" "$app/Contents/Resources/remote/"
 fi
 # Inside out: the programs, then the bundle that seals them and the resources.
 sign "$app/Contents/MacOS/goattyd"
@@ -182,14 +203,8 @@ if $dmg; then
     fi
 fi
 
-# goattyd alone for remote Macs and headless use, one file per CPU.
-if $universal; then
-    for t in "${targets[@]}"; do
-        arch=${t%%-*}
-        f=$out/goattyd-$arch-macos
-        lipo "$stage/bin/goattyd" -thin "$( [ "$arch" = aarch64 ] && echo arm64 || echo x86_64 )" -output "$f"
-        sign "$f"
-    done
+if [ ${#macs[@]} -gt 0 ]; then
+    install -m 755 "${macs[@]}" "$out/"
 fi
 
 if [ "$identity" = - ]; then

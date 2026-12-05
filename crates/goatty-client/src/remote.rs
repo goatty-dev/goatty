@@ -139,14 +139,16 @@ fn remote_command_failed(exit: Option<i32>) -> bool {
 
 /// Shell snippet run on the remote host: use this build's installed
 /// goattyd, else an older goatty-installed one (`$HOME/{BIN_DIR}/goattyd`),
-/// else one in `PATH`, `~/.local/bin` or `~/.cargo/bin` (non-interactive SSH
-/// often lacks those in PATH). Plain POSIX sh, since the user's login shell
-/// may be fish.
+/// else one in `PATH`, `~/.local/bin`, `~/.cargo/bin` or Homebrew's bin
+/// directories (non-interactive SSH often lacks those in PATH; on macOS it
+/// is only `/usr/bin:/bin:/usr/sbin:/sbin`). Plain POSIX sh, since the
+/// user's login shell may be fish.
 pub(crate) fn proxy_script(remote_daemon: Option<&str>) -> String {
     let candidates = match remote_daemon {
         Some(p) => sh_quote(p),
         None => format!(
-            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\"",
+            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\" \
+             /opt/homebrew/bin/goattyd /usr/local/bin/goattyd",
             binary_name()
         ),
     };
@@ -166,20 +168,38 @@ pub struct Platform {
 }
 
 impl Platform {
-    /// The goattyd build for this platform (`x86_64-linux`,
-    /// `x86_64-windows`), if goatty has one.
+    /// The goattyd build for this platform (`x86_64-linux`, `aarch64-macos`,
+    /// `x86_64-windows`), if goatty has one. The names match
+    /// `std::env::consts::{ARCH, OS}`, so this goatty's own goattyd stands
+    /// in for a host like this computer ([`find_bundled`]).
     pub fn target(&self) -> Option<&'static str> {
-        let windows = self.is_windows();
-        if !windows && !self.os.eq_ignore_ascii_case("linux") {
+        let os = if self.is_windows() {
+            "windows"
+        } else if self.os.eq_ignore_ascii_case("linux") {
+            "linux"
+        } else if self.os.eq_ignore_ascii_case("darwin") {
+            "macos"
+        } else {
             return None;
-        }
-        match (self.arch.to_ascii_lowercase().as_str(), windows) {
-            ("x86_64" | "amd64", false) => Some("x86_64-linux"),
-            ("aarch64" | "arm64", false) => Some("aarch64-linux"),
-            ("x86_64" | "amd64", true) => Some("x86_64-windows"),
-            ("aarch64" | "arm64", true) => Some("aarch64-windows"),
-            _ => None,
-        }
+        };
+        let arch = match self.arch.to_ascii_lowercase().as_str() {
+            "x86_64" | "amd64" => "x86_64",
+            "aarch64" | "arm64" => "aarch64",
+            _ => return None,
+        };
+        Some(match (arch, os) {
+            ("x86_64", "linux") => "x86_64-linux",
+            ("aarch64", "linux") => "aarch64-linux",
+            ("x86_64", "macos") => "x86_64-macos",
+            ("aarch64", "macos") => "aarch64-macos",
+            ("x86_64", _) => "x86_64-windows",
+            _ => "aarch64-windows",
+        })
+    }
+
+    /// macOS, as `uname -s` reports it.
+    pub fn is_macos(&self) -> bool {
+        self.os.eq_ignore_ascii_case("darwin")
     }
 
     /// Windows, as the Windows probe reports it, or as Git Bash, MSYS2 and
@@ -257,11 +277,12 @@ pub struct Bundled {
     pub this_build: bool,
 }
 
-/// The goattyd to upload for `target`. Release archives carry static
-/// builds in `remote/goattyd-<target>` next to the `goatty` binary
-/// (packages may use `../lib/goatty/remote/`, and the macOS app bundle
-/// `Contents/Resources/remote/`, since `Contents/MacOS` holds only its own
-/// signed programs).
+/// The goattyd to upload for `target`. Release archives carry builds for
+/// remote hosts in `remote/goattyd-<target>` next to the `goatty` binary
+/// (static musl builds for Linux, `-macos` builds for Apple silicon and
+/// Intel Macs; packages may use `../lib/goatty/remote/`, and the macOS app
+/// bundle `Contents/Resources/remote/`, since `Contents/MacOS` holds only
+/// its own signed programs).
 pub fn find_bundled(target: &str) -> Option<Bundled> {
     let exe = crate::own_exe()?;
     find_bundled_near(exe.parent()?, target)
@@ -298,18 +319,25 @@ case "$v" in "goattyd {version}"*) ;; *) echo "unexpected goattyd version: $v" >
 mv -f "$t" "$d/$n"
 echo "installed $d/$n"
 if [ -L "$d/goattyd" ] || [ ! -e "$d/goattyd" ]; then ln -sf "$n" "$d/.goattyd.$$" && mv -f "$d/.goattyd.$$" "$d/goattyd"; fi
+pd=$(cd "$d" && pwd -P)
 if [ -e /proc/self/exe ]; then
-  pd=$(cd "$d" && pwd -P)
-  for f in "$d"/goattyd-*; do
-    b=${{f##*/}}
-    [ -f "$f" ] && [ "$b" != "$n" ] || continue
-    keep=
+  in_use() {{
     for e in /proc/[0-9]*/exe; do
-      [ "$(readlink "$e" 2>/dev/null)" = "$pd/$b" ] && {{ keep=1; break; }}
+      [ "$(readlink "$e" 2>/dev/null)" = "$pd/$1" ] && return 0
     done
-    [ -n "$keep" ] || {{ rm -f "$f" && echo "removed $f"; }} || :
-  done
+    return 1
+  }}
+elif command -v lsof >/dev/null 2>&1; then
+  # macOS and the BSDs: a running program has its file open as text.
+  in_use() {{ [ -n "$(lsof -t -- "$pd/$1" 2>/dev/null)" ]; }}
+else
+  in_use() {{ return 0; }}
 fi
+for f in "$d"/goattyd-*; do
+  b=${{f##*/}}
+  [ -f "$f" ] && [ "$b" != "$n" ] || continue
+  in_use "$b" || {{ rm -f "$f" && echo "removed $f"; }} || :
+done
 "#
     )
 }
@@ -320,8 +348,8 @@ fi
 /// `goattyd` works in the host's managed zsh (which has that folder on
 /// `PATH`). A `goattyd` there that isn't a symlink is left alone.
 /// Afterwards, older `goattyd-*` builds in [`BIN_DIR`] are deleted unless a
-/// running process uses them (found through `/proc`; hosts without it keep
-/// everything).
+/// running process uses them (found through `/proc`, else `lsof`, which
+/// macOS has; hosts with neither keep everything).
 ///
 /// On a Windows host ([`SshTarget::is_windows`], or a `.exe` to upload) it
 /// goes to [`WINDOWS_BIN_DIR`] as [`windows_binary_name`], with the same
@@ -581,7 +609,19 @@ mod tests {
         assert_eq!(t("Linux", "x86_64"), Some("x86_64-linux"));
         assert_eq!(t("Linux", "arm64"), Some("aarch64-linux"));
         assert_eq!(t("Linux", "armv7l"), None);
-        assert_eq!(t("Darwin", "arm64"), None);
+        assert_eq!(t("Darwin", "arm64"), Some("aarch64-macos"));
+        assert_eq!(t("Darwin", "x86_64"), Some("x86_64-macos"));
+        assert!(Platform { os: "Darwin".into(), arch: "arm64".into() }.is_macos());
+        // This computer's goattyd is the build for a host like it.
+        let here = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) && matches!(std::env::consts::ARCH, "x86_64" | "aarch64") {
+            let os = match std::env::consts::OS {
+                "linux" => "Linux",
+                "macos" => "Darwin",
+                _ => "Windows",
+            };
+            assert_eq!(t(os, std::env::consts::ARCH), Some(here.as_str()));
+        }
         assert_eq!(t("Windows", "AMD64"), Some("x86_64-windows"));
         assert_eq!(t("Windows", "ARM64"), Some("aarch64-windows"));
         assert_eq!(t("MINGW64_NT-10.0-19045", "x86_64"), Some("x86_64-windows"));
@@ -788,6 +828,30 @@ mod tests {
         std::fs::write(bin.join("goattyd"), "mine").unwrap();
         run_install(dir.path());
         assert_eq!(std::fs::read_to_string(bin.join("goattyd")).unwrap(), "mine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_removes_older_builds_unless_they_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(BIN_DIR);
+        std::fs::create_dir_all(&bin).unwrap();
+        let idle = bin.join("goattyd-0.0.1-p1");
+        std::fs::write(&idle, "old").unwrap();
+        // A real program, so the host sees it run from that file (/proc on
+        // Linux, lsof on macOS). Copied by `cp` so this process never holds
+        // a write fd to it that a concurrent fork could inherit (ETXTBSY).
+        let running = bin.join("goattyd-0.0.2-p1");
+        let cp = std::process::Command::new("cp").arg(find_tool("bash")).arg(&running).status().unwrap();
+        assert!(cp.success());
+        let mut child = std::process::Command::new(&running).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap();
+        run_install(dir.path());
+        let kept = running.exists();
+        drop(child.stdin.take());
+        let _ = child.wait();
+        assert!(kept, "a build that runs stays");
+        assert!(!idle.exists(), "an unused build goes");
+        assert!(bin.join(binary_name()).is_file());
     }
 
     #[cfg(unix)]
