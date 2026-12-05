@@ -199,6 +199,13 @@ impl Host {
     /// `/run/user/$UID`; the daemon's socket watchdog calls this).
     #[cfg(unix)]
     pub fn check(self: &Arc<Self>) {
+        // Skip while `start`, `enable`, or `disable` is changing the route or
+        // socket: `disable` removes the socket before saving `available = false`,
+        // and blocking here would stall the daemon's main socket watchdog while
+        // `tailscale` runs.
+        let Some(_guard) = self.changing.try_lock() else {
+            return;
+        };
         if !self.state().available {
             return;
         }
@@ -636,5 +643,50 @@ mod tests {
         assert!(third != moved && third != port);
         assert_eq!(h.targets(), [Target::Loopback(third), Target::Loopback(port), Target::Loopback(moved)]);
         drop((squatter, squatter2));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    fn host(root: &Path) -> Arc<Host> {
+        let info = HostInfo { name: "desk".into(), goatty: "0.1.0".into(), protocol: (7, 12) };
+        let ts = Tailscale::with_program(root.join("no-tailscale"));
+        Arc::new(Host::new(ts, Paths::new(root.join("tailnet")), root.join("goattyd.gateway.sock"), info).unwrap())
+    }
+
+    #[test]
+    fn check_skips_while_changing_and_rebinds_a_vanished_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = host(dir.path());
+        h.listen().unwrap();
+        h.save_state(HostState { available: true, ..h.state() }).unwrap();
+        assert!(h.socket().exists());
+
+        // Simulate `disable()` tearing down the socket while `remove_routes()`
+        // still runs and `available` has not yet been flipped to `false`.
+        let guard = h.changing.lock();
+        h.stop_listening();
+        assert!(!h.socket().exists());
+
+        // `check()` must neither block the watchdog nor recreate the socket.
+        let h2 = h.clone();
+        std::thread::spawn(move || h2.check()).join().unwrap();
+        assert!(!h.socket().exists());
+        assert!(h.listening.lock().is_none());
+        drop(guard);
+
+        // Outside a transition, `check()` re-listens when the socket is gone.
+        h.check();
+        assert!(h.socket().exists());
+
+        // Removing the socket file directly (like logind cleaning /run/user)
+        // causes `check()` to bind a fresh one.
+        std::fs::remove_file(h.socket()).unwrap();
+        h.check();
+        assert!(h.socket().exists());
+        assert_eq!(h.listening.lock().as_ref().map(|l| l.ino), std::fs::metadata(h.socket()).ok().map(|m| m.ino()));
+        assert!(UnixStream::connect(h.socket()).is_ok());
     }
 }
