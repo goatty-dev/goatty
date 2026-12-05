@@ -172,10 +172,11 @@ pub fn describe(problem: &RemoteProblem, find: impl Fn(&str) -> Option<Bundled>)
                         dest(platform)
                     )];
                     if bundled.this_build {
-                        let system = if target.ends_with("-linux") { "C library" } else { "system" };
-                        body.push(format!(
-                            "Dev build: copies this build's goattyd, which may not run on an older {system} (checked before use)."
-                        ));
+                        body.push(if platform.is_macos() {
+                            "Dev build: copies this build's goattyd, which may not run on an older macOS (checked before use).".into()
+                        } else {
+                            "Dev build: copies this build's goattyd, which may not run on an older C library (checked before use).".into()
+                        });
                     }
                     body.push(PLAIN_NOTE.into());
                     Ask {
@@ -1189,10 +1190,12 @@ mod tests {
         assert!(describe(&p, bundle(true)).body.iter().any(|b| b.contains("older C library")));
         // Nothing to upload: retry after installing by hand.
         assert_eq!(choices(&describe(&p, |_| None)), [Choice::Cancel, Choice::Plain, Choice::Retry]);
-        // A Mac gets its own build.
+        // Macs get the macOS build.
         let mac = RemoteProblem::NotInstalled { host: "mac".into(), platform: Platform { os: "Darwin".into(), arch: "arm64".into() } };
-        assert_eq!(choices(&describe(&mac, bundle(false))), [Choice::Cancel, Choice::Plain, Choice::Install]);
-        assert!(describe(&mac, bundle(false)).upload.unwrap().path.ends_with("goattyd-aarch64-macos"));
+        let a = describe(&mac, bundle(false));
+        assert_eq!(choices(&a), [Choice::Cancel, Choice::Plain, Choice::Install]);
+        assert!(a.upload.unwrap().path.ends_with("goattyd-aarch64-macos"));
+        assert!(describe(&mac, bundle(true)).body.iter().any(|b| b.contains("older macOS")));
         // No goattyd for that platform at all.
         let bsd = RemoteProblem::NotInstalled { host: "bsd".into(), platform: Platform { os: "FreeBSD".into(), arch: "amd64".into() } };
         assert_eq!(choices(&describe(&bsd, bundle(false))), [Choice::Cancel, Choice::Plain]);

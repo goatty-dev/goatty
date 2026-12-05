@@ -8,8 +8,8 @@
 # locally (PowerShell 7, WiX 5 with the Util and UI extensions, see release.yml):
 #   cargo build --profile dist --locked -p goatty-app -p goatty-daemon
 #   pwsh scripts/fetch-conpty.ps1 -OutDir target\dist
-#   # goattyds for remote hosts in remote\: goattyd-<arch>-linux (static) and
-#   # goattyd-<arch>-macos (see release.yml)
+#   # goattyds for remote hosts in remote\: static goattyd-<arch>-linux, and
+#   # goattyd-<arch>-macos built on a Mac (see release.yml)
 #   pwsh scripts/package-windows.ps1
 # -MsiVersion builds only the MSI, with another version (release.yml's
 # upgrade test).
@@ -47,12 +47,11 @@ $conpty = @("conpty.dll", "LICENSE-ConPTY.txt") + $(if ($arch -eq "x86_64") { "x
 foreach ($f in $conpty) {
     if (-not (Test-Path (Join-Path $bin $f))) { throw "missing $bin\$f; fetch it with: pwsh scripts/fetch-conpty.ps1 -OutDir $bin" }
 }
-# What packaging\windows\goatty.wxs lists.
 $remoteNames = "goattyd-x86_64-linux", "goattyd-aarch64-linux", "goattyd-x86_64-macos", "goattyd-aarch64-macos"
+$remotes = @($remoteNames | ForEach-Object { Get-Item (Join-Path remote $_) -ErrorAction SilentlyContinue })
 foreach ($r in $remoteNames) {
-    if (-not (Test-Path (Join-Path remote $r))) { throw "missing remote\$r (goattyds for remote hosts, see release.yml)" }
+    if (-not (Test-Path (Join-Path remote $r))) { throw "missing remote\$r (static goattyds for remote hosts)" }
 }
-$remotes = @($remoteNames | ForEach-Object { Get-Item (Join-Path remote $_) })
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = Resolve-Path $OutDir

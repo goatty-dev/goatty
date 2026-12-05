@@ -39,8 +39,8 @@
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="goatty">
-          <!-- The goattyds that goatty uploads to Linux and macOS hosts over SSH
-               (goatty_client::remote::find_bundled). -->
+          <!-- goattyds that goatty uploads to Linux and macOS hosts over
+               SSH (goatty_client::remote::find_bundled). -->
           <Directory Id="RemoteDir" Name="remote" />
           <!-- Microsoft's ConPTY (scripts/fetch-conpty.ps1, #356): conpty.dll
                starts OpenConsole.exe from the folder named after the

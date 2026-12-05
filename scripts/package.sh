@@ -3,8 +3,8 @@
 # (install.sh into ~/.local) and, with nfpm on PATH, .deb, .rpm and Arch
 # packages (packaging/nfpm.yaml). release.yml runs this; locally:
 #   cargo build --profile dist --locked -p goatty-app -p goatty-daemon
-#   # static goattyds for remote hosts in remote/goattyd-<arch>-linux, and the ones
-#   # for remote Macs in remote/goattyd-<arch>-macos (see release.yml)
+#   # goattyds for remote hosts in remote/: static goattyd-<arch>-linux, and
+#   # goattyd-<arch>-macos built on a Mac (see release.yml)
 #   scripts/package.sh
 set -euo pipefail
 
@@ -29,13 +29,18 @@ remotes=(remote/goattyd-*-linux)
 for r in "${remotes[@]}"; do
     file "$r" | grep -Eq 'static(ally|-pie) linked' || { echo "$r isn't statically linked" >&2; exit 1; }
 done
+# goattyds for remote Macs: only a Mac builds them, so a local package may
+# go without (this goatty then can't install goattyd on Macs).
 macs=()
-for r in remote/goattyd-*-macos; do
-    [ -f "$r" ] || continue
-    file "$r" | grep -q 'Mach-O' || { echo "$r isn't a macOS program" >&2; exit 1; }
-    macs+=("$r")
+for a in aarch64 x86_64; do
+    r=remote/goattyd-$a-macos
+    if [ -f "$r" ]; then
+        file "$r" | grep -q 'Mach-O 64-bit' || { echo "$r isn't a macOS program" >&2; exit 1; }
+        macs+=("$r")
+    else
+        echo "no $r: this package can't install goattyd on Macs with that CPU" >&2
+    fi
 done
-[ ${#macs[@]} -gt 0 ] || echo "no remote/goattyd-<arch>-macos: these packages can't install goattyd on remote Macs" >&2
 
 mkdir -p "$out" "$bin/completions"
 for b in goatty goattyd; do
