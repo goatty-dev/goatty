@@ -4428,7 +4428,7 @@ fn busy_programs<'a>(panes: impl Iterator<Item = &'a Pane>, cx: &gpui::App) -> V
 /// title, else the coding agent in it, else the running program, else the
 /// directory's name.
 fn pane_label(view: &TerminalView) -> String {
-    if let Some(t) = view.app_title() {
+    if let Some(t) = view.app_title().filter(|t| !is_program_path(t)) {
         return t.to_string();
     }
     if let Some(agent) = view.agent() {
@@ -4441,6 +4441,15 @@ fn pane_label(view: &TerminalView) -> String {
         return dir_label(&cwd, std::env::var_os("HOME").as_deref().map(Path::new));
     }
     view.process().unwrap_or("goatty").to_string()
+}
+
+/// Whether a title a program set is only the path of an executable: a
+/// Windows console's default title (pwsh's, cmd's, #445), which says less
+/// than the program's own name.
+fn is_program_path(title: &str) -> bool {
+    let t = title.trim();
+    let has_dir = t.contains(['\\', '/']);
+    has_dir && t.len() > 4 && t.get(t.len() - 4..).is_some_and(|ext| ext.eq_ignore_ascii_case(".exe"))
 }
 
 /// `~` for the home directory, else the last path component.
@@ -4567,23 +4576,28 @@ impl Render for Workspace {
         // Renaming a tab also needs the bar visible so its inline field is shown.
         let show_bar = tabs.show == TabBarShow::Always || self.tabs.len() > 1 || self.shows_workspaces() || self.rename.is_some();
         let vertical = show_bar && tabs.style == TabStyle::Vertical;
+        let custom = self.has_custom_title_bar(window);
+        // Vertical tabs run to the top, their window buttons floating (#445);
+        // not on macOS, whose traffic lights can't hide.
+        let floating = custom && vertical && self.caption != chrome::Caption::Mac;
         // goatty draws the title bar, and the tab bar can't be it.
-        let header = self.has_custom_title_bar(window) && (vertical || !show_bar);
+        let header = custom && !floating && (vertical || !show_bar);
         let bar_height = if header { chrome::HEADER_HEIGHT } else { tab_bar::bar_height(tabs.style) };
         chrome::place_traffic_lights(self, self.caption, bar_height, window);
         // Where the panes start: the palette centers over them.
         let panes_left = if vertical { self.sidebar_width(window, cx) } else { 0.0 };
         let root = div().id("workspace").size_full().relative().flex();
         let root = if vertical {
-            let sidebar = self.render_sidebar(window, cx);
-            let card = self.render_card(cx);
+            let sidebar = self.render_sidebar(floating, window, cx);
+            let card = self.render_card(floating, window, cx);
             let handle = self.render_sidebar_handle(window, cx);
             if header {
                 let row = div().id("workspace-row").relative().flex().w_full().flex_1().min_h_0();
                 let row = self.sidebar_frame(row, cx).child(sidebar).child(card).child(handle);
                 root.flex_col().child(self.render_title_header(window, cx)).child(row)
             } else {
-                self.sidebar_frame(root, cx).child(sidebar).child(card).child(handle)
+                let caption = if floating { self.render_floating_caption(window, cx) } else { Vec::new() };
+                self.sidebar_frame(root, cx).child(sidebar).child(card).child(handle).children(caption)
             }
         } else {
             root.flex_col()
@@ -4729,6 +4743,15 @@ mod tests {
         assert_eq!(dir_label(Path::new("/home/me/coding/goatty"), Some(home)), "goatty");
         assert_eq!(dir_label(Path::new("/"), Some(home)), "/");
         assert_eq!(dir_label(Path::new("/etc"), None), "etc");
+    }
+
+    #[test]
+    fn program_paths_are_not_titles() {
+        assert!(is_program_path(r"C:\Program Files\PowerShell\7\pwsh.exe"));
+        assert!(is_program_path(r"C:\WINDOWS\system32\cmd.EXE"));
+        assert!(!is_program_path("pwsh.exe"), "a bare name is fine");
+        assert!(!is_program_path("vim notes.txt"));
+        assert!(!is_program_path("~/coding/goatty"));
     }
 
     #[test]
