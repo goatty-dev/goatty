@@ -510,39 +510,36 @@ fn cached_init_rejects_bomless_cache_and_ast_validates_aliases() {
     }
 }
 
-/// The command-line widgets (#186) in a real ConPTY, with every installed
-/// PowerShell: the shell reports them (`OSC 7337;zle=1`), and
-/// `LineEdit::powershell_keys` reach their PSReadLine handlers (#455:
-/// PSReadLine refused zsh's 3+ key chord and ConPTY dropped the CSI, so
-/// goatty fell back to Ctrl+E Ctrl+U, which PowerShell typed into the line).
-#[test]
-fn command_line_widgets_work_through_conpty() {
-    use std::io::Read;
-    use std::sync::{Arc, Mutex};
-    use std::time::Instant;
+/// A managed PowerShell in a real ConPTY, for the tests below.
+struct ConptyShell {
+    ps: String,
+    pty: goatty_term::pty::Pty,
+    term: std::sync::Arc<goatty_term::Terminal>,
+    input: std::sync::Arc<std::sync::Mutex<goatty_term::pty::PtyInput>>,
+    out: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    _tmp: tempfile::TempDir,
+}
 
-    use goatty_term::input::LineEdit;
-    use goatty_term::pty::{Pty, ShellCommand};
-    use goatty_term::{Palette, TermSize, Terminal};
+impl ConptyShell {
+    fn spawn(ps: &str, extra_env: &[(&str, String)]) -> Self {
+        use std::io::Read;
+        use std::sync::{Arc, Mutex};
 
-    fn wait_for(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + timeout;
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
+        use goatty_term::pty::{Pty, ShellCommand};
+        use goatty_term::{Palette, TermSize, Terminal};
 
-    for ps in all_powershells() {
         let tmp = tempfile::tempdir().unwrap();
         let mut host = HostSettings::default();
-        host.shell.program = Some(ps.clone());
+        host.shell.program = Some(ps.to_owned());
         let mut launch = Launcher::new(Some(Dirs::under(tmp.path())), None).launch(&Effective::plain(host));
         assert!(launch.managed, "{ps}: {launch:?}");
         // Nothing is accepted below, but keep the developer's PSReadLine history out of reach anyway.
         launch.args.last_mut().unwrap().push_str("; Set-PSReadLineOption -HistorySaveStyle SaveNothing");
+        for (k, v) in extra_env {
+            launch.env.push(((*k).to_owned(), v.clone()));
+        }
         let size = TermSize { cols: 160, rows: 30, cell_width: 8, cell_height: 16 };
-        let (mut pty, mut reader) = Pty::spawn(&ShellCommand::new(launch.program, launch.args, launch.env), size).unwrap();
+        let (pty, mut reader) = Pty::spawn(&ShellCommand::new(launch.program, launch.args, launch.env), size).unwrap();
         let (term, chans) = Terminal::new(size, true, Arc::new(Palette::default()));
         let term = Arc::new(term);
         let input = Arc::new(Mutex::new(pty.input().unwrap()));
@@ -562,24 +559,102 @@ fn command_line_widgets_work_through_conpty() {
                 let _ = replies.lock().unwrap().write(&b);
             }
         });
-        let send = |bytes: &[u8]| input.lock().unwrap().write(bytes).unwrap();
-        let reported = |line: &str| {
-            let out = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
-            out.contains(&format!("\x1b]7337;line={line}\x07"))
-        };
-
-        wait_for(&format!("{ps}: the widgets at the prompt"), Duration::from_secs(60), || term.line_editing());
+        let shell = Self { ps: ps.to_owned(), pty, term, input, out, _tmp: tmp };
+        shell.wait_for("the widgets at the prompt", Duration::from_secs(60), |s| s.term.line_editing());
         // Let the prompt finish drawing before typing.
         std::thread::sleep(Duration::from_millis(500));
-        send(b"echo typed");
+        shell
+    }
+
+    fn send(&self, bytes: &[u8]) {
+        self.input.lock().unwrap().write(bytes).unwrap();
+    }
+
+    fn output(&self) -> String {
+        String::from_utf8_lossy(&self.out.lock().unwrap()).into_owned()
+    }
+
+    fn reported(&self, line: &str) -> bool {
+        self.output().contains(&format!("\x1b]7337;line={line}\x07"))
+    }
+
+    fn wait_for(&self, what: &str, timeout: Duration, mut done: impl FnMut(&Self) -> bool) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !done(self) {
+            assert!(std::time::Instant::now() < deadline, "{}: timed out waiting for {what}", self.ps);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Seconds until the shell ends, or `None` within `timeout`.
+    fn exits_within(&mut self, timeout: Duration) -> Option<f32> {
+        let started = std::time::Instant::now();
+        while self.pty.try_wait().is_none() {
+            if started.elapsed() > timeout {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Some(started.elapsed().as_secs_f32())
+    }
+}
+
+impl Drop for ConptyShell {
+    fn drop(&mut self) {
+        self.pty.kill();
+    }
+}
+
+/// The command-line widgets (#186) in a real ConPTY, with every installed
+/// PowerShell: the shell reports them (`OSC 7337;zle=1`), and
+/// `LineEdit::powershell_keys` reach their PSReadLine handlers (#455:
+/// PSReadLine refused zsh's 3+ key chord and ConPTY dropped the CSI, so
+/// goatty fell back to Ctrl+E Ctrl+U, which PowerShell typed into the line).
+/// Ctrl+D deletes a character on a non-empty line and exits on an empty line
+/// (#447), even while syntax highlighting is indexing a large `PSModulePath`.
+#[test]
+fn command_line_widgets_work_through_conpty() {
+    use goatty_term::input::LineEdit;
+
+    // Populate a directory of wildcard-export `.psm1` modules so `Get-Command`
+    // takes several seconds (as on machines with Az/AWS modules). Exiting on
+    // Ctrl+D must not wait for that background scan (#447).
+    let mods_tmp = tempfile::tempdir().unwrap();
+    for i in 0..200 {
+        let dir = mods_tmp.path().join(format!("GoattySlowMod{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut body = String::new();
+        for k in 0..50 {
+            body.push_str(&format!("function Get-GoattySlow{i}_{k} {{ param($x) $x }}\n"));
+        }
+        std::fs::write(dir.join(format!("GoattySlowMod{i}.psm1")), body).unwrap();
+    }
+    let ps_module_path = match std::env::var("PSModulePath") {
+        Ok(existing) if !existing.is_empty() => format!("{};{existing}", mods_tmp.path().display()),
+        _ => mods_tmp.path().display().to_string(),
+    };
+
+    for ps in all_powershells() {
+        let mut sh = ConptyShell::spawn(&ps, &[("PSModulePath", ps_module_path.clone())]);
+        sh.send(b"echo typed");
         std::thread::sleep(Duration::from_millis(300));
-        send(LineEdit::Report.powershell_keys());
-        wait_for(&format!("{ps}: the reported line"), Duration::from_secs(10), || reported("echo typed"));
-        out.lock().unwrap().clear();
-        send(LineEdit::Clear.powershell_keys());
-        send(LineEdit::Report.powershell_keys());
-        wait_for(&format!("{ps}: the cleared line"), Duration::from_secs(10), || reported(""));
-        pty.kill();
+        sh.send(LineEdit::Report.powershell_keys());
+        sh.wait_for("the reported line", Duration::from_secs(10), |s| s.reported("echo typed"));
+        // Ctrl+D in the middle of a line deletes the character under the cursor
+        // instead of exiting (#447).
+        sh.out.lock().unwrap().clear();
+        sh.send(b"\x1b[D\x1b[D\x04");
+        sh.send(LineEdit::Report.powershell_keys());
+        sh.wait_for("Ctrl+D to delete under cursor", Duration::from_secs(10), |s| s.reported("echo typd"));
+        sh.out.lock().unwrap().clear();
+        sh.send(LineEdit::Clear.powershell_keys());
+        sh.send(LineEdit::Report.powershell_keys());
+        sh.wait_for("the cleared line", Duration::from_secs(10), |s| s.reported(""));
+        // Ctrl+D on the empty line ends the shell promptly, as in zsh (#447).
+        sh.out.lock().unwrap().clear();
+        sh.send(b"\x04");
+        let exited = sh.exits_within(Duration::from_secs(10));
+        assert!(exited.is_some(), "{ps}: still running after Ctrl+D; printed {:?}", sh.output());
     }
 }
 

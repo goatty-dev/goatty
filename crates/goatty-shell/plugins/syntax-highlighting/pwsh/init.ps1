@@ -9,7 +9,7 @@
 #
 # Lookups never block typing on a module search (a miss through Get-Command
 # costs ~100 ms): on the first key, names of every command in PSModulePath and
-# every program in PATH are listed on background runspaces, and until those
+# every program in PATH are listed in background processes, and until those
 # lists arrive an unknown name stays green.
 # Aliases, functions, commands of loaded modules and paths are checked directly. Results are cached until PATH changes or a command runs.
 
@@ -41,22 +41,77 @@ if ($_goatty_psrl) {
     $global:_goatty_hl_cache_key = $null
     $global:_goatty_hl_loaded = $null
 
-    # Name lists built on a background runspace: `cmds` holds every command
+    $global:_goatty_hl_onwin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+    $global:_goatty_hl_exe = if ($PSVersionTable.PSVersion.Major -ge 6) {
+        Join-Path $PSHOME $(if ($global:_goatty_hl_onwin) { 'pwsh.exe' } else { 'pwsh' })
+    } else {
+        Join-Path $PSHOME 'powershell.exe'
+    }
+    if (-not (Test-Path -LiteralPath $global:_goatty_hl_exe -PathType Leaf)) {
+        try { $global:_goatty_hl_exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch { $global:_goatty_hl_exe = $null }
+    }
+
+    function global:_goatty_hl_stop {
+        param($l)
+        if ($l -and $l.proc) {
+            try { if (-not $l.proc.HasExited) { $l.proc.Kill() } } catch {}
+            try { $l.proc.Dispose() } catch {}
+            $l.proc = $null
+            $l.task = $null
+            $l.err = $null
+        }
+    }
+
+    # Name lists built in background child processes: `cmds` holds every command
     # PowerShell could autoload, `path` every program in PATH (a PATH with a
     # hundred folders takes ~150 ms to probe name by name from script).
+    # Using child processes rather than in-process `[powershell]::Create()`
+    # runspaces keeps `exit` and Ctrl+D instant: PowerShell's shutdown waits for
+    # every open in-process runspace to finish its current cmdlet, and
+    # `Get-Command` ignores Stop() while scanning PSModulePath (#447).
+    if ($global:_goatty_hl_lists) {
+        foreach ($_goatty_hl_l in @($global:_goatty_hl_lists.Values)) { _goatty_hl_stop $_goatty_hl_l }
+        Remove-Variable -Name _goatty_hl_l -ErrorAction SilentlyContinue
+    }
     $global:_goatty_hl_lists = @{}
 
-    # `$script` returns one HashSet, built over there so taking it costs nothing.
-    function global:_goatty_hl_start {
-        param([string]$which, [scriptblock]$script, [object[]]$argv)
+    # Kill any indexer still running when the shell exits so it doesn't linger.
+    # -SupportEvent keeps the subscription out of Get-Job and Get-EventSubscriber.
+    if (-not $global:_goatty_hl_exit_hook) {
         try {
-            $ps = [powershell]::Create()
-            [void]$ps.AddScript($script)
-            foreach ($a in $argv) { [void]$ps.AddArgument($a) }
-            $global:_goatty_hl_lists[$which] = @{ ps = $ps; job = $ps.BeginInvoke(); set = $null; key = $argv -join "`n" }
+            Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -SupportEvent -Action {
+                foreach ($l in @($global:_goatty_hl_lists.Values)) { _goatty_hl_stop $l }
+            } | Out-Null
+            $global:_goatty_hl_exit_hook = $true
+        } catch {}
+    }
+
+    # Runs `$script` in a hidden child PowerShell that writes one name per UTF-8
+    # line on stdout. ReadToEndAsync drains the pipe on a .NET thread-pool I/O
+    # thread (never blocking typing or shell exit).
+    function global:_goatty_hl_start {
+        param([string]$which, [string]$script, [string]$key)
+        try {
+            if (-not $global:_goatty_hl_exe) { throw 'no powershell executable' }
+            $b64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script))
+            $utf8 = New-Object System.Text.UTF8Encoding($false)
+            $psi = New-Object System.Diagnostics.ProcessStartInfo $global:_goatty_hl_exe
+            $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $b64"
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = $utf8
+            $psi.StandardErrorEncoding = $utf8
+            $p = [System.Diagnostics.Process]::Start($psi)
+            try { $p.StandardInput.Close() } catch {}
+            $outTask = $p.StandardOutput.ReadToEndAsync()
+            $errTask = $p.StandardError.ReadToEndAsync()
+            $global:_goatty_hl_lists[$which] = @{ proc = $p; task = $outTask; err = $errTask; set = $null; key = $key }
         } catch {
             # Never retried: names this would have listed stay unknown (green).
-            $global:_goatty_hl_lists[$which] = @{ ps = $null; job = $null; set = $null; key = $argv -join "`n" }
+            $global:_goatty_hl_lists[$which] = @{ proc = $null; task = $null; err = $null; set = $null; key = $key }
         }
     }
 
@@ -70,53 +125,71 @@ if ($_goatty_psrl) {
             return $null
         }
         if ($null -ne $l.set) { return ,$l.set }
-        if (-not $l.job -or -not $l.job.IsCompleted) { return $null }
+        if (-not $l.task -or -not $l.task.IsCompleted) { return $null }
         $set = $null
         try {
-            $r = $l.ps.EndInvoke($l.job)
-            if ($r.Count -gt 0) { $set = $r[0].psobject.BaseObject }
+            if (-not $l.task.IsFaulted -and -not $l.task.IsCanceled) {
+                $out = $l.task.Result
+                $s = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                if ($out) {
+                    foreach ($line in ($out -split "`r?`n")) {
+                        if ($line.Length -gt 0) { [void]$s.Add($line) }
+                    }
+                }
+                # Only treat a completed cmds scan as valid if it produced names
+                # (a crashed child would otherwise turn every command red).
+                if ($which -ne 'cmds' -or $s.Count -gt 0) {
+                    $set = $s
+                }
+            }
         } catch {}
-        if ($set -isnot [System.Collections.Generic.HashSet[string]]) {
-            $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        }
-        try { $l.ps.Dispose() } catch {}
-        $l.ps = $null; $l.job = $null; $l.set = $set
+        _goatty_hl_stop $l
+        if ($null -eq $set) { return $null }
+        $l.set = $set
         $global:_goatty_hl_cache = @{}
         return ,$set
     }
 
-    $global:_goatty_hl_onwin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
-
     function global:_goatty_hl_index_path {
         $exts = if ($global:_goatty_hl_onwin) { [string]$env:PATHEXT } else { '' }
-        _goatty_hl_start 'path' {
-            param($path, $exts)
-            $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-            $extSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-            foreach ($e in ($exts -split ';')) { if ($e) { [void]$extSet.Add($e) } }
-            foreach ($dir in ($path -split [System.IO.Path]::PathSeparator)) {
-                if (-not $dir) { continue }
-                try { $files = [System.IO.Directory]::GetFiles($dir) } catch { continue }
-                foreach ($f in $files) {
-                    $n = [System.IO.Path]::GetFileName($f)
-                    [void]$set.Add($n)
-                    if ($extSet.Count -gt 0 -and $extSet.Contains([System.IO.Path]::GetExtension($n))) {
-                        [void]$set.Add([System.IO.Path]::GetFileNameWithoutExtension($n))
-                    }
-                }
-            }
-            Write-Output -NoEnumerate $set
-        } @([string]$env:PATH, $exts)
+        $key = [string]$env:PATH + "`n" + $exts
+        $script = @'
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+$onWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$extSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+if ($onWin -and $env:PATHEXT) {
+    foreach ($e in ($env:PATHEXT -split ';')) { if ($e) { [void]$extSet.Add($e) } }
+}
+foreach ($dir in ([string]$env:PATH -split [System.IO.Path]::PathSeparator)) {
+    if (-not $dir) { continue }
+    try { $files = [System.IO.Directory]::GetFiles($dir) } catch { continue }
+    foreach ($f in $files) {
+        $n = [System.IO.Path]::GetFileName($f)
+        if ($seen.Add($n)) { [Console]::Out.WriteLine($n) }
+        if ($extSet.Count -gt 0 -and $extSet.Contains([System.IO.Path]::GetExtension($n))) {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($n)
+            if ($seen.Add($stem)) { [Console]::Out.WriteLine($stem) }
+        }
+    }
+}
+'@
+        _goatty_hl_start 'path' $script $key
     }
 
     function global:_goatty_hl_index_cmds {
-        _goatty_hl_start 'cmds' {
-            $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-            foreach ($c in Get-Command -CommandType Alias, Function, Filter, Cmdlet -ErrorAction Ignore) {
-                [void]$set.Add($c.Name)
-            }
-            Write-Output -NoEnumerate $set
-        } @()
+        $script = @'
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($c in Get-Command -CommandType Alias, Function, Filter, Cmdlet -ErrorAction Ignore) {
+    if ($seen.Add($c.Name)) { [Console]::Out.WriteLine($c.Name) }
+}
+'@
+        _goatty_hl_start 'cmds' $script ''
     }
 
     # PSReadLine has no public "redraw the line" call; ForceRender is private
@@ -181,7 +254,7 @@ if ($_goatty_psrl) {
             $global:_goatty_hl_cache_key = $key
             $p = $global:_goatty_hl_lists['path']
             if ($p -and $p.key -ne ([string]$env:PATH + "`n" + $(if ($global:_goatty_hl_onwin) { [string]$env:PATHEXT } else { '' }))) {
-                if ($p.ps) { try { $p.ps.Dispose() } catch {} }
+                _goatty_hl_stop $p
                 _goatty_hl_index_path
             }
             $global:_goatty_hl_cache = @{}
@@ -253,8 +326,12 @@ if ($_goatty_psrl) {
         # Keys bound to a PSReadLine function that changes the line: run it,
         # then recolor. Keys bound to a script block are left alone; goatty's
         # own (expansions on Space and Backspace, fzf-tab) call the refresh.
+        # DeleteCharOrExit stays unwrapped: it exits by throwing an exception
+        # that PSReadLine only catches when it isn't called from a script
+        # block, so wrapped, Ctrl+D on an empty line would just print an
+        # error (#447). A character it deletes recolors on the next key.
         $editFns = @(
-            'BackwardDeleteChar', 'DeleteChar', 'DeleteCharOrExit', 'BackwardKillWord', 'KillWord',
+            'BackwardDeleteChar', 'DeleteChar', 'BackwardKillWord', 'KillWord',
             'BackwardKillLine', 'KillLine', 'BackwardDeleteLine', 'ForwardDeleteLine',
             'BackwardDeleteInput', 'ForwardDeleteInput', 'UnixWordRubout', 'ShellBackwardKillWord',
             'ShellKillWord', 'BackwardDeleteWord', 'DeleteWord', 'KillRegion', 'Cut', 'Paste',

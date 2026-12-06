@@ -307,6 +307,10 @@ try {
         Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete -ErrorAction SilentlyContinue
         Set-PSReadLineKeyHandler -Key Ctrl+Backspace -Function BackwardKillWord -ErrorAction SilentlyContinue
         Set-PSReadLineKeyHandler -Key Ctrl+Delete -Function KillWord -ErrorAction SilentlyContinue
+        # Ctrl+D on an empty line exits, as in zsh and bash (#447); otherwise it
+        # deletes the character under the cursor. PSReadLine's Windows mode
+        # leaves it unbound, so it would type ^D. Your profile.ps1 can rebind it.
+        Set-PSReadLineKeyHandler -Key Ctrl+d -Function DeleteCharOrExit -ErrorAction SilentlyContinue
     }
 } catch {}
 
