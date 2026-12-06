@@ -57,8 +57,8 @@ fn managed_powershell_startup_reports_status_and_path() {
     assert!(ran.report.contains("custom-ls-ok"), "expected custom ls output, got: {:?}", ran.report);
 
     // `icat` is goattyd's image viewer, as in goatty's zsh.
-    let icat = doctor::run(&launch, "(Get-Command icat -CommandType Function).Definition", Duration::from_secs(20))
-        .expect("run icat lookup");
+    let icat =
+        doctor::run(&launch, "(Get-Command icat -CommandType Function).Definition", Duration::from_secs(20)).expect("run icat lookup");
     assert!(icat.report.contains("goattyd icat"), "icat should call goattyd: {:?}", icat.report);
 
     // PATH report attributes `extra_bin` to Settings and `dirs.bin_dir()` to Tools.

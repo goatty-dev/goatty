@@ -177,8 +177,8 @@ fn supported() -> Result<bool> {
 #[cfg(windows)]
 mod windows {
     use windows_sys::Win32::System::Console::{
-        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleScreenBufferInfo,
-        GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode,
+        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle,
+        STD_OUTPUT_HANDLE, SetConsoleMode,
     };
 
     /// The visible size of standard output's console, in cells (ConPTY sizes
