@@ -878,6 +878,10 @@ pub(crate) fn is_shell_state_for(name: &str, case_insensitive: bool) -> bool {
         // PowerShell / Windows Terminal runtime state.
         "PSModulePath",
         "POWERSHELL_DISTRIBUTION_CHANNEL",
+        // Set by the harvest's own `-ExecutionPolicy`, and by pwsh itself
+        // (it appends `.CPL`), not by the profile.
+        "PSExecutionPolicyPreference",
+        "PATHEXT",
         "WT_SESSION",
         "WT_PROFILE_ID",
         "WT_SETTINGS",
@@ -987,8 +991,43 @@ fn split_path(p: Option<&str>, sep: char) -> Vec<String> {
 
 /// Lines of stderr worth showing: without bash's complaints about running
 /// interactively without a terminal, shortened from the front.
+/// `raw` without terminal escape codes (CSI like `ESC [ 31;1 m`, OSC ending
+/// in BEL or `ESC \`) and other control characters except newlines and tabs.
+/// PowerShell colors its error records even when stderr is a file.
+fn strip_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.next() {
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if c == '\n' || c == '\t' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn clean_stderr(raw: &str) -> String {
     let noise = ["cannot set terminal process group", "no job control in this shell", "Inappropriate ioctl for device"];
+    let raw = strip_escapes(raw);
     let kept: Vec<&str> = raw.lines().filter(|l| !noise.iter().any(|n| l.contains(n))).collect();
     let text = kept.join("\n").trim().to_owned();
     if text.len() <= STDERR_LIMIT {
@@ -1020,8 +1059,10 @@ pub fn harvest(
     let out = work.join(format!(".dump-{id}"));
     let err = work.join(format!(".stderr-{id}"));
     // The shell's `>| out` (noclobber can't stop it) keeps the mode of a
-    // file that's there: private.
-    let result = private_file(&out).and_then(|_| run(source, ctx, &out, &err, timeout));
+    // file that's there: private. Closed before the shell starts: on Windows
+    // an open handle makes PowerShell's `WriteAllText` fail with a sharing
+    // violation, and the dump stays empty (#440).
+    let result = private_file(&out).map(drop).and_then(|()| run(source, ctx, &out, &err, timeout));
     let stderr = clean_stderr(&std::fs::read_to_string(&err).unwrap_or_default());
     let dump = std::fs::read(&out).ok();
     let _ = std::fs::remove_file(&out);
@@ -1814,6 +1855,8 @@ mod tests {
         assert!(is_shell_state_for("goatty_import", true));
         assert!(!is_shell_state_for("EDITOR", true));
 
+        let printed = "\u{1b}[31;1mSet-PSReadLineOption: \u{1b}[0mC:\\p.ps1:29\u{1b}[0m\r\n\u{1b}[31;1m\u{1b}[0m\u{1b}[36;1mLine |\u{1b}[0m\r\n\u{1b}]0;title\u{7}\u{1b}]8;;x\u{1b}\\done";
+        assert_eq!(clean_stderr(printed), "Set-PSReadLineOption: C:\\p.ps1:29\nLine |\ndone");
         let empty = render_powershell(&Record::default(), None);
         assert!(empty.contains("$global:_goatty_imported_vars = [ordered]@{}"), "{empty}");
         assert!(empty.contains("$global:_goatty_imported_path = @()"), "{empty}");
