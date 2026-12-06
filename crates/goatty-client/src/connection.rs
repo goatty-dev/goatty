@@ -282,7 +282,7 @@ impl Shared {
                 if g.version >= HISTORY_SINCE && !self.endpoint.is_local() {
                     self.send(&ClientMsg::Compress { zstd: true });
                 }
-                if matches!(self.endpoint, Endpoint::Ssh(_)) {
+                if self.endpoint.remote_target().is_some() {
                     *self.remote_probe.lock() = remote::parse_probe(&stderr.snapshot());
                 }
                 Ok(Some((t.reader, g.host, g.pid)))
@@ -302,7 +302,7 @@ impl Shared {
                 }
                 let lines = stderr.wait(STDERR_GRACE);
                 Err(match &self.endpoint {
-                    Endpoint::Ssh(target) => remote::diagnose(target, e, &lines, stderr.exit(), interactive),
+                    Endpoint::Ssh(target) | Endpoint::Wsl(target) => remote::diagnose(target, e, &lines, stderr.exit(), interactive),
                     Endpoint::Local => crate::local::diagnose(e),
                     _ => remote::with_stderr(e, &lines),
                 })
@@ -1183,7 +1183,7 @@ impl Connection {
                 let dns = t.dns.trim_end_matches('.');
                 if dns.is_empty() { Some(t.name.clone()) } else { Some(dns.to_string()) }
             }
-            Endpoint::Local | Endpoint::Command { .. } => None,
+            Endpoint::Local | Endpoint::Command { .. } | Endpoint::Wsl(_) => None,
         }
     }
 

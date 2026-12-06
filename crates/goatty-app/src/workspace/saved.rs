@@ -545,7 +545,8 @@ impl Drop for Held {
 }
 
 /// Join a workspace on `conn` by `mode` as window `join` and attach its
-/// sessions; `plain`: a session made for a plain SSH tab, shown in it too.
+/// sessions; `made`: a session made for this window (a program, or plain
+/// SSH with its host), shown in a tab of its own too.
 /// When something fails after joining, the window leaves the workspace
 /// again and lets go of what it attached. Blocks.
 pub fn startup(
@@ -553,9 +554,9 @@ pub fn startup(
     size: TermSize,
     mode: AttachMode,
     join: &Join,
-    plain: Option<(Arc<Session>, String)>,
+    made: Option<(Arc<Session>, Option<String>)>,
 ) -> Result<Startup> {
-    let mut held = Held(plain.iter().map(|(s, _)| s.clone()).collect());
+    let mut held = Held(made.iter().map(|(s, _)| s.clone()).collect());
     let target = match mode {
         AttachMode::Join(id) => id,
         AttachMode::Restore(id) | AttachMode::Undetach(id) => Some(id),
@@ -563,7 +564,7 @@ pub fn startup(
         AttachMode::New | AttachMode::AllDetached => None,
     };
     let (info, wl) = conn.join_workspace(join.view, target, join.sink.clone())?;
-    match joined(conn, size, mode, info, wl, plain, &mut held) {
+    match joined(conn, size, mode, info, wl, made, &mut held) {
         Ok(j) => {
             held.take();
             Ok(Startup::Joined(Box::new(j)))
@@ -582,7 +583,7 @@ fn joined(
     mode: AttachMode,
     info: WorkspaceInfo,
     wl: goatty_proto::WorkspaceLayout,
-    plain: Option<(Arc<Session>, String)>,
+    made: Option<(Arc<Session>, Option<String>)>,
     held: &mut Held,
 ) -> Result<Joined> {
     // Listed after joining: it counts this window.
@@ -625,8 +626,8 @@ fn joined(
         }
         _ => {}
     }
-    if let Some((session, host)) = plain {
-        extra.push((session, Some(host)));
+    if let Some(made) = made {
+        extra.push(made);
     }
     let fresh = matches!(mode, AttachMode::New) || (matches!(mode, AttachMode::Join(_)) && show.tabs.is_empty() && extra.is_empty());
     if fresh {

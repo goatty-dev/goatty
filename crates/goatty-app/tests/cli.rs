@@ -270,15 +270,15 @@ fn remote_flags_reject_unsupported_subcommands() {
 
     let o = goatty(home, &["--local", "settings", "import", "-", "--ssh", "box"]);
     assert!(!o.status.success());
-    assert!(err(&o).contains("--local cannot be used with --ssh, --via, or --tailnet"), "{}", err(&o));
+    assert!(err(&o).contains("--local cannot be used with --ssh, --via, --tailnet, or --wsl"), "{}", err(&o));
 
     let o = goatty(home, &["--ssh", "a", "settings", "export", "-", "--via", "b"]);
     assert!(!o.status.success());
-    assert!(err(&o).contains("--ssh, --via, and --tailnet cannot be used together"), "{}", err(&o));
+    assert!(err(&o).contains("--ssh, --via, --tailnet, and --wsl cannot be used together"), "{}", err(&o));
 
     let o = goatty(home, &["--via", "b", "settings", "export", "-", "--ssh", "a"]);
     assert!(!o.status.success());
-    assert!(err(&o).contains("--ssh, --via, and --tailnet cannot be used together"), "{}", err(&o));
+    assert!(err(&o).contains("--ssh, --via, --tailnet, and --wsl cannot be used together"), "{}", err(&o));
 
     let o = goatty(home, &["settings", "export", "-", "--remote-daemon", "/opt/goattyd"]);
     assert!(!o.status.success());

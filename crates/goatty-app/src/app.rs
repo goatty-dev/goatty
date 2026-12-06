@@ -139,6 +139,8 @@ pub fn run(
         crate::plugin_updates::init(cx);
         crate::update::init(cx);
         crate::snippets::init(cx);
+        // The WSL distributions, for the new-tab menu and the palette.
+        crate::wsl::refresh(cx);
 
         let show_welcome = crate::welcome::should_show_first_run(allow_auto_onboarding(&initial, &more, &initial_links));
         cx.background_executor().spawn(async { crate::terminal::cleanup_stale_remote_cache() }).detach();
@@ -284,7 +286,16 @@ mod tests {
     use goatty_client::Endpoint;
 
     fn local_plan(mode: AttachMode) -> ConnectPlan {
-        ConnectPlan { endpoint: Endpoint::Local, mode, initial_links: Vec::new(), plain: false, conn: None, join: None, active_tab: None }
+        ConnectPlan {
+            endpoint: Endpoint::Local,
+            mode,
+            initial_links: Vec::new(),
+            plain: false,
+            conn: None,
+            join: None,
+            active_tab: None,
+            run: None,
+        }
     }
 
     #[test]

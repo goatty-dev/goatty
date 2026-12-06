@@ -1239,6 +1239,7 @@ impl Workspace {
             conn: Some(conn.clone()),
             join: None,
             active_tab: None,
+            run: None,
         };
         self.open_connect_tab_at(plan, pos, window, cx);
     }
@@ -1295,6 +1296,7 @@ impl Workspace {
                     conn: Some(conn.clone()),
                     join: None,
                     active_tab: None,
+                    run: None,
                 };
                 this.open_connect_tab_at(plan, pos, window, cx);
             } else {
@@ -1757,6 +1759,7 @@ impl Workspace {
                 conn: Some(conn.clone()),
                 join: None,
                 active_tab: None,
+                run: None,
             };
             self.open_connect_tab_at(plan, pos, window, cx);
             return;

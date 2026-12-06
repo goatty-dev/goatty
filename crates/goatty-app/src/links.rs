@@ -401,6 +401,11 @@ pub enum LaunchEndpoint {
         dns: String,
         name: String,
     },
+    Wsl {
+        distro: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_daemon: Option<String>,
+    },
 }
 
 /// Request from a newly launched `goatty` CLI to open a window inside an
@@ -432,6 +437,7 @@ impl WindowLaunch {
             goatty_client::Endpoint::Local => LaunchEndpoint::Local,
             goatty_client::Endpoint::Ssh(t) => LaunchEndpoint::Ssh { host: t.host.clone(), remote_daemon: t.remote_daemon.clone(), plain },
             goatty_client::Endpoint::Tailnet(t) => LaunchEndpoint::Tailnet { dns: t.dns.clone(), name: t.name.clone() },
+            goatty_client::Endpoint::Wsl(t) => LaunchEndpoint::Wsl { distro: t.host.clone(), remote_daemon: t.remote_daemon.clone() },
             goatty_client::Endpoint::Command { .. } => return None,
         };
         Some(Self { mode, endpoint, settings })
@@ -462,13 +468,23 @@ impl WindowLaunch {
                 }),
                 false,
             ),
+            LaunchEndpoint::Wsl { distro, remote_daemon } => (goatty_client::Endpoint::wsl(&distro, remote_daemon.as_deref()), false),
         };
         let mut initial_links = Vec::new();
         if let Some(page) = self.settings {
             initial_links.push(Link::Settings { page: settings_window::Page::from_name(&page).map(PageTarget::Known), setting: None });
         }
         (
-            crate::connect::ConnectPlan { endpoint, mode, initial_links: Vec::new(), plain, conn: None, join: None, active_tab: None },
+            crate::connect::ConnectPlan {
+                endpoint,
+                mode,
+                initial_links: Vec::new(),
+                plain,
+                conn: None,
+                join: None,
+                active_tab: None,
+                run: None,
+            },
             initial_links,
         )
     }

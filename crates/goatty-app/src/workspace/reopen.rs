@@ -78,8 +78,17 @@ pub struct HostRecord {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedHost {
     Local,
-    Ssh { host: String },
-    Tailnet { dns: String, name: String },
+    Ssh {
+        host: String,
+    },
+    Tailnet {
+        dns: String,
+        name: String,
+    },
+    /// A WSL distribution of this computer.
+    Wsl {
+        distro: String,
+    },
 }
 
 impl SavedHost {
@@ -90,6 +99,7 @@ impl SavedHost {
             Endpoint::Local => Some(SavedHost::Local),
             Endpoint::Ssh(t) if t.remote_daemon.is_none() => Some(SavedHost::Ssh { host: t.host.clone() }),
             Endpoint::Tailnet(t) => Some(SavedHost::Tailnet { dns: t.dns.clone(), name: t.name.clone() }),
+            Endpoint::Wsl(t) if t.remote_daemon.is_none() => Some(SavedHost::Wsl { distro: t.host.clone() }),
             _ => None,
         }
     }
@@ -99,6 +109,7 @@ impl SavedHost {
             SavedHost::Local => HostRef::Local,
             SavedHost::Ssh { host } => HostRef::Ssh(host.clone()),
             SavedHost::Tailnet { dns, name } => HostRef::Tailnet { dns: dns.clone(), name: name.clone() },
+            SavedHost::Wsl { distro } => HostRef::Wsl(distro.clone()),
         }
     }
 }
@@ -538,6 +549,9 @@ mod tests {
         let mut t = goatty_client::SshTarget::new("prod");
         assert_eq!(SavedHost::of(&Endpoint::Ssh(t.clone())), Some(SavedHost::Ssh { host: "prod".into() }));
         assert_eq!(SavedHost::Ssh { host: "prod".into() }.host_ref(), HostRef::Ssh("prod".into()));
+        let wsl = SavedHost::of(&Endpoint::wsl("Ubuntu", None)).unwrap();
+        assert_eq!(wsl.host_ref(), HostRef::Wsl("Ubuntu".into()));
+        assert_eq!(serde_json::to_string(&wsl).unwrap(), r#"{"kind":"wsl","distro":"Ubuntu"}"#);
         t.remote_daemon = Some("/opt/goattyd".into());
         assert_eq!(SavedHost::of(&Endpoint::Ssh(t)), None);
         assert!(alive(std::process::id()));

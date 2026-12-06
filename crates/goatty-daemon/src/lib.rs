@@ -15,7 +15,8 @@
 //! * `restore`: sessions that outlive goattyd (restart, upgrade, crash),
 //! * `resurrect`: tabs that come back when their shells didn't (reboot, #344),
 //! * [`systemd`]: Linux socket activation and the fd store,
-//! * `launchd`: macOS socket activation (`launch_activate_socket`).
+//! * `launchd`: macOS socket activation (`launch_activate_socket`),
+//! * [`wsl`]: keeping a WSL distribution running while goattyd serves in it (#452).
 //!
 //! The `goattyd` binary is a thin CLI over this crate.
 
@@ -33,6 +34,7 @@ mod settings;
 pub mod systemd;
 mod workspaces;
 mod writer;
+pub mod wsl;
 
 pub use proxy::proxy;
 pub use restore::STATE_VERSION;
