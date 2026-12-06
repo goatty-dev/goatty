@@ -39,8 +39,20 @@ actions!(snippet_picker, [Next, Previous, PageDown, PageUp, NextFilter, Previous
 
 /// Keys inside the picker. `toggle_keys` (the shortcut that opens it) close it.
 pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
+    let mut v = fixed_bindings();
+    for k in toggle_keys {
+        match KeyBinding::load(k, Box::new(Close), gpui::KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new), false, None, cx) {
+            Ok(b) => v.push(b),
+            Err(e) => log::debug!("snippet picker: can't bind {k} to close: {e}"),
+        }
+    }
+    v
+}
+
+/// The picker's own keys, without the toggle keys.
+pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    let mut v = vec![
+    vec![
         KeyBinding::new("down", Next, c),
         KeyBinding::new("up", Previous, c),
         KeyBinding::new("ctrl-n", Next, c),
@@ -55,14 +67,7 @@ pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
         KeyBinding::new("tab", NextFilter, c),
         KeyBinding::new("shift-tab", PreviousFilter, c),
         KeyBinding::new("escape", Close, c),
-    ];
-    for k in toggle_keys {
-        match KeyBinding::load(k, Box::new(Close), gpui::KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new), false, None, cx) {
-            Ok(b) => v.push(b),
-            Err(e) => log::debug!("snippet picker: can't bind {k} to close: {e}"),
-        }
-    }
-    v
+    ]
 }
 
 /// What the list shows.

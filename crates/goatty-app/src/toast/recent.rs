@@ -39,8 +39,22 @@ actions!(recent_notifications, [SelectNext, SelectPrevious, SelectFirst, SelectL
 /// Key bindings inside the overlay. `toggle_keys` are the keystrokes bound
 /// to opening it, which close it again.
 pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
+    let mut v = fixed_bindings();
+    let ctx = gpui::KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new);
+    for k in toggle_keys {
+        match KeyBinding::load(k, Box::new(Dismiss), ctx.clone(), false, None, cx) {
+            Ok(b) => v.push(b),
+            Err(e) => log::debug!("recent notifications: can't bind {k} to close: {e}"),
+        }
+    }
+    v
+}
+
+/// The overlay's own keys, without the toggle keys.
+pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
+    use crate::ui::platform_key as k;
     let c = Some(CONTEXT);
-    let mut v = vec![
+    vec![
         KeyBinding::new("down", SelectNext, c),
         KeyBinding::new("up", SelectPrevious, c),
         KeyBinding::new("ctrl-n", SelectNext, c),
@@ -50,17 +64,9 @@ pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-home", SelectFirst, c),
         KeyBinding::new("ctrl-end", SelectLast, c),
         KeyBinding::new("escape", Dismiss, c),
-        KeyBinding::new("secondary-shift-c", CopyAll, c),
-        KeyBinding::new("secondary-shift-backspace", ClearAll, c),
-    ];
-    let ctx = gpui::KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new);
-    for k in toggle_keys {
-        match KeyBinding::load(k, Box::new(Dismiss), ctx.clone(), false, None, cx) {
-            Ok(b) => v.push(b),
-            Err(e) => log::debug!("recent notifications: can't bind {k} to close: {e}"),
-        }
-    }
-    v
+        KeyBinding::new(k("ctrl-shift-c", "cmd-shift-c"), CopyAll, c),
+        KeyBinding::new(k("ctrl-shift-backspace", "cmd-shift-backspace"), ClearAll, c),
+    ]
 }
 
 pub enum RecentEvent {

@@ -45,8 +45,9 @@ pub const CONTEXT: &str = "ColorPicker";
 actions!(color_picker, [PasteColor, CopyColor]);
 
 pub fn bindings() -> Vec<KeyBinding> {
+    use super::platform_key as k;
     let c = Some(CONTEXT);
-    vec![KeyBinding::new("secondary-v", PasteColor, c), KeyBinding::new("secondary-c", CopyColor, c)]
+    vec![KeyBinding::new(k("ctrl-v", "cmd-v"), PasteColor, c), KeyBinding::new(k("ctrl-c", "cmd-c"), CopyColor, c)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

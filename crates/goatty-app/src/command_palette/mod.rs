@@ -91,8 +91,20 @@ actions!(
 /// Key bindings inside the palette. `toggle_keys` are the keystrokes bound
 /// to opening it, which close it again.
 pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
+    let mut v = fixed_bindings();
+    for k in toggle_keys {
+        match KeyBinding::load(k, Box::new(Dismiss), gpui::KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new), false, None, cx) {
+            Ok(b) => v.push(b),
+            Err(e) => log::debug!("palette: can't bind {k} to close: {e}"),
+        }
+    }
+    v
+}
+
+/// The palette's own keys, without the toggle keys.
+pub(crate) fn fixed_bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    let mut v = vec![
+    vec![
         KeyBinding::new("down", SelectNext, c),
         KeyBinding::new("up", SelectPrevious, c),
         KeyBinding::new("ctrl-n", SelectNext, c),
@@ -109,14 +121,7 @@ pub fn bindings(toggle_keys: &[String], cx: &App) -> Vec<KeyBinding> {
         KeyBinding::new("escape", Dismiss, c),
         KeyBinding::new("shift-enter", ConfirmOther, c),
         KeyBinding::new("shift-delete", EndSession, c),
-    ];
-    for k in toggle_keys {
-        match KeyBinding::load(k, Box::new(Dismiss), gpui::KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new), false, None, cx) {
-            Ok(b) => v.push(b),
-            Err(e) => log::debug!("palette: can't bind {k} to close: {e}"),
-        }
-    }
-    v
+    ]
 }
 
 /// What the palette lists.

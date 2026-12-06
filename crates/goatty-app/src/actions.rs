@@ -372,6 +372,29 @@ mod tests {
         }
     }
 
+    /// `KeyBinding::new` panics on a keystroke gpui can't parse, and these
+    /// tables are bound at startup, so a bad one means no window at all
+    /// (0.4.2: gpui's `secondary-` only works through `KeyBinding::load`).
+    #[test]
+    fn fixed_bindings_parse() {
+        let tables = [
+            crate::ui::text_input::bindings(),
+            crate::ui::color_picker::bindings(),
+            crate::output_view::bindings(),
+            crate::settings_window::bindings(),
+            crate::welcome::bindings(),
+            crate::connect::bindings(),
+            crate::paste_confirm::bindings(),
+            crate::close_confirm::bindings(),
+            crate::command_palette::fixed_bindings(),
+            crate::snippets::picker::fixed_bindings(),
+            crate::toast::recent::fixed_bindings(),
+            #[cfg(target_os = "macos")]
+            crate::app_menu::bindings(),
+        ];
+        assert!(tables.iter().all(|t| !t.is_empty()));
+    }
+
     #[test]
     fn plugin_action_resolution() {
         let act = action_by_name("plugin.docker.exec").expect("valid plugin action resolves");
