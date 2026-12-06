@@ -43,8 +43,8 @@ use std::time::{Duration, Instant};
 
 use goatty_config::{Color, ColorSlot, HostSettings, Loaded, store};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, KeyBinding, ScrollHandle, SharedString, Subscription, Window,
-    WindowBounds, WindowHandle, WindowOptions, actions, px, size,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, KeyBinding, SharedString, Subscription, Window, WindowBounds,
+    WindowHandle, WindowOptions, actions, px, size,
 };
 
 pub use diagnostics::progress_card;
@@ -55,6 +55,7 @@ use crate::settings::AppSettings;
 use crate::toast::{self, Toast, ToastLayer};
 use crate::ui::color_picker::{ColorPicker, ColorPickerEvent, ContrastRef};
 use crate::ui::icons::Icon;
+use crate::ui::smooth_scroll::SmoothScroll;
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
 pub const CONTEXT: &str = "SettingsWindow";
@@ -277,7 +278,7 @@ pub fn open_link_plugins_browse(cx: &mut App) {
             view.plugins.clear_review();
             view.plugins.pending_link = None;
             view.plugins.tab = plugins::Tab::Browse;
-            view.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            view.scroll.reset();
             view.load_plugins(false, cx);
             cx.notify();
         });
@@ -581,7 +582,11 @@ pub struct SettingsWindow {
     show_diff: bool,
     generations: Vec<GenRow>,
     /// The page's scroll position (back to the top on a new page).
-    scroll: ScrollHandle,
+    scroll: SmoothScroll,
+    /// The sidebar navigation list's scroll position.
+    nav_scroll: SmoothScroll,
+    /// The compact navigation rail's scroll position.
+    rail_scroll: SmoothScroll,
     /// The open dropdown menu (a select's or the font picker's id).
     menu: Option<SharedString>,
     /// The menu a mouse-down outside it just closed: the same click on its
@@ -589,9 +594,13 @@ pub struct SettingsWindow {
     menu_dismissed: Option<(SharedString, Instant)>,
     /// The open menu's frame (arrow keys work inside it) and its scroll position.
     menu_focus: FocusHandle,
-    menu_scroll: ScrollHandle,
+    menu_scroll: SmoothScroll,
     /// The bar below the page (unapplied changes, results) when it outgrows its share of the window.
-    bar_scroll: ScrollHandle,
+    bar_scroll: SmoothScroll,
+    /// The diff preview inside the outcome card.
+    diff_scroll: SmoothScroll,
+    /// The open modal dialog's scrollable body.
+    modal_scroll: SmoothScroll,
     /// What had focus when a menu was opened from the keyboard, to give it
     /// back when the menu closes.
     menu_opener: Option<FocusHandle>,
@@ -822,12 +831,16 @@ impl SettingsWindow {
             outcome: None,
             show_diff: false,
             generations: Vec::new(),
-            scroll: ScrollHandle::new(),
+            scroll: SmoothScroll::new(),
+            nav_scroll: SmoothScroll::new(),
+            rail_scroll: SmoothScroll::new(),
             menu: None,
             menu_dismissed: None,
             menu_focus: cx.focus_handle(),
-            menu_scroll: ScrollHandle::new(),
-            bar_scroll: ScrollHandle::new(),
+            menu_scroll: SmoothScroll::new(),
+            bar_scroll: SmoothScroll::new(),
+            diff_scroll: SmoothScroll::new(),
+            modal_scroll: SmoothScroll::new(),
             menu_opener: None,
             menu_autofocus: Cell::new(false),
             nav_focus: cx.focus_handle(),
@@ -984,7 +997,7 @@ impl SettingsWindow {
     /// Show `page` from its top, with its sub-views closed.
     pub fn go(&mut self, page: Page, cx: &mut Context<'_, Self>) {
         if self.page != page {
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.scroll.reset();
             self.plugins.detail = None;
             self.plugins.clear_review();
             self.plugins.pending_link = None;
@@ -1034,6 +1047,7 @@ impl SettingsWindow {
     pub fn toggle_menu(&mut self, id: SharedString, trigger: gpui::FocusHandle, cx: &mut Context<'_, Self>) {
         let just_closed = self.menu_dismissed.take().is_some_and(|(d, at)| d == id && at.elapsed() < Duration::from_millis(300));
         let open = !(just_closed || self.menu.as_ref() == Some(&id));
+        self.menu_scroll.reset();
         self.menu_opener = open.then_some(trigger);
         self.menu = open.then_some(id);
         cx.notify();
@@ -1048,6 +1062,7 @@ impl SettingsWindow {
             }
             return;
         }
+        self.menu_scroll.reset();
         self.menu_opener = window.focused(cx);
         self.menu = Some(id.clone());
         if id == "font" {

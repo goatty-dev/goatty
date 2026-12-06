@@ -15,6 +15,7 @@ use crate::ui::brand;
 use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap, spinner};
 use crate::ui::focus::{self, Ring};
 use crate::ui::icons::Icon;
+use crate::ui::smooth_scroll::SmoothScrollExt;
 use crate::ui::style::{Ui, radius, text};
 use crate::workspace::{Caption, title_strip};
 use gpui::Focusable;
@@ -256,6 +257,7 @@ impl SettingsWindow {
                             .flex_1()
                             .w_full()
                             .overflow_y_scroll()
+                            .smooth_scroll(&self.rail_scroll)
                             .flex()
                             .flex_col()
                             .gap(px(2.))
@@ -355,6 +357,7 @@ impl SettingsWindow {
                             .id("nav")
                             .flex_1()
                             .overflow_y_scroll()
+                            .smooth_scroll(&self.nav_scroll)
                             .px(px(10.))
                             .pb(px(10.))
                             .flex()
@@ -473,7 +476,7 @@ impl SettingsWindow {
                 return;
             }
             // The next queued review shows from its top.
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.scroll.reset();
         } else {
             self.plugins.detail = None;
         }
@@ -488,6 +491,7 @@ impl SettingsWindow {
             .id("diff")
             .max_h(px(240.))
             .overflow_y_scroll()
+            .smooth_scroll(&self.diff_scroll)
             .rounded(px(10.))
             .bg(ui.bg)
             .border_1()
@@ -710,7 +714,7 @@ impl SettingsWindow {
                 .flex_none()
                 .max_h(relative(0.6))
                 .overflow_y_scroll()
-                .track_scroll(&self.bar_scroll)
+                .smooth_scroll(&self.bar_scroll)
                 .px(px(32.))
                 .pt(px(10.))
                 .pb(px(20.))
@@ -820,6 +824,7 @@ impl SettingsWindow {
         }
         let focus_row = self.highlighted(cx);
         kit::set_focus_row(focus_row, &self.scroll);
+        kit::set_modal_scroll(Some(&self.modal_scroll));
         let query = self.search.read(cx).text().trim().to_lowercase();
         let notes = if query.is_empty() { self.row_notes(cx) } else { Default::default() };
         kit::set_row_notes(window.window_handle().window_id(), notes);
@@ -850,6 +855,12 @@ impl SettingsWindow {
         };
         let bar = self.bottom_bar(ui, cx);
         focus::bar(bar.is_some().then_some(&self.bar_scroll));
+        if bar.is_none() {
+            self.bar_scroll.reset();
+        }
+        if !self.show_diff || self.outcome.is_none() {
+            self.diff_scroll.reset();
+        }
         let modal = self
             .create_theme_modal(ui, cx)
             .or_else(|| self.alias_modal(ui, window, cx))
@@ -859,6 +870,10 @@ impl SettingsWindow {
             .or_else(|| self.custom_command_modal(ui, window, cx))
             .or_else(|| self.everywhere_modal(ui, cx))
             .or_else(|| self.path_edit_modal(ui, cx));
+        kit::set_modal_scroll(None);
+        if modal.is_none() {
+            self.modal_scroll.reset();
+        }
         let compact = f32::from(window.viewport_size().width) < RAIL_BELOW;
         let gutter = if compact { 24. } else { 40. };
         let nav = if compact {
@@ -932,7 +947,7 @@ impl SettingsWindow {
                             .flex_1()
                             .min_h_0()
                             .child(
-                                div().id("page").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(
+                                div().id("page").size_full().overflow_y_scroll().smooth_scroll(&self.scroll).child(
                                     div().flex().justify_center().px(px(gutter)).child(
                                         div()
                                             .w_full()

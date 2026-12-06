@@ -235,7 +235,7 @@ impl SettingsWindow {
     pub(super) fn close_prompt_modules(&mut self, cx: &mut Context<'_, Self>) {
         self.prompt.modules_open = false;
         self.prompt.dialog = None;
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.scroll.reset();
         cx.notify();
     }
 
@@ -752,7 +752,7 @@ impl SettingsWindow {
                             "prompt-modules",
                             cx.listener(|v, _, _, cx| {
                                 v.prompt.modules_open = true;
-                                v.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                                v.scroll.reset();
                                 cx.notify();
                             }),
                         ),
