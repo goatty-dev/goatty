@@ -36,6 +36,11 @@
 //!   See-through (`terminal.translucent_chrome`, #415), nothing may paint
 //!   over the terminal: the panes round the card's corners themselves and
 //!   the sidebar's color around the card is one fill (`backdrop`).
+//! - **Title bar**: when goatty draws it (not on macOS, #445), the sidebar
+//!   and the card run to the top of the window. The strip along the top of
+//!   both and the sidebar's empty space below the tabs move the window
+//!   (`chrome::title_bar_area`), and the window buttons float in only when
+//!   wanted (`Workspace::render_floating_caption`).
 
 use std::time::Duration;
 
@@ -71,6 +76,9 @@ const GROUP_INDENT: f32 = 16.0;
 /// Where a host group's line runs, from the list's left edge (under the
 /// chip, past its rounded start).
 const GROUP_LINE_X: f32 = 9.0;
+/// How tall the strip that moves the window is at the sidebar's top, when
+/// it's the title bar (#445).
+const DRAG_STRIP: f32 = 12.0;
 /// How long the sidebar's size has to stay put before it's saved.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 
@@ -150,7 +158,9 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// The sidebar. `title`: it's the title bar too (#445), so the strip
+    /// along its top and its empty space move the window.
+    pub(super) fn render_sidebar(&self, title: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let sidebar = self.sidebar(cx);
         let width = sidebar.drawn_width(f32::from(window.viewport_size().width) - super::chrome::frame_width(window));
         let c = Colors::get(cx);
@@ -167,6 +177,13 @@ impl Workspace {
             .font_family(ui_font)
             .text_color(c.ui.text)
             .on_scroll(cx.listener(Self::on_tabs_scroll));
+        let strip_id = if sidebar.folded { "tab-rail-drag" } else { "tab-sidebar-drag" };
+        let drag_strip = title.then(|| self.title_bar_area(div().id(strip_id).flex_none().w_full().h(px(DRAG_STRIP)), window, cx));
+        let frame = frame.when(title, |d| d.pt_0()).children(drag_strip);
+        let rest = |this: &Self, id: &'static str, window: &Window, cx: &mut Context<'_, Self>| {
+            let rest = this.tabs_rest(id, true, cx);
+            if title { this.title_bar_area(rest, window, cx) } else { rest }
+        };
         if sidebar.folded {
             let tiles: Vec<_> = strip
                 .into_iter()
@@ -180,8 +197,10 @@ impl Workspace {
                 .size(px(TILE))
                 .on_click(dispatch(NewTab))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(Self::on_new_tab_right_click));
+            let rest = rest(self, "tab-rail-rest", window, cx);
             frame
-                .py(px(PAD))
+                .pb(px(PAD))
+                .when(!title, |d| d.pt(px(PAD)))
                 .child(
                     div()
                         .id("tab-list")
@@ -201,7 +220,7 @@ impl Workspace {
                         .track_scroll(&self.tab_scroll)
                         .children(tiles)
                         .child(new_tab)
-                        .child(self.tabs_rest("tab-rail-rest", true, cx).w_full().flex_1().min_h(px(TILE))),
+                        .child(rest.w_full().flex_1().min_h(px(TILE))),
                 )
                 .child(
                     div().flex_none().flex().justify_center().pt(px(6.)).child(
@@ -266,8 +285,11 @@ impl Workspace {
                 )
                 .child(sidebar_button("tab-sidebar-settings", Icon::Sliders, "Settings", c).size(px(30.)).on_click(dispatch(OpenSettings)));
             let chip = self.workspace_chip(true, cx);
+            let rest = rest(self, "tab-sidebar-rest", window, cx);
             frame
-                .p(px(PAD))
+                .px(px(PAD))
+                .pb(px(PAD))
+                .when(!title, |d| d.pt(px(PAD)))
                 .children(chip.map(|chip| div().flex_none().pb(px(6.)).child(chip)))
                 .child(
                     div()
@@ -281,7 +303,7 @@ impl Workspace {
                         .track_scroll(&self.tab_scroll)
                         .children(rows)
                         .child(new_tab)
-                        .child(self.tabs_rest("tab-sidebar-rest", true, cx).flex_1().min_h(px(24.))),
+                        .child(rest.flex_1().min_h(px(24.))),
                 )
                 .child(footer)
                 .into_any_element()
@@ -550,9 +572,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The panes beside the sidebar, as a rounded card.
-    pub(super) fn render_card(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// The panes beside the sidebar, as a rounded card. `title`: the strip
+    /// above it moves the window (#445).
+    pub(super) fn render_card(&self, title: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let c = Colors::get(cx);
+        let drag_strip =
+            title.then(|| self.title_bar_area(div().id("card-drag").absolute().top_0().left_0().right_0().h(px(MARGIN)), window, cx));
         div()
             .flex_1()
             .min_w_0()
@@ -599,6 +624,7 @@ impl Workspace {
                     .border_1()
                     .border_color(c.edge),
             )
+            .children(drag_strip)
             .into_any_element()
     }
 

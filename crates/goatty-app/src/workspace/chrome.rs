@@ -16,7 +16,13 @@
 //!   `WindowControlArea` for Aero Snap and Windows 11 Snap Layouts).
 //!   Dragging its empty space moves the window, double-clicking it maximizes,
 //!   and right-clicking it opens the window menu.
-//! - Vertical tabs and a hidden tab bar get a slim header that does that
+//! - Vertical tabs (#445) get no header: the sidebar and the panes card
+//!   run to the top of the window. The window buttons float over the
+//!   card's corner only while the pointer is near the window's top edge
+//!   there ([`Workspace::render_floating_caption`]), and the sidebar's empty
+//!   space and the strips along the top edge move the window. On macOS,
+//!   whose traffic lights can't hide, vertical tabs keep the header.
+//! - A hidden tab bar gets a slim header that does that
 //!   ([`Workspace::render_title_header`]).
 //! - On Linux, a window that isn't tiled gets a shadow, a hairline border,
 //!   rounded top corners and resize edges ([`Workspace::window_frame`]).
@@ -60,6 +66,8 @@ const ROUNDING: Pixels = px(10.);
 const BORDER: Pixels = px(1.);
 pub(super) const HEADER_HEIGHT: f32 = 34.;
 const BUTTON_GAP: f32 = 8.;
+/// The floating window buttons' rounded inner corner.
+const CARD_CORNER: f32 = 10.;
 const BUTTON_PAD: f32 = 8.;
 /// Windows caption button width (Minimize, Maximize, Close): narrower than
 /// the system's 46 px, like Zed's, so the three read as one group.
@@ -67,6 +75,15 @@ const WIN_BUTTON_WIDTH: f32 = 36.;
 /// The caption glyphs' size. They fill half their 24-unit box, so they draw
 /// about 8 px wide, with a stroke close to the settings button's.
 const WIN_ICON_SIZE: f32 = 16.;
+
+/// The floating window buttons' height (#445), like Windows' own caption.
+const FLOATING_HEIGHT: f32 = 32.;
+/// How close to the window's top edge the pointer reveals the floating
+/// window buttons.
+const REVEAL_BAND: f32 = 14.;
+/// How far left of the floating buttons the band reaches, and how far the
+/// pointer may stray from them before they hide again.
+const REVEAL_SLACK: f32 = 16.;
 
 /// The traffic lights on macOS: where the close button sits, from the left,
 /// and how much of the bar they take (three 14 px buttons with their gaps,
@@ -183,6 +200,7 @@ pub(super) fn csd(window: &Window) -> Option<Tiling> {
 /// Which end of the title bar.
 #[derive(Clone, Copy)]
 pub(super) enum Side {
+    // Indexes `ChromeState::revealed`.
     Left,
     Right,
 }
@@ -358,6 +376,47 @@ fn window_button(button: WindowButton, maximized: bool, size: f32, c: Colors) ->
         .into_any_element()
 }
 
+/// How far the window's content starts from the viewport's left, top and
+/// right edges: goatty's frame (shadow and border) along untiled sides.
+fn content_insets(window: &Window) -> (f32, f32, f32) {
+    let Some(t) = csd(window) else { return (0.0, 0.0, 0.0) };
+    let side = f32::from(SHADOW + BORDER);
+    let at = |tiled: bool| if tiled { 0.0 } else { side };
+    (at(t.left), at(t.top), at(t.right))
+}
+
+/// Where the floating window buttons at `side` would be, in window
+/// coordinates, when they float (#445); `None` when there are none there.
+fn floating_bounds(side: Side, bar: Caption, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    let width = match (bar, side) {
+        (Caption::Windows, Side::Right) => 3.0 * WIN_BUTTON_WIDTH,
+        (Caption::Windows | Caption::Mac, _) => return None,
+        (Caption::Desktop, side) => match side_buttons(side, window, cx).len() {
+            0 => return None,
+            n => n as f32 * 22. + (n - 1) as f32 * BUTTON_GAP + 2.0 * BUTTON_PAD,
+        },
+    };
+    let (left, top, right) = content_insets(window);
+    let x = match side {
+        Side::Left => left,
+        Side::Right => f32::from(window.viewport_size().width) - right - width,
+    };
+    Some(Bounds::new(point(px(x), px(top)), gpui::size(px(width), px(FLOATING_HEIGHT))))
+}
+
+/// Whether the pointer at `pos` shows floating buttons at `bounds`: it
+/// came near the window's top edge above them (`top` is where the content
+/// starts), or they show already and it stays close to them.
+fn reveals(pos: Point<Pixels>, bounds: Bounds<Pixels>, top: f32, shown: bool) -> bool {
+    let slack = px(REVEAL_SLACK);
+    let (x, y) = (pos.x, pos.y);
+    let near_x = x >= bounds.left() - slack && x <= bounds.right() + slack;
+    if shown {
+        return near_x && y <= bounds.bottom() + slack;
+    }
+    near_x && y <= px(top + REVEAL_BAND)
+}
+
 /// How much of the window's width goatty's frame takes (the shadow and
 /// border along untiled sides); 0 without it.
 pub(super) fn frame_width(window: &Window) -> f32 {
@@ -402,6 +461,8 @@ pub(crate) struct ChromeState {
     bar: Option<Caption>,
     /// The bar height the traffic lights were last centered in (macOS), as bits.
     traffic_lights: Option<u32>,
+    /// Which floating window buttons show now (left, right; #445).
+    revealed: [bool; 2],
 }
 
 /// A view whose window may get goatty's title bar and frame.
@@ -516,7 +577,7 @@ impl Workspace {
     }
 
     /// The header goatty draws when it draws the title bar but the tab bar
-    /// can't be it (vertical tabs, or the tab bar is hidden): the window
+    /// can't be it (the tab bar is hidden, or vertical tabs on macOS): the window
     /// buttons around the active tab's title.
     pub(super) fn render_title_header(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let c = Colors::get(cx);
@@ -555,6 +616,74 @@ impl Workspace {
             .child(area)
             .children(window_buttons(Side::Right, 22., bar, c, window, cx));
         round_top(header, window).into_any_element()
+    }
+
+    /// The window buttons when vertical tabs leave no title bar for them
+    /// (#445): out of sight until the pointer nears the window's top edge
+    /// above where they go, then floating over the card's corner (or the
+    /// sidebar's, for buttons the desktop puts on the left) until it moves
+    /// away. Also what watches the pointer for that.
+    pub(super) fn render_floating_caption(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+        let bar = self.caption;
+        let c = Colors::get(cx);
+        let bg = Colors::solid(c.bar);
+        let (round_left, round_right) = top_radii(window);
+        let me = cx.entity().downgrade();
+        // Every move, wherever it lands (over the buttons on Windows it's a
+        // non-client move, which still comes as one).
+        let watch = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let top = content_insets(window).1;
+                    let now = [Side::Left, Side::Right].map(|side| {
+                        let shown = me.upgrade().is_some_and(|w| w.read(cx).chrome.revealed[side as usize]);
+                        floating_bounds(side, bar, window, cx).is_some_and(|b| reveals(ev.position, b, top, shown))
+                    });
+                    me.update(cx, |this, cx| {
+                        if this.chrome.revealed != now {
+                            this.chrome.revealed = now;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element();
+        let mut out = vec![watch];
+        for side in [Side::Left, Side::Right] {
+            if !self.chrome.revealed[side as usize] || floating_bounds(side, bar, window, cx).is_none() {
+                continue;
+            }
+            let Some(buttons) = window_buttons(side, 22., bar, c, window, cx) else { continue };
+            let pill = div()
+                .id(match side {
+                    Side::Left => "floating-caption-left",
+                    Side::Right => "floating-caption-right",
+                })
+                .absolute()
+                .top_0()
+                .h(px(FLOATING_HEIGHT))
+                .flex()
+                .bg(bg)
+                .border_color(c.edge)
+                .border_b(BORDER)
+                .shadow_md()
+                .occlude()
+                .child(buttons);
+            let pill = match side {
+                Side::Left => pill.left_0().border_r(BORDER).rounded_br(px(CARD_CORNER)).rounded_tl(round_left),
+                Side::Right => pill.right_0().border_l(BORDER).rounded_bl(px(CARD_CORNER)).rounded_tr(round_right),
+            };
+            out.push(pill.into_any_element());
+        }
+        out
     }
 }
 
@@ -702,6 +831,22 @@ mod tests {
         assert_eq!(at(797., 3., left), Some(ResizeEdge::Right));
         assert_eq!(requested(TitleBar::System), WindowDecorations::Server);
         assert_eq!(requested(TitleBar::Goatty), WindowDecorations::Client);
+    }
+
+    #[test]
+    fn floating_buttons_reveal_near_the_top_edge() {
+        let b = Bounds::new(point(px(692.), px(0.)), gpui::size(px(108.), px(FLOATING_HEIGHT)));
+        let at = |x: f32, y: f32, shown| reveals(point(px(x), px(y)), b, 0.0, shown);
+        assert!(at(780., 4., false), "at the top edge above them");
+        assert!(at(680., 10., false), "a little to their left");
+        assert!(!at(780., 24., false), "over the terminal below the band");
+        assert!(!at(400., 4., false), "elsewhere along the top");
+        assert!(at(780., 30., true), "shown, over them");
+        assert!(at(780., 44., true), "shown, just below them");
+        assert!(!at(780., 60., true), "shown, moved away down");
+        assert!(!at(600., 10., true), "shown, moved away left");
+        let framed = Bounds::new(point(px(681.), px(11.)), b.size);
+        assert!(reveals(point(px(760.), px(20.)), framed, 11.0, false), "the band starts where the content does");
     }
 
     #[test]
