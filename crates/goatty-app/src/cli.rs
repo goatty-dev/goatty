@@ -63,6 +63,12 @@ pub struct Cli {
     #[arg(long, value_name = "PAGE", num_args = 0..=1, default_missing_value = "appearance")]
     pub settings: Option<String>,
 
+    /// Exit 0 once the first window has drawn a frame, non-zero if the app
+    /// fails before (release.yml's check of the packages, `crate::smoke`).
+    /// Run it with its own `GOATTY_SOCKET` and HOME: `scripts/gui-smoke.sh`.
+    #[arg(long, hide = true)]
+    pub smoke_test: bool,
+
     /// `goatty://` link(s) to open (shorthand for `goatty open <URL>`).
     #[arg(value_name = "URL")]
     pub urls: Vec<String>,

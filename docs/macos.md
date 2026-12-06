@@ -63,7 +63,7 @@ Settings → Shortcuts shows and changes all of them; an override applies on top
 
 ## Checks on a real Mac
 
-CI builds the app, runs the tests and signs the bundle, but can't use the GUI. After changing Mac-specific code, try by hand:
+CI builds the app, runs the tests and signs the bundle. Before publishing, release.yml's test-macos also starts the packaged app on an Apple silicon and an Intel runner and checks that its first window draws (`goatty --smoke-test`, [GUI smoke test](releasing.md#gui-smoke-test)): GitHub's macOS runners have a window server and a Metal device. Nothing in CI types into the window or clicks it, so after changing Mac-specific code, try by hand:
 
 - Typing: `@`, `{`, `|` and `~` on a German or French layout; Option+E, then E (é); Japanese or Chinese input (composition shows under the cursor); holding a letter repeats it.
 - Option as Meta on and off: Option+B/F in zsh, Option+Left/Right, Cmd+Left/Right, Cmd+Backspace.

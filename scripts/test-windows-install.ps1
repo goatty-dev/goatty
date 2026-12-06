@@ -1,13 +1,13 @@
 # Test the Windows release packages on a clean machine (release.yml's
 # test-windows job; it changes the user's PATH, Start Menu and goatty install,
 # so don't run it on your own computer):
-#   1. the portable .zip runs from wherever it's extracted and carries
-#      Microsoft's ConPTY (#356);
+#   1. the portable .zip runs from wherever it's extracted, carries
+#      Microsoft's ConPTY (#356), and its GUI draws its first window;
 #   2. the MSI upgrades an older install while that install's goattyd is
 #      running (it must stop it, without asking for a reboot) and replaces it
 #      instead of installing a second copy;
-#   3. the installed goatty works, has the bundled ConPTY, is on PATH and has
-#      its Start Menu shortcut;
+#   3. the installed goatty works (its GUI too), has the bundled ConPTY, is on
+#      PATH and has its Start Menu shortcut;
 #   4. uninstalling removes all of it.
 param(
     [Parameter(Mandatory)] [string]$Packages,
@@ -70,6 +70,13 @@ function Installed-Products {
     $installer.RelatedProducts($upgradeCode)
 }
 
+# goatty --smoke-test in its own sandbox (scripts/gui-smoke.ps1), in a child
+# PowerShell so the sandbox's environment stays there.
+function Check-Gui($exe) {
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot "gui-smoke.ps1") -Goatty $exe
+    if ($LASTEXITCODE -ne 0) { throw "$exe didn't draw its first window" }
+}
+
 function Start-Goattyd {
     $p = Start-Process (Join-Path $dir "goattyd.exe") -WindowStyle Hidden -PassThru
     $deadline = (Get-Date).AddSeconds(20)
@@ -96,6 +103,7 @@ foreach ($r in "goattyd-x86_64-linux", "goattyd-aarch64-linux", "goattyd-x86_64-
     if (-not (Test-Path (Join-Path $pdir "remote\$r"))) { throw "the archive has no remote\$r" }
 }
 Check-ConPty $pdir
+Check-Gui (Join-Path $pdir "goatty.exe")
 Check-Version (Get-ChildItem $Packages -Filter "goattyd-x86_64-windows.exe").FullName goattyd
 
 Step "install an older version and start its goattyd"
@@ -118,6 +126,7 @@ foreach ($r in "goattyd-x86_64-linux", "goattyd-aarch64-linux", "goattyd-x86_64-
     if (-not (Test-Path (Join-Path $dir "remote\$r"))) { throw "no remote\$r installed" }
 }
 Check-ConPty $dir
+Check-Gui (Join-Path $dir "goatty.exe")
 $completions = Run (Join-Path $dir "goatty.exe") completions powershell
 if ($completions -notmatch "Register-ArgumentCompleter") { throw "goatty completions powershell printed no completer" }
 
