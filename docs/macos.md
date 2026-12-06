@@ -9,7 +9,7 @@ You need:
 - **Xcode**, not only the Command Line Tools: gpui's build script compiles its Metal shaders with `xcrun metal`, which only Xcode has. After installing it, select it once: `sudo xcode-select -s /Applications/Xcode.app`, and accept its license (`sudo xcodebuild -license accept`). `xcrun --find metal` should print a path.
 - **Rust** through [rustup](https://rustup.rs). The nix dev shell is Linux-only.
 
-Cross-compiling from Linux doesn't work (the shader step needs Apple's tools), so CI builds and tests the Mac app on `macos-latest` (the `macos` job in `.github/workflows/ci.yml`).
+Cross-compiling from Linux doesn't work (the shader step needs Apple's tools), so CI builds and tests the Mac app on `macos-latest` (the `macos` and `macos-app` jobs in `.github/workflows/ci.yml`).
 
 ```sh
 cargo run --release -p goatty-app --bin goatty    # = just run

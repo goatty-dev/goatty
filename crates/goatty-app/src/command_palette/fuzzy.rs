@@ -293,7 +293,8 @@ mod tests {
         let per_pass = start.elapsed() / 10;
         assert_eq!(hits, 5000);
         eprintln!("fuzzy: {per_pass:?} per 500 labels");
-        // Generous so slow CI machines pass; ~1 ms on a desktop.
-        assert!(per_pass < std::time::Duration::from_millis(20), "{per_pass:?} per 500 labels");
+        // Generous so slow CI machines pass; ~1 ms on a desktop. CI compiles the
+        // workspace crates at opt-level 0, where it is ~25 ms on a Mac runner.
+        assert!(per_pass < std::time::Duration::from_millis(100), "{per_pass:?} per 500 labels");
     }
 }
