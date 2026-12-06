@@ -1,6 +1,10 @@
 # Built into goatty (crates/goatty-shell/plugins/): always available, turned
 # off rather than uninstalled. Same format as registry plugins (docs/plugins.md,
 # docs/snippets.md).
+#
+# Commands differ by system. A snippet or expansion whose line is unix-only has
+# `os = ["linux", "macos"]`; its Windows (PowerShell) version is a second entry
+# with the same id and `os = ["windows"]`. Entries with no `os` work everywhere.
 schema = 1
 id = "basics"
 name = "Basics"
@@ -17,11 +21,11 @@ os = ["linux", "macos", "windows"]
 shells = ["zsh", "powershell"]
 
 [requires]
-# The process list for "Stop a running program".
-commands = ["ps"]
+# The process lists for "Stop a running program": ps (unix), PowerShell (Windows).
+commands = ["ps", "powershell"]
 
 [permissions]
-snippet-sources = "\"Stop a running program\" lists the running programs (ps) so you can pick one by name."
+snippet-sources = "\"Stop a running program\" lists the running programs (ps, or PowerShell on Windows) so you can pick one by name."
 
 # --- Files and folders --------------------------------------------------------
 
@@ -32,7 +36,32 @@ description = "Lists the largest files and folders below a folder, biggest first
 tags = ["files", "disk"]
 keywords = ["large", "space", "size", "du", "full disk"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "du -ah {dir} 2>/dev/null | sort -rh | head -n {count}"
+
+[[snippet.input]]
+id = "dir"
+label = "Folder to look in"
+type = "folder"
+default = "."
+
+[[snippet.input]]
+id = "count"
+label = "How many to show"
+type = "integer"
+min = 1
+max = 10000
+default = "20"
+
+[[snippet]]
+id = "biggest-files-windows"
+title = "Find the biggest files"
+description = "Lists the largest files below a folder, biggest first."
+tags = ["files", "disk"]
+keywords = ["large", "space", "size", "full disk"]
+safety = "safe"
+os = ["windows"]
+line = "Get-ChildItem -Recurse -File -Path {dir} | Sort-Object Length -Descending | Select-Object -First {count} FullName, Length"
 
 [[snippet.input]]
 id = "dir"
@@ -55,6 +84,7 @@ description = "Adds up the size of everything in a folder, one line per entry, s
 tags = ["files", "disk"]
 keywords = ["size", "space", "du", "usage"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "du -sh {dir}/* 2>/dev/null | sort -h"
 
 [[snippet.input]]
@@ -70,7 +100,18 @@ description = "How full each drive is, in sizes you can read."
 tags = ["disk", "system"]
 keywords = ["df", "storage", "full", "free space"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "df -h"
+
+[[snippet]]
+id = "disk-space-windows"
+title = "Show free disk space"
+description = "How full each drive is, in gigabytes."
+tags = ["disk", "system"]
+keywords = ["df", "storage", "full", "free space"]
+safety = "safe"
+os = ["windows"]
+line = "Get-PSDrive -PSProvider FileSystem"
 
 [[snippet]]
 id = "find-by-name"
@@ -79,7 +120,30 @@ description = "Searches a folder and everything below it for names that match a 
 tags = ["files", "search"]
 keywords = ["locate", "find", "where is", "filename"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "find {dir} -iname {pattern}"
+
+[[snippet.input]]
+id = "dir"
+label = "Folder to search"
+type = "folder"
+default = "."
+
+[[snippet.input]]
+id = "pattern"
+label = "Name pattern"
+placeholder = "*.pdf"
+help = "* stands for anything: *.pdf, report*, *2024*"
+
+[[snippet]]
+id = "find-by-name-windows"
+title = "Find files by name"
+description = "Searches a folder and everything below it for names that match a pattern (* matches anything, case doesn't matter)."
+tags = ["files", "search"]
+keywords = ["locate", "find", "where is", "filename"]
+safety = "safe"
+os = ["windows"]
+line = "Get-ChildItem -Recurse -Path {dir} -Filter {pattern}"
 
 [[snippet.input]]
 id = "dir"
@@ -100,7 +164,31 @@ description = "Lists the files below a folder that changed in the last few days.
 tags = ["files", "search"]
 keywords = ["modified", "new", "today", "mtime"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "find {dir} -type f -mtime -{days}"
+
+[[snippet.input]]
+id = "dir"
+label = "Folder to search"
+type = "folder"
+default = "."
+
+[[snippet.input]]
+id = "days"
+label = "Changed in the last … days"
+type = "integer"
+min = 1
+default = "1"
+
+[[snippet]]
+id = "find-recent-windows"
+title = "Find files changed recently"
+description = "Lists the files below a folder that changed in the last few days."
+tags = ["files", "search"]
+keywords = ["modified", "new", "today"]
+safety = "safe"
+os = ["windows"]
+line = "Get-ChildItem -Recurse -File -Path {dir} | Where-Object LastWriteTime -gt (Get-Date).AddDays(0 - {days})"
 
 [[snippet.input]]
 id = "dir"
@@ -122,6 +210,7 @@ description = "Shows every line containing the text, with the file name and line
 tags = ["search", "text"]
 keywords = ["grep", "contains", "find text", "occurrences"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "grep -rn {ignore_case} -- {text} {dir}"
 
 [[snippet.input]]
@@ -142,12 +231,33 @@ on = "-i"
 default = "yes"
 
 [[snippet]]
+id = "search-text-windows"
+title = "Search for text inside files"
+description = "Shows every line containing the text, with the file name and line number, in a folder and everything below it. Upper and lower case don't matter."
+tags = ["search", "text"]
+keywords = ["grep", "contains", "find text", "occurrences"]
+safety = "safe"
+os = ["windows"]
+line = "Get-ChildItem -Recurse -File -Path {dir} | Select-String -SimpleMatch -Pattern {text}"
+
+[[snippet.input]]
+id = "text"
+label = "Text to look for"
+
+[[snippet.input]]
+id = "dir"
+label = "Folder (or file)"
+type = "path"
+default = "."
+
+[[snippet]]
 id = "make-folder"
 title = "Create a folder"
 description = "Creates the folder, and the folders above it that don't exist yet."
 tags = ["folders"]
 keywords = ["mkdir", "new folder", "directory"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "mkdir -p {dir}"
 
 [[snippet.input]]
@@ -157,13 +267,51 @@ type = "folder"
 placeholder = "projects/new-thing"
 
 [[snippet]]
+id = "make-folder-windows"
+title = "Create a folder"
+description = "Creates the folder, and the folders above it that don't exist yet."
+tags = ["folders"]
+keywords = ["mkdir", "new folder", "directory"]
+safety = "changes"
+os = ["windows"]
+line = "New-Item -ItemType Directory -Force -Path {dir}"
+
+[[snippet.input]]
+id = "dir"
+label = "New folder"
+type = "folder"
+placeholder = "projects\\new-thing"
+
+[[snippet]]
 id = "copy"
 title = "Copy a file or folder"
 description = "Copies it, with everything inside a folder. Asks before replacing a file that's already there."
 tags = ["files", "folders"]
 keywords = ["cp", "duplicate", "backup"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "cp -ri {from} {to}"
+
+[[snippet.input]]
+id = "from"
+label = "What to copy"
+type = "path"
+must_exist = true
+
+[[snippet.input]]
+id = "to"
+label = "Where to put the copy"
+type = "path"
+
+[[snippet]]
+id = "copy-windows"
+title = "Copy a file or folder"
+description = "Copies it, with everything inside a folder. Replaces a file that's already there without asking."
+tags = ["files", "folders"]
+keywords = ["cp", "duplicate", "backup"]
+safety = "changes"
+os = ["windows"]
+line = "Copy-Item -Recurse -Path {from} -Destination {to}"
 
 [[snippet.input]]
 id = "from"
@@ -183,7 +331,29 @@ description = "Moves it to another place, or gives it a new name. Asks before re
 tags = ["files", "folders"]
 keywords = ["mv", "rename"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "mv -i {from} {to}"
+
+[[snippet.input]]
+id = "from"
+label = "What to move"
+type = "path"
+must_exist = true
+
+[[snippet.input]]
+id = "to"
+label = "New place or name"
+type = "path"
+
+[[snippet]]
+id = "move-windows"
+title = "Move or rename a file or folder"
+description = "Moves it to another place, or gives it a new name. Refuses to replace a file that's already there."
+tags = ["files", "folders"]
+keywords = ["mv", "rename"]
+safety = "changes"
+os = ["windows"]
+line = "Move-Item -Path {from} -Destination {to}"
 
 [[snippet.input]]
 id = "from"
@@ -203,7 +373,24 @@ description = "Removes the folder with all its files. They don't go to a trash c
 tags = ["folders", "files"]
 keywords = ["rm", "remove", "delete directory"]
 safety = "destructive"
+os = ["linux", "macos"]
 line = "rm -rI {dir}"
+
+[[snippet.input]]
+id = "dir"
+label = "Folder to delete"
+type = "folder"
+must_exist = true
+
+[[snippet]]
+id = "delete-folder-windows"
+title = "Delete a folder and everything in it"
+description = "Removes the folder with all its files. They don't go to the Recycle Bin: there's no undo."
+tags = ["folders", "files"]
+keywords = ["rm", "remove", "delete directory"]
+safety = "destructive"
+os = ["windows"]
+line = "Remove-Item -Recurse -Path {dir}"
 
 [[snippet.input]]
 id = "dir"
@@ -218,6 +405,7 @@ description = "Lets you run the file as a program (./script.sh)."
 tags = ["files"]
 keywords = ["chmod", "permission denied", "executable", "+x"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "chmod +x {file}"
 
 [[snippet.input]]
@@ -232,7 +420,23 @@ title = "Show a file's size, owner and permissions"
 tags = ["files"]
 keywords = ["ls", "owner", "permissions", "details"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "ls -lh {file}"
+
+[[snippet.input]]
+id = "file"
+label = "File or folder"
+type = "path"
+must_exist = true
+
+[[snippet]]
+id = "file-details-windows"
+title = "Show a file's size and attributes"
+tags = ["files"]
+keywords = ["ls", "size", "attributes", "details", "modified"]
+safety = "safe"
+os = ["windows"]
+line = "Get-Item -LiteralPath {file} | Format-List FullName, Length, Attributes, LastWriteTime"
 
 [[snippet.input]]
 id = "file"
@@ -305,7 +509,29 @@ title = "Extract a .zip file"
 tags = ["archives"]
 keywords = ["unzip", "unpack"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "unzip {archive} -d {dir}"
+
+[[snippet.input]]
+id = "archive"
+label = "Zip file"
+type = "path"
+must_exist = true
+
+[[snippet.input]]
+id = "dir"
+label = "Extract into"
+type = "folder"
+default = "."
+
+[[snippet]]
+id = "extract-zip-windows"
+title = "Extract a .zip file"
+tags = ["archives"]
+keywords = ["unzip", "unpack"]
+safety = "changes"
+os = ["windows"]
+line = "Expand-Archive -LiteralPath {archive} -DestinationPath {dir}"
 
 [[snippet.input]]
 id = "archive"
@@ -326,7 +552,29 @@ description = "Makes a zip file others can open on any computer."
 tags = ["archives"]
 keywords = ["zip", "compress"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "zip -r {archive} {what}"
+
+[[snippet.input]]
+id = "what"
+label = "File or folder to pack"
+type = "path"
+must_exist = true
+
+[[snippet.input]]
+id = "archive"
+label = "Zip file to create"
+default = "archive.zip"
+
+[[snippet]]
+id = "create-zip-windows"
+title = "Pack files into a .zip"
+description = "Makes a zip file others can open on any computer. Refuses to replace a zip file that's already there."
+tags = ["archives"]
+keywords = ["zip", "compress"]
+safety = "changes"
+os = ["windows"]
+line = "Compress-Archive -Path {what} -DestinationPath {archive}"
 
 [[snippet.input]]
 id = "what"
@@ -348,6 +596,7 @@ description = "Asks the program to quit. If it hangs, say yes to forcing it: it 
 tags = ["processes"]
 keywords = ["kill", "quit", "frozen", "hanging", "end task", "pid"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "kill {force} {pid}"
 
 [[snippet.input]]
@@ -370,12 +619,59 @@ on = "-9"
 default = "no"
 
 [[snippet]]
+id = "stop-program-windows"
+title = "Stop a running program"
+description = "Asks the program to close. If it hangs, say yes to forcing it: it stops at once, without saving."
+tags = ["processes"]
+keywords = ["kill", "quit", "frozen", "hanging", "end task", "pid"]
+safety = "changes"
+os = ["windows"]
+line = "taskkill /PID {pid} {force}"
+
+[[snippet.input]]
+id = "pid"
+label = "Program"
+help = "Type part of its name: your running programs, with their process id"
+strict = true
+[snippet.input.source]
+# Your running programs: process id and name (PowerShell, the Windows way to list them).
+run = ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Get-Process | ForEach-Object { $_.Id.ToString() + ' ' + $_.ProcessName }"]
+split = " "
+column = 1
+label = 2
+timeout = 5
+
+[[snippet.input]]
+id = "force"
+label = "Force it?"
+type = "flag"
+on = "/F"
+default = "no"
+
+[[snippet]]
 id = "top-memory"
 title = "Show what uses the most memory"
 tags = ["processes", "system"]
 keywords = ["ram", "slow", "memory hog", "ps"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "ps -eo pid,pmem,rss,comm | sort -k2 -rn | head -n {count}"
+
+[[snippet.input]]
+id = "count"
+label = "How many"
+type = "integer"
+min = 1
+default = "10"
+
+[[snippet]]
+id = "top-memory-windows"
+title = "Show what uses the most memory"
+tags = ["processes", "system"]
+keywords = ["ram", "slow", "memory hog", "ps"]
+safety = "safe"
+os = ["windows"]
+line = "Get-Process | Sort-Object WorkingSet -Descending | Select-Object -First {count} Id, ProcessName, WorkingSet"
 
 [[snippet.input]]
 id = "count"
@@ -390,7 +686,25 @@ title = "Show what uses the most CPU"
 tags = ["processes", "system"]
 keywords = ["cpu", "slow", "fan", "load", "ps"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "ps -eo pid,pcpu,comm | sort -k2 -rn | head -n {count}"
+
+[[snippet.input]]
+id = "count"
+label = "How many"
+type = "integer"
+min = 1
+default = "10"
+
+[[snippet]]
+id = "top-cpu-windows"
+title = "Show what uses the most CPU"
+description = "CPU is the total time each program has used so far, in seconds, so a program busy right now can still rank low."
+tags = ["processes", "system"]
+keywords = ["cpu", "slow", "fan", "load", "ps"]
+safety = "safe"
+os = ["windows"]
+line = "Get-Process | Sort-Object CPU -Descending | Select-Object -First {count} Id, ProcessName, CPU"
 
 [[snippet.input]]
 id = "count"
@@ -406,6 +720,7 @@ description = "Shows the command's output again and again, so you can watch it c
 tags = ["processes"]
 keywords = ["watch", "refresh", "loop", "monitor"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "watch -n {seconds} {command}"
 
 [[snippet.input]]
@@ -426,12 +741,27 @@ title = "Find where a program is installed"
 tags = ["system"]
 keywords = ["which", "path", "location", "command not found"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "type -a {program}"
 
 [[snippet.input]]
 id = "program"
 label = "Program name"
 placeholder = "python3"
+
+[[snippet]]
+id = "where-is-program-windows"
+title = "Find where a program is installed"
+tags = ["system"]
+keywords = ["which", "path", "location", "command not found"]
+safety = "safe"
+os = ["windows"]
+line = "where.exe {program}"
+
+[[snippet.input]]
+id = "program"
+label = "Program name"
+placeholder = "python"
 
 # --- Network --------------------------------------------------------------------
 
@@ -442,7 +772,26 @@ description = "Shows the programs listening on or connected to the port."
 tags = ["network", "processes"]
 keywords = ["lsof", "address already in use", "listen", "port"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "lsof -i :{port}"
+
+[[snippet.input]]
+id = "port"
+label = "Port"
+type = "integer"
+min = 1
+max = 65535
+placeholder = "8080"
+
+[[snippet]]
+id = "port-user-windows"
+title = "See which program uses a port"
+description = "Shows the process ID (PID) of the programs listening on or connected to the port. Find the name in Task Manager's Details tab."
+tags = ["network", "processes"]
+keywords = ["netstat", "address already in use", "listen", "port"]
+safety = "safe"
+os = ["windows"]
+line = "Get-NetTCPConnection -LocalPort {port} | Select-Object LocalPort, State, OwningProcess"
 
 [[snippet.input]]
 id = "port"
@@ -459,7 +808,31 @@ description = "Sends a few small messages and shows how long the answers take."
 tags = ["network"]
 keywords = ["ping", "online", "connection", "latency"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "ping -c {count} {host}"
+
+[[snippet.input]]
+id = "host"
+label = "Computer or website"
+placeholder = "example.com"
+
+[[snippet.input]]
+id = "count"
+label = "How many times"
+type = "integer"
+min = 1
+max = 1000
+default = "4"
+
+[[snippet]]
+id = "ping-windows"
+title = "Check if a computer is reachable"
+description = "Sends a few small messages and shows how long the answers take."
+tags = ["network"]
+keywords = ["ping", "online", "connection", "latency"]
+safety = "safe"
+os = ["windows"]
+line = "ping -n {count} {host}"
 
 [[snippet.input]]
 id = "host"
@@ -481,7 +854,25 @@ description = "Saves the file from the web into the current folder, under its ow
 tags = ["network", "files"]
 keywords = ["curl", "wget", "fetch", "url"]
 safety = "changes"
+os = ["linux", "macos"]
 line = "curl -fLO {url}"
+
+[[snippet.input]]
+id = "url"
+label = "Address (URL)"
+placeholder = "https://example.com/file.zip"
+pattern = "https?://\\S+"
+pattern_help = "an address starting with https://"
+
+[[snippet]]
+id = "download-windows"
+title = "Download a file"
+description = "Saves the file from the web into the current folder, under its own name."
+tags = ["network", "files"]
+keywords = ["curl", "wget", "fetch", "url"]
+safety = "changes"
+os = ["windows"]
+line = "curl.exe -fLO {url}"
 
 [[snippet.input]]
 id = "url"
@@ -497,7 +888,25 @@ description = "Shows the web server's answer (its status and headers) without do
 tags = ["network"]
 keywords = ["curl", "status", "headers", "down", "http"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "curl -sSI {url}"
+
+[[snippet.input]]
+id = "url"
+label = "Address (URL)"
+placeholder = "https://example.com"
+pattern = "https?://\\S+"
+pattern_help = "an address starting with https://"
+
+[[snippet]]
+id = "check-website-windows"
+title = "Check if a website answers"
+description = "Shows the web server's answer (its status and headers) without downloading the page."
+tags = ["network"]
+keywords = ["curl", "status", "headers", "down", "http"]
+safety = "safe"
+os = ["windows"]
+line = "curl.exe -sSI {url}"
 
 [[snippet.input]]
 id = "url"
@@ -510,9 +919,19 @@ pattern_help = "an address starting with https://"
 id = "ip-address"
 title = "Show this computer's IP addresses"
 tags = ["network"]
-keywords = ["ip", "address", "interface", "ifconfig"]
+keywords = ["ip", "address", "interface", "ifconfig", "ipconfig"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "ip -brief address"
+
+[[snippet]]
+id = "ip-address-windows"
+title = "Show this computer's IP addresses"
+tags = ["network"]
+keywords = ["ip", "address", "interface", "ipconfig"]
+safety = "safe"
+os = ["windows"]
+line = "Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress"
 
 [[snippet]]
 id = "copy-to-host"
@@ -558,7 +977,31 @@ description = "Shows the last lines, then new ones as they're written. Ctrl+C st
 tags = ["text", "files"]
 keywords = ["tail", "follow", "log", "live"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "tail -n {count} -f {file}"
+
+[[snippet.input]]
+id = "file"
+label = "Log file"
+type = "path"
+must_exist = true
+
+[[snippet.input]]
+id = "count"
+label = "Start with the last … lines"
+type = "integer"
+min = 0
+default = "50"
+
+[[snippet]]
+id = "follow-log-windows"
+title = "Watch a log file as it grows"
+description = "Shows the last lines, then new ones as they're written. Ctrl+C stops it."
+tags = ["text", "files"]
+keywords = ["tail", "follow", "log", "live"]
+safety = "safe"
+os = ["windows"]
+line = "Get-Content -LiteralPath {file} -Tail {count} -Wait"
 
 [[snippet.input]]
 id = "file"
@@ -579,7 +1022,23 @@ title = "Count the lines of a file"
 tags = ["text", "files"]
 keywords = ["wc", "length", "how many lines"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "wc -l {file}"
+
+[[snippet.input]]
+id = "file"
+label = "File"
+type = "path"
+must_exist = true
+
+[[snippet]]
+id = "count-lines-windows"
+title = "Count the lines of a file"
+tags = ["text", "files"]
+keywords = ["wc", "length", "how many lines"]
+safety = "safe"
+os = ["windows"]
+line = "(Get-Content -LiteralPath {file}).Count"
 
 [[snippet.input]]
 id = "file"
@@ -594,7 +1053,31 @@ description = "Groups equal lines and shows the most common ones first: handy fo
 tags = ["text"]
 keywords = ["uniq", "frequency", "duplicates", "histogram"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "sort {file} | uniq -c | sort -rn | head -n {count}"
+
+[[snippet.input]]
+id = "file"
+label = "File"
+type = "path"
+must_exist = true
+
+[[snippet.input]]
+id = "count"
+label = "How many"
+type = "integer"
+min = 1
+default = "20"
+
+[[snippet]]
+id = "most-common-lines-windows"
+title = "Count how often each line appears"
+description = "Groups equal lines and shows the most common ones first: handy for logs."
+tags = ["text"]
+keywords = ["uniq", "frequency", "duplicates", "histogram"]
+safety = "safe"
+os = ["windows"]
+line = "Get-Content -LiteralPath {file} | Group-Object | Sort-Object Count -Descending | Select-Object -First {count} Count, Name"
 
 [[snippet.input]]
 id = "file"
@@ -615,7 +1098,24 @@ title = "Show an environment variable"
 tags = ["system"]
 keywords = ["env", "printenv", "$PATH", "variable"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "printenv {name}"
+
+[[snippet.input]]
+id = "name"
+label = "Variable"
+placeholder = "PATH"
+pattern = "[A-Za-z_][A-Za-z0-9_]*"
+pattern_help = "letters, digits and _"
+
+[[snippet]]
+id = "show-variable-windows"
+title = "Show an environment variable"
+tags = ["system"]
+keywords = ["env", "printenv", "$PATH", "variable"]
+safety = "safe"
+os = ["windows"]
+line = "[Environment]::GetEnvironmentVariable({name})"
 
 [[snippet.input]]
 id = "name"
@@ -630,7 +1130,17 @@ title = "Show which system and version you're running"
 tags = ["system"]
 keywords = ["uname", "os-release", "distribution", "kernel", "version"]
 safety = "safe"
+os = ["linux", "macos"]
 line = "uname -a"
+
+[[snippet]]
+id = "os-version-windows"
+title = "Show which system and version you're running"
+tags = ["system"]
+keywords = ["uname", "windows", "version", "build"]
+safety = "safe"
+os = ["windows"]
+line = "[Environment]::OSVersion.VersionString"
 
 # --- Expansions: short words that become commands as you type ----------------
 # Each one must be shorter to type or easier to remember than what it becomes.
@@ -642,6 +1152,15 @@ id = "top"
 say = "| top {n}"
 to = "| head -n {n}"
 description = "Keep only the first n lines"
+os = ["linux", "macos"]
+input.n.type = "integer"
+
+[[expansion]]
+id = "top"
+say = "| top {n}"
+to = "| Select-Object -First {n}"
+description = "Keep only the first n lines"
+os = ["windows"]
 input.n.type = "integer"
 
 [[expansion]]
@@ -649,6 +1168,15 @@ id = "bottom"
 say = "| bottom {n}"
 to = "| tail -n {n}"
 description = "Keep only the last n lines"
+os = ["linux", "macos"]
+input.n.type = "integer"
+
+[[expansion]]
+id = "bottom"
+say = "| bottom {n}"
+to = "| Select-Object -Last {n}"
+description = "Keep only the last n lines"
+os = ["windows"]
 input.n.type = "integer"
 
 [[expansion]]
@@ -656,30 +1184,63 @@ id = "lines"
 say = "| lines"
 to = "| wc -l"
 description = "Count the lines of the output"
+os = ["linux", "macos"]
+
+[[expansion]]
+id = "lines"
+say = "| lines"
+to = "| Measure-Object"
+description = "Count the lines of the output"
+os = ["windows"]
 
 [[expansion]]
 id = "without"
 say = "| without {text}"
 to = "| grep -v -- {text}"
 description = "Drop the lines that contain a word"
+os = ["linux", "macos"]
+
+[[expansion]]
+id = "without"
+say = "| without {text}"
+to = "| Select-String -NotMatch -SimpleMatch {text}"
+description = "Drop the lines that contain a word"
+os = ["windows"]
 
 [[expansion]]
 id = "biggest"
 say = "| biggest"
 to = "| sort -rh"
 description = "Sort sizes and numbers, largest first (du -h's 4K, 2M, 1G too)"
+os = ["linux", "macos"]
 
 [[expansion]]
 id = "unique"
 say = "| unique"
 to = "| sort -u"
 description = "Sort and drop repeated lines"
+os = ["linux", "macos"]
+
+[[expansion]]
+id = "unique"
+say = "| unique"
+to = "| Sort-Object -Unique"
+description = "Sort and drop repeated lines"
+os = ["windows"]
 
 [[expansion]]
 id = "freq"
 say = "| freq"
 to = "| sort | uniq -c | sort -rn"
 description = "How often each line appears, most common first"
+os = ["linux", "macos"]
+
+[[expansion]]
+id = "freq"
+say = "| freq"
+to = "| Group-Object | Sort-Object Count -Descending | Select-Object Count, Name"
+description = "How often each line appears, most common first"
+os = ["windows"]
 
 [[expansion]]
 id = "json"
@@ -692,6 +1253,14 @@ id = "save"
 say = "| save {file}"
 to = "| tee {file}"
 description = "Show the output and also write it to a file"
+os = ["linux", "macos"]
+
+[[expansion]]
+id = "save"
+say = "| save {file}"
+to = "| Tee-Object -FilePath {file}"
+description = "Show the output and also write it to a file"
+os = ["windows"]
 
 [[expansion]]
 id = "noerr"

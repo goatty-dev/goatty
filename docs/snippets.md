@@ -5,7 +5,7 @@ A guided command helper for people who don't know a command by heart yet.
 - **Snippets**: you search for what you want to do ("find big files", "extract", "stop a program"), goatty asks for the missing values one at a time (with suggestions such as your running programs or the repository's branches), shows the finished command and puts it on your prompt to read and run. Nothing runs until you press Enter.
 - **Expansions**: short words turn into a command while you type, like fish's abbreviations. `| top 20` followed by Space becomes `| head -n 20`; `gc` at the start of a command can become `git commit -m "▏"` with the cursor between the quotes.
 
-Plugins ship both as data (`[[snippet]]`, `[[expansion]]`); the user keeps their own in `host.json`. goatty comes with the **Basics** pack (`crates/goatty-shell/plugins/basics/plugin.toml`): about 35 everyday snippets and ten expansions, on by default, turned off like any built-in plugin; each of its expansions can be switched off on its own.
+Plugins ship both as data (`[[snippet]]`, `[[expansion]]`); the user keeps their own in `host.json`. goatty comes with the **Basics** pack (`crates/goatty-shell/plugins/basics/plugin.toml`): about 35 everyday snippets and ten expansions, on by default, turned off like any built-in plugin; each of its expansions can be switched off on its own. Commands differ by system, so a snippet or expansion with an `os` line is offered only there: the unix commands on Linux and macOS, and a PowerShell version (its own entry with the same expansion words, or a `-windows` id for a snippet) on Windows. A task with no Windows version (`watch`, `chmod`, `du`) is not offered on Windows.
 
 ## Using it
 
