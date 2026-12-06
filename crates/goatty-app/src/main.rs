@@ -35,6 +35,8 @@ mod shell_setup;
 mod shell_sync;
 mod smoke;
 mod snippets;
+#[cfg(windows)]
+mod start_menu;
 mod tailnet;
 mod terminal;
 mod toast;
@@ -322,6 +324,8 @@ fn macos_gui_path() {
 /// open a window, after single-instance handoff was checked).
 fn prepare_gui_process() {
     suppress_unused_egl_probe();
+    #[cfg(windows)]
+    start_menu::repair_in_background();
     // goatty's completions in the managed shell, kept current off the UI thread.
     let _ = std::thread::Builder::new().name("completions".into()).spawn(|| {
         let shell = if cfg!(windows) { clap_complete::Shell::PowerShell } else { clap_complete::Shell::Zsh };

@@ -46,6 +46,7 @@ libc.workspace = true
 x11rb.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
