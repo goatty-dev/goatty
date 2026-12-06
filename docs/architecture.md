@@ -75,6 +75,7 @@ Design and startup sequence: [`managed-zsh.md`](managed-zsh.md). The zsh behavio
 | `command_palette/` | the palette: fuzzy ranking, the registry, input mode for questions (`Ask`), host and session scopes |
 | `settings_window/` | the settings window. One file per page, shared widgets in `kit.rs`, and the index of every setting in `search.rs` |
 | `output_view/` | the output viewer over a pane (all output, or one command's), with its own search and layout |
+| `update/` | goatty's own updates (#438): the latest release (`release.rs`, read from its `SHA256SUMS`), how this goatty was installed and installing over it (`install.rs`), the checks, toasts and `goatty update` (`mod.rs`). See [`releasing.md`](releasing.md#updates) |
 | `toast/` | notifications: per-window stacks, a layer, a history of the last 50 |
 | `ui/` | widgets: controls, text input, color picker, context menu, icons, theme-derived colors, the prompt preview |
 | `snippets/`, `plugin_commands.rs`, `custom_commands.rs`, `typing.rs` | snippets picker, plugin and user commands, and which pane goatty may type a command into |
@@ -132,4 +133,5 @@ View tree: `Workspace` → tab bar (or, vertical, the sidebar beside the panes c
 | Scrollback on demand, snapshots | `goatty-term/src/history.rs`, `snapshot.rs`; fetching: `Session::fill_history` in the app; see `remote-architecture.md` §4a |
 | The tailnet | `goatty-net` (tested against `tests/fake-tailscale.sh`); a new host-side operation: `goatty_net::api::Request` + `Host::request`; client: `goatty-client/src/tailnet.rs`; GUI: `tailnet.rs`, `settings_window/network.rs`. See [`tailnet.md`](tailnet.md) |
 | `goatty://` deep links | parser, per-process app socket (`app-<pid>.sock`/`app-active`), and dispatch: `goatty-app/src/links.rs`; UI targets: `settings_window/` (`mod.rs`, `search.rs`, `plugins.rs`). See [`links.md`](links.md) |
+| How goatty updates itself, a new install kind | `goatty-app/src/update/install.rs` (`Install`, `detect_in`, `asset_for`, `install`); keep it in step with `scripts/get-goatty.sh`/`.ps1` and the asset names in `release.yml`. See [`releasing.md`](releasing.md#updates) |
 | New wire messages | `goatty-proto/src/msg.rs`: a new variant at the *end* (append-only), bump `PROTOCOL_VERSION`, mark it `vN:`; handle in `goatty-daemon/src/client.rs` and `goatty-client/src/connection.rs`, which must not send it to a daemon that agreed on an older version (`Connection::protocol_version`) |

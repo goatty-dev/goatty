@@ -137,6 +137,7 @@ pub fn run(
         crate::custom_commands::init(cx);
         crate::plugin_commands::init(cx);
         crate::plugin_updates::init(cx);
+        crate::update::init(cx);
         crate::snippets::init(cx);
 
         let show_welcome = crate::welcome::should_show_first_run(allow_auto_onboarding(&initial, &more, &initial_links));

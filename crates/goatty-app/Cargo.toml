@@ -35,6 +35,9 @@ regex.workspace = true
 unicode-width.workspace = true
 ttf-parser.workspace = true
 fontdb.workspace = true
+# goatty's own updates (#438): release versions, and a folder to unpack one in.
+semver.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -46,7 +49,8 @@ x11rb.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+flate2.workspace = true
+tar.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

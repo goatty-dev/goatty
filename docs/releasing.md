@@ -56,6 +56,25 @@ The `dist` profile is the release profile without debug info. The binary keeps i
 
 Package dependencies are listed by hand in `packaging/nfpm.yaml`. `ldd target/dist/goatty` shows the libraries the binary links directly. GPUI also loads libwayland-client, libwayland-egl and libvulkan at runtime. If one of these changes, update all three package formats and do a dry run.
 
+## Updates
+
+goatty updates itself (#438, `crates/goatty-app/src/update/`). A few minutes after it starts and then twice a day, the app reads `releases/latest/download/SHA256SUMS` like the one-line installers do (no GitHub API, so no rate limit, and "latest" is never a pre-release) and takes the version from the asset names. What it does with a newer release depends on how this goatty was installed:
+
+| Installed by | Detected by | What goatty does |
+|---|---|---|
+| the archive's `install.sh` (Linux) | the binary is `~/.local/bin/goatty` | downloads `goatty-<version>-<arch>-linux.tar.gz`, checks it and runs its `install.sh` |
+| `goatty.app` from the `.dmg`/`.zip` or `get-goatty.sh` | the binary is in `*.app/Contents/MacOS` and there's no Homebrew Caskroom entry | downloads the macOS `.zip`, unpacks it next to the bundle with `ditto` and swaps the bundle (the old one comes back if that fails) |
+| the MSI (Windows) | `goatty.exe` is in `%LOCALAPPDATA%\Programs\goatty` | asks first, then downloads the MSI and starts a hidden PowerShell helper that waits for goatty to quit, runs `msiexec /i … /passive /norestart`, writes the exit code for the next goatty to report and starts goatty again |
+| the AUR, the Arch/deb/rpm packages, the Homebrew cask | pacman's, dpkg's or rpm's database; the Caskroom | tells about the release and how to update with that package manager |
+| anything else (the portable `.zip`, a copied binary) | | tells about the release and links its page |
+| `cargo build` | a debug build, or `target/` next to a `Cargo.toml` | never looks |
+
+Every download is checked against `SHA256SUMS`. On Linux and macOS the running goatty and goattyd keep working while their files change. `updates.mode` (client setting, **New releases** on the About page) is `install` (the default: install in the background, then offer **Restart**), `notify` (only tell, with **Install**) or `off`. Each release is told once per run of the app. "goatty: Check for updates" in the palette, **Check for updates** on the About page and `goatty update [--check] [--yes]` look right away, whatever the mode. "goatty: Restart" quits and starts goatty again; the windows come back through `workspace.on_launch`, and the new goatty restarts an outdated local goattyd, keeping the sessions on Unix (`goatty_client::local::outdated`). Remote goattyds are updated when goatty connects to them, as before.
+
+On Windows the MSI stops goattyd, so installing ends the sessions, and it can't replace a running `goatty.exe`: the app installs only after asking, and `goatty update` refuses while a goatty window runs.
+
+The update depends on the asset names (`goatty-<version>-<target>.<ext>`) and on `SHA256SUMS` listing them, like the installers. Keep both when changing `release.yml`: a published goatty must be able to read every later release.
+
 ## AUR: goatty-bin
 
 goatty-bin installs the release archive into `/usr`. Its source of truth is `packaging/aur/PKGBUILD`. The aur job fills in `pkgver` and `sha256sums` (`scripts/aur-pkgbuild.sh`), writes `.SRCINFO`, and pushes both to `ssh://aur@aur.archlinux.org/goatty-bin.git`. Don't edit the AUR copy by hand: the next release overwrites it. To change dependencies or the install layout, change the file here and do a dry run, since test-aur builds it.

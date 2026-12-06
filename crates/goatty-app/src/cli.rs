@@ -115,6 +115,16 @@ pub enum Command {
     /// Show images in the terminal (PNG, JPEG, GIF, WebP, BMP, TIFF, …): `icat` in goatty's shell.
     /// Uses the kitty graphics protocol, so it works in goatty, kitty, WezTerm and Ghostty.
     Icat(IcatArgs),
+    /// Install the latest goatty release over this one, or say how when a
+    /// package manager (AUR, Homebrew, apt, dnf) owns goatty.
+    Update {
+        /// Only look for a new release; install nothing.
+        #[arg(long)]
+        check: bool,
+        /// Don't ask before an install that ends the running sessions (Windows).
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Print the completion script for SHELL (goatty's managed shell has it already).
     Completions {
         #[arg(value_enum)]

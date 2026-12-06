@@ -351,6 +351,7 @@ pub const INDEX: &[Entry] = &[
     e(Page::Profile, "Shell configuration history", "Generation", "rollback generations undo name changes diff what changed"),
     e(Page::Profile, "Reset", "Reset appearance, shortcuts and workspace", "defaults factory reset"),
     e(Page::About, "Details", "goatty", "version about update bug report"),
+    e(Page::About, "Updates", "New releases", "update upgrade new version release install automatic check").keys(&["updates.mode"]),
 ];
 
 /// A search hit.
