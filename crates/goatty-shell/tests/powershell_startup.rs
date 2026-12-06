@@ -576,8 +576,14 @@ fn command_line_widgets_work_through_conpty() {
         send(LineEdit::Report.powershell_keys());
         wait_for(&format!("{ps}: the cleared line"), Duration::from_secs(10), || reported(""));
         // Ctrl+D on the empty line ends the shell, as in zsh (#447).
+        out.lock().unwrap().clear();
         send(b"\x04");
-        wait_for(&format!("{ps}: exit on Ctrl+D"), Duration::from_secs(10), || pty.try_wait().is_some());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while pty.try_wait().is_none() {
+            let shown = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+            assert!(Instant::now() < deadline, "{ps}: still running after Ctrl+D; it printed {shown:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         pty.kill();
     }
 }
