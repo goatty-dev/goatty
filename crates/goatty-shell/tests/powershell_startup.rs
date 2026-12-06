@@ -510,6 +510,7 @@ fn cached_init_rejects_bomless_cache_and_ast_validates_aliases() {
 /// `LineEdit::powershell_keys` reach their PSReadLine handlers (#455:
 /// PSReadLine refused zsh's 3+ key chord and ConPTY dropped the CSI, so
 /// goatty fell back to Ctrl+E Ctrl+U, which PowerShell typed into the line).
+/// Ctrl+D on an empty line then exits the shell (#447).
 #[test]
 fn command_line_widgets_work_through_conpty() {
     use std::io::Read;
@@ -574,6 +575,9 @@ fn command_line_widgets_work_through_conpty() {
         send(LineEdit::Clear.powershell_keys());
         send(LineEdit::Report.powershell_keys());
         wait_for(&format!("{ps}: the cleared line"), Duration::from_secs(10), || reported(""));
+        // Ctrl+D on the empty line ends the shell, as in zsh (#447).
+        send(b"\x04");
+        wait_for(&format!("{ps}: exit on Ctrl+D"), Duration::from_secs(10), || pty.try_wait().is_some());
         pty.kill();
     }
 }
