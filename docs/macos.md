@@ -47,7 +47,7 @@ To bundle the static Linux goattyds that goatty installs on remote hosts, put th
 | find, text size | Cmd+F, Cmd+= / Cmd+- / Cmd+0 | Ctrl+Shift+F, Ctrl+= / Ctrl+- / Ctrl+0 |
 | previous, next prompt | Cmd+Up, Cmd+Down | Ctrl+Shift+Up, Ctrl+Shift+Down |
 
-Settings → Shortcuts shows and changes all of them; an override applies on top of the platform's defaults. The settings window, the palette and the text fields use the Mac's keys too (Cmd+A, Option+arrows by word, Cmd+arrows to the line's ends). In code, bind fixed keys with gpui's `secondary-` modifier (Cmd on macOS, Ctrl elsewhere) or `ui::platform_key`, and show the user's key with `context_menu::shortcut_hint` instead of writing "Ctrl+…" into a label.
+Settings → Shortcuts shows and changes all of them; an override applies on top of the platform's defaults. The settings window, the palette and the text fields use the Mac's keys too (Cmd+A, Option+arrows by word, Cmd+arrows to the line's ends). In code, bind fixed keys with `ui::platform_key` (`k("ctrl-a", "cmd-a")`), not gpui's `secondary-` modifier (`KeyBinding::new` panics on it), and show the user's key with `context_menu::shortcut_hint` instead of writing "Ctrl+…" into a label.
 
 **Option types characters**, as in Terminal.app: Option+L is `@` on a German layout, and dead keys (Option+U, then a vowel) compose through the macOS input method. *Settings → Terminal → Use Option as Meta* (`keyboard.option_as_meta`) makes Option send Esc-prefixed keys instead, for Emacs and readline. Either way, Option+Left/Right move by word and Cmd+Left/Right/Backspace go to the line's start or end or delete it, like other Mac terminals.
 

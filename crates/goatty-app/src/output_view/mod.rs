@@ -94,11 +94,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, c),
         KeyBinding::new("enter", NextMatch, c),
         KeyBinding::new("f3", NextMatch, c),
-        KeyBinding::new("secondary-g", NextMatch, c),
+        KeyBinding::new(k("ctrl-g", "cmd-g"), NextMatch, c),
         KeyBinding::new("shift-enter", PreviousMatch, c),
         KeyBinding::new("shift-f3", PreviousMatch, c),
-        KeyBinding::new("secondary-shift-g", PreviousMatch, c),
-        KeyBinding::new("secondary-f", FocusSearch, c),
+        KeyBinding::new(k("ctrl-shift-g", "cmd-shift-g"), PreviousMatch, c),
+        KeyBinding::new(k("ctrl-f", "cmd-f"), FocusSearch, c),
         // Option alone types characters on a Mac.
         KeyBinding::new(k("alt-c", "cmd-alt-c"), ToggleCaseSensitive, c),
         KeyBinding::new(k("alt-r", "cmd-alt-r"), ToggleRegex, c),
@@ -118,7 +118,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", ScrollRight, c),
         KeyBinding::new("home", ScrollToTop, c),
         KeyBinding::new("end", ScrollToBottom, c),
-        KeyBinding::new("secondary-a", SelectAll, c),
+        KeyBinding::new(k("ctrl-a", "cmd-a"), SelectAll, c),
         KeyBinding::new("tab", FocusNextControl, c),
         KeyBinding::new("shift-tab", FocusPreviousControl, c),
     ]

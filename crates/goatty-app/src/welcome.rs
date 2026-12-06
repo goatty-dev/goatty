@@ -42,9 +42,10 @@ const POWERSHELL_7_WINGET: &str = "winget install Microsoft.PowerShell";
 actions!(welcome, [CloseWelcome, FocusNext, FocusPrev]);
 
 pub fn bindings() -> Vec<KeyBinding> {
+    use crate::ui::platform_key as k;
     vec![
         KeyBinding::new("escape", CloseWelcome, Some(CONTEXT)),
-        KeyBinding::new("secondary-w", CloseWelcome, Some(CONTEXT)),
+        KeyBinding::new(k("ctrl-w", "cmd-w"), CloseWelcome, Some(CONTEXT)),
         // Every control is a tab stop (`ui::focus`); Enter and Space press it.
         KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
         KeyBinding::new("shift-tab", FocusPrev, Some(CONTEXT)),

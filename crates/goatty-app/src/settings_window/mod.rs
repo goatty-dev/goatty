@@ -73,11 +73,12 @@ const COLOR_SAVE_DELAY: Duration = Duration::from_millis(600);
 actions!(settings_window, [CloseSettings, FocusNextControl, FocusPrevControl, FocusSearch, NextPage, PrevPage]);
 
 pub fn bindings() -> Vec<KeyBinding> {
+    use crate::ui::platform_key as k;
     vec![
         // Disabled while recording a shortcut so Ctrl+W / Ctrl+, can be
         // bound. Cmd on a Mac.
-        KeyBinding::new("secondary-w", CloseSettings, Some(NAVIGATING)),
-        KeyBinding::new("secondary-,", CloseSettings, Some(NAVIGATING)),
+        KeyBinding::new(k("ctrl-w", "cmd-w"), CloseSettings, Some(NAVIGATING)),
+        KeyBinding::new(k("ctrl-,", "cmd-,"), CloseSettings, Some(NAVIGATING)),
         // Not while a shortcut is being recorded: then these are the keys to record.
         KeyBinding::new("tab", FocusNextControl, Some(NAVIGATING)),
         KeyBinding::new("shift-tab", FocusPrevControl, Some(NAVIGATING)),
@@ -85,7 +86,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-pageup", PrevPage, Some(NAVIGATING)),
         // `/` jumps to search, except where it's text: in a text field it types a slash.
         KeyBinding::new("/", FocusSearch, Some("SettingsWindow && !recording && !TextInput")),
-        KeyBinding::new("secondary-f", FocusSearch, Some(NAVIGATING)),
+        KeyBinding::new(k("ctrl-f", "cmd-f"), FocusSearch, Some(NAVIGATING)),
     ]
 }
 
