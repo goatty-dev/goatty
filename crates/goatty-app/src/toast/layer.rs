@@ -179,7 +179,8 @@ impl ToastLayer {
             .items_center()
             .gap_2()
             .min_h(px(26.))
-            .child(div().font_weight(FontWeight::MEDIUM).child(toast.title.clone()))
+            // `min_w_0` lets a long title wrap inside the card instead of overflowing it.
+            .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(toast.title.clone()))
             .when(count > 1, |d| {
                 d.child(
                     div()
