@@ -15,10 +15,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    App, Bounds, BoxShadow, ElementId, FocusHandle, Hsla, InteractiveElement, ParentElement, Pixels, ScrollHandle, Styled, Window,
-    WindowId, canvas, point, px,
+    App, Bounds, BoxShadow, ElementId, FocusHandle, Hsla, InteractiveElement, ParentElement, Pixels, Styled, Window, WindowId, canvas,
+    point, px,
 };
 
+use super::smooth_scroll::SmoothScroll;
 use super::style::Ui;
 
 /// Handles kept ready for controls built in one frame.
@@ -57,11 +58,11 @@ struct Pool {
     /// The pool already doubled this frame. [`leave`] does not clear this flag.
     grown: bool,
     used: HashMap<ElementId, FocusHandle>,
-    page: Option<ScrollHandle>,
-    menu: Option<ScrollHandle>,
+    page: Option<SmoothScroll>,
+    menu: Option<SmoothScroll>,
     /// The bar below the page, while there is one and it scrolls on its own: its
     /// controls are revealed in it, not in the page.
-    bar: Option<ScrollHandle>,
+    bar: Option<SmoothScroll>,
     /// The control the view last scrolled to, so scrolling the page by hand
     /// afterwards isn't undone on the next repaint.
     revealed: Option<ElementId>,
@@ -94,7 +95,7 @@ thread_local! {
 }
 
 /// Before building a page of `window`: refill the pool and say what scrolls.
-pub fn begin(cx: &mut App, window: &Window, page: &ScrollHandle, menu: &ScrollHandle) {
+pub fn begin(cx: &mut App, window: &Window, page: &SmoothScroll, menu: &SmoothScroll) {
     POOL.with_borrow_mut(|p| {
         let want = p.want.max(SPARE);
         while p.spare.len() < want {
@@ -116,7 +117,7 @@ pub fn begin(cx: &mut App, window: &Window, page: &ScrollHandle, menu: &ScrollHa
 
 /// The scroll area of the bar below the page (`None` when there is no bar). Controls
 /// that sit inside it scroll it into view, not the page.
-pub fn bar(bar: Option<&ScrollHandle>) {
+pub fn bar(bar: Option<&SmoothScroll>) {
     POOL.with_borrow_mut(|p| p.bar = bar.cloned());
 }
 
@@ -158,7 +159,7 @@ pub fn leave(scope: Scope, window: &mut Window) {
 }
 
 /// The scroll handle of the open dropdown menu, for `menu()` to track.
-pub fn menu_scroll() -> Option<ScrollHandle> {
+pub fn menu_scroll() -> Option<SmoothScroll> {
     POOL.with_borrow(|p| p.active.then(|| p.menu.clone()).flatten())
 }
 
@@ -334,13 +335,13 @@ fn on_paint(
         }
     });
     if let Some((scroll, bottom_margin)) = reveal {
-        reveal_in(&scroll, bounds, bottom_margin, window);
+        reveal_in(&scroll, bounds, bottom_margin, window, cx);
     }
 }
 
 /// Scroll `scroll` so `bounds` (window coordinates) shows, with room below
 /// for the floating bar.
-fn reveal_in(scroll: &ScrollHandle, bounds: Bounds<Pixels>, bottom_margin: Pixels, window: &mut Window) {
+fn reveal_in(scroll: &SmoothScroll, bounds: Bounds<Pixels>, bottom_margin: Pixels, window: &mut Window, cx: &mut App) {
     let view = scroll.bounds();
     let centre = bounds.center();
     // The sidebar and other controls outside the scrolling area.
@@ -359,8 +360,7 @@ fn reveal_in(scroll: &ScrollHandle, bounds: Bounds<Pixels>, bottom_margin: Pixel
     let offset = scroll.offset();
     let max = scroll.max_offset().y;
     // GPUI doesn't clamp a set offset to the end: do it here.
-    scroll.set_offset(point(offset.x, (offset.y + dy).clamp(-max, px(0.))));
-    window.refresh();
+    scroll.scroll_to((offset.y + dy).clamp(-max, px(0.)), window, cx);
 }
 
 /// Two-layer outer focus ring: a 2px `ui.accent` outline separated from the
