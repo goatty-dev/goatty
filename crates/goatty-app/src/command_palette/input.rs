@@ -346,6 +346,9 @@ pub struct Ask {
     /// Runs when the palette closes without answering (Esc, a click
     /// outside, another palette replacing it): undo a live preview.
     pub on_cancel: Option<OnCancel>,
+    /// What Shift+Enter does with the answers so far (the rest left out):
+    /// put the line on the prompt without running it.
+    pub other: Option<AnswerHandler>,
 }
 
 impl Ask {
@@ -362,7 +365,14 @@ impl Ask {
             done_label: None,
             answers: Answers::new(),
             on_cancel: None,
+            other: None,
         }
+    }
+
+    /// What Shift+Enter does (see [`Ask::other`]).
+    pub fn other(mut self, f: impl Fn(&Answers, &mut Window, &mut App) + 'static) -> Self {
+        self.other = Some(Rc::new(f));
+        self
     }
 
     /// Pick one of `items` (`current` selected to start with), then

@@ -278,6 +278,7 @@ fn parses_source_output() {
         cwd: SourceCwd::Pane,
         on_fail: None,
         timeout: None,
+        params: false,
     };
     let (items, more) = parse_output("main\tFix it\nfeature/x\t\x1b[31mWIP\x1b[0m\nmain\tagain\n\n", &src);
     assert!(!more);

@@ -383,6 +383,9 @@ struct Asking {
     /// Runs when the palette goes away without an answer.
     on_cancel: Option<input::OnCancel>,
     answered: bool,
+    /// Shift+Enter: `Ask::other` instead of `then`, with the answers so far.
+    other: Option<input::AnswerHandler>,
+    insert: bool,
     /// The step is set up: selection moves from now on are the user's
     /// (and preview).
     ready: bool,
@@ -674,6 +677,8 @@ impl CommandPalette {
             _load: None,
             on_cancel: ask.on_cancel,
             answered: false,
+            other: ask.other,
+            insert: false,
             ready: false,
             previewed: None,
             want: None,
@@ -886,8 +891,15 @@ impl CommandPalette {
     }
 
     fn confirm_other(&mut self, _: &ConfirmOther, _: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.asking.is_some() {
+        if let Some(a) = &mut self.asking {
+            a.insert = a.other.is_some();
             self.submit_answer(cx);
+            // An answer that didn't pass: the next Enter is a plain one.
+            if let Some(a) = &mut self.asking
+                && a.message.as_ref().is_some_and(|m| m.1)
+            {
+                a.insert = false;
+            }
             return;
         }
         self.run_hit(self.selected, true, cx);
@@ -1216,7 +1228,7 @@ impl CommandPalette {
         let Some(a) = &mut self.asking else { return };
         a.answers.insert(a.field().spec.id.clone(), value);
         let next = a.step + 1;
-        if next < a.fields.len() {
+        if next < a.fields.len() && !a.insert {
             let text = a.answers.get(&a.fields[next].spec.id).cloned();
             self.start_step(next, text, cx);
         } else {
@@ -1227,7 +1239,8 @@ impl CommandPalette {
     fn finish_ask(&mut self, cx: &mut Context<'_, Self>) {
         let Some(a) = &mut self.asking else { return };
         a.answered = true;
-        cx.emit(PaletteEvent::Answered(a.then.clone(), a.answers.clone()));
+        let then = if a.insert { a.other.clone().unwrap_or_else(|| a.then.clone()) } else { a.then.clone() };
+        cx.emit(PaletteEvent::Answered(then, a.answers.clone()));
     }
 
     /// Switch to `scope` with an empty query.

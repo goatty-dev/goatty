@@ -59,7 +59,9 @@ const ALL_GLYPHS: &[char] = &[
 
 /// Shells: the tab is "at the prompt".
 pub fn is_shell(name: &str) -> bool {
-    matches!(name, "zsh" | "bash" | "fish" | "sh" | "dash" | "ksh" | "tcsh" | "csh" | "nu" | "elvish" | "xonsh" | "pwsh" | "ion")
+    const SHELLS: &[&str] =
+        &["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "powershell", "cmd", "ion"];
+    SHELLS.contains(&name)
 }
 
 /// The icon for a program, if goatty knows it. Interpreter versions

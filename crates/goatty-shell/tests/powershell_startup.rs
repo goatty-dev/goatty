@@ -505,6 +505,79 @@ fn cached_init_rejects_bomless_cache_and_ast_validates_aliases() {
     }
 }
 
+/// The command-line widgets (#186) in a real ConPTY, with every installed
+/// PowerShell: the shell reports them (`OSC 7337;zle=1`), and
+/// `LineEdit::powershell_keys` reach their PSReadLine handlers (#455:
+/// PSReadLine refused zsh's 3+ key chord and ConPTY dropped the CSI, so
+/// goatty fell back to Ctrl+E Ctrl+U, which PowerShell typed into the line).
+#[test]
+fn command_line_widgets_work_through_conpty() {
+    use std::io::Read;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    use goatty_term::input::LineEdit;
+    use goatty_term::pty::{Pty, ShellCommand};
+    use goatty_term::{Palette, TermSize, Terminal};
+
+    fn wait_for(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    for ps in all_powershells() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut host = HostSettings::default();
+        host.shell.program = Some(ps.clone());
+        let mut launch = Launcher::new(Some(Dirs::under(tmp.path())), None).launch(&Effective::plain(host));
+        assert!(launch.managed, "{ps}: {launch:?}");
+        // Nothing is accepted below, but keep the developer's PSReadLine history out of reach anyway.
+        launch.args.last_mut().unwrap().push_str("; Set-PSReadLineOption -HistorySaveStyle SaveNothing");
+        let size = TermSize { cols: 160, rows: 30, cell_width: 8, cell_height: 16 };
+        let (mut pty, mut reader) = Pty::spawn(&ShellCommand::new(launch.program, launch.args, launch.env), size).unwrap();
+        let (term, chans) = Terminal::new(size, true, Arc::new(Palette::default()));
+        let term = Arc::new(term);
+        let input = Arc::new(Mutex::new(pty.input().unwrap()));
+        let out = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let (t, o) = (term.clone(), out.clone());
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 65536];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                o.lock().unwrap().extend_from_slice(&buf[..n]);
+                t.feed(&buf[..n]);
+            }
+        });
+        // ConPTY asks the terminal things (cursor position) before it starts the shell.
+        let replies = input.clone();
+        std::thread::spawn(move || {
+            while let Ok(b) = chans.replies.recv() {
+                let _ = replies.lock().unwrap().write(&b);
+            }
+        });
+        let send = |bytes: &[u8]| input.lock().unwrap().write(bytes).unwrap();
+        let reported = |line: &str| {
+            let out = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+            out.contains(&format!("\x1b]7337;line={line}\x07"))
+        };
+
+        wait_for(&format!("{ps}: the widgets at the prompt"), Duration::from_secs(60), || term.line_editing());
+        // Let the prompt finish drawing before typing.
+        std::thread::sleep(Duration::from_millis(500));
+        send(b"echo typed");
+        std::thread::sleep(Duration::from_millis(300));
+        send(LineEdit::Report.powershell_keys());
+        wait_for(&format!("{ps}: the reported line"), Duration::from_secs(10), || reported("echo typed"));
+        out.lock().unwrap().clear();
+        send(LineEdit::Clear.powershell_keys());
+        send(LineEdit::Report.powershell_keys());
+        wait_for(&format!("{ps}: the cleared line"), Duration::from_secs(10), || reported(""));
+        pty.kill();
+    }
+}
+
 #[test]
 fn reload_preserves_prompt_plugin() {
     let shells = all_powershells();

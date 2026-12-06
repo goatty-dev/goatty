@@ -632,6 +632,117 @@ fn fmt_num(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { n.to_string() }
 }
 
+/// A parameter of a value from a source with `params` (a `just` recipe's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub kind: ParamKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamKind {
+    /// `name`: one argument, needed.
+    Required,
+    /// `name='default'`: one argument, has a default.
+    Optional,
+    /// `*name`: any number of arguments, none needed.
+    Rest,
+    /// `+name`: one or more arguments.
+    RestOne,
+}
+
+impl Param {
+    /// Whether the command can't run without an answer: goatty asks for it.
+    pub fn needed(&self) -> bool {
+        matches!(self.kind, ParamKind::Required | ParamKind::RestOne)
+    }
+
+    /// Takes several words (`*name`, `+name`): its answer is split at spaces.
+    pub fn variadic(&self) -> bool {
+        matches!(self.kind, ParamKind::Rest | ParamKind::RestOne)
+    }
+}
+
+/// A value from a source with `params` split into its name and parameters:
+/// `bump version` → `bump`, [`version`]. Parameters are written the way
+/// `just --list` prints them: `name`, `name=default` (the default may be
+/// quoted or in parentheses, with spaces inside), `*name`, `+name`, and
+/// `$name` (an exported one).
+pub fn split_params(value: &str) -> (&str, Vec<Param>) {
+    let value = value.trim();
+    let (name, rest) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
+    let mut params = Vec::new();
+    for word in param_words(rest) {
+        let (kind, word) = match word.as_bytes().first() {
+            Some(b'*') => (ParamKind::Rest, &word[1..]),
+            Some(b'+') => (ParamKind::RestOne, &word[1..]),
+            _ => (ParamKind::Required, word),
+        };
+        let word = word.strip_prefix('$').unwrap_or(word);
+        let (name, kind) = match word.split_once('=') {
+            Some((n, _)) if kind == ParamKind::Required => (n, ParamKind::Optional),
+            // `*args='x'`: still any number, none needed.
+            Some((n, _)) => (n, ParamKind::Rest),
+            None => (word, kind),
+        };
+        if !name.is_empty() {
+            params.push(Param { name: name.to_string(), kind });
+        }
+    }
+    (name, params)
+}
+
+/// `rest` split at spaces outside quotes and parentheses.
+fn param_words(rest: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let (mut start, mut depth, mut quote) = (None, 0usize, None);
+    for (i, ch) in rest.char_indices() {
+        match (quote, ch) {
+            (Some(q), _) if ch == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"' | '`') => quote = Some(ch),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, c) if c.is_whitespace() && depth == 0 => {
+                if let Some(s) = start.take() {
+                    words.push(&rest[s..i]);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        start.get_or_insert(i);
+    }
+    if let Some(s) = start {
+        words.push(&rest[s..]);
+    }
+    words
+}
+
+/// The answers of a `params` input as the value its whole-word `{input}`
+/// expands to: the name, then each parameter's argument(s), one per line
+/// (a variadic answer split at spaces). `answers` maps parameter names to
+/// what was typed; a parameter without an answer is left out.
+pub fn join_params(name: &str, params: &[Param], answers: &BTreeMap<String, String>) -> String {
+    let mut words = vec![name.to_string()];
+    for p in params {
+        let Some(a) = answers.get(&p.name) else { continue };
+        if p.variadic() {
+            words.extend(a.split_whitespace().map(str::to_string));
+        } else if !a.is_empty() {
+            words.push(a.clone());
+        }
+    }
+    words.join("\n")
+}
+
+/// The words a whole-word `{v}` stands for: the value, or for an input
+/// whose source has `params`, each line of it (see [`join_params`]).
+fn whole_words<'a>(c: &PaletteCommand, v: &str, value: &'a str) -> Vec<&'a str> {
+    let params = c.inputs.iter().any(|i| i.id == v && i.source.as_ref().is_some_and(|s| s.params));
+    if params { value.split('\n').filter(|w| !w.is_empty()).collect() } else { vec![value] }
+}
+
 /// The line `c` types into the terminal for `values` (by input id), each
 /// word quoted for a POSIX shell where needed.
 pub fn command_line(c: &PaletteCommand, values: &BTreeMap<String, String>) -> String {
@@ -646,6 +757,10 @@ pub fn command_line(c: &PaletteCommand, values: &BTreeMap<String, String>) -> St
             let value = values.get(*v).map(String::as_str).unwrap_or_default();
             // A whole-word `{x}` with an empty value drops the word.
             if value.is_empty() {
+                continue;
+            }
+            if value.contains('\n') {
+                words.extend(whole_words(c, v, value).into_iter().map(crate::zsh::word));
                 continue;
             }
             // A path's `~/` stays unquoted, so the shell expands it.
@@ -702,6 +817,10 @@ pub fn command_line_powershell(c: &PaletteCommand, values: &BTreeMap<String, Str
         if let [Part::Var(v)] = ps.as_slice() {
             let value = values.get(*v).map(String::as_str).unwrap_or_default();
             if value.is_empty() {
+                continue;
+            }
+            if value.contains('\n') {
+                words.extend(whole_words(c, v, value).into_iter().map(|w| crate::powershell::native_word_for(prog, w)));
                 continue;
             }
             let is_path = c.inputs.iter().any(|i| i.id == *v && matches!(i.kind, InputKind::Path | InputKind::Folder));
@@ -770,6 +889,10 @@ pub fn command_argv(c: &PaletteCommand, values: &BTreeMap<String, String>, home:
         if let [Part::Var(v)] = ps.as_slice() {
             let value = values.get(*v).map(String::as_str).unwrap_or_default();
             if value.is_empty() {
+                continue;
+            }
+            if value.contains('\n') {
+                argv.extend(whole_words(c, v, value).into_iter().map(str::to_string));
                 continue;
             }
             let is_path = c.inputs.iter().any(|i| i.id == *v && matches!(i.kind, InputKind::Path | InputKind::Folder));
@@ -998,6 +1121,17 @@ pub(crate) fn check(m: &Manifest, programs: &BTreeSet<&str>) -> Vec<Problem> {
                 let all: Vec<&str> = c.inputs.iter().map(|i| i.id.as_str()).collect();
                 for p in crate::snippets::check_plugin_source(src, &earlier, &all, programs, &format!("{at}.source")) {
                     err(p.path, p.message);
+                }
+                if src.params {
+                    // The parameters' answers become words of their own.
+                    let whole = |t: &String| parts(t).is_ok_and(|ps| matches!(ps.as_slice(), [Part::Var(v)] if *v == input.id));
+                    let inside =
+                        |t: &String| !whole(t) && parts(t).is_ok_and(|ps| ps.iter().any(|p| matches!(p, Part::Var(v) if *v == input.id)));
+                    if !c.keys.is_empty() {
+                        err(format!("{at}.source.params"), "only for commands that run a line (`run`), not `keys`".into());
+                    } else if c.run.iter().any(inside) {
+                        err(format!("{at}.source.params"), format!("{{{}}} must be a whole word in `run`", input.id));
+                    }
                 }
             }
         }
@@ -1588,5 +1722,74 @@ optional = true
         let json_line = command_line_powershell(&c, &v);
         assert!(json_line.contains(r#"'{\"name\":\"value\"}'"#), "{json_line}");
         assert!(json_line.contains(r#"'{"name":"value"}'"#), "{json_line}");
+    }
+
+    #[test]
+    fn splits_params_like_just_lists_them() {
+        let (name, params) = split_params("bump version");
+        assert_eq!(name, "bump");
+        assert_eq!(params, [Param { name: "version".into(), kind: ParamKind::Required }]);
+        assert_eq!(split_params("build").1, []);
+        let (name, params) = split_params(r#"deploy $env target="a b" count=(1 + 2) *args"#);
+        assert_eq!(name, "deploy");
+        let got: Vec<(&str, ParamKind)> = params.iter().map(|p| (p.name.as_str(), p.kind)).collect();
+        assert_eq!(
+            got,
+            [("env", ParamKind::Required), ("target", ParamKind::Optional), ("count", ParamKind::Optional), ("args", ParamKind::Rest)]
+        );
+        let (_, params) = split_params("test +files *flags='-v'");
+        assert!(params[0].needed() && params[0].variadic());
+        assert!(!params[1].needed() && params[1].kind == ParamKind::Rest);
+    }
+
+    const RECIPES: &str = r#"
+[[command]]
+id = "run"
+title = "Run a recipe"
+run = ["eza", "{recipe}"]
+
+[[command.input]]
+id = "recipe"
+label = "Recipe"
+strict = true
+[command.input.source]
+run = ["eza", "--list"]
+split = " # "
+params = true
+"#;
+
+    /// `extra` with the reason its source needs.
+    fn with_source(extra: &str) -> Result<Manifest, crate::manifest::Invalid> {
+        let perms = "
+[permissions]
+snippet-sources = \"eza lists the recipes.\"
+";
+        let (head, rest) = EXAMPLE.split_once("[permissions]").unwrap();
+        parse(&format!("{head}{extra}{perms}{}", rest.trim_start_matches('\n')), None)
+    }
+
+    #[test]
+    fn params_answers_become_words_of_their_own() {
+        let m = with_source(RECIPES).unwrap();
+        let c = &m.commands[0];
+        let (name, params) = split_params("bump version *rest");
+        let answers = BTreeMap::from([("version".to_string(), "0.5 rc".to_string()), ("rest".to_string(), "a  b".to_string())]);
+        let v = BTreeMap::from([("recipe".to_string(), join_params(name, &params, &answers))]);
+        assert_eq!(command_line(c, &v), "eza bump '0.5 rc' a b");
+        assert_eq!(command_line_powershell(c, &v), "eza bump '0.5 rc' a b");
+        assert_eq!(command_argv(c, &v, None), ["eza", "bump", "0.5 rc", "a", "b"]);
+        // Without parameters it's the name alone.
+        let v = BTreeMap::from([("recipe".to_string(), "build".to_string())]);
+        assert_eq!(command_line(c, &v), "eza build");
+    }
+
+    #[test]
+    fn params_inputs_are_whole_words_of_a_run_line() {
+        let inside = RECIPES.replace(r#"run = ["eza", "{recipe}"]"#, r#"run = ["eza", "--recipe={recipe}"]"#);
+        let e = format!("{:?}", with_source(&inside).unwrap_err());
+        assert!(e.contains("must be a whole word"), "{e}");
+        let keys = RECIPES.replace(r#"run = ["eza", "{recipe}"]"#, r#"keys = ["{recipe}<Enter>"]"#);
+        let e = format!("{:?}", with_source(&keys).unwrap_err());
+        assert!(e.contains("not `keys`"), "{e}");
     }
 }
