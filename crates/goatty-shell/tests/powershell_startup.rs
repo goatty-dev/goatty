@@ -516,7 +516,7 @@ struct ConptyShell {
 }
 
 impl ConptyShell {
-    fn spawn(ps: &str) -> Self {
+    fn spawn(ps: &str, extra_env: &[(&str, String)]) -> Self {
         use std::io::Read;
         use std::sync::{Arc, Mutex};
 
@@ -530,6 +530,9 @@ impl ConptyShell {
         assert!(launch.managed, "{ps}: {launch:?}");
         // Nothing is accepted below, but keep the developer's PSReadLine history out of reach anyway.
         launch.args.last_mut().unwrap().push_str("; Set-PSReadLineOption -HistorySaveStyle SaveNothing");
+        for (k, v) in extra_env {
+            launch.env.push(((*k).to_owned(), v.clone()));
+        }
         let size = TermSize { cols: 160, rows: 30, cell_width: 8, cell_height: 16 };
         let (pty, mut reader) = Pty::spawn(&ShellCommand::new(launch.program, launch.args, launch.env), size).unwrap();
         let (term, chans) = Terminal::new(size, true, Arc::new(Palette::default()));
@@ -602,49 +605,51 @@ impl Drop for ConptyShell {
 /// `LineEdit::powershell_keys` reach their PSReadLine handlers (#455:
 /// PSReadLine refused zsh's 3+ key chord and ConPTY dropped the CSI, so
 /// goatty fell back to Ctrl+E Ctrl+U, which PowerShell typed into the line).
-/// Ctrl+D on an empty line then exits the shell (#447).
+/// Ctrl+D deletes a character on a non-empty line and exits on an empty line
+/// (#447), even while syntax highlighting is indexing a large `PSModulePath`.
 #[test]
 fn command_line_widgets_work_through_conpty() {
     use goatty_term::input::LineEdit;
 
+    // Populate a directory of wildcard-export `.psm1` modules so `Get-Command`
+    // takes several seconds (as on machines with Az/AWS modules). Exiting on
+    // Ctrl+D must not wait for that background scan (#447).
+    let mods_tmp = tempfile::tempdir().unwrap();
+    for i in 0..200 {
+        let dir = mods_tmp.path().join(format!("GoattySlowMod{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut body = String::new();
+        for k in 0..50 {
+            body.push_str(&format!("function Get-GoattySlow{i}_{k} {{ param($x) $x }}\n"));
+        }
+        std::fs::write(dir.join(format!("GoattySlowMod{i}.psm1")), body).unwrap();
+    }
+    let ps_module_path = match std::env::var("PSModulePath") {
+        Ok(existing) if !existing.is_empty() => format!("{};{existing}", mods_tmp.path().display()),
+        _ => mods_tmp.path().display().to_string(),
+    };
+
     for ps in all_powershells() {
-        let mut sh = ConptyShell::spawn(&ps);
+        let mut sh = ConptyShell::spawn(&ps, &[("PSModulePath", ps_module_path.clone())]);
         sh.send(b"echo typed");
         std::thread::sleep(Duration::from_millis(300));
         sh.send(LineEdit::Report.powershell_keys());
         sh.wait_for("the reported line", Duration::from_secs(10), |s| s.reported("echo typed"));
+        // Ctrl+D in the middle of a line deletes the character under the cursor
+        // instead of exiting (#447).
+        sh.out.lock().unwrap().clear();
+        sh.send(b"\x1b[D\x1b[D\x04");
+        sh.send(LineEdit::Report.powershell_keys());
+        sh.wait_for("Ctrl+D to delete under cursor", Duration::from_secs(10), |s| s.reported("echo typd"));
         sh.out.lock().unwrap().clear();
         sh.send(LineEdit::Clear.powershell_keys());
         sh.send(LineEdit::Report.powershell_keys());
         sh.wait_for("the cleared line", Duration::from_secs(10), |s| s.reported(""));
-        // Ctrl+D on the empty line ends the shell, as in zsh (#447).
+        // Ctrl+D on the empty line ends the shell promptly, as in zsh (#447).
         sh.out.lock().unwrap().clear();
         sh.send(b"\x04");
-        if sh.exits_within(Duration::from_secs(10)).is_some() {
-            continue;
-        }
-        // Diagnostics: a prompt that still answers ignored the key. And how
-        // long fresh shells take to exit: Ctrl+D untouched, `exit` after
-        // typing, `exit` untouched.
-        let shown = sh.output();
-        sh.out.lock().unwrap().clear();
-        sh.send(LineEdit::Report.powershell_keys());
-        std::thread::sleep(Duration::from_secs(3));
-        let alive = sh.reported("");
-        drop(sh);
-        let mut timing = Vec::new();
-        for (typed, keys) in [(false, &b"\x04"[..]), (true, b"exit\r"), (false, b"exit\r")] {
-            let mut fresh = ConptyShell::spawn(&ps);
-            if typed {
-                fresh.send(b"echo typed");
-                std::thread::sleep(Duration::from_millis(300));
-                fresh.send(LineEdit::Clear.powershell_keys());
-                std::thread::sleep(Duration::from_millis(300));
-            }
-            fresh.send(keys);
-            timing.push(format!("typed={typed} {:?}: {:?}", String::from_utf8_lossy(keys), fresh.exits_within(Duration::from_secs(30))));
-        }
-        panic!("{ps}: still running after Ctrl+D; printed {shown:?}; prompt still answers: {alive}; fresh shells exit after: {timing:?}");
+        let exited = sh.exits_within(Duration::from_secs(10));
+        assert!(exited.is_some(), "{ps}: still running after Ctrl+D; printed {:?}", sh.output());
     }
 }
 
