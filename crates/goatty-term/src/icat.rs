@@ -47,10 +47,15 @@ impl Geometry {
             use std::os::fd::AsFd;
             crate::pty::window_size(std::io::stdout().as_fd()).unwrap_or(fallback)
         };
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let size = windows::console_size().unwrap_or(fallback);
+        #[cfg(not(any(unix, windows)))]
         let size = fallback;
+        // A console never reports its cell size: guess narrow cells there, so
+        // an image sized to the whole width doesn't run past the right edge.
+        let guess = if cfg!(windows) { (7, 14) } else { (10, 20) };
         let (cell_width, cell_height) =
-            if size.cell_width > 0 && size.cell_height > 0 { (size.cell_width, size.cell_height) } else { (10, 20) };
+            if size.cell_width > 0 && size.cell_height > 0 { (size.cell_width, size.cell_height) } else { guess };
         Self { cols: size.cols, rows: size.rows, cell_width, cell_height }
     }
 
@@ -71,6 +76,8 @@ pub fn run(opts: &Options) -> Result<usize> {
             "this terminal doesn't show images (kitty graphics protocol): use goatty, kitty, WezTerm or Ghostty, or pass --force to send them anyway"
         );
     }
+    #[cfg(windows)]
+    windows::enable_vt();
     let geometry = Geometry::of_stdout();
     let max = geometry.fit(opts.width, opts.height);
     let mut out = std::io::stdout().lock();
@@ -165,6 +172,46 @@ fn supported() -> Result<bool> {
     }
     #[cfg(not(unix))]
     Ok(true)
+}
+
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleScreenBufferInfo,
+        GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode,
+    };
+
+    /// The visible size of standard output's console, in cells (ConPTY sizes
+    /// it to the terminal); `None` when standard output isn't a console.
+    pub(super) fn console_size() -> Option<crate::TermSize> {
+        // SAFETY: GetStdHandle takes no pointers; the info struct is a plain
+        // out-parameter that lives across the call.
+        unsafe {
+            let out = GetStdHandle(STD_OUTPUT_HANDLE);
+            let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+            if GetConsoleScreenBufferInfo(out, &mut info) == 0 {
+                return None;
+            }
+            let w = info.srWindow;
+            let cols = u16::try_from(i32::from(w.Right) - i32::from(w.Left) + 1).ok().filter(|&c| c > 0)?;
+            let rows = u16::try_from(i32::from(w.Bottom) - i32::from(w.Top) + 1).ok().filter(|&r| r > 0)?;
+            Some(crate::TermSize { cols, rows, cell_width: 0, cell_height: 0 })
+        }
+    }
+
+    /// Have the console pass escape sequences on to the terminal instead of
+    /// printing them (most shells turn this on already; cmd.exe may not).
+    pub(super) fn enable_vt() {
+        // SAFETY: the mode is a plain out-parameter; a handle that isn't a
+        // console makes GetConsoleMode fail, and then nothing is changed.
+        unsafe {
+            let out = GetStdHandle(STD_OUTPUT_HANDLE);
+            let mut mode = 0;
+            if GetConsoleMode(out, &mut mode) != 0 && mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0 {
+                SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
