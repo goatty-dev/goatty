@@ -577,3 +577,57 @@ fn command_line_widgets_work_through_conpty() {
         pty.kill();
     }
 }
+
+#[test]
+fn reload_preserves_prompt_plugin() {
+    let shells = all_powershells();
+    if shells.is_empty() {
+        eprintln!("PowerShell not installed; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::under(tmp.path());
+    let bin_dir = tmp.path().join("mock-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let mock_src = tmp.path().join("mock_starship.rs");
+    std::fs::write(&mock_src, "fn main() { println!(\"function global:prompt {{ 'STARSHIP_MOCK> ' }}\"); }\n").unwrap();
+    let mock_exe = bin_dir.join("starship.exe");
+    let compile = Command::new("rustc").arg(&mock_src).arg("-o").arg(&mock_exe).output().expect("run rustc");
+    assert!(compile.status.success(), "rustc failed: {}", String::from_utf8_lossy(&compile.stderr));
+
+    let mut host = HostSettings::default();
+    host.shell.program = Some(shells[0].clone());
+    let eff = Effective::plain(host);
+    let launcher = Launcher::new(Some(dirs.clone()), None);
+    let launch = launcher.launch(&eff);
+    assert!(launch.managed);
+
+    let init = dirs.pwsh_dir().join("init.ps1");
+    let script = format!(
+        ". '{}'; \
+         $before = prompt; \
+         goatty-reload; \
+         $after = prompt; \
+         Write-Output ('PROMPT_ID:' + $global:_goatty_prompt); \
+         Write-Output ('BEFORE:' + $before); \
+         Write-Output ('AFTER:' + $after)",
+        init.to_string_lossy().replace('\'', "''"),
+    );
+    let orig_path = std::env::var_os("PATH").unwrap_or_default();
+    let path_env = std::env::join_paths(std::iter::once(bin_dir).chain(std::env::split_paths(&orig_path))).unwrap();
+
+    for ps in &shells {
+        let out = Command::new(ps)
+            .env("PATH", &path_env)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .output()
+            .unwrap_or_else(|e| panic!("run {ps}: {e}"));
+        assert!(out.status.success(), "{ps} stderr: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let before = stdout.lines().find_map(|l| l.strip_prefix("BEFORE:")).unwrap_or("");
+        let after = stdout.lines().find_map(|l| l.strip_prefix("AFTER:")).unwrap_or("");
+        assert!(stdout.contains("PROMPT_ID:starship"), "{ps} lost $global:_goatty_prompt on reload: {stdout}");
+        assert!(before.contains("STARSHIP_MOCK> "), "{ps} initial prompt failed: {stdout}");
+        assert!(after.contains("STARSHIP_MOCK> "), "{ps} prompt was overwritten on reload: {stdout}");
+    }
+}

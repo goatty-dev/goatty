@@ -11,27 +11,33 @@ use crate::session::AttachMode;
 #[derive(Debug, Default, Clone, clap::Args)]
 pub struct RemoteArgs {
     /// Use goattyd on HOST, via `ssh HOST goattyd proxy`.
-    #[arg(long, value_name = "HOST", conflicts_with_all = ["via", "tailnet"])]
+    #[arg(long, value_name = "HOST", conflicts_with_all = ["via", "tailnet", "wsl"])]
     pub ssh: Option<String>,
 
-    /// Path of goattyd on the SSH host, if it isn't in PATH (requires `--ssh`).
+    /// Path of goattyd on the SSH host or in the WSL distribution, if it isn't
+    /// in PATH (requires `--ssh` or `--wsl`).
     #[arg(long, value_name = "PATH")]
     pub remote_daemon: Option<String>,
 
     /// Use goattyd behind any stdio command, e.g. 'docker exec -i box goattyd proxy'.
     /// It runs under `sh -c`, so quote arguments as in a shell (on Windows it is split
-    /// into words and run directly, e.g. 'wsl.exe -d Ubuntu -- goattyd proxy').
-    #[arg(long, value_name = "CMD", conflicts_with_all = ["ssh", "tailnet"])]
+    /// into words and run directly).
+    #[arg(long, value_name = "CMD", conflicts_with_all = ["ssh", "tailnet", "wsl"])]
     pub via: Option<String>,
 
     /// Use goattyd on a paired Tailscale host (name, MagicDNS, or IP).
-    #[arg(long, value_name = "HOST", conflicts_with_all = ["ssh", "via"])]
+    #[arg(long, value_name = "HOST", conflicts_with_all = ["ssh", "via", "wsl"])]
     pub tailnet: Option<String>,
+
+    /// Windows: use goattyd in the WSL distribution DISTRO (`wsl.exe -l` lists
+    /// them), which keeps running while goattyd has sessions there.
+    #[arg(long, value_name = "DISTRO", conflicts_with_all = ["ssh", "via", "tailnet"])]
+    pub wsl: Option<String>,
 }
 
 impl RemoteArgs {
     pub fn is_empty(&self) -> bool {
-        self.ssh.is_none() && self.via.is_none() && self.tailnet.is_none() && self.remote_daemon.is_none()
+        self.ssh.is_none() && self.via.is_none() && self.tailnet.is_none() && self.wsl.is_none() && self.remote_daemon.is_none()
     }
 }
 
@@ -47,7 +53,7 @@ pub struct Cli {
     pub attach: Option<u64>,
 
     /// No daemon: this window owns the shell, which ends when it closes.
-    #[arg(long, conflicts_with_all = ["ssh", "via", "tailnet"])]
+    #[arg(long, conflicts_with_all = ["ssh", "via", "tailnet", "wsl"])]
     pub local: bool,
 
     #[command(flatten)]
@@ -140,6 +146,10 @@ pub enum Command {
         #[arg(long)]
         sha256: String,
     },
+    /// Windows installer helper: gives goatty's Start Menu shortcut at LNK
+    /// goatty's App User Model ID (`start_menu.rs`).
+    #[command(hide = true)]
+    ShortcutId { lnk: PathBuf },
 }
 
 #[derive(Debug, clap::Args)]
@@ -300,25 +310,30 @@ impl Cli {
         let ssh = merge_opt(self.remote.ssh.as_deref(), sub_remote.and_then(|r| r.ssh.as_deref()), "--ssh")?;
         let via = merge_opt(self.remote.via.as_deref(), sub_remote.and_then(|r| r.via.as_deref()), "--via")?;
         let tailnet = merge_opt(self.remote.tailnet.as_deref(), sub_remote.and_then(|r| r.tailnet.as_deref()), "--tailnet")?;
+        let wsl = merge_opt(self.remote.wsl.as_deref(), sub_remote.and_then(|r| r.wsl.as_deref()), "--wsl")?;
         let remote_daemon =
             merge_opt(self.remote.remote_daemon.as_deref(), sub_remote.and_then(|r| r.remote_daemon.as_deref()), "--remote-daemon")?;
 
-        if self.local && (ssh.is_some() || via.is_some() || tailnet.is_some() || remote_daemon.is_some()) {
-            anyhow::bail!("--local cannot be used with --ssh, --via, or --tailnet");
+        if self.local && (ssh.is_some() || via.is_some() || tailnet.is_some() || wsl.is_some() || remote_daemon.is_some()) {
+            anyhow::bail!("--local cannot be used with --ssh, --via, --tailnet, or --wsl");
         }
-        if remote_daemon.is_some() && ssh.is_none() {
-            anyhow::bail!("--remote-daemon requires --ssh");
+        if remote_daemon.is_some() && ssh.is_none() && wsl.is_none() {
+            anyhow::bail!("--remote-daemon requires --ssh or --wsl");
         }
-        let chosen = [ssh.is_some(), via.is_some(), tailnet.is_some()].into_iter().filter(|&b| b).count();
+        let chosen = [ssh.is_some(), via.is_some(), tailnet.is_some(), wsl.is_some()].into_iter().filter(|&b| b).count();
         if chosen > 1 {
-            anyhow::bail!("--ssh, --via, and --tailnet cannot be used together");
+            anyhow::bail!("--ssh, --via, --tailnet, and --wsl cannot be used together");
         }
-        Ok(match (ssh, via, tailnet) {
+        if wsl.is_some() && !cfg!(windows) {
+            anyhow::bail!("--wsl works on Windows only");
+        }
+        Ok(match (ssh, via, tailnet, wsl) {
             _ if self.local => None,
-            (Some(host), None, None) => Some(Endpoint::ssh(host, remote_daemon)),
-            (None, Some(cmd), None) => Some(Endpoint::command_line(cmd)?),
-            (None, None, Some(host)) => Some(tailnet_endpoint(host)?),
-            (None, None, None) => Some(Endpoint::Local),
+            (Some(host), None, None, None) => Some(Endpoint::ssh(host, remote_daemon)),
+            (None, Some(cmd), None, None) => Some(Endpoint::command_line(cmd)?),
+            (None, None, Some(host), None) => Some(tailnet_endpoint(host)?),
+            (None, None, None, Some(distro)) => Some(Endpoint::wsl(distro, remote_daemon)),
+            (None, None, None, None) => Some(Endpoint::Local),
             _ => unreachable!(),
         })
     }

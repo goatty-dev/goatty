@@ -796,7 +796,7 @@ impl SettingsWindow {
                 self.plugins.detail = Some(id);
                 self.plugins.confirm_uninstall = None;
                 self.plugins.show_advanced = false;
-                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                self.scroll.reset();
             }
             PluginLinkResolution::Review { id, version, registry, fallback_detail } => {
                 self.plugins.detail = None;
@@ -865,7 +865,7 @@ impl SettingsWindow {
                         return;
                     }
                     if view.plugins.accept_review_plan(req_id, p) {
-                        view.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        view.scroll.reset();
                     }
                 }
                 Err(e) => {
@@ -920,7 +920,7 @@ impl SettingsWindow {
             Box::new(move |view, result: anyhow::Result<Box<Plan>>, cx| match result {
                 Ok(p) => {
                     if view.plugins.accept_review_plan(req_id, p) {
-                        view.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        view.scroll.reset();
                     }
                 }
                 Err(e) => {
@@ -958,7 +958,7 @@ impl SettingsWindow {
                     self.go(back, cx);
                 }
             } else {
-                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                self.scroll.reset();
             }
             self.next_in_batch(cx);
             cx.notify();
@@ -1170,7 +1170,7 @@ impl SettingsWindow {
             && self.plugins.active_review.is_none();
         if on_list {
             self.plugins.show_next_review();
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.scroll.reset();
             return;
         }
         if self.plugins.plan.is_some() && self.plugins.from_queue {
@@ -1211,7 +1211,7 @@ impl SettingsWindow {
     /// Skip the queued review shown (it stays not updated): the next one shows.
     pub fn skip_review(&mut self, cx: &mut Context<'_, Self>) {
         if self.plugins.dismiss_plan().is_some() {
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.scroll.reset();
         }
         cx.notify();
     }
@@ -1222,7 +1222,7 @@ impl SettingsWindow {
             self.go(Page::Plugins, cx);
         }
         if self.plugins.plan.is_none() && self.plugins.show_next_review() {
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.scroll.reset();
         }
         cx.notify();
     }
@@ -2038,7 +2038,7 @@ impl SettingsWindow {
                 v.plugins.detail = Some(open_id.clone());
                 v.plugins.confirm_uninstall = None;
                 v.plugins.show_advanced = false;
-                v.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                v.scroll.reset();
                 cx.notify();
             }));
         focus::tab(row, &row_id, ui, Ring::Inner, Scroller::Page).into_any_element()

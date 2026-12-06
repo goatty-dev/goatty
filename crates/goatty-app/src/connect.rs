@@ -16,6 +16,11 @@
 //!   and nothing of goatty runs there; the session survives closing the
 //!   window, but not the network dropping.
 //!
+//! A WSL distribution (#452, `crate::wsl`) gets the same questions, with
+//! **plain WSL** (`wsl.exe -d <distro>` in a session of the local goattyd)
+//! in place of plain SSH. A plan can also just run a program there
+//! ([`ConnectPlan::run`]: Command Prompt, Windows PowerShell).
+//!
 //! The local daemon gets the same treatment: one that speaks no protocol
 //! this goatty does, or that runs an older build than the installed goattyd
 //! (after an update or a `cargo build`), is restarted with the installed
@@ -87,6 +92,10 @@ pub struct ConnectPlan {
     pub join: Option<saved::Join>,
     /// The tab to show once there (a reopened window's, a new window's).
     pub active_tab: Option<u64>,
+    /// Run this program in a new session of this computer's goattyd instead
+    /// of a shell (Command Prompt, Windows PowerShell): an ordinary tab on
+    /// this computer. Only with [`Endpoint::Local`].
+    pub run: Option<Vec<String>>,
 }
 
 /// Join the workspace `mode` asks for on `conn` (or, without `join`, just
@@ -138,27 +147,34 @@ pub struct Ask {
 }
 
 const PLAIN_NOTE: &str = "Plain SSH connects normally without installing anything on the host.";
+const PLAIN_WSL_NOTE: &str = "Plain WSL opens the distribution in a session of this computer's goattyd without installing anything there.";
 
 fn mib(path: &std::path::Path) -> String {
     std::fs::metadata(path).map(|m| format!("{:.1} MiB", m.len() as f64 / (1024. * 1024.))).unwrap_or_else(|_| "? MiB".into())
 }
 
 /// Turn a connect problem into a question. `find` looks up a goattyd to
-/// upload for a target (`remote::find_bundled` outside tests).
-pub fn describe(problem: &RemoteProblem, find: impl Fn(&str) -> Option<Bundled>) -> Ask {
+/// upload for a target (`remote::find_bundled` outside tests). `wsl`: the
+/// host is a WSL distribution (plain WSL instead of plain SSH).
+pub fn describe(problem: &RemoteProblem, wsl: bool, find: impl Fn(&str) -> Option<Bundled>) -> Ask {
     let ver = env!("CARGO_PKG_VERSION");
     let dest = |platform: &Platform| {
         if platform.is_windows() { format!(r"%USERPROFILE%\{}", remote::WINDOWS_BIN_DIR) } else { format!("~/{}", remote::BIN_DIR) }
     };
     let cancel = (Choice::Cancel, "Cancel".to_string());
-    let plain = (Choice::Plain, "Plain SSH".to_string());
+    let (plain, plain_note, plain_meanwhile, on) = if wsl {
+        ("Plain WSL", PLAIN_WSL_NOTE, "Plain WSL works in the meantime.", "in")
+    } else {
+        ("Plain SSH", PLAIN_NOTE, "Plain SSH works in the meantime.", "on")
+    };
+    let plain = (Choice::Plain, plain.to_string());
     match problem {
         RemoteProblem::NotInstalled { host, platform } => match platform.target() {
             None => Ask {
                 title: format!("goattyd doesn't run on {host}"),
                 body: vec![
                     format!("{host} is {platform}. goattyd currently supports Linux, macOS and Windows (x86_64, aarch64)."),
-                    PLAIN_NOTE.into(),
+                    plain_note.into(),
                 ],
                 warning: None,
                 choices: vec![cancel, plain],
@@ -178,9 +194,9 @@ pub fn describe(problem: &RemoteProblem, find: impl Fn(&str) -> Option<Bundled>)
                             "Dev build: copies this build's goattyd, which may not run on an older C library (checked before use).".into()
                         });
                     }
-                    body.push(PLAIN_NOTE.into());
+                    body.push(plain_note.into());
                     Ask {
-                        title: format!("Install goattyd on {host}?"),
+                        title: format!("Install goattyd {on} {host}?"),
                         body,
                         warning: None,
                         choices: vec![cancel, plain, (Choice::Install, "Install goattyd".into())],
@@ -188,12 +204,12 @@ pub fn describe(problem: &RemoteProblem, find: impl Fn(&str) -> Option<Bundled>)
                     }
                 }
                 None => Ask {
-                    title: format!("No goattyd to install on {host}"),
+                    title: format!("No goattyd to install {on} {host}"),
                     body: vec![
                         format!(
-                            "No bundled goattyd for {platform}. Install it on {host} (`cargo install --path crates/goatty-daemon`), then retry."
+                            "No bundled goattyd for {platform}. Install it {on} {host} (`cargo install --path crates/goatty-daemon`), then retry."
                         ),
-                        PLAIN_NOTE.into(),
+                        plain_note.into(),
                     ],
                     warning: None,
                     choices: vec![cancel, plain, (Choice::Retry, "Retry".into())],
@@ -205,7 +221,7 @@ pub fn describe(problem: &RemoteProblem, find: impl Fn(&str) -> Option<Bundled>)
             if mismatch.daemon_is_newer {
                 return Ask {
                     title: format!("goattyd on {host} is newer than this goatty"),
-                    body: vec![format!("{mismatch}."), "Plain SSH works in the meantime.".into()],
+                    body: vec![format!("{mismatch}."), plain_meanwhile.into()],
                     warning: None,
                     choices: vec![cancel, plain],
                     upload: None,
@@ -241,7 +257,10 @@ pub fn describe(problem: &RemoteProblem, find: impl Fn(&str) -> Option<Bundled>)
                 },
                 None => Ask {
                     title: format!("goattyd on {host} is too old"),
-                    body: vec![format!("{mismatch}."), "Update goattyd there and retry, or use plain SSH.".into()],
+                    body: vec![
+                        format!("{mismatch}."),
+                        format!("Update goattyd there and retry, or use plain {}.", if wsl { "WSL" } else { "SSH" }),
+                    ],
                     warning: None,
                     choices: vec![cancel, plain, (Choice::Retry, "Retry".into())],
                     upload: None,
@@ -292,11 +311,12 @@ fn open_local(restarted: &Mutex<Option<Restart>>) -> Result<Arc<Connection>> {
     }
 }
 
-/// A connect failure goatty can't fix.
-fn failed(label: &str, error: &anyhow::Error, ssh: bool) -> Ask {
+/// A connect failure goatty can't fix. `plain`: the label of the plain
+/// fallback to offer (an SSH host, a WSL distribution).
+fn failed(label: &str, error: &anyhow::Error, plain: Option<&str>) -> Ask {
     let mut choices = vec![(Choice::Cancel, "Close".to_string())];
-    if ssh {
-        choices.push((Choice::Plain, "Plain SSH".into()));
+    if let Some(plain) = plain {
+        choices.push((Choice::Plain, plain.into()));
     }
     choices.push((Choice::Retry, "Retry".into()));
     Ask { title: format!("Couldn't connect to {label}"), body: vec![format!("{error:#}")], warning: None, choices, upload: None }
@@ -467,12 +487,12 @@ fn connect_once(
     let mut conn = match conn {
         Some(c) => c,
         None if check => open_local(restarted)?,
-        None if matches!(endpoint, Endpoint::Ssh(_)) => open_remote(endpoint.clone(), restarted)?,
+        None if endpoint.remote_target().is_some() => open_remote(endpoint.clone(), restarted)?,
         None => pool::open(endpoint.clone())?,
     };
     if check {
         conn = check_local(conn, restarted)?;
-    } else if matches!(endpoint, Endpoint::Ssh(_)) {
+    } else if endpoint.remote_target().is_some() {
         conn = check_remote(conn, &endpoint, restarted)?;
     }
     let startup = start(&conn, mode, join.as_ref())?;
@@ -518,7 +538,7 @@ fn one_remote_restart() -> std::sync::MutexGuard<'static, ()> {
     RESTARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Connect to an SSH host. When an older goattyd is running there and can
+/// Connect to an SSH host or a WSL distribution. When an older goattyd is running there and can
 /// keep its sessions over a restart (Unix, protocol v10+), upload this
 /// build's goattyd if needed and restart it right away without asking.
 fn open_remote(endpoint: Endpoint, restarted: &Mutex<Option<Restart>>) -> Result<Arc<Connection>> {
@@ -526,7 +546,7 @@ fn open_remote(endpoint: Endpoint, restarted: &Mutex<Option<Restart>>) -> Result
         Ok(conn) => return Ok(conn),
         Err(e) => e,
     };
-    let Endpoint::Ssh(target) = &endpoint else { return Err(err) };
+    let Some(target) = endpoint.remote_target() else { return Err(err) };
     if target.remote_daemon.is_some() {
         return Err(err);
     }
@@ -567,7 +587,7 @@ fn open_remote(endpoint: Endpoint, restarted: &Mutex<Option<Restart>>) -> Result
 /// matching binary, update and restart it seamlessly without asking. Any
 /// failure logs and keeps the working connection.
 fn check_remote(conn: Arc<Connection>, endpoint: &Endpoint, restarted: &Mutex<Option<Restart>>) -> Result<Arc<Connection>> {
-    let Endpoint::Ssh(target) = endpoint else { return Ok(conn) };
+    let Some(target) = endpoint.remote_target() else { return Ok(conn) };
     if target.remote_daemon.is_some() || target.is_windows() {
         return Ok(conn);
     }
@@ -778,10 +798,26 @@ impl ConnectView {
         self.plan.active_tab
     }
 
+    /// The SSH host or WSL distribution connected to, which goatty can
+    /// install goattyd on (or fall back to plain SSH or WSL for).
     fn ssh_target(&self) -> Option<SshTarget> {
-        match &self.plan.endpoint {
-            Endpoint::Ssh(t) => Some(t.clone()),
-            _ => None,
+        self.plan.endpoint.remote_target().cloned()
+    }
+
+    /// The plain fallback's button, when there is one.
+    fn plain_label(&self) -> Option<&'static str> {
+        self.ssh_target().map(|t| if t.is_wsl() { "Plain WSL" } else { "Plain SSH" })
+    }
+
+    /// Plain SSH (`ssh host`) or plain WSL (`wsl.exe -d <distro>`) in a
+    /// session of this computer's goattyd.
+    fn open_plain(&mut self, target: SshTarget, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let join = self.plan.join.clone();
+        if target.is_wsl() {
+            let argv = crate::wsl::plain_argv(&target.host);
+            self.work(format!("Opening {}…", target.host), window, cx, move || local_program(argv, None, join.as_ref()));
+        } else {
+            self.work(format!("Opening ssh {}…", target.host), window, cx, move || plain_ssh(&target.host, join.as_ref()));
         }
     }
 
@@ -841,14 +877,14 @@ impl ConnectView {
                 self.outdated = None;
                 self.installing = false;
                 let ask = if let Some(problem) = e.downcast_ref::<RemoteProblem>() {
-                    describe(problem, remote::find_bundled)
+                    describe(problem, self.ssh_target().is_some_and(|t| t.is_wsl()), remote::find_bundled)
                 } else if let Some(problem) = e.downcast_ref::<LocalProblem>() {
                     if let LocalProblem::Outdated { outdated, .. } = problem {
                         self.outdated = Some(outdated.clone());
                     }
                     describe_local(problem, local::installed_daemon().as_deref())
                 } else {
-                    failed(self.plan.endpoint.label(), &e, self.ssh_target().is_some())
+                    failed(self.plan.endpoint.label(), &e, self.plain_label())
                 };
                 self.offer_sync_on_install = ask.choices.iter().any(|(c, _)| *c == Choice::Install)
                     && crate::shared_sync::state(cx).is_some_and(|s| s.is_local_member());
@@ -895,11 +931,17 @@ impl ConnectView {
     }
 
     fn connect(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(argv) = self.plan.run.clone() {
+            let join = self.plan.join.clone();
+            let name = argv.first().map_or("the program", |p| program_name(p)).to_string();
+            self.work(format!("Starting {name}…"), window, cx, move || local_program(argv, None, join.as_ref()));
+            return;
+        }
         if self.plan.plain
             && let Some(target) = self.ssh_target()
+            && !target.is_wsl()
         {
-            let join = self.plan.join.clone();
-            self.work(format!("Opening ssh {}…", target.host), window, cx, move || plain_ssh(&target.host, join.as_ref()));
+            self.open_plain(target, window, cx);
             return;
         }
         let (endpoint, mode, conn, join) = (self.plan.endpoint.clone(), self.plan.mode, self.plan.conn.take(), self.plan.join.clone());
@@ -945,8 +987,7 @@ impl ConnectView {
             }
             Choice::Plain => {
                 let Some(target) = self.ssh_target() else { return };
-                let join = self.plan.join.clone();
-                self.work(format!("Opening ssh {}…", target.host), window, cx, move || plain_ssh(&target.host, join.as_ref()));
+                self.open_plain(target, window, cx);
             }
             Choice::Install | Choice::Restart => {
                 let Some(target) = self.ssh_target() else { return };
@@ -1032,28 +1073,45 @@ fn discard((startup, spawner): Ready, view: Option<goatty_proto::ViewId>) {
     }
 }
 
-/// `ssh host` in a new session of the local goattyd (it survives closing the
+/// `ssh host` in a new session of the local goattyd ([`local_program`]).
+/// New tabs from it run `ssh host` again.
+pub fn plain_ssh(host: &str, join: Option<&saved::Join>) -> Result<Ready> {
+    local_program(plain_ssh_argv(host), Some(host.to_string()), join)
+}
+
+/// `cmd.exe` from `C:\Windows\System32\cmd.exe`, `wsl` from `wsl.exe`.
+fn program_name(path: &str) -> &str {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name)
+}
+
+/// `argv` in a new session of the local goattyd (it survives closing the
 /// window), in this computer's workspace (`join`: the window shows none
 /// yet, so it joins one). If the local daemon can't (too old, won't
-/// start), in a PTY of this window instead. New tabs from it run `ssh host`
-/// again.
-pub fn plain_ssh(host: &str, join: Option<&saved::Join>) -> Result<Ready> {
-    let argv = plain_ssh_argv(host);
+/// start), in a PTY of this window instead. `plain`: the SSH host of a plain
+/// SSH tab (its group, and new tabs from it run `ssh host` again); without
+/// it, an ordinary tab on this computer.
+pub fn local_program(argv: Vec<String>, plain: Option<String>, join: Option<&saved::Join>) -> Result<Ready> {
+    let name = argv.first().map_or("the program", |p| program_name(p)).to_string();
+    let spawner_on = |base: Spawner| match &plain {
+        Some(host) => Spawner::Plain { host: host.clone(), base: Box::new(base) },
+        None => base,
+    };
     match pool::open(Endpoint::Local) {
         Ok(conn) => match Session::daemon_run(conn.clone(), initial_size(), argv.clone(), None) {
             Ok(session) => {
-                let spawner = Spawner::Plain { host: host.to_string(), base: Box::new(Spawner::Daemon(conn.clone())) };
+                let spawner = spawner_on(Spawner::Daemon(conn.clone()));
                 let startup = match join {
                     Some(join) => {
                         let id = session.daemon_id();
-                        match saved::startup(&conn, initial_size(), AttachMode::Join(None), join, Some((session, host.to_string()))) {
+                        match saved::startup(&conn, initial_size(), AttachMode::Join(None), join, Some((session, plain.clone()))) {
                             Ok(s) => s,
                             Err(e) => {
-                                // Nothing would show that ssh: a retry starts another.
+                                // Nothing would show it: a retry starts another.
                                 if let Some(id) = id
                                     && let Err(k) = conn.kill(id)
                                 {
-                                    log::info!("ending the unused ssh session: {k:#}");
+                                    log::info!("ending the unused {name} session: {k:#}");
                                 }
                                 return Err(e);
                             }
@@ -1063,14 +1121,14 @@ pub fn plain_ssh(host: &str, join: Option<&saved::Join>) -> Result<Ready> {
                 };
                 return Ok((startup, spawner));
             }
-            Err(e) => log::warn!("the local goattyd can't run ssh ({e:#}); running it in this window"),
+            Err(e) => log::warn!("the local goattyd can't run {name} ({e:#}); running it in this window"),
         },
-        Err(e) => log::warn!("no local goattyd ({e:#}); running ssh in this window"),
+        Err(e) => log::warn!("no local goattyd ({e:#}); running {name} in this window"),
     }
-    let session = Session::local_command(initial_size(), None, argv, None).context("couldn't start ssh")?;
+    let session = Session::local_command(initial_size(), None, argv, None).with_context(|| format!("couldn't start {name}"))?;
     let daemon = goatty_client::sibling(&format!("goattyd{}", std::env::consts::EXE_SUFFIX));
     let base = Spawner::Local(Arc::new(HostService::from_env(daemon)));
-    Ok((Startup::Session(session), Spawner::Plain { host: host.to_string(), base: Box::new(base) }))
+    Ok((Startup::Session(session), spawner_on(base)))
 }
 
 impl Render for ConnectView {
@@ -1183,22 +1241,38 @@ mod tests {
     #[test]
     fn missing_goattyd_offers_install_or_plain_ssh() {
         let p = RemoteProblem::NotInstalled { host: "box".into(), platform: linux("x86_64") };
-        let a = describe(&p, bundle(false));
+        let a = describe(&p, false, bundle(false));
         assert_eq!(choices(&a), [Choice::Cancel, Choice::Plain, Choice::Install]);
         assert!(a.upload.is_some() && a.warning.is_none());
         assert!(a.body.iter().any(|b| b.contains("no sudo")));
-        assert!(describe(&p, bundle(true)).body.iter().any(|b| b.contains("older C library")));
+        assert!(describe(&p, false, bundle(true)).body.iter().any(|b| b.contains("older C library")));
         // Nothing to upload: retry after installing by hand.
-        assert_eq!(choices(&describe(&p, |_| None)), [Choice::Cancel, Choice::Plain, Choice::Retry]);
+        assert_eq!(choices(&describe(&p, false, |_| None)), [Choice::Cancel, Choice::Plain, Choice::Retry]);
         // Macs get the macOS build.
         let mac = RemoteProblem::NotInstalled { host: "mac".into(), platform: Platform { os: "Darwin".into(), arch: "arm64".into() } };
-        let a = describe(&mac, bundle(false));
+        let a = describe(&mac, false, bundle(false));
         assert_eq!(choices(&a), [Choice::Cancel, Choice::Plain, Choice::Install]);
         assert!(a.upload.unwrap().path.ends_with("goattyd-aarch64-macos"));
-        assert!(describe(&mac, bundle(true)).body.iter().any(|b| b.contains("older macOS")));
+        assert!(describe(&mac, false, bundle(true)).body.iter().any(|b| b.contains("older macOS")));
         // No goattyd for that platform at all.
         let bsd = RemoteProblem::NotInstalled { host: "bsd".into(), platform: Platform { os: "FreeBSD".into(), arch: "amd64".into() } };
-        assert_eq!(choices(&describe(&bsd, bundle(false))), [Choice::Cancel, Choice::Plain]);
+        assert_eq!(choices(&describe(&bsd, false, bundle(false))), [Choice::Cancel, Choice::Plain]);
+    }
+
+    #[test]
+    fn a_wsl_distribution_offers_plain_wsl() {
+        let p = RemoteProblem::NotInstalled { host: "Ubuntu".into(), platform: linux("x86_64") };
+        let a = describe(&p, true, bundle(false));
+        assert_eq!(a.title, "Install goattyd in Ubuntu?");
+        assert_eq!(a.choices.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["Cancel", "Plain WSL", "Install goattyd"]);
+        assert!(a.body.iter().any(|b| b.contains("Plain WSL")) && !a.body.iter().any(|b| b.contains("SSH")), "{:?}", a.body);
+    }
+
+    #[test]
+    fn program_names() {
+        assert_eq!(program_name(r"C:\Windows\System32\wsl.exe"), "wsl");
+        assert_eq!(program_name("cmd.exe"), "cmd");
+        assert_eq!(program_name("/usr/bin/ssh"), "ssh");
     }
 
     #[test]
@@ -1206,31 +1280,31 @@ mod tests {
         let older = VersionMismatch { daemon_protocol: Some(3), daemon_version: Some("0.0.0".into()), daemon_is_newer: false };
         let probe = |daemon: &str| Some(Probe { platform: linux("aarch64"), daemon: Some(daemon.into()) });
         let p = RemoteProblem::Incompatible { host: "box".into(), mismatch: older.clone(), probe: probe("/usr/bin/goattyd") };
-        let a = describe(&p, bundle(false));
+        let a = describe(&p, false, bundle(false));
         assert_eq!(choices(&a), [Choice::Cancel, Choice::Plain, Choice::Restart]);
         assert!(a.upload.as_ref().unwrap().path.ends_with("goattyd-aarch64-linux"));
         assert!(a.warning.as_ref().unwrap().contains("ends the sessions"));
         // This build's goattyd is installed; only the running daemon is old.
         let ours = format!("/home/u/{}/{}", remote::BIN_DIR, remote::binary_name());
         let p = RemoteProblem::Incompatible { host: "box".into(), mismatch: older, probe: probe(&ours) };
-        let a = describe(&p, bundle(false));
+        let a = describe(&p, false, bundle(false));
         assert!(a.upload.is_none());
         assert_eq!(a.choices.last().unwrap().1, "Restart goattyd");
         // A newer daemon: never offer to replace it from here.
         let newer = VersionMismatch { daemon_protocol: Some(99), daemon_version: None, daemon_is_newer: true };
         let p = RemoteProblem::Incompatible { host: "box".into(), mismatch: newer, probe: None };
-        assert_eq!(choices(&describe(&p, bundle(false))), [Choice::Cancel, Choice::Plain]);
+        assert_eq!(choices(&describe(&p, false, bundle(false))), [Choice::Cancel, Choice::Plain]);
         // A daemon from v10 on keeps its sessions over the restart: no warning.
         let v16 = VersionMismatch { daemon_protocol: Some(16), daemon_version: Some("0.3.0".into()), daemon_is_newer: false };
         let p = RemoteProblem::Incompatible { host: "box".into(), mismatch: v16.clone(), probe: probe("/usr/bin/goattyd") };
-        assert!(describe(&p, bundle(false)).warning.is_none());
+        assert!(describe(&p, false, bundle(false)).warning.is_none());
         // Not on a Windows host, whatever this computer runs: its daemon can't hand sessions over.
         let windows = Some(Probe {
             platform: Platform { os: "Windows".into(), arch: String::new() },
             daemon: Some(format!(r"C:\Users\u\{}\{}", remote::WINDOWS_BIN_DIR, remote::windows_binary_name())),
         });
         let p = RemoteProblem::Incompatible { host: "win".into(), mismatch: v16, probe: windows };
-        assert!(describe(&p, bundle(false)).warning.is_some());
+        assert!(describe(&p, false, bundle(false)).warning.is_some());
     }
 
     #[test]

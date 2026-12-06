@@ -444,7 +444,7 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
         }
     }
     if r.load == Load::Prompt {
-        body.push(format!("$_goatty_prompt = {}", quote(&m.id)));
+        body.push(format!("$global:_goatty_prompt = {}", quote(&m.id)));
     }
     let detail = match (sources.first(), commands.first()) {
         (Some((path, _)), _) => path.clone(),

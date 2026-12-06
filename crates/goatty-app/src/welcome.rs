@@ -18,8 +18,8 @@ use goatty_config::{HostSettings, PromptStyle, TabStyle, ThemeEntry, store};
 use goatty_shell::setup::{self, Status, Tool, ToolLocation};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global, IntoElement,
-    KeyBinding, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, Window, actions, canvas, div,
-    prelude::*, px,
+    KeyBinding, KeyDownEvent, ParentElement, Render, Role, SharedString, Styled, Subscription, Window, actions, canvas, div, prelude::*,
+    px,
 };
 
 use crate::settings::AppSettings;
@@ -33,6 +33,7 @@ use crate::ui::controls::{
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
 use crate::ui::previews;
+use crate::ui::smooth_scroll::{SmoothScroll, SmoothScrollExt};
 use crate::ui::style::{Ui, radius, text};
 
 const CONTEXT: &str = "Welcome";
@@ -154,9 +155,9 @@ pub struct Welcome {
     id: EntityId,
     focus: FocusHandle,
     /// The page's scroll area: a control reached with Tab scrolls into view.
-    scroll: ScrollHandle,
+    scroll: SmoothScroll,
     /// No dropdowns here, but the focus pool wants one.
-    menu_scroll: ScrollHandle,
+    menu_scroll: SmoothScroll,
     step: Step,
     /// The host whose shell Step 2 & Step 3 configure.
     link: Option<HostLink>,
@@ -235,8 +236,8 @@ impl Welcome {
         let mut this = Self {
             id,
             focus,
-            scroll: ScrollHandle::new(),
-            menu_scroll: ScrollHandle::new(),
+            scroll: SmoothScroll::new(),
+            menu_scroll: SmoothScroll::new(),
             step: Step::Welcome,
             link,
             status: None,
@@ -319,7 +320,7 @@ impl Welcome {
             return;
         }
         self.step = step;
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.scroll.reset();
         if step == Step::Shell && self.status.is_none() && !self.loading && self.link.is_some() {
             self.load(cx);
         }
@@ -1709,7 +1710,7 @@ impl Welcome {
                 )
             })
             .child(
-                div().id("welcome-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(
+                div().id("welcome-page").flex_1().min_h_0().overflow_y_scroll().smooth_scroll(&self.scroll).child(
                     div().flex().justify_center().px(px(28.)).child(div().w_full().max_w(px(760.)).pt(px(14.)).pb(px(32.)).child(body)),
                 ),
             )

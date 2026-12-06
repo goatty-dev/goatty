@@ -703,7 +703,8 @@ impl Workspace {
     // ---- the new-tab button's menu -------------------------------------------------
 
     /// What a right click on the new-tab button offers: where a new tab
-    /// can go, and getting detached tabs back.
+    /// can go (on Windows also a WSL distribution, Command Prompt or Windows
+    /// PowerShell, #452), and getting detached tabs back.
     pub(super) fn open_new_tab_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {
         use crate::hosts::HostRef;
         let me = cx.entity().downgrade();
@@ -754,6 +755,13 @@ impl Workspace {
                 hosts.push(item.into());
             }
         }
+        let distros = crate::wsl::current(cx);
+        if !distros.is_empty() {
+            hosts.push(Entry::Header("WSL".into()));
+            for d in &distros {
+                hosts.push(Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Terminal).into());
+            }
+        }
         let tailnet: Vec<_> = crate::tailnet::current(cx).into_iter().filter(|e| e.paired).collect();
         if !tailnet.is_empty() {
             hosts.push(Entry::Header("Tailnet".into()));
@@ -765,6 +773,27 @@ impl Workspace {
         hosts.push(Entry::Separator);
         hosts.push(Item::new("Another host…", |window: &mut Window, cx: &mut gpui::App| crate::hosts::ask_new_tab(window, cx)).into());
         entries.push(Item::submenu("New tab on…", hosts).icon(Icon::Server).into());
+        // Windows: a tab in WSL, or with one of Windows' own shells, one click
+        // away (as in Windows Terminal's new-tab menu).
+        if cfg!(windows) {
+            entries.push(Entry::Separator);
+            for d in &distros {
+                let mut item = Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Terminal);
+                item.shortcut = Some("WSL".into());
+                entries.push(item.into());
+            }
+            for shell in &crate::wsl::SHELLS {
+                let me = me.clone();
+                let argv = vec![shell.program.to_string()];
+                entries.push(
+                    Item::new(shell.label, move |window: &mut Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |this, cx| this.new_program_tab(argv.clone(), window, cx));
+                    })
+                    .icon(Icon::SquareTerminal)
+                    .into(),
+                );
+            }
+        }
         entries.push(Entry::Separator);
         let not_here = match self.active_tab().map(|t| t.host.as_ref().map(super::host_ref_of)) {
             Some(Some(Some(_))) => None,

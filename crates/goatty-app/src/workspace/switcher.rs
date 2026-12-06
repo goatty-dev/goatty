@@ -426,6 +426,7 @@ impl Workspace {
             conn: Some(conn.clone()),
             join: None,
             active_tab: None,
+            run: None,
         };
         cx.defer(move |cx| crate::app::open_terminal_window(cx, crate::app::Initial::Connect(plan), Vec::new()));
     }

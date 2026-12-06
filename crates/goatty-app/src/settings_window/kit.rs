@@ -15,14 +15,14 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement,
-    RenderOnce, Role, ScrollHandle, SharedString, Stateful, Styled, Window, anchored, canvas, deferred, div, point, prelude::*, px,
-    relative,
+    RenderOnce, Role, SharedString, Stateful, Styled, Window, anchored, canvas, deferred, div, prelude::*, px, relative,
 };
 
 use super::SettingsWindow;
 use crate::settings::AppSettings;
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
+use crate::ui::smooth_scroll::{SmoothScroll, SmoothScrollExt};
 use crate::ui::style::{Ui, radius, text};
 use crate::ui::text_input::TextInput;
 
@@ -152,17 +152,19 @@ pub fn divider(ui: Ui) -> Div {
 thread_local! {
     /// The row a search result points at: highlighted, and scrolled to once.
     static FOCUS_ROW: RefCell<Option<FocusRow>> = const { RefCell::new(None) };
+    /// The open modal dialog's smooth scroller, set while rendering a settings window.
+    static MODAL_SCROLL: RefCell<Option<SmoothScroll>> = const { RefCell::new(None) };
 }
 
 struct FocusRow {
     label: SharedString,
-    scroll: ScrollHandle,
+    scroll: SmoothScroll,
     scrolled: bool,
 }
 
 /// Before rendering a page: the row labelled `label` is the one a search
 /// result opened (`None`: no highlight).
-pub fn set_focus_row(label: Option<SharedString>, scroll: &ScrollHandle) {
+pub fn set_focus_row(label: Option<SharedString>, scroll: &SmoothScroll) {
     FOCUS_ROW.with_borrow_mut(|f| match label {
         Some(label) => {
             if f.as_ref().is_none_or(|f| f.label != label) {
@@ -171,6 +173,15 @@ pub fn set_focus_row(label: Option<SharedString>, scroll: &ScrollHandle) {
         }
         None => *f = None,
     });
+}
+
+/// Before rendering a page's modals: the smooth scroller for [`modal`]'s body.
+pub fn set_modal_scroll(scroll: Option<&SmoothScroll>) {
+    MODAL_SCROLL.with_borrow_mut(|m| *m = scroll.cloned());
+}
+
+fn modal_scroll() -> Option<SmoothScroll> {
+    MODAL_SCROLL.with_borrow(Clone::clone)
 }
 
 fn is_focus_row(label: &str) -> bool {
@@ -188,7 +199,7 @@ fn scroll_to_focus_row(top: gpui::Pixels, window: &mut Window) {
         let y = offset.y - (top - view.top() - px(96.));
         // GPUI doesn't clamp a set offset to the end: do it here.
         let max = f.scroll.max_offset().y;
-        f.scroll.set_offset(point(offset.x, y.clamp(-max, px(0.))));
+        f.scroll.jump_to(y.clamp(-max, px(0.)));
         true
     });
     if scrolled {
@@ -670,6 +681,7 @@ pub fn modal(ui: Ui, id: &str, title: impl Into<SharedString>, body: impl IntoEl
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when_some(modal_scroll(), |d, scroll| d.smooth_scroll(&scroll))
                     .px(px(24.))
                     .py(px(12.))
                     .child(body),
@@ -808,7 +820,7 @@ pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
         .shadow_lg();
     // Keyboard focus scrolls the list, so it needs a handle to scroll.
     match focus::menu_scroll() {
-        Some(scroll) => el.track_scroll(&scroll),
+        Some(scroll) => el.smooth_scroll(&scroll),
         None => el,
     }
 }

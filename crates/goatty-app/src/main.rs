@@ -35,6 +35,8 @@ mod shell_setup;
 mod shell_sync;
 mod smoke;
 mod snippets;
+#[cfg(windows)]
+mod start_menu;
 mod tailnet;
 mod terminal;
 mod toast;
@@ -44,6 +46,7 @@ mod update;
 mod welcome;
 mod window_effects;
 mod workspace;
+mod wsl;
 
 use anyhow::Result;
 use clap::Parser;
@@ -158,6 +161,15 @@ fn main() -> Result<()> {
             }
             cli::Command::ApplySystemPath { plan, result, sha256 } => {
                 return goatty_shell::path_edit::run_elevated_plan(plan, result, sha256);
+            }
+            cli::Command::ShortcutId { lnk } => {
+                #[cfg(windows)]
+                return start_menu::set_id(lnk);
+                #[cfg(not(windows))]
+                {
+                    let _ = lnk;
+                    anyhow::bail!("shortcut-id is for goatty's Windows installer");
+                }
             }
         }
     } else if !cli.urls.is_empty() {
@@ -292,7 +304,16 @@ fn main() -> Result<()> {
                 _ => false,
             };
             log::info!("backend: goattyd via {}", endpoint.label());
-            Initial::Connect(ConnectPlan { endpoint, mode, initial_links: Vec::new(), plain, conn: None, join: None, active_tab: None })
+            Initial::Connect(ConnectPlan {
+                endpoint,
+                mode,
+                initial_links: Vec::new(),
+                plain,
+                conn: None,
+                join: None,
+                active_tab: None,
+                run: None,
+            })
         }
     };
     app::run(initial, Vec::new(), initial_links, Some((settings_path, loaded_settings)));

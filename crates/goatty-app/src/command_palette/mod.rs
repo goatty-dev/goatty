@@ -731,7 +731,8 @@ impl CommandPalette {
         }
         let registry = cx.try_global::<CommandRegistry>().map(|r| r.commands().to_vec()).unwrap_or_default();
         let tailnet: Vec<_> = crate::tailnet::current(cx).iter().map(|e| Rc::new(crate::tailnet::command(e))).collect();
-        let hosts = hosts::current(cx).into_iter().map(|e| Rc::new(hosts::command(&e))).chain(tailnet);
+        let wsl: Vec<_> = crate::wsl::current(cx).iter().map(|d| Rc::new(crate::wsl::command(d))).collect();
+        let hosts = hosts::current(cx).into_iter().map(|e| Rc::new(hosts::command(&e))).chain(wsl).chain(tailnet);
         self.commands = match self.scope {
             Scope::All => registry.into_iter().filter(|c| fits_pane(c, self.pane.as_ref())).chain(hosts).collect(),
             Scope::Hosts => std::iter::once(Rc::new(hosts::local_command()))

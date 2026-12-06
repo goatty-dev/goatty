@@ -82,10 +82,9 @@ impl Host {
                 Err(_) => Host::Local(Box::new(HostService::from_env(local_daemon()))),
             }),
             Some(remote) => {
-                let custom_daemon = match &remote {
-                    Endpoint::Ssh(t) => t.remote_daemon.clone(),
-                    _ => None,
-                };
+                let custom_daemon = remote.remote_target().and_then(|t| t.remote_daemon.clone());
+                // What connecting once from the GUI with installs goattyd there.
+                let flag = if matches!(remote, Endpoint::Wsl(_)) { "--wsl" } else { "--ssh" };
                 // Bound `--via` handshakes so a silent relay cannot hang the CLI; leave
                 // SSH unbounded so interactive password/passphrase prompts aren't cut short.
                 let handshake_timeout = matches!(&remote, Endpoint::Command { .. }).then_some(VIA_HANDSHAKE_TIMEOUT);
@@ -93,15 +92,15 @@ impl Host {
                     let hint = match e.downcast_ref::<RemoteProblem>() {
                         Some(RemoteProblem::NotInstalled { host, platform }) if platform.target().is_some() => match &custom_daemon {
                             Some(path) => Some(format!(
-                                "check `--remote-daemon {path}` on {host}, or drop `--remote-daemon` and run `goatty --ssh {host}` once to install goattyd there"
+                                "check `--remote-daemon {path}` on {host}, or drop `--remote-daemon` and run `goatty {flag} {host}` once to install goattyd there"
                             )),
-                            None => Some(format!("run `goatty --ssh {host}` once to install goattyd there")),
+                            None => Some(format!("run `goatty {flag} {host}` once to install goattyd there")),
                         },
                         Some(RemoteProblem::Incompatible { host, mismatch, .. }) if !mismatch.daemon_is_newer => match &custom_daemon {
                             Some(path) => Some(format!(
-                                "update `{path}` on {host}, or drop `--remote-daemon` and run `goatty --ssh {host}` to update goattyd there"
+                                "update `{path}` on {host}, or drop `--remote-daemon` and run `goatty {flag} {host}` to update goattyd there"
                             )),
-                            None => Some(format!("run `goatty --ssh {host}` to update goattyd there")),
+                            None => Some(format!("run `goatty {flag} {host}` to update goattyd there")),
                         },
                         _ => None,
                     };

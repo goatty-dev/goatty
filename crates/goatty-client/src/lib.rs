@@ -35,6 +35,7 @@ pub mod service;
 pub mod ssh_config;
 pub mod tailnet;
 pub mod transport;
+pub mod wsl;
 
 pub use connection::{AttachRequest, Connection, HostSettingsApplied, HostSettingsReply, ReplyLost, WorkspaceEvent, WorkspaceSink};
 pub use control::Control;
@@ -100,7 +101,7 @@ pub fn hostname() -> String {
 pub use handshake::VersionMismatch;
 pub use local::LocalProblem;
 pub use remote::RemoteProblem;
-pub use transport::{Endpoint, SshTarget, TailnetTarget, connect_or_spawn_daemon, ssh_program};
+pub use transport::{Endpoint, SshTarget, TailnetTarget, Via, connect_or_spawn_daemon, ssh_program};
 
 /// Receives one session's terminal stream. Called on the connection's
 /// reader thread; keep it fast (feed a VT, wake the UI).

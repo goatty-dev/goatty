@@ -132,6 +132,7 @@ fn open_window(cx: &mut App) {
         conn: None,
         join: None,
         active_tab: None,
+        run: None,
     };
     crate::app::open_terminal_window(cx, Initial::Connect(plan), Vec::new());
     cx.activate(true);

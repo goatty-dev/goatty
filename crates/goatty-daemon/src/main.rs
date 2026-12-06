@@ -48,6 +48,10 @@ enum Cmd {
     /// The newest restore format this goattyd reads (a restart checks it).
     #[command(hide = true)]
     RestoreVersion,
+    /// In WSL: start the daemon if needed and keep the distribution running
+    /// while it serves (goatty on Windows runs this in a `wsl.exe` of its own).
+    #[command(hide = true)]
+    WslKeep,
     /// Stop the daemon and all its sessions.
     Stop {
         /// Also stop a daemon this goattyd can't talk to (another protocol
@@ -576,6 +580,7 @@ fn main() -> Result<()> {
         cmd,
         Cmd::Proxy
             | Cmd::RestoreVersion
+            | Cmd::WslKeep
             | Cmd::Shell(_)
             | Cmd::Settings(_)
             | Cmd::Sync(_)
@@ -647,6 +652,7 @@ fn main() -> Result<()> {
         }
         Cmd::ApplySystemPath { plan, result, sha256 } => goatty_shell::path_edit::run_elevated_plan(&plan, &result, &sha256),
         Cmd::Proxy => goatty_daemon::proxy(),
+        Cmd::WslKeep => goatty_daemon::wsl::keep(),
         Cmd::List => {
             let list = Control::connect_local(CLIENT)?.list_sessions()?;
             if list.is_empty() {

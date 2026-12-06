@@ -255,7 +255,7 @@ mod tests {
         let pos = |id: &str| le.find(&format!("# --- {id} ")).unwrap_or_else(|| panic!("no {id}:\n{le}"));
         assert!(pos("fzf") < pos("fzf-tab"), "{le}");
         assert!(pos("fzf-tab") < pos("autosuggestions"), "{le}");
-        assert!(!get("plugins-prompt.ps1").contains("$_goatty_prompt = 'starship'"));
+        assert!(!get("plugins-prompt.ps1").contains("$global:_goatty_prompt = 'starship'"));
         assert!(get("plugins-last.ps1").contains("# --- syntax-highlighting "));
         assert!(files.iter().any(|f| f.name == "plugins/fzf/pwsh/init.ps1"));
         assert!(files.iter().any(|f| f.name == "plugins/fzf/fzfrc"));
