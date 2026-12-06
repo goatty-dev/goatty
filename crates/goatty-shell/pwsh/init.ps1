@@ -262,6 +262,12 @@ if (-not (Get-Command -Name 'goattyd' -ErrorAction SilentlyContinue) -and -not [
     function global:goattyd { & $global:_goatty_daemon @args }
 }
 
+# `icat FILE...` shows images in the terminal (kitty graphics protocol, no
+# kitty tools needed), as in goatty's zsh. Unless that name is already yours.
+if (-not (Get-Command -Name 'icat' -ErrorAction SilentlyContinue) -and (Get-Command -Name 'goattyd' -ErrorAction SilentlyContinue)) {
+    function global:icat { goattyd icat @args }
+}
+
 # --- Completions ------------------------------------------------------------
 if (-not [string]::IsNullOrEmpty($_goatty_completions) -and (Test-Path -LiteralPath $_goatty_completions -PathType Container)) {
     Get-ChildItem -LiteralPath $_goatty_completions -Filter '*.ps1' -File -ErrorAction SilentlyContinue | ForEach-Object {
