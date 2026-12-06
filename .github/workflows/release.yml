@@ -108,7 +108,12 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-      - run: cargo install --locked cargo-zigbuild
+          # Tag runs can't share caches with each other, so saving one only
+          # takes space from the caches CI on main uses.
+          use-cache: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - run: cargo zigbuild --profile dist --locked -p goatty-daemon --target ${{ matrix.target }}
       - name: Check it's static
         run: |
