@@ -8,7 +8,7 @@ The version lives in one place: `version` under `[workspace.package]` in the roo
 just bump 0.2.0        # = scripts/bump-version.sh 0.2.0
 ```
 
-The script branches `release/v0.2.0` off `origin/main`, sets the version in `Cargo.toml` and `Cargo.lock`, pushes the branch and opens a pull request. When you merge the pull request, `.github/workflows/release.yml` sees the version change on `main` and does the rest:
+It needs `git`, `cargo` and an authenticated `gh`. On Windows, `just` runs the script with Git for Windows' bash. The script branches `release/v0.2.0` off `origin/main`, sets the version in `Cargo.toml` and `Cargo.lock`, pushes the branch and opens a pull request. When you merge the pull request, `.github/workflows/release.yml` sees the version change on `main` and does the rest:
 
 1. **plan** reads the version and compares it with the previous `main` commit. If the version is unchanged, or its tag already exists, nothing else runs.
 2. **remote-goattyd** builds static (musl) goattyds for x86_64 and aarch64 with cargo-zigbuild, and **remote-goattyd-macos** builds goattyds for Apple silicon and Intel Macs on macos-latest (macOS 11 or newer, signed ad hoc: a file copied over SSH has no quarantine flag, so Gatekeeper never checks it). goatty uploads these to remote hosts; the Linux and Windows packages carry both kinds.
