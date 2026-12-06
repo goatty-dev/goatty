@@ -103,6 +103,9 @@ function global:prompt {
 # expansions, transient prompt redraw, and OSC 133;C cooperate cleanly.
 
 # --- Command-line actions for goatty's right-click menu (OSC 7337) ----------
+# goatty sends Ctrl+Alt+Shift+F9..F12 (`LineEdit::powershell_keys`), not zsh's
+# `ESC [ 7337 ; n ~`: PSReadLine binds chords of at most two keys and ConPTY
+# drops a CSI it doesn't know (#455).
 $global:_goatty_zle_bound = $false
 if ($global:_goatty_inside -and $global:_goatty_psreadline) {
     function global:_goatty_percent_encode([string]$text) {
@@ -121,7 +124,7 @@ if ($global:_goatty_inside -and $global:_goatty_psreadline) {
 
     try {
         # 1: report buffer as OSC 7337;line=...
-        Set-PSReadLineKeyHandler -Chord 'Escape,[,7,3,3,7,;,1,~' -ScriptBlock {
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F9' -ScriptBlock {
             $line = $null; $cursor = $null
             [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
             $enc = _goatty_percent_encode ([string]$line)
@@ -129,7 +132,7 @@ if ($global:_goatty_inside -and $global:_goatty_psreadline) {
             [Console]::Write("$esc]7337;line=$enc$bel")
         } -ErrorAction Stop
         # 2: toggle `sudo ` prefix (Windows 11 sudo / gsudo)
-        Set-PSReadLineKeyHandler -Chord 'Escape,[,7,3,3,7,;,2,~' -ScriptBlock {
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F10' -ScriptBlock {
             $line = $null; $cursor = $null
             [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
             if ([string]::IsNullOrEmpty($line)) {
@@ -143,7 +146,7 @@ if ($global:_goatty_inside -and $global:_goatty_psreadline) {
             }
         } -ErrorAction Stop
         # 3: edit command line in $env:VISUAL / $env:EDITOR / notepad
-        Set-PSReadLineKeyHandler -Chord 'Escape,[,7,3,3,7,;,3,~' -ScriptBlock {
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F11' -ScriptBlock {
             $line = $null; $cursor = $null
             [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
             $editor = if (-not [string]::IsNullOrEmpty($env:VISUAL)) { $env:VISUAL } elseif (-not [string]::IsNullOrEmpty($env:EDITOR)) { $env:EDITOR } else { 'notepad.exe' }
@@ -164,7 +167,7 @@ if ($global:_goatty_inside -and $global:_goatty_psreadline) {
             }
         } -ErrorAction Stop
         # 4: clear command line
-        Set-PSReadLineKeyHandler -Chord 'Escape,[,7,3,3,7,;,4,~' -ScriptBlock {
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ScriptBlock {
             [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
         } -ErrorAction Stop
         $global:_goatty_zle_bound = $true

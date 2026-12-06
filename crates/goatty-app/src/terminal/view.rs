@@ -968,15 +968,43 @@ impl TerminalView {
     /// picked in the palette (a plugin's). Whatever was typed at the prompt
     /// is cleared first, so it can't join the command: with goatty's
     /// command-line widgets (managed zsh and PowerShell) by their "clear the
-    /// line" key, which works in any edit mode (PSReadLine's Windows mode has
-    /// no Ctrl+E/Ctrl+U), otherwise by Ctrl+E, Ctrl+U (zsh's and bash's emacs
-    /// keys). In zsh and bash it goes to the kill ring (Ctrl+Y brings it back).
-    /// The line is sent as a paste, so nothing in it acts as a key.
+    /// line" key, which works in any edit mode, otherwise by Ctrl+E, Ctrl+U
+    /// (zsh's, bash's and fish's emacs keys). In zsh and bash it goes to the
+    /// kill ring (Ctrl+Y brings it back). PowerShell and cmd without the
+    /// widgets get nothing: PSReadLine's Windows mode and cmd have no
+    /// Ctrl+E/Ctrl+U and would type them into the command (#455). The line
+    /// is sent as a paste, so nothing in it acts as a key.
     pub fn run_line(&mut self, line: &str, cx: &mut Context<'_, Self>) {
-        let clear: &[u8] = if self.can_edit_line() { LineEdit::Clear.keys() } else { b"\x05\x15" };
+        let clear: &[u8] = if self.can_edit_line() {
+            self.line_keys(LineEdit::Clear)
+        } else if self.windows_shell() {
+            b""
+        } else {
+            b"\x05\x15"
+        };
         self.send(clear, cx);
         self.paste_text(line, cx);
         self.send(b"\r", cx);
+    }
+
+    /// The shell here is PowerShell: by its name, or, while that isn't
+    /// known yet, because the pane runs on this Windows computer (where
+    /// goatty's shell is PowerShell).
+    fn powershell(&self) -> bool {
+        match self.process.as_deref() {
+            Some(p) => goatty_shell::launch::is_powershell(p),
+            None => cfg!(windows) && !self.session.is_remote(),
+        }
+    }
+
+    /// PowerShell or cmd: Windows shells without zsh's emacs keys.
+    fn windows_shell(&self) -> bool {
+        self.powershell() || self.process.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("cmd"))
+    }
+
+    /// The keys of goatty's command-line widget `edit` for the shell here.
+    fn line_keys(&self, edit: LineEdit) -> &'static [u8] {
+        if self.powershell() { edit.powershell_keys() } else { edit.keys() }
     }
 
     /// Whether a shell waits at its prompt here: no other program is in the
@@ -1009,7 +1037,7 @@ impl TerminalView {
             return false;
         }
         self.poke_cursor();
-        self.send(edit.keys(), cx);
+        self.send(self.line_keys(edit), cx);
         cx.notify();
         true
     }

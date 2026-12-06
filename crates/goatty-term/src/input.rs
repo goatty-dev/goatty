@@ -653,13 +653,26 @@ pub enum LineEdit {
 impl LineEdit {
     pub const ALL: [LineEdit; 4] = [LineEdit::Report, LineEdit::ToggleSudo, LineEdit::OpenEditor, LineEdit::Clear];
 
-    /// The key sequence (a CSI no keyboard sends).
+    /// The key sequence for goatty's zsh (a CSI no keyboard sends).
     pub fn keys(self) -> &'static [u8] {
         match self {
             LineEdit::Report => b"\x1b[7337;1~",
             LineEdit::ToggleSudo => b"\x1b[7337;2~",
             LineEdit::OpenEditor => b"\x1b[7337;3~",
             LineEdit::Clear => b"\x1b[7337;4~",
+        }
+    }
+
+    /// The key for goatty's PowerShell: Ctrl+Alt+Shift+F9 to F12. PSReadLine
+    /// binds chords of at most two keys, and ConPTY drops a CSI it doesn't
+    /// know (like [`keys`](Self::keys)), so it gets a real modified function
+    /// key, which ConPTY passes on as one key event (#455).
+    pub fn powershell_keys(self) -> &'static [u8] {
+        match self {
+            LineEdit::Report => b"\x1b[20;8~",
+            LineEdit::ToggleSudo => b"\x1b[21;8~",
+            LineEdit::OpenEditor => b"\x1b[23;8~",
+            LineEdit::Clear => b"\x1b[24;8~",
         }
     }
 }
