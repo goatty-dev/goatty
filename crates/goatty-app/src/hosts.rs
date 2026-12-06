@@ -1,6 +1,7 @@
 //! The hosts goatty offers to connect to (#115, #4): this computer, the
 //! ones added in the settings (`ssh.hosts`) and, with `ssh.discover`, the
-//! ones in `~/.ssh/config`.
+//! ones in `~/.ssh/config`. On Windows, also this computer's WSL
+//! distributions (`crate::wsl`).
 //!
 //! The command palette lists them. Ctrl+Shift+H (Cmd+Shift+H on a Mac) is the host switcher: the
 //! hosts with user@host, OS and round-trip time for the ones goatty is
@@ -49,12 +50,13 @@ pub mod pool {
 
     static LIVE: Mutex<Vec<(String, Weak<Connection>)>> = Mutex::new(Vec::new());
 
-    /// Which connections can be shared: the local daemon's and SSH hosts'
-    /// (`--via` commands are one-offs).
+    /// Which connections can be shared: the local daemon's, SSH hosts' and
+    /// WSL distributions' (`--via` commands are one-offs).
     fn key(endpoint: &Endpoint) -> Option<String> {
         match endpoint {
             Endpoint::Local => Some("local".into()),
             Endpoint::Ssh(t) if t.remote_daemon.is_none() => Some(format!("ssh:{}", t.host)),
+            Endpoint::Wsl(t) if t.remote_daemon.is_none() => Some(format!("wsl:{}", t.host)),
             Endpoint::Tailnet(t) => Some(format!("tailnet:{}", t.dns)),
             _ => None,
         }
@@ -190,6 +192,8 @@ pub enum HostRef {
     Ssh(String),
     /// A paired computer on the user's tailnet, by its MagicDNS name.
     Tailnet { dns: String, name: String },
+    /// A WSL distribution of this computer, by name (`crate::wsl`).
+    Wsl(String),
 }
 
 impl HostRef {
@@ -208,13 +212,14 @@ impl HostRef {
                 paths: crate::tailnet::paths(),
                 tailscale: goatty_net::tailscale::Tailscale::system(),
             }),
+            HostRef::Wsl(distro) => Endpoint::wsl(distro, None),
         }
     }
 
     pub fn label(&self) -> &str {
         match self {
             HostRef::Local => "this computer",
-            HostRef::Ssh(host) => host,
+            HostRef::Ssh(host) | HostRef::Wsl(host) => host,
             HostRef::Tailnet { name, .. } => name,
         }
     }
@@ -227,6 +232,9 @@ impl HostRef {
         }
         if let Some(dns) = id.strip_prefix("tailnet.host:") {
             return Some(HostRef::Tailnet { dns: dns.to_string(), name: crate::tailnet::name_of(dns) });
+        }
+        if let Some(distro) = id.strip_prefix(crate::wsl::ID_PREFIX) {
+            return Some(HostRef::Wsl(distro.to_string()));
         }
         id.strip_prefix("ssh.host:").map(|h| HostRef::Ssh(h.to_string()))
     }
@@ -262,6 +270,7 @@ impl Global for HostList {}
 /// when they changed.
 pub fn refresh(cx: &mut App) {
     crate::tailnet::refresh(cx);
+    crate::wsl::refresh(cx);
     let list = cx.default_global::<HostList>();
     if list.reading {
         return;
@@ -350,7 +359,7 @@ pub fn open(cx: &mut App, req: OpenRequest) {
     let fresh = matches!(req.attach, AttachMode::New | AttachMode::Join(None));
     let plain = match &req.host {
         HostRef::Ssh(host) => fresh && cx.global::<AppSettings>().client.ssh.plain(host),
-        HostRef::Local | HostRef::Tailnet { .. } => false,
+        HostRef::Local | HostRef::Tailnet { .. } | HostRef::Wsl(_) => false,
     };
     log::info!("opening a session on {}{}", req.host.label(), if plain { " (plain SSH)" } else { "" });
     let plan = ConnectPlan {
@@ -361,8 +370,33 @@ pub fn open(cx: &mut App, req: OpenRequest) {
         conn: req.conn,
         join: None,
         active_tab: None,
+        run: None,
     };
-    let window = cx.try_global::<LastWorkspace>().map(|w| w.0).filter(|_| req.place == OpenIn::Tab);
+    open_plan(cx, plan, req.place);
+}
+
+/// Run `argv` (Command Prompt, Windows PowerShell) in a new session of this
+/// computer's goattyd, in a tab of the last active terminal window
+/// (`place`) or a new window.
+pub fn open_command(cx: &mut App, argv: Vec<String>, place: OpenIn) {
+    log::info!("opening {argv:?} on this computer");
+    let plan = ConnectPlan {
+        endpoint: Endpoint::Local,
+        mode: AttachMode::New,
+        initial_links: Vec::new(),
+        plain: false,
+        conn: None,
+        join: None,
+        active_tab: None,
+        run: Some(argv),
+    };
+    open_plan(cx, plan, place);
+}
+
+/// Show `plan`'s connect screen in a tab of the last active terminal
+/// window (`place == OpenIn::Tab`), else in a new window.
+fn open_plan(cx: &mut App, plan: ConnectPlan, place: OpenIn) {
+    let window = cx.try_global::<LastWorkspace>().map(|w| w.0).filter(|_| place == OpenIn::Tab);
     cx.defer(move |cx| {
         if let Some(handle) = window {
             let opened = handle.update(cx, |root, window, cx| {

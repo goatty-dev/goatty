@@ -244,7 +244,8 @@ goatty connects to a `goattyd` on another machine as easily as to the local one.
 
 - **SSH**: `goatty --ssh myserver`, or pick a host from `~/.ssh/config` with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>. goatty uses your own `ssh`, so keys, the agent, `ProxyJump` and `known_hosts` all work. If the server has no `goattyd`, goatty offers to install one (static Linux builds are bundled, nothing needs root). Password and passphrase prompts appear in the window.
 - **Tailscale**: pair a machine on your tailnet once and open it without SSH. On a headless server run `goattyd net pair` and paste the code into goatty, or pair a host you can already reach over SSH in one click. goatty uses the Tailscale you installed and never binds a network socket of its own. See [docs/tailnet.md](docs/tailnet.md).
-- **Anything else**: `goatty --via 'docker exec -i box goattyd proxy'` reaches a daemon behind any command, such as a container or WSL.
+- **WSL** (Windows): every WSL distribution is a host in the new-tab menu and the palette (or `goatty --wsl Ubuntu`). goatty installs `goattyd` in the distribution after asking and keeps the distribution running while it has sessions, so they survive closing the window. Command Prompt and Windows PowerShell are in the new-tab menu too.
+- **Anything else**: `goatty --via 'docker exec -i box goattyd proxy'` reaches a daemon behind any command, such as a container.
 - **Bad links**: compressed history, local echo prediction and automatic reconnects. The title shows *(reconnecting…)* while the link is down, and nothing is lost.
 - **The same shell everywhere**: your prompt, aliases, snippets and plugins can follow you to every host, with per-host overrides where you need them.
 

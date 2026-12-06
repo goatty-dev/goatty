@@ -151,20 +151,25 @@ pub const MACOS_CANDIDATES: [&str; 3] =
 /// ([`MACOS_CANDIDATES`]). Plain POSIX sh, since the user's login shell may
 /// be fish.
 pub(crate) fn proxy_script(remote_daemon: Option<&str>) -> String {
-    let candidates = match remote_daemon {
-        Some(p) => sh_quote(p),
-        None => format!(
-            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\" {}",
-            binary_name(),
-            MACOS_CANDIDATES.join(" ")
-        ),
-    };
+    let candidates = daemon_candidates(remote_daemon);
     format!(
         "p=\"$(uname -s) $(uname -m)\"; \
          for d in {candidates}; do if command -v \"$d\" >/dev/null 2>&1; then echo \"{MARKER} $p $d\" >&2; exec \"$d\" proxy; fi; done; \
          echo \"{MARKER} $p -\" >&2; \
          echo 'goatty: goattyd not found on remote host (install it or pass --remote-daemon PATH)' >&2; exit 127"
     )
+}
+
+/// The goattyds [`proxy_script`] tries, in order, as sh words.
+pub(crate) fn daemon_candidates(remote_daemon: Option<&str>) -> String {
+    match remote_daemon {
+        Some(p) => sh_quote(p),
+        None => format!(
+            "\"$HOME/{BIN_DIR}/{}\" \"$HOME/{BIN_DIR}/goattyd\" goattyd \"$HOME/.local/bin/goattyd\" \"$HOME/.cargo/bin/goattyd\" {}",
+            binary_name(),
+            MACOS_CANDIDATES.join(" ")
+        ),
+    }
 }
 
 /// A host's OS and CPU as `uname -s` / `uname -m` print them.
@@ -516,9 +521,10 @@ pub(crate) fn diagnose(target: &SshTarget, err: anyhow::Error, stderr: &[String]
         return diagnose_windows(target, err, stderr, exit, interactive);
     }
     // sh is Git Bash's, or no sh at all: ask the Windows way. A host that
-    // doesn't answer that either keeps the original error.
+    // doesn't answer that either keeps the original error. (A WSL
+    // distribution is Linux, and runs every command with its own sh.)
     let sure = probe.as_ref().is_some_and(|p| p.platform.is_windows());
-    if sure || (probe.is_none() && remote_command_failed(exit)) {
+    if target.via == crate::transport::Via::Ssh && (sure || (probe.is_none() && remote_command_failed(exit))) {
         match probe_windows(target, interactive) {
             Ok(found) => {
                 log::info!("{host} runs Windows ({})", found.platform.arch);

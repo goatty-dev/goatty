@@ -44,6 +44,7 @@ mod update;
 mod welcome;
 mod window_effects;
 mod workspace;
+mod wsl;
 
 use anyhow::Result;
 use clap::Parser;
@@ -292,7 +293,16 @@ fn main() -> Result<()> {
                 _ => false,
             };
             log::info!("backend: goattyd via {}", endpoint.label());
-            Initial::Connect(ConnectPlan { endpoint, mode, initial_links: Vec::new(), plain, conn: None, join: None, active_tab: None })
+            Initial::Connect(ConnectPlan {
+                endpoint,
+                mode,
+                initial_links: Vec::new(),
+                plain,
+                conn: None,
+                join: None,
+                active_tab: None,
+                run: None,
+            })
         }
     };
     app::run(initial, Vec::new(), initial_links, Some((settings_path, loaded_settings)));

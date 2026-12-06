@@ -6,6 +6,7 @@
 //!
 //! * `ssh host` — reuses `~/.ssh/config`, agent, keys, ProxyJump,
 //!   ControlMaster, known_hosts and Tailscale SSH, with no SSH code in goatty,
+//! * `wsl.exe -d <distro>` for this computer's WSL distributions ([`crate::wsl`]),
 //! * `docker exec -i box`, `kubectl exec -i pod --`, `distrobox enter`, …,
 //! * the local proxy itself (used by tests to cover the remote path end to end).
 //!
@@ -33,6 +34,9 @@ pub enum Endpoint {
     Local,
     /// goattyd on another host, through the system's `ssh`.
     Ssh(SshTarget),
+    /// goattyd in a WSL distribution of this Windows computer, through
+    /// `wsl.exe` ([`SshTarget::wsl`], [`crate::wsl`]).
+    Wsl(SshTarget),
     /// `program args…` speaks the protocol on its stdio (normally it ends in
     /// `goattyd proxy`).
     Command { label: String, program: String, args: Vec<String> },
@@ -54,11 +58,25 @@ pub struct TailnetTarget {
     pub tailscale: goatty_net::tailscale::Tailscale,
 }
 
-/// A host reached with the system's OpenSSH client.
+/// How an [`SshTarget`]'s commands reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Via {
+    /// The system's OpenSSH client: `ssh … host <command>`.
+    #[default]
+    Ssh,
+    /// `wsl.exe -d <distro> … sh -c <command>`: a WSL distribution of this
+    /// computer ([`crate::wsl`]).
+    Wsl,
+}
+
+/// A host goatty runs commands on through a program: the system's OpenSSH
+/// client, or `wsl.exe` for a WSL distribution ([`Via`]). Finding,
+/// installing and restarting goattyd there ([`crate::remote`]) work the
+/// same way for both.
 #[derive(Debug, Clone)]
 pub struct SshTarget {
     /// Anything ssh accepts: `user@host`, an alias from `~/.ssh/config`, a
-    /// Tailscale MagicDNS name.
+    /// Tailscale MagicDNS name. For WSL: the distribution's name.
     pub host: String,
     /// goattyd's path on the host, instead of searching for it.
     pub remote_daemon: Option<String>,
@@ -73,6 +91,8 @@ pub struct SshTarget {
     /// Windows way ([`remote`]). Learned on the first connect and shared by
     /// clones, so reconnects go straight there.
     pub windows: Arc<std::sync::atomic::AtomicBool>,
+    /// How commands reach the host.
+    pub via: Via,
 }
 
 /// The OpenSSH client to run: `ssh` from `PATH`. On Windows, when it isn't
@@ -94,7 +114,17 @@ pub fn ssh_program() -> String {
 
 impl SshTarget {
     pub fn new(host: &str) -> Self {
-        Self { host: host.into(), remote_daemon: None, askpass: None, program: ssh_program(), windows: Arc::default() }
+        Self { host: host.into(), remote_daemon: None, askpass: None, program: ssh_program(), windows: Arc::default(), via: Via::Ssh }
+    }
+
+    /// The WSL distribution `distro` of this computer.
+    pub fn wsl(distro: &str) -> Self {
+        Self { program: crate::wsl::program(), via: Via::Wsl, ..Self::new(distro) }
+    }
+
+    /// A WSL distribution rather than an SSH host.
+    pub fn is_wsl(&self) -> bool {
+        self.via == Via::Wsl
     }
 
     /// Whether the host is known to run Windows.
@@ -117,7 +147,13 @@ impl SshTarget {
     /// Like [`Self::command`]. Not `interactive`: `BatchMode=yes`, so ssh
     /// fails instead of asking for a password or passphrase (automatic
     /// reconnects must not pop up a prompt on every attempt).
+    ///
+    /// For a WSL distribution: `wsl.exe -d <distro> --cd ~ --exec sh -c
+    /// <remote>` ([`crate::wsl`]); `interactive` doesn't matter there.
     pub fn command_with(&self, remote: &str, interactive: bool) -> Command {
+        if self.is_wsl() {
+            return crate::wsl::command(self, remote);
+        }
         let mut c = Command::new(&self.program);
         if !interactive {
             c.args(["-o", "BatchMode=yes"]);
@@ -180,6 +216,20 @@ impl Endpoint {
         Endpoint::Ssh(SshTarget { remote_daemon: remote_daemon.map(String::from), ..SshTarget::new(host) })
     }
 
+    /// goattyd in the WSL distribution `distro`.
+    pub fn wsl(distro: &str, remote_daemon: Option<&str>) -> Self {
+        Endpoint::Wsl(SshTarget { remote_daemon: remote_daemon.map(String::from), ..SshTarget::wsl(distro) })
+    }
+
+    /// The host behind an SSH or WSL endpoint, which goatty can install
+    /// goattyd on and restart it ([`crate::remote`]).
+    pub fn remote_target(&self) -> Option<&SshTarget> {
+        match self {
+            Endpoint::Ssh(t) | Endpoint::Wsl(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// An arbitrary command line, run by `sh -c`, so quoting, variables and
     /// pipes work as in a shell. Labelled by its first word.
     ///
@@ -204,7 +254,7 @@ impl Endpoint {
     pub fn label(&self) -> &str {
         match self {
             Endpoint::Local => "local",
-            Endpoint::Ssh(t) => &t.host,
+            Endpoint::Ssh(t) | Endpoint::Wsl(t) => &t.host,
             Endpoint::Command { label, .. } => label,
             Endpoint::Tailnet(t) => &t.name,
         }
@@ -219,6 +269,10 @@ impl Endpoint {
             Endpoint::Ssh(t) => {
                 let daemon = t.remote_daemon.as_deref().unwrap_or("");
                 format!("ssh:{}:{}:{}:{}:{}:{}", t.program.len(), t.program, t.host.len(), t.host, daemon.len(), daemon)
+            }
+            Endpoint::Wsl(t) => {
+                let daemon = t.remote_daemon.as_deref().unwrap_or("");
+                format!("wsl:{}:{}:{}:{}", t.host.len(), t.host, daemon.len(), daemon)
             }
             Endpoint::Command { program, args, .. } => {
                 let mut key = format!("cmd:{}:{}:{}", program.len(), program, args.len());
@@ -257,6 +311,11 @@ impl Endpoint {
                     format!("sh -c {}", sh_quote(&remote::proxy_script(t.remote_daemon.as_deref())))
                 };
                 spawn_stdio(t.command_with(&remote, interactive), &t.host)
+            }
+            Endpoint::Wsl(t) => {
+                crate::wsl::keep(t, Duration::from_secs(20));
+                // Already run by sh there: no login shell to get past.
+                spawn_stdio(t.command_with(&remote::proxy_script(t.remote_daemon.as_deref()), interactive), &t.host)
             }
             Endpoint::Command { program, args, label } => {
                 let mut c = Command::new(program);

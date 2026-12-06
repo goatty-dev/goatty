@@ -35,7 +35,7 @@ Rules:
 - **`goatty-plugin` knows the format, not the host.** Manifests, settings schema, templates, permissions, zsh rendering, the signed index and the JSON API live there with no knowledge of `Dirs`; `goatty-shell::plugins` decides where things go. The `goatty-plugin` CLI depends on nothing else in the workspace, so registry CI builds it quickly. See [`plugins.md`](plugins.md).
 - **Settings come from `goatty-config`.** Don't read `GOATTY_*` variables elsewhere (the exceptions: `GOATTY_SOCKET` in `goatty_proto::socket_path`; `GOATTY_ASKPASS` in `goatty_client::askpass`).
 - **The tailnet** (#15, [`tailnet.md`](tailnet.md)): `goatty-net` knows Tailscale's CLI, the device key, pairing and the gateway handshake. It knows nothing of the daemon or `Dirs`: callers pass `goatty_net::Paths`. goattyd owns one `Host` (`goatty-daemon/src/net.rs`); `goatty_client::tailnet` connects, discovers and pairs. goatty only uses the user's installed Tailscale through its public CLI, and changes only its own Serve route.
-- **Remote hosts** (`goatty-client`): `transport` (ssh endpoints), `remote` (the connect script, its `goatty-remote:` probe line, `RemoteProblem`, install/stop over ssh), `askpass`, `service` (systemd, launchd and Windows service units), `ssh_config`, and `local` (the same for this computer's goattyd: outdated detection, restart, stop). The app turns `RemoteProblem` and `LocalProblem` into questions in `connect.rs`. See [`remote-architecture.md`](remote-architecture.md) §5a/§5b.
+- **Remote hosts** (`goatty-client`): `transport` (ssh and WSL endpoints), `remote` (the connect script, its `goatty-remote:` probe line, `RemoteProblem`, install/stop over ssh or `wsl.exe`), `wsl` (this computer's WSL distributions, and the keeper that holds one running while goattyd serves in it, #452), `askpass`, `service` (systemd, launchd and Windows service units), `ssh_config`, and `local` (the same for this computer's goattyd: outdated detection, restart, stop). The app turns `RemoteProblem` and `LocalProblem` into questions in `connect.rs`. See [`remote-architecture.md`](remote-architecture.md) §5a/§5b.
 
 ## Daemon (`crates/goatty-daemon`)
 
@@ -49,6 +49,7 @@ Rules:
 | `session` | PTY + authoritative `Terminal` + subscribers with flow control, the output pump |
 | `writer`, `flow` | the per-connection writer with per-session lanes, and the adaptive flow-control window |
 | `proxy` | `goattyd proxy`: stdio ⇄ socket relay for remote transports |
+| `wsl` | `goattyd wsl-keep`: keeps a WSL distribution running while the daemon serves (#452) |
 | `net`, `net_cmd` | this host on the tailnet; `goattyd net …` |
 | `settings`, `files` | host settings, shell and plugin requests (through `goatty_shell::HostService`), remote file access |
 | `main.rs` | the clap CLI; control commands go through `goatty_client::Control` |
@@ -71,7 +72,7 @@ Design and startup sequence: [`managed-zsh.md`](managed-zsh.md). The zsh behavio
 | `workspace/` | a window's root view: tabs of split panes, each tab on its own host. `mod.rs` behaviour, `layout.rs` split trees (pure), `arrange.rs` swap/rotate/move, `tab_bar.rs`, `sidebar.rs`, `groups.rs` (tabs grouped by host), `menu.rs` (context menus), `chrome.rs` (title bar and frame when goatty draws them, also for the settings and welcome windows: `Chromed`, `secondary_window`), `notices.rs` (agent and program notifications), `gestures.rs`, `icons.rs`, and the workspace sync below: `sync.rs`, `saved.rs`, `reopen.rs`, `switcher.rs` |
 | `terminal/` | `TerminalView` (input → terminal, actions, emits `TerminalEvent`), the grid `Element`, per-cell glyph cache, box drawing, key translation (pure), links |
 | `session.rs` | a pane's data: local PTY or goattyd session → mirror `Terminal`; shared by the windows of this process; `Spawner` for new panes |
-| `connect.rs`, `hosts.rs`, `tailnet.rs`, `askpass.rs` | connecting off the UI thread, the host list and connection pool, tailnet hosts and pairing, goatty as ssh's askpass |
+| `connect.rs`, `hosts.rs`, `tailnet.rs`, `wsl.rs`, `askpass.rs` | connecting off the UI thread, the host list and connection pool, tailnet hosts and pairing, WSL distributions and Windows' own shells as new tabs, goatty as ssh's askpass |
 | `command_palette/` | the palette: fuzzy ranking, the registry, input mode for questions (`Ask`), host and session scopes |
 | `settings_window/` | the settings window. One file per page, shared widgets in `kit.rs`, and the index of every setting in `search.rs` |
 | `output_view/` | the output viewer over a pane (all output, or one command's), with its own search and layout |
@@ -125,6 +126,7 @@ View tree: `Workspace` → tab bar (or, vertical, the sidebar beside the panes c
 | Something a session carries over a restart | `goatty-daemon/src/restore.rs`: a field in `SavedSession`/`State` (new fields need `#[serde(default)]`; a change older builds can't read bumps `STATE_VERSION`) |
 | A palette command that asks for input | build a `command_palette::Ask` in a `Command::handler` and call `command_palette::ask`. Plugins: `[[command]]` (`goatty-plugin/src/commands.rs`) |
 | Host list, switcher | `hosts.rs`, `command_palette` (`Scope::Hosts`/`Sessions`), `settings_window/hosts.rs`, `SshSettings` in `goatty-config`, `goatty-client/src/ssh_config.rs` |
+| WSL distributions, Windows shells in the new-tab menu | client side (list, `wsl.exe` commands, the keeper): `goatty-client/src/wsl.rs`; in the distribution: `goatty-daemon/src/wsl.rs`; the GUI: `wsl.rs`, `workspace/menu.rs` (`open_new_tab_menu`). See `remote-architecture.md` §5 |
 | Snippets and expansions | format and rendering: `goatty-plugin/src/snippets.rs` (expansions: `snippets/expansion.rs`); on a host: `goatty-shell/src/snippets.rs`, `expansions.rs` (the table, rendering), `zsh/expand.zsh`, `pwsh/expand.ps1`; CLI: `snippet_cmd.rs`, `expansion_cmd.rs`; GUI: `snippets/`, `settings_window/snippets.rs`, `settings_window/expansions.rs`. See [`snippets.md`](snippets.md) |
 | A plugin feature (manifest field) | `goatty-plugin/src/manifest.rs` (+ validation, permissions if it can run code), `goatty-plugin/src/zsh.rs`, document it in `docs/plugins.md` and the template repo |
 | A plugin operation (GUI/CLI) | `goatty_plugin::api::Request`/`Reply` (no protocol bump), `HostService::plugin_request`, `settings_window/plugins.rs` |

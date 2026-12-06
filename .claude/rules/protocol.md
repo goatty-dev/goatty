@@ -24,7 +24,8 @@ paths:
 - Workspaces (v17, `docs/workspaces.md`): the layout JSON is the client's, opaque to the daemon. Saves are revisioned (a stale `base` gets `Conflict` with the newest layout, never a silent overwrite). `LayoutChanged` goes to the other windows showing a workspace (per connection, `by` names the saver), `WorkspacesChanged` to every connection that listed or joined. A save doesn't make the saver show the workspace; only `JoinWorkspace`/`CreateWorkspace` do. Don't call `Daemon::announce` while holding the `workspaces` lock (it takes it again).
 - Don't use `std::io::copy` between pipes and Unix sockets. On Linux it uses `splice()`, which stalled the proxy. Use plain read/write loops, and write binary data to stdout through the raw fd.
 - Remote hosts:
-  - goattyd is the default and plain SSH the only fallback. Don't add a third mode.
+  - goattyd is the default and plain SSH the only fallback (plain WSL is the same thing for a WSL distribution). Don't add a third mode.
+  - A WSL distribution is a host like an SSH one (`SshTarget` with `Via::Wsl`): go through `SshTarget::command`, never `ssh` directly, so both work. Its goattyd lives only while `goattyd wsl-keep` holds the distribution (`goatty_client::wsl`).
   - Change nothing on a host outside `~/.local/share/goatty` (on a Windows host `AppData\Local\goatty` in the user's profile), and install only after the user agreed.
   - Never restart a daemon in a way that ends its sessions (`stop`, or a daemon older than protocol v10) without telling the user. A `Restart` keeps them.
 - The tailnet (`goatty-net`, `docs/tailnet.md`):

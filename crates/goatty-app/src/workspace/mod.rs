@@ -462,7 +462,7 @@ impl PrestartedWindow {
         match initial {
             Initial::Ready { .. } => None,
             Initial::Connect(plan) => {
-                if plan.plain || plan.conn.is_some() {
+                if plan.plain || plan.conn.is_some() || plan.run.is_some() {
                     return None;
                 }
                 let reopen_key = reopen::new_key();
@@ -738,6 +738,7 @@ impl Workspace {
                 conn: None,
                 join: None,
                 active_tab: h.active_tab,
+                run: None,
             };
             let before_len = self.tabs.len();
             let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
@@ -983,16 +984,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<u64> {
-        if !plan.plain
+        let local_program = plan.plain || plan.run.is_some();
+        if !local_program
             && let Some(live) = crate::hosts::pool::live(&plan.endpoint)
             && let Some(i) = self.shown_index(&live)
         {
             self.open_on_shown(i, plan.mode, window, cx);
             return None;
         }
-        // Plain SSH runs in this computer's goattyd: it joins a workspace
-        // there only when the window shows none yet.
-        if plan.plain && crate::hosts::pool::live(&goatty_client::Endpoint::Local).is_some_and(|l| self.shown_index(&l).is_some()) {
+        // Plain SSH and programs (`ConnectPlan::run`) run in this computer's
+        // goattyd: they join a workspace there only when the window shows
+        // none yet.
+        if local_program && crate::hosts::pool::live(&goatty_client::Endpoint::Local).is_some_and(|l| self.shown_index(&l).is_some()) {
             plan.join = None;
         } else if plan.join.is_none() {
             plan.join = Some(self.join.clone());
@@ -1845,6 +1848,7 @@ impl Workspace {
                 conn: Some(conn),
                 join: None,
                 active_tab: None,
+                run: None,
             };
             let at = (self.active + 1).min(self.tabs.len());
             self.open_connect_tab_at(plan, at, window, cx);
@@ -2112,6 +2116,7 @@ impl Workspace {
                         conn: Some(conn),
                         join: None,
                         active_tab: None,
+                        run: None,
                     };
                     self.open_connect_tab(plan, window, cx);
                 }
@@ -2696,6 +2701,7 @@ impl Workspace {
                                 conn: Some(conn),
                                 join: None,
                                 active_tab: None,
+                                run: None,
                             };
                             this.open_connect_tab(plan, window, cx);
                         }
@@ -2737,6 +2743,7 @@ impl Workspace {
                 conn: Some(sh.conn.clone()),
                 join: None,
                 active_tab: self.active_tab().map(|t| t.id),
+                run: None,
             };
             cx.defer(move |cx| crate::app::open_terminal_window(cx, Initial::Connect(plan), Vec::new()));
             return;
@@ -2757,6 +2764,7 @@ impl Workspace {
                 conn: None,
                 join: None,
                 active_tab: None,
+                run: None,
             };
             cx.defer(move |cx| crate::app::open_terminal_window(cx, Initial::Connect(plan), Vec::new()));
             return;
@@ -2810,6 +2818,23 @@ impl Workspace {
             conn: None,
             join: None,
             active_tab: None,
+            run: None,
+        };
+        self.open_connect_tab(plan, window, cx);
+    }
+
+    /// A new tab on this computer running `argv` instead of a shell (Command
+    /// Prompt, Windows PowerShell): a session of this computer's goattyd.
+    pub fn new_program_tab(&mut self, argv: Vec<String>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let plan = ConnectPlan {
+            endpoint: goatty_client::Endpoint::Local,
+            mode: AttachMode::New,
+            initial_links: Vec::new(),
+            plain: false,
+            conn: None,
+            join: None,
+            active_tab: None,
+            run: Some(argv),
         };
         self.open_connect_tab(plan, window, cx);
     }
@@ -4329,6 +4354,7 @@ fn host_ref_of(spawner: &Spawner) -> Option<HostRef> {
         Spawner::Daemon(conn) => match conn.endpoint() {
             goatty_client::Endpoint::Local => Some(HostRef::Local),
             goatty_client::Endpoint::Ssh(t) => Some(HostRef::Ssh(t.host.clone())),
+            goatty_client::Endpoint::Wsl(t) => Some(HostRef::Wsl(t.host.clone())),
             goatty_client::Endpoint::Tailnet(t) => Some(HostRef::Tailnet { dns: t.dns.clone(), name: t.name.clone() }),
             goatty_client::Endpoint::Command { .. } => None,
         },

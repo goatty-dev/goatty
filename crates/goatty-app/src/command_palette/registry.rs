@@ -687,6 +687,24 @@ pub fn builtins() -> Vec<Command> {
         ]),
         Command::handler("app.quit", "goatty", "Quit", |_, cx| cx.quit()).keywords(&["exit", "close"]),
     ]
+    .into_iter()
+    .chain(windows_shells())
+    .collect()
+}
+
+/// Windows: a new tab with Command Prompt or Windows PowerShell (#452).
+fn windows_shells() -> Vec<Command> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    crate::wsl::SHELLS
+        .iter()
+        .map(|shell| {
+            let program = shell.program;
+            Command::handler(shell.id, "Tabs", &format!("New {} tab", shell.label), move |_, cx| crate::wsl::open_shell(cx, program))
+                .keywords(shell.keywords)
+        })
+        .collect()
 }
 
 /// "View: Set the text size…": ask for a size and save it in the settings.
