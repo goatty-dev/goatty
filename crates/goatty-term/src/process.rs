@@ -5,8 +5,9 @@
 //! On Unix, the foreground process group comes from the PTY (`tcgetpgrp`), the
 //! name and arguments from `/proc` on Linux, libproc and `KERN_PROCARGS2` on
 //! macOS, and `sysctl(kern.proc…)` on FreeBSD, NetBSD, OpenBSD and DragonFly
-//! (one module per platform under `process/`). On Windows, we walk the
-//! session shell's Win32 process tree (`CreateToolhelp32Snapshot` +
+//! (one module per platform under `process/`). On Windows, which has no
+//! foreground process group, we follow the session shell's newest child in
+//! its Win32 process tree (`CreateToolhelp32Snapshot` +
 //! `QueryFullProcessImageNameW` + `NtQueryInformationProcess` with
 //! `ProcessCommandLineInformation` for coding agents under `node`/`python`)
 //! and strip `.exe`.
@@ -352,6 +353,50 @@ fn split_windows_cmdline(cmd: &str) -> Vec<String> {
     out
 }
 
+/// Console hosts ConPTY starts next to the shell; never the foreground.
+#[cfg(any(windows, test))]
+fn is_console_helper(exe_name: &str) -> bool {
+    let name = strip_exe_suffix(exe_name);
+    name.eq_ignore_ascii_case("conhost") || name.eq_ignore_ascii_case("openconsole")
+}
+
+/// Shells and `cmd /c` wrappers (npm's `.cmd` shims): with a single child,
+/// that child is what runs in the foreground, as with a nested shell on Unix.
+#[cfg(any(windows, test))]
+fn is_shell_or_shim(exe_name: &str) -> bool {
+    let name = strip_exe_suffix(exe_name).to_ascii_lowercase();
+    matches!(name.as_str(), "cmd" | "pwsh" | "powershell" | "bash" | "sh" | "zsh" | "fish" | "nu")
+}
+
+/// Windows has no foreground process group, so pick what Unix's
+/// `tcgetpgrp` would roughly give: the shell's newest child (by creation
+/// time, then PID), followed down through shells and `cmd` wrappers that
+/// have exactly one child. A program's own children (opencode's `git`, an
+/// editor's language servers) never count, so the tab keeps the program's
+/// name and icon. `children` maps a PID to its `(pid, exe name)` children.
+#[cfg(any(windows, test))]
+fn pick_foreground(shell_pid: u32, children: &std::collections::HashMap<u32, Vec<(u32, String)>>, created: impl Fn(u32) -> u64) -> u32 {
+    let kids = |pid: u32| -> Vec<&(u32, String)> {
+        children.get(&pid).map(|k| k.iter().filter(|(_, name)| !is_console_helper(name)).collect()).unwrap_or_default()
+    };
+    let Some((mut cur, mut name)) =
+        kids(shell_pid).into_iter().max_by_key(|(pid, _)| (created(*pid), *pid)).map(|(pid, name)| (*pid, name.as_str()))
+    else {
+        return shell_pid;
+    };
+    // Bounded so a PID-reuse cycle in the snapshot can't loop forever.
+    for _ in 0..8 {
+        if !is_shell_or_shim(name) {
+            break;
+        }
+        match kids(cur).as_slice() {
+            [(pid, n)] => (cur, name) = (*pid, n.as_str()),
+            _ => break,
+        }
+    }
+    cur
+}
+
 #[cfg(windows)]
 mod windows_impl {
     use std::collections::HashMap;
@@ -382,10 +427,6 @@ mod windows_impl {
         }
     }
 
-    fn is_console_helper(exe_name: &str) -> bool {
-        exe_name.eq_ignore_ascii_case("conhost.exe") || exe_name.eq_ignore_ascii_case("openconsole.exe")
-    }
-
     fn process_creation_time(pid: u32) -> u64 {
         // SAFETY: plain Win32 call; handle is checked and closed.
         let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
@@ -405,8 +446,9 @@ mod windows_impl {
         (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
     }
 
-    /// Walk the Win32 process tree rooted at `shell_pid` and return the most
-    /// likely active foreground descendant (or `shell_pid` itself when idle).
+    /// Walk the Win32 process tree rooted at `shell_pid` and return the
+    /// program running in its foreground (see [`super::pick_foreground`]),
+    /// or `shell_pid` itself when idle.
     pub(crate) fn foreground_pid(shell_pid: u32) -> Option<u32> {
         // SAFETY: plain Win32 snapshot call; returned handle is validated before use.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -443,34 +485,7 @@ mod windows_impl {
             return None;
         }
 
-        // BFS from `shell_pid` to find the deepest non-helper descendant; break
-        // ties by latest process creation time, then highest PID.
-        let mut best: Option<(usize, u64, u32)> = None;
-        let mut queue = std::collections::VecDeque::new();
-        let mut visited = std::collections::HashSet::new();
-        visited.insert(shell_pid);
-        queue.push_back((shell_pid, 0usize));
-
-        while let Some((cur, depth)) = queue.pop_front() {
-            if let Some(kids) = children.get(&cur) {
-                for (kid_pid, kid_name) in kids {
-                    if !visited.insert(*kid_pid) {
-                        continue;
-                    }
-                    if is_console_helper(kid_name) {
-                        continue;
-                    }
-                    let next_depth = depth + 1;
-                    let key = (next_depth, process_creation_time(*kid_pid), *kid_pid);
-                    if best.is_none_or(|b| key > b) {
-                        best = Some(key);
-                    }
-                    queue.push_back((*kid_pid, next_depth));
-                }
-            }
-        }
-
-        Some(best.map_or(shell_pid, |(_, _, pid)| pid))
+        Some(super::pick_foreground(shell_pid, &children, process_creation_time))
     }
 
     fn query_image_path(handle: HANDLE) -> Option<String> {
@@ -782,6 +797,58 @@ mod tests {
             display_name_windows(r"C:\Program Files\nodejs\node.exe", Some(r#"node.exe C:\Users\me\app\server.js"#)).as_deref(),
             Some("node")
         );
+    }
+
+    #[test]
+    fn windows_foreground_is_the_shells_program_not_its_helpers() {
+        use std::collections::HashMap;
+        let tree = |edges: &[(u32, u32, &str)]| {
+            let mut m: HashMap<u32, Vec<(u32, String)>> = HashMap::new();
+            for &(parent, pid, name) in edges {
+                m.entry(parent).or_default().push((pid, name.to_string()));
+            }
+            m
+        };
+        // Creation time grows with the PID.
+        let created = |pid: u32| u64::from(pid);
+
+        // Idle shell next to its console host.
+        assert_eq!(pick_foreground(1, &tree(&[(1, 2, "conhost.exe")]), created), 1);
+        assert_eq!(pick_foreground(1, &tree(&[]), created), 1);
+
+        // opencode (node shim → native binary) runs git, rg and a language
+        // server: the tab stays on the shim, which names the agent (#459).
+        let opencode = tree(&[
+            (1, 2, "conhost.exe"),
+            (1, 10, "node.exe"),
+            (10, 11, "opencode.exe"),
+            (11, 20, "git.exe"),
+            (11, 21, "rg.exe"),
+            (21, 22, "conhost.exe"),
+        ]);
+        assert_eq!(pick_foreground(1, &opencode, created), 10);
+
+        // nvim's language servers don't take over either.
+        let nvim = tree(&[(1, 10, "nvim.exe"), (10, 11, "rust-analyzer.exe"), (11, 12, "rust-analyzer-proc-macro-srv.exe")]);
+        assert_eq!(pick_foreground(1, &nvim, created), 10);
+
+        // `cmd /c` wrappers and nested shells are followed to their one child.
+        let shim = tree(&[(1, 10, "cmd.exe"), (10, 11, "conhost.exe"), (10, 12, "lazygit.exe"), (12, 13, "git.exe")]);
+        assert_eq!(pick_foreground(1, &shim, created), 12);
+        let nested = tree(&[(1, 10, "pwsh.exe"), (10, 11, "htop.exe")]);
+        assert_eq!(pick_foreground(1, &nested, created), 11);
+        // …but a shell running several things is what's in front.
+        let busy = tree(&[(1, 10, "cmd.exe"), (10, 11, "make.exe"), (10, 12, "cc.exe")]);
+        assert_eq!(pick_foreground(1, &busy, created), 10);
+
+        // Among the shell's own children the newest wins.
+        let two = tree(&[(1, 10, "old.exe"), (1, 11, "new.exe")]);
+        assert_eq!(pick_foreground(1, &two, created), 11);
+        assert_eq!(pick_foreground(1, &two, |pid| u64::from(100 - pid)), 10);
+
+        // A cycle from PID reuse ends.
+        let cycle = tree(&[(1, 10, "cmd.exe"), (10, 11, "cmd.exe"), (11, 10, "cmd.exe")]);
+        let _ = pick_foreground(1, &cycle, created);
     }
 
     #[cfg(windows)]
