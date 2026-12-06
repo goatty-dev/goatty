@@ -46,6 +46,21 @@ if ($_goatty_psrl) {
     # hundred folders takes ~150 ms to probe name by name from script).
     $global:_goatty_hl_lists = @{}
 
+    # Stop a list still being built when the shell exits: in Windows
+    # PowerShell its runspace keeps the process alive until it finishes, so
+    # `exit` or Ctrl+D right after the first keys hung for seconds (#447).
+    # -SupportEvent keeps the subscription out of Get-Job and Get-EventSubscriber.
+    try {
+        Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -SupportEvent -Action {
+            foreach ($l in @($global:_goatty_hl_lists.Values)) {
+                if ($l.ps) {
+                    try { $l.ps.Stop() } catch {}
+                    try { $l.ps.Dispose() } catch {}
+                }
+            }
+        } | Out-Null
+    } catch {}
+
     # `$script` returns one HashSet, built over there so taking it costs nothing.
     function global:_goatty_hl_start {
         param([string]$which, [scriptblock]$script, [object[]]$argv)
