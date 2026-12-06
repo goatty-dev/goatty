@@ -35,6 +35,8 @@ mod shell_setup;
 mod shell_sync;
 mod smoke;
 mod snippets;
+#[cfg(windows)]
+mod start_menu;
 mod tailnet;
 mod terminal;
 mod toast;
@@ -158,6 +160,15 @@ fn main() -> Result<()> {
             }
             cli::Command::ApplySystemPath { plan, result, sha256 } => {
                 return goatty_shell::path_edit::run_elevated_plan(plan, result, sha256);
+            }
+            cli::Command::ShortcutId { lnk } => {
+                #[cfg(windows)]
+                return start_menu::set_id(lnk);
+                #[cfg(not(windows))]
+                {
+                    let _ = lnk;
+                    anyhow::bail!("shortcut-id is for goatty's Windows installer");
+                }
             }
         }
     } else if !cli.urls.is_empty() {
