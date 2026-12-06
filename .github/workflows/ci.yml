@@ -148,7 +148,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -s sh scripts/get-goatty.sh
+      - run: shellcheck -s sh scripts/get-goatty.sh scripts/gui-smoke.sh
       - run: shellcheck scripts/package-macos.sh scripts/version.sh
       - name: Install into a sandboxed HOME
         run: |

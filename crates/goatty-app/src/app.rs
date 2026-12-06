@@ -220,11 +220,13 @@ fn open_terminal_window_with(
         },
         |window, cx| {
             window.set_window_title("goatty");
+            crate::smoke::watch(window);
             cx.new(|cx| Workspace::new(initial, prestarted, show_welcome, window, cx))
         },
     );
     if let Err(e) = opened {
         log::error!("couldn't open the terminal window: {e:#}");
+        crate::smoke::window_failed(&e);
         // From the command line there's nothing else; from the palette the
         // other windows stay.
         if cx.windows().is_empty() {

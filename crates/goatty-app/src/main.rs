@@ -33,6 +33,7 @@ mod shared_sync;
 mod shell_path;
 mod shell_setup;
 mod shell_sync;
+mod smoke;
 mod snippets;
 mod tailnet;
 mod terminal;
@@ -83,6 +84,9 @@ fn main() -> Result<()> {
     // GUI if one is reachable, or fall through to start the GUI normally.
     let mut pending_urls: Vec<String> = Vec::new();
     if let Some(cmd) = cli.cmd.as_ref() {
+        if cli.smoke_test {
+            anyhow::bail!("--smoke-test only applies when opening a terminal window");
+        }
         if cli.plain {
             anyhow::bail!("--plain only applies when opening a terminal window");
         }
@@ -157,6 +161,9 @@ fn main() -> Result<()> {
     }
 
     let mut initial_links: Vec<links::Link> = Vec::new();
+    if cli.smoke_test && !pending_urls.is_empty() {
+        anyhow::bail!("--smoke-test doesn't open goatty:// links");
+    }
     if !pending_urls.is_empty() {
         // Validate every URL strictly before attempting handoff or launch.
         let parsed: Vec<(String, links::Link)> = pending_urls
@@ -195,6 +202,10 @@ fn main() -> Result<()> {
         env_logger::Env::default().default_filter_or("warn,goatty=info,goatty_client=info,goatty_term=info,rio_vt=error"),
     )
     .init();
+    // Before anything can fail on the way to the window.
+    if cli.smoke_test {
+        smoke::enable();
+    }
     let settings_path = goatty_config::client_file();
     let loaded_settings: goatty_config::Loaded<goatty_config::ClientSettings> =
         settings_path.as_deref().map(goatty_config::store::load).unwrap_or_default();
@@ -207,7 +218,11 @@ fn main() -> Result<()> {
     let endpoint = cli.endpoint()?;
     // Plain `goatty`: every window of the last run, with its tabs on every
     // host (#252). `--ssh`, `--new` and `--attach` ask for something else.
-    let mut reopen = if on_launch == OnLaunch::Reattach && mode == AttachMode::Join(None) && matches!(endpoint, Some(Endpoint::Local)) {
+    // The smoke test opens one new window of its own: it reopens no windows of
+    // the last run and hands nothing to a running goatty.
+    let mut reopen = if cli.smoke_test {
+        Vec::new()
+    } else if on_launch == OnLaunch::Reattach && mode == AttachMode::Join(None) && matches!(endpoint, Some(Endpoint::Local)) {
         workspace::reopen::take_for_launch()
     } else {
         if on_launch != OnLaunch::Reattach {
@@ -224,6 +239,7 @@ fn main() -> Result<()> {
             initial_links,
             Some((settings_path, loaded_settings)),
         );
+        smoke::finish();
         return Ok(());
     }
     // Single-instance window handoff: if another `goatty` GUI process is
@@ -231,6 +247,7 @@ fn main() -> Result<()> {
     // and display) and no env overrides or custom `--via` command apply, ask
     // it to open the new window directly (reusing its warm GPU/fonts/pool).
     if env_overrides.is_empty()
+        && !cli.smoke_test
         && let Some(ep) = endpoint.as_ref()
     {
         let plain = match ep {
@@ -272,6 +289,7 @@ fn main() -> Result<()> {
         }
     };
     app::run(initial, Vec::new(), initial_links, Some((settings_path, loaded_settings)));
+    smoke::finish();
     Ok(())
 }
 

@@ -222,6 +222,8 @@ jobs:
 
   # Install each package on a clean system: catches dependency names that
   # don't exist there and libraries the binaries need but don't declare.
+  # Then the GUI must draw its first window (scripts/gui-smoke.sh: Xvfb and
+  # mesa's software Vulkan driver, lavapipe).
   test-packages:
     name: install on ${{ matrix.image }}
     needs: linux
@@ -234,16 +236,25 @@ jobs:
         include:
           - image: ubuntu:22.04
             install: apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends ./goatty_*.deb
+            display: DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers
           - image: ubuntu:24.04
             install: apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends ./goatty_*.deb
+            display: DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers
           - image: debian:12
             install: apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends ./goatty_*.deb
+            display: DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers
           - image: fedora:latest
             install: dnf install -y --setopt=install_weak_deps=False ./goatty-*.rpm
+            display: dnf install -y --setopt=install_weak_deps=False xorg-x11-server-Xvfb mesa-vulkan-drivers
           - image: archlinux:latest
             # vulkan-swrast provides vulkan-driver without pulling in a GPU driver.
             install: pacman -Syu --noconfirm vulkan-swrast && pacman -U --noconfirm ./goatty-*.pkg.tar.zst
+            display: pacman -S --noconfirm xorg-server-xvfb
     steps:
+      # For scripts/gui-smoke.sh (without git in the image, it downloads the tree).
+      - uses: actions/checkout@v7
+        with:
+          path: src
       - uses: actions/download-artifact@v8
         with:
           name: packages
@@ -261,6 +272,10 @@ jobs:
           test -f /usr/share/applications/dev.goatty.goatty.desktop
           test -f /usr/share/icons/hicolor/scalable/apps/goatty.svg
           goatty completions zsh >/dev/null
+      - name: Xvfb and a software Vulkan driver
+        run: ${{ matrix.display }}
+      - name: The GUI draws its first window
+        run: sh src/scripts/gui-smoke.sh goatty
 
   # The AUR package goatty-bin (packaging/aur/PKGBUILD), built by makepkg
   # from this run's archive and installed on a clean Arch.
@@ -271,8 +286,9 @@ jobs:
     timeout-minutes: 15
     container: archlinux:latest
     steps:
-      # vulkan-swrast provides vulkan-driver without pulling in a GPU driver.
-      - run: pacman -Syu --noconfirm --needed base-devel git namcap vulkan-swrast
+      # vulkan-swrast provides vulkan-driver without pulling in a GPU driver;
+      # Xvfb is for scripts/gui-smoke.sh.
+      - run: pacman -Syu --noconfirm --needed base-devel git namcap vulkan-swrast xorg-server-xvfb
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -295,6 +311,8 @@ jobs:
           test -x /usr/lib/goatty/remote/goattyd-aarch64-macos
           test -f /usr/share/applications/dev.goatty.goatty.desktop
           test -f /usr/share/zsh/site-functions/_goatty
+      - name: The GUI draws its first window
+        run: sh scripts/gui-smoke.sh goatty
 
   # goatty.exe and goattyd.exe, packaged as a per-user MSI
   # (packaging/windows/goatty.wxs) and a portable .zip, both with the static
@@ -365,8 +383,9 @@ jobs:
           path: upgrade-test/*.msi
           if-no-files-found: error
 
-  # On a clean Windows: the portable archive runs, the MSI upgrades an older
-  # install with its goattyd running, and uninstalling removes everything.
+  # On a clean Windows: the portable archive runs and its GUI draws its first
+  # window, the MSI upgrades an older install with its goattyd running, and
+  # uninstalling removes everything.
   test-windows:
     name: install on windows
     needs: windows
@@ -484,6 +503,7 @@ jobs:
     env:
       NOTARIZED: ${{ needs.macos.outputs.notarized }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: macos-packages
@@ -518,6 +538,8 @@ jobs:
             spctl --assess --type execute --verbose=2 "$app"
             xcrun stapler validate packages/goatty-*-universal-macos.dmg
           fi
+      - name: The GUI draws its first window
+        run: scripts/gui-smoke.sh "$RUNNER_TEMP/dmg/goatty.app/Contents/MacOS/goatty"
       - name: From the .zip
         run: |
           set -x
