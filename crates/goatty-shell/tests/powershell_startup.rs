@@ -580,8 +580,23 @@ fn command_line_widgets_work_through_conpty() {
         send(b"\x04");
         let deadline = Instant::now() + Duration::from_secs(10);
         while pty.try_wait().is_none() {
-            let shown = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
-            assert!(Instant::now() < deadline, "{ps}: still running after Ctrl+D; it printed {shown:?}");
+            if Instant::now() > deadline {
+                // Diagnostics: is the prompt still alive, what is Ctrl+D bound
+                // to, and which key does ConPTY make of 0x04?
+                let shown = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+                out.lock().unwrap().clear();
+                send(LineEdit::Report.powershell_keys());
+                std::thread::sleep(Duration::from_secs(3));
+                let alive = reported("");
+                send(b"Get-PSReadLineKeyHandler -Bound | ? Key -match 'Ctrl\\+d' | % { 'BOUND=' + $_.Key + '=' + $_.Function }; $k = [Console]::ReadKey($true); 'KEY=' + $k.Key + '/' + $k.Modifiers + '/' + [int]$k.KeyChar\r");
+                std::thread::sleep(Duration::from_secs(3));
+                send(b"\x04");
+                std::thread::sleep(Duration::from_secs(3));
+                let after = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+                let found: Vec<&str> = after.split(['\r', '\n']).filter(|l| l.contains("BOUND=") || l.contains("KEY=")).collect();
+                pty.kill();
+                panic!("{ps}: still running after Ctrl+D; printed {shown:?}; prompt alive: {alive}; {found:?}");
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         pty.kill();
