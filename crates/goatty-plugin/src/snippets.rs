@@ -230,6 +230,13 @@ pub struct Source {
     /// Seconds before it's stopped (default 2, at most 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
+    /// Palette commands only: each value is a name followed by its
+    /// parameters, the way `just --list` prints a recipe (`bump version`,
+    /// `run *args`). The name is the answer; after picking it, goatty asks
+    /// for each parameter it can't do without and adds the answers as
+    /// arguments (see [`crate::commands::split_params`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub params: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1397,6 +1404,9 @@ fn check_source(s: &Snippet, index: usize, src: &Source, at: &str, owner: Owner<
         if let Err(e) = tmp.pieces() {
             err(format!("{at}.sh"), e);
         }
+    }
+    if src.params {
+        err(format!("{at}.params"), "only for palette command inputs".into());
     }
     let ids: Vec<&str> = s.inputs.iter().map(|i| i.id.as_str()).collect();
     check_source_common(src, &ids[..index.min(ids.len())], &ids, at, owner, err);

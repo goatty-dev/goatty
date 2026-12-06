@@ -338,6 +338,7 @@ impl SettingsWindow {
                             cwd: Default::default(),
                             on_fail: None,
                             timeout: None,
+                            params: false,
                         });
                         let unchanged = r.base.source.as_ref().is_some_and(|s| s.sh.is_none() && s.describe() == extra);
                         i.source = Some(if unchanged { base } else { Source { run: Vec::new(), sh: Some(extra), ..base } });

@@ -29,8 +29,8 @@ use std::rc::Rc;
 use goatty_config::CommandOpenIn;
 use goatty_plugin::api::{Installed, Reply, Request};
 use goatty_plugin::commands::{
-    CommandInput, MenuWhen, OpenIn as PluginOpenIn, PaletteCommand, command_argv, command_line, command_line_powershell,
-    needs_home_expansion, strokes,
+    CommandInput, MenuWhen, OpenIn as PluginOpenIn, PaletteCommand, Param, command_argv, command_line, command_line_powershell,
+    join_params, needs_home_expansion, split_params, strokes,
 };
 use gpui::{App, AsyncApp, Global, Window};
 
@@ -472,7 +472,7 @@ pub fn start(
 ) {
     if cmd.inputs.is_empty() {
         let id = command_id(plugin_id, &cmd.id);
-        run(&id, cmd, origin, &Answers::new(), window, cx);
+        run(&id, cmd, origin, &Answers::new(), Mode::Run, window, cx);
         return;
     }
     let (plugin_id, plugin, cmd, origin, selection) =
@@ -516,14 +516,110 @@ fn ask_for(
     let id = command_id(plugin_id, &cmd.id);
     let (then, then_origin) = (cmd.clone(), origin.clone());
     let title = format!("{plugin}: {}", cmd.title);
+    let (other_id, other_cmd, other_origin) = (id.clone(), cmd.clone(), origin.clone());
+    let (plugin, plugin_other) = (plugin.to_string(), plugin.to_string());
     Ask::new(title, fields, move |answers, window, cx| {
-        if !can_submit(&id, &then, &then_origin, cx) {
-            crate::toast::show_in(window, cx, unavailable_toast(&id, Some((&then, &then_origin)), true, cx));
-            return;
-        }
-        run(&id, &then, &then_origin, answers, window, cx);
+        dispatch(&id, &plugin, &then, &then_origin, answers, Mode::Run, window, cx);
+    })
+    .other(move |answers, window, cx| {
+        dispatch(&other_id, &plugin_other, &other_cmd, &other_origin, answers, Mode::Insert, window, cx);
     })
     .remote(!origin.is_local())
+}
+
+/// How a command's line is used: run, or put on the prompt for the user to
+/// finish (Shift+Enter in the palette).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Run,
+    /// Typed, not run.
+    Insert,
+    /// Typed, not run, with a space after it for more arguments.
+    InsertOpen,
+}
+
+/// The input whose value is a recipe-like line (`[command.input.source] params`).
+fn params_input(cmd: &PaletteCommand) -> Option<&CommandInput> {
+    cmd.inputs.iter().find(|i| i.source.as_ref().is_some_and(|s| s.params))
+}
+
+/// The answers to run `cmd` with: the user's, and for a `params` input its
+/// name with `given` parameter answers joined on.
+fn with_params(cmd: &PaletteCommand, answers: &Answers, params: &[Param], given: &Answers) -> (Answers, bool) {
+    let mut out = answers.clone();
+    let mut open = false;
+    if let Some(i) = params_input(cmd)
+        && let Some(picked) = answers.get(&i.id)
+    {
+        let (name, _) = split_params(picked);
+        out.insert(i.id.clone(), join_params(name, params, given));
+        open = params.iter().any(|p| !given.contains_key(&p.name));
+    }
+    (out, open)
+}
+
+/// Check the command is still there, then run it. For a `params` input that
+/// picked a recipe with parameters it can't run without, ask for them first
+/// (Enter always runs: `*args` and defaults are never asked).
+#[allow(clippy::too_many_arguments, reason = "everything the dispatch needs")]
+fn dispatch(
+    id: &str,
+    plugin: &str,
+    cmd: &Rc<PaletteCommand>,
+    origin: &HostLink,
+    answers: &Answers,
+    mode: Mode,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !can_submit(id, cmd, origin, cx) {
+        crate::toast::show_in(window, cx, unavailable_toast(id, Some((cmd, origin)), true, cx));
+        return;
+    }
+    let Some(input) = params_input(cmd) else {
+        run(id, cmd, origin, answers, mode, window, cx);
+        return;
+    };
+    let picked = answers.get(&input.id).cloned().unwrap_or_default();
+    let (name, params) = split_params(&picked);
+    let name = name.to_string();
+    let needed: Vec<Param> = params.iter().filter(|p| p.needed()).cloned().collect();
+    if needed.is_empty() || mode != Mode::Run {
+        let (out, open) = with_params(cmd, answers, &params, &Answers::new());
+        let mode = match mode {
+            Mode::Insert if open => Mode::InsertOpen,
+            m => m,
+        };
+        run(id, cmd, origin, &out, mode, window, cx);
+        return;
+    }
+    // Ask for what it can't run without.
+    let fields = needed
+        .iter()
+        .map(|p| {
+            let hint = if p.variadic() { "one or more, separated by spaces" } else { "" };
+            Field::text(&p.name, &p.name).placeholder(hint)
+        })
+        .collect();
+    let (id_a, cmd_a, origin_a, base, params_a) = (id.to_string(), cmd.clone(), origin.clone(), answers.clone(), params.clone());
+    let title = format!("{plugin}: {} {name}", cmd.title);
+    let a = Ask::new(title, fields, {
+        let (id, cmd, origin, base, params) = (id_a.clone(), cmd_a.clone(), origin_a.clone(), base.clone(), params.clone());
+        move |given, window, cx| {
+            if !can_submit(&id, &cmd, &origin, cx) {
+                crate::toast::show_in(window, cx, unavailable_toast(&id, Some((&cmd, &origin)), true, cx));
+                return;
+            }
+            let (out, _) = with_params(&cmd, &base, &params, given);
+            run(&id, &cmd, &origin, &out, Mode::Run, window, cx);
+        }
+    })
+    .other(move |given, window, cx| {
+        let (out, open) = with_params(&cmd_a, &base, &params_a, given);
+        run(&id_a, &cmd_a, &origin_a, &out, if open { Mode::InsertOpen } else { Mode::Insert }, window, cx);
+    })
+    .remote(!origin.is_local());
+    window.defer(cx, move |window, cx| ask(window, cx, a));
 }
 
 /// Fetches `input`'s suggestions from the host (`CommandSuggest`) with the
@@ -553,7 +649,7 @@ fn selection_value(text: &str) -> String {
 /// Run `c` for `answers`: send `keys` to the focused pane's program (#240),
 /// type the command line into the focused pane (`Current`), or launch it
 /// directly in a split pane / new tab on `origin` (#241).
-fn run(id: &str, c: &PaletteCommand, origin: &HostLink, answers: &Answers, window: &mut Window, cx: &mut App) {
+fn run(id: &str, c: &PaletteCommand, origin: &HostLink, answers: &Answers, mode: Mode, window: &mut Window, cx: &mut App) {
     if !c.keys.is_empty() {
         let (keys, title, pane, origin) = (strokes(c, answers), c.title.clone(), c.pane.clone(), origin.clone());
         // Only empty optional values: nothing to type.
@@ -569,7 +665,8 @@ fn run(id: &str, c: &PaletteCommand, origin: &HostLink, answers: &Answers, windo
         });
         return;
     }
-    let open_in = effective_open_in(id, c, cx);
+    // Typed for the user to finish: always at the focused prompt.
+    let open_in = if mode == Mode::Run { effective_open_in(id, c, cx) } else { CommandOpenIn::Current };
     let line = command_line(c, answers);
     let ps_line = command_line_powershell(c, answers);
     let pane = c.pane.clone();
@@ -583,14 +680,21 @@ fn run(id: &str, c: &PaletteCommand, origin: &HostLink, answers: &Answers, windo
                     let proc = v.read(cx).process();
                     proc.is_some_and(goatty_shell::launch::is_powershell) || (cfg!(windows) && origin.is_local() && proc.is_none())
                 });
-            let chosen = if is_ps { ps_line } else { line };
+            let mut chosen = if is_ps { ps_line } else { line };
             if let Some(view) = crate::typing::target(&origin, &chosen, crate::typing::What::Command, window, cx) {
                 if let Some(pane) = pane.as_ref()
                     && !pane_fits_or_warn(pane, &title, Some(&view), window, cx)
                 {
                     return;
                 }
-                view.update(cx, |v, cx| v.run_line(&chosen, cx));
+                if mode == Mode::Run {
+                    view.update(cx, |v, cx| v.run_line(&chosen, cx));
+                } else {
+                    if mode == Mode::InsertOpen {
+                        chosen.push(' ');
+                    }
+                    view.update(cx, |v, cx| v.insert_line(&chosen, cx));
+                }
             }
         });
         return;
@@ -653,6 +757,60 @@ fn pane_fits_or_warn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recipe_parameters_join_onto_the_picked_name() {
+        let m = goatty_plugin::manifest::parse(
+            r#"
+schema = 1
+id = "just"
+name = "just"
+version = "1.0.0"
+summary = "Recipes"
+publisher = "tests"
+
+[permissions]
+snippet-sources = "Lists recipes."
+
+[requires]
+commands = ["just"]
+
+[[command]]
+id = "run"
+title = "Run a recipe"
+run = ["just", "{recipe}"]
+
+[[command.input]]
+id = "recipe"
+label = "Recipe"
+[command.input.source]
+run = ["just", "--list"]
+params = true
+"#,
+            None,
+        )
+        .unwrap();
+        let cmd = &m.commands[0];
+        let answers = Answers::from([("recipe".to_string(), "bump version *args".to_string())]);
+        let (_, params) = split_params("bump version *args");
+        let given = Answers::from([("version".to_string(), "1.2.0".to_string())]);
+        let (out, open) = with_params(cmd, &answers, &params, &given);
+        assert_eq!(
+            out["recipe"],
+            "bump
+1.2.0"
+        );
+        assert!(open, "*args is still open for typing");
+        assert_eq!(command_line(cmd, &out), "just bump 1.2.0");
+        // Enter on a recipe with nothing needed: just the name.
+        let (out, _) = with_params(
+            cmd,
+            &Answers::from([("recipe".to_string(), "run *args".to_string())]),
+            &split_params("run *args").1,
+            &Answers::new(),
+        );
+        assert_eq!(command_line(cmd, &out), "just run");
+    }
 
     #[test]
     fn selections_become_one_line() {
