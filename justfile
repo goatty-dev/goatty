@@ -1,7 +1,12 @@
 # goatty task runner: https://just.systems
 # `just` lists the recipes. The nix dev shell (`nix develop`, or direnv) provides the toolchain.
 
+[unix]
 set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# Not bash on Windows: the first `bash` on PATH is usually WSL's.
+[windows]
+set shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 # List the available recipes.
 default:
@@ -24,8 +29,9 @@ daemon *args:
     cargo run --release -p goatty-daemon --bin goattyd -- {{args}}
 
 # Unit and daemon end-to-end tests; extra arguments go to `cargo test`.
+[env("TERM", "xterm-256color")]
 test *args:
-    TERM=xterm-256color cargo test --workspace {{args}}
+    cargo test --workspace {{args}}
 
 # Format all code.
 fmt:
@@ -40,10 +46,11 @@ clippy:
     cargo clippy --workspace --all-targets -- -D warnings
 
 # Everything CI checks: formatting, clippy, tests (all with --locked).
+[env("TERM", "xterm-256color")]
 ci:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
-    TERM=xterm-256color cargo test --workspace --locked
+    cargo test --workspace --locked
 
 # Headless VT parse throughput.
 bench-vt:
@@ -54,10 +61,12 @@ bench-net *args:
     cargo run --release -p goatty-daemon --example netbench -- {{args}}
 
 # Install the GPUI system libraries on Debian/Ubuntu (not needed inside the nix shell).
+[linux]
 deps:
     ./scripts/ci-deps.sh
 
 # macOS: build goatty.app (ad-hoc signed) into dist/ and open it (docs/macos.md); e.g. `just app --universal`.
+[macos]
 app *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -67,12 +76,19 @@ app *args:
     open "$out/goatty.app"
 
 # Regenerate packaging/macos/goatty.icns from packaging/macos/icon.svg (needs rsvg-convert).
+[unix]
 icns:
     python3 scripts/make-icns.py
 
 # Open the pull request that releases VERSION (e.g. `just bump 0.2.0`); merging it tags vVERSION and publishes.
+[unix]
 bump version:
     scripts/bump-version.sh {{version}}
+
+# Open the pull request that releases VERSION (e.g. `just bump 0.2.0`); runs the script with Git for Windows' bash.
+[windows]
+bump version:
+    $bash = Join-Path (git --exec-path) '../../../bin/bash.exe'; if (-not (Test-Path $bash)) { throw "Git for Windows' bash.exe not found at $bash" }; & $bash scripts/bump-version.sh {{version}}; exit $LASTEXITCODE
 
 # Bump the pinned gpui-pre snapshot: edit both versions in Cargo.toml first, then run this.
 update-gpui:
