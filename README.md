@@ -82,7 +82,7 @@ curl -fsSL https://goatty.leon-goett.workers.dev/install.sh | sh
 irm https://goatty.leon-goett.workers.dev/install.ps1 | iex
 ```
 
-The installers download the latest [release](https://github.com/goatty-dev/goatty/releases), check it against the release's `SHA256SUMS` and install it for your user only. Run them again to upgrade. Linux needs x86_64 with glibc 2.35 or newer, macOS needs version 11 or newer. Then start **goatty** from your application menu, or run `goatty`.
+The installers download the latest [release](https://github.com/goatty-dev/goatty/releases), check it against the release's `SHA256SUMS` and install it for your user only. goatty then updates itself: it installs new releases in the background and you restart it when it suits you (on Windows it asks first, since the installer ends the sessions). `goatty update` does it right away, and **About** in the settings turns it off. Linux needs x86_64 with glibc 2.35 or newer, macOS needs version 11 or newer. Then start **goatty** from your application menu, or run `goatty`.
 
 <details>
 <summary><b>Arch Linux</b></summary>

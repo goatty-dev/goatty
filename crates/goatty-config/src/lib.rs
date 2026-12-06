@@ -52,7 +52,7 @@ pub use client::{
     HostColor, KeyboardSettings, LinkClick, LinkSettings, LocalEcho, MiddleClick, MouseSettings, NotificationSettings, NotifyWhen,
     OnLaunch, OpenIn, Padding, PaneSettings, PasteConfirm, PasteSettings, PluginNotifySettings, ProgramCopy, RemoteFileOpen, Renderer,
     RightClick, SelectionSettings, SshHost, SshSettings, TabActivity, TabBarShow, TabSettings, TabStyle, TailnetSettings, TerminalSettings,
-    TitleBar, UserCommand, WindowSettings, WorkspaceSettings, split_command_words, ssh_host_problem,
+    TitleBar, UpdateMode, UpdateSettings, UserCommand, WindowSettings, WorkspaceSettings, split_command_words, ssh_host_problem,
 };
 pub use color_history::ColorHistory;
 pub use colorspace::ColorFormat;

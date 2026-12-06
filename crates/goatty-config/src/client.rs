@@ -34,6 +34,7 @@ pub struct ClientSettings {
     pub tailnet: TailnetSettings,
     pub plugins: PluginNotifySettings,
     pub notifications: NotificationSettings,
+    pub updates: UpdateSettings,
     pub debug: DebugSettings,
 }
 
@@ -225,6 +226,30 @@ impl Default for PluginNotifySettings {
     fn default() -> Self {
         Self { notify_updates: true }
     }
+}
+
+/// What goatty does when a new release is out (#438).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateMode {
+    /// Download and install it in the background where that interrupts
+    /// nothing (Linux and macOS installs goatty manages itself); goatty asks
+    /// first where installing ends the sessions (the Windows installer) and
+    /// only tells where a package manager owns goatty.
+    #[default]
+    Install,
+    /// Only tell; install on a click.
+    Notify,
+    /// Never look (`goatty update` still does).
+    Off,
+}
+
+/// goatty's own updates (#438): the app looks for a new release on GitHub
+/// a few minutes after it starts and twice a day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UpdateSettings {
+    pub mode: UpdateMode,
 }
 
 /// Other computers on the user's tailnet that run goatty (#15).

@@ -39,6 +39,7 @@ mod terminal;
 mod toast;
 mod typing;
 mod ui;
+mod update;
 mod welcome;
 mod window_effects;
 mod workspace;
@@ -137,6 +138,12 @@ fn main() -> Result<()> {
                 }
                 let Some(cli::Command::Icat(args)) = cli.cmd else { unreachable!() };
                 return args.run();
+            }
+            cli::Command::Update { check, yes } => {
+                if remote {
+                    anyhow::bail!("--ssh and --via don't apply to `update` (goatty updates the goattyd on a host when it connects)");
+                }
+                return update::cli(*check, *yes);
             }
             cli::Command::Completions { shell } => {
                 if remote {

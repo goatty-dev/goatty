@@ -672,6 +672,19 @@ pub fn builtins() -> Vec<Command> {
             "read again",
             "copy",
         ]),
+        Command::handler("app.check_updates", "goatty", "Check for updates", |_, cx| crate::update::check_now(cx)).keywords(&[
+            "update",
+            "upgrade",
+            "new version",
+            "release",
+            "install",
+        ]),
+        Command::handler("app.restart", "goatty", "Restart", |_, cx| crate::update::restart(cx)).keywords(&[
+            "relaunch",
+            "reopen",
+            "update",
+            "new version",
+        ]),
         Command::handler("app.quit", "goatty", "Quit", |_, cx| cx.quit()).keywords(&["exit", "close"]),
     ]
 }
