@@ -4,7 +4,7 @@
 //! doesn't care which backend is in use.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -623,7 +623,8 @@ impl Session {
 
     /// Attach to session `attach` on the daemon behind `conn`, or create
     /// one (`None`). New sessions start in `cwd` (a path on the daemon's
-    /// host); without one, a local daemon uses this process's directory.
+    /// host); without one, a local daemon uses this process's directory when
+    /// it is one the user chose (`launch_dir`), and otherwise home.
     pub fn daemon(conn: Arc<Connection>, size: TermSize, attach: Option<u64>, cwd: Option<String>) -> Result<Arc<Self>> {
         if let Some(id) = attach {
             return Self::daemon_attach_many(&conn, size, &[id]).pop().map(|(_, r)| r).expect("one id, one result");
@@ -631,9 +632,7 @@ impl Session {
         let (host_label, ssh_host) = Self::daemon_host_meta(&conn);
         let (s, sink) = Self::new_daemon(&conn, size, 0, host_label, ssh_host);
         // A local cwd means nothing on another host.
-        let cwd = cwd.or_else(|| {
-            conn.endpoint().is_local().then(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned())).flatten()
-        });
+        let cwd = cwd.or_else(|| conn.endpoint().is_local().then(launch_dir).flatten());
         let id = conn.create(win(size), cwd, sink)?;
         log::info!("started session {id}");
         if let Backend::Daemon { id: slot, .. } = &s.backend {
@@ -680,13 +679,11 @@ impl Session {
     }
 
     /// Run `argv` in a new session on the daemon behind `conn` (in `cwd` when
-    /// given, else this process's directory when `conn` is local).
+    /// given, else this process's directory when `conn` is local; see `launch_dir`).
     pub fn daemon_run(conn: Arc<Connection>, size: TermSize, argv: Vec<String>, cwd: Option<String>) -> Result<Arc<Self>> {
         let (host_label, ssh_host) = Self::daemon_host_meta(&conn);
         let (s, sink) = Self::new_daemon(&conn, size, 0, host_label, ssh_host);
-        let cwd = cwd.or_else(|| {
-            conn.endpoint().is_local().then(|| std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned())).flatten()
-        });
+        let cwd = cwd.or_else(|| conn.endpoint().is_local().then(launch_dir).flatten());
         let id = conn.run(win(size), cwd, argv, sink)?;
         log::info!("running in session {id}");
         if let Backend::Daemon { id: slot, .. } = &s.backend {
@@ -1061,9 +1058,49 @@ impl Session {
     }
 }
 
+/// This process's directory, when a new local session should start there:
+/// `goatty` run from a shell opens where it was run. A GUI started from the
+/// Start menu, a desktop launcher or Finder gets a directory nobody chose
+/// (`C:\Windows\System32` on Windows, `/` elsewhere); then `None` lets the
+/// daemon start the shell in home instead (#441).
+fn launch_dir() -> Option<String> {
+    let dir = std::env::current_dir().ok()?;
+    let system_root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from);
+    is_chosen_dir(&dir, system_root.as_deref()).then(|| dir.to_string_lossy().into_owned())
+}
+
+/// Whether `dir` is one a user would start in: not a filesystem root and not
+/// inside Windows' own directory (`system_root`).
+fn is_chosen_dir(dir: &Path, system_root: Option<&Path>) -> bool {
+    if dir.parent().is_none() {
+        return false;
+    }
+    let Some(root) = system_root.filter(|r| !r.as_os_str().is_empty()) else {
+        return true;
+    };
+    // Windows paths compare case-insensitively, with either separator.
+    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let (dir, root) = (norm(dir), norm(root));
+    !(dir == root || dir.starts_with(&format!("{root}\\")))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_enter;
+    use super::{is_chosen_dir, is_enter};
+    use std::path::Path;
+
+    #[test]
+    fn launch_dirs_nobody_chose_fall_back_to_home() {
+        let win = Some(Path::new(r"C:\Windows"));
+        assert!(!is_chosen_dir(Path::new(r"C:\Windows\System32"), win), "Start menu launch");
+        assert!(!is_chosen_dir(Path::new(r"c:\windows\system32\"), win));
+        assert!(!is_chosen_dir(Path::new(r"C:\Windows"), win));
+        assert!(!is_chosen_dir(Path::new(r"C:\Windows\SysWOW64"), win));
+        assert!(is_chosen_dir(Path::new(r"C:\WindowsApps"), win), "only Windows' own directory");
+        assert!(is_chosen_dir(Path::new(r"C:\Users\me\src"), win));
+        assert!(is_chosen_dir(Path::new("/home/me/src"), None));
+        assert!(!is_chosen_dir(Path::new("/"), None), "desktop launcher or Finder");
+    }
 
     #[test]
     fn enter_in_any_encoding_reconnects() {
