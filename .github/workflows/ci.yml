@@ -164,9 +164,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile the workspace crates unoptimised
+        # As in the macos job. The app is checked for how it is put together
+        # (bundle, signature, it starts), not for speed, so it needs no release
+        # build: release.yml builds and tests the shipped one.
+        run: echo "CARGO_PROFILE_DEV_OPT_LEVEL=0" >> "$GITHUB_ENV"
       - name: goatty.app
         run: |
-          scripts/package-macos.sh --profile release --no-dmg --out "$RUNNER_TEMP/dist"
+          scripts/package-macos.sh --profile dev --no-dmg --out "$RUNNER_TEMP/dist"
           app="$RUNNER_TEMP/dist/goatty.app"
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/goatty" --version
