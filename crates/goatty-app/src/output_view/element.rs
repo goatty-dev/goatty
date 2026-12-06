@@ -4,8 +4,8 @@
 //! matches, the selection), the shaped rows, line numbers and scrollbars.
 
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, ShapedLine,
-    Style, Window, fill, relative,
+    App, Bounds, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point,
+    ShapedLine, Style, Window, fill, relative,
 };
 
 use super::OutputView;
@@ -18,6 +18,8 @@ pub struct TextArea {
 #[derive(Default)]
 pub struct Paint {
     pub background: Option<(Bounds<Pixels>, Hsla)>,
+    /// The background's corners (the pane's, when it is a rounded card).
+    pub background_corners: Corners<Pixels>,
     /// Clipped to the text area.
     pub rects: Vec<(Bounds<Pixels>, Hsla)>,
     pub lines: Vec<(Point<Pixels>, ShapedLine)>,
@@ -78,7 +80,7 @@ impl Element for TextArea {
         cx: &mut App,
     ) {
         if let Some((b, c)) = paint.background {
-            window.paint_quad(fill(b, c));
+            window.paint_quad(fill(b, c).corner_radii(paint.background_corners));
         }
         let lh = paint.line_height;
         window.with_content_mask(Some(ContentMask { bounds: paint.text_clip }), |window| {

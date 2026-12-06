@@ -2791,12 +2791,13 @@ impl Render for TerminalView {
         let has_cutouts = !cutouts.is_empty();
         let dim_overlay = (dim > 0.0).then(|| base_bg.opacity(dim));
         if let Some((viewer, _)) = &self.viewer {
+            // GPUI's overflow clip is rectangular, so the viewer rounds its own backgrounds.
+            viewer.update(cx, |v, _| v.set_corners(corners));
             // The viewer covers the grid; the pane's shortcuts that make
             // sense there stay (the workspace's bubble up as usual).
             return div()
                 .id("terminal-pane")
                 .size_full()
-                .when(corners != Corners::default(), |d| rounded(d, corners).overflow_hidden())
                 .key_context(TERMINAL_CONTEXT)
                 .track_focus(&self.focus)
                 .on_action(cx.listener(Self::find))

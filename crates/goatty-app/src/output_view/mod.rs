@@ -28,10 +28,10 @@ use std::time::{Duration, Instant};
 
 use goatty_term::{CellFlags, Transcript};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
-    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent,
-    ShapedLine, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UnderlineStyle, Window, actions, canvas, div, point,
-    prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Corners, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
+    Hsla, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta,
+    ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Subscription, Task, TextRun, UnderlineStyle, Window, actions, canvas, div,
+    point, prelude::*, px, size,
 };
 
 use self::element::{Paint, TextArea};
@@ -287,6 +287,9 @@ pub struct OutputView {
     font: Font,
     font_size: Pixels,
     line_height: f32,
+    /// The pane's rounded corners (a see-through card's): GPUI's overflow
+    /// clip is rectangular, so the viewer rounds its own backgrounds.
+    corners: Corners<Pixels>,
     last_refresh: Instant,
     /// How long reading the terminal took last time.
     refresh_cost: Duration,
@@ -355,6 +358,7 @@ impl OutputView {
             font,
             font_size,
             line_height,
+            corners: Corners::default(),
             last_refresh: Instant::now(),
             refresh_cost: Duration::ZERO,
             refresh_task: None,
@@ -362,6 +366,12 @@ impl OutputView {
         };
         this.rebuild();
         this
+    }
+
+    /// Follow the pane's rounded corners. No notify: the pane sets this
+    /// while it renders, just before the viewer does.
+    pub fn set_corners(&mut self, corners: Corners<Pixels>) {
+        self.corners = corners;
     }
 
     /// Follow the pane's font, size and line height.
@@ -866,6 +876,11 @@ impl OutputView {
     }
 
     /// Lay out the visible rows in `bounds` and say what to paint.
+    /// The terminal's opacity, as the window can show it.
+    fn opacity(&self, cx: &App) -> f32 {
+        crate::window_effects::WindowEffects::current(cx).effective_opacity(&cx.global::<crate::settings::AppSettings>().client.terminal)
+    }
+
     fn prepaint_text(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) -> Paint {
         let ui = Ui::get(cx);
         let palette = self.session.terminal.palette();
@@ -920,7 +935,8 @@ impl OutputView {
         self.scroll_x = if self.wrap { px(0.) } else { self.scroll_x.clamp(px(0.), self.max_scroll_x()) };
 
         let mut paint = Paint {
-            background: Some((bounds, hsla(palette.background))),
+            background: Some((bounds, hsla(palette.background).opacity(self.opacity(cx)))),
+            background_corners: Corners { top_left: px(0.), top_right: px(0.), ..self.corners },
             text_clip: Bounds::new(point(text.origin.x - px(2.), text.origin.y), size(text.size.width + px(4.), text.size.height)),
             gutter_clip: Bounds::new(point(bounds.origin.x, text.origin.y), size(gutter, text.size.height)),
             line_height: lh,
@@ -1271,11 +1287,13 @@ impl OutputView {
                    tip: &'static str,
                    enabled: bool,
                    f: fn(&mut Self, &mut Window, &mut Context<'_, Self>)| {
-            self.stop(icon_button(id, icon, tip, ui, on(f)), stop, ui).when(!enabled, |d| d.opacity(0.4))
+            self.stop(icon_button(id, icon, tip, ui, on(f)), stop, ui)
+                .when(!enabled, |d| d.opacity(0.4).cursor(gpui::CursorStyle::Arrow).hover(|s| s.bg(gpui::transparent_black())))
         };
         let (count, count_bad) = self.match_label().map_or((None, false), |(l, bad)| (Some(l), bad));
         let row = || div().flex().flex_wrap().items_center().gap(px(6.)).min_w_0();
         let _ = window;
+        let opacity = self.opacity(cx);
 
         div()
             .flex()
@@ -1283,7 +1301,9 @@ impl OutputView {
             .gap(px(6.))
             .px(px(10.))
             .py(px(8.))
-            .bg(ui.surface)
+            .bg(if opacity < 1.0 { ui.surface.opacity((opacity + 0.06).min(0.96)) } else { ui.surface })
+            .rounded_tl(self.corners.top_left)
+            .rounded_tr(self.corners.top_right)
             .border_b_1()
             .border_color(ui.border)
             .text_color(ui.text)
@@ -1535,7 +1555,15 @@ impl Render for OutputView {
                     .child(TextArea { view: view.clone() })
                     .when(self.text_focus_visible && self.focus.is_focused(window), |d| {
                         // Over the text, which paints its own background.
-                        d.child(div().absolute().inset_0().border_2().border_color(ui.accent))
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded_bl(self.corners.bottom_left)
+                                .rounded_br(self.corners.bottom_right)
+                                .border_2()
+                                .border_color(ui.accent),
+                        )
                     })
                     .when_some(empty, |d, (title, body, show_all)| {
                         d.child(
