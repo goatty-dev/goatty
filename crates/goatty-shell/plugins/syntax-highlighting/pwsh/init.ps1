@@ -253,8 +253,12 @@ if ($_goatty_psrl) {
         # Keys bound to a PSReadLine function that changes the line: run it,
         # then recolor. Keys bound to a script block are left alone; goatty's
         # own (expansions on Space and Backspace, fzf-tab) call the refresh.
+        # DeleteCharOrExit stays unwrapped: it exits by throwing an exception
+        # that PSReadLine only catches when it isn't called from a script
+        # block, so wrapped, Ctrl+D on an empty line would just print an
+        # error (#447). A character it deletes recolors on the next key.
         $editFns = @(
-            'BackwardDeleteChar', 'DeleteChar', 'DeleteCharOrExit', 'BackwardKillWord', 'KillWord',
+            'BackwardDeleteChar', 'DeleteChar', 'BackwardKillWord', 'KillWord',
             'BackwardKillLine', 'KillLine', 'BackwardDeleteLine', 'ForwardDeleteLine',
             'BackwardDeleteInput', 'ForwardDeleteInput', 'UnixWordRubout', 'ShellBackwardKillWord',
             'ShellKillWord', 'BackwardDeleteWord', 'DeleteWord', 'KillRegion', 'Cut', 'Paste',
