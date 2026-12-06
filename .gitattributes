@@ -1,0 +1,7 @@
+# sh, bash and zsh read a CR as part of the line (`/usr/bin/env: 'bash\r'`),
+# so their files stay LF in every checkout, also on Windows with
+# core.autocrlf.
+*.sh     text eol=lf
+*.zsh    text eol=lf
+.envrc   text eol=lf
+PKGBUILD text eol=lf
