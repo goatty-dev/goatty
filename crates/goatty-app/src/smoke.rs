@@ -84,9 +84,4 @@ pub fn finish() {
         eprintln!("{PREFIX}: the app ended without drawing a frame");
         std::process::exit(1);
     }
-    // scripts/gui-smoke.ps1 then checks the shortcut it put in the sandbox.
-    #[cfg(windows)]
-    if enabled() {
-        crate::start_menu::wait();
-    }
 }

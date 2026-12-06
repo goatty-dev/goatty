@@ -161,6 +161,15 @@ fn main() -> Result<()> {
             cli::Command::ApplySystemPath { plan, result, sha256 } => {
                 return goatty_shell::path_edit::run_elevated_plan(plan, result, sha256);
             }
+            cli::Command::ShortcutId { lnk } => {
+                #[cfg(windows)]
+                return start_menu::set_id(lnk);
+                #[cfg(not(windows))]
+                {
+                    let _ = lnk;
+                    anyhow::bail!("shortcut-id is for goatty's Windows installer");
+                }
+            }
         }
     } else if !cli.urls.is_empty() {
         if cli.plain || !cli.remote.is_empty() {
@@ -324,8 +333,6 @@ fn macos_gui_path() {
 /// open a window, after single-instance handoff was checked).
 fn prepare_gui_process() {
     suppress_unused_egl_probe();
-    #[cfg(windows)]
-    start_menu::repair_in_background();
     // goatty's completions in the managed shell, kept current off the UI thread.
     let _ = std::thread::Builder::new().name("completions".into()).spawn(|| {
         let shell = if cfg!(windows) { clap_complete::Shell::PowerShell } else { clap_complete::Shell::Zsh };

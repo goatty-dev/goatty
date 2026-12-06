@@ -7,8 +7,7 @@
 #      running (it must stop it, without asking for a reboot) and replaces it
 #      instead of installing a second copy;
 #   3. the installed goatty works (its GUI too), has the bundled ConPTY, is on
-#      PATH and has its Start Menu shortcut, which goatty gives its App User
-#      Model ID;
+#      PATH and has its Start Menu shortcut;
 #   4. uninstalling removes all of it.
 param(
     [Parameter(Mandatory)] [string]$Packages,
@@ -73,9 +72,8 @@ function Installed-Products {
 
 # goatty --smoke-test in its own sandbox (scripts/gui-smoke.ps1), in a child
 # PowerShell so the sandbox's environment stays there.
-function Check-Gui($exe, $shortcut) {
-    $more = if ($shortcut) { @("-StartMenuShortcut", $shortcut) } else { @() }
-    & pwsh -NoProfile -File (Join-Path $PSScriptRoot "gui-smoke.ps1") -Goatty $exe @more
+function Check-Gui($exe) {
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot "gui-smoke.ps1") -Goatty $exe
     if ($LASTEXITCODE -ne 0) { throw "$exe didn't draw its first window" }
 }
 
@@ -128,6 +126,7 @@ foreach ($r in "goattyd-x86_64-linux", "goattyd-aarch64-linux", "goattyd-x86_64-
     if (-not (Test-Path (Join-Path $dir "remote\$r"))) { throw "no remote\$r installed" }
 }
 Check-ConPty $dir
+Check-Gui (Join-Path $dir "goatty.exe")
 $completions = Run (Join-Path $dir "goatty.exe") completions powershell
 if ($completions -notmatch "Register-ArgumentCompleter") { throw "goatty completions powershell printed no completer" }
 
@@ -136,10 +135,11 @@ $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
 Write-Output "user PATH: $userPath"
 if (-not ($userPath -split ";" | Where-Object { $_.TrimEnd("\") -eq $dir })) { throw "$dir isn't on the user's PATH" }
 if (-not (Test-Path $shortcut)) { throw "no Start Menu shortcut at $shortcut" }
-Write-Output "shortcut: $shortcut"
-# goatty gives (a sandboxed copy of) the shortcut its App User Model ID: the
-# MSI doesn't (packaging/windows/goatty.wxs).
-Check-Gui (Join-Path $dir "goatty.exe") $shortcut
+$shell = New-Object -ComObject Shell.Application
+$lnk = $shell.Namespace((Split-Path $shortcut)).ParseName((Split-Path $shortcut -Leaf))
+$aumid = $lnk.ExtendedProperty("System.AppUserModel.ID")
+if ($aumid -ne "dev.goatty.goatty") { throw "the shortcut's AppUserModel.ID is '$aumid', expected dev.goatty.goatty" }
+Write-Output "shortcut: $shortcut ($aumid)"
 
 Step "uninstall"
 $daemon = Start-Goattyd

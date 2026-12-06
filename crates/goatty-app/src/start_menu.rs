@@ -1,23 +1,25 @@
-//! Give the installer's Start Menu shortcut goatty's App User Model ID.
+//! `goatty shortcut-id LNK` (hidden): give the installer's Start Menu
+//! shortcut goatty's App User Model ID.
 //!
 //! goatty names its process `dev.goatty.goatty` (`agent::notify::init`), so
 //! Windows groups its windows on the taskbar by that ID. A pinned goatty and
-//! the running windows share one taskbar button only when the shortcut
-//! carries the same ID. The MSI used to set it (`ShortcutProperty`), but on a
-//! desktop where Explorer opens the new shortcut right away, Windows Installer
-//! often can't write it: the install stops on "Warning 1946" and the shortcut
-//! stays without it. So goatty sets it itself, off the UI thread, when it
-//! finds its own shortcut without it.
+//! its windows share one taskbar button only when the shortcut carries the
+//! same ID. The MSI used to set it with a `ShortcutProperty`, but Windows
+//! Installer writes it right after creating the shortcut, while the Start
+//! menu may still have the new shortcut open (it looks at the freshly
+//! installed goatty.exe, which takes a while): the write then fails with a
+//! sharing violation, the install stops on "Warning 1946", and the shortcut
+//! stays without the ID. So the MSI runs this once the install is done
+//! (`packaging/windows/goatty.wxs`), and it retries while the shortcut is in
+//! use.
 //!
-//! Only goatty's shortcut is touched: `goatty.lnk` in the user's Start Menu
-//! (`%APPDATA%`, so `scripts/gui-smoke.ps1`'s sandbox has its own), and only
-//! when it points at this goatty.exe.
+//! It only changes a shortcut that points at this goatty.exe.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::PROPERTYKEY;
+use anyhow::{Context, bail};
+use windows::Win32::Foundation::{ERROR_SHARING_VIOLATION, PROPERTYKEY};
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, STGM_READWRITE,
@@ -25,47 +27,47 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{IShellLinkW, SHStrDupW, ShellLink};
-use windows::core::{HSTRING, Interface};
+use windows::core::{HRESULT, HSTRING, Interface};
 
 /// The ID goatty gives its process (`agent::notify::init`).
-pub const APP_ID: &str = "dev.goatty.goatty";
+const APP_ID: &str = "dev.goatty.goatty";
 
 /// `PKEY_AppUserModel_ID` (propkey.h).
 const PKEY_APP_USER_MODEL_ID: PROPERTYKEY =
     PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
 
-static REPAIR: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// How long to keep trying while something else has the shortcut open.
+const IN_USE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Check the shortcut on a thread of its own.
-pub fn repair_in_background() {
-    let Some(lnk) = shortcut_path() else { return };
-    let Ok(exe) = std::env::current_exe() else { return };
-    if !lnk.is_file() {
-        return;
+/// Give the shortcut at `lnk` goatty's App User Model ID, if it points at
+/// this goatty.exe.
+pub fn set_id(lnk: &Path) -> anyhow::Result<()> {
+    let exe = std::env::current_exe().context("finding goatty.exe")?;
+    let outcome =
+        set_id_retrying(lnk, &exe, IN_USE_TIMEOUT).with_context(|| format!("giving {} the App User Model ID {APP_ID}", lnk.display()))?;
+    match outcome {
+        Outcome::Set => println!("{}: App User Model ID set to {APP_ID}", lnk.display()),
+        Outcome::AlreadySet => println!("{}: App User Model ID is already {APP_ID}", lnk.display()),
+        Outcome::NotOurs => bail!("{} doesn't point at {}", lnk.display(), exe.display()),
     }
-    let spawned = std::thread::Builder::new().name("start-menu".into()).spawn(move || match repair(&lnk, &exe) {
-        Ok(Outcome::Set) => log::info!("gave {} the App User Model ID {APP_ID}", lnk.display()),
-        Ok(Outcome::AlreadySet | Outcome::NotOurs) => {}
-        Err(e) => log::warn!("couldn't give {} the App User Model ID {APP_ID}: {e}", lnk.display()),
-    });
-    if let Ok(handle) = spawned {
-        *REPAIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    Ok(())
+}
+
+fn set_id_retrying(lnk: &Path, exe: &Path, timeout: Duration) -> windows::core::Result<Outcome> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match repair(lnk, exe) {
+            Err(e) if in_use(e.code()) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            other => return other,
+        }
     }
 }
 
-/// Wait for [`repair_in_background`] (the smoke test checks its result).
-pub fn wait() {
-    let handle = REPAIR.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(handle) = handle {
-        let _ = handle.join();
-    }
-}
-
-/// Where the MSI puts the shortcut (`packaging/windows/goatty.wxs`,
-/// `ProgramMenuFolder`).
-fn shortcut_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs\goatty.lnk"))
+/// The sharing violation Windows Installer reported as "HRESULT 32", as a
+/// Win32 error or as the storage error it maps to.
+fn in_use(code: HRESULT) -> bool {
+    const STG_E_SHAREVIOLATION: HRESULT = HRESULT(0x8003_0020_u32 as i32);
+    code == HRESULT::from_win32(ERROR_SHARING_VIOLATION.0) || code == STG_E_SHAREVIOLATION
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,5 +213,27 @@ mod tests {
 
         assert_eq!(repair(&lnk, &exe).unwrap(), Outcome::NotOurs);
         assert_eq!(app_id(&lnk), None);
+    }
+
+    #[test]
+    fn waits_while_the_shortcut_is_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("goatty.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let lnk = dir.path().join("goatty.lnk");
+        make_shortcut(&lnk, &exe);
+
+        // Open with no sharing, the way the Start menu holds a new shortcut.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&lnk).unwrap();
+        let err = repair(&lnk, &exe).unwrap_err();
+        assert!(in_use(err.code()), "{err}");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(held);
+        });
+        assert_eq!(set_id_retrying(&lnk, &exe, Duration::from_secs(10)).unwrap(), Outcome::Set);
+        release.join().unwrap();
+        assert_eq!(app_id(&lnk).as_deref(), Some(APP_ID));
     }
 }
