@@ -1383,11 +1383,32 @@ fn outdated_managed_tools_hint_and_setup() {
     assert!(!dismissed_out.contains("outdated:"), "{dismissed_out:?}");
 }
 
-/// What the last command printed: the text after its OSC 133;C mark.
+/// What the last command printed: the text after its OSC 133;C mark,
+/// without OSC sequences (OSC 7's path holds the sandbox's random temp
+/// folder, which can spell anything a check looks for: `.tmpAL3d9b`).
 fn last_output(sh: &PtyShell) -> String {
     let t = sh.text();
     let start = t.rfind("\x1b]133;C").unwrap_or(0);
-    t[start..].to_string()
+    let mut rest = &t[start..];
+    let mut out = String::new();
+    loop {
+        let Some(i) = rest.find("\x1b]") else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..i]);
+        let osc = &rest[i..];
+        // An OSC still arriving ends the text.
+        let Some(end) = [osc.find('\x07').map(|e| e + 1), osc.find("\x1b\\").map(|e| e + 2)].into_iter().flatten().min() else {
+            return out;
+        };
+        rest = &osc[end..];
+    }
+}
+
+/// Whether `out` has `line` as a whole line.
+fn has_line(out: &str, line: &str) -> bool {
+    out.split(['\r', '\n']).any(|l| l == line)
 }
 
 #[test]
@@ -1402,7 +1423,7 @@ fn expansions_rewrite_words_on_space_and_enter() {
     // Space expands `| top 2` into `| head -n 2` before it runs.
     sh.run("printf 'L%s\\n' 1 2 3 4 | top 2 ");
     let out = last_output(&sh);
-    assert!(out.contains("L2") && !out.contains("L3"), "{out:?}");
+    assert!(has_line(&out, "L2") && !has_line(&out, "L3"), "{out:?}");
     assert!(sh.text().contains("→  | head -n 2"), "the message says what happened: {:?}", sh.text());
 
     // Enter on a line ending in a rule expands it and stops; Enter again runs it.
@@ -1413,7 +1434,7 @@ fn expansions_rewrite_words_on_space_and_enter() {
     assert_eq!(sh.prompts(), before, "not run yet");
     sh.run("");
     let out = last_output(&sh);
-    assert!(out.contains("L3") && !out.contains("L1"), "{out:?}");
+    assert!(has_line(&out, "L3") && !has_line(&out, "L1"), "{out:?}");
 
     // Backspace right after an expansion brings back what was typed.
     sh.input.write(b"echo | unique \x7f").unwrap();
