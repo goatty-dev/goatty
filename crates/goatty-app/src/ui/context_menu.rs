@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    anchored, canvas, deferred, div, point, prelude::*, px,
+    MouseButton, ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
 use super::icons::Icon;
@@ -160,6 +160,7 @@ struct Sub {
     /// Its item in the menu.
     parent: usize,
     selected: Option<usize>,
+    scroll: ScrollHandle,
 }
 
 pub struct ContextMenu {
@@ -168,6 +169,7 @@ pub struct ContextMenu {
     at: Point<Pixels>,
     focus: FocusHandle,
     selected: Option<usize>,
+    scroll: ScrollHandle,
     sub: Option<Sub>,
     /// Keys go to the submenu.
     in_sub: bool,
@@ -190,6 +192,15 @@ impl Focusable for ContextMenu {
 
 /// How long a submenu stays open after the pointer left its row.
 const SUBMENU_GRACE: Duration = Duration::from_millis(300);
+/// How far a menu stays from the window's edges.
+const MENU_MARGIN: Pixels = px(8.);
+/// Floor for the menu's height even in a tiny window.
+const MIN_MENU_HEIGHT: Pixels = px(64.);
+
+/// The tallest a menu (or submenu) can grow without overflowing the window.
+fn max_menu_height(viewport_height: Pixels, client_inset: Pixels) -> Pixels {
+    (viewport_height - (MENU_MARGIN + client_inset) * 2.).max(MIN_MENU_HEIGHT)
+}
 
 impl ContextMenu {
     /// A menu at `at` that takes the keyboard. `keyboard`: opened with a
@@ -200,7 +211,18 @@ impl ContextMenu {
         focus.focus(window, cx);
         let entries = tidy(entries);
         let selected = if keyboard { next_enabled(&entries, None, 1) } else { None };
-        Self { entries, at, focus, selected, sub: None, in_sub: false, rows: Rc::default(), closing: None, _blur: blur }
+        Self {
+            entries,
+            at,
+            focus,
+            selected,
+            scroll: ScrollHandle::new(),
+            sub: None,
+            in_sub: false,
+            rows: Rc::default(),
+            closing: None,
+            _blur: blur,
+        }
     }
 
     /// The entries of the level the keys go to, and its pick.
@@ -216,8 +238,18 @@ impl ContextMenu {
 
     fn select(&mut self, ix: Option<usize>) {
         match &mut self.sub {
-            Some(sub) if self.in_sub => sub.selected = ix,
-            _ => self.selected = ix,
+            Some(sub) if self.in_sub => {
+                sub.selected = ix;
+                if let Some(i) = ix {
+                    sub.scroll.scroll_to_item(i);
+                }
+            }
+            _ => {
+                self.selected = ix;
+                if let Some(i) = ix {
+                    self.scroll.scroll_to_item(i);
+                }
+            }
         }
     }
 
@@ -230,7 +262,7 @@ impl ContextMenu {
         let selected = if keys { next_enabled(entries, None, 1) } else { None };
         self.closing = None;
         self.selected = Some(parent);
-        self.sub = Some(Sub { parent, selected });
+        self.sub = Some(Sub { parent, selected, scroll: ScrollHandle::new() });
         self.in_sub = keys;
     }
 
@@ -368,6 +400,8 @@ impl ContextMenu {
         entries: &[Entry],
         level: usize,
         selected: Option<usize>,
+        max_h: Pixels,
+        scroll: &ScrollHandle,
         cx: &mut Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let ui = Ui::get(cx);
@@ -379,6 +413,9 @@ impl ContextMenu {
             .occlude()
             .min_w(px(220.))
             .max_w(px(420.))
+            .max_h(max_h)
+            .overflow_y_scroll()
+            .track_scroll(scroll)
             .p(px(4.))
             .flex()
             .flex_col()
@@ -392,8 +429,9 @@ impl ContextMenu {
             .text_color(ui.text);
         for (ix, entry) in entries.iter().enumerate() {
             list = list.child(match entry {
-                Entry::Separator => div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(ui.divider).into_any_element(),
+                Entry::Separator => div().flex_shrink_0().h(px(1.)).mx(px(6.)).my(px(4.)).bg(ui.divider).into_any_element(),
                 Entry::Header(t) => div()
+                    .flex_shrink_0()
                     .px(px(10.))
                     .pt(px(6.))
                     .pb(px(2.))
@@ -404,6 +442,7 @@ impl ContextMenu {
                     .child(t.clone())
                     .into_any_element(),
                 Entry::Note(icon, t) => div()
+                    .flex_shrink_0()
                     .flex()
                     .gap(px(8.))
                     .px(px(10.))
@@ -473,6 +512,7 @@ impl ContextMenu {
             .aria_position_in_set(pos + 1)
             .aria_size_of_set(count)
             .relative()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(10.))
@@ -551,7 +591,11 @@ fn by_letter(entries: &[Entry], from: Option<usize>, ch: char) -> Option<usize> 
 
 impl Render for ContextMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let main = self.render_list(&self.entries, 0, self.selected, cx).track_focus(&self.focus).on_key_down(cx.listener(Self::on_key));
+        let max_h = max_menu_height(window.viewport_size().height, window.client_inset().unwrap_or(px(0.)));
+        let main = self
+            .render_list(&self.entries, 0, self.selected, max_h, &self.scroll, cx)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key));
         let sub = self.sub.as_ref().and_then(|sub| {
             let Entry::Item(Item { kind: Kind::Submenu(entries), .. }) = &self.entries[sub.parent] else { return None };
             let row = self.rows.borrow().get(&sub.parent).copied();
@@ -560,10 +604,17 @@ impl Render for ContextMenu {
                 cx.on_next_frame(window, |_, _, cx| cx.notify());
                 return None;
             };
-            let list = self.render_list(entries, 1, sub.selected, cx);
+            let list = self.render_list(entries, 1, sub.selected, max_h, &sub.scroll, cx);
             Some(
-                deferred(anchored().attach(row, Anchor::TopRight).anchor(Anchor::TopLeft).offset(point(px(2.), px(-5.))).child(list))
-                    .with_priority(4),
+                deferred(
+                    anchored()
+                        .attach(row, Anchor::TopRight)
+                        .anchor(Anchor::TopLeft)
+                        .offset(point(px(2.), px(-5.)))
+                        .snap_to_window_with_margin(MENU_MARGIN)
+                        .child(list),
+                )
+                .with_priority(4),
             )
         });
         // A click anywhere else closes the menu and does nothing more.
@@ -580,7 +631,7 @@ impl Render for ContextMenu {
             .absolute()
             .inset_0()
             .child(deferred(backdrop).with_priority(2))
-            .child(deferred(anchored().position(self.at).snap_to_window_with_margin(px(8.)).child(main)).with_priority(3))
+            .child(deferred(anchored().position(self.at).snap_to_window_with_margin(MENU_MARGIN).child(main)).with_priority(3))
             .children(sub)
     }
 }
@@ -641,5 +692,12 @@ mod tests {
         assert_eq!(by_letter(&e, None, 's'), Some(4));
         assert_eq!(by_letter(&e, Some(1), 'c'), Some(1));
         assert_eq!(by_letter(&e, None, 'p'), None, "disabled");
+    }
+
+    #[test]
+    fn max_height_fits_window_and_insets() {
+        assert_eq!(max_menu_height(px(600.), px(0.)), px(584.));
+        assert_eq!(max_menu_height(px(600.), px(10.)), px(564.));
+        assert_eq!(max_menu_height(px(40.), px(10.)), MIN_MENU_HEIGHT);
     }
 }
