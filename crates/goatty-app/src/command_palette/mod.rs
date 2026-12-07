@@ -64,6 +64,9 @@ use crate::ui::text_input::{TextInput, TextInputEvent};
 pub const CONTEXT: &str = "CommandPalette";
 
 const ROW_HEIGHT: f32 = 32.;
+/// How much faster a row's gray detail shrinks than its label when the row
+/// is too narrow (flex shrink is weighted by width), so the label is cut last.
+const DETAIL_SHRINK: f32 = 1000.;
 const MAX_VISIBLE_ROWS: usize = 12;
 const WIDTH: f32 = 620.;
 /// Padding around the input and list; the palette's outer radius adds this
@@ -1518,14 +1521,30 @@ impl CommandPalette {
                         .px_3()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap_4()
+                        .gap_1()
                         .rounded(px(radius::CONTROL))
                         .cursor_pointer()
                         .when(selected, |d| d.bg(ui.surface_hover))
                         .when(!selected, |d| d.hover(|s| s.bg(ui.surface)))
                         .on_click(cx.listener(move |this, _, _, cx| this.run_hit(ix, false, cx)))
-                        .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
+                        // The label keeps its width; the gray detail gives way
+                        // first (it shrinks far faster), and the shortcut and
+                        // end button never shrink.
+                        .child(div().min_w_0().mr_2().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
+                        .child(div().flex_1())
+                        .when_some(detail, |d, text| {
+                            d.child(
+                                div()
+                                    .min_w_0()
+                                    .flex_shrink(DETAIL_SHRINK)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_xs()
+                                    .text_color(ui.muted)
+                                    .child(text),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -1534,7 +1553,6 @@ impl CommandPalette {
                                 .items_center()
                                 .text_xs()
                                 .text_color(ui.muted)
-                                .when_some(detail, |d, text| d.child(text))
                                 .children(
                                     keys.into_iter()
                                         .map(|k| div().px_1p5().rounded_sm().border_1().border_color(ui.border).bg(ui.surface).child(k)),
