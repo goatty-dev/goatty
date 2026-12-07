@@ -12,10 +12,10 @@
 //! would end with the window. Processes started from inside through interop
 //! (`wsl.exe` run from Linux) don't help, as Windows ends them with the
 //! `wsl.exe` session they came from. So before connecting, [`keep`] starts
-//! `goattyd wsl-keep` in a `wsl.exe` of its own, detached from goatty (it
-//! outlives the window, like the local goattyd does). It starts the daemon
-//! when none runs, says so on stdout, and stays as long as the daemon serves
-//! its socket, so the distribution stays up exactly while goattyd does. One
+//! `goattyd wsl-keep` in a `wsl.exe` of its own, detached from goatty in a
+//! hidden console (it outlives the window, like the local goattyd does). It
+//! starts the daemon when none runs, says so on stdout, and stays as long as
+//! the daemon serves its socket, so the distribution stays up exactly while goattyd does. One
 //! keeper per distribution: a second one finds the first and leaves.
 //!
 //! The distributions come from the registry key WSL keeps them under
@@ -212,19 +212,26 @@ pub fn keep(target: &SshTarget, timeout: std::time::Duration) {
     drop(child);
 }
 
-/// Start `c` so that it outlives this process: without a console, in a
-/// process group and (where the job allows it) outside the job goatty runs
-/// in, as `spawn_daemon` starts the local goattyd.
+/// Start `c` so that it outlives this process: in a hidden console of its
+/// own, in a process group and (where the job allows it) outside the job
+/// goatty runs in.
+///
+/// Not `DETACHED_PROCESS` as `spawn_daemon` uses for goattyd: `wsl.exe`
+/// started without a console opens a visible one, which stayed on screen as
+/// long as the keeper ran (#491). `CREATE_NO_WINDOW` gives it a console
+/// nobody sees, and one of its own rather than goatty's, so closing the
+/// terminal goatty was started from doesn't end it either. (Win32 ignores
+/// `CREATE_NO_WINDOW` next to `DETACHED_PROCESS`, so it can't be both.)
 fn spawn_detached(mut c: std::process::Command) -> std::io::Result<std::process::Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
-        c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        c.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
         if let Ok(child) = c.spawn() {
             return Ok(child);
         }
-        c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        c.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     c.spawn()
 }
