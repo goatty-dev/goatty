@@ -1126,7 +1126,7 @@ pub(super) fn status_marker(status: &AgentStatus, id: (&'static str, u64), size:
 }
 
 /// A thin progress line along the bottom of a tab, `inset` px from its
-/// sides: filled as far as the work is, or a moving segment while it
+/// sides: filled as far as the work is, or a sweeping segment while it
 /// can't tell.
 pub(super) fn progress_line(bar: Bar, id: (&'static str, u64), inset: f32, c: Colors) -> AnyElement {
     let color = match bar.look {
@@ -1134,20 +1134,36 @@ pub(super) fn progress_line(bar: Bar, id: (&'static str, u64), inset: f32, c: Co
         BarLook::Error => c.ui.danger,
         BarLook::Paused => c.ui.warning,
     };
-    let track = div().absolute().bottom_0().left(px(inset)).right(px(inset)).h(px(2.)).rounded_full().bg(c.ui.text.opacity(0.08));
+    let track =
+        div().absolute().bottom_0().left(px(inset)).right(px(inset)).h(px(2.)).rounded_full().overflow_hidden().bg(c.ui.text.opacity(0.08));
     let fill = div().absolute().top_0().bottom_0().rounded_full().bg(color);
     let fill = match bar.fill {
         Some(f) => fill.left_0().w(gpui::relative(f.clamp(0.0, 1.0))).into_any_element(),
         None => fill
-            .w(gpui::relative(0.3))
             .with_animation(
                 gpui::ElementId::NamedInteger(id.0.into(), id.1),
-                Animation::new(Duration::from_millis(1400)).repeat().with_easing(gpui::ease_in_out),
-                |s, t| s.left(gpui::relative(t * 0.7)),
+                Animation::new(Duration::from_millis(1500)).repeat(),
+                |s, t| {
+                    let (tail, head) = sweep(t);
+                    s.left(gpui::relative(tail)).w(gpui::relative(head - tail))
+                },
             )
             .into_any_element(),
     };
     track.child(fill).into_any_element()
+}
+
+/// Where the indeterminate segment's tail and head are (`0.0..=1.0` of
+/// the track) at `t` through one loop. The head runs ahead and the tail
+/// catches up, so the segment grows in from the left edge, stretches
+/// mid-track and shrinks out at the right edge. Both ends meet at 0 when
+/// the loop starts and at 1 when it ends, so it loops without a jump.
+fn sweep(t: f32) -> (f32, f32) {
+    let smooth = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    (smooth((t - 0.25) / 0.75), smooth(t / 0.75))
 }
 
 /// What an activity marker says and its color.
@@ -1172,6 +1188,21 @@ fn modern_tab_width(window: f32, tabs: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn indeterminate_sweep_loops_without_a_jump() {
+        use super::sweep;
+        assert_eq!(sweep(0.0), (0.0, 0.0), "starts as nothing at the left edge");
+        assert_eq!(sweep(1.0), (1.0, 1.0), "ends as nothing at the right edge");
+        let (tail, head) = sweep(0.5);
+        assert!(head - tail > 0.4, "stretches mid-track");
+        let mut last = sweep(0.0);
+        for i in 1..=100 {
+            let now = sweep(i as f32 / 100.0);
+            assert!(now.0 >= last.0 && now.1 >= last.1 && now.1 >= now.0, "only moves right");
+            last = now;
+        }
+    }
+
     #[test]
     fn modern_tabs_share_the_strip() {
         use super::modern_tab_width as w;
