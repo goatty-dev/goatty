@@ -37,6 +37,9 @@ use crate::dirs::Dirs;
 use crate::service::HostService;
 use crate::zsh::quote;
 
+pub mod hints;
+pub use hints::Hint;
+
 /// The comment goatty writes above its line in `.zshenv`.
 pub const COMMENT: &str = "# goatty: use goatty's managed zsh in every terminal (Settings → Shell). Delete these 2 lines to stop.";
 
@@ -116,16 +119,26 @@ pub struct Status {
     /// them when it's off, the ones missing it when it's partly on.
     #[serde(default)]
     pub todo: Vec<String>,
+    /// What keeps goatty's shell out of other terminals although the line
+    /// is there, with how to fix it by hand (#485): the login shell isn't
+    /// zsh; on Windows, a terminal's default profile isn't PowerShell.
+    #[serde(default)]
+    pub hints: Vec<Hint>,
 }
 
 impl Status {
     /// `~/.zshenv`, or `~/.zshenv and ~/.config/zsh/.zshenv` (or PowerShell profile paths on Windows).
     pub fn files_text(&self) -> String {
-        match self.files.as_slice() {
-            [] => "your shell profile".to_owned(),
-            [one] => one.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        }
+        files_text(&self.files)
+    }
+}
+
+/// `files` (for people) in a sentence.
+fn files_text(files: &[String]) -> String {
+    match files {
+        [] => "your shell profile".to_owned(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -531,6 +544,7 @@ impl<'a> Hook<'a> {
             unavailable,
             backup: backups(self.dirs).pop().map(|p| shown(&p, self.home)),
             todo: if changed_only { Vec::new() } else { missing },
+            hints: Vec::new(),
         }
     }
 
@@ -655,7 +669,7 @@ impl HostService {
         #[cfg(windows)]
         let home = self.launcher.import_context().map(|c| c.home).or_else(Dirs::home_dir).context("no home directory on this host")?;
         #[cfg(windows)]
-        let (hook, active, unavailable) = {
+        let (hook, active, unavailable, hints) = {
             let ps = host
                 .value
                 .shell
@@ -663,8 +677,8 @@ impl HostService {
                 .clone()
                 .filter(|p| crate::launch::is_powershell(p) && Path::new(p).is_file())
                 .or_else(crate::launch::find_powershell);
-            let has_pwsh7 =
-                crate::launch::which("pwsh.exe").is_some() || ps.as_deref().is_some_and(|p| !crate::launch::is_windows_powershell(p));
+            let pwsh7 = crate::launch::which("pwsh.exe").or_else(|| ps.clone().filter(|p| !crate::launch::is_windows_powershell(p)));
+            let has_pwsh7 = pwsh7.is_some();
             let has_ps5 =
                 crate::launch::which("powershell.exe").is_some() || ps.as_deref().is_some_and(crate::launch::is_windows_powershell);
             let mut files = ps_profile_files(&home, has_pwsh7, has_ps5);
@@ -685,14 +699,15 @@ impl HostService {
             } else {
                 None
             };
-            (hook, active, unavailable)
+            let hints = if ps.is_some() { hints::windows(&home, pwsh7.as_deref()) } else { Vec::new() };
+            (hook, active, unavailable, hints)
         };
         #[cfg(not(windows))]
         let ctx = self.launcher.import_context().context("no home directory on this host")?;
         #[cfg(not(windows))]
         let home = ctx.home.clone();
         #[cfg(not(windows))]
-        let (hook, active, unavailable) = {
+        let (hook, active, unavailable, hints) = {
             let zsh = host
                 .value
                 .shell
@@ -723,7 +738,8 @@ impl HostService {
             } else {
                 None
             };
-            (hook, active, unavailable)
+            let hints = zsh.as_deref().and_then(|zsh| login_shell_hint(&ctx, zsh, &hook)).into_iter().collect::<Vec<_>>();
+            (hook, active, unavailable, hints)
         };
         if action == Action::On
             && let Some(agreed) = shown_files
@@ -752,8 +768,21 @@ impl HostService {
                 log::warn!("after changing shell profile: {e:#}");
             }
         }
-        Ok(hook.status(active, unavailable))
+        Ok(Status { hints, ..hook.status(active, unavailable) })
     }
+}
+
+/// The login shell (`ctx`'s) isn't zsh: how to make `zsh` the login shell,
+/// checked against this host's `/etc/shells` (and NixOS's way).
+#[cfg(not(windows))]
+fn login_shell_hint(ctx: &crate::import::Context, zsh: &str, hook: &Hook<'_>) -> Option<Hint> {
+    let files = files_text(&hook.files.iter().map(|f| shown(f, hook.home)).collect::<Vec<_>>());
+    let etc_shells = std::fs::read_to_string("/etc/shells").ok();
+    let nixos = Path::new("/etc/NIXOS").exists().then(|| {
+        let user = ctx.env.iter().find(|(k, _)| k == "USER").map(|(_, v)| v.clone());
+        user.or_else(|| ctx.home.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "you".to_owned())
+    });
+    hints::login_shell(ctx.login_shell.as_deref(), zsh, &files, etc_shells.as_deref(), nixos.as_deref())
 }
 
 #[cfg(all(test, unix))]

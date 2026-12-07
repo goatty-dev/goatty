@@ -709,6 +709,7 @@ mod tests {
         }
         let s = ask(Action::Status).unwrap();
         assert_eq!((s.state, s.files_text(), s.active, s.unavailable.as_deref()), (State::Off, "~/.zshenv".to_owned(), true, None));
+        assert!(s.hints.is_empty(), "the login shell is zsh: {:?}", s.hints);
         let s = ask(Action::On).unwrap();
         assert_eq!(s.state, State::On);
         assert!(dirs.zsh_dir().join("entry.zsh").is_file(), "entry.zsh comes with the generation");
@@ -724,6 +725,37 @@ mod tests {
         assert!(ask(Action::On).is_err());
         let settings = std::fs::read_to_string(dirs.zsh_dir().join("settings.zsh")).unwrap();
         assert!(settings.contains("_goatty_hook_active='0'"), "the hook does nothing then: {settings}");
+    }
+
+    /// The login shell is bash (#485): other terminals never read `.zshenv`,
+    /// so the status says how to change it, and nothing else changes.
+    #[cfg(unix)]
+    #[test]
+    fn everywhere_says_when_the_login_shell_isnt_zsh() {
+        use crate::everywhere::Action;
+        let Some(zsh) = crate::launch::which("zsh") else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let dirs = Dirs::under(&tmp.path().join("xdg"));
+        let path = std::path::Path::new(&zsh).parent().unwrap().to_string_lossy().into_owned();
+        let env = vec![("HOME".into(), home.to_string_lossy().into_owned()), ("PATH".into(), path)];
+        let ctx = crate::import::Context::new(home.clone(), Some("/bin/bash".into()), env, &dirs.zsh_dir());
+        let svc = HostService::new(Launcher::new(Some(dirs.clone()), None).with_import_context(ctx), Some(dirs.host_file()));
+        let Ok(Reply::Everywhere(s)) = svc.shell_request(Request::Everywhere { action: Action::Status, shown: None }) else { panic!() };
+        let [hint] = s.hints.as_slice() else { panic!("{:?}", s.hints) };
+        assert!(hint.message.starts_with("Your login shell is bash, so"), "{}", hint.message);
+        assert!(hint.message.contains("~/.zshenv"), "{}", hint.message);
+        if !std::path::Path::new("/etc/NIXOS").exists() {
+            assert!(hint.code.last().is_some_and(|c| c.starts_with("chsh -s ")), "{:?}", hint.code);
+        }
+        // It's still on offer: the hint is information, not a block.
+        assert_eq!(s.unavailable, None);
+        assert!(!home.join(".zshenv").exists(), "status writes nothing");
+        // Older clients ignore the field, newer ones read it from older goattyds as none.
+        let mut json = serde_json::to_value(&*s).unwrap();
+        json.as_object_mut().unwrap().remove("hints");
+        assert!(serde_json::from_value::<crate::everywhere::Status>(json).unwrap().hints.is_empty());
     }
 
     #[test]
