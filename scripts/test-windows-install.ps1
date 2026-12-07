@@ -7,8 +7,9 @@
 #      running (it must stop it, without asking for a reboot) and replaces it
 #      instead of installing a second copy;
 #   3. the installed goatty works (its GUI too), has the bundled ConPTY, is on
-#      PATH and has its Start Menu shortcut;
-#   4. uninstalling removes all of it.
+#      PATH and has its Start Menu and desktop shortcuts;
+#   4. uninstalling removes all of it;
+#   5. DESKTOPSHORTCUT=0 skips the desktop shortcut, and an upgrade keeps that.
 param(
     [Parameter(Mandatory)] [string]$Packages,
     [Parameter(Mandatory)] [string]$UpgradeTest
@@ -21,6 +22,7 @@ $version = (Select-String -Path (Join-Path $root Cargo.toml) -Pattern '^version\
 $upgradeCode = "{DCFDA8F6-615A-4ABF-9125-1EE2ABE2A257}" # packaging/windows/goatty.wxs
 $dir = Join-Path $env:LOCALAPPDATA "Programs\goatty"
 $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\goatty.lnk"
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "goatty.lnk"
 
 # scripts/fetch-conpty.ps1's files, beside goatty.exe and goattyd.exe.
 $conpty = "conpty.dll", "x64\OpenConsole.exe", "arm64\OpenConsole.exe", "LICENSE-ConPTY.txt"
@@ -52,9 +54,10 @@ function Check-Version($exe, $name) {
     Write-Output "${exe}: $got"
 }
 
+# Extra arguments are MSI properties (NAME=VALUE).
 function Msiexec($verb, $msi) {
     $log = "$msi.$verb.log"
-    $p = Start-Process msiexec.exe -ArgumentList "/$verb", "`"$msi`"", "/qn", "/norestart", "/l*v", "`"$log`"" -Wait -PassThru
+    $p = Start-Process msiexec.exe -ArgumentList (@("/$verb", "`"$msi`"", "/qn", "/norestart", "/l*v", "`"$log`"") + $args) -Wait -PassThru
     # 3010: succeeded, but a file was in use and needs a reboot to be replaced.
     if ($p.ExitCode -ne 0) {
         Get-Content $log -Tail 120
@@ -130,16 +133,21 @@ Check-Gui (Join-Path $dir "goatty.exe")
 $completions = Run (Join-Path $dir "goatty.exe") completions powershell
 if ($completions -notmatch "Register-ArgumentCompleter") { throw "goatty completions powershell printed no completer" }
 
-Step "PATH and Start Menu"
+function Check-Shortcut($path) {
+    if (-not (Test-Path $path)) { throw "no shortcut at $path" }
+    $shell = New-Object -ComObject Shell.Application
+    $lnk = $shell.Namespace((Split-Path $path)).ParseName((Split-Path $path -Leaf))
+    $aumid = $lnk.ExtendedProperty("System.AppUserModel.ID")
+    if ($aumid -ne "dev.goatty.goatty") { throw "$path's AppUserModel.ID is '$aumid', expected dev.goatty.goatty" }
+    Write-Output "shortcut: $path ($aumid)"
+}
+
+Step "PATH and shortcuts"
 $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
 Write-Output "user PATH: $userPath"
 if (-not ($userPath -split ";" | Where-Object { $_.TrimEnd("\") -eq $dir })) { throw "$dir isn't on the user's PATH" }
-if (-not (Test-Path $shortcut)) { throw "no Start Menu shortcut at $shortcut" }
-$shell = New-Object -ComObject Shell.Application
-$lnk = $shell.Namespace((Split-Path $shortcut)).ParseName((Split-Path $shortcut -Leaf))
-$aumid = $lnk.ExtendedProperty("System.AppUserModel.ID")
-if ($aumid -ne "dev.goatty.goatty") { throw "the shortcut's AppUserModel.ID is '$aumid', expected dev.goatty.goatty" }
-Write-Output "shortcut: $shortcut ($aumid)"
+Check-Shortcut $shortcut
+Check-Shortcut $desktopShortcut
 
 Step "uninstall"
 $daemon = Start-Goattyd
@@ -147,7 +155,17 @@ Msiexec x $new
 if (-not $daemon.WaitForExit(10000)) { throw "uninstalling didn't stop the running goattyd" }
 if (Test-Path $dir) { throw "$dir is still there: $(Get-ChildItem -Recurse $dir)" }
 if (Test-Path $shortcut) { throw "the Start Menu shortcut is still there" }
+if (Test-Path $desktopShortcut) { throw "the desktop shortcut is still there" }
 $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
 if ($userPath -and ($userPath -split ";" | Where-Object { $_.TrimEnd("\") -eq $dir })) { throw "$dir is still on the user's PATH" }
+if (@(Installed-Products).Count -ne 0) { throw "goatty is still registered as installed" }
+
+Step "without a desktop shortcut, kept by an upgrade"
+Msiexec i $old DESKTOPSHORTCUT=0
+if (Test-Path $desktopShortcut) { throw "DESKTOPSHORTCUT=0 made a desktop shortcut" }
+Msiexec i $new
+if (Test-Path $desktopShortcut) { throw "the upgrade made a desktop shortcut the first install left out" }
+Check-Shortcut $shortcut
+Msiexec x $new
 if (@(Installed-Products).Count -ne 0) { throw "goatty is still registered as installed" }
 Write-Output "`nall good"

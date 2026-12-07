@@ -146,10 +146,13 @@ pub enum Command {
         #[arg(long)]
         sha256: String,
     },
-    /// Windows installer helper: gives goatty's Start Menu shortcut at LNK
-    /// goatty's App User Model ID (`start_menu.rs`).
+    /// Windows installer helper: gives goatty's Start Menu and desktop
+    /// shortcuts goatty's App User Model ID (`start_menu.rs`).
     #[command(hide = true)]
-    ShortcutId { lnk: PathBuf },
+    ShortcutId {
+        #[arg(required = true)]
+        lnks: Vec<PathBuf>,
+    },
 }
 
 #[derive(Debug, clap::Args)]

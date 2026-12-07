@@ -152,7 +152,7 @@ On a Mac the shortcuts use <kbd>Cmd</kbd> (<kbd>Cmd</kbd>+<kbd>C</kbd>, <kbd>Cmd
 
 <br>
 
-`goatty-<version>-x86_64-windows.msi` from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) installs goatty for your user only, without administrator rights: into `%LOCALAPPDATA%\Programs\goatty`, onto your `PATH` and into the Start Menu. Uninstall it in *Settings → Apps*. Or extract `goatty-<version>-x86_64-windows.zip` anywhere and run `goatty.exe`.
+`goatty-<version>-x86_64-windows.msi` from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) installs goatty for your user only, without administrator rights: into `%LOCALAPPDATA%\Programs\goatty`, onto your `PATH`, into the Start Menu and onto the desktop (`msiexec /i goatty-….msi DESKTOPSHORTCUT=0` skips the desktop shortcut), and offers to start goatty when it's done. Uninstall it in *Settings → Apps*. Or extract `goatty-<version>-x86_64-windows.zip` anywhere and run `goatty.exe`.
 
 The builds aren't code-signed yet, so SmartScreen may warn about the installer (*More info → Run anyway*).
 

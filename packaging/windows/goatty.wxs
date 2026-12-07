@@ -3,8 +3,12 @@
   goatty's Windows installer: a per-user MSI (WiX v5), built by
   scripts/package-windows.ps1 (release.yml). No Administrator prompt: it
   installs into %LOCALAPPDATA%\Programs\goatty, adds that folder to the user's
-  PATH and a Start Menu shortcut, and removes all three on uninstall.
-  goatty's settings and logs (%APPDATA%\goatty, %LOCALAPPDATA%\goatty) stay.
+  PATH, a Start Menu shortcut and a desktop shortcut, and removes them on
+  uninstall. goatty's settings and logs (%APPDATA%\goatty, %LOCALAPPDATA%\goatty)
+  stay. The last page offers to start goatty (checked by default).
+
+  Properties: DESKTOPSHORTCUT=0 skips the desktop shortcut. Upgrades (also the
+  in-app updater's) keep the choice the first install made.
 
   Variables (wix build -d): Version (numeric, e.g. 0.3.0), Source (the folder
   staged by the packaging script), Packaging (this folder).
@@ -36,6 +40,38 @@
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(Packaging)\license.rtf" />
 
+    <!-- "Start goatty" on the last page, checked. ExitDialog shows the box only
+         on an install, not on uninstall or repair. The in-app updater runs
+         msiexec /passive, which never shows this page; it starts goatty
+         itself. goatty starts through explorer.exe rather than as a child of
+         msiexec: Explorer has picked up the PATH the install just changed
+         (msiexec's own environment hasn't), so goattyd and its shells find
+         goatty and goattyd from the first session on. -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start goatty" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="LaunchGoatty" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Property="WixQuietExecCmdLine"
+               Value="&quot;[WindowsFolder]explorer.exe&quot; &quot;[#goatty.exe]&quot;"
+               Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchGoatty"
+               Order="2" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+
+    <!-- DESKTOPSHORTCUT: 1 (the default) or 0. Given on the command line it
+         wins; otherwise an upgrade reuses the saved choice (Main writes it to
+         the registry), so the updater doesn't bring back a shortcut the user
+         turned off. Set before CostFinalize, which evaluates the Desktop
+         component's condition. -->
+    <Property Id="DESKTOPSHORTCUT" Secure="yes" />
+    <Property Id="SAVEDDESKTOPSHORTCUT" Secure="yes">
+      <RegistrySearch Id="SavedDesktopShortcut" Root="HKCU" Key="Software\goatty" Name="DesktopShortcut" Type="raw" />
+    </Property>
+    <SetProperty Id="DESKTOPSHORTCUT" Value="[SAVEDDESKTOPSHORTCUT]" After="AppSearch" Sequence="both"
+                 Condition="NOT DESKTOPSHORTCUT AND SAVEDDESKTOPSHORTCUT" />
+    <SetProperty Action="SetDefaultDesktopShortcut" Id="DESKTOPSHORTCUT" Value="1" After="SetDESKTOPSHORTCUT" Sequence="both"
+                 Condition="NOT DESKTOPSHORTCUT" />
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="goatty">
@@ -53,11 +89,13 @@
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
 
     <!-- Per-user components need a registry key path (ICE38) and must remove
          the folders they create (ICE64). -->
     <Component Id="Main" Directory="INSTALLFOLDER" Guid="C3E8DA21-6CB3-4EB9-900A-FF3A14DF1A5F">
       <RegistryValue Root="HKCU" Key="Software\goatty" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <RegistryValue Root="HKCU" Key="Software\goatty" Name="DesktopShortcut" Type="string" Value="[DESKTOPSHORTCUT]" />
       <File Id="goatty.exe" Source="$(Source)\goatty.exe" />
       <File Id="goattyd.exe" Source="$(Source)\goattyd.exe" />
       <File Id="README.md" Source="$(Source)\README.md" />
@@ -109,6 +147,11 @@
       <RegistryValue Root="HKCU" Key="Software\goatty" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
+    <Component Id="Desktop" Directory="DesktopFolder" Guid="9D7AF2DF-994C-4E0B-8C4B-B5BCE68840C3" Condition="DESKTOPSHORTCUT = 1">
+      <Shortcut Id="GoattyDesktopShortcut" Name="goatty" Description="GPU-rendered terminal" Target="[INSTALLFOLDER]goatty.exe" />
+      <RegistryValue Root="HKCU" Key="Software\goatty" Name="DesktopShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <!-- Windows can't replace a running goattyd.exe. Before an upgrade or an
          uninstall replaces or removes the files, stop the installed goattyd
          (its sessions end: ConPTY sessions can't outlive their daemon on
@@ -126,12 +169,13 @@
                  After="StopGoattyd" Sequence="execute"
                  Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     <CustomAction Id="RemoveGoattydService" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
-    <!-- Once the files and the shortcut are in place, `goatty shortcut-id`
-         gives the shortcut its App User Model ID, waiting while it's in use
-         (crates/goatty-app/src/start_menu.rs). Errors are ignored: the
-         shortcut only loses its taskbar grouping. -->
+    <!-- Once the files and the shortcuts are in place, `goatty shortcut-id`
+         gives the shortcuts their App User Model ID, waiting while they're in
+         use and skipping a desktop shortcut that wasn't made
+         (crates/goatty-app/src/start_menu.rs). Errors are ignored: a shortcut
+         only loses its taskbar grouping. -->
     <SetProperty Action="SetShortcutIdCmd" Id="WixQuietExecCmdLine"
-                 Value="&quot;[INSTALLFOLDER]goatty.exe&quot; shortcut-id &quot;[ProgramMenuFolder]goatty.lnk&quot;"
+                 Value="&quot;[INSTALLFOLDER]goatty.exe&quot; shortcut-id &quot;[ProgramMenuFolder]goatty.lnk&quot; &quot;[DesktopFolder]goatty.lnk&quot;"
                  After="InstallFinalize" Sequence="execute"
                  Condition="NOT REMOVE~=&quot;ALL&quot;" />
     <CustomAction Id="SetShortcutId" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
