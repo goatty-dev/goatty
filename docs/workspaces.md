@@ -33,6 +33,8 @@ Not to be confused with `crates/goatty-app/src/workspace/`, the GUI window's roo
 | Detach some of a host's tabs | They become **detached tabs** of the workspace (every window showing it loses them) and their shells keep running. Ctrl+Shift+R, the "Undo" toast and the sessions picker bring them back (`AttachMode::Undetach`). Tabs detached together come back together. |
 | Detach all of a host's tabs (detach host, last tab) | The window stops showing that workspace (`LeaveWorkspace`). The workspace stays on the host as it is, for any window to show. |
 | Close a window | Like detaching all of its hosts: its workspaces stay. |
+| Move a tab to another window (drag it out of its window and drop it on another, #463) | Dropped on a window showing the same workspace, the tab is there already: it moves to where it was dropped and is shown. On a window showing another workspace of that host, it moves into that one. On a window showing none there, that window joins the tab's workspace when it was the old window's last tab there (the old window leaves it), else it gets a new workspace with just that tab. Its sessions carry over without being attached again. A window whose last tab moves away closes. |
+| Drop a tab outside every goatty window, or "Move to new window" | A new window with just that tab, in the same way: the tab's workspace when it was the old window's last tab on that host, else a new workspace with just that tab. |
 
 ## UI
 

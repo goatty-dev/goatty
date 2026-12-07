@@ -1,5 +1,5 @@
 //! The tabs' pointer gestures without UI (unit-tested): where a dragged tab
-//! goes, switching tabs with the mouse wheel, and resizing or folding the
+//! goes (also one dropped in from another window), switching tabs with the mouse wheel, and resizing or folding the
 //! vertical tab sidebar by dragging its edge.
 
 use std::time::{Duration, Instant};
@@ -19,6 +19,27 @@ pub fn reorder_target(from: usize, over: usize, pos: f32, start: f32, end: f32) 
         std::cmp::Ordering::Less if pos <= mid => Some(over),
         _ => None,
     }
+}
+
+/// A tab where the tab strip drew it: its span along the strip
+/// (`start..end`) and across it (`top..bottom` for a row of tabs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabSpan {
+    pub start: f32,
+    pub end: f32,
+    pub across: (f32, f32),
+}
+
+/// Where a tab dropped in from another window goes among `tabs` (in the
+/// order they're drawn) when the pointer is at `pos` along the strip and
+/// `across` it: in front of the first tab whose middle is past the pointer,
+/// else after the last one. `None` when the pointer isn't over the strip.
+pub fn drop_slot(tabs: &[TabSpan], pos: f32, across: f32) -> Option<usize> {
+    let on_strip = tabs.iter().any(|t| (t.across.0..=t.across.1).contains(&across));
+    if !on_strip {
+        return None;
+    }
+    Some(tabs.iter().position(|t| pos < (t.start + t.end) / 2.0).unwrap_or(tabs.len()))
 }
 
 /// How far a mouse wheel turns in one notch (GPUI reports 3 lines).
@@ -125,6 +146,23 @@ mod tests {
         assert_eq!(reorder_target(2, 0, 40.0, 0.0, 100.0), Some(0));
         // Over itself: nothing.
         assert_eq!(reorder_target(1, 1, 150.0, 100.0, 200.0), None);
+    }
+
+    #[test]
+    fn drops_from_another_window_land_between_tabs() {
+        // Three tabs of 100 px in a strip 0..32 high.
+        let tabs: Vec<TabSpan> =
+            (0..3).map(|i| TabSpan { start: i as f32 * 100.0, end: (i + 1) as f32 * 100.0, across: (0.0, 32.0) }).collect();
+        assert_eq!(drop_slot(&tabs, 10.0, 16.0), Some(0));
+        assert_eq!(drop_slot(&tabs, 60.0, 16.0), Some(1));
+        assert_eq!(drop_slot(&tabs, 249.0, 16.0), Some(2));
+        assert_eq!(drop_slot(&tabs, 290.0, 16.0), Some(3));
+        // Past the last tab, still on the strip: at the end.
+        assert_eq!(drop_slot(&tabs, 900.0, 16.0), Some(3));
+        // Over the panes: no place in the strip.
+        assert_eq!(drop_slot(&tabs, 60.0, 300.0), None);
+        // A window whose tab strip isn't drawn.
+        assert_eq!(drop_slot(&[], 60.0, 16.0), None);
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub static ACTIONS: &[ActionInfo] = &[
     ActionInfo { name: "select_last_tab", label: "Go to the last tab", group: "Tabs" },
     ActionInfo { name: "rename_tab", label: "Rename the tab", group: "Tabs" },
     ActionInfo { name: "duplicate_tab", label: "Duplicate the tab (a new shell in the same directory)", group: "Tabs" },
+    ActionInfo { name: "move_tab_to_new_window", label: "Move the tab to a new window", group: "Tabs" },
     ActionInfo { name: "close_other_tabs", label: "Close the other tabs", group: "Tabs" },
     ActionInfo { name: "detach_other_tabs", label: "Detach the other tabs (keep their shells running)", group: "Tabs" },
     ActionInfo { name: "detach_host", label: "Detach from this host (close its tabs and keep its shells running)", group: "Tabs" },

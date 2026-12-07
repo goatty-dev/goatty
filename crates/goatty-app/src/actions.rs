@@ -115,6 +115,8 @@ actions!(
         RenameTab,
         /// A new tab on the same host, in the same directory.
         DuplicateTab,
+        /// The active tab into a window of its own (#463).
+        MoveTabToNewWindow,
         CloseOtherTabs,
         /// Detach every tab except the active one without ending their shells.
         DetachOtherTabs,
@@ -253,6 +255,7 @@ pub fn action_by_name(name: &str) -> Option<Box<dyn Action>> {
         "select_last_tab" => Box::new(SelectLastTab),
         "rename_tab" => Box::new(RenameTab),
         "duplicate_tab" => Box::new(DuplicateTab),
+        "move_tab_to_new_window" => Box::new(MoveTabToNewWindow),
         "close_other_tabs" => Box::new(CloseOtherTabs),
         "detach_other_tabs" => Box::new(DetachOtherTabs),
         "detach_host" => Box::new(DetachHost),

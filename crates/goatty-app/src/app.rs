@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use goatty_config::{ClientSettings, Loaded};
-use gpui::{App, AppContext, Bounds, Global, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, Global, Pixels, WindowBounds, WindowOptions, px, size};
 
 use crate::actions::{OpenSettings, ReloadShells};
 use crate::command_palette;
@@ -31,6 +31,8 @@ pub enum Initial {
     /// The second field: initial links (`--settings[=PAGE]`, `goatty open`),
     /// applied once the active tab's host is there.
     Reopen(crate::workspace::reopen::WindowRecord, Vec<Link>),
+    /// A tab dragged out of another window (#463), and where the window goes.
+    Moved(Box<crate::workspace::MovedTab>, Bounds<Pixels>),
 }
 
 /// `more`: further windows to open (the other windows of the last run).
@@ -206,7 +208,10 @@ fn open_terminal_window_with(
         Initial::Reopen(r, _) => r.window.map_or(SavedWindow::DEFAULT, |w| w.size()),
         _ => SavedWindow::DEFAULT,
     };
-    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let bounds = match &initial {
+        Initial::Moved(_, bounds) => *bounds,
+        _ => Bounds::centered(None, size(px(w), px(h)), cx),
+    };
     let title_bar = cx.global::<AppSettings>().client.window.title_bar;
     let opened = cx.open_window(
         WindowOptions {
