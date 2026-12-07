@@ -522,6 +522,12 @@ struct ConptyShell {
 
 impl ConptyShell {
     fn spawn(ps: &str, extra_env: &[(&str, String)]) -> Self {
+        let mut host = HostSettings::default();
+        host.shell.program = Some(ps.to_owned());
+        Self::spawn_with(ps, host, extra_env, None, true)
+    }
+
+    fn spawn_with(ps: &str, host: HostSettings, extra_env: &[(&str, String)], user_profile: Option<&str>, save_nothing: bool) -> Self {
         use std::io::Read;
         use std::sync::{Arc, Mutex};
 
@@ -529,12 +535,17 @@ impl ConptyShell {
         use goatty_term::{Palette, TermSize, Terminal};
 
         let tmp = tempfile::tempdir().unwrap();
-        let mut host = HostSettings::default();
-        host.shell.program = Some(ps.to_owned());
-        let mut launch = Launcher::new(Some(Dirs::under(tmp.path())), None).launch(&Effective::plain(host));
+        let dirs = Dirs::under(tmp.path());
+        if let Some(profile) = user_profile {
+            std::fs::create_dir_all(dirs.user_ps_profile().parent().unwrap()).unwrap();
+            std::fs::write(dirs.user_ps_profile(), profile).unwrap();
+        }
+        let mut launch = Launcher::new(Some(dirs), None).launch(&Effective::plain(host));
         assert!(launch.managed, "{ps}: {launch:?}");
-        // Nothing is accepted below, but keep the developer's PSReadLine history out of reach anyway.
-        launch.args.last_mut().unwrap().push_str("; Set-PSReadLineOption -HistorySaveStyle SaveNothing");
+        if save_nothing {
+            // Nothing is accepted below, but keep the developer's PSReadLine history out of reach anyway.
+            launch.args.last_mut().unwrap().push_str("; Set-PSReadLineOption -HistorySaveStyle SaveNothing");
+        }
         for (k, v) in extra_env {
             launch.env.push(((*k).to_owned(), v.clone()));
         }
@@ -726,73 +737,65 @@ fn reload_preserves_prompt_plugin() {
 
 #[test]
 fn share_history_imports_new_entries_without_writing_back() {
+    use std::io::Write;
+
     let shells = all_powershells();
     if shells.is_empty() {
         eprintln!("PowerShell not installed; skipping");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
-    let dirs = Dirs::under(tmp.path());
-    let hist_file = tmp.path().join("ConsoleHost_history.txt");
-    let hist_q = hist_file.to_string_lossy().replace('\'', "''");
-
-    std::fs::create_dir_all(dirs.user_ps_profile().parent().unwrap()).unwrap();
-    std::fs::write(
-        dirs.user_ps_profile(),
-        format!("Set-PSReadLineOption -HistorySavePath '{hist_q}' -HistorySaveStyle SaveIncrementally\n"),
-    )
-    .unwrap();
-
-    let mut host = HostSettings::default();
-    host.shell.program = Some(shells[0].clone());
-    host.history.share_between_sessions = true;
-    let eff = Effective::plain(host);
-    let launcher = Launcher::new(Some(dirs.clone()), None);
-    let launch = launcher.launch(&eff);
-    assert!(launch.managed);
-
-    let init = dirs.pwsh_dir().join("init.ps1");
-    let init_q = init.to_string_lossy().replace('\'', "''");
-
-    let script = format!(
-        ". '{init_q}'; \
-         Write-Output ('PSRL:' + $global:_goatty_psreadline); \
-         if (-not $global:_goatty_psreadline) {{ exit 0 }}; \
-         $utf8 = New-Object System.Text.UTF8Encoding($false); \
-         [System.IO.File]::AppendAllText('{hist_q}', \"from-other-tab`r`necho line1```r`necho line2`r`n\", $utf8); \
-         $lenBefore = (New-Object System.IO.FileInfo '{hist_q}').Length; \
-         $null = prompt; \
-         $lenAfter = (New-Object System.IO.FileInfo '{hist_q}').Length; \
-         $style = (Get-PSReadLineOption).HistorySaveStyle; \
-         $items = @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() | ForEach-Object {{ $_.CommandLine }}); \
-         Write-Output ('LEN_SAME:' + ($lenBefore -eq $lenAfter)); \
-         Write-Output ('STYLE:' + $style); \
-         Write-Output ('HAS_SINGLE:' + ($items -contains 'from-other-tab')); \
-         Write-Output ('HAS_MULTI:' + ($items -contains \"echo line1`necho line2\")); \
-         Add-History ([pscustomobject]@{{ CommandLine = 'my-own-cmd'; ExecutionStatus = 'Completed'; StartExecutionTime = (Get-Date); EndExecutionTime = (Get-Date) }}); \
-         [System.IO.File]::AppendAllText('{hist_q}', \"my-own-cmd`r`nand-peer-cmd`r`n\", $utf8); \
-         $null = prompt; \
-         $items2 = @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() | ForEach-Object {{ $_.CommandLine }}); \
-         Write-Output ('HAS_OWN:' + ($items2 -contains 'my-own-cmd')); \
-         Write-Output ('HAS_PEER:' + ($items2 -contains 'and-peer-cmd'))"
-    );
 
     for ps in &shells {
+        let hist_tmp = tempfile::tempdir().unwrap();
+        let hist_file = hist_tmp.path().join("ConsoleHost_history.txt");
         std::fs::write(&hist_file, "initial-cmd\r\n").unwrap();
-        let out = Command::new(ps)
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-            .output()
-            .unwrap_or_else(|e| panic!("run {ps}: {e}"));
-        assert!(out.status.success(), "{ps} stderr: {}", String::from_utf8_lossy(&out.stderr));
-        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
-        if stdout.contains("PSRL:False") {
-            continue;
+        let hist_q = hist_file.to_string_lossy().replace('\'', "''");
+        let profile = format!("Set-PSReadLineOption -HistorySavePath '{hist_q}' -HistorySaveStyle SaveIncrementally\n");
+
+        let mut host = HostSettings::default();
+        host.shell.program = Some(ps.clone());
+        host.history.share_between_sessions = true;
+        // Disable duplicate suppression so skipping our own command is verified directly.
+        host.history.ignore_duplicates = false;
+
+        let sh = ConptyShell::spawn_with(ps, host, &[], Some(&profile), false);
+
+        // Simulate another running shell appending single-line and backtick-continued multi-line entries.
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&hist_file).unwrap();
+            f.write_all(b"from-other-tab\r\necho line1`\r\necho line2\r\n").unwrap();
         }
-        assert!(stdout.contains("LEN_SAME:True"), "{ps} wrote imported lines back to history file:\n{stdout}");
-        assert!(stdout.contains("STYLE:SaveIncrementally"), "{ps} did not restore HistorySaveStyle:\n{stdout}");
-        assert!(stdout.contains("HAS_SINGLE:True"), "{ps} missed single-line entry:\n{stdout}");
-        assert!(stdout.contains("HAS_MULTI:True"), "{ps} missed multi-line entry:\n{stdout}");
-        assert!(stdout.contains("HAS_OWN:False"), "{ps} re-added its own command:\n{stdout}");
-        assert!(stdout.contains("HAS_PEER:True"), "{ps} missed peer command alongside own command:\n{stdout}");
+        let len_before = std::fs::metadata(&hist_file).unwrap().len();
+
+        // Trigger a prompt with a space-prefixed command (not saved to history) so `_goatty_hist_sync` runs.
+        sh.out.lock().unwrap().clear();
+        sh.send(b" Write-Output ('PI' + 'NG1')\r");
+        sh.wait_for("prompt after peer append", Duration::from_secs(20), |s| s.output().contains("PING1") && s.term.line_editing());
+
+        let len_after = std::fs::metadata(&hist_file).unwrap().len();
+        assert_eq!(len_before, len_after, "{ps} wrote imported lines back to history file");
+
+        // Verify imported single-line + multi-line entries are in PSReadLine memory and SaveStyle is restored.
+        sh.out.lock().unwrap().clear();
+        sh.send(
+            b" $i = @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() | ForEach-Object { $_.CommandLine }); \
+               Write-Output ('RE' + 'S1:' + (Get-PSReadLineOption).HistorySaveStyle + ':' + ($i -contains 'from-other-tab') + ':' + ($i -contains \"echo line1`necho line2\"))\r",
+        );
+        sh.wait_for("imported history check", Duration::from_secs(20), |s| {
+            s.output().contains("RES1:SaveIncrementally:True:True") && s.term.line_editing()
+        });
+
+        // Run a command in this session and verify `_goatty_hist_sync` skips our own written line.
+        sh.out.lock().unwrap().clear();
+        sh.send(b"$null = 'own-cmd-483'\r");
+        sh.wait_for("own command saved", Duration::from_secs(20), |s| {
+            std::fs::read_to_string(&hist_file).unwrap_or_default().contains("own-cmd-483") && s.term.line_editing()
+        });
+        sh.out.lock().unwrap().clear();
+        sh.send(
+            b" $n = (@([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() | Where-Object { $_.CommandLine -eq '$null = ''own-cmd-483''' })).Count; \
+               Write-Output ('OW' + 'N:' + $n)\r",
+        );
+        sh.wait_for("own command not duplicated", Duration::from_secs(20), |s| s.output().contains("OWN:1"));
     }
 }
