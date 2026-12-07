@@ -57,6 +57,7 @@ pub static ACTIONS: &[ActionInfo] = &[
     ActionInfo { name: "list_sessions", label: "Sessions on this host (open or end one)", group: "goatty" },
     ActionInfo { name: "reload_shells", label: "Reload running shells with new shell settings", group: "goatty" },
     ActionInfo { name: "context_menu", label: "Open the terminal's menu (what a right click shows)", group: "goatty" },
+    ActionInfo { name: "open_folder", label: "Open this folder in the file manager", group: "goatty" },
     // Unbound by default: Escape belongs to the terminal (#86).
     ActionInfo { name: "dismiss_notifications", label: "Dismiss all notifications", group: "Notifications" },
     ActionInfo { name: "press_notification_button", label: "Press the newest notification's main button", group: "Notifications" },

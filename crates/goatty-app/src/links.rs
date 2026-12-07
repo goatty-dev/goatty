@@ -895,6 +895,200 @@ pub fn open_external_url(url: &str, cx: &mut App) {
     cx.open_url(url);
 }
 
+/// Where a pane's working directory lives, for opening it in the system file
+/// manager (#481).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderLocation {
+    /// A directory on this computer.
+    Local(PathBuf),
+    /// A Linux directory inside a WSL distribution on this Windows computer.
+    Wsl { distro: String, path: String },
+}
+
+/// Build a Windows `\\wsl$\<distro>\…` UNC path for an absolute Linux path
+/// inside a WSL distribution.
+pub fn wsl_unc_path(distro: &str, linux_path: &str) -> Option<PathBuf> {
+    if distro.is_empty() || distro.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    if !linux_path.starts_with('/') || linux_path.contains('\0') {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in linux_path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        Some(PathBuf::from(format!(r"\\wsl$\{distro}\")))
+    } else {
+        Some(PathBuf::from(format!(r"\\wsl$\{distro}\{}", parts.join(r"\"))))
+    }
+}
+
+/// Normalize a Windows path for `explorer.exe`: use backslashes (OSC 7 reports
+/// `C:/…` and `explorer.exe` treats `/` as option flags) and strip any `\\?\`
+/// extended-length prefix.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_explorer_path(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('/', r"\");
+    if let Some(unc) = normalized.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = normalized.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        normalized
+    }
+}
+
+fn resolve_wsl_folder(distro: &str, linux_path: &str) -> Result<PathBuf, String> {
+    let fallback = wsl_unc_path(distro, linux_path).ok_or_else(|| format!("Invalid WSL folder path: {linux_path}"))?;
+    #[cfg(windows)]
+    {
+        // Ask `wslpath -w` first so DrvFs paths like `/mnt/c/…` open natively
+        // (`C:\…`) instead of going through 9P, and symlinks resolve cleanly.
+        let mut cmd = std::process::Command::new(goatty_client::wsl::program());
+        cmd.args(["-d", distro, "--exec", "wslpath", "-w", linux_path]).env("WSL_UTF8", "1").stdin(std::process::Stdio::null());
+        goatty_proto::process::hide_console(&mut cmd);
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let translated = String::from_utf8_lossy(&out.stdout);
+                let translated = translated.trim_end_matches(['\r', '\n']);
+                if !translated.is_empty() {
+                    return Ok(PathBuf::from(translated));
+                }
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if stderr.contains("No such file or directory") {
+                    return Err(format!("{distro}:{linux_path} no longer exists."));
+                }
+                log::debug!("wslpath -w failed for {distro}:{linux_path} ({}): {}", out.status, stderr.trim());
+            }
+            Err(e) => {
+                log::debug!("couldn't run wslpath for {distro}:{linux_path}: {e}");
+            }
+        }
+        Ok(fallback)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = fallback;
+        Err(format!("WSL folders can only be opened on Windows ({distro}:{linux_path})."))
+    }
+}
+
+fn folder_opener_command(path: &Path) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("explorer.exe");
+        c.arg(windows_explorer_path(path));
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        goatty_proto::process::clean_child_env(&mut c);
+        c.arg(path);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
+}
+
+#[cfg(unix)]
+fn wait_briefly(child: &mut std::process::Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25).min(deadline - now));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn describe_opener_exit(program: &str, status: std::process::ExitStatus) -> String {
+    #[cfg(not(target_os = "macos"))]
+    if program == "xdg-open" {
+        match status.code() {
+            Some(2) => return "The folder no longer exists.".into(),
+            Some(3) => return "No file manager was found (xdg-open couldn't find a handler).".into(),
+            Some(4) => return "The file manager couldn't open this folder.".into(),
+            _ => {}
+        }
+    }
+    match status.code() {
+        Some(code) => format!("{program} failed (exit code {code})."),
+        None => format!("{program} stopped unexpectedly."),
+    }
+}
+
+fn spawn_folder_opener(cmd: &mut std::process::Command) -> Result<(), String> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound { format!("Couldn't find {program}.") } else { format!("Couldn't run {program}: {e}") }
+    })?;
+    // On Unix, catch immediate failures (e.g. `xdg-open` exit 3 when no file
+    // manager is installed) without blocking indefinitely on openers that stay
+    // attached to the launched window. On Windows, `explorer.exe` routinely
+    // exits with code 1 even on success, so only spawn failures count.
+    #[cfg(unix)]
+    if let Some(status) = wait_briefly(&mut child, Duration::from_millis(600)) {
+        if !status.success() {
+            return Err(describe_opener_exit(&program, status));
+        }
+        return Ok(());
+    }
+    let _ = std::thread::Builder::new().name("folder-opener".into()).spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Open `location` in the system file manager (`xdg-open` on Linux with EGL
+/// env cleanup, `open` on macOS, `explorer.exe` on Windows). Call off the UI
+/// thread.
+pub fn open_folder(location: FolderLocation) -> Result<(), String> {
+    let (path, display) = match location {
+        FolderLocation::Local(p) => {
+            let d = p.display().to_string();
+            (p, d)
+        }
+        FolderLocation::Wsl { distro, path } => {
+            let win_path = resolve_wsl_folder(&distro, &path)?;
+            (win_path, format!("{distro}:{path}"))
+        }
+    };
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(format!("{display} is not a folder.")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(format!("{display} no longer exists.")),
+        Err(e) => return Err(format!("{display}: {e}")),
+    }
+    let mut cmd = folder_opener_command(&path);
+    spawn_folder_opener(&mut cmd)
+}
+
 // ---- Applying a Link on the UI thread ---------------------------------------
 
 /// Apply `link` on the UI thread: raise the app and navigate to the target
@@ -1154,5 +1348,86 @@ mod tests {
         // `--via` endpoints are never handed off over IPC.
         let via = goatty_client::Endpoint::command_line("docker exec -i box goattyd proxy").unwrap();
         assert!(WindowLaunch::from_cli(&via, crate::session::AttachMode::Join(None), false, None).is_none());
+    }
+
+    #[test]
+    fn wsl_unc_path_builds_and_validates() {
+        assert_eq!(wsl_unc_path("Ubuntu", "/home/alice/src"), Some(PathBuf::from(r"\\wsl$\Ubuntu\home\alice\src")));
+        assert_eq!(
+            wsl_unc_path("Ubuntu 24.04", "/home/alice/my project/"),
+            Some(PathBuf::from(r"\\wsl$\Ubuntu 24.04\home\alice\my project"))
+        );
+        assert_eq!(wsl_unc_path("Ubuntu", "/"), Some(PathBuf::from(r"\\wsl$\Ubuntu\")));
+        assert_eq!(wsl_unc_path("Ubuntu", "/home/alice/../bob/./repo"), Some(PathBuf::from(r"\\wsl$\Ubuntu\home\bob\repo")));
+        assert_eq!(wsl_unc_path("Ubuntu", "/../../etc"), Some(PathBuf::from(r"\\wsl$\Ubuntu\etc")));
+        assert_eq!(wsl_unc_path("", "/home/alice"), None);
+        assert_eq!(wsl_unc_path("bad/distro", "/home/alice"), None);
+        assert_eq!(wsl_unc_path(r"bad\distro", "/home/alice"), None);
+        assert_eq!(wsl_unc_path("Ubuntu", "relative/path"), None);
+        assert_eq!(wsl_unc_path("Ubuntu", ""), None);
+        assert_eq!(wsl_unc_path("Ubuntu", "/home/\0bad"), None);
+    }
+
+    #[test]
+    fn windows_explorer_path_normalizes_slashes_and_extended_prefixes() {
+        assert_eq!(windows_explorer_path(Path::new("C:/Users/some dir")), r"C:\Users\some dir");
+        assert_eq!(windows_explorer_path(Path::new(r"C:\Users\me")), r"C:\Users\me");
+        assert_eq!(windows_explorer_path(Path::new(r"\\wsl$\Ubuntu\home\me")), r"\\wsl$\Ubuntu\home\me");
+        assert_eq!(windows_explorer_path(Path::new(r"\\?\C:\Users\me")), r"C:\Users\me");
+        assert_eq!(windows_explorer_path(Path::new(r"\\?\UNC\wsl$\Ubuntu\home\me")), r"\\wsl$\Ubuntu\home\me");
+    }
+
+    #[test]
+    fn folder_opener_command_picks_platform_opener() {
+        let path = Path::new("/tmp/goatty-test-dir");
+        let cmd = folder_opener_command(path);
+        let prog = cmd.get_program().to_string_lossy();
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(prog, "open");
+            assert_eq!(args, ["/tmp/goatty-test-dir"]);
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(prog, "explorer.exe");
+            assert_eq!(args, [r"\tmp\goatty-test-dir"]);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            assert_eq!(prog, "xdg-open");
+            assert_eq!(args, ["/tmp/goatty-test-dir"]);
+        }
+    }
+
+    #[test]
+    fn open_folder_reports_missing_and_non_directory_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("gone");
+        let err = open_folder(FolderLocation::Local(missing)).unwrap_err();
+        assert!(err.contains("no longer exists"), "{err}");
+
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, "hi").unwrap();
+        let err = open_folder(FolderLocation::Local(file)).unwrap_err();
+        assert!(err.contains("is not a folder"), "{err}");
+    }
+
+    #[test]
+    fn spawn_folder_opener_reports_missing_binary_and_unix_exit_errors() {
+        let mut missing = std::process::Command::new("goatty-definitely-missing-file-manager-bin");
+        let err = spawn_folder_opener(&mut missing).unwrap_err();
+        assert!(err.contains("Couldn't find"), "{err}");
+
+        #[cfg(unix)]
+        {
+            let mut fail = std::process::Command::new("sh");
+            fail.args(["-c", "exit 3"]);
+            let err = spawn_folder_opener(&mut fail).unwrap_err();
+            assert!(err.contains("exit code 3"), "{err}");
+
+            let mut ok = std::process::Command::new("true");
+            assert!(spawn_folder_opener(&mut ok).is_ok());
+        }
     }
 }

@@ -422,6 +422,15 @@ pub fn builtins() -> Vec<Command> {
             "actions",
             "mouse",
         ]),
+        Command::action("terminal.open_folder", "Terminal", "Open this folder in the file manager", "open_folder").keywords(&[
+            "explorer",
+            "finder",
+            "files",
+            "nautilus",
+            "reveal",
+            "cwd",
+            "directory",
+        ]),
         Command::action("line.copy", "Command line", "Copy the command typed at the prompt", "copy_command_line").keywords(&[
             "clipboard",
             "unsent",
