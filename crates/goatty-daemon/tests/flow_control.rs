@@ -373,12 +373,24 @@ fn reconnect_resets_flow_window_and_remeasures_rtt() {
     let id = conn.create(SIZE, None, sink.clone()).unwrap();
 
     conn.input(id, b"dd if=/dev/zero bs=65536 count=640 2>/dev/null | tr '\\0' R; echo; echo BEFORE-$((40+2))\r");
-    sink.wait_for("BEFORE-42", Duration::from_secs(15));
-    assert!(
-        conn.flow_window() > StreamOpts::REMOTE.window,
-        "expected ramped window before disconnect, got {} KiB",
-        conn.flow_window() >> 10,
-    );
+    // The window must leave the REMOTE default at some point during the
+    // flood, so the reset below shows something. Which way it goes and where
+    // it ends depends on the runner's speed (a loaded macOS runner can end
+    // just below the default), so watch it the whole time instead of
+    // checking the value at the end.
+    let start = StreamOpts::REMOTE.window;
+    let (mut lowest, mut highest) = (start, start);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let w = conn.flow_window();
+        (lowest, highest) = (lowest.min(w), highest.max(w));
+        if sink.screen().contains("BEFORE-42") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for BEFORE-42; events: {:?}", sink.events.lock());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(lowest != start || highest != start, "flow window never adapted during the flood (stayed at {} KiB)", start >> 10);
 
     conn.force_disconnect();
     let deadline = Instant::now() + Duration::from_secs(10);

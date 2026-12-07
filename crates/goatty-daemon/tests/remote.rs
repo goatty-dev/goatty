@@ -276,8 +276,17 @@ fn start_daemon(dir: &Path) -> (Child, PathBuf) {
     (child, sock)
 }
 
+/// Connects (retrying until the socket listens: the file exists from bind(),
+/// but connects are refused until listen()) and says hello.
 fn hello(sock: &Path, version: u32) -> (UnixStream, ServerMsg) {
-    let mut s = UnixStream::connect(sock).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut s = loop {
+        match UnixStream::connect(sock) {
+            Ok(s) => break s,
+            Err(e) => assert!(Instant::now() < deadline, "{} did not listen: {e}", sock.display()),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     s.write_all(&encode(&ClientMsg::Hello { version, client: "test".into() }).unwrap()).unwrap();
     let reply = read_msg(&mut s).unwrap();
@@ -353,11 +362,6 @@ fn daemon_takes_its_socket_from_systemd() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !sock.exists() {
-        assert!(Instant::now() < deadline, "systemd-socket-activate did not listen");
-        std::thread::sleep(Duration::from_millis(20));
-    }
     let (mut s, reply) = hello(&sock, PROTOCOL_VERSION);
     assert!(matches!(reply, ServerMsg::Hello { .. }));
     // The shells don't inherit the activation variables.
@@ -412,11 +416,6 @@ fn run_finds_managed_bin_tool_and_uses_cwd() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !sock.exists() {
-        assert!(Instant::now() < deadline, "daemon did not listen");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 
     let (mut s, reply) = hello(&sock, PROTOCOL_VERSION);
     assert!(matches!(reply, ServerMsg::Hello { .. }));
