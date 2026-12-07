@@ -648,10 +648,16 @@ pub enum LineEdit {
     OpenEditor,
     /// Empty the line (it goes to the kill ring: Ctrl+Y brings it back).
     Clear,
+    /// Clear the screen and the scrollback, and draw the prompt again at the
+    /// top with the typed line as it was (#486).
+    ClearScreen,
+    /// [`ClearScreen`](Self::ClearScreen) with the line emptied too (#486).
+    ClearAll,
 }
 
 impl LineEdit {
-    pub const ALL: [LineEdit; 4] = [LineEdit::Report, LineEdit::ToggleSudo, LineEdit::OpenEditor, LineEdit::Clear];
+    pub const ALL: [LineEdit; 6] =
+        [LineEdit::Report, LineEdit::ToggleSudo, LineEdit::OpenEditor, LineEdit::Clear, LineEdit::ClearScreen, LineEdit::ClearAll];
 
     /// The key sequence for goatty's zsh (a CSI no keyboard sends).
     pub fn keys(self) -> &'static [u8] {
@@ -660,10 +666,12 @@ impl LineEdit {
             LineEdit::ToggleSudo => b"\x1b[7337;2~",
             LineEdit::OpenEditor => b"\x1b[7337;3~",
             LineEdit::Clear => b"\x1b[7337;4~",
+            LineEdit::ClearScreen => b"\x1b[7337;5~",
+            LineEdit::ClearAll => b"\x1b[7337;6~",
         }
     }
 
-    /// The key for goatty's PowerShell: Ctrl+Alt+Shift+F9 to F12. PSReadLine
+    /// The key for goatty's PowerShell: Ctrl+Alt+Shift+F7 to F12. PSReadLine
     /// binds chords of at most two keys, and ConPTY drops a CSI it doesn't
     /// know (like [`keys`](Self::keys)), so it gets a real modified function
     /// key, which ConPTY passes on as one key event (#455).
@@ -673,6 +681,8 @@ impl LineEdit {
             LineEdit::ToggleSudo => b"\x1b[21;8~",
             LineEdit::OpenEditor => b"\x1b[23;8~",
             LineEdit::Clear => b"\x1b[24;8~",
+            LineEdit::ClearScreen => b"\x1b[18;8~",
+            LineEdit::ClearAll => b"\x1b[19;8~",
         }
     }
 }
@@ -958,5 +968,21 @@ mod tests {
             let seq = std::str::from_utf8(e.keys()).unwrap().replace('\x1b', "^[");
             assert!(zsh.contains(&format!("'{seq}'")), "{e:?}: {seq} isn't bound in integration.zsh");
         }
+        let pwsh = include_str!("../../goatty-shell/pwsh/integration.ps1");
+        for (e, chord) in [
+            (LineEdit::Report, "F9"),
+            (LineEdit::ToggleSudo, "F10"),
+            (LineEdit::OpenEditor, "F11"),
+            (LineEdit::Clear, "F12"),
+            (LineEdit::ClearScreen, "F7"),
+            (LineEdit::ClearAll, "F8"),
+        ] {
+            let chord = format!("'Ctrl+Alt+Shift+{chord}'");
+            assert!(pwsh.contains(&chord), "{e:?}: {chord} isn't bound in integration.ps1");
+        }
+        let mut keys: Vec<_> = LineEdit::ALL.iter().map(|e| e.powershell_keys()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), LineEdit::ALL.len(), "two edits share a PowerShell key");
     }
 }

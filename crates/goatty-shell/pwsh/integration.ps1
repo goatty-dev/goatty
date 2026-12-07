@@ -103,7 +103,7 @@ function global:prompt {
 # expansions, transient prompt redraw, and OSC 133;C cooperate cleanly.
 
 # --- Command-line actions for goatty's right-click menu (OSC 7337) ----------
-# goatty sends Ctrl+Alt+Shift+F9..F12 (`LineEdit::powershell_keys`), not zsh's
+# goatty sends Ctrl+Alt+Shift+F7..F12 (`LineEdit::powershell_keys`), not zsh's
 # `ESC [ 7337 ; n ~`: PSReadLine binds chords of at most two keys and ConPTY
 # drops a CSI it doesn't know (#455).
 $global:_goatty_zle_bound = $false
@@ -169,6 +169,18 @@ if ($global:_goatty_inside -and $global:_goatty_psreadline) {
         # 4: clear command line
         Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ScriptBlock {
             [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
+        } -ErrorAction Stop
+        # 5: clear the screen and the scrollback, keeping the typed line (#486).
+        # ClearScreen scrolls the screen into the scrollback, so ED 3 comes after.
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F7' -ScriptBlock {
+            [Microsoft.PowerShell.PSConsoleReadLine]::ClearScreen()
+            [Console]::Write("$([char]27)[3J")
+        } -ErrorAction Stop
+        # 6: the same with the typed line emptied
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F8' -ScriptBlock {
+            [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
+            [Microsoft.PowerShell.PSConsoleReadLine]::ClearScreen()
+            [Console]::Write("$([char]27)[3J")
         } -ErrorAction Stop
         $global:_goatty_zle_bound = $true
     } catch {

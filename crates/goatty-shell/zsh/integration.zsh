@@ -95,11 +95,28 @@ _goatty_line_editor() {
   builtin print -rn -- $'\e]7337;zle=1\a'
 }
 
+# Clear the screen and the scrollback, keeping the typed line (#486).
+# clear-screen erases the screen, which moves it into the scrollback, so the
+# scrollback goes (ED 3) only after zle has drawn that: `zle -R` flushes it.
+_goatty_clear_screen() {
+  zle clear-screen
+  zle -R
+  builtin print -rn -- $'\e[3J'
+}
+
+# The same with the typed line emptied (into the kill ring, like kill-buffer).
+_goatty_clear_all() {
+  zle kill-buffer
+  _goatty_clear_screen
+}
+
 builtin autoload -Uz edit-command-line
 zle -N edit-command-line
 zle -N _goatty_line_report
 zle -N _goatty_line_sudo
 zle -N _goatty_line_editor
+zle -N _goatty_clear_screen
+zle -N _goatty_clear_all
 () {
   local km
   for km in emacs viins vicmd; do
@@ -107,5 +124,7 @@ zle -N _goatty_line_editor
     bindkey -M $km '^[[7337;2~' _goatty_line_sudo
     bindkey -M $km '^[[7337;3~' _goatty_line_editor
     bindkey -M $km '^[[7337;4~' kill-buffer
+    bindkey -M $km '^[[7337;5~' _goatty_clear_screen
+    bindkey -M $km '^[[7337;6~' _goatty_clear_all
   done
 }

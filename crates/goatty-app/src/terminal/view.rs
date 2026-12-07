@@ -56,9 +56,9 @@ use super::keys::{KeyOs, mods, terminal_key};
 use super::links::{self, Place, RemoteAction, RemoteLookup, Target};
 use super::stats::Stats;
 use crate::actions::{
-    ClearCommandLine, Copy, CopyCommandLine, CopyOrInterrupt, DecreaseFontSize, EditCommandLine, Find, IncreaseFontSize, NextPrompt,
-    OpenContextMenu, Paste, PreviousPrompt, ResetFontSize, SaveCommandLine, ScrollPageDown, ScrollPageUp, TERMINAL_CONTEXT,
-    TakeSessionSize, ToggleSudo, ViewLastOutput,
+    ClearAll, ClearCommandLine, ClearScreen, Copy, CopyCommandLine, CopyOrInterrupt, DecreaseFontSize, EditCommandLine, Find,
+    IncreaseFontSize, NextPrompt, OpenContextMenu, Paste, PreviousPrompt, ResetFontSize, SaveCommandLine, ScrollPageDown, ScrollPageUp,
+    TERMINAL_CONTEXT, TakeSessionSize, ToggleSudo, ViewLastOutput,
 };
 use crate::agent::notify::Notice;
 use crate::agent::{AgentStatus, Identity};
@@ -1130,6 +1130,14 @@ impl TerminalView {
         self.line_edit(LineEdit::Clear, window, cx);
     }
 
+    fn clear_screen(&mut self, _: &ClearScreen, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.line_edit(LineEdit::ClearScreen, window, cx);
+    }
+
+    fn clear_all(&mut self, _: &ClearAll, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.line_edit(LineEdit::ClearAll, window, cx);
+    }
+
     /// Another client sets the session's size: make it this pane's (#12).
     fn take_session_size(&mut self, _: &TakeSessionSize, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.session.watching() {
@@ -1320,6 +1328,7 @@ impl TerminalView {
             out.push(Item::action("Add or remove sudo", "toggle_sudo", cx).icon(Icon::Shield).into());
             out.push(Item::action("Edit in your editor", "edit_command_line", cx).icon(Icon::Pencil).into());
             out.push(Item::action("Clear the command", "clear_command_line", cx).icon(Icon::Eraser).into());
+            out.push(Item::action("Clear the terminal", "clear_screen", cx).icon(Icon::Trash).into());
             out.push(Item::action("Find a snippet…", "snippets", cx).icon(Icon::BookOpen).into());
         } else if !self.session.terminal.command_running() && self.process.as_deref().is_none_or(crate::workspace::icons::is_shell) {
             // A shell without goatty's widgets (plain SSH, bash): what works anyway.
@@ -2836,6 +2845,8 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::toggle_sudo))
             .on_action(cx.listener(Self::edit_command_line))
             .on_action(cx.listener(Self::clear_command_line))
+            .on_action(cx.listener(Self::clear_screen))
+            .on_action(cx.listener(Self::clear_all))
             .on_action(cx.listener(Self::take_session_size))
             .on_key_down(cx.listener(Self::on_key))
             .on_key_up(cx.listener(Self::on_key_up))

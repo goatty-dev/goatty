@@ -66,6 +66,10 @@ actions!(
         /// The typed command in `$VISUAL`/`$EDITOR`.
         EditCommandLine,
         ClearCommandLine,
+        /// Clear the screen and scrollback; the typed command stays (#486).
+        ClearScreen,
+        /// Clear the screen, scrollback and the typed command (#486).
+        ClearAll,
         /// Size the session to this pane, taking over from the client
         /// (another window or computer) that sets its size now (#12).
         TakeSessionSize,
@@ -223,6 +227,8 @@ pub fn action_by_name(name: &str) -> Option<Box<dyn Action>> {
         "toggle_sudo" => Box::new(ToggleSudo),
         "edit_command_line" => Box::new(EditCommandLine),
         "clear_command_line" => Box::new(ClearCommandLine),
+        "clear_screen" => Box::new(ClearScreen),
+        "clear_all" => Box::new(ClearAll),
         "take_session_size" => Box::new(TakeSessionSize),
         "dismiss_notifications" => Box::new(DismissNotifications),
         "press_notification_button" => Box::new(PressNotificationButton),

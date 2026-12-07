@@ -646,10 +646,22 @@ fn command_line_widgets_work_through_conpty() {
         sh.send(b"\x1b[D\x1b[D\x04");
         sh.send(LineEdit::Report.powershell_keys());
         sh.wait_for("Ctrl+D to delete under cursor", Duration::from_secs(10), |s| s.reported("echo typd"));
+        // Clearing the terminal keeps the line (#486).
+        sh.out.lock().unwrap().clear();
+        sh.send(LineEdit::ClearScreen.powershell_keys());
+        sh.send(LineEdit::Report.powershell_keys());
+        sh.wait_for("the line after clearing the screen", Duration::from_secs(10), |s| s.reported("echo typd"));
         sh.out.lock().unwrap().clear();
         sh.send(LineEdit::Clear.powershell_keys());
         sh.send(LineEdit::Report.powershell_keys());
         sh.wait_for("the cleared line", Duration::from_secs(10), |s| s.reported(""));
+        // Clearing everything empties the line too.
+        sh.send(b"echo gone");
+        std::thread::sleep(Duration::from_millis(300));
+        sh.out.lock().unwrap().clear();
+        sh.send(LineEdit::ClearAll.powershell_keys());
+        sh.send(LineEdit::Report.powershell_keys());
+        sh.wait_for("the line after clearing everything", Duration::from_secs(10), |s| s.reported(""));
         // Ctrl+D on the empty line ends the shell promptly, as in zsh (#447).
         sh.out.lock().unwrap().clear();
         sh.send(b"\x04");

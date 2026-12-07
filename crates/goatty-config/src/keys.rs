@@ -39,6 +39,8 @@ pub static ACTIONS: &[ActionInfo] = &[
     ActionInfo { name: "toggle_sudo", label: "Put sudo in front of the command (or take it away)", group: "Command line" },
     ActionInfo { name: "edit_command_line", label: "Edit the command in your editor ($EDITOR)", group: "Command line" },
     ActionInfo { name: "clear_command_line", label: "Clear the command typed at the prompt", group: "Command line" },
+    ActionInfo { name: "clear_screen", label: "Clear the terminal (keep the command typed at the prompt)", group: "Command line" },
+    ActionInfo { name: "clear_all", label: "Clear the terminal and the command typed at the prompt", group: "Command line" },
     ActionInfo { name: "scroll_page_up", label: "Scroll back one screen", group: "Scrolling" },
     ActionInfo { name: "scroll_page_down", label: "Scroll forward one screen", group: "Scrolling" },
     ActionInfo { name: "previous_prompt", label: "Scroll to the previous command", group: "Scrolling" },
@@ -219,6 +221,8 @@ pub static DEFAULT_BINDINGS: &[(&str, &str)] = &[
     // The output viewer: everything, searched, or the last command's output.
     ("ctrl-shift-f", "find"),
     ("ctrl-shift-l", "view_last_output"),
+    ("ctrl-shift-k", "clear_screen"),
+    ("ctrl-alt-shift-k", "clear_all"),
     // Ctrl with the plus key, with or without Shift, on any layout:
     // US Ctrl+= / Ctrl+Shift+= type "=" / "+", German Ctrl++ / Ctrl+Shift++
     // type "+" / "*". The keypad's + matches "+" too.
@@ -295,6 +299,8 @@ pub static MACOS_DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("super-down", "next_prompt"),
     ("super-f", "find"),
     ("shift-super-l", "view_last_output"),
+    ("super-k", "clear_screen"),
+    ("shift-super-k", "clear_all"),
     // Cmd with the plus/minus keys, with or without Shift, on any layout.
     ("super-=", "increase_font_size"),
     ("super-+", "increase_font_size"),

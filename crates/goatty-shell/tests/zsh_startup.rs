@@ -1661,6 +1661,25 @@ fn command_line_widgets_report_and_change_the_line() {
     sh.input.write(b"\x1b[7337;2~\x1b[7337;1~").unwrap();
     sh.wait_for_from(start, b"\x1b]7337;line=sudo true marker\x07");
     sh.input.write(b"\x1b[7337;4~").unwrap();
+
+    // Clearing the terminal (#486): the scrollback goes after the screen
+    // (whose erase moves it into the scrollback), and the line stays.
+    sh.wait_for_idle();
+    sh.input.write(b"echo kept").unwrap();
+    sh.wait_for_idle();
+    let start = sh.out.len();
+    sh.input.write(b"\x1b[7337;5~").unwrap();
+    sh.wait_for_from(start, b"\x1b[3J");
+    let out = &sh.out[start..];
+    let scrollback = out.windows(4).position(|w| w == b"\x1b[3J").unwrap();
+    let before = &out[..scrollback];
+    assert!(before.windows(4).any(|w| w == b"\x1b[2J") || before.windows(3).any(|w| w == b"\x1b[J"), "the screen clears first: {out:?}");
+    sh.input.write(b"\x1b[7337;1~").unwrap();
+    sh.wait_for_from(start, b"\x1b]7337;line=echo kept\x07");
+    // Clearing everything empties the line too.
+    let start = sh.out.len();
+    sh.input.write(b"\x1b[7337;6~\x1b[7337;1~").unwrap();
+    sh.wait_for_from(start, b"\x1b]7337;line=\x07");
     let _ = sh.input.write(b"exit\r");
 }
 
