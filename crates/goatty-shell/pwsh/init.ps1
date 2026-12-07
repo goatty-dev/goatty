@@ -314,6 +314,132 @@ try {
     }
 } catch {}
 
+# --- Shared history across running PowerShell sessions (#483) ---------------
+# PSReadLine saves incrementally to HistorySavePath but never reads new lines
+# appended by other shells. When history.share_between_sessions is on, check
+# the file length at each prompt and import only newly appended entries into
+# memory under HistorySaveStyle SaveNothing so they aren't written back.
+if (-not (Test-Path 'Variable:global:_goatty_hist_share_path')) { $global:_goatty_hist_share_path = $null }
+if (-not (Test-Path 'Variable:global:_goatty_hist_share_pos')) { $global:_goatty_hist_share_pos = [long]0 }
+if (-not (Test-Path 'Variable:global:_goatty_hist_last_id')) { $global:_goatty_hist_last_id = [long]0 }
+
+function global:_goatty_hist_sync_init {
+    if (-not $global:_goatty_psreadline -or -not $global:_goatty_hist_share) {
+        $global:_goatty_hist_share_path = $null
+        return
+    }
+    try {
+        $opt = Get-PSReadLineOption -ErrorAction SilentlyContinue
+        if (-not $opt -or [string]::IsNullOrEmpty($opt.HistorySavePath)) {
+            $global:_goatty_hist_share_path = $null
+            return
+        }
+        $path = $opt.HistorySavePath
+        $pathChanged = ($global:_goatty_hist_share_path -ne $path)
+        $global:_goatty_hist_share_path = $path
+        $fi = New-Object System.IO.FileInfo $path
+        if ($pathChanged -or (-not $fi.Exists) -or ($fi.Length -lt $global:_goatty_hist_share_pos)) {
+            $global:_goatty_hist_share_pos = if ($fi.Exists) { $fi.Length } else { [long]0 }
+        }
+        $last = Get-History -Count 1 -ErrorAction SilentlyContinue
+        if ($last) { $global:_goatty_hist_last_id = [long]$last.Id }
+    } catch {}
+}
+
+function global:_goatty_hist_sync {
+    if (-not $global:_goatty_psreadline -or -not $global:_goatty_hist_share) { return }
+    $path = $global:_goatty_hist_share_path
+    if ([string]::IsNullOrEmpty($path)) { return }
+    try {
+        # Cheap check: one FileInfo.Length stat per prompt.
+        $fi = New-Object System.IO.FileInfo $path
+        if (-not $fi.Exists) { return }
+        $len = $fi.Length
+        if ($len -eq $global:_goatty_hist_share_pos) { return }
+        if ($len -lt $global:_goatty_hist_share_pos) {
+            $global:_goatty_hist_share_pos = $len
+            return
+        }
+
+        # Check whether this session itself just ran a command so we skip the
+        # line PSReadLine just wrote for us.
+        $ownCmd = $null
+        $last = Get-History -Count 1 -ErrorAction SilentlyContinue
+        if ($last -and ([long]$last.Id -ne $global:_goatty_hist_last_id)) {
+            $global:_goatty_hist_last_id = [long]$last.Id
+            $ownCmd = ([string]$last.CommandLine).Replace("`r`n", "`n")
+        }
+
+        $entries = New-Object System.Collections.Generic.List[string]
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        try {
+            if ($global:_goatty_hist_share_pos -gt $fs.Length) {
+                $global:_goatty_hist_share_pos = $fs.Length
+                return
+            }
+            [void]$fs.Seek($global:_goatty_hist_share_pos, [System.IO.SeekOrigin]::Begin)
+            $utf8 = New-Object System.Text.UTF8Encoding($false)
+            $sr = New-Object System.IO.StreamReader($fs, $utf8, $true, 4096, $true)
+            try {
+                # Reconstruct PSReadLine multi-line entries (lines ending with `` ` `` continue).
+                $sb = $null
+                while ($null -ne ($line = $sr.ReadLine())) {
+                    if ($line.EndsWith('`')) {
+                        if ($null -eq $sb) { $sb = New-Object System.Text.StringBuilder }
+                        [void]$sb.Append($line, 0, $line.Length - 1)
+                        [void]$sb.Append("`n")
+                    } else {
+                        if ($null -ne $sb) {
+                            [void]$sb.Append($line)
+                            $entries.Add($sb.ToString())
+                            $sb = $null
+                        } elseif ($line.Length -gt 0) {
+                            $entries.Add($line)
+                        }
+                    }
+                }
+                if ($null -ne $sb) {
+                    $entries.Add($sb.ToString().TrimEnd("`n"))
+                }
+            } finally {
+                $sr.Dispose()
+            }
+            $global:_goatty_hist_share_pos = $fs.Position
+        } finally {
+            $fs.Dispose()
+        }
+
+        $toAdd = New-Object System.Collections.Generic.List[string]
+        $skippedOwn = $false
+        foreach ($entry in $entries) {
+            if ((-not $skippedOwn) -and ($null -ne $ownCmd) -and ($entry -ceq $ownCmd)) {
+                $skippedOwn = $true
+                continue
+            }
+            $toAdd.Add($entry)
+        }
+        if ($toAdd.Count -eq 0) { return }
+
+        # Temporarily disable saving so AddToHistory doesn't write imported lines back.
+        $opt = Get-PSReadLineOption -ErrorAction SilentlyContinue
+        $prevStyle = if ($opt) { $opt.HistorySaveStyle } else { 'SaveIncrementally' }
+        $needRestore = ([string]$prevStyle -ne 'SaveNothing')
+        if ($needRestore) {
+            Set-PSReadLineOption -HistorySaveStyle SaveNothing -ErrorAction Stop
+        }
+        try {
+            foreach ($entry in $toAdd) {
+                [Microsoft.PowerShell.PSConsoleReadLine]::AddToHistory($entry)
+            }
+        } finally {
+            if ($needRestore) {
+                Set-PSReadLineOption -HistorySaveStyle $prevStyle -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {}
+}
+
 # Shared AcceptLine and Enter handler so expansions, transient prompt redraw,
 # and shell integration (OSC 133;C) cooperate without clobbering each other.
 $global:_goatty_running = $false
@@ -449,10 +575,11 @@ if ((_goatty_on 'integration') -and (Test-Path -LiteralPath (Join-Path $_goatty_
     _goatty_ok 'integration' (Join-Path $_goatty_dir 'integration.ps1')
 } else {
     $global:_goatty_state['integration'] = 'off'
-    # When integration is off but a prompt plugin (e.g. Starship) has transient
-    # prompt enabled, wrap `prompt` lightly so `_goatty_render_transient` works.
-    if ($global:_goatty_transient_active -and $global:_goatty_prompt_transient -and $global:_goatty_prompt) {
-        if (($null -eq $global:_goatty_inner_prompt_fn) -or ($function:prompt.ToString() -notlike '*_goatty_transient_wrapper*')) {
+    # When integration is off, still wrap `prompt` lightly if transient prompt
+    # (with a prompt plugin) or shared history needs a pre-prompt hook.
+    $_goatty_need_wrap = ($global:_goatty_transient_active -and $global:_goatty_prompt_transient -and $global:_goatty_prompt) -or ($global:_goatty_psreadline -and $global:_goatty_hist_share)
+    if ($_goatty_need_wrap) {
+        if (($null -eq $global:_goatty_inner_prompt_fn) -or ($function:prompt.ToString() -notlike '*_goatty_prompt_wrapper*' -and $function:prompt.ToString() -notlike '*_goatty_transient_wrapper*')) {
             $global:_goatty_inner_prompt_fn = $function:prompt
         }
         function global:prompt {
@@ -464,6 +591,7 @@ if ((_goatty_on 'integration') -and (Test-Path -LiteralPath (Join-Path $_goatty_
             $lastOk = $?
             $lastExit = $global:LASTEXITCODE
             $global:_goatty_transient_last_ok = $lastOk
+            if ($global:_goatty_hist_share) { _goatty_hist_sync }
             $inner = $global:_goatty_inner_prompt_fn
             if ($inner) {
                 if ($lastOk) { $null = $true } else { $global:LASTEXITCODE = if ($null -ne $lastExit -and $lastExit -ne 0) { $lastExit } else { 1 } }
@@ -496,6 +624,10 @@ if ($global:_goatty_psreadline -and ($global:_goatty_exp_active -or $global:_goa
         } -ErrorAction SilentlyContinue
     } catch {}
 }
+
+# Initialize shared history tracking after user profiles have had a chance to
+# set HistorySavePath.
+_goatty_hist_sync_init
 
 # Record reload sentinel timestamp at startup so prompt detects `goattyd shell reload`.
 $global:_goatty_reload_seen = ''

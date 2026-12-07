@@ -44,7 +44,7 @@ function global:_goatty_check_reload {
 
 # Wrap the active prompt (Starship or goatty's fallback) without clobbering it.
 # Guard against double-wrapping on `goatty-reload`.
-if (($null -eq $global:_goatty_inner_prompt_fn) -or ($function:prompt.ToString() -notlike '*_goatty_prompt_wrapper*')) {
+if (($null -eq $global:_goatty_inner_prompt_fn) -or ($function:prompt.ToString() -notlike '*_goatty_prompt_wrapper*' -and $function:prompt.ToString() -notlike '*_goatty_transient_wrapper*')) {
     $global:_goatty_inner_prompt_fn = $function:prompt
 }
 
@@ -67,6 +67,7 @@ function global:prompt {
     $global:_goatty_transient_last_ok = $lastOk
 
     _goatty_check_reload
+    if ($global:_goatty_hist_share) { _goatty_hist_sync }
 
     $esc = [char]27
     $bel = [char]7

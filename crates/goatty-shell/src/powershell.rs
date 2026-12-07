@@ -166,6 +166,7 @@ fn render_settings(cfg: &PowerShellConfig<'_>) -> String {
     out.push_str(&format!("$global:_goatty_hist_size = {}\n", s.history.size));
     flag(&mut out, "_goatty_hist_no_dups", s.history.ignore_duplicates);
     flag(&mut out, "_goatty_hist_ignore_space", s.history.ignore_space);
+    flag(&mut out, "_goatty_hist_share", s.history.share_between_sessions);
 
     flag(&mut out, "_goatty_prompt_two_line", s.prompt.two_line);
     flag(&mut out, "_goatty_prompt_transient", s.prompt.transient);
@@ -222,6 +223,7 @@ mod tests {
         s.shell.powershell.user_profile = true;
         s.history.size = 5000;
         s.history.ignore_duplicates = false;
+        s.history.share_between_sessions = true;
         s.shell.path = vec!["~/my bin".into(), "C:\\it's".into()];
         let out = render_settings(&PowerShellConfig {
             settings: &s,
@@ -235,9 +237,15 @@ mod tests {
         assert!(out.contains("import.ps1"), "{out}");
         assert!(out.contains("$global:_goatty_hist_size = 5000"), "{out}");
         assert!(out.contains("$global:_goatty_hist_no_dups = $false"), "{out}");
+        assert!(out.contains("$global:_goatty_hist_share = $true"), "{out}");
         assert!(out.contains("$global:_goatty_path = @('~/my bin', 'C:\\it''s')"), "{out}");
         assert!(out.contains("$global:_goatty_setup_defaults = @('fzf')"), "starship is off, zsh-only plugins excluded: {out}");
         assert!(out.contains("$global:_goatty_features = @('integration', 'expansions')"), "{out}");
+
+        // Default leaves shared history off.
+        let default_out =
+            render_settings(&PowerShellConfig { settings: &HostSettings::default(), dirs: &dirs, daemon_exe: None, plugins: &[] });
+        assert!(default_out.contains("$global:_goatty_hist_share = $false"), "{default_out}");
     }
 
     #[test]

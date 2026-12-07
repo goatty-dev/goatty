@@ -723,3 +723,76 @@ fn reload_preserves_prompt_plugin() {
         assert!(after.contains("STARSHIP_MOCK> "), "{ps} prompt was overwritten on reload: {stdout}");
     }
 }
+
+#[test]
+fn share_history_imports_new_entries_without_writing_back() {
+    let shells = all_powershells();
+    if shells.is_empty() {
+        eprintln!("PowerShell not installed; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::under(tmp.path());
+    let hist_file = tmp.path().join("ConsoleHost_history.txt");
+    let hist_q = hist_file.to_string_lossy().replace('\'', "''");
+
+    std::fs::create_dir_all(dirs.user_ps_profile().parent().unwrap()).unwrap();
+    std::fs::write(
+        dirs.user_ps_profile(),
+        format!("Set-PSReadLineOption -HistorySavePath '{hist_q}' -HistorySaveStyle SaveIncrementally\n"),
+    )
+    .unwrap();
+
+    let mut host = HostSettings::default();
+    host.shell.program = Some(shells[0].clone());
+    host.history.share_between_sessions = true;
+    let eff = Effective::plain(host);
+    let launcher = Launcher::new(Some(dirs.clone()), None);
+    let launch = launcher.launch(&eff);
+    assert!(launch.managed);
+
+    let init = dirs.pwsh_dir().join("init.ps1");
+    let init_q = init.to_string_lossy().replace('\'', "''");
+
+    let script = format!(
+        ". '{init_q}'; \
+         Write-Output ('PSRL:' + $global:_goatty_psreadline); \
+         if (-not $global:_goatty_psreadline) {{ exit 0 }}; \
+         $utf8 = New-Object System.Text.UTF8Encoding($false); \
+         [System.IO.File]::AppendAllText('{hist_q}', \"from-other-tab`r`necho line1```r`necho line2`r`n\", $utf8); \
+         $lenBefore = (New-Object System.IO.FileInfo '{hist_q}').Length; \
+         $null = prompt; \
+         $lenAfter = (New-Object System.IO.FileInfo '{hist_q}').Length; \
+         $style = (Get-PSReadLineOption).HistorySaveStyle; \
+         $items = @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() | ForEach-Object {{ $_.CommandLine }}); \
+         Write-Output ('LEN_SAME:' + ($lenBefore -eq $lenAfter)); \
+         Write-Output ('STYLE:' + $style); \
+         Write-Output ('HAS_SINGLE:' + ($items -contains 'from-other-tab')); \
+         Write-Output ('HAS_MULTI:' + ($items -contains \"echo line1`necho line2\")); \
+         Add-History ([pscustomobject]@{{ CommandLine = 'my-own-cmd'; ExecutionStatus = 'Completed'; StartExecutionTime = (Get-Date); EndExecutionTime = (Get-Date) }}); \
+         [System.IO.File]::AppendAllText('{hist_q}', \"my-own-cmd`r`nand-peer-cmd`r`n\", $utf8); \
+         $null = prompt; \
+         $items2 = @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() | ForEach-Object {{ $_.CommandLine }}); \
+         Write-Output ('HAS_OWN:' + ($items2 -contains 'my-own-cmd')); \
+         Write-Output ('HAS_PEER:' + ($items2 -contains 'and-peer-cmd'))"
+    );
+
+    for ps in &shells {
+        std::fs::write(&hist_file, "initial-cmd\r\n").unwrap();
+        let out = Command::new(ps)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .output()
+            .unwrap_or_else(|e| panic!("run {ps}: {e}"));
+        assert!(out.status.success(), "{ps} stderr: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        if stdout.contains("PSRL:False") {
+            continue;
+        }
+        assert!(stdout.contains("LEN_SAME:True"), "{ps} wrote imported lines back to history file:\n{stdout}");
+        assert!(stdout.contains("STYLE:SaveIncrementally"), "{ps} did not restore HistorySaveStyle:\n{stdout}");
+        assert!(stdout.contains("HAS_SINGLE:True"), "{ps} missed single-line entry:\n{stdout}");
+        assert!(stdout.contains("HAS_MULTI:True"), "{ps} missed multi-line entry:\n{stdout}");
+        assert!(stdout.contains("HAS_OWN:False"), "{ps} re-added its own command:\n{stdout}");
+        assert!(stdout.contains("HAS_PEER:True"), "{ps} missed peer command alongside own command:\n{stdout}");
+    }
+}
