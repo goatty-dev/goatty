@@ -98,6 +98,7 @@ XDG variables are respected. History stays in the file plain zsh would use (`${Z
 | `prompt.icons_elsewhere` (`auto`/`always`/`never`): Nerd Font icons (and Powerline shapes) in other terminals; where they don't draw, `starship-plain.toml`. `auto`: terminals with the glyphs built in and, with a Nerd Font installed, local ones (old `true`: `always`) | auto | |
 | `prompt.separator`, `prompt.heads`, `prompt.tails` (Classic/Rainbow), `prompt.frame`, `prompt.connection` (two lines) | angled, sharp, flat, none, none | |
 | `prompt.directory.*`, `prompt.character.*`, `prompt.colors.*`, `prompt.modules.<module>.{enabled, side, symbol, color}` | see below | |
+| `prompt.order` (module names in your order; empty = Starship's), `prompt.time_format` (`hours24`/`seconds`/`hours12`) | empty, hours24 | |
 | `history.size` (100 000), `history.ignore_duplicates`, `history.ignore_space`, `history.share_between_sessions` | 100 000, on, on, off | |
 | `plugins.<id>.enabled` for `fzf`, `fzf-tab`, `autosuggestions`, `syntax-highlighting`, `starship` | on | |
 | `plugins.fzf.settings.{hidden_files, previews}` | on, on | |
@@ -138,14 +139,34 @@ With `shell.zsh.user_rc`, goatty's `.zshrc` sources your `.zshrc` at top level w
 
 The `prompt` settings (`goatty_config::prompt`) cover about what `p10k configure` does, on top of Starship. The settings window's Prompt page edits them with a live preview.
 
-- **Style**: `rich` is Starship's own look ("on main", "via 🦀 v1.85"); `lean` is colored text without words; `classic` puts every segment on one bar (`colors.segment`, 236 by default) with thin `separator`s between segments; `rainbow` gives each segment its own background (the module's color) and text in `colors.segment_text`. In `classic` and `rainbow`, `heads` (the end pointing toward the input) and `tails` shape the segment ends: flat, sharp, round, slanted, blurred.
+- **Presets** (`prompt::Preset`): Starship, Minimal, Pure, Powerline, Rainbow, Pastel and Plain text are finished prompts (style, symbols, modules, order, colors, layout). Picking one on the Prompt page (or in the welcome window) fills these settings, keeping only what isn't about the look (path replacements, `transient`, `icons_elsewhere`); nothing stores which preset it was, so every part stays editable and there's no second way to draw a prompt. A card shows as picked while the settings are that preset untouched.
+- **Style**: `rich` is Starship's own look ("on main", "via 🦀 v1.85"); `lean` is colored text without words; `classic` puts every segment on one bar (`colors.segment`) with thin `separator`s between segments; `rainbow` gives each segment its own background and text in `colors.segment_text`. In `classic` and `rainbow`, `heads` (the end pointing toward the input) and `tails` shape the segment ends: flat, sharp, round, slanted, blurred.
+- **Theme colors** (`prompt::palette`): in `classic` and `rainbow` a module's default color is one of the terminal theme's six hues, not Starship's (Starship's `208` or `#FFAFF3` move to the nearest hue; blue directory, green branch, purple OS icon, cyan clock), or with `colors.palette: bright` their bright versions (Pastel). Rainbow text (`colors.segment_text`, "" by default) is the terminal's background through Starship's `inverted`, which themes keep readable on their colors. The bar defaults to the theme's black; picking a Powerline preset or **Fit to theme** (`fit_to_theme`) chooses the bar for the theme on screen (black or bright black when the text reads about as well on them, since they follow a theme change, else a `#rrggbb` shade) and separators that show on it. The Colors section's contrast check (`contrast_problems`, WCAG's ratio, warning below 3:1 like the theme editor) names the segments that are hard to read.
+- **Order**: modules appear in Starship's order unless moved (Prompt → Arrange modules). `order` lists the modules that are on in your order; a module not listed (switched on later) goes right after the one before it in Starship's order, and the modules drawn in another's segment (git status with the branch) move with it. Moving back to Starship's order empties the list.
 - **Symbols** come from Starship's presets: `nerd` (`nerd-font-symbols`, drawn with goatty's bundled JetBrainsMono Nerd Font whatever the terminal font is), `emoji` (Starship's defaults), `text` (`plain-text-symbols`: any font), `none`.
 - **Layout**: `two_line` puts the input on its own line; then `frame` (`left`: `╭─`/`╰─`, `full`: also `─╮`/`─╯`) and `connection` (`dotted`/`solid`, between the left side and what's on the right) apply. `transient` redraws an accepted command's prompt as just the prompt character (`.zshrc`, after integration so it keeps the OSC 133 marks; `transient_rprompt` drops the right prompt).
 - **Modules**: every Starship module goatty knows (`goatty_config::prompt::MODULES`, from Starship 1.27's defaults and presets) can be switched (`show: essential` starts from directory, git and duration), put on the `right` (after a `$fill` on the first line with two lines, else `right_format`), and given its own `symbol` and `color` (text in lean/classic, background in rainbow; git's modules share the branch's segment). The directory always shows; the command duration's switch is `duration_threshold_ms`.
 - **Directory**: `truncation_length` (4; 0 = whole path), `truncate_to_repo`, `abbreviate` (keep cut folders as their first letters, like fish), `truncation_symbol`, `home_symbol`, `read_only`, `repo_root` (bold), `substitutions`.
 - **Character**: `success`/`error`/`vicmd` symbols ("" = `❯`/`❯`/`❮`, or `>`/`x`/`<` with text symbols) and `success_color`/`error_color`.
 
-Colors are Starship colors: the theme's 16 by name (`bright-blue`) or number, 16–255, or `#rrggbb`. `PromptSettings::layout` describes what goes where (modules, ends, separators, frame, fill); `goatty-shell/src/starship.rs` writes it as Starship format strings and the preview (`goatty-app/src/ui/prompt_preview.rs`) draws it with sample values. Separators between Classic segments survive modules that don't show because each sits in a conditional group with its segment, on the side away from an always-shown anchor (the directory, or the OS icon). `host.json`'s `minimal` style (up to version 3) loads as `lean` with text symbols, essential modules and no branch symbol (version 4).
+Colors are Starship colors: the theme's 16 by name (`bright-blue`) or number, 16–255, or `#rrggbb`. `PromptSettings::layout` describes what goes where (modules, ends, separators, frame, fill); `goatty-shell/src/starship.rs` writes it as Starship format strings and the preview (`goatty-app/src/ui/prompt_preview.rs`) draws it with sample values. Separators between Classic segments survive modules that don't show because each sits in a conditional group with its segment, on the side away from an always-shown anchor (the directory, or the OS icon). `host.json`'s `minimal` style (up to version 3) loads as `lean` with text symbols, essential modules and no branch symbol (version 4). Version 6 added `time_format` (hours and minutes by default, where Starship showed seconds), so a version 5 file with the clock switched on gets `seconds`.
+
+Contrast of segment text on the bundled themes (`cargo test -p goatty-config segment_text -- --nocapture`; the worst module that's on, WCAG ratio), before and after #484:
+
+| Theme | Rainbow (black text → terminal background) | Pastel (black → background) | Classic bar (fixed 236 → fitted) |
+|---|---|---|---|
+| goatty night | 4.7 → 5.5 | 6.4 → 7.4 | 3.7 → 4.7 (black) |
+| goatty day | 3.1 → 4.1 | 4.2 → 3.1 | 2.3 → 3.1 (black) |
+| Solarized dark | 2.8 → 3.2 | 2.4 → 2.8 | 2.9 → 4.3 (shade) |
+| Solarized light | 2.8 → 2.9 | 2.4 → 2.5 | 2.9 → 2.8 (black) |
+| Gruvbox dark | 2.7 → 2.7 | 4.3 → 4.3 | 2.4 → 3.7 (shade) |
+| Dracula | 5.0 → 4.5 | 5.8 → 5.2 | 4.2 → 5.0 (black) |
+| Nord | 2.5 → 3.1 | 2.5 → 3.1 | 3.2 → 4.8 (shade) |
+| Catppuccin Mocha | 3.9 → 7.1 | 3.9 → 7.1 | 5.7 → 3.9 (black) |
+| Catppuccin Latte | 1.2 → 2.3 | 1.2 → 2.3 | 2.4 → 2.4 (shade) |
+| Tokyo Night | 6.8 → 6.5 | 6.8 → 6.5 | 5.0 → 3.4 (bright black) |
+
+Where it gets lower it stays above 3:1; the test holds that. The rest is the theme's own colors against its background.
 
 Each plugin checks for its tool at shell startup and is skipped if the tool is missing. Binaries come from `$commands`, which sees the PATH after the user's `.zprofile` ran; zsh plugins come from their package's `system_paths` (distro/Homebrew/NixOS), then the managed copy. A system install always wins over a managed one.
 

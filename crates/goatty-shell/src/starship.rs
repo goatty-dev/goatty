@@ -148,6 +148,9 @@ fn module_table(p: &PromptSettings, m: &Module) -> Table {
         "cmd_duration" => {
             t.insert("min_time".into(), i64::from(p.duration_threshold_ms).into());
         }
+        "time" => {
+            t.insert("time_format".into(), p.time_format.strftime().into());
+        }
         _ => {}
     }
     t
@@ -227,7 +230,7 @@ pub fn transient_prompt_ansi(p: &PromptSettings, failed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goatty_config::prompt::{Connection, Edge, Frame, ModuleSet, Substitution};
+    use goatty_config::prompt::{Connection, Edge, Frame, ModuleSet, Preset, Substitution};
 
     fn parse(s: &HostSettings) -> Table {
         let text = render(s);
@@ -281,16 +284,17 @@ mod tests {
         assert_eq!(str_at(&t, "os.symbols.Arch"), "\u{f303} ");
         let f = str_at(&t, "format");
         assert!(
-            f.starts_with("[╭─](fg:bright-black)($os([ \u{e0b1}](fg:bright-black bg:236)$username)"),
+            f.starts_with("[╭─](fg:bright-black)($os([ \u{e0b1}](fg:bright-black bg:black)$username)"),
             "the OS icon always shows, so it anchors the separators: {f}"
         );
-        assert!(f.contains("([ \u{e0b1}](fg:bright-black bg:236)$git_branch$git_commit"), "{f}");
-        assert!(f.contains("$fill ([\u{e0b6}](fg:236)$time[ ](bg:236))"), "{f}");
+        assert!(f.contains("([ \u{e0b1}](fg:bright-black bg:black)$git_branch$git_commit"), "{f}");
+        assert!(f.contains("$fill ([\u{e0b6}](fg:black)$time[ ](bg:black))"), "{f}");
         assert!(f.ends_with("[─╮](fg:bright-black)$line_break[╰─](fg:bright-black)$character"), "{f}");
         assert_eq!(str_at(&t, "right_format"), "[─╯](fg:bright-black)");
-        assert_eq!(str_at(&t, "rust.format"), "([ $symbol($version)](fg:red bg:236))");
-        assert_eq!(str_at(&t, "directory.style"), "bold fg:cyan bg:236");
-        assert_eq!(str_at(&t, "directory.read_only_style"), "fg:red bg:236");
+        assert_eq!(str_at(&t, "rust.format"), "([ $symbol($version)](fg:red bg:black))");
+        assert_eq!(str_at(&t, "directory.style"), "bold fg:blue bg:black");
+        assert_eq!(str_at(&t, "directory.read_only_style"), "fg:red bg:black");
+        assert_eq!(str_at(&t, "time.time_format"), "%R");
         assert_eq!(str_at(&t, "fill.symbol"), "─");
         assert_eq!(get(&t, "time.disabled").as_bool(), Some(false));
     }
@@ -334,6 +338,37 @@ mod tests {
     }
 
     #[test]
+    fn rainbow_text_takes_the_terminal_background_and_order_reaches_the_format() {
+        let mut s = HostSettings::default();
+        s.prompt = Preset::Pastel.apply(&s.prompt, None);
+        // Past vcsh (Starship puts it between), then past the directory.
+        assert!(s.prompt.move_module("git_branch", true) && s.prompt.move_module("git_branch", true));
+        let t = parse(&s);
+        assert_eq!(str_at(&t, "rust.format"), "([ $symbol($version)](inverted fg:bright-red))");
+        assert_eq!(str_at(&t, "directory.style"), "bold inverted fg:bright-blue");
+        assert_eq!(str_at(&t, "time.time_format"), "%-I:%M %p");
+        let f = str_at(&t, "format");
+        let at = |m: &str| f.find(m).unwrap_or_else(|| panic!("{m} in {f}"));
+        assert!(at("$git_branch") < at("$directory") && at("$os") < at("$git_branch"), "{f}");
+        assert!(str_at(&t, "right_format").contains("$time"));
+    }
+
+    /// PowerShell's transient prompt is the prompt character alone, in
+    /// every preset's colors.
+    #[test]
+    fn every_preset_has_a_transient_prompt() {
+        for preset in Preset::ALL {
+            let p = preset.apply(&PromptSettings::default(), None);
+            let ok = transient_prompt_ansi(&p, false);
+            assert!(ok.starts_with("\x1b[1;3") && ok.ends_with("\x1b[0m "), "{preset:?}: {ok:?}");
+            assert!(transient_prompt_ansi(&p, true).contains("31m"), "{preset:?}: failures stay red");
+        }
+        let pure = Preset::Pure.apply(&PromptSettings::default(), None);
+        assert_eq!(transient_prompt_ansi(&pure, false), "\x1b[1;35m❯\x1b[0m ");
+        assert_eq!(transient_prompt(&pure, false), "%B%F{5}❯%f%b ");
+    }
+
+    #[test]
     fn transient_prompt_is_zsh_prompt_code() {
         let mut p = PromptSettings::default();
         assert_eq!(transient_prompt(&p, false), "%B%F{2}❯%f%b ");
@@ -353,8 +388,6 @@ mod tests {
         if !out.status.success() {
             return;
         }
-        let tmp = tempfile::tempdir().unwrap();
-        let config = tmp.path().join("starship.toml");
         for style in PromptStyle::ALL {
             for symbols in Symbols::ALL {
                 for (two_line, frame) in [(true, Frame::Full), (false, Frame::None), (true, Frame::Left)] {
@@ -364,21 +397,34 @@ mod tests {
                     p.directory.repo_root = true;
                     p.edit_module("time", |c| c.enabled = Some(true));
                     p.edit_module("status", |c| c.enabled = Some(true));
-                    std::fs::write(&config, render(&s)).unwrap();
-                    let out = std::process::Command::new("starship")
-                        .args(["prompt", "--status=1", "--cmd-duration=5000", "--terminal-width=100"])
-                        .current_dir(env!("CARGO_MANIFEST_DIR"))
-                        .env("STARSHIP_CONFIG", &config)
-                        .env("STARSHIP_CACHE", tmp.path())
-                        .env("STARSHIP_LOG", "warn")
-                        .env("TERM", "xterm-256color")
-                        .output()
-                        .unwrap();
-                    let err = String::from_utf8_lossy(&out.stderr);
-                    assert!(out.status.success() && !err.contains("WARN") && !err.contains("ERROR"), "{style:?} {symbols:?}: {err}");
-                    assert!(!out.stdout.is_empty());
+                    check(&s, &format!("{style:?} {symbols:?}"));
                 }
             }
         }
+        for preset in Preset::ALL {
+            let mut s = HostSettings::default();
+            s.prompt = preset.apply(&s.prompt, None);
+            s.prompt.move_module("git_branch", true);
+            check(&s, &format!("{preset:?}"));
+        }
+    }
+
+    /// Starship draws `s`'s config without a warning.
+    fn check(s: &HostSettings, what: &str) {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("starship.toml");
+        std::fs::write(&config, render(s)).unwrap();
+        let out = std::process::Command::new("starship")
+            .args(["prompt", "--status=1", "--cmd-duration=5000", "--terminal-width=100"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("STARSHIP_CONFIG", &config)
+            .env("STARSHIP_CACHE", tmp.path())
+            .env("STARSHIP_LOG", "warn")
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && !err.contains("WARN") && !err.contains("ERROR"), "{what}: {err}");
+        assert!(!out.stdout.is_empty());
     }
 }

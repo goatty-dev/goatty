@@ -388,11 +388,17 @@ impl Default for HistorySettings {
 
 impl Document for HostSettings {
     const NAME: &'static str = "host";
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
     const OPEN_MAPS: &'static [&'static str] = &["aliases", "snippets", "expansions", "plugins", "prompt.modules"];
 
     fn migrations() -> &'static [Migration] {
-        &[(1, builtin_tools_became_plugins), (2, atuin_left_the_builtins), (3, minimal_prompt_became_lean), (4, conflicting_vars_skipped)]
+        &[
+            (1, builtin_tools_became_plugins),
+            (2, atuin_left_the_builtins),
+            (3, minimal_prompt_became_lean),
+            (4, conflicting_vars_skipped),
+            (5, clock_kept_its_seconds),
+        ]
     }
 
     fn validate(&mut self) -> Vec<Issue> {
@@ -538,6 +544,18 @@ fn conflicting_vars_skipped(doc: &mut Value) {
         if !skip.iter().any(|v| v == name) {
             skip.push(name.into());
         }
+    }
+}
+
+/// Version 5 → 6 (#484): the clock got `prompt.time_format`, showing
+/// hours and minutes by default. Starship showed seconds before, so a
+/// clock someone switched on keeps them.
+fn clock_kept_its_seconds(doc: &mut Value) {
+    if doc.pointer("/prompt/modules/time/enabled") != Some(&Value::Bool(true)) {
+        return;
+    }
+    if let Some(prompt) = doc.get_mut("prompt").and_then(Value::as_object_mut) {
+        prompt.entry("time_format").or_insert_with(|| "seconds".into());
     }
 }
 
@@ -865,6 +883,18 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_switched_on_keeps_its_seconds_from_v5() {
+        use crate::prompt::TimeFormat;
+        let on = crate::store::parse::<HostSettings>(r#"{"version": 5, "prompt": {"modules": {"time": {"enabled": true}}}}"#);
+        assert!(on.issues.is_empty(), "{:?}", on.issues);
+        assert_eq!(on.value.prompt.time_format, TimeFormat::Seconds);
+        let off = crate::store::parse::<HostSettings>(r#"{"version": 5, "prompt": {"modules": {"time": {"color": "red"}}}}"#);
+        assert_eq!(off.value.prompt.time_format, TimeFormat::Hours24, "a clock nobody sees takes the new default");
+        let now = crate::store::parse::<HostSettings>(r#"{"version": 6, "prompt": {"modules": {"time": {"enabled": true}}}}"#);
+        assert_eq!(now.value.prompt.time_format, TimeFormat::Hours24);
+    }
+
+    #[test]
     fn prompt_modules_are_an_open_map() {
         let loaded = crate::store::parse::<HostSettings>(
             r##"{"prompt": {"modules": {"rust": {"enabled": false, "color": "#ff8800"}, "nope": {"enabled": true},
@@ -874,7 +904,7 @@ mod tests {
         let p = &loaded.value.prompt;
         assert_eq!(p.modules["rust"].color.as_deref(), Some("#ff8800"));
         assert!(!p.modules.contains_key("nope") && !p.modules.contains_key("time"), "{:?}", p.modules);
-        assert_eq!(p.colors.segment, "236");
+        assert_eq!(p.colors.segment, "black");
         let issues: Vec<String> = loaded.issues.iter().map(ToString::to_string).collect();
         assert_eq!(issues.len(), 3, "{issues:?}");
         let json = crate::store::to_json(&loaded.value, &loaded.unknown);

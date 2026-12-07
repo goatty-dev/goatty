@@ -4,20 +4,14 @@
 //! `starship.toml`, so the preview and the shell agree on what goes where.
 
 use goatty_config::ThemeColors;
-use goatty_config::prompt::{Connection, Layout, Module, Piece, PromptColor, PromptSettings, PromptStyle, Style, xterm_rgb};
+use goatty_config::prompt::{Connection, Layout, Module, Piece, PromptSettings, PromptStyle, Style, palette};
 use gpui::{AnyElement, Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
 
-/// A color from the settings, in the theme's palette.
+/// A color from the settings, in the theme's palette ("" is the
+/// terminal's background, as for text on Rainbow segments).
 pub fn resolve(color: &str, t: &ThemeColors) -> Option<Hsla> {
-    let packed = match PromptColor::parse(color)? {
-        PromptColor::Ansi(i) => t.ansi[usize::from(i)].0,
-        PromptColor::Indexed(i) => {
-            let (r, g, b) = xterm_rgb(i);
-            (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
-        }
-        PromptColor::Rgb(r, g, b) => (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
-    };
-    Some(rgb(packed).into())
+    let c = if color.is_empty() { t.background } else { palette::resolve(color, t)? };
+    Some(rgb(c.0).into())
 }
 
 /// What happened before the prompt.
@@ -54,10 +48,16 @@ impl Preview<'_> {
     }
 
     fn span(&self, text: String, style: &Style) -> Div {
+        let (fg, bg) = if style.inverted {
+            // Swapped: the text takes the background (the terminal's if none).
+            (self.hsla(&style.bg, rgb(self.theme.background.0).into()), Some(self.hsla(&style.fg, self.fg())))
+        } else {
+            (self.hsla(&style.fg, self.fg()), style.bg.as_deref().and_then(|c| resolve(c, self.theme)))
+        };
         div()
             .flex_shrink_0()
-            .text_color(self.hsla(&style.fg, self.fg()))
-            .when_some(style.bg.as_deref().and_then(|c| resolve(c, self.theme)), |d, bg| d.bg(bg))
+            .text_color(fg)
+            .when_some(bg, |d, bg| d.bg(bg))
             .when(style.bold, |d| d.font_weight(FontWeight::BOLD))
             .child(SharedString::from(text))
     }
@@ -173,6 +173,8 @@ impl Preview<'_> {
             "cmd_duration" => (after && self.p.duration_threshold_ms <= 4_000).then(|| "4s".into()),
             "status" => after.then(|| "101".into()),
             "git_status" if self.p.style == PromptStyle::Rich => Some("[!?]".into()),
+            // Its labels are samples.
+            "time" => Some(self.p.time_format.label().into()),
             _ => m.sample.map(str::to_owned),
         }
     }

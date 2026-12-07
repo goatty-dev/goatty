@@ -134,8 +134,9 @@ fn classic_separators_sit_between_shown_segments() {
     );
     let Piece::Group(bar) = &l.left[0] else { panic!() };
     let Piece::Group(after) = &bar[2] else { panic!() };
-    assert_eq!(after[0], Piece::Text(sep.trim_matches('\'').into(), Style::on("bright-black", "236")));
-    assert_eq!(p.look(module("rust").unwrap()).style, Style::on("red", "236"));
+    assert_eq!(after[0], Piece::Text(sep.trim_matches('\'').into(), Style::on("bright-black", "black")));
+    assert_eq!(p.look(module("rust").unwrap()).style, Style::on("red", "black"));
+    assert_eq!(p.look(module("os").unwrap()).style, Style::on("purple", "black"), "the theme's colors, not Starship's white");
 }
 
 #[test]
@@ -148,7 +149,11 @@ fn rainbow_segments_close_themselves_in_their_lead_color() {
     assert_eq!(ids(&l.left)[1], format!("('{o}' git_branch git_status ' ' '{c}')"));
     assert_eq!(ids(&l.left)[2], "FILL");
     let status = p.look(module("git_status").unwrap());
-    assert_eq!(status.style, Style::on("black", "green"), "git status sits on the branch's color");
+    assert_eq!(status.style, Style::reversed("green"), "git status sits on the branch's color, in the terminal's background");
+    assert_eq!(status.style.starship(), "inverted fg:green");
+    assert_eq!(status.style.background(), Some("green"));
+    p.colors.segment_text = "white".into();
+    assert_eq!(p.look(module("git_status").unwrap()).style, Style::on("white", "green"));
     assert_eq!((status.lead, status.trail), (" ", ""));
 }
 
@@ -256,4 +261,158 @@ fn icons_elsewhere_reads_the_old_toggle() {
     assert_eq!(read(serde_json::json!("never")), IconsElsewhere::Never);
     assert!(serde_json::from_value::<IconsElsewhere>(serde_json::json!("nope")).is_err());
     assert_eq!(serde_json::to_value(IconsElsewhere::Always).unwrap(), "always");
+}
+
+#[test]
+fn theme_hues_replace_fixed_colors() {
+    for (color, hue) in [
+        ("208", Some("yellow")),
+        ("202", Some("red")),
+        ("149", Some("green")),
+        ("#FFAFF3", Some("purple")),
+        ("#0093A7", Some("cyan")),
+        ("105", Some("blue")),
+        ("bright-blue", Some("blue")),
+        ("purple", Some("purple")),
+        ("white", None),
+        ("black", None),
+        ("236", None),
+        ("#808080", None),
+    ] {
+        assert_eq!(palette::theme_hue(color), hue, "{color}");
+    }
+    for m in MODULES {
+        for (palette, range) in [(SegmentPalette::Normal, 1..=6), (SegmentPalette::Bright, 9..=14)] {
+            let c = palette::segment_color(m, palette);
+            assert!(matches!(PromptColor::parse(c), Some(PromptColor::Ansi(i)) if range.contains(&i)), "{}: {c}", m.id);
+        }
+    }
+    let p = PromptSettings { style: PromptStyle::Rainbow, ..Default::default() };
+    let package = module("package").unwrap();
+    assert_eq!(p.module_color(package), "yellow", "Starship's 208 becomes the theme's yellow");
+    assert_eq!(PromptSettings::default().module_color(package), "208", "Starship's own look keeps its colors");
+}
+
+/// The worst contrast of a style's segment text in `theme`.
+fn worst(p: &PromptSettings, theme: &crate::ThemeColors) -> f32 {
+    MODULES
+        .iter()
+        .filter(|m| p.module_on(m))
+        .filter_map(|m| {
+            let (text, bg) = p.segment_colors(m)?;
+            let c = |c: &str| if c.is_empty() { Some(theme.background) } else { palette::resolve(c, theme) };
+            Some(crate::colorspace::contrast_ratio(c(&text)?, c(&bg)?))
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+/// Rainbow text in the terminal's background reads at least as well as the
+/// old black text on every bundled theme (or clears WCAG's 3:1), and a
+/// fitted Classic bar at least as well as the old fixed 236.
+/// `cargo test -p goatty-config segment_text -- --nocapture` prints the table.
+#[test]
+fn segment_text_reads_on_every_bundled_theme() {
+    for theme in crate::THEMES {
+        let t = &theme.colors;
+        let rainbow = Preset::Rainbow.apply(&PromptSettings::default(), Some(t));
+        let pastel = Preset::Pastel.apply(&PromptSettings::default(), Some(t));
+        let mut old = rainbow.clone();
+        old.colors.segment_text = "black".into();
+        let mut old_pastel = pastel.clone();
+        old_pastel.colors.segment_text = "black".into();
+        let classic = Preset::Powerline.apply(&PromptSettings::default(), Some(t));
+        let mut old_classic = classic.clone();
+        old_classic.colors.segment = "236".into();
+        let row =
+            [worst(&rainbow, t), worst(&old, t), worst(&pastel, t), worst(&old_pastel, t), worst(&classic, t), worst(&old_classic, t)];
+        println!(
+            "{:18} rainbow {:.1} (black text {:.1})  pastel {:.1} ({:.1})  classic {:.1} on {} (236: {:.1})",
+            theme.id, row[0], row[1], row[2], row[3], row[4], classic.colors.segment, row[5]
+        );
+        assert!(row[0] >= row[1].min(palette::MIN_CONTRAST), "{}: rainbow", theme.id);
+        assert!(row[2] >= row[3].min(palette::MIN_CONTRAST), "{}: pastel", theme.id);
+        assert!(row[4] + 0.25 >= row[5].min(palette::MIN_CONTRAST), "{}: classic", theme.id);
+    }
+}
+
+#[test]
+fn contrast_problems_name_the_segments() {
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    let mut p = Preset::Rainbow.apply(&PromptSettings::default(), Some(&theme));
+    assert!(p.contrast_problems(&theme).is_empty(), "{:?}", p.contrast_problems(&theme));
+    p.colors.segment_text = "blue".into();
+    p.edit_module("directory", |c| c.color = Some("blue".into()));
+    let problems = p.contrast_problems(&theme);
+    assert_eq!(problems[0].ratio, 1.0);
+    assert!(problems[0].modules.contains(&"directory") && problems[0].text == "blue", "{problems:?}");
+    p.fit_to_theme(&theme);
+    assert!(p.contrast_problems(&theme).is_empty());
+    assert!(PromptSettings::default().contrast_problems(&theme).is_empty(), "only segment styles");
+}
+
+#[test]
+fn presets_are_whole_looks_that_stay_editable() {
+    let mut mine = PromptSettings { transient: true, icons_elsewhere: IconsElsewhere::Never, ..Default::default() };
+    mine.directory.substitutions.push(Substitution { from: "~/work".into(), to: "w".into() });
+    mine.edit_module("rust", |c| c.color = Some("blue".into()));
+    let theme = crate::find_theme(crate::DEFAULT_LIGHT_THEME).unwrap().colors;
+    let mut seen = Vec::new();
+    for preset in Preset::ALL {
+        let p = preset.apply(&mine, Some(&theme));
+        assert!(preset.matches(&p), "{preset:?}");
+        assert_eq!(Preset::of(&p), Some(preset));
+        assert!(
+            p.transient && p.icons_elsewhere == IconsElsewhere::Never && p.directory.substitutions.len() == 1,
+            "{preset:?} keeps the rest"
+        );
+        assert!(!p.modules.contains_key("rust"), "{preset:?} replaces the look");
+        assert_eq!(p.needs_nerd_font(), preset.nerd_font(), "{preset:?}");
+        let mut checked = p.clone();
+        let mut issues = Vec::new();
+        checked.validate(&mut issues);
+        assert!(issues.is_empty() && checked == p, "{preset:?}: {issues:?}");
+        assert!(!seen.contains(&p), "{preset:?} is its own look");
+        seen.push(p);
+    }
+    assert_eq!(Preset::of(&PromptSettings::default()), Some(Preset::Starship));
+    let mut edited = Preset::Pure.apply(&mine, None);
+    edited.two_line = false;
+    assert_eq!(Preset::of(&edited), None, "an edited preset is just settings");
+    let mut fitted = Preset::Powerline.apply(&mine, None);
+    fitted.colors.segment = "#202020".into();
+    assert_eq!(Preset::of(&fitted), Some(Preset::Powerline), "a bar fitted to another theme");
+}
+
+#[test]
+fn modules_follow_the_users_order() {
+    let mut p = PromptSettings { style: PromptStyle::Lean, two_line: false, ..Default::default() };
+    only(&mut p, &["git_branch", "git_status", "rust", "time"]);
+    let names = |rows: Vec<&'static Module>| rows.iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(names(p.arrange_rows(Side::Left)), ["directory", "git_branch", "rust"], "git status rides with the branch");
+    assert_eq!(names(p.followers(module("git_branch").unwrap())), ["git_status"]);
+    assert!(p.move_module("git_branch", true));
+    assert_eq!(ids(&p.layout().left), ["git_branch", "git_status", "directory", "rust", "CHAR"]);
+    assert!(!p.move_module("git_branch", true), "already first");
+    assert!(!p.move_module("time", false), "already last on its side");
+    assert!(p.move_module("rust", true));
+    assert_eq!(ids(&p.layout().left), ["git_branch", "git_status", "rust", "directory", "CHAR"]);
+    // A module switched on later keeps its place after the one before it.
+    p.set_module_on(module("package").unwrap(), true);
+    assert_eq!(ids(&p.layout().left), ["git_branch", "git_status", "package", "rust", "directory", "CHAR"]);
+    p.set_module_on(module("package").unwrap(), false);
+    // Moving back to Starship's order leaves nothing stored.
+    assert!(p.move_module("directory", true));
+    assert!(p.move_module("directory", true));
+    assert_eq!(ids(&p.layout().left), ["directory", "git_branch", "git_status", "rust", "CHAR"]);
+    assert!(p.order.is_empty(), "{:?}", p.order);
+    // Sides keep their own order.
+    p.set_module_side(module("rust").unwrap(), Side::Right);
+    assert_eq!(ids(&p.layout().right), ["rust", "time"]);
+    assert!(p.move_module("time", true));
+    assert_eq!(ids(&p.layout().right), ["time", "rust"]);
+    assert_eq!(ids(&p.layout().left), ["directory", "git_branch", "git_status", "CHAR"]);
+    let mut bad = PromptSettings { order: vec!["rust".into(), "nope".into(), "rust".into()], ..Default::default() };
+    let mut issues = Vec::new();
+    bad.validate(&mut issues);
+    assert_eq!((bad.order.as_slice(), issues.len()), (&["rust".to_owned()][..], 1));
 }

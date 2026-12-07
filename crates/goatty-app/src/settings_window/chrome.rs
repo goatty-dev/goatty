@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::kit::{self, search_field};
-use super::{Page, SettingsWindow};
+use super::{Page, SettingsWindow, prompt};
 use crate::settings::AppSettings;
 use crate::ui::brand;
 use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap, spinner};
@@ -437,8 +437,12 @@ impl SettingsWindow {
 
     /// A sub-view's title and summary (a plugin, an install review), if one is open.
     fn sub_view_title(&self) -> Option<(SharedString, SharedString)> {
-        if self.page == Page::Prompt && self.prompt.modules_open {
-            return Some(("Prompt modules".into(), "What the prompt shows, and where".into()));
+        if self.page == Page::Prompt {
+            match self.prompt.sub {
+                prompt::Sub::Modules => return Some(("Prompt modules".into(), "What the prompt shows, and where".into())),
+                prompt::Sub::Arrange => return Some(("Arrange modules".into(), "Their order on the left and on the right".into())),
+                prompt::Sub::Main => {}
+            }
         }
         if self.page != Page::Plugins {
             return None;
@@ -760,7 +764,7 @@ impl SettingsWindow {
             } else if self.search.read(cx).is_focused(window) {
                 // Empty search: Esc leaves it for the page (Tab goes on from there).
                 window.focus(&self.focus, cx);
-            } else if self.plugins.plan.is_some() || self.plugins.detail.is_some() || self.prompt.modules_open {
+            } else if self.plugins.plan.is_some() || self.plugins.detail.is_some() || self.prompt.sub != prompt::Sub::Main {
                 self.back(cx);
             } else {
                 return;
