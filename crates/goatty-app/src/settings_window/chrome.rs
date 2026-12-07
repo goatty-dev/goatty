@@ -769,6 +769,8 @@ impl SettingsWindow {
             } else if self.plugins.plan.is_some() || self.plugins.detail.is_some() || self.prompt.sub != prompt::Sub::Main {
                 self.back(cx);
             } else {
+                // Nothing left to dismiss: Esc closes the window, like Ctrl+W.
+                window.remove_window();
                 return;
             }
             cx.stop_propagation();
