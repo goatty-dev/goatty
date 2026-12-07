@@ -99,7 +99,7 @@ XDG variables are respected. History stays in the file plain zsh would use (`${Z
 | `prompt.separator`, `prompt.heads`, `prompt.tails` (Classic/Rainbow), `prompt.frame`, `prompt.connection` (two lines) | angled, sharp, flat, none, none | |
 | `prompt.directory.*`, `prompt.character.*`, `prompt.colors.*`, `prompt.modules.<module>.{enabled, side, symbol, color}` | see below | |
 | `prompt.order` (module names in your order; empty = Starship's), `prompt.time_format` (`hours24`/`seconds`/`hours12`) | empty, hours24 | |
-| `history.size` (100 000), `history.ignore_duplicates`, `history.ignore_space`, `history.share_between_sessions` | 100 000, on, on, off | |
+| `history.size` (100 000), `history.ignore_duplicates`, `history.ignore_space`, `history.share_between_sessions` (zsh: `share_history`; PowerShell: pre-prompt `HistorySavePath` tail into PSReadLine via `AddToHistory` under `SaveNothing`, #483) | 100 000, on, on, off | |
 | `plugins.<id>.enabled` for `fzf`, `fzf-tab`, `autosuggestions`, `syntax-highlighting`, `starship` | on | |
 | `plugins.fzf.settings.{hidden_files, previews}` | on, on | |
 | `plugins.fzf-tab.settings.previews` | on | |
