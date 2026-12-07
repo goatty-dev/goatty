@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use goatty_client::RemotePathInfo;
+use goatty_client::{Endpoint, RemotePathInfo};
 use goatty_config::{
     ClientSettings, CtrlBackspace, CtrlDelete, CursorShape, FontSettings, LinkClick, MiddleClick, PasteConfirm, ProgramCopy,
     RemoteFileOpen, Renderer, RightClick,
@@ -57,8 +57,8 @@ use super::links::{self, Place, RemoteAction, RemoteLookup, Target};
 use super::stats::Stats;
 use crate::actions::{
     ClearAll, ClearCommandLine, ClearScreen, Copy, CopyCommandLine, CopyOrInterrupt, DecreaseFontSize, EditCommandLine, Find,
-    IncreaseFontSize, NextPrompt, OpenContextMenu, Paste, PreviousPrompt, ResetFontSize, SaveCommandLine, ScrollPageDown, ScrollPageUp,
-    TERMINAL_CONTEXT, TakeSessionSize, ToggleSudo, ViewLastOutput,
+    IncreaseFontSize, NextPrompt, OpenContextMenu, OpenFolder, Paste, PreviousPrompt, ResetFontSize, SaveCommandLine, ScrollPageDown,
+    ScrollPageUp, TERMINAL_CONTEXT, TakeSessionSize, ToggleSudo, ViewLastOutput,
 };
 use crate::agent::notify::Notice;
 use crate::agent::{AgentStatus, Identity};
@@ -390,6 +390,9 @@ pub struct TerminalView {
     claim_size: bool,
     /// Surface hints from the workspace (floating card rounding and cutouts).
     surface: Rc<RefCell<PaneSurface>>,
+    /// Remote host name for plain SSH tabs (`Spawner::Plain`), which run
+    /// `ssh <host>` inside a local session.
+    plain_ssh_host: Option<String>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -543,9 +546,16 @@ impl TerminalView {
             dead_key_pending: false,
             claim_size: false,
             surface: Rc::new(RefCell::new(PaneSurface::default())),
+            plain_ssh_host: None,
         };
         view.apply_settings(&app);
         view
+    }
+
+    /// Record the remote host name when this pane runs plain SSH (`ssh host`)
+    /// inside a local session.
+    pub fn set_plain_ssh_host(&mut self, host: Option<String>) {
+        self.plain_ssh_host = host;
     }
 
     /// Surface hints shared with the workspace for floating-pane rounding and
@@ -1157,6 +1167,38 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Whether this pane's working directory can be opened in the local file
+    /// manager, or why it can't.
+    fn pane_folder(&self) -> PaneFolder {
+        let conn = self.session.connection();
+        resolve_pane_folder(
+            self.plain_ssh_host.as_deref(),
+            conn.map(|c| c.endpoint()),
+            self.session.host_label.as_deref(),
+            self.session.cwd(),
+        )
+    }
+
+    fn open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let location = match self.pane_folder() {
+            PaneFolder::Open(loc) => loc,
+            PaneFolder::Unavailable(reason) => {
+                let body = if reason.ends_with('.') { reason } else { format!("{reason}.") };
+                toast::show_in(window, cx, Toast::info("Can't open this folder").body(body).key("terminal.open_folder"));
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |_this, cx| {
+            let result = cx.background_executor().spawn(async move { crate::links::open_folder(location) }).await;
+            if let Err(err) = result {
+                let _ = cx.update(|window, cx| {
+                    toast::show_in(window, cx, Toast::error("Couldn't open this folder").body(err).key("terminal.open_folder"));
+                });
+            }
+        })
+        .detach();
+    }
+
     // ---- the menu (#186) ------------------------------------------------------
 
     /// Shift+F10 / the Menu key: the menu at the text cursor (or the
@@ -1351,6 +1393,16 @@ impl TerminalView {
         }
         out.push(Item::action("Find in the output…", "find", cx).icon(Icon::Search).into());
         out.push(Item::action("View the last command's output", "view_last_output", cx).icon(Icon::FileText).into());
+        let open_folder_disabled = match self.pane_folder() {
+            PaneFolder::Open(_) => None,
+            PaneFolder::Unavailable(reason) => Some(reason),
+        };
+        out.push(
+            Item::action("Open this folder in the file manager", "open_folder", cx)
+                .icon(Icon::FolderOpen)
+                .disabled(open_folder_disabled)
+                .into(),
+        );
         out
     }
 
@@ -2812,6 +2864,7 @@ impl Render for TerminalView {
                 .track_focus(&self.focus)
                 .on_action(cx.listener(Self::find))
                 .on_action(cx.listener(Self::view_last_output))
+                .on_action(cx.listener(Self::open_folder))
                 .on_action(cx.listener(Self::increase_font_size))
                 .on_action(cx.listener(Self::decrease_font_size))
                 .on_action(cx.listener(Self::reset_font_size))
@@ -2840,6 +2893,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::reset_font_size))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::view_last_output))
+            .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::open_context_menu))
             .on_action(cx.listener(Self::copy_command_line))
             .on_action(cx.listener(Self::save_command_line))
@@ -2971,6 +3025,42 @@ impl Render for TerminalView {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// Whether a pane's working directory can be opened in the local file manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaneFolder {
+    Open(crate::links::FolderLocation),
+    Unavailable(String),
+}
+
+fn resolve_pane_folder(
+    plain_ssh_host: Option<&str>,
+    endpoint: Option<&Endpoint>,
+    host_label: Option<&str>,
+    cwd: Option<PathBuf>,
+) -> PaneFolder {
+    if let Some(host) = plain_ssh_host {
+        return PaneFolder::Unavailable(format!("The folder is on {host}"));
+    }
+    match endpoint {
+        None | Some(Endpoint::Local) => match cwd {
+            Some(path) => PaneFolder::Open(crate::links::FolderLocation::Local(path)),
+            None => PaneFolder::Unavailable("This pane hasn't reported its folder yet".into()),
+        },
+        Some(Endpoint::Wsl(target)) => match cwd {
+            Some(path) => PaneFolder::Open(crate::links::FolderLocation::Wsl {
+                distro: target.host.clone(),
+                path: path.to_string_lossy().into_owned(),
+            }),
+            None => PaneFolder::Unavailable("This pane hasn't reported its folder yet".into()),
+        },
+        Some(other) => {
+            let label = other.label();
+            let host = if !label.is_empty() { label } else { host_label.unwrap_or("another host") };
+            PaneFolder::Unavailable(format!("The folder is on {host}"))
+        }
     }
 }
 
@@ -3142,5 +3232,67 @@ mod tests {
         // Direct insert_found from an earlier generation is also ignored.
         cache.insert_found(key.clone(), stale_gen, true, RemotePathInfo { path: "/wrong".into(), is_dir: false, size: 0 }, t0);
         assert!(matches!(cache.get_fresh(&key, t0), Some(CachedStat::Found { info: got, .. }) if got == &info));
+    }
+
+    #[test]
+    fn resolve_pane_folder_handles_local_wsl_and_remote_hosts() {
+        use crate::links::FolderLocation;
+        use goatty_client::{SshTarget, TailnetTarget};
+
+        assert_eq!(
+            resolve_pane_folder(None, None, None, Some(PathBuf::from("/tmp/work"))),
+            PaneFolder::Open(FolderLocation::Local(PathBuf::from("/tmp/work")))
+        );
+        assert_eq!(
+            resolve_pane_folder(None, Some(&Endpoint::Local), None, Some(PathBuf::from("/tmp/work"))),
+            PaneFolder::Open(FolderLocation::Local(PathBuf::from("/tmp/work")))
+        );
+        assert_eq!(
+            resolve_pane_folder(None, Some(&Endpoint::Local), None, None),
+            PaneFolder::Unavailable("This pane hasn't reported its folder yet".into())
+        );
+
+        let wsl = Endpoint::wsl("Ubuntu 24.04", None);
+        assert_eq!(
+            resolve_pane_folder(None, Some(&wsl), Some("me@desktop"), Some(PathBuf::from("/home/me/src"))),
+            PaneFolder::Open(FolderLocation::Wsl { distro: "Ubuntu 24.04".into(), path: "/home/me/src".into() })
+        );
+        assert_eq!(
+            resolve_pane_folder(None, Some(&wsl), Some("me@desktop"), None),
+            PaneFolder::Unavailable("This pane hasn't reported its folder yet".into())
+        );
+
+        let ssh = Endpoint::Ssh(SshTarget::new("prod"));
+        assert_eq!(
+            resolve_pane_folder(None, Some(&ssh), Some("me@prod.internal"), Some(PathBuf::from("/srv/app"))),
+            PaneFolder::Unavailable("The folder is on prod".into())
+        );
+        assert_eq!(
+            resolve_pane_folder(None, Some(&ssh), Some("me@prod.internal"), None),
+            PaneFolder::Unavailable("The folder is on prod".into())
+        );
+
+        let tailnet = Endpoint::Tailnet(TailnetTarget {
+            dns: "workstation.tail.ts.net".into(),
+            name: "workstation".into(),
+            paths: crate::tailnet::paths(),
+            tailscale: goatty_net::tailscale::Tailscale::system(),
+        });
+        assert_eq!(
+            resolve_pane_folder(None, Some(&tailnet), Some("me@workstation"), Some(PathBuf::from("/home/me"))),
+            PaneFolder::Unavailable("The folder is on workstation".into())
+        );
+
+        let via = Endpoint::command_line("docker exec -i box goattyd proxy").unwrap();
+        assert_eq!(
+            resolve_pane_folder(None, Some(&via), Some("root@box"), Some(PathBuf::from("/app"))),
+            PaneFolder::Unavailable("The folder is on docker".into())
+        );
+
+        // Plain SSH runs inside a local session, so `plain_ssh_host` marks it remote.
+        assert_eq!(
+            resolve_pane_folder(Some("staging"), Some(&Endpoint::Local), None, Some(PathBuf::from("/home/local"))),
+            PaneFolder::Unavailable("The folder is on staging".into())
+        );
     }
 }

@@ -272,6 +272,15 @@ impl Spawner {
         }
     }
 
+    /// The remote host name when this spawner runs plain SSH (`ssh host`)
+    /// inside a local session.
+    pub fn plain_host(&self) -> Option<&str> {
+        match self {
+            Spawner::Plain { host, .. } => Some(host.as_str()),
+            Spawner::Local(_) | Spawner::Daemon(_) => None,
+        }
+    }
+
     /// A new shell, started in `cwd` when given (a path on the session's
     /// host). Blocks on the daemon's reply: call it off the UI thread.
     pub fn spawn(&self, size: TermSize, cwd: Option<String>) -> Result<Arc<Session>> {

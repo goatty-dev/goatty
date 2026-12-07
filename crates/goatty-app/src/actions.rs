@@ -57,6 +57,8 @@ actions!(
         ReloadShells,
         /// The terminal's menu (what a right click shows), at the cursor.
         OpenContextMenu,
+        /// Open the pane's working directory in the system file manager (#481).
+        OpenFolder,
         /// The command typed at the prompt (not run yet) to the clipboard.
         CopyCommandLine,
         /// The command typed at the prompt into a new snippet.
@@ -222,6 +224,7 @@ pub fn action_by_name(name: &str) -> Option<Box<dyn Action>> {
         "list_sessions" => Box::new(ListSessions),
         "reload_shells" => Box::new(ReloadShells),
         "context_menu" => Box::new(OpenContextMenu),
+        "open_folder" => Box::new(OpenFolder),
         "copy_command_line" => Box::new(CopyCommandLine),
         "save_command_line" => Box::new(SaveCommandLine),
         "toggle_sudo" => Box::new(ToggleSudo),

@@ -818,9 +818,12 @@ impl Workspace {
             let mut pane_of = HashMap::new();
             let mut take_pane = |this: &mut Self, sid: SessionId| -> Option<super::PaneId> {
                 let pane = match pool.remove(&sid) {
-                    Some(p) => p,
+                    Some(p) => {
+                        p.view.update(cx, |v, _| v.set_plain_ssh_host(st.plain.clone()));
+                        p
+                    }
                     None => match fresh.remove(&sid) {
-                        Some(s) => this.make_pane(s, window, cx),
+                        Some(s) => this.make_pane(s, st.plain.clone(), window, cx),
                         None => {
                             missing.push(sid);
                             return None;
@@ -1119,11 +1122,12 @@ impl Workspace {
         // New tabs it was asked for, after its others.
         let mut show_tab = active.filter(|id| self.tab_index(*id).is_some());
         for (session, plain) in extra {
+            let plain_host = plain.clone();
             let host = match plain {
                 Some(host) => Spawner::Plain { host, base: Box::new(Spawner::Daemon(conn.clone())) },
                 None => Spawner::Daemon(conn.clone()),
             };
-            let pane = self.make_pane(session, window, cx);
+            let pane = self.make_pane(session, plain_host, window, cx);
             let id = saved::new_id();
             let at = self.tabs.iter().rposition(|t| on_conn(t, &conn)).map_or(index.min(self.tabs.len()), |p| p + 1);
             let tab = Tab {
