@@ -1170,7 +1170,7 @@ pub struct SshSettings {
 
 impl Default for SshSettings {
     fn default() -> Self {
-        Self { discover: true, hosts: Vec::new(), open_in: OpenIn::Window, local_echo: LocalEcho::Auto }
+        Self { discover: true, hosts: Vec::new(), open_in: OpenIn::Tab, local_echo: LocalEcho::Auto }
     }
 }
 
@@ -1208,9 +1208,9 @@ impl LocalEcho {
 #[serde(rename_all = "snake_case")]
 pub enum OpenIn {
     /// A terminal window of its own.
-    #[default]
     Window,
     /// A new tab of the window it was picked from.
+    #[default]
     Tab,
 }
 
@@ -2001,10 +2001,10 @@ mod tests {
     }
 
     #[test]
-    fn hosts_open_in_a_window_unless_set_to_tabs() {
-        assert_eq!(ClientSettings::default().ssh.open_in, OpenIn::Window);
-        let s: ClientSettings = serde_json::from_str(r#"{"ssh":{"open_in":"tab"}}"#).unwrap();
-        assert_eq!((s.ssh.open_in, s.ssh.discover), (OpenIn::Tab, true));
+    fn hosts_open_in_a_tab_unless_set_to_windows() {
+        assert_eq!(ClientSettings::default().ssh.open_in, OpenIn::Tab);
+        let s: ClientSettings = serde_json::from_str(r#"{"ssh":{"open_in":"window"}}"#).unwrap();
+        assert_eq!((s.ssh.open_in, s.ssh.discover), (OpenIn::Window, true));
         assert_eq!(OpenIn::Tab.flip(), OpenIn::Window);
     }
 
