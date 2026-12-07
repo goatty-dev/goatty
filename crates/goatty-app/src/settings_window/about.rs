@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use goatty_config::UpdateMode;
+use goatty_config::{UpdateChannel, UpdateMode};
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 use super::appearance::opts;
@@ -11,7 +11,7 @@ use super::kit::{card, row, section};
 use super::{HostLink, SettingsWindow};
 use crate::settings::AppSettings;
 use crate::ui::brand;
-use crate::ui::controls::{ButtonKind, button_with};
+use crate::ui::controls::{ButtonKind, button_with, segmented};
 use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, text};
 use crate::update::install::{Install, detected_now};
@@ -42,7 +42,8 @@ impl SettingsWindow {
 
     /// "Updates": how goatty updates, check now, restart into an installed one.
     fn release_updates_section(&self, ui: Ui, cx: &Context<'_, Self>) -> super::kit::Section {
-        let mode = cx.global::<AppSettings>().file.value.updates.mode;
+        let updates = &cx.global::<AppSettings>().file.value.updates;
+        let (mode, channel) = (updates.mode, updates.channel);
         let action = match update::status(cx) {
             Status::Installed(v) => button_with(
                 "about-update-restart",
@@ -73,20 +74,37 @@ impl SettingsWindow {
             Some(Install::Msi) => Some("Installing a release quits goatty and ends its sessions, so goatty asks first.".to_string()),
             Some(Install::Archive | Install::MacApp { .. }) | None => None,
         };
-        let mut sec = section(ui, "Updates").action(action).child(
-            row(ui, "New releases").desc("goatty looks on GitHub a few minutes after it starts and twice a day").control(self.select(
-                "updates-mode",
-                "New releases",
-                opts(&[
-                    (UpdateMode::Install, "Install", "In the background; restart goatty when it suits you"),
-                    (UpdateMode::Notify, "Tell me", "A notification with an Install button"),
-                    (UpdateMode::Off, "Don't look", "Check for updates here or with goatty update"),
-                ]),
-                &mode,
-                cx,
-                |v, _, cx| AppSettings::update(cx, |s| s.updates.mode = v),
-            )),
-        );
+        let mut sec = section(ui, "Updates")
+            .action(action)
+            .child(row(ui, "New releases").desc("goatty looks on GitHub a few minutes after it starts and twice a day").control(
+                self.select(
+                    "updates-mode",
+                    "New releases",
+                    opts(&[
+                        (UpdateMode::Install, "Install", "In the background; restart goatty when it suits you"),
+                        (UpdateMode::Notify, "Tell me", "A notification with an Install button"),
+                        (UpdateMode::Off, "Don't look", "Check for updates here or with goatty update"),
+                    ]),
+                    &mode,
+                    cx,
+                    |v, _, cx| AppSettings::update(cx, |s| s.updates.mode = v),
+                ),
+            ))
+            .child(row(ui, "Release channel").desc("Pre-releases are release candidates of the next version").control(segmented(
+                "updates-channel",
+                &[(UpdateChannel::Stable, "Releases"), (UpdateChannel::PreRelease, "Pre-releases")],
+                &channel,
+                ui,
+                move |v, _, cx| {
+                    AppSettings::update(cx, |s| s.updates.channel = v);
+                    if channel == UpdateChannel::PreRelease && v == UpdateChannel::Stable {
+                        update::left_pre_releases(cx);
+                    } else if channel == UpdateChannel::Stable && v == UpdateChannel::PreRelease {
+                        // Look now rather than at the next scheduled check.
+                        update::check_now(cx);
+                    }
+                },
+            )));
         if let Some(how) = how {
             sec = sec.footer(how);
         }

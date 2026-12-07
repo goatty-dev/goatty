@@ -419,19 +419,14 @@ pub fn restart_daemon(target: &SshTarget, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Whether `running` is a strictly older `major.minor.patch` version than
-/// `ours`. Unparseable or equal/newer versions return `false` so we never
+/// Whether `running` is a strictly older version than `ours`, by semver
+/// precedence: a pre-release is older than its release (`0.4.0-rc.1` <
+/// `0.4.0`), so a goattyd from a release candidate is updated to the
+/// release. Unparseable or equal/newer versions return `false` so we never
 /// downgrade or loop on development/unknown versions.
 pub fn is_older_version(running: &str, ours: &str) -> bool {
-    let parse = |s: &str| -> Option<(u64, u64, u64)> {
-        let core = s.trim().split(['-', '+']).next()?;
-        let mut it = core.split('.');
-        let major = it.next()?.parse().ok()?;
-        let minor = it.next()?.parse().ok()?;
-        let patch = it.next()?.parse().ok()?;
-        it.next().is_none().then_some((major, minor, patch))
-    };
-    matches!((parse(running), parse(ours)), (Some(r), Some(o)) if r < o)
+    let parse = |s: &str| semver::Version::parse(s.trim()).ok();
+    matches!((parse(running), parse(ours)), (Some(r), Some(o)) if r.cmp_precedence(&o).is_lt())
 }
 
 /// This build's installed goattyd on the host with `args`.
@@ -910,7 +905,10 @@ mod tests {
         assert!(is_older_version("0.4.0", "0.4.1"));
         assert!(!is_older_version("0.4.0", "0.4.0"));
         assert!(!is_older_version("0.4.1", "0.4.0"));
-        assert!(!is_older_version("0.4.0-rc.1", "0.4.0"));
+        assert!(is_older_version("0.4.0-rc.1", "0.4.0"), "#489");
+        assert!(is_older_version("0.4.0-rc.1", "0.4.0-rc.2"));
+        assert!(!is_older_version("0.4.0", "0.4.0-rc.1"));
+        assert!(!is_older_version("0.4.0+build", "0.4.0"));
         assert!(!is_older_version("", "0.4.0"));
         assert!(!is_older_version("unknown", "0.4.0"));
     }

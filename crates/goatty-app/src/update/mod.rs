@@ -13,6 +13,11 @@
 //! * A package manager owns goatty: a toast says how to update with it.
 //! * Builds from source never look.
 //!
+//! `updates.channel = pre_release` also takes release candidates (#489).
+//! Leaving that channel while on a pre-release asks whether to go back to
+//! the latest full release now or keep this one until the next release
+//! ([`left_pre_releases`]).
+//!
 //! Each release is told once per run of the app. "goatty: Check for updates"
 //! in the palette, the About page and `goatty update` look right away, also
 //! with `updates.mode = off`.
@@ -25,7 +30,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use goatty_config::UpdateMode;
+use goatty_config::{UpdateChannel, UpdateMode};
 use gpui::{App, AsyncApp, Global};
 use semver::Version;
 
@@ -111,6 +116,10 @@ fn mode(cx: &App) -> UpdateMode {
     cx.global::<AppSettings>().client.updates.mode
 }
 
+fn channel(cx: &App) -> UpdateChannel {
+    cx.global::<AppSettings>().client.updates.channel
+}
+
 fn scheduled_check(cx: &mut App) {
     let state = cx.global::<State>();
     if !state.ready || state.busy || state.installed.is_some() || state.last_check.is_some_and(|t| t.elapsed() < CHECK_EVERY) {
@@ -141,6 +150,7 @@ fn check(cx: &mut App, manual: bool) {
     state.last_check = Some(Instant::now());
     cx.refresh_windows();
     let loading = manual.then(|| toast::show(cx, Toast::loading("Checking for updates…").key(TOAST_KEY)));
+    let channel = channel(cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
         let found = cx
             .background_executor()
@@ -150,7 +160,7 @@ fn check(cx: &mut App, manual: bool) {
                     return Ok((install, None));
                 }
                 let cache = install::work_dir()?;
-                let release = Release::latest(&goatty_plugin::fetch::Curl { cache })?;
+                let release = Release::newest(&goatty_plugin::fetch::Curl { cache }, channel)?;
                 anyhow::Ok((install, Some(release)))
             })
             .await;
@@ -201,6 +211,79 @@ fn check(cx: &mut App, manual: bool) {
         });
     })
     .detach();
+}
+
+/// The channel went from pre-releases back to stable (the About page). On a
+/// pre-release, ask whether to go back to the latest full release now or
+/// keep this goatty until the next release is out (the stable channel
+/// takes it then by itself).
+pub fn left_pre_releases(cx: &mut App) {
+    if release::current().pre.is_empty() || cx.global::<State>().busy {
+        return;
+    }
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let found = cx
+            .background_executor()
+            .spawn(async {
+                let install = install::detected().clone();
+                if install == Install::Dev {
+                    return Ok(None);
+                }
+                let release = Release::latest(&goatty_plugin::fetch::Curl { cache: install::work_dir()? })?;
+                anyhow::Ok(Some((install, release)))
+            })
+            .await;
+        cx.update(|cx| match found {
+            Ok(None) => {}
+            // A full release that is newer is out: the usual update.
+            Ok(Some((_, release))) if release.is_newer() => check_now(cx),
+            Ok(Some((install, release))) => {
+                toast::show(cx, back_to_release_toast(&install, &release));
+            }
+            Err(e) => {
+                toast::show(cx, Toast::error("Couldn't look up the latest release").body(format!("{e:#}")).key(TOAST_KEY));
+            }
+        });
+    })
+    .detach();
+}
+
+/// "Go back to goatty 0.4.3?" from a pre-release.
+fn back_to_release_toast(install: &Install, release: &Release) -> Toast {
+    let current = release::current();
+    let v = &release.version;
+    let t = Toast::info(format!("Go back to goatty {v}?")).key(TOAST_KEY).duration(Duration::from_secs(60));
+    let keep = format!("Keep {current}");
+    match install {
+        // The Windows installer refuses an older version over a newer one.
+        Install::Msi => {
+            let url = release.notes_url();
+            t.body(format!(
+                "You have the pre-release {current}. Windows can't install an older goatty over a newer one: to go back now, uninstall goatty and install {v} from its release page. Otherwise goatty keeps {current} until the next release is out."
+            ))
+            .action("Release page", move |_, cx| crate::links::open_external_url(&url, cx))
+            .action(keep, |_, _| {})
+        }
+        _ if install.can_install() => {
+            let (i, r) = (install.clone(), release.clone());
+            t.body(format!(
+                "You have the pre-release {current}. Go back to {v}, the latest release, now, or keep {current} until the next release is out. Your sessions keep running."
+            ))
+            .action(format!("Go back to {v}"), move |_, cx| start_install(cx, i.clone(), r.clone(), true))
+            .action(keep, |_, _| {})
+        }
+        Install::Managed(_) => t.body(format!(
+            "You have the pre-release {current}. To go back now, install {v} with your package manager; otherwise goatty keeps {current} until the next release is out."
+        )),
+        _ => {
+            let url = release.notes_url();
+            t.body(format!(
+                "You have the pre-release {current}. Download {v} from its release page to go back now, or keep {current} until the next release is out."
+            ))
+            .action("Download", move |_, cx| crate::links::open_external_url(&url, cx))
+            .action(keep, |_, _| {})
+        }
+    }
 }
 
 /// "goatty 0.5.0 is out", with what to do about it.
@@ -328,12 +411,14 @@ pub fn restart(cx: &mut App) {
     }
 }
 
-/// `goatty update [--check] [--yes]`.
+/// `goatty update [--check] [--yes]`, on the `updates.channel` of the
+/// client settings.
 pub fn cli(check_only: bool, yes: bool) -> anyhow::Result<()> {
     let install = install::detected().clone();
     let current = release::current();
     println!("goatty {current} ({})", install.describe());
-    let release = Release::latest(&goatty_plugin::fetch::Curl { cache: install::work_dir()? })?;
+    let channel = goatty_config::load_client().value.updates.channel;
+    let release = Release::newest(&goatty_plugin::fetch::Curl { cache: install::work_dir()? }, channel)?;
     if !release.is_newer() {
         println!("goatty is up to date: {} is the latest release.", release.version);
         return Ok(());
@@ -403,5 +488,18 @@ mod tests {
         assert!(t.body.as_ref().is_some_and(|b| b.contains("paru")), "{:?}", t.body);
         let t = release_toast(&Install::Manual, &r);
         assert!(t.body.as_ref().is_some_and(|b| b.contains("release page")), "{:?}", t.body);
+    }
+
+    #[test]
+    fn going_back_from_a_pre_release_asks() {
+        let r = release("0.0.1");
+        let t = back_to_release_toast(&Install::Archive, &r);
+        assert_eq!(t.title.as_ref(), "Go back to goatty 0.0.1?");
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("until the next release")), "{:?}", t.body);
+        assert_eq!(t.actions[0].label.as_ref(), "Go back to 0.0.1");
+        let t = back_to_release_toast(&Install::Msi, &r);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("uninstall")), "{:?}", t.body);
+        let t = back_to_release_toast(&Install::Managed(install::Manager::Aur), &r);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("package manager")), "{:?}", t.body);
     }
 }

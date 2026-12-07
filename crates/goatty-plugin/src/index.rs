@@ -118,10 +118,7 @@ impl Version {
         if !self.has_build_for(target) && !manifest::system_copy_suffices(&self.os, &platform.os) {
             return Some(format!("no build for {target}"));
         }
-        if !self.goatty.is_empty()
-            && let (Ok(req), Ok(v)) = (semver::VersionReq::parse(&self.goatty), semver::Version::parse(goatty_version))
-            && !req.matches(&v)
-        {
+        if !self.goatty.is_empty() && !crate::goatty_meets(&self.goatty, goatty_version) {
             return Some(format!("needs goatty {}", self.goatty));
         }
         None

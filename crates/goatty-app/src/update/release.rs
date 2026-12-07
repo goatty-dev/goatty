@@ -3,8 +3,14 @@
 //! and the asset names carry the version (`goatty-<version>-<target>.<ext>`).
 //! No GitHub API, so no rate limit, and GitHub's "latest" never points at a
 //! pre-release.
+//!
+//! On the pre-release channel (#489) goatty also reads the repository's
+//! `releases.atom` feed (no rate limit either) for the newest tags, and takes
+//! the newest pre-release that is newer than the latest release and already
+//! has its `SHA256SUMS` (the last file a release gets).
 
 use anyhow::{Context, Result, bail};
+use goatty_config::UpdateChannel;
 use goatty_plugin::fetch::Fetch;
 use semver::Version;
 
@@ -37,10 +43,39 @@ pub struct Asset {
 }
 
 impl Release {
-    /// Fetch the latest release's `SHA256SUMS`.
+    /// Fetch the latest full release's `SHA256SUMS`.
     pub fn latest(fetch: &dyn Fetch) -> Result<Self> {
-        let url = format!("{}/SHA256SUMS", latest_url());
-        let bytes = fetch.fetch(&url).with_context(|| format!("couldn't read {url}"))?;
+        Self::from_sums(fetch, &format!("{}/SHA256SUMS", latest_url()))
+    }
+
+    /// The newest release on `channel`.
+    pub fn newest(fetch: &dyn Fetch, channel: UpdateChannel) -> Result<Self> {
+        let stable = Self::latest(fetch)?;
+        if channel == UpdateChannel::Stable {
+            return Ok(stable);
+        }
+        let feed = match fetch.fetch(&format!("{REPO}/releases.atom")) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) => {
+                log::info!("update check: couldn't read the releases feed: {e:#}");
+                return Ok(stable);
+            }
+        };
+        let mut pre: Vec<Version> = feed_versions(&feed).into_iter().filter(|v| !v.pre.is_empty() && *v > stable.version).collect();
+        pre.sort();
+        // A release still being published has no SHA256SUMS yet: the one before it.
+        for v in pre.iter().rev() {
+            match Self::from_sums(fetch, &format!("{REPO}/releases/download/v{v}/SHA256SUMS")) {
+                Ok(r) if r.version == *v => return Ok(r),
+                Ok(r) => log::info!("update check: v{v}'s SHA256SUMS lists goatty {}", r.version),
+                Err(e) => log::info!("update check: {e:#}"),
+            }
+        }
+        Ok(stable)
+    }
+
+    fn from_sums(fetch: &dyn Fetch, url: &str) -> Result<Self> {
+        let bytes = fetch.fetch(url).with_context(|| format!("couldn't read {url}"))?;
         Self::parse(std::str::from_utf8(&bytes).context("SHA256SUMS isn't text")?)
     }
 
@@ -98,6 +133,14 @@ pub fn arch() -> &'static str {
     }
 }
 
+/// The versions of the release tags (`v0.5.0-rc.1`) a `releases.atom` feed links.
+fn feed_versions(feed: &str) -> Vec<Version> {
+    feed.split("/releases/tag/v")
+        .skip(1)
+        .filter_map(|rest| Version::parse(&rest[..rest.find(['"', '<', '\'', ' ']).unwrap_or(rest.len())]).ok())
+        .collect()
+}
+
 /// The version in a package's name: `goatty-0.5.0-rc.1-x86_64-linux.tar.gz` → 0.5.0-rc.1.
 fn asset_version(name: &str) -> Option<Version> {
     let rest = name.strip_prefix("goatty-")?;
@@ -151,6 +194,44 @@ not a line
         assert!(!r(&now.to_string()).is_newer());
         assert!(r(&Version::new(now.major, now.minor, now.patch + 1).to_string()).is_newer());
         assert!(!r("0.0.1").is_newer());
+    }
+
+    fn sums(v: &str) -> Vec<u8> {
+        format!("{}  goatty-{v}-x86_64-linux.tar.gz\n", "a".repeat(64)).into_bytes()
+    }
+
+    const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry><link rel="alternate" type="text/html" href="https://github.com/goatty-dev/goatty/releases/tag/v0.6.0-rc.2"/><title>v0.6.0-rc.2</title></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/goatty-dev/goatty/releases/tag/v0.6.0-rc.1"/><title>v0.6.0-rc.1</title></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/goatty-dev/goatty/releases/tag/v0.5.0"/><title>v0.5.0</title></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/goatty-dev/goatty/releases/tag/v0.5.0-rc.1"/><title>v0.5.0-rc.1</title></entry>
+</feed>"#;
+
+    #[test]
+    fn reads_tags_from_the_feed() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        assert_eq!(feed_versions(FEED), vec![v("0.6.0-rc.2"), v("0.6.0-rc.1"), v("0.5.0"), v("0.5.0-rc.1")]);
+        assert!(feed_versions("<feed></feed>").is_empty());
+    }
+
+    #[test]
+    fn pre_release_channel_takes_the_newest_published_pre_release() {
+        let mut f = goatty_plugin::fetch::Fixed::default();
+        f.0.insert(format!("{}/SHA256SUMS", latest_url()), sums("0.5.0"));
+        f.0.insert(format!("{REPO}/releases.atom"), FEED.as_bytes().to_vec());
+        f.0.insert(format!("{REPO}/releases/download/v0.6.0-rc.1/SHA256SUMS"), sums("0.6.0-rc.1"));
+        assert_eq!(Release::newest(&f, UpdateChannel::Stable).unwrap().version, Version::new(0, 5, 0));
+        // rc.2 has no SHA256SUMS yet: still publishing.
+        assert_eq!(Release::newest(&f, UpdateChannel::PreRelease).unwrap().version, Version::parse("0.6.0-rc.1").unwrap());
+        f.0.insert(format!("{REPO}/releases/download/v0.6.0-rc.2/SHA256SUMS"), sums("0.6.0-rc.2"));
+        assert_eq!(Release::newest(&f, UpdateChannel::PreRelease).unwrap().version, Version::parse("0.6.0-rc.2").unwrap());
+        // A full release newer than every pre-release wins.
+        f.0.insert(format!("{}/SHA256SUMS", latest_url()), sums("0.6.0"));
+        assert_eq!(Release::newest(&f, UpdateChannel::PreRelease).unwrap().version, Version::new(0, 6, 0));
+        // Without the feed: the latest release.
+        f.0.remove(&format!("{REPO}/releases.atom"));
+        assert_eq!(Release::newest(&f, UpdateChannel::PreRelease).unwrap().version, Version::new(0, 6, 0));
     }
 
     #[test]
