@@ -447,6 +447,23 @@ pub fn builtins() -> Vec<Command> {
         ]),
         Command::action("line.clear", "Command line", "Clear the command typed at the prompt", "clear_command_line")
             .keywords(&["delete", "erase", "empty", "kill"]),
+        Command::action("terminal.clear", "Terminal", "Clear the terminal (keep the typed command)", "clear_screen").keywords(&[
+            "clear",
+            "cls",
+            "reset",
+            "scrollback",
+            "screen",
+            "wipe",
+        ]),
+        Command::action("terminal.clear_all", "Terminal", "Clear the terminal and the typed command", "clear_all").keywords(&[
+            "clear",
+            "cls",
+            "reset",
+            "scrollback",
+            "screen",
+            "wipe",
+            "everything",
+        ]),
         Command::action("terminal.scroll_page_up", "Terminal", "Scroll back one screen", "scroll_page_up"),
         Command::action("terminal.scroll_page_down", "Terminal", "Scroll forward one screen", "scroll_page_down"),
         Command::action("terminal.previous_prompt", "Terminal", "Scroll to the previous command", "previous_prompt")
