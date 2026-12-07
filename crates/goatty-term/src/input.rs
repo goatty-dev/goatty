@@ -237,10 +237,20 @@ fn encode_legacy(key: &Key<'_>, mods: Mods, mode: TermMode, opts: KeyOptions) ->
             if mods.ctrl {
                 let mut chars = s.chars();
                 let c = chars.next()?;
-                if chars.next().is_none()
-                    && let Some(b) = ctrl_byte(c)
-                {
-                    return Some(esc(vec![b]));
+                if chars.next().is_none() {
+                    // C0 bytes cannot distinguish Ctrl+Shift+<letter> from
+                    // Ctrl+<letter> (both map to 0x01..=0x1a). Emit CSI u (same
+                    // as kitty disambiguate) so shells and TUIs can bind keys
+                    // like Ctrl+Shift+Z (redo) separately from Ctrl+Z (#478).
+                    if mods.shift
+                        && c.is_ascii_alphabetic()
+                        && let Some(m) = mods.param()
+                    {
+                        return Some(format!("\x1b[{};{}u", c.to_ascii_lowercase() as u8, m).into_bytes());
+                    }
+                    if let Some(b) = ctrl_byte(c) {
+                        return Some(esc(vec![b]));
+                    }
                 }
             }
             esc(s.as_bytes().to_vec())
@@ -739,6 +749,31 @@ mod tests {
         assert_eq!(enc(Key::Text("A"), SHIFT, TermMode::empty()), "A");
         assert_eq!(encode_key_event(&ev(Key::Text("a"), NONE, KeyKind::Release), TermMode::empty()), None);
         assert_eq!(encode_key_event(&ev(Key::Text("a"), NONE, KeyKind::Repeat), TermMode::empty()).unwrap(), b"a");
+    }
+
+    #[test]
+    fn ctrl_z_and_ctrl_shift_z_encoding() {
+        let ctrl_shift = Mods { ctrl: true, shift: true, ..NONE };
+        let ctrl_alt_shift = Mods { ctrl: true, alt: true, shift: true, ..NONE };
+        // Legacy mode: Ctrl+Z sends ^Z (0x1a), Caps Lock Ctrl+Z (no Shift) still
+        // sends ^Z, Ctrl+Shift+Z emits CSI u so shells can bind redo (#478).
+        assert_eq!(enc(Key::Text("z"), CTRL, TermMode::empty()), "\x1a");
+        assert_eq!(enc(Key::Text("Z"), CTRL, TermMode::empty()), "\x1a");
+        assert_eq!(enc(Key::Text("z"), ctrl_shift, TermMode::empty()), "\x1b[122;6u");
+        assert_eq!(enc(Key::Text("Z"), ctrl_shift, TermMode::empty()), "\x1b[122;6u");
+        assert_eq!(enc(Key::Text("z"), ctrl_alt_shift, TermMode::empty()), "\x1b[122;8u");
+        // Non-alphabetic shifted Ctrl symbols keep their C0 bytes (e.g. Ctrl+_ = 0x1f).
+        assert_eq!(enc(Key::Text("_"), ctrl_shift, TermMode::empty()), "\x1f");
+        // Kitty disambiguate uses the same CSI u sequence for Ctrl+Shift+Z.
+        let km = kitty(1);
+        assert_eq!(enc(Key::Text("z"), CTRL, km), "\x1b[122;5u");
+        assert_eq!(enc(Key::Text("z"), ctrl_shift, km), "\x1b[122;6u");
+        // Win32 input mode carries Shift in dwControlKeyState (8 vs 24).
+        let (term, _ch) = crate::Terminal::new(crate::TermSize::new(20, 5), false, std::sync::Arc::new(crate::Palette::default()));
+        term.feed(b"\x1b[?9001h");
+        let wm = term.mode();
+        assert_eq!(enc(Key::Text("z"), CTRL, wm), "\x1b[90;0;26;1;8;1_");
+        assert_eq!(enc(Key::Text("z"), ctrl_shift, wm), "\x1b[90;0;26;1;24;1_");
     }
 
     #[test]

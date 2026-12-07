@@ -278,7 +278,7 @@ pub static DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("alt-shift-right", "resize_pane_right"),
     ("alt-shift-up", "resize_pane_up"),
     ("alt-shift-down", "resize_pane_down"),
-    ("ctrl-shift-z", "toggle_pane_zoom"),
+    ("ctrl-shift-enter", "toggle_pane_zoom"),
     // Floating panes: toggle (open/show/hide) and open an additional one.
     ("ctrl-alt-f", "toggle_floating_panes"),
     ("ctrl-alt-shift-f", "new_floating_pane"),
@@ -574,7 +574,7 @@ fn ctrl_key_use(key: &str) -> Option<&'static str> {
         "w" => "delete the previous word",
         "x" => "the prefix of many editing commands",
         "y" => "paste what was cut",
-        "z" => "suspend",
+        "z" => "undo / suspend",
         "[" => "Escape",
         "\\" => "quit (SIGQUIT)",
         "_" | "-" | "/" => "undo",
@@ -646,6 +646,21 @@ mod tests {
         let mut o = BTreeMap::new();
         set_binding(&mut o, "cmd-t", Some("new_tab"));
         assert!(o.is_empty(), "{o:?}");
+    }
+
+    #[test]
+    fn ctrl_z_and_ctrl_shift_z_reach_the_shell() {
+        let none = BTreeMap::new();
+        // Linux/Windows: toggle_pane_zoom is on Ctrl+Shift+Enter so Ctrl+Z and
+        // Ctrl+Shift+Z stay free for shell undo/redo (#478).
+        assert_eq!(action_for("ctrl-z", &none), None);
+        assert_eq!(action_for("ctrl-shift-z", &none), None);
+        assert_eq!(keys_for("toggle_pane_zoom", &none), ["ctrl-shift-enter"]);
+
+        TABLE.with(|t| t.set(Some(MACOS_DEFAULT_BINDINGS)));
+        assert_eq!(action_for("ctrl-z", &none), None);
+        assert_eq!(action_for("ctrl-shift-z", &none), None);
+        assert_eq!(keys_for("toggle_pane_zoom", &none), ["shift-super-enter"]);
     }
 
     #[test]

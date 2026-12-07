@@ -2602,3 +2602,83 @@ fn hooked_shells_ask_for_a_refresh_when_a_startup_file_changed() {
     sb.run(&sb.launch_with(no_highlighting(), None), "true");
     assert_eq!(asked(&sb), 1);
 }
+
+/// #478: Ctrl+Z undoes the last edit at the prompt (or resumes a suspended job
+/// on an empty line), Ctrl+Shift+Z redoes, and Ctrl+Z while a program runs
+/// still sends SIGTSTP to suspend it.
+#[test]
+fn ctrl_z_undoes_or_resumes_and_ctrl_shift_z_redoes() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    let launch = sb.launch_with(no_highlighting(), None);
+
+    // Both emacs and viins bind ^Z to the undo/fg widget and Ctrl+Shift+Z to redo.
+    let out = stdout(&sb.run(
+        &launch,
+        "for km in emacs viins; do print -r -- \"${km}:z=$(bindkey -M $km '^Z')\"; print -r -- \"${km}:redo=$(bindkey -M $km '^[[122;6u')\"; done",
+    ));
+    for km in ["emacs", "viins"] {
+        assert!(out.contains(&format!("{km}:z=\"^Z\" _goatty_undo_or_fg")), "missing ^Z binding in {km}: {out:?}");
+        assert!(out.contains(&format!("{km}:redo=\"^[[122;6u\" redo")), "missing Ctrl+Shift+Z redo binding in {km}: {out:?}");
+    }
+
+    let mut sh = PtyShell::start(&sb, &launch);
+
+    // Type, kill a word, undo with Ctrl+Z, redo with Ctrl+Shift+Z (CSI u).
+    let start = sh.out.len();
+    sh.input.write(b"echo alpha beta\x17\x1a\x1b[7337;1~").unwrap();
+    sh.wait_for_from(start, b"\x1b]7337;line=echo alpha beta\x07");
+
+    let start = sh.out.len();
+    sh.input.write(b"\x1b[122;6u\x1b[7337;1~").unwrap();
+    sh.wait_for_from(start, b"\x1b]7337;line=echo alpha \x07");
+
+    // On an empty line with no suspended job, Ctrl+Z undoes instead of running fg.
+    let start = sh.out.len();
+    sh.input.write(b"\x15\x1a\x1b[7337;1~").unwrap();
+    sh.wait_for_from(start, b"\x1b]7337;line=echo alpha \x07");
+    sh.input.write(b"\x15").unwrap();
+    sh.wait_for_idle();
+
+    // A running background job must not hijack Ctrl+Z undo on an empty line.
+    sh.run("zmodload zsh/zselect && zselect -t 3000 &");
+    let start = sh.out.len();
+    sh.input.write(b"echo kept\x15\x1a\x1b[7337;1~").unwrap();
+    sh.wait_for_from(start, b"\x1b]7337;line=echo kept\x07");
+    sh.input.write(b"\x15").unwrap();
+    sh.wait_for_idle();
+    sh.run("kill %1 2>/dev/null; wait 2>/dev/null");
+
+    // While a foreground program runs, Ctrl+Z still sends SIGTSTP to suspend it,
+    // and pressing Ctrl+Z on the empty prompt resumes it with `fg`.
+    let before = sh.prompts();
+    let start = sh.out.len();
+    sh.input.write(b"cat\r").unwrap();
+    // Wait for preexec (OSC 133;C) and cooked mode so cat owns the TTY before ^Z.
+    sh.wait_for_from(start, b"\x1b]133;C\x07");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sh.raw_mode() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    sh.input.write(b"\x1a").unwrap();
+    sh.wait_for_prompts(before + 1);
+    sh.wait_for_idle();
+    assert!(sh.text().contains("suspended"), "expected suspended job notice: {:?}", sh.text());
+
+    // Ctrl+Z on the empty prompt runs `fg` and brings cat back to the foreground.
+    let before_fg = sh.prompts();
+    let start = sh.out.len();
+    sh.input.write(b"\x1a").unwrap();
+    sh.wait_for_from(start, b"\x1b]133;C\x07");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sh.raw_mode() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    sh.input.write(b"resumed-from-cat\r\x04").unwrap();
+    sh.wait_for_prompts(before_fg + 1);
+    sh.wait_for_idle();
+    assert!(last_output(&sh).contains("resumed-from-cat"), "cat should have echoed after fg: {:?}", last_output(&sh));
+    let _ = sh.input.write(b"exit\r");
+}

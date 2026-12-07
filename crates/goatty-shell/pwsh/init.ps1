@@ -311,6 +311,9 @@ try {
         # deletes the character under the cursor. PSReadLine's Windows mode
         # leaves it unbound, so it would type ^D. Your profile.ps1 can rebind it.
         Set-PSReadLineKeyHandler -Key Ctrl+d -Function DeleteCharOrExit -ErrorAction SilentlyContinue
+        # Ctrl+Z is already Undo in PSReadLine's Windows mode (and Ctrl+Y is
+        # Redo); bind Ctrl+Shift+Z to Redo too so it matches goatty's zsh (#478).
+        Set-PSReadLineKeyHandler -Key Ctrl+Shift+z -Function Redo -ErrorAction SilentlyContinue
     }
 } catch {}
 
