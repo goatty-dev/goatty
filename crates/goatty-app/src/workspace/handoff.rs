@@ -290,8 +290,9 @@ impl Workspace {
         }
         let mut ids = HashMap::new();
         let mut panes = Vec::new();
+        let plain_host = moved.host.plain_host().map(str::to_owned);
         for (old, session, seen) in std::mem::take(&mut moved.panes) {
-            let mut pane = self.make_pane(session, window, cx);
+            let mut pane = self.make_pane(session, plain_host.clone(), window, cx);
             pane.seen = seen;
             ids.insert(old, pane.id);
             panes.push(pane);

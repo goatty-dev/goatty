@@ -2651,10 +2651,12 @@ fn ctrl_z_undoes_or_resumes_and_ctrl_shift_z_redoes() {
 
     // While a foreground program runs, Ctrl+Z still sends SIGTSTP to suspend it,
     // and pressing Ctrl+Z on the empty prompt resumes it with `fg`.
+    // The program reads with zsh's `read`, which retries a read interrupted
+    // by the stop: macOS's `cat` gives up with EINTR after `fg`.
     let before = sh.prompts();
     let start = sh.out.len();
-    sh.input.write(b"cat\r").unwrap();
-    // Wait for preexec (OSC 133;C) and cooked mode so cat owns the TTY before ^Z.
+    sh.input.write(b"( read -r l; print -r -- \"got:$l\" )\r").unwrap();
+    // Wait for preexec (OSC 133;C) and cooked mode so it owns the TTY before ^Z.
     sh.wait_for_from(start, b"\x1b]133;C\x07");
     let deadline = Instant::now() + Duration::from_secs(5);
     while sh.raw_mode() && Instant::now() < deadline {
@@ -2666,7 +2668,7 @@ fn ctrl_z_undoes_or_resumes_and_ctrl_shift_z_redoes() {
     sh.wait_for_idle();
     assert!(sh.text().contains("suspended"), "expected suspended job notice: {:?}", sh.text());
 
-    // Ctrl+Z on the empty prompt runs `fg` and brings cat back to the foreground.
+    // Ctrl+Z on the empty prompt runs `fg` and brings it back to the foreground.
     let before_fg = sh.prompts();
     let start = sh.out.len();
     sh.input.write(b"\x1a").unwrap();
@@ -2676,9 +2678,9 @@ fn ctrl_z_undoes_or_resumes_and_ctrl_shift_z_redoes() {
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(50));
-    sh.input.write(b"resumed-from-cat\r\x04").unwrap();
+    sh.input.write(b"resumed\r").unwrap();
     sh.wait_for_prompts(before_fg + 1);
     sh.wait_for_idle();
-    assert!(last_output(&sh).contains("resumed-from-cat"), "cat should have echoed after fg: {:?}", last_output(&sh));
+    assert!(last_output(&sh).contains("got:resumed"), "the program should have read the line after fg: {:?}", last_output(&sh));
     let _ = sh.input.write(b"exit\r");
 }
