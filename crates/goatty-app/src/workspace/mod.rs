@@ -15,6 +15,8 @@
 //! - `arrange`: rearranging panes and tabs (#124): swap, rotate, move a
 //!   pane to another tab, bring a tab into another one, the minimum pane
 //!   size and resizing by cells.
+//! - `handoff`: moving a tab to another window or a new one (#463), by
+//!   dragging it out of the window or "Move to new window".
 //! - `groups`: tabs grouped by host, with a colored label per host that
 //!   folds its tabs away (once the window has a tab on another host).
 //! - `gestures`: the pointer maths of the above (pure, unit-tested).
@@ -61,6 +63,7 @@ mod chrome;
 pub(crate) mod floating;
 mod gestures;
 pub(crate) mod groups;
+mod handoff;
 pub(crate) mod icons;
 pub(crate) mod layout;
 mod menu;
@@ -78,6 +81,8 @@ mod sidebar;
 mod switcher;
 mod sync;
 mod tab_bar;
+
+pub use handoff::MovedTab;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -390,6 +395,15 @@ pub struct Workspace {
     wheel: WheelSwitch,
     /// The tab being dragged, drawn faded where it is.
     dragging: Option<u64>,
+    /// The tab being dragged, wherever the pointer is (also outside the
+    /// window: dropped there, it moves to another window, `handoff`).
+    drag_tab: Option<u64>,
+    /// Where the tabs were drawn this frame (`handoff`: a tab dropped in
+    /// from another window goes between them).
+    tab_rects: tab_bar::TabRects,
+    /// Tabs moved in from another window on hosts whose workspace this window
+    /// is joining or making for them (by connection key, `handoff`).
+    adopting: Vec<(usize, Vec<u64>)>,
     /// A dragged tab moved and the tabs haven't been laid out again: their
     /// bounds are from before the move.
     moved_unpainted: bool,
@@ -461,7 +475,7 @@ impl PrestartedWindow {
     /// Start background daemon connections for `initial` before GPUI starts.
     pub fn start(initial: &Initial) -> Option<Self> {
         match initial {
-            Initial::Ready { .. } => None,
+            Initial::Ready { .. } | Initial::Moved(..) => None,
             Initial::Connect(plan) => {
                 if plan.plain || plan.conn.is_some() || plan.run.is_some() {
                     return None;
@@ -599,6 +613,9 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             wheel: WheelSwitch::default(),
             dragging: None,
+            drag_tab: None,
+            tab_rects: Rc::default(),
+            adopting: Vec::new(),
             moved_unpainted: false,
             chrome: chrome::ChromeState::default(),
             caption,
@@ -641,6 +658,7 @@ impl Workspace {
                 this.open_connect_tab_with_preconnect(plan, pre, at, window, cx);
             }
             Initial::Reopen(record, initial_links) => this.reopen(record, initial_links, preconnects, window, cx),
+            Initial::Moved(moved, _) => this.adopt(*moved, None, window, cx),
         }
         this
     }
@@ -1788,7 +1806,7 @@ impl Workspace {
 
     /// Remove the tab at `index` and clean up overlays/notices for it,
     /// adjusting `self.active` without activating or saving the layout yet.
-    fn take_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn take_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) -> Tab {
         if let Some(id) = self.tabs.get(index).map(|t| t.id) {
             self.close_menu_of_tab(id, window, cx);
         }
@@ -1821,6 +1839,7 @@ impl Workspace {
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        tab
     }
 
     fn finish_removing_tabs(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -4543,9 +4562,11 @@ impl Render for Workspace {
                 }
             }
         }
+        self.tab_rects.borrow_mut().clear();
         // A drag that ended anywhere (even outside the window) is over.
         if !cx.has_active_drag() {
             self.dragging = None;
+            self.drag_tab = None;
             if self.sidebar_drag.is_some() {
                 self.save_sidebar = None;
                 cx.defer_in(window, |this, _, cx| this.save_sidebar_size(false, cx));
@@ -4617,6 +4638,10 @@ impl Render for Workspace {
                 .child(self.render_panes(None, cx))
         };
         let root = root
+            // A tab dragged out of the window and dropped: to the window
+            // under the pointer, else a new one (`handoff`).
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTab>, _, cx| this.drag_tab = Some(ev.drag(cx).id)))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::on_mouse_up_outside))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::show_recent_notifications))
             .on_action(|_: &DismissNotifications, _, cx| toast::dismiss_all(cx))
@@ -4646,6 +4671,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectLastTab, w, cx| this.select_tab(this.tabs.len().checked_sub(1), w, cx)))
             .on_action(cx.listener(Self::rename_tab))
             .on_action(cx.listener(Self::duplicate_tab))
+            .on_action(cx.listener(|this, _: &MoveTabToNewWindow, w, cx| this.move_tab_to_new_window(this.active, w, cx)))
             .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::detach_other_tabs))
             .on_action(cx.listener(Self::detach_host))

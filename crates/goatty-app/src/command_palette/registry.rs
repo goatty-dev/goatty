@@ -521,6 +521,12 @@ pub fn builtins() -> Vec<Command> {
         Command::action("tab.move_right", "Tabs", "Move the tab right", "move_tab_right").keywords(&["reorder"]),
         Command::action("tab.rename", "Tabs", "Rename the tab", "rename_tab").keywords(&["title", "name", "label"]),
         Command::action("tab.duplicate", "Tabs", "Duplicate the tab", "duplicate_tab").keywords(&["copy", "clone", "same directory"]),
+        Command::action("tab.move_to_new_window", "Tabs", "Move the tab to a new window", "move_tab_to_new_window").keywords(&[
+            "tear off",
+            "detach",
+            "split off",
+            "window",
+        ]),
         Command::action("tab.close_others", "Tabs", "Close the other tabs", "close_other_tabs").keywords(&["kill", "only", "rest"]),
         Command::action("tab.detach_others", "Tabs", "Detach the other tabs", "detach_other_tabs").keywords(&[
             "background",

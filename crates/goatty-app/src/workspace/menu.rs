@@ -169,6 +169,11 @@ impl Workspace {
             }
             entries.push(Item::submenu("Move into tab", targets).icon(Icon::SquareArrowOutUpRight).into());
         }
+        let mut new_window = Item::new("Move to new window", on(|this, i, w, cx| this.move_tab_to_new_window(i, w, cx)))
+            .icon(Icon::AppWindow)
+            .disabled(self.cannot_move_to_new_window(index));
+        new_window.shortcut = keys("move_tab_to_new_window");
+        entries.push(new_window.into());
         entries.push(Entry::Separator);
         let mut detach_tab = Item::new("Detach tab", on(|this, i, w, cx| this.detach_tab_at(i, w, cx)))
             .icon(Icon::Unlink)

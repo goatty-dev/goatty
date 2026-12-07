@@ -231,10 +231,19 @@ pub(super) enum BarLook {
 }
 
 /// Which way tabs are laid out (for dragging).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Axis {
     Row,
     Column,
+}
+
+/// Where the window's tabs were drawn this frame (by tab id, in the order
+/// drawn), for a tab dropped in from another window (`handoff`).
+pub(super) type TabRects = std::rc::Rc<std::cell::RefCell<Vec<(u64, gpui::Bounds<gpui::Pixels>, Axis)>>>;
+
+/// Put in a tab: records where it is in `rects`.
+fn record_tab(rects: TabRects, id: u64, axis: Axis) -> impl IntoElement {
+    gpui::canvas(move |bounds, _, _| rects.borrow_mut().push((id, bounds, axis)), |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// The horizontal tab bar's height in `style`.
@@ -646,6 +655,8 @@ impl Workspace {
                 }
             }))
             .on_scroll(cx.listener(Self::on_tabs_scroll))
+            // Where it's drawn, for a tab dropped in from another window.
+            .child(record_tab(self.tab_rects.clone(), id, axis))
             // Dragging in the rename field selects text instead.
             .when(!renaming, |d| d.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone())))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedTab>, window, cx| {
