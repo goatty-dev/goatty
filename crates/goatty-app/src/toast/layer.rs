@@ -28,6 +28,7 @@ use super::{Handler, Level, Toast, ToastId};
 use crate::settings::AppSettings;
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 
 const WIDTH: f32 = 360.;
 const MARGIN: f32 = 16.;
@@ -167,7 +168,7 @@ impl ToastLayer {
         let icon = div()
             .size(px(26.))
             .flex_none()
-            .rounded_full()
+            .rounded(px(radius::pill()))
             .bg(color.opacity(0.14))
             .flex()
             .items_center()
@@ -186,7 +187,7 @@ impl ToastLayer {
                     div()
                         .flex_none()
                         .px_1p5()
-                        .rounded_full()
+                        .rounded(px(radius::pill()))
                         .bg(ui.surface_hover)
                         .text_xs()
                         .text_color(ui.muted)
@@ -204,7 +205,7 @@ impl ToastLayer {
                     .aria_label(a.label.clone())
                     .px_2p5()
                     .py_0p5()
-                    .rounded_md()
+                    .rounded(px(radius::of(6.)))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
@@ -230,7 +231,7 @@ impl ToastLayer {
             .top(px(8.))
             .right(px(8.))
             .size(px(22.))
-            .rounded_md()
+            .rounded(px(radius::of(6.)))
             .flex()
             .items_center()
             .justify_center()
@@ -263,7 +264,7 @@ impl ToastLayer {
             .pl_3()
             .pr_10()
             .py_2p5()
-            .rounded_lg()
+            .rounded(px(radius::of(8.)))
             .border_1()
             .border_color(border)
             .bg(ui.surface)

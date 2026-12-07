@@ -69,9 +69,18 @@ const MODERN_TAB_HEIGHT: f32 = 34.0;
 const MODERN_BACK_HEIGHT: f32 = 28.0;
 /// How far the active modern tab's bottom corners curve out.
 const FLARE: f32 = 8.0;
-/// The active tab's shape, for the see-through bar's fill.
-const ACTIVE_MODERN: backdrop::TabShape = backdrop::TabShape { radius: px(10.), flare: px(FLARE) };
-const ACTIVE_COMPACT: backdrop::TabShape = backdrop::TabShape { radius: px(4.), flare: px(0.) };
+/// The flares' curve at the current roundness: never wider than the room
+/// they have, and flat when corners are square.
+fn flare_radius() -> f32 {
+    radius::of(FLARE).min(FLARE)
+}
+/// The active tab's shape, also for the see-through bar's fill.
+fn active_modern() -> backdrop::TabShape {
+    backdrop::TabShape { radius: px(radius::of(10.)), flare: px(flare_radius()) }
+}
+fn active_compact() -> backdrop::TabShape {
+    backdrop::TabShape { radius: px(radius::of(4.)), flare: px(0.) }
+}
 /// How far background modern tabs float above the bar's bottom edge.
 const MODERN_LIFT: f32 = MODERN_TAB_HEIGHT - MODERN_BACK_HEIGHT - 2.0;
 const COMPACT_HEIGHT: f32 = 26.0;
@@ -158,7 +167,7 @@ impl Render for DraggedTab {
             .max_w(px(260.))
             .h(px(32.))
             .px(px(12.))
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             .bg(Colors::solid(c.terminal))
             .border_1()
             .border_color(c.ui.accent.opacity(0.6))
@@ -300,7 +309,7 @@ impl Workspace {
                 }),
             );
         let new_tab = if modern {
-            new_tab.w(px(26.)).h(px(28.)).rounded_l_md().child(Icon::Plus.svg().size(px(15.)).text_color(c.ui.muted))
+            new_tab.w(px(26.)).h(px(28.)).rounded_l(px(radius::of(6.))).child(Icon::Plus.svg().size(px(15.)).text_color(c.ui.muted))
         } else {
             new_tab.h_full().pl(px(10.)).pr(px(6.)).child("+")
         };
@@ -322,7 +331,7 @@ impl Workspace {
                     this.open_new_tab_menu(ev.position, window, cx);
                 }),
             );
-        let more = if modern { more.w(px(16.)).h(px(28.)).rounded_r_md() } else { more.h_full().pl(px(2.)).pr(px(6.)) };
+        let more = if modern { more.w(px(16.)).h(px(28.)).rounded_r(px(radius::of(6.))) } else { more.h_full().pl(px(2.)).pr(px(6.)) };
         // + and its menu's chevron as one split button.
         let new_tab = div()
             .flex_none()
@@ -347,7 +356,7 @@ impl Workspace {
                 .size(px(28.))
                 .mb(px(MODERN_LIFT))
                 .when(win_bar, |d| d.mr(px(4.)))
-                .rounded_md()
+                .rounded(px(radius::of(6.)))
                 .child(Icon::Sliders.svg().size(px(15.)).text_color(c.ui.muted))
         } else {
             settings.h_full().px(px(8.)).child(Icon::Sliders.svg().size(px(13.)).text_color(c.ui.muted))
@@ -369,7 +378,7 @@ impl Workspace {
             .when(!modern, |d| d.items_stretch().text_size(px(12.)))
             .map(|d| {
                 if c.translucent {
-                    let shape = if modern { ACTIVE_MODERN } else { ACTIVE_COMPACT };
+                    let shape = if modern { active_modern() } else { active_compact() };
                     d.child(backdrop::tab_bar(self.active_tab_slot.clone(), shape, chrome::top_radii(window), c.bar, c.terminal, seam(c)))
                 } else {
                     // The seam to the panes, which the active tab opens.
@@ -528,7 +537,7 @@ impl Workspace {
         let (tip, color) = activity_look(activity, c);
         let mark = match activity {
             Activity::Bell => Icon::Bell.svg().size(px(size)).text_color(color).into_any_element(),
-            _ => div().size(px(size * 0.55)).rounded_full().bg(color).into_any_element(),
+            _ => div().size(px(size * 0.55)).rounded(px(radius::pill())).bg(color).into_any_element(),
         };
         Some(
             div()
@@ -682,7 +691,7 @@ impl Workspace {
             .id(gpui::ElementId::NamedInteger("tab-close".into(), t.id))
             .flex_none()
             .size(px(size))
-            .rounded(px(radius::SMALL))
+            .rounded(px(radius::of(radius::SMALL)))
             .flex()
             .items_center()
             .justify_center()
@@ -734,7 +743,7 @@ impl Workspace {
                 .pl(px(10. - w))
                 .pr(px(6. - w))
                 .pb(px(2. + w))
-                .rounded_t(ACTIVE_MODERN.radius)
+                .rounded_t(active_modern().radius)
                 .bg(c.terminal)
                 .border_t(px(w))
                 .border_l(px(w))
@@ -763,7 +772,7 @@ impl Workspace {
                 .pr(px(6.))
                 .h(px(MODERN_BACK_HEIGHT))
                 .mb(px(MODERN_LIFT))
-                .rounded(px(radius::CONTROL - 2.))
+                .rounded(px(radius::of(radius::CONTROL - 2.)))
                 .text_color(c.ui.muted)
                 .hover(|s| s.bg(c.hover).text_color(c.ui.text))
                 .when(waiting, |d| d.bg(c.ui.warning.opacity(0.14)).text_color(c.ui.text))
@@ -801,7 +810,7 @@ impl Workspace {
                     .mt(px(2.))
                     .px(px(10. - w))
                     .pb(px(2. + w))
-                    .rounded_t(ACTIVE_COMPACT.radius)
+                    .rounded_t(active_compact().radius)
                     .border_t(px(w))
                     .border_l(px(w))
                     .border_r(px(w))
@@ -835,7 +844,7 @@ impl Workspace {
         let menu_key = g.key.clone();
         let folded = g.folded;
         let tip = group_tooltip(g);
-        let mark = group_mark(g, c).filter(|_| folded).map(|color| div().flex_none().size(px(6.)).rounded_full().bg(color));
+        let mark = group_mark(g, c).filter(|_| folded).map(|color| div().flex_none().size(px(6.)).rounded(px(radius::pill())).bg(color));
         let has_mark = mark.is_some();
         let count = folded.then(|| {
             let size = if small { 13. } else { 16. };
@@ -847,7 +856,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(radius::pill()))
                 .bg(g.color.opacity(0.24))
                 .text_size(px(if small { 9.5 } else { 10.5 }))
                 .child(SharedString::from(g.tabs.len().to_string()))
@@ -873,7 +882,7 @@ impl Workspace {
             .items_center()
             .gap(px(5.))
             .max_w(px(160.))
-            .rounded_full()
+            .rounded(px(radius::pill()))
             .cursor_pointer()
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -970,8 +979,8 @@ fn group_line(color: Hsla, bottom: f32, left: f32, right: f32, start: bool, end:
         .left(px(left))
         .right(px(right))
         .bg(color)
-        .when(start, |d| d.rounded_l(px(1.)))
-        .when(end, |d| d.rounded_r(px(1.)))
+        .when(start, |d| d.rounded_l(px(radius::of(1.))))
+        .when(end, |d| d.rounded_r(px(radius::of(1.))))
 }
 
 /// The active tab's outline: its host group's color, as wide as the
@@ -1019,7 +1028,7 @@ pub(super) fn quiet_icon(icon: AnyElement, active: bool, hover_group: SharedStri
 /// See-through, only the edge: `backdrop` paints the fills around it.
 fn flare(left: bool, w: f32, line: Hsla, c: Colors) -> impl IntoElement {
     let cut = div().size_full().when(!c.translucent, |d| d.bg(c.bar)).border_b(px(w)).border_color(line);
-    let cut = if left { cut.border_r(px(w)).rounded_br(px(FLARE)) } else { cut.border_l(px(w)).rounded_bl(px(FLARE)) };
+    let cut = if left { cut.border_r(px(w)).rounded_br(px(flare_radius())) } else { cut.border_l(px(w)).rounded_bl(px(flare_radius())) };
     let corner = div().absolute().bottom_0().size(px(FLARE)).when(!c.translucent, |d| d.bg(c.terminal)).child(cut);
     if left { corner.left(px(-FLARE)) } else { corner.right(px(-FLARE)) }
 }
@@ -1033,7 +1042,7 @@ pub(super) fn pane_count(n: usize, c: Colors) -> impl IntoElement {
         .gap(px(3.))
         .h(px(16.))
         .px(px(5.))
-        .rounded(px(5.))
+        .rounded(px(radius::of(5.)))
         .bg(c.ui.text.opacity(0.07))
         .text_size(px(10.5))
         .text_color(c.ui.muted)
@@ -1112,7 +1121,7 @@ pub(super) fn status_marker(status: &AgentStatus, id: (&'static str, u64), size:
         StatusState::Working => base.size(px(size)).child(Icon::Loader.show(|s| s.size(px(size)).text_color(color))).into_any_element(),
         StatusState::Blocked => base
             .size(px(size + 6.))
-            .rounded_full()
+            .rounded(px(radius::pill()))
             .bg(color.opacity(0.2))
             .child(icon.svg().size(px(size - 1.)).text_color(color))
             .with_animation(
@@ -1134,9 +1143,16 @@ pub(super) fn progress_line(bar: Bar, id: (&'static str, u64), inset: f32, c: Co
         BarLook::Error => c.ui.danger,
         BarLook::Paused => c.ui.warning,
     };
-    let track =
-        div().absolute().bottom_0().left(px(inset)).right(px(inset)).h(px(2.)).rounded_full().overflow_hidden().bg(c.ui.text.opacity(0.08));
-    let fill = div().absolute().top_0().bottom_0().rounded_full().bg(color);
+    let track = div()
+        .absolute()
+        .bottom_0()
+        .left(px(inset))
+        .right(px(inset))
+        .h(px(2.))
+        .rounded(px(radius::pill()))
+        .overflow_hidden()
+        .bg(c.ui.text.opacity(0.08));
+    let fill = div().absolute().top_0().bottom_0().rounded(px(radius::pill())).bg(color);
     let fill = match bar.fill {
         Some(f) => fill.left_0().w(gpui::relative(f.clamp(0.0, 1.0))).into_any_element(),
         None => fill

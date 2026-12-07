@@ -135,6 +135,7 @@ pub const INDEX: &[Entry] = &[
     e(Page::Appearance, "Window", "Title bar", "titlebar decorations csd window buttons close minimize maximize tabs gnome")
         .keys(&["window.title_bar"]),
     e(Page::Appearance, "Window", "Padding", "margin spacing border inset").keys(&["terminal.padding"]),
+    e(Page::Appearance, "Window", "Corner roundness", "border radius rounded corners square boxy sharp").keys(&["window.roundness"]),
     e(Page::Appearance, "Window", "Background opacity", "transparency transparent alpha see through").keys(&["terminal.opacity"]),
     e(Page::Appearance, "Window", "Blur behind the window", "blur frosted glass").keys(&["terminal.blur"]),
     e(

@@ -215,7 +215,7 @@ impl Switcher {
         let c = Colors::get(cx);
         let mark = r.mark.map(|m| {
             let (what, color) = activity_look(m, c);
-            div().id(("ws-mark", id)).size(px(7.)).rounded_full().bg(color).tooltip(tooltip(what))
+            div().id(("ws-mark", id)).size(px(7.)).rounded(px(radius::pill())).bg(color).tooltip(tooltip(what))
         });
         div()
             .id(("ws-row", id))
@@ -224,7 +224,7 @@ impl Switcher {
             .gap(px(8.))
             .h(px(30.))
             .px(px(8.))
-            .rounded(px(radius::CONTROL - 2.))
+            .rounded(px(radius::of(radius::CONTROL - 2.)))
             .cursor_pointer()
             .when(selected, |d| d.bg(ui.accent_soft))
             .hover(|s| s.bg(ui.surface_hover))
@@ -278,7 +278,7 @@ impl Render for Switcher {
             .gap(px(8.))
             .h(px(30.))
             .px(px(8.))
-            .rounded(px(radius::CONTROL - 2.))
+            .rounded(px(radius::of(radius::CONTROL - 2.)))
             .cursor_pointer()
             .text_color(ui.muted)
             .when(self.selected == new_at, |d| d.bg(ui.accent_soft).text_color(ui.text))
@@ -298,7 +298,7 @@ impl Render for Switcher {
             .bg(ui.menu)
             .border_1()
             .border_color(ui.border)
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             .shadow_lg()
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .text_size(px(text::LABEL))
@@ -452,7 +452,7 @@ impl Workspace {
             .gap(px(6.))
             .px(px(8.))
             .h(px(if vertical { 28. } else { 26. }))
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             .cursor_pointer()
             .border_1()
             .border_color(c.edge)
@@ -463,7 +463,7 @@ impl Workspace {
             .tooltip(tooltip("Workspace: click to switch, double-click to rename"))
             .child(Icon::Rows2.svg().size(px(13.)).text_color(c.ui.muted))
             .child(div().max_w(px(160.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-            .children(mark.map(|m| div().size(px(6.)).rounded_full().bg(activity_look(m, c).1)))
+            .children(mark.map(|m| div().size(px(6.)).rounded(px(radius::pill())).bg(activity_look(m, c).1)))
             .child(Icon::ChevronsUpDown.svg().size(px(12.)).text_color(c.ui.muted))
             .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.click_count() == 2 {

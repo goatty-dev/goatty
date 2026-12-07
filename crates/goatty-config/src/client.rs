@@ -579,10 +579,24 @@ pub struct WorkspaceSettings {
 }
 
 /// The terminal window itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowSettings {
     pub title_bar: TitleBar,
+    /// How round goatty's corners are (cards, panes, buttons, menus), in
+    /// percent of the default radii: 0 is square, 100 the default (#471).
+    pub roundness: u16,
+}
+
+impl WindowSettings {
+    pub const DEFAULT_ROUNDNESS: u16 = 100;
+    pub const MAX_ROUNDNESS: u16 = 200;
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self { title_bar: TitleBar::default(), roundness: Self::DEFAULT_ROUNDNESS }
+    }
 }
 
 /// Who draws the window's title bar (#120). goatty's on Windows (#375) and
@@ -1409,6 +1423,13 @@ impl Document for ClientSettings {
             ));
             self.links.remote_max_size_mb = max_mb;
         }
+        if self.window.roundness > WindowSettings::MAX_ROUNDNESS {
+            issues.push(Issue::new(
+                "window.roundness",
+                format!("{} is above {}; using {}", self.window.roundness, WindowSettings::MAX_ROUNDNESS, WindowSettings::MAX_ROUNDNESS),
+            ));
+            self.window.roundness = WindowSettings::MAX_ROUNDNESS;
+        }
         let lines = self.mouse.scroll_lines.clamp(MouseSettings::MIN_SCROLL_LINES, MouseSettings::MAX_SCROLL_LINES);
         if lines != self.mouse.scroll_lines {
             issues.push(Issue::new(
@@ -2188,6 +2209,20 @@ mod tests {
             assert_eq!(s.value.mouse.scroll_lines, want, "{json}");
             assert!(s.issues.iter().any(|i| i.path == "mouse.scroll_lines"), "{:?}", s.issues);
         }
+    }
+
+    #[test]
+    fn roundness_defaults_to_100_and_is_clamped() {
+        use crate::store;
+        assert_eq!(ClientSettings::default().window.roundness, 100);
+        let s = store::parse::<ClientSettings>(r#"{"window": {"roundness": 0}}"#);
+        assert_eq!(s.value.window.roundness, 0);
+        assert!(s.issues.is_empty(), "{:?}", s.issues);
+        let s = store::parse::<ClientSettings>(r#"{"window": {"roundness": 900}}"#);
+        assert_eq!(s.value.window.roundness, WindowSettings::MAX_ROUNDNESS);
+        assert!(s.issues.iter().any(|i| i.path == "window.roundness"), "{:?}", s.issues);
+        let s = store::parse::<ClientSettings>(r#"{"window": {"title_bar": "goatty"}}"#);
+        assert_eq!(s.value.window.roundness, 100, "a file without it keeps the default");
     }
 
     #[test]

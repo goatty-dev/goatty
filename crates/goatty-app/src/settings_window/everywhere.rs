@@ -86,7 +86,7 @@ pub fn code_lines(
         .items_start()
         .gap(px(8.))
         .p(px(12.))
-        .rounded(px(radius::CONTROL))
+        .rounded(px(radius::of(radius::CONTROL)))
         .bg(ui.bg)
         .border_1()
         .border_color(ui.divider)

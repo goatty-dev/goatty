@@ -154,7 +154,7 @@ impl SettingsWindow {
             // The list scrolls instead of squeezing its items (#374).
             .flex_shrink_0()
             .px(px(12.))
-            .rounded_full()
+            .rounded(px(radius::pill()))
             .cursor_pointer()
             .when(ring, |d| d.shadow(focus::shadow(ui, Ring::Inner)))
             .text_size(px(text::BODY))
@@ -162,7 +162,7 @@ impl SettingsWindow {
             .when(!on, |d| d.text_color(ui.text).hover(|s| s.bg(ui.field)))
             .child(page.icon().svg().size(px(18.)).text_color(if on { ui.accent_text } else { ui.muted }))
             .child(div().flex_1().child(label))
-            .when(changed, |d| d.child(div().size(px(8.)).rounded_full().bg(ui.warning)))
+            .when(changed, |d| d.child(div().size(px(8.)).rounded(px(radius::pill())).bg(ui.warning)))
             .on_click(cx.listener(move |v, _, window, cx| {
                 v.search.update(cx, |i, cx| i.set_text("", cx));
                 v.go(page, cx);
@@ -193,21 +193,23 @@ impl SettingsWindow {
                 .role(gpui::Role::Link)
                 .aria_label(label)
                 .aria_selected(on)
-                .when(keyboard && page == self.page, |d| d.rounded(px(radius::CONTROL)).shadow(focus::shadow(ui, Ring::Inner)))
+                .when(keyboard && page == self.page, |d| d.rounded(px(radius::of(radius::CONTROL))).shadow(focus::shadow(ui, Ring::Inner)))
                 .group(SharedString::from(format!("rail-{}", page.title())))
                 .child(
                     div()
                         .relative()
                         .w(px(52.))
                         .h(px(30.))
-                        .rounded_full()
+                        .rounded(px(radius::pill()))
                         .flex()
                         .items_center()
                         .justify_center()
                         .when(on, |d| d.bg(ui.accent_soft))
                         .when(!on, |d| d.group_hover(SharedString::from(format!("rail-{}", page.title())), |s| s.bg(ui.field)))
                         .child(page.icon().svg().size(px(18.)).text_color(if on { ui.accent_text } else { ui.muted }))
-                        .when(changed, |d| d.child(div().absolute().top(px(3.)).right(px(10.)).size(px(7.)).rounded_full().bg(ui.warning))),
+                        .when(changed, |d| {
+                            d.child(div().absolute().top(px(3.)).right(px(10.)).size(px(7.)).rounded(px(radius::pill())).bg(ui.warning))
+                        }),
                 )
                 .child(
                     div()
@@ -419,7 +421,7 @@ impl SettingsWindow {
                                         .gap(px(5.))
                                         .h(px(22.))
                                         .px(px(8.))
-                                        .rounded_full()
+                                        .rounded(px(radius::pill()))
                                         .bg(ui.card)
                                         .border_1()
                                         .border_color(ui.divider)
@@ -496,7 +498,7 @@ impl SettingsWindow {
             .max_h(px(240.))
             .overflow_y_scroll()
             .smooth_scroll(&self.diff_scroll)
-            .rounded(px(10.))
+            .rounded(px(radius::of(10.)))
             .bg(ui.bg)
             .border_1()
             .border_color(ui.divider)
@@ -540,7 +542,7 @@ impl SettingsWindow {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(6.))
-                .rounded(px(20.))
+                .rounded(px(radius::of(20.)))
                 .bg(ui.menu)
                 .border_1()
                 .border_color(ui.border)
@@ -595,7 +597,7 @@ impl SettingsWindow {
                     .h(px(56.))
                     .pl(px(20.))
                     .pr(px(10.))
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .bg(ui.menu)
                     .border_1()
                     .border_color(ui.border)
@@ -605,7 +607,7 @@ impl SettingsWindow {
                     .child(if self.applying {
                         div().flex_none().child(spinner("bar-busy", 16., ui.accent_text)).into_any_element()
                     } else {
-                        div().flex_none().size(px(8.)).mx(px(4.)).rounded_full().bg(ui.warning).into_any_element()
+                        div().flex_none().size(px(8.)).mx(px(4.)).rounded(px(radius::pill())).bg(ui.warning).into_any_element()
                     })
                     .child(
                         div()
@@ -678,7 +680,7 @@ impl SettingsWindow {
                     .h(px(56.))
                     .pl(px(20.))
                     .pr(px(10.))
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .bg(ui.menu)
                     .border_1()
                     .border_color(ui.border)
@@ -686,7 +688,7 @@ impl SettingsWindow {
                     .child(if needs_admin {
                         Icon::Shield.svg().size(px(16.)).text_color(ui.warning).into_any_element()
                     } else {
-                        div().size(px(8.)).rounded_full().bg(ui.warning).into_any_element()
+                        div().size(px(8.)).rounded(px(radius::pill())).bg(ui.warning).into_any_element()
                     })
                     .child(
                         div()

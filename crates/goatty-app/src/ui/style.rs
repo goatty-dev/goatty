@@ -29,14 +29,70 @@ pub mod text {
     pub const CAPTION: f32 = 11.5;
 }
 
-/// Corner radii (px).
+/// Corner radii (px), at the default roundness. Everything goatty rounds
+/// goes through [`of`](radius::of) (or [`pill`](radius::pill)), which
+/// scales by `window.roundness` (#471): 0 draws every corner square.
 pub mod radius {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     /// Cards / groups, dialogs.
     pub const CARD: f32 = 14.0;
     /// Inputs, menus, list items.
     pub const CONTROL: f32 = 10.0;
     /// Keycaps, swatches, small chips.
     pub const SMALL: f32 = 6.0;
+    /// A pill's radius below the default roundness: half the height of the
+    /// tallest pills (switches, segmented controls, buttons), so they keep
+    /// their shape until the roundness drops under 100 %.
+    const PILL: f32 = 14.0;
+
+    /// The roundness as an `f32`'s bits (1.0 by default). Mirrored from
+    /// `AppSettings` (which every render reads anyway) so the hundreds of
+    /// places that draw a corner don't each need the `App`.
+    static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+    /// Set the roundness: `window.roundness / 100`.
+    pub fn set_scale(scale: f32) {
+        SCALE.store(scale.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn scale() -> f32 {
+        f32::from_bits(SCALE.load(Ordering::Relaxed))
+    }
+
+    /// `base` (a radius at the default roundness) at the current roundness.
+    pub fn of(base: f32) -> f32 {
+        (base * scale()).max(0.0)
+    }
+
+    /// A fully round end (switches, chips, dots): a pill at the default
+    /// roundness and above, flatter below it.
+    pub fn pill() -> f32 {
+        let s = scale();
+        if s >= 1.0 { 9999.0 } else { PILL * s }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn scales_radii_and_pills() {
+            set_scale(1.0);
+            assert_eq!(of(CARD), CARD);
+            assert_eq!(pill(), 9999.0);
+            set_scale(0.0);
+            assert_eq!(of(CARD), 0.0);
+            assert_eq!(pill(), 0.0);
+            set_scale(0.5);
+            assert_eq!(of(CONTROL), 5.0);
+            assert_eq!(pill(), 7.0);
+            set_scale(2.0);
+            assert_eq!(of(SMALL), 12.0);
+            assert_eq!(pill(), 9999.0);
+            set_scale(1.0);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

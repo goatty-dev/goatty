@@ -38,7 +38,7 @@ pub fn theme_card(
         .aria_selected(selected)
         .flex()
         .flex_col()
-        .rounded(px(THEME_CARD_RADIUS))
+        .rounded(px(radius::of(THEME_CARD_RADIUS)))
         .overflow_hidden()
         .border(px(THEME_CARD_BORDER))
         .border_color(if selected { ui.accent } else { ui.divider })
@@ -49,7 +49,7 @@ pub fn theme_card(
                 .relative()
                 .h(px(52.))
                 // `overflow_hidden` clips to a rectangle, so the children round their own outer corners.
-                .rounded_t(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
+                .rounded_t(px(radius::of(THEME_CARD_RADIUS - THEME_CARD_BORDER)))
                 .bg(h(col.background))
                 .px(px(10.))
                 .py(px(8.))
@@ -65,7 +65,12 @@ pub fn theme_card(
                         .child(div().text_color(h(col.ansi[2])).child("❯ "))
                         .child(div().text_color(h(col.foreground)).child("ls")),
                 )
-                .child(div().flex().gap(px(3.)).children(col.ansi[1..7].iter().map(|x| div().size(px(10.)).rounded_full().bg(h(*x)))))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(3.))
+                        .children(col.ansi[1..7].iter().map(|x| div().size(px(10.)).rounded(px(radius::pill())).bg(h(*x)))),
+                )
                 .when(selected, |d| {
                     d.child(
                         div()
@@ -73,7 +78,7 @@ pub fn theme_card(
                             .top(px(6.))
                             .right(px(6.))
                             .size(px(18.))
-                            .rounded_full()
+                            .rounded(px(radius::pill()))
                             .bg(ui.accent)
                             .flex()
                             .items_center()
@@ -89,7 +94,7 @@ pub fn theme_card(
                 .gap(px(6.))
                 .h(px(30.))
                 .px(px(10.))
-                .rounded_b(px(THEME_CARD_RADIUS - THEME_CARD_BORDER))
+                .rounded_b(px(radius::of(THEME_CARD_RADIUS - THEME_CARD_BORDER)))
                 .bg(ui.card)
                 .child(
                     div()
@@ -134,7 +139,7 @@ pub fn tab_style_preview(style: TabStyle, ui: Ui, colors: ThemeColors, mono: Sha
                         .gap(px(5.))
                         .h(px(24.))
                         .px(px(9.))
-                        .rounded_t(px(7.))
+                        .rounded_t(px(radius::of(7.)))
                         .when(on, |d| d.bg(bg))
                         .text_size(px(11.))
                         .text_color(if on { fg } else { fg.opacity(0.6) })
@@ -163,7 +168,7 @@ pub fn tab_style_preview(style: TabStyle, ui: Ui, colors: ThemeColors, mono: Sha
                     .gap(px(4.))
                     .h(px(15.))
                     .px(px(4.))
-                    .rounded(px(4.))
+                    .rounded(px(radius::of(4.)))
                     .when(on, |d| d.bg(bg))
                     .text_size(px(9.))
                     .text_color(if on { fg } else { fg.opacity(0.6) })
@@ -185,7 +190,7 @@ pub fn tab_style_preview(style: TabStyle, ui: Ui, colors: ThemeColors, mono: Sha
                         .child(side_row(shell_label, true))
                         .child(side_row("nvim", false)),
                 )
-                .child(div().flex_1().flex().py(px(4.)).pr(px(4.)).child(screen().rounded(px(5.)).pt(px(5.))))
+                .child(div().flex_1().flex().py(px(4.)).pr(px(4.)).child(screen().rounded(px(radius::of(5.))).pt(px(5.))))
                 .into_any_element()
         }
     }
@@ -281,80 +286,75 @@ pub fn live_terminal_preview(
         .children(preview.prompt(Moment::Fresh, cursor_el));
 
     let shell_tab_first: SharedString = format!("1 {shell_label}").into();
-    let body = match client.tabs.style {
-        TabStyle::Modern => {
-            let tab_bar = div().h(px(28.)).bg(bar).flex().items_end().px(px(10.)).gap(px(4.)).children(
-                [(shell_label, true), ("nvim", false)].map(|(name, on)| {
+    let body =
+        match client.tabs.style {
+            TabStyle::Modern => {
+                let tab_bar = div().h(px(28.)).bg(bar).flex().items_end().px(px(10.)).gap(px(4.)).children(
+                    [(shell_label, true), ("nvim", false)].map(|(name, on)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(23.))
+                            .px(px(10.))
+                            .rounded_t(px(radius::of(7.)))
+                            .when(on, |d| d.bg(term_bg))
+                            .text_size(px(11.))
+                            .text_color(if on { fg } else { fg.opacity(0.6) })
+                            .child(Icon::Terminal.svg().size(px(11.)).text_color(if on { preview_ui.accent } else { fg.opacity(0.5) }))
+                            .child(name)
+                            .child(Icon::Close.svg().size(px(9.)).text_color(fg.opacity(0.45)))
+                    }),
+                );
+                div().flex().flex_col().child(tab_bar).child(terminal_body).into_any_element()
+            }
+            TabStyle::Compact => {
+                let compact_bar = div().h(px(22.)).bg(bar).flex().items_center().gap(px(12.)).px(px(12.)).text_size(px(11.)).children(
+                    [(shell_tab_first, true), (SharedString::from("2 nvim"), false)].map(|(name, on)| {
+                        div().text_color(if on { fg } else { fg.opacity(0.55) }).when(on, |d| d.font_weight(FontWeight::BOLD)).child(name)
+                    }),
+                );
+                div().flex().flex_col().child(compact_bar).child(terminal_body).into_any_element()
+            }
+            TabStyle::Vertical => {
+                let side_row = |name: &'static str, on: bool| {
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .h(px(23.))
-                        .px(px(10.))
-                        .rounded_t(px(7.))
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(radius::of(6.)))
                         .when(on, |d| d.bg(term_bg))
                         .text_size(px(11.))
-                        .text_color(if on { fg } else { fg.opacity(0.6) })
+                        .text_color(if on { fg } else { fg.opacity(0.65) })
                         .child(Icon::Terminal.svg().size(px(11.)).text_color(if on { preview_ui.accent } else { fg.opacity(0.5) }))
                         .child(name)
-                        .child(Icon::Close.svg().size(px(9.)).text_color(fg.opacity(0.45)))
-                }),
-            );
-            div().flex().flex_col().child(tab_bar).child(terminal_body).into_any_element()
-        }
-        TabStyle::Compact => {
-            let compact_bar = div().h(px(22.)).bg(bar).flex().items_center().gap(px(12.)).px(px(12.)).text_size(px(11.)).children(
-                [(shell_tab_first, true), (SharedString::from("2 nvim"), false)].map(|(name, on)| {
-                    div().text_color(if on { fg } else { fg.opacity(0.55) }).when(on, |d| d.font_weight(FontWeight::BOLD)).child(name)
-                }),
-            );
-            div().flex().flex_col().child(compact_bar).child(terminal_body).into_any_element()
-        }
-        TabStyle::Vertical => {
-            let side_row = |name: &'static str, on: bool| {
+                };
+                let backdrop = if opacity < 1.0 { ui.field_hover } else { term_bg };
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(22.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .when(on, |d| d.bg(term_bg))
-                    .text_size(px(11.))
-                    .text_color(if on { fg } else { fg.opacity(0.65) })
-                    .child(Icon::Terminal.svg().size(px(11.)).text_color(if on { preview_ui.accent } else { fg.opacity(0.5) }))
-                    .child(name)
-            };
-            let backdrop = if opacity < 1.0 { ui.field_hover } else { term_bg };
-            div()
-                .flex()
-                .bg(bar)
-                .child(
-                    div()
-                        .w(px(112.))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .p(px(6.))
-                        .child(side_row(shell_label, true))
-                        .child(side_row("nvim", false)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .py(px(6.))
-                        .pr(px(6.))
-                        .child(div().flex_1().min_w_0().flex().rounded(px(8.)).overflow_hidden().bg(backdrop).child(terminal_body)),
-                )
-                .into_any_element()
-        }
-    };
+                    .bg(bar)
+                    .child(
+                        div()
+                            .w(px(112.))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .p(px(6.))
+                            .child(side_row(shell_label, true))
+                            .child(side_row("nvim", false)),
+                    )
+                    .child(div().flex_1().min_w_0().flex().py(px(6.)).pr(px(6.)).child(
+                        div().flex_1().min_w_0().flex().rounded(px(radius::of(8.))).overflow_hidden().bg(backdrop).child(terminal_body),
+                    ))
+                    .into_any_element()
+            }
+        };
 
     div()
-        .rounded(px(radius::CARD))
+        .rounded(px(radius::of(radius::CARD)))
         .overflow_hidden()
         .border_1()
         .border_color(ui.divider)

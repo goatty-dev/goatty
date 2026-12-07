@@ -622,7 +622,11 @@ impl Welcome {
                 .pb(px(8.))
                 .child(div().flex().items_center().gap(px(8.)).children(Step::ALL.into_iter().map(|s| {
                     let active = s == self.step;
-                    div().h(px(6.)).w(px(if active { 22. } else { 6. })).rounded_full().bg(if active { ui.accent } else { ui.divider })
+                    div().h(px(6.)).w(px(if active { 22. } else { 6. })).rounded(px(radius::pill())).bg(if active {
+                        ui.accent
+                    } else {
+                        ui.divider
+                    })
                 })))
                 .into_any_element();
         }
@@ -647,7 +651,7 @@ impl Welcome {
             let dot =
                 div()
                     .size(px(22.))
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -680,7 +684,7 @@ impl Welcome {
                     .aria_label(SharedString::from(format!("Go back to {}", s.label())))
                     .px(px(6.))
                     .py(px(3.))
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .cursor_pointer()
                     .hover(|st| st.bg(ui.field))
                     .child(pill)
@@ -694,7 +698,7 @@ impl Welcome {
                 .items_center()
                 .gap(px(6.))
                 .when(i > 0, |d| {
-                    d.child(div().w(px(if compact { 14. } else { 22. })).h(px(2.)).rounded_full().bg(if current || past {
+                    d.child(div().w(px(if compact { 14. } else { 22. })).h(px(2.)).rounded(px(radius::pill())).bg(if current || past {
                         ui.accent_soft
                     } else {
                         ui.divider
@@ -737,14 +741,14 @@ impl Welcome {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(18.))
-                .rounded(px(radius::CARD))
+                .rounded(px(radius::of(radius::CARD)))
                 .bg(ui.card)
                 .border_1()
                 .border_color(ui.divider)
                 .child(
                     div()
                         .size(px(36.))
-                        .rounded(px(radius::CONTROL))
+                        .rounded(px(radius::of(radius::CONTROL)))
                         .bg(ui.accent_soft)
                         .flex()
                         .items_center()
@@ -847,7 +851,7 @@ impl Welcome {
             .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             .bg(ui.field)
             .child(
                 div()
@@ -1354,7 +1358,7 @@ impl Welcome {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .rounded(px(12.))
+                    .rounded(px(radius::of(12.)))
                     .overflow_hidden()
                     .border_2()
                     .border_color(ui.divider)
@@ -1502,7 +1506,7 @@ impl Welcome {
                     .flex_shrink_0()
                     .h(px(28.))
                     .px(px(10.))
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .bg(ui.field)
                     .flex()
                     .items_center()
@@ -1519,7 +1523,7 @@ impl Welcome {
                     .flex_shrink_0()
                     .h(px(28.))
                     .px(px(10.))
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .bg(ui.success.opacity(0.14))
                     .flex()
                     .items_center()
@@ -1545,7 +1549,7 @@ impl Welcome {
             .flex_shrink_0()
             .h(px(28.))
             .px(px(10.))
-            .rounded_full()
+            .rounded(px(radius::pill()))
             .bg(ui.warning.opacity(0.16))
             .hover(|s| s.bg(ui.warning.opacity(0.24)))
             .cursor_pointer()
@@ -1746,7 +1750,7 @@ fn loading_card(id: impl Into<ElementId>, ui: Ui, text_label: &'static str) -> i
         .items_center()
         .gap(px(12.))
         .p(px(18.))
-        .rounded(px(radius::CARD))
+        .rounded(px(radius::of(radius::CARD)))
         .bg(ui.card)
         .border_1()
         .border_color(ui.divider)

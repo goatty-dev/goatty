@@ -32,12 +32,12 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, ui: Ui, f: impl Fn(&mut Window
         .items_center()
         .w(px(42.))
         .h(px(24.))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .border_2()
         .cursor_pointer()
         .when(on, |d| d.bg(ui.accent).border_color(ui.accent).justify_end().pr(px(2.)))
         .when(!on, |d| d.bg(ui.field).border_color(ui.border).pl(px(4.)).hover(|s| s.border_color(ui.muted)))
-        .child(div().rounded_full().when(on, |d| d.size(px(16.)).bg(ui.on_accent)).when(!on, |d| d.size(px(12.)).bg(ui.muted)))
+        .child(div().rounded(px(radius::pill())).when(on, |d| d.size(px(16.)).bg(ui.on_accent)).when(!on, |d| d.size(px(12.)).bg(ui.muted)))
         .on_click(move |_, window, cx| f(window, cx));
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
 }
@@ -58,7 +58,7 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
         let id = id.to_owned();
         move |i: usize| ElementId::from(SharedString::from(format!("{id}-{i}")))
     };
-    div().flex().flex_shrink_0().p(px(3.)).gap(px(2.)).rounded_full().bg(ui.field).children(options.iter().enumerate().map(
+    div().flex().flex_shrink_0().p(px(3.)).gap(px(2.)).rounded(px(radius::pill())).bg(ui.field).children(options.iter().enumerate().map(
         |(i, (value, label))| {
             let on = value == selected;
             let value = value.clone();
@@ -73,7 +73,7 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(radius::pill()))
                 .text_size(px(text::LABEL))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
@@ -136,13 +136,13 @@ pub fn stepper(
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .rounded(px(radius::pill()))
             .cursor_pointer()
             .text_color(ui.muted)
             .hover(|s| s.bg(ui.field_hover).text_color(ui.text))
             .child(match icon {
                 // Drawn: matches the plus icon's 2px stroke.
-                StepIcon::Minus => div().w(px(10.)).h(px(2.)).rounded_full().bg(ui.muted),
+                StepIcon::Minus => div().w(px(10.)).h(px(2.)).rounded(px(radius::pill())).bg(ui.muted),
                 StepIcon::Plus => div().child(Icon::Plus.svg().size(px(14.)).text_color(ui.muted)),
             })
             .on_click(move |_, window, cx| f(window, cx));
@@ -153,7 +153,7 @@ pub fn stepper(
         .flex_shrink_0()
         .items_center()
         .p(px(3.))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .bg(ui.field)
         .child(btn("dec", StepIcon::Minus, Rc::new(dec)))
         .child(
@@ -224,7 +224,7 @@ pub fn button_with(
         .gap(px(6.))
         .h(px(32.))
         .px(px(if icon.is_some() { 12. } else { 14. }))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .bg(bg)
         .text_color(fg)
         .text_size(px(text::LABEL))
@@ -279,7 +279,7 @@ pub fn icon_button_tinted(
         .items_center()
         .justify_center()
         .size(px(30.))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .cursor_pointer()
         .hover(|s| s.bg(ui.field))
         .child(svg)
@@ -319,7 +319,7 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, ui: Ui) -> Div {
         .px(px(8.))
         .flex()
         .items_center()
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .bg(if tone == Tone::Neutral { ui.field } else { c.opacity(0.14) })
         .text_color(c)
         .text_size(px(text::CAPTION))
@@ -335,16 +335,23 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> impl IntoEle
 /// A thin progress bar: `Some(fraction)` of 0..=1, or `None` while the
 /// total isn't known (a short bar then marks that something is going on).
 pub fn progress_bar(id: impl Into<ElementId>, value: Option<f32>, label: impl Into<SharedString>, ui: Ui) -> Stateful<Div> {
-    let el = div().id(id).role(Role::ProgressIndicator).aria_label(label.into()).w_full().h(px(6.)).rounded_full().bg(ui.field_hover);
+    let el = div()
+        .id(id)
+        .role(Role::ProgressIndicator)
+        .aria_label(label.into())
+        .w_full()
+        .h(px(6.))
+        .rounded(px(radius::pill()))
+        .bg(ui.field_hover);
     match value {
         Some(t) => {
             let t = t.clamp(0.0, 1.0);
             el.aria_numeric_value(f64::from(t))
                 .aria_min_numeric_value(0.0)
                 .aria_max_numeric_value(1.0)
-                .child(div().h_full().w(relative(t)).rounded_full().bg(ui.accent))
+                .child(div().h_full().w(relative(t)).rounded(px(radius::pill())).bg(ui.accent))
         }
-        None => el.child(div().h_full().w(relative(0.25)).rounded_full().bg(ui.accent.opacity(0.6))),
+        None => el.child(div().h_full().w(relative(0.25)).rounded(px(radius::pill())).bg(ui.accent.opacity(0.6))),
     }
 }
 
@@ -361,7 +368,7 @@ pub fn banner(ui: Ui, tone: Tone, title: impl Into<SharedString>, lines: Vec<Str
         .flex()
         .gap(px(12.))
         .p(px(14.))
-        .rounded(px(radius::CARD))
+        .rounded(px(radius::of(radius::CARD)))
         .bg(c.opacity(if ui.dark { 0.1 } else { 0.08 }))
         .border_1()
         .border_color(c.opacity(0.28))
@@ -392,7 +399,7 @@ pub fn keycap(label: impl Into<SharedString>, ui: Ui) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(radius::SMALL))
+        .rounded(px(radius::of(radius::SMALL)))
         .bg(ui.field)
         .border_1()
         .border_b_2()
@@ -430,7 +437,7 @@ pub fn slider(id: impl Into<ElementId>, value: f32, ui: Ui, f: impl Fn(f32, bool
     let inactive_left = center + HANDLE / 2.0 + GAP;
     let inactive_w = (WIDTH - inactive_left).max(0.0);
     // Outer track ends are round; the ends at the handle are nearly square.
-    let (outer, inner) = (px(TRACK_H / 2.0), px(2.0));
+    let (outer, inner) = (px(radius::of(TRACK_H / 2.0).min(TRACK_H / 2.0)), px(radius::of(2.0)));
     let track_top = (HEIGHT - TRACK_H) / 2.0;
     // The handle narrows while it's held, like Material's pressed state.
     let handle_w = if dragging { HANDLE / 2.0 } else { HANDLE };
@@ -490,7 +497,7 @@ pub fn slider(id: impl Into<ElementId>, value: f32, ui: Ui, f: impl Fn(f32, bool
                 .top(px((HEIGHT - HANDLE_H) / 2.0))
                 .w(px(handle_w))
                 .h(px(HANDLE_H))
-                .rounded_full()
+                .rounded(px(radius::pill()))
                 .bg(ui.accent),
         )
         .child(
@@ -570,7 +577,7 @@ impl Render for Tooltip {
             .max_w(px(320.))
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(8.))
+            .rounded(px(radius::of(8.)))
             .bg(ui.menu)
             .border_1()
             .border_color(ui.border)

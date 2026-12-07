@@ -20,6 +20,7 @@ use crate::ui::controls::{ButtonKind, button};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 
 pub const CONTEXT: &str = "PasteConfirm";
 
@@ -216,7 +217,7 @@ impl Render for PasteConfirm {
             .flex()
             .flex_col()
             .p_2()
-            .rounded_md()
+            .rounded(px(radius::of(6.)))
             .bg(ui.input_bg)
             .border_1()
             .border_color(ui.border)
@@ -226,7 +227,7 @@ impl Render for PasteConfirm {
             .children(lines.into_iter().map(|pieces| {
                 div().flex().min_h(px(16.)).overflow_hidden().whitespace_nowrap().children(pieces.into_iter().map(|p| {
                     if p.marked {
-                        div().px(px(1.)).rounded_sm().bg(ui.danger.opacity(0.2)).text_color(ui.danger).child(p.text)
+                        div().px(px(1.)).rounded(px(radius::of(4.))).bg(ui.danger.opacity(0.2)).text_color(ui.danger).child(p.text)
                     } else {
                         div().text_color(ui.text).child(p.text)
                     }
@@ -291,7 +292,7 @@ impl Render for PasteConfirm {
             .bg(ui.bg)
             .border_1()
             .border_color(if serious { ui.warning.opacity(0.6) } else { ui.border })
-            .rounded_lg()
+            .rounded(px(radius::of(8.)))
             .shadow_lg()
             .child(div().text_base().font_weight(FontWeight::BOLD).child(title))
             .child(div().flex().flex_col().gap_2().children(risks))

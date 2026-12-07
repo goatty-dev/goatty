@@ -180,6 +180,7 @@ impl AppSettings {
         let (colors, _) = self.themes.resolve(&v.theme, self.system_dark);
         self.colors = colors;
         self.theme_issues = self.themes.check(&v.theme);
+        crate::ui::style::radius::set_scale(f32::from(v.window.roundness) / 100.0);
         self.client = Arc::new(v);
     }
 

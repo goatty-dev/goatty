@@ -1,7 +1,9 @@
 //! The Appearance page: a live preview, the theme gallery and color editor,
 //! text, cursor and window settings.
 
-use goatty_config::{ClientSettings, ColorSlot, CursorShape, FontSettings, Renderer, TerminalSettings, ThemeColors, ThemeEntry, TitleBar};
+use goatty_config::{
+    ClientSettings, ColorSlot, CursorShape, FontSettings, Renderer, TerminalSettings, ThemeColors, ThemeEntry, TitleBar, WindowSettings,
+};
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window, div,
     prelude::*, px, rgb,
@@ -27,6 +29,12 @@ fn c(color: goatty_config::Color) -> Hsla {
 /// Opacity in 5 % steps, between the minimum and opaque.
 pub(super) fn snap_opacity(v: f32) -> f32 {
     ((v * 20.0).round() / 20.0).clamp(TerminalSettings::MIN_OPACITY, 1.0)
+}
+
+/// Roundness in 5 % steps, from square to twice the default.
+pub(super) fn snap_roundness(t: f32) -> u16 {
+    let max = f32::from(WindowSettings::MAX_ROUNDNESS);
+    ((t.clamp(0.0, 1.0) * max / 5.0).round() * 5.0) as u16
 }
 
 /// A run of preview text in one color.
@@ -92,7 +100,7 @@ impl SettingsWindow {
             .child(div().px(px(2.)).bg(c(t.selection_background)).text_color(c(t.selection_foreground)).child("this text"));
         let opacity = WindowEffects::current(cx).effective_opacity(&s.terminal);
         div()
-            .rounded(px(radius::CARD))
+            .rounded(px(radius::of(radius::CARD)))
             .overflow_hidden()
             .border_1()
             .border_color(ui.divider)
@@ -101,7 +109,7 @@ impl SettingsWindow {
             .child(
                 div()
                     // Round the inner corners too: `overflow_hidden` doesn't clip to the border radius.
-                    .rounded(px(radius::CARD - 1.))
+                    .rounded(px(radius::of(radius::CARD - 1.)))
                     .bg(bg.opacity(opacity))
                     .pt(px(pad.top + 10.))
                     .pr(px(pad.right + 14.))
@@ -257,40 +265,38 @@ impl SettingsWindow {
             .map_or(0, |o| ColorSlot::all().into_iter().filter(|&s| o.get(s).is_some()).count());
         let active = app.themes.get(active_id).map(|a| a.name).unwrap_or_default();
         let open = self.colors_open;
-        let el = div()
-            .id("colors-toggle")
-            .role(gpui::Role::Button)
-            .aria_label("Customize colors")
-            .aria_expanded(open)
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .min_h(px(58.))
-            .px(px(16.))
-            .cursor_pointer()
-            .hover(|s| s.bg(ui.surface_hover))
-            .when(!open, |d| d.rounded_b(px(radius::CARD)))
-            .child(div().flex().flex_col().gap(px(2.)).flex_1().child(div().text_size(px(text::BODY)).child("Customize colors")).child(
-                div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(match changed {
-                    0 => format!("Change single colors of {active}"),
-                    1 => format!("1 color changed from {active}"),
-                    n => format!("{n} colors changed from {active}"),
-                })),
-            ))
-            .when(changed > 0, |d| d.child(badge(format!("{changed} changed"), Tone::Warning, ui)))
-            .child(
-                div().flex().gap(px(2.)).children(
-                    ColorSlot::all()
-                        .into_iter()
-                        .take(6)
-                        .map(|s| div().size(px(14.)).rounded_full().border_1().border_color(ui.border).bg(c(app.colors.get(s)))),
-                ),
-            )
-            .child((if open { Icon::ChevronDown } else { Icon::ChevronRight }).svg().size(px(16.)).text_color(ui.faint))
-            .on_click(cx.listener(|v, _, _, cx| {
-                v.colors_open = !v.colors_open;
-                cx.notify();
-            }));
+        let el =
+            div()
+                .id("colors-toggle")
+                .role(gpui::Role::Button)
+                .aria_label("Customize colors")
+                .aria_expanded(open)
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .min_h(px(58.))
+                .px(px(16.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ui.surface_hover))
+                .when(!open, |d| d.rounded_b(px(radius::of(radius::CARD))))
+                .child(div().flex().flex_col().gap(px(2.)).flex_1().child(div().text_size(px(text::BODY)).child("Customize colors")).child(
+                    div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(match changed {
+                        0 => format!("Change single colors of {active}"),
+                        1 => format!("1 color changed from {active}"),
+                        n => format!("{n} colors changed from {active}"),
+                    })),
+                ))
+                .when(changed > 0, |d| d.child(badge(format!("{changed} changed"), Tone::Warning, ui)))
+                .child(div().flex().gap(px(2.)).children(
+                    ColorSlot::all().into_iter().take(6).map(|s| {
+                        div().size(px(14.)).rounded(px(radius::pill())).border_1().border_color(ui.border).bg(c(app.colors.get(s)))
+                    }),
+                ))
+                .child((if open { Icon::ChevronDown } else { Icon::ChevronRight }).svg().size(px(16.)).text_color(ui.faint))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.colors_open = !v.colors_open;
+                    cx.notify();
+                }));
         focus::tab(el, &"colors-toggle".into(), ui, Ring::Inner, Scroller::Page)
     }
 
@@ -322,7 +328,7 @@ impl SettingsWindow {
                         .relative()
                         .w_full()
                         .h(px(if big { 34. } else { 26. }))
-                        .rounded(px(8.))
+                        .rounded(px(radius::of(8.)))
                         .border_2()
                         .border_color(if on { ui.accent } else { ui.divider })
                         .bg(c(color))
@@ -333,7 +339,7 @@ impl SettingsWindow {
                                     .top(px(-3.))
                                     .right(px(-3.))
                                     .size(px(9.))
-                                    .rounded_full()
+                                    .rounded(px(radius::pill()))
                                     .border_2()
                                     .border_color(ui.card)
                                     .bg(ui.warning),
@@ -543,8 +549,16 @@ impl SettingsWindow {
             select_trigger(ui, id.clone(), name, resolved.clone(), label, open).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&filter.focus_handle(cx), cx);
             });
-        let mut list =
-            div().flex().flex_col().w(px(320.)).p(px(5.)).rounded(px(14.)).bg(ui.menu).border_1().border_color(ui.border).shadow_lg();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .w(px(320.))
+            .p(px(5.))
+            .rounded(px(radius::of(14.)))
+            .bg(ui.menu)
+            .border_1()
+            .border_color(ui.border)
+            .shadow_lg();
         if open {
             let query = filter_input.read(cx).text().to_lowercase();
             // Until the monospace scan is done, the kind filter lets everything through.
@@ -805,6 +819,49 @@ impl SettingsWindow {
         }
     }
 
+    fn roundness_row(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let v = cx.global::<AppSettings>().file.value.window.roundness;
+        let max = f32::from(WindowSettings::MAX_ROUNDNESS);
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(slider("roundness", f32::from(v) / max, ui, move |t, done, _, cx| {
+                let v = snap_roundness(t);
+                if done {
+                    AppSettings::update(cx, |s| s.window.roundness = v);
+                } else if cx.global::<AppSettings>().file.value.window.roundness != v {
+                    AppSettings::preview(cx, |s| s.window.roundness = v);
+                }
+            }))
+            .child(
+                div()
+                    .w(px(40.))
+                    .text_size(px(text::LABEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui.text)
+                    .child(SharedString::from(format!("{v} %"))),
+            )
+            // Only off the default; its room stays so the slider doesn't move.
+            .child(if v == WindowSettings::DEFAULT_ROUNDNESS {
+                div().size(px(30.)).flex_shrink_0().into_any_element()
+            } else {
+                icon_button(
+                    "roundness-reset",
+                    Icon::RotateCcw,
+                    "Reset to the default",
+                    ui,
+                    self.act_window(cx, |v, window, cx| {
+                        // The button goes away once the setting is back to its default.
+                        focus::hand_over(&v.focus, focus::Handover::Control("roundness".into()), window, cx);
+                        AppSettings::update(cx, |s| s.window.roundness = WindowSettings::DEFAULT_ROUNDNESS);
+                    }),
+                )
+                .into_any_element()
+            });
+        row(ui, "Corner roundness").desc("How round corners are, from square to extra round").control(control)
+    }
+
     fn window_effect_help(&self, ui: Ui, id: &'static str, help: &SetupHelp, cx: &Context<'_, Self>) -> impl IntoElement {
         let copied = self.copied.as_ref().is_some_and(|(p, at)| p.as_ref() == id && at.elapsed().as_millis() < 1500);
         let lines: Vec<String> = help.snippet.iter().map(|s| (*s).to_string()).collect();
@@ -947,6 +1004,7 @@ impl SettingsWindow {
                 |v, _, cx| AppSettings::update(cx, |s| s.window.title_bar = v),
             )))
             .child(self.padding_row(ui, cx))
+            .child(self.roundness_row(ui, cx))
             .child(opacity_row)
             .child(blur_row)
             .child(chrome_row)
@@ -961,6 +1019,15 @@ pub(super) fn opts<T: Clone>(items: &[(T, &'static str, &'static str)]) -> Vec<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roundness_snaps_to_five_percent() {
+        assert_eq!(snap_roundness(0.0), 0);
+        assert_eq!(snap_roundness(0.5), 100);
+        assert_eq!(snap_roundness(1.0), 200);
+        assert_eq!(snap_roundness(0.26), 50);
+        assert_eq!(snap_roundness(-1.0), 0);
+    }
 
     #[test]
     fn opacity_snaps_to_five_percent() {

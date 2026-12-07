@@ -423,7 +423,7 @@ fn mono_block(ui: Ui, t: &str, cx: &gpui::App) -> impl IntoElement {
     div()
         .m(px(12.))
         .p(px(12.))
-        .rounded(px(radius::CONTROL))
+        .rounded(px(radius::of(radius::CONTROL)))
         .bg(ui.field)
         .font_family(kit::mono(cx))
         .text_size(px(text::SMALL))

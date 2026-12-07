@@ -27,6 +27,7 @@ use crate::settings::AppSettings;
 use crate::ui::controls::{ButtonKind, button_with, icon_button};
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
 pub const CONTEXT: &str = "RecentNotifications";
@@ -237,7 +238,7 @@ impl RecentNotifications {
             .gap_3()
             .px_3()
             .py_2()
-            .rounded_md()
+            .rounded(px(radius::of(6.)))
             .cursor_pointer()
             .when(selected, |d| d.bg(ui.surface_hover))
             .when(!selected, |d| d.hover(|s| s.bg(ui.surface)))
@@ -246,7 +247,7 @@ impl RecentNotifications {
                 div()
                     .size(px(22.))
                     .flex_none()
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .bg(color.opacity(0.14))
                     .flex()
                     .items_center()
@@ -272,7 +273,7 @@ impl RecentNotifications {
                                     div()
                                         .flex_none()
                                         .px_1p5()
-                                        .rounded_full()
+                                        .rounded(px(radius::pill()))
                                         .bg(ui.surface_hover)
                                         .text_xs()
                                         .text_color(ui.muted)
@@ -391,7 +392,7 @@ impl Render for RecentNotifications {
             .bg(ui.bg)
             .border_1()
             .border_color(ui.border)
-            .rounded_lg()
+            .rounded(px(radius::of(8.)))
             .shadow_lg()
             .overflow_hidden()
             .child(div().p_2().child(self.input.clone()))

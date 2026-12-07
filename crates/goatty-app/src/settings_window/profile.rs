@@ -20,6 +20,7 @@ use crate::toast::{self, Toast};
 use crate::ui::controls::{ButtonKind, Tone, badge, button, button_with, icon_button};
 use crate::ui::focus;
 use crate::ui::icons::Icon;
+use crate::ui::style::radius;
 use crate::ui::style::{Ui, text};
 
 /// How long "Copied" shows after copying a path.
@@ -337,7 +338,7 @@ impl SettingsWindow {
                         .gap(px(8.))
                         .px(px(10.))
                         .py(px(6.))
-                        .rounded(px(8.))
+                        .rounded(px(radius::of(8.)))
                         .bg(ui.field)
                         .child(
                             div()
@@ -437,7 +438,7 @@ impl SettingsWindow {
                             .min_w_0()
                             .px(px(10.))
                             .py(px(6.))
-                            .rounded(px(8.))
+                            .rounded(px(radius::of(8.)))
                             .bg(ui.field)
                             .font_family(kit::mono(cx))
                             .text_size(px(text::SMALL))
@@ -489,7 +490,7 @@ impl SettingsWindow {
                 .child(
                     div()
                         .size(px(36.))
-                        .rounded_full()
+                        .rounded(px(radius::pill()))
                         .bg(ui.success.opacity(0.14))
                         .flex()
                         .items_center()

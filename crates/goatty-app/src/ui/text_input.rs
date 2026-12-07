@@ -2,6 +2,7 @@
 //! (Apache-2.0, Zed Industries): IME-aware through `EntityInputHandler`,
 //! mouse selection, clipboard. Emits [`TextInputEvent`]s.
 
+use crate::ui::style::radius;
 use std::ops::Range;
 
 use gpui::{
@@ -813,7 +814,7 @@ impl Render for TextInput {
             .when(!self.bare, |d| {
                 d.h(px(36.))
                     .px(px(12.))
-                    .rounded(px(super::style::radius::CONTROL))
+                    .rounded(px(radius::of(radius::CONTROL)))
                     .border_1()
                     .border_color(if focused { ui.accent } else { ui.border })
                     .bg(ui.input_bg)

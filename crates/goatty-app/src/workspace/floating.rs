@@ -25,8 +25,13 @@ use super::layout::{Direction, PaneId, Rect};
 
 /// Slim header bar height at the top of a floating pane (px).
 pub const HEADER_HEIGHT: f32 = 28.0;
-/// Outer corner radius of a floating pane card (px).
+/// Outer corner radius of a floating pane card (px), at the default roundness.
 pub const CORNER_RADIUS: f32 = 10.0;
+
+/// [`CORNER_RADIUS`] at the current roundness.
+pub fn corner_radius() -> f32 {
+    crate::ui::style::radius::of(CORNER_RADIUS)
+}
 /// Outer border thickness of a floating pane card (px).
 pub const BORDER_WIDTH: f32 = 1.0;
 /// Resize grab zone extending outside the floating pane border (px).
@@ -307,7 +312,7 @@ pub fn rounded_cutout_holes(rects: &[Rect], panes: Bounds<Pixels>) -> Vec<Bounds
     let mut holes = Vec::with_capacity(rects.len() * 3);
     for r in rects {
         let card = to_pixel_bounds(*r, panes);
-        holes.extend(rounded_interior_rects(card, BORDER_WIDTH, CORNER_RADIUS));
+        holes.extend(rounded_interior_rects(card, BORDER_WIDTH, corner_radius()));
     }
     holes
 }

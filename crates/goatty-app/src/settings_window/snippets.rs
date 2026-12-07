@@ -718,8 +718,8 @@ impl SettingsWindow {
             .px(px(16.))
             .cursor_pointer()
             .hover(|s| s.bg(ui.surface_hover))
-            .rounded_t(px(radius::CARD))
-            .when(!open, |d| d.rounded_b(px(radius::CARD)))
+            .rounded_t(px(radius::of(radius::CARD)))
+            .when(!open, |d| d.rounded_b(px(radius::of(radius::CARD))))
             .child((if open { Icon::ChevronDown } else { Icon::ChevronRight }).svg().size(px(15.)).text_color(ui.muted))
             .child(Icon::Puzzle.svg().size(px(15.)).text_color(ui.muted))
             .child(div().text_size(px(text::BODY)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name.to_string())))
@@ -867,7 +867,7 @@ impl SettingsWindow {
             .flex_col()
             .gap(px(8.))
             .p(px(12.))
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             .border_1()
             .border_color(ui.divider)
             .child(
@@ -878,7 +878,7 @@ impl SettingsWindow {
                     .child(
                         div()
                             .px(px(6.))
-                            .rounded(px(radius::SMALL))
+                            .rounded(px(radius::of(radius::SMALL)))
                             .bg(ui.accent_soft)
                             .text_color(ui.accent_text)
                             .font_family(mono.clone())

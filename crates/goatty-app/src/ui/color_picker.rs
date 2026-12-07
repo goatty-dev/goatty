@@ -19,6 +19,7 @@
 //! Everything about colors lives in `goatty_config::colorspace`; this file is
 //! the interaction and the painting.
 
+use crate::ui::style::radius;
 use std::cell::RefCell;
 use std::f32::consts::SQRT_2;
 use std::path::PathBuf;
@@ -1152,7 +1153,7 @@ impl ColorPicker {
                     .child(
                         self.knob_stop(Knob::Ring, ui, cx)
                             .size_full()
-                            .rounded_full()
+                            .rounded(px(radius::pill()))
                             .role(Role::Slider)
                             .aria_label("Hue")
                             .aria_numeric_value(f64::from(hsv.h))
@@ -1194,7 +1195,7 @@ impl ColorPicker {
                         .child(
                             self.knob_stop(Knob::Disc, ui, cx)
                                 .size_full()
-                                .rounded_full()
+                                .rounded(px(radius::pill()))
                                 .role(Role::Slider)
                                 .aria_label("Hue (left and right) and chroma (up and down)")
                                 .aria_value(format!("hue {}°, chroma {}", number(o.h, 0), number(Oklch::from_color(color).c, 3))),
@@ -1225,7 +1226,7 @@ impl ColorPicker {
                         .child(
                             self.knob_stop(Knob::Lightness, ui, cx)
                                 .size_full()
-                                .rounded_full()
+                                .rounded(px(radius::pill()))
                                 .role(Role::Slider)
                                 .aria_label("Lightness")
                                 .aria_numeric_value(f64::from(o.l * 100.0))
@@ -1276,7 +1277,7 @@ impl ColorPicker {
             .child(
                 self.knob_stop(Knob::Slider(i), ui, cx)
                     .size_full()
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .role(Role::Slider)
                     .aria_label(SharedString::from(ch.label))
                     .aria_numeric_value(f64::from(value))
@@ -1304,7 +1305,7 @@ impl ColorPicker {
                 .justify_center()
                 .w(px(30.0))
                 .h(px(20.0))
-                .rounded_sm()
+                .rounded(px(radius::of(4.)))
                 .border_1()
                 .border_color(ui.border)
                 .bg(hsla(bg))
@@ -1371,7 +1372,7 @@ impl Render for ColorPicker {
             .flex_1()
             .min_w_0()
             .h(px(34.0))
-            .rounded_md()
+            .rounded(px(radius::of(6.)))
             .border_1()
             .border_color(ui.border)
             .overflow_hidden()
@@ -1440,7 +1441,7 @@ impl Render for ColorPicker {
                         .role(Role::Button)
                         .aria_label(format!("Use {c}"))
                         .size(px(22.0))
-                        .rounded_sm()
+                        .rounded(px(radius::of(4.)))
                         .border_1()
                         .border_color(if c == cur { ui.accent } else { ui.border })
                         .bg(hsla(c))
@@ -1461,7 +1462,7 @@ impl Render for ColorPicker {
             .flex_col()
             .gap_3()
             .p_3()
-            .rounded_lg()
+            .rounded(px(radius::of(8.)))
             .border_1()
             .border_color(ui.border)
             .bg(ui.surface)

@@ -57,6 +57,7 @@ use crate::ui::controls::{ButtonKind, button, toggle};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 use crate::workspace::saved::{self, Startup};
 
 pub const CONTEXT: &str = "ConnectView";
@@ -1200,7 +1201,7 @@ impl Render for ConnectView {
                 card.p_5()
                     .border_1()
                     .border_color(ui.border)
-                    .rounded_lg()
+                    .rounded(px(radius::of(8.)))
                     .bg(ui.surface)
                     .child(
                         div()

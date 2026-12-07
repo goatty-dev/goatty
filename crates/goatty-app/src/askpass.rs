@@ -17,6 +17,7 @@ use crate::ui::controls::{ButtonKind, button};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 
 /// Show the question and exit with the answer.
 pub fn run(req: AskRequest) -> ! {
@@ -182,7 +183,7 @@ impl Render for Askpass {
                 .items_center()
                 .h(px(32.))
                 .px_2()
-                .rounded_md()
+                .rounded(px(radius::of(6.)))
                 .bg(ui.input_bg)
                 .border_1()
                 .border_color(if secret_focused { ui.accent } else { ui.border })

@@ -29,6 +29,7 @@ use crate::tailnet::{self, TailnetList};
 use crate::toast::{self, Toast};
 use crate::ui::controls::{ButtonKind, Tone, badge, banner, button_with, icon_button, toggle};
 use crate::ui::icons::Icon;
+use crate::ui::style::radius;
 use crate::ui::style::{Ui, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
@@ -126,7 +127,7 @@ fn copyable(
                 .min_w_0()
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(8.))
+                .rounded(px(radius::of(8.)))
                 .bg(ui.field)
                 .font_family(kit::mono(cx))
                 .text_size(px(text::SMALL))

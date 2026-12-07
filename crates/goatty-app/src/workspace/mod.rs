@@ -106,6 +106,7 @@ use crate::terminal::{Activity, PasteRequest, TerminalEvent, TerminalView};
 use crate::toast::recent::{RecentEvent, RecentNotifications};
 use crate::toast::{self, Toast, ToastLayer};
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use gestures::{Sidebar, WheelSwitch};
 use layout::{Axis, Direction, Node, PaneId, Rect};
@@ -3808,7 +3809,7 @@ impl Workspace {
         let panes_size = self.panes_bounds.get().size;
         let has_panes_size = panes_size.width > px(0.) && panes_size.height > px(0.);
         if !visible_floating.is_empty() {
-            let inner_radius = px(floating::CORNER_RADIUS - floating::BORDER_WIDTH);
+            let inner_radius = px((floating::corner_radius() - floating::BORDER_WIDTH).max(0.));
             for (z, slot) in visible_floating.iter().enumerate() {
                 let Some(pane) = tab.pane(slot.id) else { continue };
                 let pane_id = slot.id;
@@ -3844,10 +3845,10 @@ impl Workspace {
                                 }
                                 let card = floating::to_pixel_bounds(r, panes);
                                 let mut holes = Vec::with_capacity(3 + above_for_shadow.len() * 3);
-                                holes.extend(floating::rounded_interior_rects(card, floating::BORDER_WIDTH, floating::CORNER_RADIUS));
+                                holes.extend(floating::rounded_interior_rects(card, floating::BORDER_WIDTH, floating::corner_radius()));
                                 holes.extend(floating::rounded_cutout_holes(&above_for_shadow, panes));
                                 let outer = card.dilate(px(28.));
-                                let radii = gpui::Corners::all(px(floating::CORNER_RADIUS));
+                                let radii = gpui::Corners::all(px(floating::corner_radius()));
                                 for strip in floating::subtract_bounds_snapped(outer, &holes, window.scale_factor()) {
                                     window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
                                         window.paint_drop_shadows(card, radii, &sh);
@@ -3930,7 +3931,7 @@ impl Workspace {
                                     .flex_none()
                                     .px(px(6.))
                                     .py(px(1.))
-                                    .rounded(px(crate::ui::style::radius::SMALL))
+                                    .rounded(px(radius::of(radius::SMALL)))
                                     .bg(ui.accent_soft)
                                     .font(mono_font_header.clone())
                                     .text_size(px(11.0))
@@ -4050,7 +4051,7 @@ impl Workspace {
                 let mut card = card
                     .flex()
                     .flex_col()
-                    .rounded(px(floating::CORNER_RADIUS))
+                    .rounded(px(floating::corner_radius()))
                     // When translucent floating panes sit above this one, reserve
                     // the 1 px border space with padding and paint the border
                     // clipped around upper panes so outlines never bleed through.
@@ -4080,7 +4081,7 @@ impl Workspace {
                             move |card_bounds, _, window, _| {
                                 let panes = pb.get();
                                 let holes = floating::rounded_cutout_holes(&above_for_border, panes);
-                                let radii = gpui::Corners::all(px(floating::CORNER_RADIUS));
+                                let radii = gpui::Corners::all(px(floating::corner_radius()));
                                 for strip in floating::subtract_bounds_snapped(card_bounds, &holes, window.scale_factor()) {
                                     window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
                                         window.paint_quad(gpui::quad(
@@ -4139,7 +4140,7 @@ impl Workspace {
                         .gap(px(6.))
                         .px(px(10.))
                         .py(px(4.))
-                        .rounded_full()
+                        .rounded(px(radius::pill()))
                         .bg(pill_bg)
                         .border_1()
                         .border_color(if waiting { ui.warning.opacity(0.7) } else { ui.border })
@@ -4168,7 +4169,7 @@ impl Workspace {
                         )
                         .child(icon)
                         .child(div().max_w(px(140.)).truncate().child(label.clone()))
-                        .when(waiting, |d| d.child(div().size(px(6.)).rounded_full().bg(ui.warning))),
+                        .when(waiting, |d| d.child(div().size(px(6.)).rounded(px(radius::pill())).bg(ui.warning))),
                 );
             }
             area = area.child(tray);
@@ -4310,7 +4311,7 @@ fn floating_header_button(
         .id(id)
         .group(group.clone())
         .size(px(20.))
-        .rounded(px(crate::ui::style::radius::SMALL))
+        .rounded(px(radius::of(radius::SMALL)))
         .flex()
         .items_center()
         .justify_center()
@@ -4388,7 +4389,7 @@ fn waiting_badge(status: &crate::agent::AgentStatus, ui: Ui, font: gpui::SharedS
         .gap(px(6.))
         .px(px(9.))
         .py(px(3.))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .bg(ui.menu)
         .border_1()
         .border_color(ui.warning.opacity(0.6))

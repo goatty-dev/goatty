@@ -140,7 +140,7 @@ impl RenderOnce for Section {
 
 /// A rounded container on the page.
 pub fn card(ui: Ui) -> Div {
-    div().flex().flex_col().rounded(px(radius::CARD)).bg(ui.card).border_1().border_color(ui.divider)
+    div().flex().flex_col().rounded(px(radius::of(radius::CARD))).bg(ui.card).border_1().border_color(ui.divider)
 }
 
 pub fn divider(ui: Ui) -> Div {
@@ -215,7 +215,7 @@ pub fn focus_target(ui: Ui, label: &str, el: Div) -> Div {
     }
     div()
         .relative()
-        .child(div().absolute().inset(px(-4.)).rounded(px(radius::CARD)).bg(ui.accent_soft))
+        .child(div().absolute().inset(px(-4.)).rounded(px(radius::of(radius::CARD))).bg(ui.accent_soft))
         .child(canvas(|_, _, _| (), |bounds, _, window, _| scroll_to_focus_row(bounds.top(), window)).absolute().size_full())
         .child(el)
 }
@@ -452,7 +452,7 @@ impl RenderOnce for Row {
                     div()
                         .flex_shrink_0()
                         .size(px(34.))
-                        .rounded(px(radius::CONTROL))
+                        .rounded(px(radius::of(radius::CONTROL)))
                         .bg(ui.field)
                         .flex()
                         .items_center()
@@ -468,9 +468,11 @@ impl RenderOnce for Row {
             .flex()
             .flex_col()
             // This host's own value (an override of the shared config).
-            .when(accent, |d| d.child(div().absolute().left_0().top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_full().bg(ui.accent)))
+            .when(accent, |d| {
+                d.child(div().absolute().left_0().top(px(10.)).bottom(px(10.)).w(px(3.)).rounded(px(radius::pill())).bg(ui.accent))
+            })
             .when(focused, |d| {
-                d.child(div().absolute().inset(px(4.)).rounded(px(radius::CONTROL)).bg(ui.accent_soft))
+                d.child(div().absolute().inset(px(4.)).rounded(px(radius::of(radius::CONTROL))).bg(ui.accent_soft))
                     .child(canvas(|_, _, _| (), |bounds, _, window, _| scroll_to_focus_row(bounds.top(), window)).absolute().size_full())
             })
             .child(line)
@@ -511,7 +513,7 @@ impl RenderOnce for Row {
                     .role(Role::Button)
                     .aria_label(self.label.clone())
                     .cursor_pointer()
-                    .rounded(px(radius::CARD))
+                    .rounded(px(radius::of(radius::CARD)))
                     .hover(|s| s.bg(ui.surface_hover))
                     .on_click(move |ev, window, cx| f(ev, window, cx));
                 // A row renders while the window lays out, after the page was built.
@@ -545,7 +547,7 @@ pub fn empty(ui: Ui, icon: Icon, title: impl Into<SharedString>, desc: impl Into
             div()
                 .size(px(44.))
                 .mb(px(6.))
-                .rounded_full()
+                .rounded(px(radius::pill()))
                 .bg(ui.field)
                 .flex()
                 .items_center()
@@ -572,7 +574,7 @@ pub fn search_field(ui: Ui, id: &str, input: &Entity<TextInput>, window: &Window
         .h(px(38.))
         .pl(px(14.))
         .pr(px(6.))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         // Light themes: a white pill reads better than a grey one on grey.
         .bg(if ui.dark { ui.field } else { ui.card })
         .border_1()
@@ -593,7 +595,7 @@ pub fn search_field(ui: Ui, id: &str, input: &Entity<TextInput>, window: &Window
                     .id(SharedString::from(format!("{id}-clear")))
                     .size(px(26.))
                     .flex_shrink_0()
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -633,7 +635,7 @@ pub fn chip(
         .gap(px(6.))
         .h(px(30.))
         .px(px(12.))
-        .rounded(px(8.))
+        .rounded(px(radius::of(8.)))
         .border_1()
         .text_size(px(text::LABEL))
         .font_weight(FontWeight::MEDIUM)
@@ -658,7 +660,7 @@ pub fn modal(ui: Ui, id: &str, title: impl Into<SharedString>, body: impl IntoEl
             .max_h(relative(0.94))
             .flex()
             .flex_col()
-            .rounded(px(22.))
+            .rounded(px(radius::of(22.)))
             .bg(ui.card)
             .border_1()
             .border_color(ui.divider)
@@ -702,7 +704,7 @@ pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, select
         .flex_1()
         .flex()
         .flex_col()
-        .rounded(px(12.))
+        .rounded(px(radius::of(12.)))
         .overflow_hidden()
         .border_2()
         .border_color(if selected { ui.accent } else { ui.divider })
@@ -788,7 +790,7 @@ pub fn select_trigger(
         .h(px(34.))
         .pl(px(14.))
         .pr(px(10.))
-        .rounded(px(radius::CONTROL))
+        .rounded(px(radius::of(radius::CONTROL)))
         .bg(if open { ui.field_hover } else { ui.field })
         .text_size(px(text::LABEL))
         .font_weight(FontWeight::MEDIUM)
@@ -813,7 +815,7 @@ pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
         .p(px(5.))
         .gap(px(1.))
-        .rounded(px(14.))
+        .rounded(px(radius::of(14.)))
         .bg(ui.menu)
         .border_1()
         .border_color(ui.border)
@@ -845,7 +847,7 @@ pub fn menu_item_mouse(ui: Ui, id: impl Into<ElementId>, label: SharedString, de
         .gap(px(10.))
         .px(px(10.))
         .py(px(8.))
-        .rounded(px(9.))
+        .rounded(px(radius::of(9.)))
         .cursor_pointer()
         .hover(|s| s.bg(ui.field))
         .child(
