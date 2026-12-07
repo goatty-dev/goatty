@@ -703,8 +703,9 @@ impl Workspace {
     // ---- the new-tab button's menu -------------------------------------------------
 
     /// What a right click on the new-tab button offers: where a new tab
-    /// can go (on Windows also a WSL distribution, Command Prompt or Windows
-    /// PowerShell, #452), and getting detached tabs back.
+    /// can go (on Windows also a WSL distribution, PowerShell 7, Command
+    /// Prompt or Windows PowerShell 5.1, #452, #490), and getting detached
+    /// tabs back.
     pub(super) fn open_new_tab_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {
         use crate::hosts::HostRef;
         let me = cx.entity().downgrade();
@@ -743,9 +744,16 @@ impl Workspace {
                 .into(),
             );
         }
-        // Every host goatty knows: this computer, your SSH hosts, paired
-        // tailnet computers.
+        // Every host goatty knows: this computer, its WSL distributions, your
+        // SSH hosts, paired tailnet computers.
         let mut hosts: Vec<Entry> = vec![Item::new("This computer", on_host(HostRef::Local, false)).icon(Icon::Monitor).into()];
+        let distros = crate::wsl::current(cx);
+        if !distros.is_empty() {
+            hosts.push(Entry::Header("WSL".into()));
+            for d in &distros {
+                hosts.push(Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Linux).into());
+            }
+        }
         let ssh = crate::hosts::current(cx);
         if !ssh.is_empty() {
             hosts.push(Entry::Header("SSH".into()));
@@ -753,13 +761,6 @@ impl Workspace {
                 let mut item = Item::new(e.label.clone(), on_host(HostRef::Ssh(e.host.clone()), e.plain)).icon(Icon::Server);
                 item.shortcut = e.plain.then(|| "plain SSH".into());
                 hosts.push(item.into());
-            }
-        }
-        let distros = crate::wsl::current(cx);
-        if !distros.is_empty() {
-            hosts.push(Entry::Header("WSL".into()));
-            for d in &distros {
-                hosts.push(Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Terminal).into());
             }
         }
         let tailnet: Vec<_> = crate::tailnet::current(cx).into_iter().filter(|e| e.paired).collect();
@@ -778,20 +779,19 @@ impl Workspace {
         if cfg!(windows) {
             entries.push(Entry::Separator);
             for d in &distros {
-                let mut item = Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Terminal);
+                let mut item = Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Linux);
                 item.shortcut = Some("WSL".into());
                 entries.push(item.into());
             }
-            for shell in &crate::wsl::SHELLS {
+            for shell in crate::wsl::shells(cx) {
                 let me = me.clone();
                 let argv = vec![shell.program.to_string()];
-                entries.push(
-                    Item::new(shell.label, move |window: &mut Window, cx: &mut gpui::App| {
-                        let _ = me.update(cx, |this, cx| this.new_program_tab(argv.clone(), window, cx));
-                    })
-                    .icon(Icon::SquareTerminal)
-                    .into(),
-                );
+                let mut item = Item::new(shell.label, move |window: &mut Window, cx: &mut gpui::App| {
+                    let _ = me.update(cx, |this, cx| this.new_program_tab(argv.clone(), window, cx));
+                })
+                .icon(shell.icon);
+                item.shortcut = Some(shell.detail.into());
+                entries.push(item.into());
             }
         }
         entries.push(Entry::Separator);
