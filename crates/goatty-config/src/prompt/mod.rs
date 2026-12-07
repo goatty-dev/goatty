@@ -8,10 +8,14 @@
 //! and every module's switch, side, symbol and color. goatty-shell turns
 //! them into `starship.toml` and the settings window into a live preview;
 //! both start from [`PromptSettings::layout`], so they agree on what goes
-//! where.
+//! where. [`Preset`]s fill all of it at once with a finished look, and
+//! [`palette`] keeps the segment styles in the terminal theme's colors.
 
 mod layout;
 mod modules;
+mod order;
+pub mod palette;
+mod presets;
 
 use std::collections::BTreeMap;
 
@@ -19,6 +23,8 @@ use serde::{Deserialize, Serialize};
 
 pub use layout::{Layout, Look, Piece, Style};
 pub use modules::MODULES;
+pub use palette::{SegmentPalette, fit_bar};
+pub use presets::Preset;
 
 use crate::store::Issue;
 
@@ -234,6 +240,40 @@ impl Connection {
     }
 }
 
+/// How the clock (the `time` module) shows the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeFormat {
+    /// 14:42
+    #[default]
+    Hours24,
+    /// 14:42:07 (Starship's default, and goatty's before version 6)
+    Seconds,
+    /// 2:42 PM
+    Hours12,
+}
+
+impl TimeFormat {
+    pub const ALL: [Self; 3] = [Self::Hours24, Self::Seconds, Self::Hours12];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hours24 => "14:42",
+            Self::Seconds => "14:42:07",
+            Self::Hours12 => "2:42 PM",
+        }
+    }
+
+    /// Starship's `time_format` (chrono's strftime).
+    pub fn strftime(self) -> &'static str {
+        match self {
+            Self::Hours24 => "%R",
+            Self::Seconds => "%T",
+            Self::Hours12 => "%-I:%M %p",
+        }
+    }
+}
+
 /// Which side of the prompt a module is on (also: a segment's end).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -280,8 +320,9 @@ pub struct Module {
     pub category: Category,
     /// On in Starship's defaults.
     pub on: bool,
-    /// The default color: the text in Lean and Classic, the background in
-    /// Rainbow. A Starship color (`cyan`, `208`, `#FFAFF3`).
+    /// Starship's default color, the text in its own look and Lean. Classic
+    /// and Rainbow use the theme's nearest hue ([`palette::segment_color`]).
+    /// A Starship color (`cyan`, `208`, `#FFAFF3`).
     pub color: &'static str,
     /// Starship's default style, for the Starship look.
     pub style: &'static str,
@@ -476,19 +517,30 @@ impl Default for CharacterPrompt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PromptColors {
-    /// The background of the Classic bar.
+    /// The background of the Classic bar (the theme's black unless fitted
+    /// to the theme, [`fit_bar`]).
     pub segment: String,
-    /// Text on Rainbow segments.
+    /// Text on Rainbow segments; "" (the default): the terminal's
+    /// background, which themes keep readable on their colors.
     pub segment_text: String,
     /// The thin separators in the Classic bar.
     pub separator: String,
     /// The frame and the connection line.
     pub frame: String,
+    /// The theme's normal or bright colors for segments (Classic text,
+    /// Rainbow backgrounds).
+    pub palette: SegmentPalette,
 }
 
 impl Default for PromptColors {
     fn default() -> Self {
-        Self { segment: "236".into(), segment_text: "black".into(), separator: "bright-black".into(), frame: "bright-black".into() }
+        Self {
+            segment: "black".into(),
+            segment_text: String::new(),
+            separator: "bright-black".into(),
+            frame: "bright-black".into(),
+            palette: SegmentPalette::Normal,
+        }
     }
 }
 
@@ -525,6 +577,12 @@ pub struct PromptSettings {
     pub colors: PromptColors,
     /// Per-module settings by Starship module name.
     pub modules: BTreeMap<String, ModuleConfig>,
+    /// The modules in the user's order (on both sides); modules not listed
+    /// keep their place after the one before them in Starship's order.
+    /// Empty: Starship's order ([`Self::ordered`]).
+    pub order: Vec<String>,
+    /// How the clock shows the time.
+    pub time_format: TimeFormat,
     /// Nerd Font icons in other terminals (goatty's shell in every
     /// terminal, #283). goatty draws them with its own font; elsewhere they
     /// need a Nerd Font, and terminals without one get [`Self::plain`].
@@ -601,6 +659,8 @@ impl Default for PromptSettings {
             character: CharacterPrompt::default(),
             colors: PromptColors::default(),
             modules: BTreeMap::new(),
+            order: Vec::new(),
+            time_format: TimeFormat::Hours24,
             icons_elsewhere: IconsElsewhere::Auto,
         }
     }
@@ -702,7 +762,13 @@ impl PromptSettings {
     }
 
     pub fn module_color<'a>(&'a self, m: &'a Module) -> &'a str {
-        self.modules.get(m.id).and_then(|c| c.color.as_deref()).unwrap_or(m.color)
+        self.modules.get(m.id).and_then(|c| c.color.as_deref()).unwrap_or_else(|| self.default_color(m))
+    }
+
+    /// `m`'s color unless it has its own: Starship's, or in Classic and
+    /// Rainbow the theme's ([`palette::segment_color`]).
+    pub fn default_color(&self, m: &Module) -> &'static str {
+        if self.style.has_segments() { palette::segment_color(m, self.colors.palette) } else { m.color }
     }
 
     /// The symbol `m` shows: the user's, else the one from [`symbols`](Self::symbols).
@@ -827,7 +893,9 @@ impl PromptSettings {
         let k = &mut self.colors;
         let dk = PromptColors::default();
         check_color(&mut k.segment, &dk.segment, "prompt.colors.segment", issues);
-        check_color(&mut k.segment_text, &dk.segment_text, "prompt.colors.segment_text", issues);
+        if !k.segment_text.is_empty() {
+            check_color(&mut k.segment_text, &dk.segment_text, "prompt.colors.segment_text", issues);
+        }
         check_color(&mut k.separator, &dk.separator, "prompt.colors.separator", issues);
         check_color(&mut k.frame, &dk.frame, "prompt.colors.frame", issues);
         let unknown: Vec<String> = self.modules.keys().filter(|id| module(id).is_none()).cloned().collect();
@@ -851,12 +919,18 @@ impl PromptSettings {
             }
         }
         self.modules.retain(|_, m| *m != ModuleConfig::default());
+        let mut seen = std::collections::HashSet::new();
+        let before = self.order.len();
+        self.order.retain(|id| module(id).is_some() && seen.insert(id.clone()));
+        if self.order.len() != before {
+            issues.push(Issue::new("prompt.order", "unknown or repeated modules; ignored"));
+        }
     }
 }
 
 /// Where a module goes unless it's moved: the clock on the right, the rest
-/// on the left (Starship's own order).
-fn default_side(m: &Module) -> Side {
+/// on the left.
+pub fn default_side(m: &Module) -> Side {
     if m.id == "time" { Side::Right } else { Side::Left }
 }
 

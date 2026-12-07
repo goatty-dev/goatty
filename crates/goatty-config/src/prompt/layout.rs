@@ -4,7 +4,7 @@
 //! settings window draws it with sample values. Keeping one description
 //! keeps the preview honest.
 
-use super::{Connection, Frame, MODULES, Module, PromptSettings, PromptStyle, Side};
+use super::{Connection, Frame, Module, PromptSettings, PromptStyle, Side};
 
 /// Colors and weight, as Starship styles them (`bold fg:cyan bg:236`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -12,6 +12,9 @@ pub struct Style {
     pub fg: Option<String>,
     pub bg: Option<String>,
     pub bold: bool,
+    /// Foreground and background swapped (`inverted`): `fg` becomes the
+    /// background and the text takes the terminal's background color.
+    pub inverted: bool,
 }
 
 impl Style {
@@ -24,7 +27,22 @@ impl Style {
     }
 
     pub fn on(fg: &str, bg: &str) -> Self {
-        Self { fg: Some(fg.to_owned()), bg: Some(bg.to_owned()), bold: false }
+        Self { fg: Some(fg.to_owned()), bg: Some(bg.to_owned()), ..Self::default() }
+    }
+
+    /// Text in the terminal's background color on `bg`.
+    pub fn reversed(bg: &str) -> Self {
+        Self { fg: Some(bg.to_owned()), inverted: true, ..Self::default() }
+    }
+
+    /// Text in `text` on `bg`, where "" is the terminal's background.
+    pub fn segment(text: &str, bg: &str) -> Self {
+        if text.is_empty() { Self::reversed(bg) } else { Self::on(text, bg) }
+    }
+
+    /// The background it draws, if not the terminal's.
+    pub fn background(&self) -> Option<&str> {
+        if self.inverted { self.fg.as_deref() } else { self.bg.as_deref() }
     }
 
     pub fn bold(mut self, b: bool) -> Self {
@@ -37,6 +55,9 @@ impl Style {
         let mut parts = Vec::new();
         if self.bold {
             parts.push("bold".to_owned());
+        }
+        if self.inverted {
+            parts.push("inverted".to_owned());
         }
         if let Some(fg) = &self.fg {
             parts.push(format!("fg:{fg}"));
@@ -92,7 +113,7 @@ pub struct Look {
 impl PromptSettings {
     /// The background of `m`'s segment in Rainbow: its lead module's color.
     pub fn segment_color(&self, m: &Module) -> &str {
-        super::module(m.lead()).map_or(m.color, |lead| self.module_color(lead))
+        super::module(m.lead()).map_or(self.default_color(m), |lead| self.module_color(lead))
     }
 
     pub fn look(&self, m: &Module) -> Look {
@@ -103,13 +124,13 @@ impl PromptSettings {
             PromptStyle::Lean => Look { word: "", lead: "", trail: " ", style: Style::fg(color).bold(dir) },
             PromptStyle::Classic => Look { word: "", lead: " ", trail: "", style: Style::on(color, &self.colors.segment).bold(dir) },
             PromptStyle::Rainbow => {
-                Look { word: "", lead: " ", trail: "", style: Style::on(&self.colors.segment_text, self.segment_color(m)).bold(dir) }
+                Look { word: "", lead: " ", trail: "", style: Style::segment(&self.colors.segment_text, self.segment_color(m)).bold(dir) }
             }
         }
     }
 
     pub fn layout(&self) -> Layout {
-        let on: Vec<&'static Module> = MODULES.iter().filter(|m| self.module_on(m)).collect();
+        let on: Vec<&'static Module> = self.ordered().into_iter().filter(|m| self.module_on(m)).collect();
         let side = |s: Side| -> Vec<Vec<&'static Module>> {
             // Neighbours sharing a lead form one segment.
             let mut segs: Vec<Vec<&'static Module>> = Vec::new();

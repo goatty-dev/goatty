@@ -1001,7 +1001,7 @@ impl SettingsWindow {
             self.plugins.detail = None;
             self.plugins.clear_review();
             self.plugins.pending_link = None;
-            self.prompt.modules_open = false;
+            self.prompt.sub = prompt::Sub::Main;
             self.prompt.dialog = None;
             self.everywhere.dialog = false;
             self.close_path_edit_modal(cx);

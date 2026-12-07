@@ -1,7 +1,7 @@
 //! Reusable visual previews shared between the Settings window and the
 //! first-run onboarding flow.
 
-use goatty_config::prompt::{Frame, ModuleSet, PromptSettings};
+use goatty_config::prompt::{Frame, ModuleSet, Preset, PromptSettings};
 use goatty_config::{ClientSettings, CursorShape, TabStyle, ThemeColors, ThemeEntry};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement, Role, SharedString, Styled, Window, div,
@@ -191,21 +191,23 @@ pub fn tab_style_preview(style: TabStyle, ui: Ui, colors: ThemeColors, mono: Sha
     }
 }
 
-/// A 64px prompt card surface rendering `prompt` with `colors`.
-pub fn prompt_card_preview(prompt: &PromptSettings, colors: &ThemeColors, mono: &str, starship: bool) -> Div {
+/// A card's small prompt in `preset`'s look (as picking it would make
+/// `from`, with a bar fitted to `colors`): one line, the directory, git and
+/// whatever the preset adds (the OS icon, the clock).
+pub fn preset_card_preview(preset: Preset, from: &PromptSettings, colors: &ThemeColors, mono: &str) -> Div {
     let mut sample = PromptSettings {
         two_line: false,
         frame: Frame::None,
         show: ModuleSet::Essential,
-        modules: Default::default(),
         duration_threshold_ms: 0,
-        ..prompt.clone()
+        newline_before: false,
+        ..preset.apply(from, Some(colors))
     };
     sample.directory.truncation_length = 1;
     sample.directory.repo_root = false;
-    let preview = Preview { p: &sample, theme: colors, starship, line_height: 20. };
+    let preview = Preview { p: &sample, theme: colors, starship: true, line_height: 20. };
     div()
-        .h(px(64.))
+        .h(px(56.))
         .px(px(12.))
         .flex()
         .flex_col()

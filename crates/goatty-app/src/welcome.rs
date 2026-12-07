@@ -4,7 +4,7 @@
 //! 1. **Welcome**: fast orientation while `goattyd` and host probing warm up in the background.
 //! 2. **Shell**: OS-aware managed shell tools (with optional disclosure) and dotfile import;
 //!    clicking "Install & continue" runs downloads in the background and advances immediately.
-//! 3. **Look & Feel**: unified live terminal preview above Theme, Prompt style, Tab style,
+//! 3. **Look & Feel**: unified live terminal preview above Theme, Prompt, Tab style,
 //!    and Text size, plus a non-blocking footer install status pill.
 //! 4. **Ready**: personalized summary and the high-leverage shortcuts worth knowing on day one.
 //!
@@ -14,7 +14,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use goatty_config::{HostSettings, PromptStyle, TabStyle, ThemeEntry, store};
+use goatty_config::prompt::Preset;
+use goatty_config::{HostSettings, PromptSettings, TabStyle, ThemeEntry, store};
 use goatty_shell::setup::{self, Status, Tool, ToolLocation};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global, IntoElement,
@@ -170,14 +171,14 @@ pub struct Welcome {
     customize_tools: bool,
     progress: Option<Progress>,
     install_task: Option<InstallTask>,
-    /// The host's settings, for prompt style and dotfile import.
+    /// The host's settings, for the prompt and dotfile import.
     host: Option<HostSettings>,
-    /// Saving the host settings this view changes (prompt style, import),
+    /// Saving the host settings this view changes (prompt, import),
     /// one save at a time; `save_again`: changed meanwhile, save once more.
     saving: bool,
     save_again: bool,
     /// The values the host has (loaded, or saved last), to revert when a save fails.
-    committed: Option<(PromptStyle, bool)>,
+    committed: Option<(PromptSettings, bool)>,
     prompt_error: Option<String>,
     /// What importing the user's shell setup would bring (`None`: not asked yet).
     import: Option<goatty_shell::import::Status>,
@@ -365,7 +366,7 @@ impl Welcome {
                         v.chosen = status.offer().chain(status.updates()).map(|t| t.id.clone()).collect();
                         let managed = status.managed;
                         v.status = Some(status);
-                        v.committed = host.as_ref().map(|h| (h.prompt.style, h.shell.import.enabled));
+                        v.committed = host.as_ref().map(|h| (h.prompt.clone(), h.shell.import.enabled));
                         v.host = host;
                         if managed {
                             v.load_import(cx);
@@ -418,24 +419,27 @@ impl Welcome {
         self.save(cx);
     }
 
-    fn set_prompt(&mut self, style: PromptStyle, cx: &mut Context<'_, Self>) {
+    fn set_prompt(&mut self, preset: Preset, cx: &mut Context<'_, Self>) {
+        let colors = self.preview_colors(cx);
         let Some(host) = self.host.as_mut() else { return };
-        if host.prompt.style == style {
+        if preset.matches(&host.prompt) {
             return;
         }
-        host.prompt.style = style;
+        host.prompt = preset.apply(&host.prompt, Some(&colors));
         self.save(cx);
     }
 
-    /// Save `prompt.style` and `shell.import.enabled` to the host in one serialized
-    /// read-modify-write so quick edits to either don't clobber each other.
+    /// Save the picked prompt (once one is picked) and `shell.import.enabled`
+    /// to the host in one serialized read-modify-write so quick edits to
+    /// either don't clobber each other.
     fn save(&mut self, cx: &mut Context<'_, Self>) {
         if self.saving {
             self.save_again = true;
             return;
         }
         let Some(link) = self.link.clone() else { return };
-        let style = self.host.as_ref().map(|h| h.prompt.style);
+        // Only a prompt picked here replaces the host's.
+        let prompt = self.host.as_ref().map(|h| h.prompt.clone()).filter(|p| self.committed.as_ref().is_none_or(|(c, _)| c != p));
         let import = self.import.as_ref().map(|s| s.enabled);
         self.saving = true;
         self.prompt_error = None;
@@ -447,13 +451,13 @@ impl Welcome {
                 .spawn(async move {
                     let loaded = store::parse::<HostSettings>(&link.get()?.json);
                     let mut value = loaded.value;
-                    if let Some(style) = style {
-                        value.prompt.style = style;
+                    if let Some(prompt) = prompt {
+                        value.prompt = prompt;
                     }
                     if let Some(on) = import {
                         value.shell.import.enabled = on;
                     }
-                    let committed = (value.prompt.style, value.shell.import.enabled);
+                    let committed = (value.prompt.clone(), value.shell.import.enabled);
                     let applied = link.set(store::to_json(&value, &loaded.unknown), true)?;
                     let reload = if applied.applied && !applied.diff.is_empty() { link.reload_shells().err() } else { None };
                     anyhow::Ok((committed, reload))
@@ -474,9 +478,9 @@ impl Welcome {
                         let e = format!("{e:#}");
                         v.prompt_error = Some(e.clone());
                         v.import_error = Some(e);
-                        if let Some((style, on)) = v.committed {
+                        if let Some((prompt, on)) = v.committed.clone() {
                             if let Some(h) = v.host.as_mut() {
-                                h.prompt.style = style;
+                                h.prompt = prompt;
                             }
                             if let Some(s) = v.import.as_mut() {
                                 s.enabled = on;
@@ -1278,30 +1282,30 @@ impl Welcome {
         let colors = self.preview_colors(cx);
         let mono = crate_mono(cx);
         let starship = starship_state(self.status.as_ref(), self.progress.as_ref(), self.host.as_ref());
-        let style = self.host.as_ref().map(|h| h.prompt.style);
+        let current = self.host.as_ref().and_then(|h| Preset::of(&h.prompt));
         let base_prompt = self.host.as_ref().map(|h| h.prompt.clone()).unwrap_or_default();
         let prompt_cols = if vw >= 680. { 4 } else { 2 };
 
         let desc = if self.host.is_none() {
             if self.error.is_some() {
-                "Go back to Step 2 and retry connecting to customize prompt style".to_string()
+                "Go back to Step 2 and retry connecting to pick a prompt".to_string()
             } else {
                 "Checking host shell setup…".to_string()
             }
         } else {
             match &starship {
                 StarshipState::Available { installing: true } => {
-                    "Pick your prompt style—it applies as soon as Starship finishes installing".to_string()
+                    "Pick a prompt—it applies as soon as Starship finishes installing".to_string()
                 }
                 StarshipState::Available { installing: false } => {
-                    "Pick a style; customize modules anytime in Settings → Prompt".to_string()
+                    "Pick a finished prompt; change any part of it anytime in Settings → Prompt".to_string()
                 }
-                StarshipState::Skipped { .. } => "Prompt styles require Starship".to_string(),
+                StarshipState::Skipped { .. } => "Prompts other than the built-in one need Starship".to_string(),
                 StarshipState::Unavailable(why) => why.clone(),
             }
         };
 
-        let mut sec = settings_section(ui, "Prompt style").desc(desc);
+        let mut sec = settings_section(ui, "Prompt").desc(desc);
 
         if let StarshipState::Skipped { tool } = &starship {
             let install_btn = tool.clone().map(|t| {
@@ -1337,11 +1341,9 @@ impl Welcome {
         }
 
         let enabled = matches!(starship, StarshipState::Available { .. }) && self.host.is_some();
-        let cards = PromptStyle::ALL.map(|s| {
-            let mut sample = base_prompt.clone();
-            sample.style = s;
-            let body = previews::prompt_card_preview(&sample, &colors, &mono, true);
-            let selected = enabled && style == Some(s);
+        let cards = Preset::ALL.map(|s| {
+            let body = previews::preset_card_preview(s, &base_prompt, &colors, &mono);
+            let selected = enabled && current == Some(s);
             if enabled {
                 choice(ui, SharedString::from(format!("welcome-prompt-{}", s.label())), s.label(), selected, body)
                     .on_click(cx.listener(move |v, _, _, cx| v.set_prompt(s, cx)))
@@ -1376,7 +1378,7 @@ impl Welcome {
         sec = sec.child(div().grid().grid_cols(prompt_cols).gap(px(10.)).p(px(14.)).children(cards));
 
         if let Some(e) = &self.prompt_error {
-            sec = sec.footer(if e.starts_with("Saved") { e.clone() } else { format!("Couldn't save prompt style: {e}") });
+            sec = sec.footer(if e.starts_with("Saved") { e.clone() } else { format!("Couldn't save the prompt: {e}") });
         }
         sec
     }
@@ -1424,10 +1426,11 @@ impl Welcome {
         let app = cx.global::<AppSettings>();
         let active_id = app.client.theme.active_id(app.system_dark);
         let theme_name = app.themes.get(active_id).map(|t| t.name).unwrap_or_else(|| active_id.to_string());
-        let prompt_style = self.host.as_ref().map(|h| h.prompt.style);
+        // The preset's name, or the style's once it was changed.
+        let prompt_name = self.host.as_ref().map(|h| Preset::of(&h.prompt).map_or(h.prompt.style.label(), Preset::label));
         let starship_active =
             matches!(starship_state(self.status.as_ref(), self.progress.as_ref(), self.host.as_ref()), StarshipState::Available { .. });
-        let subtitle = ready_subtitle(&theme_name, prompt_style, starship_active, self.progress.as_ref());
+        let subtitle = ready_subtitle(&theme_name, prompt_name, starship_active, self.progress.as_ref());
 
         let overrides = app.client.keybindings.clone();
         let key = |action: &str| goatty_config::keys::keys_for(action, &overrides).into_iter().next();
@@ -1844,10 +1847,10 @@ fn fzf_ready_or_installing(status: Option<&Status>, progress: Option<&Progress>)
             .is_some_and(|t| matches!(t.location, ToolLocation::System { .. } | ToolLocation::Managed { .. }))
 }
 
-fn ready_subtitle(theme_name: &str, prompt_style: Option<PromptStyle>, starship_active: bool, progress: Option<&Progress>) -> String {
+fn ready_subtitle(theme_name: &str, prompt_name: Option<&str>, starship_active: bool, progress: Option<&Progress>) -> String {
     let mut parts = vec![format!("{theme_name} theme")];
-    if starship_active && let Some(style) = prompt_style {
-        parts.push(format!("{} prompt", style.label()));
+    if starship_active && let Some(name) = prompt_name {
+        parts.push(format!("{name} prompt"));
     }
     if let Some(p) = progress {
         let done: Vec<&str> = p.tools.iter().filter(|t| t.2 == shell_setup::Step::Done).map(|t| t.1.as_str()).collect();
@@ -1952,14 +1955,14 @@ mod tests {
         let starship = tool("starship", ToolLocation::Missing, None);
         let mut progress = Progress::new([&starship]);
         progress.tools[0].2 = shell_setup::Step::Running;
-        let running = ready_subtitle("Goatty Night", Some(PromptStyle::Rainbow), true, Some(&progress));
+        let running = ready_subtitle("Goatty Night", Some("Rainbow"), true, Some(&progress));
         assert!(running.contains("Goatty Night theme"));
         assert!(running.contains("Rainbow prompt"));
         assert!(running.contains("tools installing in the background"));
 
         progress.tools[0].2 = shell_setup::Step::Done;
         progress.finished = true;
-        let finished = ready_subtitle("Nord", Some(PromptStyle::Lean), true, Some(&progress));
+        let finished = ready_subtitle("Nord", Some("Lean"), true, Some(&progress));
         assert!(finished.contains("Nord theme · Lean prompt · starship ready"));
     }
 }
