@@ -697,8 +697,8 @@ function global:_goatty_correct_commands {
         $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         $list = New-Object System.Collections.Generic.List[string]
 
-        # Cmdlets from loaded modules only (fast; does not auto-load modules or scan PATH).
-        foreach ($c in (Get-Command -CommandType Cmdlet -ErrorAction SilentlyContinue)) {
+        # Cmdlets from loaded modules only (-ListImported avoids PS 5.1 scanning every module on PSModulePath).
+        foreach ($c in (Get-Command -CommandType Cmdlet -ListImported -ErrorAction SilentlyContinue)) {
             $n = $c.Name
             if ([string]::IsNullOrEmpty($n) -or $n.StartsWith('_') -or $n.Length -lt 2) { continue }
             if ($n.IndexOfAny([char[]]@(':', '\', '/')) -lt 0 -and $seen.Add($n)) {
@@ -837,7 +837,7 @@ function global:_goatty_command_not_found {
     try {
         # Let PowerShell's built-in `Get-<verb>` shorthand (e.g. `date` -> `Get-Date`) work unprompted.
         if ($CommandName -notlike '*-*') {
-            $getCmd = Get-Command -Name ("Get-" + $CommandName) -CommandType Cmdlet,Function -ErrorAction SilentlyContinue | Select-Object -First 1
+            $getCmd = Get-Command -Name ("Get-" + $CommandName) -CommandType Cmdlet,Function -ListImported -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($null -ne $getCmd) { return }
         }
         $global:_goatty_correct_last_miss = $CommandName
