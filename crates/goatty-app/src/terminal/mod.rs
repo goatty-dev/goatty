@@ -2,6 +2,7 @@
 //! a custom element that paints the grid.
 
 pub(crate) mod box_drawing;
+mod drop;
 pub(crate) mod element;
 mod glyphs;
 mod images;
