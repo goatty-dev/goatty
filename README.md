@@ -302,7 +302,7 @@ Claude Code, Codex, OpenCode and Antigravity report their state to goatty withou
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> / <kbd>O</kbd> | Split right / down |
 | <kbd>Alt</kbd>+<kbd>arrows</kbd> | Move between panes |
 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>arrows</kbd> | Resize the pane |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Zoom the pane |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Zoom the pane |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | Switch workspace |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous workspace |
 

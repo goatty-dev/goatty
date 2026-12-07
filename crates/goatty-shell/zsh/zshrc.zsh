@@ -387,24 +387,49 @@ bindkey -e
 autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
 zle -N up-line-or-beginning-search
 zle -N down-line-or-beginning-search
+# Ctrl+Z undoes the last edit, or resumes a suspended job when the prompt is
+# empty (#478). While a program runs the TTY is in cooked mode, so Ctrl+Z still
+# sends SIGTSTP to suspend it.
+_goatty_undo_or_fg() {
+  if [[ -z $BUFFER && -z $PREBUFFER && -n ${jobstates[(R)suspended:*]-} ]]; then
+    BUFFER=fg
+    zle accept-line
+  else
+    zle undo
+  fi
+}
+zle -N _goatty_undo_or_fg
+# Clear the autosuggestion on _goatty_undo_or_fg so `fg` doesn't leave a grey
+# suffix on the accepted command line in scrollback (#341).
+_goatty_undo_autosuggest() {
+  precmd_functions=(${precmd_functions:#_goatty_undo_autosuggest})
+  (( ${+ZSH_AUTOSUGGEST_CLEAR_WIDGETS} )) || return 0
+  (( ${ZSH_AUTOSUGGEST_CLEAR_WIDGETS[(Ie)_goatty_undo_or_fg]} )) || ZSH_AUTOSUGGEST_CLEAR_WIDGETS+=(_goatty_undo_or_fg)
+}
+precmd_functions+=(_goatty_undo_autosuggest)
 () {
   local km key
   local -A keys=(
-    '^[[A'    up-line-or-beginning-search    # Up: history matching what's typed
-    '^[OA'    up-line-or-beginning-search
-    '^[[B'    down-line-or-beginning-search
-    '^[OB'    down-line-or-beginning-search
-    '^[[H'    beginning-of-line              # Home
-    '^[OH'    beginning-of-line
-    '^[[F'    end-of-line                    # End
-    '^[OF'    end-of-line
-    '^[[3~'   delete-char                    # Delete
-    '^[[1;5C' forward-word                   # Ctrl+Right
-    '^[[1;5D' backward-word                  # Ctrl+Left
-    '^[[3;5~' kill-word                      # Ctrl+Delete
-    '^H'      backward-kill-word             # Ctrl+Backspace (^H)
-    '^[^?'    backward-kill-word             # Ctrl+Backspace (Esc+Backspace)
-    '^[[Z'    reverse-menu-complete          # Shift+Tab
+    '^[[A'         up-line-or-beginning-search    # Up: history matching what's typed
+    '^[OA'         up-line-or-beginning-search
+    '^[[B'         down-line-or-beginning-search
+    '^[OB'         down-line-or-beginning-search
+    '^[[H'         beginning-of-line              # Home
+    '^[OH'         beginning-of-line
+    '^[[F'         end-of-line                    # End
+    '^[OF'         end-of-line
+    '^[[3~'        delete-char                    # Delete
+    '^[[1;5C'      forward-word                   # Ctrl+Right
+    '^[[1;5D'      backward-word                  # Ctrl+Left
+    '^[[3;5~'      kill-word                      # Ctrl+Delete
+    '^H'           backward-kill-word             # Ctrl+Backspace (^H)
+    '^[^?'         backward-kill-word             # Ctrl+Backspace (Esc+Backspace)
+    '^[[Z'         reverse-menu-complete          # Shift+Tab
+    '^Z'           _goatty_undo_or_fg             # Ctrl+Z: undo (or fg on empty line)
+    '^[[122;6u'    redo                           # Ctrl+Shift+Z (CSI u)
+    '^[[90;6u'     redo                           # Ctrl+Shift+Z (uppercase CSI u)
+    '^[[27;6;90~'  redo                           # Ctrl+Shift+Z (xterm modifyOtherKeys)
+    '^[[27;6;122~' redo                           # Ctrl+Shift+Z (xterm modifyOtherKeys)
   )
   for km in emacs viins; do
     for key in ${(k)keys}; do

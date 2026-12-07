@@ -61,6 +61,26 @@ fn managed_powershell_startup_reports_status_and_path() {
         doctor::run(&launch, "(Get-Command icat -CommandType Function).Definition", Duration::from_secs(20)).expect("run icat lookup");
     assert!(icat.report.contains("goattyd icat"), "icat should call goattyd: {:?}", icat.report);
 
+    // PSReadLine binds Ctrl+z to Undo and Ctrl+Shift+z (reported as Ctrl+Z) to Redo (#478).
+    if matches!(probe.get("syntax-highlighting"), Some(doctor::State::Ok(_))) {
+        let keys = doctor::run(
+            &launch,
+            "Get-PSReadLineKeyHandler -Bound | ForEach-Object { \"$($_.Key)=$($_.Function):$($_.Description)\" }",
+            Duration::from_secs(20),
+        )
+        .expect("query PSReadLine key handlers");
+        assert!(
+            keys.report.lines().any(|l| l.starts_with("Ctrl+z=") && l.contains("Undo")),
+            "expected Ctrl+z -> Undo in PSReadLine: {:?}",
+            keys.report
+        );
+        assert!(
+            keys.report.lines().any(|l| (l.starts_with("Ctrl+Z=") || l.starts_with("Ctrl+Shift+z=")) && l.contains("Redo")),
+            "expected Ctrl+Shift+z -> Redo in PSReadLine: {:?}",
+            keys.report
+        );
+    }
+
     // PATH report attributes `extra_bin` to Settings and `dirs.bin_dir()` to Tools.
     let svc = HostService::new(launcher, Some(dirs.host_file()));
     let json = goatty_config::store::to_json(&eff.file.value, &eff.file.unknown);
@@ -657,11 +677,38 @@ fn command_line_widgets_work_through_conpty() {
         sh.send(b"\x1b[D\x1b[D\x04");
         sh.send(LineEdit::Report.powershell_keys());
         sh.wait_for("Ctrl+D to delete under cursor", Duration::from_secs(10), |s| s.reported("echo typd"));
+        // Ctrl+Z undoes that deletion through ConPTY, and Ctrl+Shift+Z redoes it
+        // when ConPTY enables win32-input-mode (#478).
+        sh.out.lock().unwrap().clear();
+        let ctrl_z = goatty_term::input::encode_key(
+            &goatty_term::input::Key::Text("z"),
+            goatty_term::input::Mods { ctrl: true, ..Default::default() },
+            sh.term.mode(),
+        )
+        .unwrap();
+        sh.send(&ctrl_z);
+        sh.send(LineEdit::Report.powershell_keys());
+        sh.wait_for("Ctrl+Z to undo the deletion", Duration::from_secs(10), |s| s.reported("echo typed"));
+        let expected_after_undo_redo = if sh.term.mode().contains(goatty_term::TermMode::WIN32_INPUT_MODE) {
+            sh.out.lock().unwrap().clear();
+            let ctrl_shift_z = goatty_term::input::encode_key(
+                &goatty_term::input::Key::Text("z"),
+                goatty_term::input::Mods { ctrl: true, shift: true, ..Default::default() },
+                sh.term.mode(),
+            )
+            .unwrap();
+            sh.send(&ctrl_shift_z);
+            sh.send(LineEdit::Report.powershell_keys());
+            sh.wait_for("Ctrl+Shift+Z to redo the deletion", Duration::from_secs(10), |s| s.reported("echo typd"));
+            "echo typd"
+        } else {
+            "echo typed"
+        };
         // Clearing the terminal keeps the line (#486).
         sh.out.lock().unwrap().clear();
         sh.send(LineEdit::ClearScreen.powershell_keys());
         sh.send(LineEdit::Report.powershell_keys());
-        sh.wait_for("the line after clearing the screen", Duration::from_secs(10), |s| s.reported("echo typd"));
+        sh.wait_for("the line after clearing the screen", Duration::from_secs(10), |s| s.reported(expected_after_undo_redo));
         sh.out.lock().unwrap().clear();
         sh.send(LineEdit::Clear.powershell_keys());
         sh.send(LineEdit::Report.powershell_keys());
