@@ -13,6 +13,7 @@ use crate::settings::AppSettings;
 use crate::ui::brand;
 use crate::ui::controls::{ButtonKind, button_with, segmented};
 use crate::ui::icons::Icon;
+use crate::ui::style::radius;
 use crate::ui::style::{Ui, text};
 use crate::update::install::{Install, detected_now};
 use crate::update::{self, Status};
@@ -130,7 +131,7 @@ impl SettingsWindow {
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .bg(ui.accent_soft)
                     .text_size(px(text::SMALL))
                     .font_weight(FontWeight::MEDIUM)

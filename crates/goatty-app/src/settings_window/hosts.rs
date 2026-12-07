@@ -16,6 +16,7 @@ use crate::ui::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::ui::controls::{ButtonKind, Tone, badge, banner, button_with, icon_button, segmented, toggle, tooltip};
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
+use crate::ui::style::radius;
 use crate::ui::style::{Ui, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
@@ -179,7 +180,7 @@ impl SettingsWindow {
             .aria_label(SharedString::from(format!("Color of {}'s tabs", e.label)))
             .flex_shrink_0()
             .size(px(22.))
-            .rounded_full()
+            .rounded(px(radius::pill()))
             .border_2()
             .border_color(if open { ui.accent } else { ui.divider })
             .bg(color)
@@ -203,7 +204,7 @@ impl SettingsWindow {
                 .role(gpui::Role::Button)
                 .aria_label(SharedString::from(format!("Use {name}")))
                 .size(px(26.))
-                .rounded_full()
+                .rounded(px(radius::pill()))
                 .border_2()
                 .border_color(if on { ui.accent } else { ui.divider })
                 .bg(gpui::rgb(app.colors.ansi[usize::from(ansi) % 16].0))
@@ -289,7 +290,7 @@ impl SettingsWindow {
                 div()
                     .flex_shrink_0()
                     .size(px(36.))
-                    .rounded(px(10.))
+                    .rounded(px(radius::of(10.)))
                     .bg(ui.field)
                     .flex()
                     .items_center()

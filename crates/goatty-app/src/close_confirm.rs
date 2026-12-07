@@ -16,6 +16,7 @@ use crate::ui::controls::{ButtonKind, button, toggle};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 
 pub const CONTEXT: &str = "CloseConfirm";
 
@@ -204,7 +205,7 @@ impl Render for CloseConfirm {
             .bg(ui.bg)
             .border_1()
             .border_color(ui.warning.opacity(0.6))
-            .rounded_lg()
+            .rounded(px(radius::of(8.)))
             .shadow_lg()
             .child(
                 div()

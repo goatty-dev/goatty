@@ -70,6 +70,7 @@ use crate::toast::{self, Toast};
 use crate::ui::context_menu::{Entry, Item};
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
+use crate::ui::style::radius;
 
 /// Cursor blink half-period (xterm/GTK default is ~530 ms).
 const BLINK: Duration = Duration::from_millis(530);
@@ -2928,7 +2929,7 @@ impl Render for TerminalView {
                         .gap_2()
                         .px_2()
                         .py(px(2.))
-                        .rounded_md()
+                        .rounded(px(radius::of(6.)))
                         .bg(ui.surface)
                         .border_1()
                         .border_color(ui.border)
@@ -2959,7 +2960,7 @@ impl Render for TerminalView {
                         .gap_2()
                         .px_2()
                         .py(px(2.))
-                        .rounded_md()
+                        .rounded(px(radius::of(6.)))
                         .bg(ui.surface)
                         .border_1()
                         .border_color(ui.border)

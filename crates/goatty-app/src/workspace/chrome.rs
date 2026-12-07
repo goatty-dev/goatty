@@ -57,12 +57,13 @@ use super::tab_bar::Colors;
 use crate::settings::AppSettings;
 use crate::ui::controls::tooltip;
 use crate::ui::icons::Icon;
-use crate::ui::style::text;
+use crate::ui::style::{radius, text};
 
 /// How far the shadow reaches outside the window; also the band that
 /// resizes it.
 const SHADOW: Pixels = px(10.);
-const ROUNDING: Pixels = px(10.);
+/// The window's corners at the default roundness (see [`rounding`]).
+const ROUNDING: f32 = 10.;
 const BORDER: Pixels = px(1.);
 pub(super) const HEADER_HEIGHT: f32 = 34.;
 const BUTTON_GAP: f32 = 8.;
@@ -353,7 +354,7 @@ fn window_button(button: WindowButton, maximized: bool, size: f32, c: Colors) ->
         .id(button.id())
         .flex_none()
         .size(px(size))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .flex()
         .items_center()
         .justify_center()
@@ -438,10 +439,15 @@ pub(crate) fn round_top_left<E: Styled>(el: E, window: &Window) -> E {
     el.rounded_tl(top_radii(window).0)
 }
 
+/// The window's corner radius at the current roundness.
+fn rounding() -> Pixels {
+    px(radius::of(ROUNDING))
+}
+
 /// How round the window's top-left and top-right corners are drawn.
 pub(super) fn top_radii(window: &Window) -> (Pixels, Pixels) {
     let Some(tiling) = csd(window) else { return (px(0.), px(0.)) };
-    let r = |round: bool| if round { ROUNDING - BORDER } else { px(0.) };
+    let r = |round: bool| if round { (rounding() - BORDER).max(px(0.)) } else { px(0.) };
     (r(!tiling.top && !tiling.left), r(!tiling.top && !tiling.right))
 }
 
@@ -455,7 +461,7 @@ pub(crate) struct ChromeState {
     /// The window edge under the pointer, when goatty draws the frame.
     resize_edge: Option<ResizeEdge>,
     /// The frame last told to the platform: goatty's (with the tiling) or none.
-    frame_applied: Option<Option<Tiling>>,
+    frame_applied: Option<(Option<Tiling>, Pixels)>,
     /// The window's title bar ([`caption`] when it opened: changing it on
     /// Windows and macOS needs a new window). `None` before the first frame.
     bar: Option<Caption>,
@@ -678,8 +684,8 @@ impl Workspace {
                 .occlude()
                 .child(buttons);
             let pill = match side {
-                Side::Left => pill.left_0().border_r(BORDER).rounded_br(px(CARD_CORNER)).rounded_tl(round_left),
-                Side::Right => pill.right_0().border_l(BORDER).rounded_bl(px(CARD_CORNER)).rounded_tr(round_right),
+                Side::Left => pill.left_0().border_r(BORDER).rounded_br(px(radius::of(CARD_CORNER))).rounded_tl(round_left),
+                Side::Right => pill.right_0().border_l(BORDER).rounded_bl(px(radius::of(CARD_CORNER))).rounded_tr(round_right),
             };
             out.push(pill.into_any_element());
         }
@@ -693,9 +699,10 @@ impl Workspace {
 pub(crate) fn window_frame<V: Chromed>(view: &mut V, content: AnyElement, window: &mut Window, cx: &mut Context<'_, V>) -> AnyElement {
     let tiling = csd(window);
     // Tell the platform only when it changes (X11 sets a property).
-    if view.chrome().frame_applied != Some(tiling) {
-        view.chrome().frame_applied = Some(tiling);
-        let r = |round: bool| if round { ROUNDING } else { px(0.) };
+    let rounding = rounding();
+    if view.chrome().frame_applied != Some((tiling, rounding)) {
+        view.chrome().frame_applied = Some((tiling, rounding));
+        let r = |round: bool| if round { rounding } else { px(0.) };
         let (inset, corners) = match tiling {
             Some(t) => (
                 SHADOW,
@@ -722,8 +729,8 @@ pub(crate) fn window_frame<V: Chromed>(view: &mut V, content: AnyElement, window
         .when(!tiling.bottom, |d| d.border_b(BORDER))
         .when(!tiling.left, |d| d.border_l(BORDER))
         .when(!tiling.right, |d| d.border_r(BORDER))
-        .when(!tiling.top && !tiling.left, |d| d.rounded_tl(ROUNDING))
-        .when(!tiling.top && !tiling.right, |d| d.rounded_tr(ROUNDING))
+        .when(!tiling.top && !tiling.left, |d| d.rounded_tl(rounding))
+        .when(!tiling.top && !tiling.right, |d| d.rounded_tr(rounding))
         .when(!tiling.is_tiled(), |d| {
             d.shadow(vec![BoxShadow {
                 color: gpui::black().opacity(0.4),

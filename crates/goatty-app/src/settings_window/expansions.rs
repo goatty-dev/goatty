@@ -633,7 +633,7 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(px(8.))
                     .p(px(10.))
-                    .rounded(px(radius::CONTROL))
+                    .rounded(px(radius::of(radius::CONTROL)))
                     .bg(ui.bg)
                     .child(
                         div()
@@ -665,7 +665,7 @@ impl SettingsWindow {
                 .gap(px(6.))
                 .h(px(30.))
                 .px(px(12.))
-                .rounded(px(8.))
+                .rounded(px(radius::of(8.)))
                 .border_1()
                 .border_color(ui.border)
                 .cursor_pointer()
@@ -723,8 +723,8 @@ impl SettingsWindow {
             .px(px(16.))
             .cursor_pointer()
             .hover(|s| s.bg(ui.surface_hover))
-            .rounded_t(px(radius::CARD))
-            .when(!open, |d| d.rounded_b(px(radius::CARD)))
+            .rounded_t(px(radius::of(radius::CARD)))
+            .when(!open, |d| d.rounded_b(px(radius::of(radius::CARD))))
             .child((if open { Icon::ChevronDown } else { Icon::ChevronRight }).svg().size(px(15.)).text_color(ui.muted))
             .when(plugin, |d| d.child(Icon::Puzzle.svg().size(px(15.)).text_color(ui.muted)))
             .child(div().text_size(px(text::BODY)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title.clone())))
@@ -927,7 +927,7 @@ impl SettingsWindow {
                 .gap(px(4.))
                 .h(px(24.))
                 .px(px(8.))
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::of(radius::SMALL)))
                 .bg(ui.field)
                 .cursor_pointer()
                 .hover(|s| s.bg(ui.field_hover))
@@ -956,7 +956,7 @@ impl SettingsWindow {
 
         // A type for each placeholder.
         let placeholders = (!f.kinds.is_empty()).then(|| {
-            let mut strip = div().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(px(radius::CONTROL)).bg(ui.bg);
+            let mut strip = div().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(px(radius::of(radius::CONTROL))).bg(ui.bg);
             for (i, (name, kind)) in f.kinds.iter().enumerate() {
                 let (this, name2) = (this.clone(), name.clone());
                 let pick = segmented(
@@ -982,7 +982,7 @@ impl SettingsWindow {
                         .child(
                             div()
                                 .px(px(6.))
-                                .rounded(px(radius::SMALL))
+                                .rounded(px(radius::of(radius::SMALL)))
                                 .bg(ui.accent_soft)
                                 .text_color(ui.accent_text)
                                 .font_family(mono.clone())
@@ -1053,7 +1053,7 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(px(6.))
                     .p(px(12.))
-                    .rounded(px(radius::CONTROL))
+                    .rounded(px(radius::of(radius::CONTROL)))
                     .bg(ui.bg)
                     .font_family(mono.clone())
                     .text_size(px(text::LABEL))

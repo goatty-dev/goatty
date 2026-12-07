@@ -1316,7 +1316,7 @@ impl OutputView {
                                 .id("output-source-switch")
                                 .role(Role::RadioGroup)
                                 .aria_label("Show")
-                                .rounded_full()
+                                .rounded(px(radius::pill()))
                                 .tooltip(tooltip("What to show (Left/Right to switch)")),
                             Stop::Source,
                             ui,
@@ -1399,7 +1399,7 @@ impl OutputView {
                             .gap(px(8.))
                             .h(px(32.))
                             .px(px(10.))
-                            .rounded(px(radius::CONTROL))
+                            .rounded(px(radius::of(radius::CONTROL)))
                             .bg(ui.input_bg)
                             .border_1()
                             .border_color(if count_bad && self.query_error.is_some() { ui.danger } else { ui.border })

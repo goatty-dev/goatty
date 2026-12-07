@@ -21,6 +21,7 @@ use crate::toast::{self, Toast};
 use crate::ui::controls::{ButtonKind, Tone, badge, banner, button, button_with, icon_button};
 use crate::ui::focus;
 use crate::ui::icons::Icon;
+use crate::ui::style::radius;
 use crate::ui::style::{Ui, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
@@ -808,7 +809,7 @@ impl SettingsWindow {
                     .gap(px(4.))
                     .h(px(22.))
                     .px(px(8.))
-                    .rounded_full()
+                    .rounded(px(radius::pill()))
                     .bg(ui.field)
                     .text_size(px(text::CAPTION))
                     .font_weight(FontWeight::MEDIUM)

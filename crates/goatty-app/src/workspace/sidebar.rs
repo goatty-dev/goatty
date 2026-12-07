@@ -64,7 +64,7 @@ use crate::ui::style::{radius, text};
 const PAD: f32 = 8.0;
 /// The card's margin at the top, right and bottom of the window.
 const MARGIN: f32 = 8.0;
-/// The card's corner radius.
+/// The card's corner radius at the default roundness.
 const CARD_RADIUS: f32 = 10.0;
 /// The resize handle's width, centered on the sidebar's edge.
 const HANDLE: f32 = 8.0;
@@ -116,7 +116,7 @@ impl Workspace {
         let c = Colors::get(cx);
         root.flex_row()
             // See-through, the sidebar's color around the card is one fill.
-            .when(c.translucent, |d| d.child(super::backdrop::around_card(self.panes_bounds.clone(), px(CARD_RADIUS), c.bar)))
+            .when(c.translucent, |d| d.child(super::backdrop::around_card(self.panes_bounds.clone(), px(radius::of(CARD_RADIUS)), c.bar)))
             .on_drag_move(cx.listener(Self::on_sidebar_drag))
             .on_drop(cx.listener(|this, _: &SidebarDrag, _, cx| this.finish_sidebar_drag(cx)))
     }
@@ -247,7 +247,7 @@ impl Workspace {
                 .gap(px(10.))
                 .h(px(34.))
                 .px(px(10.))
-                .rounded(px(radius::CONTROL))
+                .rounded(px(radius::of(radius::CONTROL)))
                 .cursor_pointer()
                 .text_size(px(text::LABEL))
                 .text_color(c.ui.muted)
@@ -263,7 +263,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(radius::CONTROL))
+                        .rounded(px(radius::of(radius::CONTROL)))
                         .hover(|s| s.bg(c.hover))
                         .tooltip(tooltip("New tab on another host, detached tabs, new window"))
                         .child(Icon::ChevronDown.svg().size(px(12.)).text_color(c.ui.muted))
@@ -347,7 +347,7 @@ impl Workspace {
             .pl(px(10.))
             .pr(px(6.))
             .gap(px(10.))
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             // Raised in the terminal's color.
             // (A shadow would show through it when see-through.)
             .when(t.active, |d| {
@@ -384,7 +384,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(radius::SMALL))
+                .rounded(px(radius::of(radius::SMALL)))
                 .invisible()
                 .group_hover(hover_group.clone(), |s| s.visible())
                 .hover(|s| s.bg(c.ui.text.opacity(0.1)))
@@ -425,7 +425,16 @@ impl Workspace {
             .when(can_detach, |d| d.child(detach))
             // The group's line starts under the chip.
             .when(!folded, |d| {
-                d.child(div().absolute().left(px(GROUP_LINE_X - 1.)).top(px(27.)).bottom(px(-2.)).w(px(2.)).rounded_t(px(1.)).bg(color))
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(GROUP_LINE_X - 1.))
+                        .top(px(27.))
+                        .bottom(px(-2.))
+                        .w(px(2.))
+                        .rounded_t(px(radius::of(1.)))
+                        .bg(color),
+                )
             })
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.modifiers().shift {
@@ -457,7 +466,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             // Groups keep a little apart from each other.
             .when(!first, |d| d.mt(px(6.)))
             .tooltip(tooltip(super::tab_bar::group_tooltip(&g)))
@@ -490,15 +499,23 @@ impl Workspace {
                         .top(px(5.))
                         .w(px(16.))
                         .h(px(3.))
-                        .rounded_r(px(1.5))
-                        .rounded_tl(px(1.5))
+                        .rounded_r(px(radius::of(1.5)))
+                        .rounded_tl(px(radius::of(1.5)))
                         .bg(g.color),
                 )
                 .child(div().absolute().left(px(-rail_x - 1.)).top(px(6.)).bottom(px(-4.)).w(px(2.)).bg(g.color))
                 .into_any_element();
         }
         let dot = group_mark(&g, c).map(|color| {
-            div().absolute().top(px(3.)).right(px(3.)).size(px(9.)).rounded_full().border_2().border_color(Colors::solid(c.bar)).bg(color)
+            div()
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .size(px(9.))
+                .rounded(px(radius::pill()))
+                .border_2()
+                .border_color(Colors::solid(c.bar))
+                .bg(color)
         });
         base.relative()
             .h(px(TILE))
@@ -546,7 +563,7 @@ impl Workspace {
                 .top(px(3.))
                 .right(px(3.))
                 .size(px(9.))
-                .rounded_full()
+                .rounded(px(radius::pill()))
                 .border_2()
                 .border_color(Colors::solid(c.bar))
                 .bg(activity_look(a, c).1)
@@ -559,7 +576,7 @@ impl Workspace {
             .flex_none()
             .size(px(TILE))
             .justify_center()
-            .rounded(px(radius::CONTROL))
+            .rounded(px(radius::of(radius::CONTROL)))
             .when(t.active, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
             .when(!t.active, |d| d.hover(|s| s.bg(c.hover)))
             .tooltip(tooltip(tip))
@@ -597,7 +614,7 @@ impl Workspace {
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(MARGIN)).bg(c.bar))
                     .child(div().absolute().bottom_0().left_0().right_0().h(px(MARGIN)).bg(c.bar))
             })
-            .child(self.render_panes(c.translucent.then_some(px(CARD_RADIUS)), cx))
+            .child(self.render_panes(c.translucent.then_some(px(radius::of(CARD_RADIUS))), cx))
             // The corners: see the module docs. The ring reaches left over
             // the sidebar's padding, which is the same color.
             .when(!c.translucent, |d| {
@@ -610,7 +627,7 @@ impl Workspace {
                         .left(px(-MARGIN))
                         .border(px(MARGIN))
                         .border_color(c.bar)
-                        .rounded(px(CARD_RADIUS + MARGIN)),
+                        .rounded(px(radius::of(CARD_RADIUS) + MARGIN)),
                 )
             })
             .child(
@@ -620,7 +637,7 @@ impl Workspace {
                     .right(px(MARGIN))
                     .bottom(px(MARGIN))
                     .left_0()
-                    .rounded(px(CARD_RADIUS))
+                    .rounded(px(radius::of(CARD_RADIUS)))
                     .border_1()
                     .border_color(c.edge),
             )
@@ -634,7 +651,7 @@ impl Workspace {
         let c = Colors::get(cx);
         let x = self.sidebar_width(window, cx);
         let dragging = self.sidebar_drag.is_some() && cx.has_active_drag();
-        let line = div().w(px(2.)).h_full().rounded_full().when(dragging, |d| d.bg(c.ui.accent.opacity(0.7)));
+        let line = div().w(px(2.)).h_full().rounded(px(radius::pill())).when(dragging, |d| d.bg(c.ui.accent.opacity(0.7)));
         div()
             .id("tab-sidebar-edge")
             .absolute()
@@ -670,7 +687,7 @@ fn group_line(color: gpui::Hsla, offset: f32, end: bool, gap: f32) -> impl IntoE
         .top_0()
         .w(px(2.))
         .bg(color)
-        .when(end, |d| d.bottom(px(10.)).rounded_b(px(1.)))
+        .when(end, |d| d.bottom(px(10.)).rounded_b(px(radius::of(1.))))
         .when(!end, |d| d.bottom(px(-gap)))
 }
 
@@ -683,7 +700,7 @@ fn rail_badge(state: StatusState, icon: Option<Icon>, c: Colors) -> AnyElement {
         .top(px(1.))
         .right(px(1.))
         .size(px(14.))
-        .rounded_full()
+        .rounded(px(radius::pill()))
         .border_2()
         .border_color(Colors::solid(c.bar))
         .bg(color)
@@ -712,7 +729,7 @@ fn sidebar_button(id: &'static str, icon: Icon, tip: &'static str, c: Colors) ->
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(radius::CONTROL))
+        .rounded(px(radius::of(radius::CONTROL)))
         .cursor_pointer()
         .hover(|s| s.bg(c.hover))
         .tooltip(tooltip(tip))
