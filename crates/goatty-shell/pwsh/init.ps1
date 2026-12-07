@@ -696,19 +696,39 @@ function global:_goatty_correct_commands {
         }
         $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         $list = New-Object System.Collections.Generic.List[string]
-        foreach ($c in (Get-Command -CommandType Application,Cmdlet -ErrorAction SilentlyContinue)) {
+
+        # Cmdlets from loaded modules only (fast; does not auto-load modules or scan PATH).
+        foreach ($c in (Get-Command -CommandType Cmdlet -ErrorAction SilentlyContinue)) {
             $n = $c.Name
-            if ([string]::IsNullOrEmpty($n) -or $n.StartsWith('_')) { continue }
-            if ($c.CommandType -eq [System.Management.Automation.CommandTypes]::Application) {
-                $ext = [System.IO.Path]::GetExtension($n)
-                if ($ext.Length -gt 0 -and $exts.Contains($ext)) {
-                    $n = $n.Substring(0, $n.Length - $ext.Length)
-                }
-            }
-            if ($n.Length -ge 2 -and $n.IndexOfAny([char[]]@(':', '\', '/')) -lt 0 -and $seen.Add($n)) {
+            if ([string]::IsNullOrEmpty($n) -or $n.StartsWith('_') -or $n.Length -lt 2) { continue }
+            if ($n.IndexOfAny([char[]]@(':', '\', '/')) -lt 0 -and $seen.Add($n)) {
                 $list.Add($n)
             }
         }
+
+        # Scan PATH directories directly with .NET instead of `Get-Command -CommandType Application`,
+        # which instantiates thousands of ApplicationInfo objects and can take 10-20s on large PATHs.
+        $seenDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        if (-not [string]::IsNullOrEmpty($curPath)) {
+            foreach ($rawDir in $curPath.Split(';')) {
+                $dir = $rawDir.Trim().Trim('"')
+                if ([string]::IsNullOrEmpty($dir)) { continue }
+                $norm = $dir.TrimEnd('\', '/')
+                if (-not $seenDirs.Add($norm)) { continue }
+                if (-not [System.IO.Directory]::Exists($dir)) { continue }
+                try {
+                    foreach ($f in [System.IO.Directory]::EnumerateFiles($dir)) {
+                        $ext = [System.IO.Path]::GetExtension($f)
+                        if ($ext.Length -eq 0 -or (-not $exts.Contains($ext))) { continue }
+                        $n = [System.IO.Path]::GetFileNameWithoutExtension($f)
+                        if ($n.Length -ge 2 -and (-not $n.StartsWith('_')) -and $n.IndexOfAny([char[]]@(':', '\', '/')) -lt 0 -and $seen.Add($n)) {
+                            $list.Add($n)
+                        }
+                    }
+                } catch {}
+            }
+        }
+
         $global:_goatty_correct_base_cmds = $list.ToArray()
         $global:_goatty_correct_path = $curPath
         $global:_goatty_correct_mod_count = $modCount
@@ -716,7 +736,7 @@ function global:_goatty_correct_commands {
 
     $allSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $all = New-Object System.Collections.Generic.List[string]
-    foreach ($c in (Get-Command -CommandType Alias,Function -ErrorAction SilentlyContinue)) {
+    foreach ($c in (Get-ChildItem -Path Alias:,Function: -ErrorAction SilentlyContinue)) {
         $n = $c.Name
         if ([string]::IsNullOrEmpty($n) -or $n.StartsWith('_') -or $n.Length -lt 2) { continue }
         if ($n.IndexOfAny([char[]]@(':', '\', '/')) -ge 0) { continue }
@@ -738,6 +758,10 @@ function global:_goatty_correct_find {
     $needle = $CommandName.ToLowerInvariant()
     $nLen = $needle.Length
     $maxDist = if ($nLen -le 4) { 1 } elseif ($nLen -le 8) { 2 } else { 3 }
+    $n0 = $needle[0]
+    $n1 = $needle[1]
+    $nLast = $needle[$nLen - 1]
+    $nPrev = if ($nLen -ge 4) { $needle[$nLen - 2] } else { $nLast }
 
     $bestName = $null
     $bestDist = $maxDist + 1
@@ -751,6 +775,15 @@ function global:_goatty_correct_find {
         if ($lenDiff -gt $limit) { continue }
         $cLower = $cand.ToLowerInvariant()
         if ($cLower -eq $needle) { continue }
+        if ($limit -eq 1 -and $n0 -ne $cLower[0] -and $n1 -ne $cLower[1] -and $n0 -ne $cLower[1] -and $n1 -ne $cLower[0]) {
+            continue
+        }
+        if ($limit -eq 2 -and $nLen -ge 3 -and $cLower.IndexOf($n0) -lt 0 -and $cLower.IndexOf($n1) -lt 0 -and $cLower.IndexOf($nLast) -lt 0) {
+            continue
+        }
+        if ($limit -eq 3 -and $nLen -ge 4 -and $cLower.IndexOf($n0) -lt 0 -and $cLower.IndexOf($n1) -lt 0 -and $cLower.IndexOf($nPrev) -lt 0 -and $cLower.IndexOf($nLast) -lt 0) {
+            continue
+        }
         $d = _goatty_correct_distance $needle $cLower $limit
         if ($d -gt $limit) { continue }
         $sameFirst = ($needle[0] -eq $cLower[0])

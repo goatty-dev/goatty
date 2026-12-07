@@ -612,7 +612,7 @@ impl ConptyShell {
     fn wait_for(&self, what: &str, timeout: Duration, mut done: impl FnMut(&Self) -> bool) {
         let deadline = std::time::Instant::now() + timeout;
         while !done(self) {
-            assert!(std::time::Instant::now() < deadline, "{}: timed out waiting for {what}", self.ps);
+            assert!(std::time::Instant::now() < deadline, "{}: timed out waiting for {what}\noutput: {:?}", self.ps, self.output());
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -858,9 +858,9 @@ fn command_correction_off_by_default_and_matches_when_enabled() {
     let tmp = tempfile::tempdir().unwrap();
     let extra_bin = tmp.path().join("extra-bin");
     std::fs::create_dir_all(&extra_bin).unwrap();
-    let mock_src = tmp.path().join("goattytool.rs");
+    let mock_src = tmp.path().join("qxtoolprobe.rs");
     std::fs::write(&mock_src, "fn main() { println!(\"TOOL_OK\"); }\n").unwrap();
-    let mock_exe = extra_bin.join("goattytool.exe");
+    let mock_exe = extra_bin.join("qxtoolprobe.exe");
     let compile = Command::new("rustc").arg(&mock_src).arg("-o").arg(&mock_exe).output().expect("run rustc");
     assert!(compile.status.success(), "rustc failed: {}", String::from_utf8_lossy(&compile.stderr));
 
@@ -913,9 +913,9 @@ fn command_correction_off_by_default_and_matches_when_enabled() {
              $mSkipUnder = _goatty_correct_find '_goatty_hidde'; \
              $mSkipPath = _goatty_correct_find '.\\goattyprboe'; \
              $mNone = _goatty_correct_find 'zzzzzzzzzz'; \
-             $beforePath = _goatty_correct_find 'goattytol'; \
+             $beforePath = _goatty_correct_find 'qxtoolprbe'; \
              $env:PATH = \"$env:PATH;{extra_q}\"; \
-             $afterPath = _goatty_correct_find 'goattytol'; \
+             $afterPath = _goatty_correct_find 'qxtoolprbe'; \
              goatty-reload; \
              $prevKept = [object]::ReferenceEquals($global:_goatty_prev_cnf, $priorDel); \
              $txt = [System.IO.File]::ReadAllText('{settings_q}').Replace(\", 'correct'\", ''); \
@@ -931,7 +931,7 @@ fn command_correction_off_by_default_and_matches_when_enabled() {
         assert!(out.status.success(), "{ps} stderr: {}", String::from_utf8_lossy(&out.stderr));
         let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         assert!(
-            stdout.contains("RES:True|goattyprobe|goattyprobe|||||goattytool|True|True"),
+            stdout.contains("RES:True|goattyprobe|goattyprobe|||||qxtoolprobe|True|True"),
             "{ps} unexpected correction matcher/reload output: {stdout}"
         );
     }
