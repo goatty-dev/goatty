@@ -125,7 +125,7 @@ fn render_plugins(cfg: &PowerShellConfig<'_>) -> Vec<GeneratedFile> {
 
 /// goatty's own PowerShell features (not plugins) that are enabled.
 pub fn enabled_features(s: &HostSettings) -> Vec<&'static str> {
-    [("integration", s.shell.powershell.integration), ("expansions", s.shell.expansions)]
+    [("integration", s.shell.powershell.integration), ("expansions", s.shell.expansions), ("correct", s.shell.correct_commands)]
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
         .collect()
@@ -242,10 +242,21 @@ mod tests {
         assert!(out.contains("$global:_goatty_setup_defaults = @('fzf')"), "starship is off, zsh-only plugins excluded: {out}");
         assert!(out.contains("$global:_goatty_features = @('integration', 'expansions')"), "{out}");
 
-        // Default leaves shared history off.
+        // Default leaves shared history and command correction off.
         let default_out =
             render_settings(&PowerShellConfig { settings: &HostSettings::default(), dirs: &dirs, daemon_exe: None, plugins: &[] });
         assert!(default_out.contains("$global:_goatty_hist_share = $false"), "{default_out}");
+        assert!(default_out.contains("$global:_goatty_features = @('integration', 'expansions')"), "{default_out}");
+
+        // Enabling shell.correct_commands adds 'correct' to _goatty_features (#482).
+        s.shell.correct_commands = true;
+        let with_correct = render_settings(&PowerShellConfig {
+            settings: &s,
+            dirs: &dirs,
+            daemon_exe: Some(Path::new("C:\\bin\\goattyd.exe")),
+            plugins: &[],
+        });
+        assert!(with_correct.contains("$global:_goatty_features = @('integration', 'expansions', 'correct')"), "{with_correct}");
     }
 
     #[test]
