@@ -1,5 +1,5 @@
-//! `goatty shortcut-id LNK` (hidden): give the installer's Start Menu
-//! shortcut goatty's App User Model ID.
+//! `goatty shortcut-id LNK...` (hidden): give the installer's Start Menu and
+//! desktop shortcuts goatty's App User Model ID.
 //!
 //! goatty names its process `dev.goatty.goatty` (`agent::notify::init`), so
 //! Windows groups its windows on the taskbar by that ID. A pinned goatty and
@@ -13,7 +13,8 @@
 //! (`packaging/windows/goatty.wxs`), and it retries while the shortcut is in
 //! use.
 //!
-//! It only changes a shortcut that points at this goatty.exe.
+//! It only changes a shortcut that points at this goatty.exe, and skips one
+//! that doesn't exist (the desktop shortcut is optional).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -38,6 +39,26 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY =
 
 /// How long to keep trying while something else has the shortcut open.
 const IN_USE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Give each shortcut in `lnks` goatty's App User Model ID (see [`set_id`]),
+/// skipping missing ones. Tries all of them before reporting a failure.
+pub fn set_ids(lnks: &[PathBuf]) -> anyhow::Result<()> {
+    let mut failed = 0;
+    for lnk in lnks {
+        if !lnk.exists() {
+            println!("{}: no shortcut, skipped", lnk.display());
+            continue;
+        }
+        if let Err(e) = set_id(lnk) {
+            eprintln!("{e:#}");
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} shortcuts didn't get the App User Model ID", lnks.len());
+    }
+    Ok(())
+}
 
 /// Give the shortcut at `lnk` goatty's App User Model ID, if it points at
 /// this goatty.exe.

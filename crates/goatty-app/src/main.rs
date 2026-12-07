@@ -162,12 +162,12 @@ fn main() -> Result<()> {
             cli::Command::ApplySystemPath { plan, result, sha256 } => {
                 return goatty_shell::path_edit::run_elevated_plan(plan, result, sha256);
             }
-            cli::Command::ShortcutId { lnk } => {
+            cli::Command::ShortcutId { lnks } => {
                 #[cfg(windows)]
-                return start_menu::set_id(lnk);
+                return start_menu::set_ids(lnks);
                 #[cfg(not(windows))]
                 {
-                    let _ = lnk;
+                    let _ = lnks;
                     anyhow::bail!("shortcut-id is for goatty's Windows installer");
                 }
             }
