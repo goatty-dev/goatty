@@ -43,12 +43,13 @@ use goatty_term::paste::{self, PasteRisk};
 use goatty_term::{CursorKind, Frame, Link, LinkKind, ProgramStatus, PromptJump, PromptJumped, SelectKind, TermMode, UiEvent};
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Corners, CursorStyle, DispatchPhase, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, Global, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
-    ModifiersChangedEvent, MouseButton as GMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, Task, UTF16Selection, WeakEntity, Window, canvas, div,
-    point, prelude::FluentBuilder, px,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, Font, Global, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
+    Modifiers, ModifiersChangedEvent, MouseButton as GMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, Task, UTF16Selection, WeakEntity, Window,
+    canvas, div, point, prelude::FluentBuilder, px,
 };
 
+use super::drop::{self as dropped, Quoting};
 use super::element::{Geom, TerminalElement, hsla};
 use super::glyphs::GlyphCache;
 use super::images::ImageTextures;
@@ -75,6 +76,8 @@ use crate::ui::style::radius;
 /// Cursor blink half-period (xterm/GTK default is ~530 ms).
 const BLINK: Duration = Duration::from_millis(530);
 const DEFAULT_TITLE: &str = "goatty";
+/// The pane's group, for the outline while files are dragged over it.
+const DROP_GROUP: &str = "terminal-drop";
 /// The zoom toast is brief: the text size itself is the feedback.
 const ZOOM_TOAST: Duration = Duration::from_millis(1800);
 /// How often a selecting drag past the edge scrolls.
@@ -956,6 +959,39 @@ impl TerminalView {
             self.paste_text(&text, cx);
         }
         true
+    }
+
+    /// Files or folders dropped on the pane (#462): their paths go in at the
+    /// cursor, quoted for the shell here, as a paste (so the paste check
+    /// sees them). A pane in a WSL distribution gets the distribution's
+    /// view of a Windows path; any other remote pane gets this computer's
+    /// path, and a toast says its host may not have it.
+    fn on_drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let quoting = if self.powershell() {
+            Quoting::PowerShell
+        } else if self.windows_shell() {
+            Quoting::Cmd
+        } else {
+            Quoting::Posix
+        };
+        let wsl = self.session.connection().is_some_and(|c| matches!(c.endpoint(), goatty_client::Endpoint::Wsl(_)));
+        let text = dropped::dropped_text(paths.paths(), quoting, wsl);
+        if text.is_empty() {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        self.paste_checked(Some(text), cx);
+        if self.session.is_remote() && !wsl {
+            let host = self.session.host_label.clone().unwrap_or_else(|| "the remote host".into());
+            let what = if paths.paths().len() == 1 { "a path" } else { "paths" };
+            toast::show_in(
+                window,
+                cx,
+                Toast::info(format!("Inserted {what} on this computer"))
+                    .body(format!("This pane runs on {host}, which may not have the same files."))
+                    .key("terminal.drop"),
+            );
+        }
     }
 
     /// Send `text` to the shell as a paste, no questions asked.
@@ -2875,6 +2911,7 @@ impl Render for TerminalView {
         }
         div()
             .id("terminal-pane")
+            .group(DROP_GROUP)
             .size_full()
             .relative()
             .when(!has_cutouts, |d| d.bg(bg).when(corners != Corners::default(), |d| rounded(d, corners)))
@@ -2918,6 +2955,7 @@ impl Render for TerminalView {
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_hover(cx.listener(Self::on_hover))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_drop(cx.listener(Self::on_drop_paths))
             .child(TerminalElement {
                 session: self.session.clone(),
                 token: self.token,
@@ -2944,6 +2982,12 @@ impl Render for TerminalView {
                 panes_bounds,
                 corners,
                 dim_overlay,
+            })
+            .child({
+                // Files dragged over the pane: outline it where they'll go.
+                let accent = ui.accent;
+                rounded(div().absolute().inset_0().border_2().border_color(gpui::transparent_black()), corners)
+                    .group_drag_over::<ExternalPaths>(DROP_GROUP, move |s| s.border_color(accent).bg(accent.opacity(0.08)))
             })
             .when(self.selecting, |d| {
                 // While selecting, follow the drag across the whole window:
