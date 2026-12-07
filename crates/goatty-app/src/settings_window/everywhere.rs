@@ -6,7 +6,7 @@
 //! the dialog's button writes them. Turning it off removes the lines right
 //! away (goatty keeps a backup).
 
-use goatty_shell::everywhere::{Action, State, Status};
+use goatty_shell::everywhere::{Action, Hint, State, Status};
 use gpui::{
     AnyElement, ClipboardItem, Context, FocusHandle, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window,
     div, prelude::*, px,
@@ -137,6 +137,25 @@ pub fn warning_line(ui: Ui, t: String) -> impl IntoElement {
         .text_color(ui.warning)
         .child(Icon::TriangleAlert.svg().flex_shrink_0().size(px(13.)).mt(px(2.)).text_color(ui.warning))
         .child(div().min_w_0().child(SharedString::from(t)))
+}
+
+/// Something that keeps goatty's shell out of other terminals (#485): the
+/// login shell isn't zsh, a terminal's default profile isn't PowerShell.
+/// The warning, what to run or set (to copy: goatty never runs it) and a note.
+pub fn hint_block(ui: Ui, id: &str, mono: SharedString, h: &Hint) -> AnyElement {
+    let indented = || div().pl(px(19.)).min_w_0();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(warning_line(ui, h.message.clone()))
+        .when(!h.code.is_empty(), |d| {
+            d.child(indented().child(code_lines(ui, id, mono, &h.code, false, |_, cx| {
+                toast::show(cx, Toast::success("Copied").key("shell.everywhere.copy"));
+            })))
+        })
+        .when_some(h.note.clone(), |d, n| d.child(indented().child(kit::hint(ui, n))))
+        .into_any_element()
 }
 
 /// "starts" or "start", for one file or more.
@@ -380,13 +399,24 @@ impl SettingsWindow {
         if on {
             notes.extend(s.changed.iter().map(|c| format!("Also a goatty line edited by hand: {c}")));
         }
+        // Where the line does something (or would): what keeps it from other terminals.
+        let hints: &[Hint] = if can_toggle && shell_managed && s.active { &s.hints } else { &[] };
         let error = e.action_error.clone().filter(|_| !e.dialog);
-        if notes.is_empty() && error.is_none() {
+        if notes.is_empty() && hints.is_empty() && error.is_none() {
             return r;
         }
-        r.below(div().flex().flex_col().gap(px(6.)).children(notes.into_iter().map(|w| warning_line(ui, w))).when_some(error, |d, err| {
-            d.child(banner(ui, Tone::Danger, "Couldn't remove the lines", err.lines().map(str::to_owned).collect()))
-        }))
+        let mono = kit::mono(cx);
+        r.below(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .children(notes.into_iter().map(|w| warning_line(ui, w).into_any_element()))
+                .children(hints.iter().enumerate().map(|(i, h)| hint_block(ui, &format!("everywhere-hint-{i}"), mono.clone(), h)))
+                .when_some(error, |d, err| {
+                    d.child(banner(ui, Tone::Danger, "Couldn't remove the lines", err.lines().map(str::to_owned).collect()))
+                }),
+        )
     }
 
     /// The consent dialog: the exact lines and files, what changes, and the
@@ -441,6 +471,7 @@ impl SettingsWindow {
             .flex_col()
             .gap(px(18.))
             .child(div().text_size(px(text::BODY)).text_color(ui.text).child(SharedString::from(intro)))
+            .children(s.hints.iter().enumerate().map(|(i, h)| hint_block(ui, &format!("everywhere-modal-hint-{i}"), mono.clone(), h)))
             .child(
                 div()
                     .flex()

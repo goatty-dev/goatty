@@ -861,7 +861,8 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
     use crate::everywhere::{Action, State};
     let before = svc.everywhere(Action::Status, None)?;
     // Asks whenever a file would change (also to fill in one that's missing the line).
-    if action == Action::On && (before.state != State::On || !before.todo.is_empty()) {
+    let asks = action == Action::On && (before.state != State::On || !before.todo.is_empty());
+    if asks {
         if let Some(why) = &before.unavailable {
             bail!("{why}");
         }
@@ -886,6 +887,10 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
             println!("  - Your ~/.zshrc stops running there, as in goatty's tabs. The PATH folders and variables it sets up");
             println!("    still come along; put functions, aliases and key bindings in ~/.config/goatty/zshrc.");
             println!("  - Plain zsh for one shell: GOATTY_SHELL_MANAGED=0 zsh. Undo: goattyd shell everywhere off.");
+        }
+        if !before.hints.is_empty() {
+            println!();
+            print_hints(&before.hints, "");
         }
         if !yes && !confirm("\nAdd them? [Y/n] ", "add them")? {
             println!("Nothing changed.");
@@ -912,6 +917,10 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
     if let Some(why) = s.unavailable.as_deref().filter(|_| s.state != State::On) {
         println!("  unavailable {why}");
     }
+    // `on` showed them before its question.
+    if action == Action::Status || (action == Action::On && !asks) {
+        print_hints(&s.hints, "  ");
+    }
     if action != Action::Status && before.state != s.state {
         if let Some(b) = s.backup.as_ref().filter(|b| before.backup.as_ref() != Some(*b)) {
             println!("  backup      {b}");
@@ -923,6 +932,20 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
         }
     }
     Ok(())
+}
+
+/// What keeps goatty's shell out of other terminals (#485): the message, the
+/// lines to copy (goatty never runs them) and the note, each line after `indent`.
+fn print_hints(hints: &[crate::everywhere::Hint], indent: &str) {
+    for h in hints {
+        println!("{indent}\u{26a0} {}", h.message);
+        for c in &h.code {
+            println!("{indent}      {c}");
+        }
+        if let Some(n) = &h.note {
+            println!("{indent}  {n}");
+        }
+    }
 }
 
 /// `goattyd shell refresh` without a running goattyd: bring the shell
