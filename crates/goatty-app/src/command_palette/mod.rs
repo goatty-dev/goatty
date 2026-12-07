@@ -734,7 +734,9 @@ impl CommandPalette {
         let wsl: Vec<_> = crate::wsl::current(cx).iter().map(|d| Rc::new(crate::wsl::command(d))).collect();
         let hosts = hosts::current(cx).into_iter().map(|e| Rc::new(hosts::command(&e))).chain(wsl).chain(tailnet);
         self.commands = match self.scope {
-            Scope::All => registry.into_iter().filter(|c| fits_pane(c, self.pane.as_ref())).chain(hosts).collect(),
+            Scope::All => {
+                registry.into_iter().filter(|c| fits_pane(c, self.pane.as_ref()) && crate::wsl::lists(cx, &c.id)).chain(hosts).collect()
+            }
             Scope::Hosts => std::iter::once(Rc::new(hosts::local_command()))
                 .chain(hosts)
                 .chain(registry.into_iter().filter(|c| c.id == MANAGE_HOSTS))

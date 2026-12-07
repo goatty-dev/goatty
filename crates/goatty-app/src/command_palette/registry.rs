@@ -692,7 +692,9 @@ pub fn builtins() -> Vec<Command> {
     .collect()
 }
 
-/// Windows: a new tab with Command Prompt or Windows PowerShell (#452).
+/// Windows: a new tab with PowerShell 7, Command Prompt or Windows
+/// PowerShell 5.1 (#452, #490). The palette hides what isn't installed
+/// (`wsl::lists`).
 fn windows_shells() -> Vec<Command> {
     if !cfg!(windows) {
         return Vec::new();
@@ -701,8 +703,11 @@ fn windows_shells() -> Vec<Command> {
         .iter()
         .map(|shell| {
             let program = shell.program;
-            Command::handler(shell.id, "Tabs", &format!("New {} tab", shell.label), move |_, cx| crate::wsl::open_shell(cx, program))
-                .keywords(shell.keywords)
+            let mut c =
+                Command::handler(shell.id, "Tabs", &format!("New {} tab", shell.label), move |_, cx| crate::wsl::open_shell(cx, program))
+                    .keywords(shell.keywords);
+            c.detail = Some(shell.detail.into());
+            c
         })
         .collect()
 }

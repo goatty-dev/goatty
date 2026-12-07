@@ -9,11 +9,14 @@
 //! session of this computer's goattyd instead: nothing is installed, and the
 //! session still survives closing the window.
 //!
-//! The new-tab menu and the palette also open Windows' Command Prompt and
-//! Windows PowerShell in a tab on this computer ([`SHELLS`]).
+//! The new-tab menu and the palette also open Windows' own shells in a tab
+//! on this computer ([`SHELLS`]): PowerShell 7 as it is (without goatty's
+//! managed config, when it's installed), Command Prompt and the older
+//! Windows PowerShell 5.1 that comes with Windows (#490).
 //!
-//! The distributions are read off the UI thread into the [`WslList`] global,
-//! with the SSH hosts (`hosts::refresh`).
+//! The distributions (and whether PowerShell 7 is installed) are read off
+//! the UI thread into the [`WslList`] global, with the SSH hosts
+//! (`hosts::refresh`).
 
 use std::sync::Arc;
 
@@ -24,11 +27,14 @@ use gpui::{App, Global};
 use crate::command_palette::Command;
 use crate::hosts::{self, HostRef, OpenRequest};
 use crate::settings::AppSettings;
+use crate::ui::icons::Icon;
 
 /// The WSL distributions found last.
 #[derive(Default)]
 pub struct WslList {
     pub distros: Arc<Vec<Distro>>,
+    /// `pwsh.exe` (PowerShell 7) is on `PATH`.
+    pub pwsh: bool,
     reading: bool,
 }
 
@@ -45,13 +51,15 @@ pub fn refresh(cx: &mut App) {
     }
     list.reading = true;
     cx.spawn(async move |cx| {
-        let found = cx.background_executor().spawn(async move { goatty_client::wsl::distros() }).await;
+        let (found, pwsh) = cx.background_executor().spawn(async move { (goatty_client::wsl::distros(), on_path(PWSH)) }).await;
         cx.update(|cx| {
-            if *cx.global::<WslList>().distros == found {
-                cx.global_mut::<WslList>().reading = false;
+            let list = cx.global_mut::<WslList>();
+            list.pwsh = pwsh;
+            if *list.distros == found {
+                list.reading = false;
             } else {
                 log::debug!("wsl: {} distributions", found.len());
-                cx.set_global(WslList { distros: Arc::new(found), reading: false });
+                cx.set_global(WslList { distros: Arc::new(found), pwsh, reading: false });
             }
         });
     })
@@ -102,21 +110,66 @@ pub struct Shell {
     /// The palette command's id.
     pub id: &'static str,
     pub label: &'static str,
+    /// What sets it apart, shown next to the label in the new-tab menu and
+    /// as the palette command's detail.
+    pub detail: &'static str,
     /// What runs, looked up in the daemon's `PATH`.
     pub program: &'static str,
+    pub icon: Icon,
     pub keywords: &'static [&'static str],
 }
 
-/// Windows' own shells, next to goatty's managed PowerShell.
-pub const SHELLS: [Shell; 2] = [
-    Shell { id: "tab.new_cmd", label: "Command Prompt", program: "cmd.exe", keywords: &["cmd", "command prompt", "batch", "dos"] },
+const PWSH: &str = "pwsh.exe";
+
+/// Windows' own shells, next to goatty's managed PowerShell (a plain new
+/// tab). PowerShell 7 is listed only when it's installed ([`shells`]).
+pub const SHELLS: [Shell; 3] = [
+    Shell {
+        id: "tab.new_pwsh",
+        label: "PowerShell 7",
+        detail: "without goatty's config",
+        program: PWSH,
+        icon: Icon::PowerShell,
+        keywords: &["powershell", "pwsh", "7", "plain", "profile", "ps"],
+    },
+    Shell {
+        id: "tab.new_cmd",
+        label: "Command Prompt",
+        detail: "cmd.exe",
+        program: "cmd.exe",
+        icon: Icon::CommandPrompt,
+        keywords: &["cmd", "command prompt", "batch", "dos"],
+    },
     Shell {
         id: "tab.new_windows_powershell",
-        label: "Windows PowerShell",
+        label: "Windows PowerShell 5.1",
+        detail: "older, built into Windows",
         program: "powershell.exe",
-        keywords: &["powershell", "windows powershell", "5.1", "ps"],
+        icon: Icon::PowerShell,
+        keywords: &["powershell", "windows powershell", "5.1", "legacy", "old", "ps"],
     },
 ];
+
+/// The [`SHELLS`] this computer has (Windows only).
+pub fn shells(cx: &App) -> impl Iterator<Item = &'static Shell> {
+    let pwsh = cx.try_global::<WslList>().is_some_and(|l| l.pwsh);
+    SHELLS.iter().filter(move |s| cfg!(windows) && (s.program != PWSH || pwsh))
+}
+
+/// Whether the palette lists command `id`: not a shell this computer lacks.
+pub fn lists(cx: &App, id: &str) -> bool {
+    !SHELLS.iter().any(|s| s.id == id) || shells(cx).any(|s| s.id == id)
+}
+
+/// `program` is in a folder on `PATH`. App execution aliases (the Store's
+/// PowerShell) are reparse points that don't resolve: their own metadata counts.
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| in_dirs(&path, program))
+}
+
+fn in_dirs(path: &std::ffi::OsStr, program: &str) -> bool {
+    std::env::split_paths(path).any(|dir| dir.join(program).symlink_metadata().is_ok())
+}
 
 /// Open `program` in a new tab on this computer, the way a new tab opens
 /// there (`OpenIn::Tab` of the active window).
@@ -133,6 +186,23 @@ mod tests {
         let argv = plain_argv("Ubuntu 24.04");
         assert_eq!(argv[1..], ["-d", "Ubuntu 24.04", "--cd", "~"]);
         assert!(argv[0].to_ascii_lowercase().ends_with("wsl.exe"));
+    }
+
+    #[test]
+    fn shells_have_their_own_ids_and_say_what_they_are() {
+        let ids: std::collections::BTreeSet<_> = SHELLS.iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), SHELLS.len());
+        let old = SHELLS.iter().find(|s| s.program == "powershell.exe").unwrap();
+        assert!(old.label.contains("5.1"), "Windows PowerShell says it's the old one: {}", old.label);
+    }
+
+    #[test]
+    fn finds_programs_on_path() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(b.path().join("pwsh.exe"), "").unwrap();
+        let path = std::env::join_paths([a.path(), b.path()]).unwrap();
+        assert!(in_dirs(&path, "pwsh.exe"));
+        assert!(!in_dirs(&path, "cmd.exe"));
     }
 
     #[test]
