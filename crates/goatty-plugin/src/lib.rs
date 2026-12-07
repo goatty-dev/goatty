@@ -45,7 +45,36 @@ pub use permissions::Permission;
 /// The goatty version plugins are checked against (`compat.goatty`).
 pub const GOATTY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Whether goatty `version` meets a plugin's `compat.goatty` requirement
+/// `req`. An unparseable requirement or version doesn't stop a plugin.
+///
+/// A pre-release counts as the release it leads up to: `0.5.0-rc.1`
+/// meets `>=0.4.0` and `>=0.5.0`. Plain semver matching would refuse both,
+/// because a requirement without a pre-release never matches one (#489).
+pub fn goatty_meets(req: &str, version: &str) -> bool {
+    let (Ok(req), Ok(v)) = (semver::VersionReq::parse(req), semver::Version::parse(version)) else { return true };
+    req.matches(&v) || req.matches(&semver::Version::new(v.major, v.minor, v.patch))
+}
+
 /// `"<arch>-<os>"` of this build (`x86_64-linux`).
 pub fn current_target() -> String {
     format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::goatty_meets;
+
+    #[test]
+    fn pre_releases_count_as_their_release() {
+        assert!(goatty_meets(">=0.4.0", "0.4.4"));
+        assert!(goatty_meets(">=0.4.0", "0.4.4-rc.1"), "#489");
+        assert!(goatty_meets(">=0.5.0", "0.5.0-rc.1"));
+        assert!(goatty_meets("^0.4", "0.4.4-rc.1"));
+        assert!(goatty_meets(">=0.5.0-rc.2", "0.5.0-rc.2"));
+        assert!(!goatty_meets(">=0.5.0", "0.4.4-rc.1"));
+        assert!(!goatty_meets("<0.4.4", "0.4.4-rc.1"), "rc.1 is 0.4.4 for plugins");
+        assert!(goatty_meets("not a req", "0.4.4"));
+        assert!(goatty_meets(">=0.4.0", "dev"));
+    }
 }

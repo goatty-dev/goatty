@@ -352,6 +352,8 @@ pub const INDEX: &[Entry] = &[
     e(Page::Profile, "Reset", "Reset appearance, shortcuts and workspace", "defaults factory reset"),
     e(Page::About, "Details", "goatty", "version about update bug report"),
     e(Page::About, "Updates", "New releases", "update upgrade new version release install automatic check").keys(&["updates.mode"]),
+    e(Page::About, "Updates", "Release channel", "update pre-release prerelease release candidate rc beta nightly channel")
+        .keys(&["updates.channel"]),
 ];
 
 /// A search hit.

@@ -48,7 +48,7 @@ keywords = ["ls", "files"]
 category = "environment"
 
 [compat]
-goatty = ">=0.0.1"              # semver requirement
+goatty = ">=0.0.1"              # semver requirement; a pre-release counts as its release (0.5.0-rc.1 meets ">=0.5.0")
 os = ["linux", "macos", "windows"]
 shells = ["zsh", "powershell"]  # default: ["zsh"]
 

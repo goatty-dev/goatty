@@ -720,10 +720,7 @@ impl Manifest {
     /// Whether this goatty version, OS and target can use the plugin; the
     /// reason when not.
     pub fn compatible(&self, goatty_version: &str, target: &str) -> Result<(), String> {
-        if !self.compat.goatty.is_empty()
-            && let (Ok(req), Ok(v)) = (semver::VersionReq::parse(&self.compat.goatty), semver::Version::parse(goatty_version))
-            && !req.matches(&v)
-        {
+        if !self.compat.goatty.is_empty() && !crate::goatty_meets(&self.compat.goatty, goatty_version) {
             return Err(format!("needs goatty {} (this is {goatty_version})", self.compat.goatty));
         }
         let os = target.rsplit('-').next().unwrap_or("");

@@ -244,12 +244,26 @@ pub enum UpdateMode {
     Off,
 }
 
+/// Which releases goatty updates to (#489).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    /// Full releases only. A goatty on a pre-release moves to the next full
+    /// release once it's out.
+    #[default]
+    Stable,
+    /// Also pre-releases (release candidates such as `0.5.0-rc.1`),
+    /// whichever is newest.
+    PreRelease,
+}
+
 /// goatty's own updates (#438): the app looks for a new release on GitHub
 /// a few minutes after it starts and twice a day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct UpdateSettings {
     pub mode: UpdateMode,
+    pub channel: UpdateChannel,
 }
 
 /// Other computers on the user's tailnet that run goatty (#15).
