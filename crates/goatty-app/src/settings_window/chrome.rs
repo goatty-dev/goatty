@@ -65,11 +65,12 @@ impl SettingsWindow {
             Page::Prompt => d.prompt != h.prompt || plugin("starship"),
             Page::History => d.history != h.history || plugin("fzf") || plugin("fzf-tab"),
             Page::Aliases => {
-                d.aliases != h.aliases
-                    || d.plugins
-                        .keys()
-                        .chain(h.plugins.keys())
-                        .any(|id| d.plugins.get(id).map(|p| &p.disabled_aliases) != h.plugins.get(id).map(|p| &p.disabled_aliases))
+                (&d.aliases, &d.suffix_aliases) != (&h.aliases, &h.suffix_aliases)
+                    || d.plugins.keys().chain(h.plugins.keys()).any(|id| {
+                        let (a, b) = (d.plugins.get(id), h.plugins.get(id));
+                        a.map(|p| (&p.disabled_aliases, &p.disabled_suffix_aliases))
+                            != b.map(|p| (&p.disabled_aliases, &p.disabled_suffix_aliases))
+                    })
             }
             Page::Snippets => d.snippets != h.snippets,
             Page::Expansions => {

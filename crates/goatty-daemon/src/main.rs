@@ -280,13 +280,17 @@ enum ExpansionCmd {
 
 #[derive(Subcommand)]
 enum AliasCmd {
-    /// Your aliases by group, then each plugin's, with what they run.
+    /// Your aliases by group, then each plugin's, with what they run; then the suffix aliases.
     List,
     /// Add an alias: `goattyd alias add gs git status`. Quote a command with options, pipes or
-    /// quotes (`'git log --oneline'`), or put it after `--`.
+    /// quotes (`'git log --oneline'`), or put it after `--`. A suffix alias runs a file by typing
+    /// its name: `goattyd alias add --suffix md bat --paging=always`.
     Add {
+        #[command(flatten)]
+        kind: SuffixFlag,
+        /// The alias's name (with --suffix: the file extension, without the dot).
         name: String,
-        /// What typing NAME runs.
+        /// What typing NAME runs (with --suffix: the file name is added after it).
         #[arg(required = true)]
         command: Vec<String>,
         /// List it under this heading.
@@ -303,6 +307,8 @@ enum AliasCmd {
     },
     /// Change one of your aliases.
     Edit {
+        #[command(flatten)]
+        kind: SuffixFlag,
         name: String,
         /// New command.
         #[arg(short, long, allow_hyphen_values = true)]
@@ -319,11 +325,15 @@ enum AliasCmd {
     /// Remove aliases of yours.
     #[command(visible_alias = "rm")]
     Remove {
+        #[command(flatten)]
+        kind: SuffixFlag,
         #[arg(required = true)]
         names: Vec<String>,
     },
     /// Switch aliases on: yours or plugins' by name, a group of yours, or a plugin's.
     Enable {
+        #[command(flatten)]
+        kind: SuffixFlag,
         names: Vec<String>,
         #[arg(short, long, conflicts_with = "plugin")]
         group: Option<String>,
@@ -333,12 +343,28 @@ enum AliasCmd {
     },
     /// Switch aliases off without removing them (plugin aliases too).
     Disable {
+        #[command(flatten)]
+        kind: SuffixFlag,
         names: Vec<String>,
         #[arg(short, long, conflicts_with = "plugin")]
         group: Option<String>,
         #[arg(short, long)]
         plugin: Option<String>,
     },
+}
+
+#[derive(clap::Args)]
+struct SuffixFlag {
+    /// Suffix aliases (#480): NAME is a file extension (`md`), and typing a file's name
+    /// (`README.md`) runs the command with it.
+    #[arg(short, long)]
+    suffix: bool,
+}
+
+impl SuffixFlag {
+    fn kind(&self) -> goatty_shell::aliases::Kind {
+        if self.suffix { goatty_shell::aliases::Kind::Suffix } else { goatty_shell::aliases::Kind::Name }
+    }
 }
 
 #[derive(Subcommand)]
@@ -749,15 +775,26 @@ fn main() -> Result<()> {
             let svc = goatty_shell::HostService::from_env(std::env::current_exe().ok());
             match cmd {
                 AliasCmd::List => cmd::list(&svc),
-                AliasCmd::Add { name, command, group, description, disabled, force } => {
-                    cmd::add(&svc, &name, &cmd::command_from(&command), group.as_deref(), description.as_deref(), !disabled, force)
+                AliasCmd::Add { kind, name, command, group, description, disabled, force } => cmd::add(
+                    &svc,
+                    kind.kind(),
+                    &name,
+                    &cmd::command_from(&command),
+                    group.as_deref(),
+                    description.as_deref(),
+                    !disabled,
+                    force,
+                ),
+                AliasCmd::Edit { kind, name, command, rename, group, description } => {
+                    cmd::edit(&svc, kind.kind(), &name, cmd::Edit { rename, command, group, description })
                 }
-                AliasCmd::Edit { name, command, rename, group, description } => {
-                    cmd::edit(&svc, &name, cmd::Edit { rename, command, group, description })
+                AliasCmd::Remove { kind, names } => cmd::remove(&svc, kind.kind(), &names),
+                AliasCmd::Enable { kind, names, group, plugin } => {
+                    cmd::set_enabled(&svc, kind.kind(), cmd::Selection { names, group, plugin }, true)
                 }
-                AliasCmd::Remove { names } => cmd::remove(&svc, &names),
-                AliasCmd::Enable { names, group, plugin } => cmd::set_enabled(&svc, cmd::Selection { names, group, plugin }, true),
-                AliasCmd::Disable { names, group, plugin } => cmd::set_enabled(&svc, cmd::Selection { names, group, plugin }, false),
+                AliasCmd::Disable { kind, names, group, plugin } => {
+                    cmd::set_enabled(&svc, kind.kind(), cmd::Selection { names, group, plugin }, false)
+                }
             }
         }
         Cmd::Snippet(cmd) => {

@@ -19,6 +19,12 @@ pub struct HostSettings {
     /// The user's own aliases, by name (#88). Rendered after the plugins'
     /// aliases, so one of these with the same name wins.
     pub aliases: BTreeMap<String, UserAlias>,
+    /// The user's suffix aliases (#480), by file extension without the dot
+    /// (`md`): typing a file's name (`README.md`) runs `command` with it
+    /// (`bat --paging=always README.md`). zsh's `alias -s`; goatty's
+    /// PowerShell does the same for a file that exists. Rendered after the
+    /// plugins' suffix aliases, so one of these for the same extension wins.
+    pub suffix_aliases: BTreeMap<String, UserAlias>,
     /// The user's own snippets (#89), by id: command lines with blanks for
     /// the snippet picker, in the format of a plugin's `[[snippet]]`
     /// (`goatty_plugin::snippets::Snippet`, without its `id`). Checked
@@ -57,6 +63,9 @@ pub struct PluginConfig {
     /// the plugin stays on).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_aliases: BTreeSet<String>,
+    /// Extensions of the plugin's suffix aliases the user switched off (#480).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_suffix_aliases: BTreeSet<String>,
     /// Keys of the plugin's expansions the user switched off (#380): an
     /// expansion's `id`, else its words (`goatty_plugin::snippets::Expansion::key`).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -65,7 +74,13 @@ pub struct PluginConfig {
 
 impl Default for PluginConfig {
     fn default() -> Self {
-        Self { enabled: true, settings: BTreeMap::new(), disabled_aliases: BTreeSet::new(), disabled_expansions: BTreeSet::new() }
+        Self {
+            enabled: true,
+            settings: BTreeMap::new(),
+            disabled_aliases: BTreeSet::new(),
+            disabled_suffix_aliases: BTreeSet::new(),
+            disabled_expansions: BTreeSet::new(),
+        }
     }
 }
 
@@ -128,6 +143,32 @@ pub fn alias_name_problem(name: &str) -> Option<String> {
         Some("`.` is the source builtin".into())
     } else if !is_alias_name(name) {
         Some("use letters, digits and _ . + - : , @ % only".into())
+    } else {
+        None
+    }
+}
+
+/// Extensions a suffix alias can be for (#480): what follows the last `.`
+/// of a file name, as zsh compares it (literally, case matters): letters,
+/// digits and `_ + -`, at most 32 characters, without the dot.
+pub fn is_suffix_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b)) && !s.starts_with('-')
+}
+
+/// Why `ext` can't be a suffix alias's extension, in words; `None` when it can.
+pub fn suffix_name_problem(ext: &str) -> Option<String> {
+    if ext.is_empty() {
+        Some("give the file extension (md, pdf)".into())
+    } else if ext.starts_with('.') {
+        Some("leave out the dot: md, not .md".into())
+    } else if ext.contains('.') {
+        Some("only the part after the last dot counts (gz, not tar.gz)".into())
+    } else if ext.chars().any(char::is_whitespace) {
+        Some("an extension can't contain spaces".into())
+    } else if ext.len() > 32 {
+        Some("at most 32 characters".into())
+    } else if !is_suffix_name(ext) {
+        Some("use letters, digits and _ + - only".into())
     } else {
         None
     }
@@ -400,7 +441,7 @@ impl Default for HistorySettings {
 impl Document for HostSettings {
     const NAME: &'static str = "host";
     const VERSION: u32 = 6;
-    const OPEN_MAPS: &'static [&'static str] = &["aliases", "snippets", "expansions", "plugins", "prompt.modules"];
+    const OPEN_MAPS: &'static [&'static str] = &["aliases", "suffix_aliases", "snippets", "expansions", "plugins", "prompt.modules"];
 
     fn migrations() -> &'static [Migration] {
         &[
@@ -429,6 +470,12 @@ impl Document for HostSettings {
             let why = alias_name_problem(&name).unwrap_or_default();
             issues.push(Issue::new(format!("aliases.{name}"), format!("not a usable alias name ({why}); ignored")));
             self.aliases.remove(&name);
+        }
+        let bad: Vec<String> = self.suffix_aliases.keys().filter(|n| !is_suffix_name(n)).cloned().collect();
+        for ext in bad {
+            let why = suffix_name_problem(&ext).unwrap_or_default();
+            issues.push(Issue::new(format!("suffix_aliases.{ext}"), format!("not a file extension ({why}); ignored")));
+            self.suffix_aliases.remove(&ext);
         }
         for dir in std::mem::take(&mut self.shell.path) {
             match path_entry_problem(&dir) {
@@ -464,7 +511,12 @@ impl Document for HostSettings {
             issues.push(Issue::new(format!("aliases.{name}.command"), "empty; alias ignored"));
             self.aliases.remove(&name);
         }
-        for a in self.aliases.values_mut() {
+        let empty: Vec<String> = self.suffix_aliases.iter().filter(|(_, a)| a.command.trim().is_empty()).map(|(n, _)| n.clone()).collect();
+        for ext in empty {
+            issues.push(Issue::new(format!("suffix_aliases.{ext}.command"), "empty; suffix alias ignored"));
+            self.suffix_aliases.remove(&ext);
+        }
+        for a in self.aliases.values_mut().chain(self.suffix_aliases.values_mut()) {
             if a.group.trim() != a.group {
                 a.group = a.group.trim().to_owned();
             }
@@ -966,6 +1018,43 @@ mod tests {
             assert!(!is_alias_name(bad), "{bad}");
             assert!(alias_name_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn suffix_aliases() {
+        let loaded = crate::store::parse::<HostSettings>(
+            r#"{"suffix_aliases": {
+                "md": {"command": "bat --paging=always", "group": " Docs "},
+                "pdf": {"command": "zathura", "enabled": false},
+                ".txt": {"command": "less"},
+                "tar.gz": {"command": "tar tf"},
+                "log": {"command": " "}
+            },
+            "plugins": {"open": {"disabled_suffix_aliases": ["png"]}}}"#,
+        );
+        let s = &loaded.value.suffix_aliases;
+        assert_eq!(s.keys().map(String::as_str).collect::<Vec<_>>(), ["md", "pdf"], "{:?}", loaded.issues);
+        assert_eq!(s["md"].group, "Docs", "trimmed");
+        assert!(!s["pdf"].enabled);
+        assert_eq!(loaded.issues.len(), 3, "{:?}", loaded.issues);
+        assert!(loaded.unknown.is_empty(), "extensions aren't unknown settings: {:?}", loaded.unknown);
+        assert!(loaded.value.plugins["open"].disabled_suffix_aliases.contains("png"));
+        let json = crate::store::to_json(&loaded.value, &loaded.unknown);
+        assert_eq!(crate::store::parse::<HostSettings>(&json).value, loaded.value, "{json}");
+        assert!(!crate::store::to_json(&HostSettings::default(), &[]).contains("suffix"), "omitted when empty");
+    }
+
+    #[test]
+    fn suffix_names() {
+        for ok in ["md", "PDF", "c++", "tar-gz", "x_1", "7z"] {
+            assert!(is_suffix_name(ok), "{ok}");
+            assert_eq!(suffix_name_problem(ok), None);
+        }
+        for bad in ["", ".md", "tar.gz", "a b", "-x", "m*", "ö", "a/b"] {
+            assert!(!is_suffix_name(bad), "{bad}");
+            assert!(suffix_name_problem(bad).is_some(), "{bad}");
+        }
+        assert!(suffix_name_problem(".md").unwrap().contains("dot"));
     }
 
     #[test]

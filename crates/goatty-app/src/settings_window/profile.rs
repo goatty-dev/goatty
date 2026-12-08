@@ -673,6 +673,7 @@ mod tests {
                 powershell: Default::default(),
                 env: Vec::new(),
                 aliases: Vec::new(),
+                suffix_aliases: Vec::new(),
                 files: Vec::new(),
                 snippets: Vec::new(),
                 expansions: Vec::new(),
@@ -688,6 +689,7 @@ mod tests {
             packages: Vec::new(),
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
+            suffix_aliases: Vec::new(),
         }
     }
 

@@ -148,6 +148,10 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     for a in m.aliases.iter().filter(|a| applies(&a.when, values)) {
         body.push(format!("alias -- {}={}", a.name, quote(&crate::alias::expansion(m, a, values))));
     }
+    for a in m.suffix_aliases.iter().filter(|a| applies(&a.when, values)) {
+        // Extensions are `[A-Za-z0-9_+-]` (validated), which zsh takes literally.
+        body.push(format!("alias -s -- {}={}", a.ext, quote(&crate::alias::suffix_expansion(m, a, values))));
+    }
     if let Some(init) = m.zsh.init.as_ref().filter(|_| applies(&m.zsh.when, values)) {
         let pairs: Vec<String> =
             m.settings.iter().map(|s| format!("{} {}", s.id, quote(&values.get(&s.id).map(plain_string).unwrap_or_default()))).collect();
@@ -225,6 +229,21 @@ pub(crate) mod tests {
         let r = render(&m, &resolve(&m, &off).0, &ctx());
         assert!(!r.main.contains("alias"));
         assert!(r.early.is_empty(), "env only when icons != never");
+    }
+
+    #[test]
+    fn renders_suffix_aliases() {
+        let text = EXAMPLE.replace(
+            "[permissions]",
+            "[[suffix_alias]]\next = \"md\"\ncommand = \"eza\"\nargs = [\"{args}\"]\n[[suffix_alias]]\next = \"c++\"\ncommand = \"eza\"\nwhen = \"replace_ls\"\n\n[permissions]",
+        );
+        let m = parse(&text, None).unwrap();
+        let r = render(&m, &resolve(&m, &BTreeMap::new()).0, &ctx());
+        assert!(r.main.contains("  alias -s -- md='eza --icons=auto'\n"), "{}", r.main);
+        assert!(r.main.contains("  alias -s -- c++=eza\n") || r.main.contains("  alias -s -- c++='eza'\n"), "{}", r.main);
+        let off: BTreeMap<String, Value> = serde_json::from_str(r#"{"replace_ls": false}"#).unwrap();
+        let r = render(&m, &resolve(&m, &off).0, &ctx());
+        assert!(!r.main.contains("c++"), "{}", r.main);
     }
 
     #[test]

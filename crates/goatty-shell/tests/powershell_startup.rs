@@ -938,6 +938,43 @@ fn command_correction_off_by_default_and_matches_when_enabled() {
 }
 
 #[test]
+fn suffix_alias_runs_a_typed_file_name() {
+    let shells = all_powershells();
+    if shells.is_empty() {
+        eprintln!("PowerShell not installed; skipping");
+        return;
+    }
+
+    let profile = "function global:suffixprobe { param($f, $x) Write-Output ('SUF' + 'FIX:' + (Split-Path -Leaf $f) + ':' + $x) }\n";
+    let work = tempfile::tempdir().unwrap();
+    std::fs::write(work.path().join("notes.gtxt"), "x").unwrap();
+    let work_q = work.path().to_string_lossy().replace('\'', "''");
+
+    for ps in &shells {
+        let mut host = HostSettings::default();
+        host.shell.program = Some(ps.clone());
+        host.suffix_aliases.insert("gtxt".into(), UserAlias::new("suffixprobe"));
+        let sh = ConptyShell::spawn_with(ps, host, &[], Some(profile), true);
+        sh.send(format!("Set-Location -LiteralPath '{work_q}'\r").as_bytes());
+        sh.wait_for("cd", Duration::from_secs(20), |s| s.term.line_editing());
+
+        // A bare file name that exists runs the alias with its full path and the other arguments.
+        sh.out.lock().unwrap().clear();
+        sh.send(b"notes.gtxt more\r");
+        sh.wait_for("suffix alias output", Duration::from_secs(20), |s| s.output().contains("SUFFIX:notes.gtxt:more"));
+
+        // A file that isn't there stays PowerShell's ordinary error.
+        sh.out.lock().unwrap().clear();
+        sh.send(b"missing.gtxt\r");
+        sh.wait_for("not recognized", Duration::from_secs(20), |s| {
+            let o = s.output();
+            o.contains("not recognized") || o.contains("CommandNotFoundException")
+        });
+        assert!(!sh.output().contains("SUFFIX:"), "{ps} ran the suffix alias for a missing file");
+    }
+}
+
+#[test]
 fn command_correction_prompts_and_runs_on_yes() {
     let shells = all_powershells();
     if shells.is_empty() {

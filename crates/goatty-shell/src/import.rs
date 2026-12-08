@@ -446,15 +446,19 @@ impl Harvest {
     }
 }
 
-/// The aliases worth copying into goatty's own (`aliases` in `host.json`):
-/// plain ones (goatty has no global or suffix aliases) with a name goatty
-/// accepts, not defined there yet. The user's own first, then the rest by
-/// name.
+/// The aliases worth copying into goatty's own: plain ones (`aliases` in
+/// `host.json`) and suffix ones (`suffix_aliases`, #480; goatty has no
+/// global aliases) with a name goatty accepts, not defined there yet. The
+/// user's own first, then the rest by name.
 pub fn offer_aliases<'a>(h: &'a Harvest, settings: &HostSettings) -> Vec<&'a Alias> {
     let mut out: Vec<&Alias> = h
         .aliases
         .iter()
-        .filter(|a| a.kind == AliasKind::Regular && goatty_config::is_alias_name(&a.name) && !settings.aliases.contains_key(&a.name))
+        .filter(|a| match a.kind {
+            AliasKind::Regular => goatty_config::is_alias_name(&a.name) && !settings.aliases.contains_key(&a.name),
+            AliasKind::Suffix => goatty_config::is_suffix_name(&a.name) && !settings.suffix_aliases.contains_key(&a.name),
+            AliasKind::Global => false,
+        })
         .filter(|a| !a.value.trim().is_empty())
         .collect();
     out.sort_by(|a, b| (!a.own, &a.name).cmp(&(!b.own, &b.name)));
@@ -1795,11 +1799,19 @@ mod tests {
             a("G", true, AliasKind::Global),
             a("mine", true, AliasKind::Regular),
             a("bad name", true, AliasKind::Regular),
+            a("pdf", true, AliasKind::Suffix),
+            a("md", true, AliasKind::Suffix),
+            a("tar.gz", true, AliasKind::Suffix),
         ];
         let mut s = HostSettings::default();
         s.aliases.insert("mine".into(), goatty_config::UserAlias::new("y"));
-        let names: Vec<&str> = offer_aliases(&h, &s).iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["ll", "gco"], "own first; global, taken and unusable names left out");
+        s.suffix_aliases.insert("md".into(), goatty_config::UserAlias::new("y"));
+        let names: Vec<(&str, AliasKind)> = offer_aliases(&h, &s).iter().map(|a| (a.name.as_str(), a.kind)).collect();
+        assert_eq!(
+            names,
+            [("ll", AliasKind::Regular), ("pdf", AliasKind::Suffix), ("gco", AliasKind::Regular)],
+            "own first; global, taken and unusable names left out"
+        );
     }
 
     #[test]

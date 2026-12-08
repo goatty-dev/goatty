@@ -984,6 +984,47 @@ fn user_aliases_in_a_real_shell() {
     assert!(text.contains("purr=cat -n hiss=0 nope=0 dots=cd .."), "{text}");
 }
 
+/// Suffix aliases (#480): a plugin's `[[suffix_alias]]` and the user's
+/// `suffix_aliases` make typing a file's name run a command with it; the
+/// user's wins for the same extension, and switched-off ones are left out.
+#[test]
+fn suffix_aliases_in_a_real_shell() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    let dir = sb.home.join("plugins-src/viewer");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "schema = 1\nid = \"viewer\"\nname = \"Viewer\"\nversion = \"1.0.0\"\nsummary = \"s\"\npublisher = \"tests\"\n[requires]\ncommands = [\"cat\"]\n\
+         [[suffix_alias]]\next = \"txt\"\ncommand = \"cat\"\nargs = [\"-n\"]\n[[suffix_alias]]\next = \"md\"\ncommand = \"cat\"\n\
+         [[suffix_alias]]\next = \"log\"\ncommand = \"cat\"\n",
+    )
+    .unwrap();
+    let none = goatty_plugin::fetch::Fixed::default();
+    let p = goatty_shell::plugins::Plugins { dirs: &sb.dirs, fetch: &none, builtin: &[] };
+    let c = goatty_shell::plugins::Candidate::local(&dir).unwrap();
+    let plan = p.plan(&c, &HostSettings::default()).unwrap();
+    assert!(plan.aliases.iter().any(|a| a == "*.txt → cat -n <file>"), "{:?}", plan.aliases);
+    p.install(&c, &plan.digest, &HostSettings::default()).unwrap();
+
+    let mut settings = no_highlighting();
+    settings.suffix_aliases.insert("md".into(), goatty_config::UserAlias::new("print -r -- mine:"));
+    settings
+        .suffix_aliases
+        .insert("pdf".into(), goatty_config::UserAlias { enabled: false, ..goatty_config::UserAlias::new("print -r -- nope") });
+    settings.plugins.entry("viewer".into()).or_default().disabled_suffix_aliases.insert("log".into());
+    let launch = sb.launch_with(settings, None);
+    std::fs::write(sb.home.join("notes.txt"), "hello\n").unwrap();
+    std::fs::write(sb.home.join("README.md"), "readme\n").unwrap();
+    let out = sb.run(&launch, "cd ~; notes.txt; README.md; print -r -- \"txt=$saliases[txt] log=${+saliases[log]} pdf=${+saliases[pdf]}\"");
+    let text = stdout(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.trim().is_empty(), "startup printed errors:\n{stderr}");
+    assert!(text.contains("     1\thello\n"), "the plugin's runs the file: {text}");
+    assert!(text.contains("mine: README.md\n"), "yours replaces the plugin's: {text}");
+    assert!(text.contains("txt=cat -n log=0 pdf=0"), "{text}");
+}
+
 #[test]
 fn added_folders_join_path_in_order() {
     let Some(zsh) = zsh() else { return };

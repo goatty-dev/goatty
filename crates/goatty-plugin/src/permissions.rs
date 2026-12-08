@@ -137,7 +137,7 @@ pub fn derived(m: &Manifest) -> Vec<Permission> {
     if m.zsh.init.is_some() || m.powershell.init.is_some() {
         v.push(Permission::ShellCode);
     }
-    if !m.aliases.is_empty() {
+    if !m.aliases.is_empty() || !m.suffix_aliases.is_empty() {
         v.push(Permission::Aliases);
     }
     if !m.env.is_empty() || m.files.iter().any(|f| f.env.is_some()) {
@@ -251,6 +251,7 @@ pub fn describe(m: &Manifest) -> Vec<Granted> {
                 Permission::Network => Vec::new(),
                 Permission::Aliases => {
                     let mut names: Vec<String> = m.aliases.iter().map(|a| format!("{} → {}", a.name, a.command)).collect();
+                    names.extend(m.suffix_aliases.iter().map(|a| format!("*.{} → {}", a.ext, a.command)));
                     names.dedup();
                     names
                 }
