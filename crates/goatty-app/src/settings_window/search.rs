@@ -281,6 +281,13 @@ pub const INDEX: &[Entry] = &[
     ),
     e(Page::Shell, "Integration", "Shell integration", "osc 133 osc 7 prompt marks directory")
         .keys(&["shell.zsh.integration", "shell.powershell.integration"]),
+    e(
+        Page::Shell,
+        "Integration",
+        "Suggest a fix for mistyped commands",
+        "spell spelling typo autocorrect correct sprompt command not found",
+    )
+    .keys(&["shell.correct_commands"]),
     e(Page::Shell, "Integration", "Highlight pasted text", "paste selected marked reverse video zle_highlight bracketed")
         .keys(&["shell.zsh.highlight_paste"])
         .unix(),
@@ -513,6 +520,7 @@ mod tests {
         assert!(labels("cursor blink").contains(&"Blinking"));
         assert!(labels("starship").contains(&"Use my own starship.toml"));
         assert!(labels("gui font").contains(&"Interface font"));
+        assert!(labels("typo").contains(&"Suggest a fix for mistyped commands"));
         assert!(labels("zzzz").is_empty());
     }
 

@@ -612,7 +612,7 @@ impl ConptyShell {
     fn wait_for(&self, what: &str, timeout: Duration, mut done: impl FnMut(&Self) -> bool) {
         let deadline = std::time::Instant::now() + timeout;
         while !done(self) {
-            assert!(std::time::Instant::now() < deadline, "{}: timed out waiting for {what}", self.ps);
+            assert!(std::time::Instant::now() < deadline, "{}: timed out waiting for {what}\noutput: {:?}", self.ps, self.output());
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -844,5 +844,139 @@ fn share_history_imports_new_entries_without_writing_back() {
                Write-Output ('OW' + 'N:' + $n)\r",
         );
         sh.wait_for("own command not duplicated", Duration::from_secs(20), |s| s.output().contains("OWN:1"));
+    }
+}
+
+#[test]
+fn command_correction_off_by_default_and_matches_when_enabled() {
+    let shells = all_powershells();
+    if shells.is_empty() {
+        eprintln!("PowerShell not installed; skipping");
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let extra_bin = tmp.path().join("extra-bin");
+    std::fs::create_dir_all(&extra_bin).unwrap();
+    let mock_src = tmp.path().join("qxtoolprobe.rs");
+    std::fs::write(&mock_src, "fn main() { println!(\"TOOL_OK\"); }\n").unwrap();
+    let mock_exe = extra_bin.join("qxtoolprobe.exe");
+    let compile = Command::new("rustc").arg(&mock_src).arg("-o").arg(&mock_exe).output().expect("run rustc");
+    assert!(compile.status.success(), "rustc failed: {}", String::from_utf8_lossy(&compile.stderr));
+
+    for ps in &shells {
+        // 1. Off by default: CommandNotFoundAction stays unset.
+        let tmp_off = tempfile::tempdir().unwrap();
+        let dirs_off = Dirs::under(tmp_off.path());
+        let mut host_off = HostSettings::default();
+        host_off.shell.program = Some(ps.clone());
+        let launch_off = Launcher::new(Some(dirs_off.clone()), None).launch(&Effective::plain(host_off));
+        assert!(launch_off.managed);
+        let init_off = dirs_off.pwsh_dir().join("init.ps1");
+        let off_script = format!(
+            ". '{}'; Write-Output ('OFF:' + $global:_goatty_correct + ':' + ($null -eq $ExecutionContext.InvokeCommand.CommandNotFoundAction))",
+            init_off.to_string_lossy().replace('\'', "''"),
+        );
+        let out = Command::new(ps)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &off_script])
+            .output()
+            .unwrap_or_else(|e| panic!("run {ps}: {e}"));
+        assert!(out.status.success(), "{ps} stderr: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert!(stdout.contains("OFF:False:True"), "{ps} expected correction off by default: {stdout}");
+
+        // 2. Enabled: CommandNotFoundAction is set, matcher finds typos, skips `_` and paths,
+        //    refreshes on PATH change, and `goatty-reload` preserves/restores a prior handler.
+        let tmp_on = tempfile::tempdir().unwrap();
+        let dirs_on = Dirs::under(tmp_on.path());
+        let mut host_on = HostSettings::default();
+        host_on.shell.program = Some(ps.clone());
+        host_on.shell.correct_commands = true;
+        let launcher_on = Launcher::new(Some(dirs_on.clone()), None);
+        let launch_on = launcher_on.launch(&Effective::plain(host_on));
+        assert!(launch_on.managed);
+        let init_on = dirs_on.pwsh_dir().join("init.ps1");
+        let settings_on = dirs_on.pwsh_dir().join("settings.ps1");
+        let extra_q = extra_bin.to_string_lossy().replace('\'', "''");
+        let init_q = init_on.to_string_lossy().replace('\'', "''");
+        let settings_q = settings_on.to_string_lossy().replace('\'', "''");
+        let on_script = format!(
+            "$prior = {{ param($n, $e) $global:_prior_seen = $n }}; \
+             $ExecutionContext.InvokeCommand.CommandNotFoundAction = $prior; \
+             $priorDel = $ExecutionContext.InvokeCommand.CommandNotFoundAction; \
+             . '{init_q}'; \
+             function global:goattyprobe {{ 'ok' }}; \
+             function global:_goatty_hidden {{ 'ok' }}; \
+             $onSet = ($null -ne $ExecutionContext.InvokeCommand.CommandNotFoundAction) -and (-not [object]::ReferenceEquals($ExecutionContext.InvokeCommand.CommandNotFoundAction, $priorDel)); \
+             $m1 = _goatty_correct_find 'goattyprboe'; \
+             $m2 = _goatty_correct_find 'goattyprbe'; \
+             $mSkipUnder = _goatty_correct_find '_goatty_hidde'; \
+             $mSkipPath = _goatty_correct_find '.\\goattyprboe'; \
+             $mNone = _goatty_correct_find 'zzzzzzzzzz'; \
+             $beforePath = _goatty_correct_find 'qxtoolprbe'; \
+             $env:PATH = \"$env:PATH;{extra_q}\"; \
+             $afterPath = _goatty_correct_find 'qxtoolprbe'; \
+             goatty-reload; \
+             $prevKept = [object]::ReferenceEquals($global:_goatty_prev_cnf, $priorDel); \
+             $txt = [System.IO.File]::ReadAllText('{settings_q}').Replace(\", 'correct'\", ''); \
+             [System.IO.File]::WriteAllText('{settings_q}', $txt, (New-Object System.Text.UTF8Encoding($true))); \
+             goatty-reload; \
+             $restored = [object]::ReferenceEquals($ExecutionContext.InvokeCommand.CommandNotFoundAction, $priorDel); \
+             Write-Output (\"RES:$onSet|$m1|$m2|$mSkipUnder|$mSkipPath|$mNone|$beforePath|$afterPath|$prevKept|$restored\")"
+        );
+        let out = Command::new(ps)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &on_script])
+            .output()
+            .unwrap_or_else(|e| panic!("run {ps}: {e}"));
+        assert!(out.status.success(), "{ps} stderr: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert!(
+            stdout.contains("RES:True|goattyprobe|goattyprobe|||||qxtoolprobe|True|True"),
+            "{ps} unexpected correction matcher/reload output: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn command_correction_prompts_and_runs_on_yes() {
+    let shells = all_powershells();
+    if shells.is_empty() {
+        eprintln!("PowerShell not installed; skipping");
+        return;
+    }
+
+    let profile = "function global:goattyprobe { param($a) Write-Output ('PR' + 'OBED:' + $a) }\n";
+
+    for ps in &shells {
+        let mut host = HostSettings::default();
+        host.shell.program = Some(ps.clone());
+        host.shell.correct_commands = true;
+
+        let sh = ConptyShell::spawn_with(ps, host, &[], Some(profile), true);
+
+        // Mistyped command + `y` runs the corrected command with its original arguments.
+        sh.out.lock().unwrap().clear();
+        sh.send(b"goattyprboe ok-arg\r");
+        sh.wait_for("correction prompt (accept)", Duration::from_secs(20), |s| {
+            let o = s.output();
+            o.contains("goattyprobe") && o.contains("instead? [Y/n]")
+        });
+        sh.send(b"y");
+        sh.wait_for("corrected command output", Duration::from_secs(20), |s| s.output().contains("PROBED:ok-arg") && s.term.line_editing());
+
+        // Mistyped command + `n` declines without running or re-prompting.
+        sh.out.lock().unwrap().clear();
+        sh.send(b"goattyprboe nope-arg\r");
+        sh.wait_for("correction prompt (decline)", Duration::from_secs(20), |s| {
+            let o = s.output();
+            o.contains("goattyprobe") && o.contains("instead? [Y/n]")
+        });
+        sh.send(b"n");
+        sh.wait_for("return to prompt after decline", Duration::from_secs(20), |s| {
+            s.output().contains("instead? [Y/n] n") && s.term.line_editing()
+        });
+        let declined = sh.output();
+        assert!(!declined.contains("PROBED:nope-arg"), "{ps} ran command despite 'n': {declined}");
+        assert_eq!(declined.matches("instead? [Y/n]").count(), 1, "{ps} prompted more than once: {declined}");
     }
 }

@@ -207,6 +207,17 @@ impl SettingsWindow {
                             }),
                         )),
                 )
+                .child(
+                    row(ui, "Suggest a fix for mistyped commands")
+                        .desc("Asks before running a close match when a command isn't found")
+                        .disabled(off)
+                        .control(toggle(
+                            "correct-commands",
+                            h.shell.correct_commands,
+                            ui,
+                            self.host(cx, |h| h.shell.correct_commands = !h.shell.correct_commands),
+                        )),
+                )
                 .when_some_child((!windows).then_some(()), |_| {
                     row(ui, "Highlight pasted text")
                         .desc("Shows a paste in reverse video until you press the next key")

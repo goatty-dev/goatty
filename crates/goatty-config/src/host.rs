@@ -156,6 +156,11 @@ pub struct ShellSettings {
     /// Expansions (#89): plain words turn into a command while you type
     /// (`| top 20` + Space → `| head -n 20`), in goatty's managed shell.
     pub expansions: bool,
+    /// Suggest a fix for mistyped commands (#482): zsh's `correct` option
+    /// (commands only, never arguments) and PowerShell's
+    /// `CommandNotFoundAction` prompt. Off by default because it adds a prompt
+    /// in front of unrecognized commands.
+    pub correct_commands: bool,
 }
 
 impl Default for ShellSettings {
@@ -168,6 +173,7 @@ impl Default for ShellSettings {
             path: Vec::new(),
             import: ImportSettings::default(),
             expansions: true,
+            correct_commands: false,
         }
     }
 }
@@ -947,5 +953,20 @@ mod tests {
             assert!(!is_alias_name(bad), "{bad}");
             assert!(alias_name_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn correct_commands_defaults_off_and_saves_sparsely() {
+        let def = HostSettings::default();
+        assert!(!def.shell.correct_commands, "off by default");
+        assert!(crate::store::is_known_key::<HostSettings>("shell.correct_commands"));
+        let def_json = crate::store::to_json(&def, &[]);
+        assert!(!def_json.contains("correct_commands"), "omitted when default: {def_json}");
+
+        let loaded = crate::store::parse::<HostSettings>(r#"{"shell": {"correct_commands": true}}"#);
+        assert!(loaded.issues.is_empty() && loaded.unknown.is_empty(), "{:?} {:?}", loaded.issues, loaded.unknown);
+        assert!(loaded.value.shell.correct_commands);
+        let saved = crate::store::to_json(&loaded.value, &loaded.unknown);
+        assert!(saved.contains(r#""correct_commands": true"#), "{saved}");
     }
 }

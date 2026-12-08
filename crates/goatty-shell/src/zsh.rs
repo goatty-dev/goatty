@@ -175,10 +175,15 @@ fn render_plugins(cfg: &ZshConfig<'_>) -> Vec<GeneratedFile> {
 /// goatty's own features (not plugins) as the `.zshrc` knows them, for the
 /// enabled ones.
 pub fn enabled_features(s: &HostSettings) -> Vec<&'static str> {
-    [("integration", s.shell.zsh.integration), ("expansions", s.shell.expansions), ("highlight-paste", s.shell.zsh.highlight_paste)]
-        .into_iter()
-        .filter_map(|(name, on)| on.then_some(name))
-        .collect()
+    [
+        ("integration", s.shell.zsh.integration),
+        ("expansions", s.shell.expansions),
+        ("highlight-paste", s.shell.zsh.highlight_paste),
+        ("correct", s.shell.correct_commands),
+    ]
+    .into_iter()
+    .filter_map(|(name, on)| on.then_some(name))
+    .collect()
 }
 
 fn flag(b: bool) -> &'static str {
@@ -311,6 +316,18 @@ mod tests {
         assert!(out.contains("_goatty_setup_defaults=(fzf fzf-tab autosuggestions syntax-highlighting)"), "starship is off: {out}");
         let fzf_ver = builtins::get("fzf").unwrap().manifest().packages[0].version.as_str();
         assert!(out.contains(&format!("typeset -gA _goatty_pins=(fzf '{}'", fzf_ver)), "{out}");
+
+        // Opt-in command correction (#482): off by default, included when on.
+        assert!(!out.contains(" correct)"), "off by default: {out}");
+        s.shell.correct_commands = true;
+        let with_correct = render_settings(&ZshConfig {
+            settings: &s,
+            dirs: &dirs,
+            daemon_exe: Some(Path::new("/usr/bin/goattyd")),
+            plugins: &[],
+            nerd_font: false,
+        });
+        assert!(with_correct.contains("_goatty_features=(integration expansions correct)"), "{with_correct}");
     }
 
     #[test]

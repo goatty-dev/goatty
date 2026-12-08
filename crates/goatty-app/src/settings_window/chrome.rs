@@ -40,6 +40,7 @@ impl SettingsWindow {
                 (
                     &d.shell.program,
                     d.shell.managed,
+                    d.shell.correct_commands,
                     d.shell.zsh.integration,
                     d.shell.zsh.highlight_paste,
                     d.shell.powershell.integration,
@@ -47,6 +48,7 @@ impl SettingsWindow {
                 ) != (
                     &h.shell.program,
                     h.shell.managed,
+                    h.shell.correct_commands,
                     h.shell.zsh.integration,
                     h.shell.zsh.highlight_paste,
                     h.shell.powershell.integration,

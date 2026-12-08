@@ -2684,3 +2684,62 @@ fn ctrl_z_undoes_or_resumes_and_ctrl_shift_z_redoes() {
     assert!(last_output(&sh).contains("got:resumed"), "the program should have read the line after fg: {:?}", last_output(&sh));
     let _ = sh.input.write(b"exit\r");
 }
+
+/// Opt-in command spelling correction (`shell.correct_commands`, #482): off by
+/// default; when on, enables `correct` (never `correct_all`), sets `SPROMPT`
+/// and defaults `CORRECT_IGNORE` to `_*` without clobbering a user's own value.
+#[test]
+fn command_correction_is_opt_in_and_prompts_on_typo() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+
+    // Default: `correct` and `correct_all` are both off.
+    let launch_off = sb.launch_with(HostSettings::default(), None);
+    let out = stdout(&sb.run(
+        &launch_off,
+        "print -r -- \"correct=$([[ -o correct ]] && echo on || echo off) \
+         all=$([[ -o correct_all ]] && echo on || echo off) \
+         ignore=${CORRECT_IGNORE-unset}\"",
+    ));
+    assert_eq!(out.trim(), "correct=off all=off ignore=unset");
+
+    // Enabled: `correct` on, `correct_all` still off, friendly SPROMPT, default CORRECT_IGNORE='_*'.
+    let mut on = HostSettings::default();
+    on.shell.correct_commands = true;
+    let launch_on = sb.launch_with(on.clone(), None);
+    let out = stdout(&sb.run(
+        &launch_on,
+        "print -r -- \"correct=$([[ -o correct ]] && echo on || echo off) \
+         all=$([[ -o correct_all ]] && echo on || echo off) \
+         ignore=${CORRECT_IGNORE-unset}\"\nprint -r -- \"sprompt=$SPROMPT\"",
+    ));
+    let mut lines = out.lines();
+    assert_eq!(lines.next().unwrap_or(""), "correct=on all=off ignore=_*");
+    let sprompt = lines.next().unwrap_or("");
+    assert!(sprompt.contains("goatty:") && sprompt.contains("did you mean") && sprompt.contains("%r"), "unexpected SPROMPT: {sprompt:?}");
+
+    // User's own CORRECT_IGNORE from ~/.zshenv is kept.
+    sb.file(".zshenv", "CORRECT_IGNORE='custom_*'\n");
+    let launch_custom = sb.launch_with(on.clone(), None);
+    let out = stdout(&sb.run(&launch_custom, "print -r -- \"$CORRECT_IGNORE\""));
+    assert_eq!(out.trim(), "custom_*");
+    sb.file(".zshenv", "");
+
+    // Interactive PTY check: mistyping a command prompts and runs the fix on `y`.
+    let mut pty_settings = no_highlighting();
+    pty_settings.shell.correct_commands = true;
+    let launch_pty = sb.launch_with(pty_settings, None);
+    let mut sh = PtyShell::start(&sb, &launch_pty);
+    sh.run("goattyprobe() { print -r -- \"PROBED:$*\"; }");
+    let before = sh.prompts();
+    let start = sh.out.len();
+    sh.input.write(b"goattyprboe ok-arg\r").unwrap();
+    sh.wait_for_from(start, b"did you mean");
+    let prompt_text = String::from_utf8_lossy(&sh.out[start..]);
+    assert!(prompt_text.contains("goattyprobe"), "expected suggestion in prompt: {prompt_text:?}");
+    sh.input.write(b"y").unwrap();
+    sh.wait_for_prompts(before + 1);
+    sh.wait_for_idle();
+    assert!(last_output(&sh).contains("PROBED:ok-arg"), "corrected command should run with args: {:?}", last_output(&sh));
+    let _ = sh.input.write(b"exit\r");
+}

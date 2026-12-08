@@ -325,6 +325,14 @@ setopt complete_in_word always_to_end
 # would show it in reverse video until the next key. Set here, not left to
 # a plugin, so it holds whichever plugins load; your .zshrc can change it.
 _goatty_on highlight-paste || zle_highlight=(${zle_highlight:#paste:*} paste:none)
+# Opt-in command spelling correction (shell.correct_commands, #482): commands
+# only (never correct_all, which nags about arguments). Skip internal `_`
+# functions unless the user already configured CORRECT_IGNORE.
+if _goatty_on correct; then
+  setopt correct
+  : ${CORRECT_IGNORE:='_*'}
+  SPROMPT='%F{yellow}goatty:%f did you mean %F{green}%r%f? [y]es [n]o [a]bort [e]dit '
+fi
 
 # --- History (settings: history.*) -------------------------------------------
 # Same file plain zsh would use, so existing history keeps working. VS
