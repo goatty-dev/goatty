@@ -871,6 +871,7 @@ icon = "search"
             packages: vec![],
             unavailable_commands: vec!["hidden".into()],
             command_open_in: BTreeMap::new(),
+            suffix_aliases: Vec::new(),
         };
         let link = HostLink::Local(std::sync::Arc::new(goatty_shell::HostService::new(goatty_shell::Launcher::new(None, None), None)));
         let (cmds, menu) = build(Some(&link), std::slice::from_ref(&inst));
@@ -943,6 +944,7 @@ run = ["docker", "ps"]
             packages: vec![],
             unavailable_commands: vec![],
             command_open_in: BTreeMap::new(),
+            suffix_aliases: Vec::new(),
         };
         let (cmds, active, _) = build_with_active(Some(&link), &[inst]);
         let mut reg = CommandRegistry::default();
@@ -1065,6 +1067,7 @@ open_in = "split-right"
             source: "test".into(),
             verified: true,
             command_open_in: Installed::command_open_in_map(&m),
+            suffix_aliases: Vec::new(),
             manifest: m,
             enabled: true,
             incompatible: None,

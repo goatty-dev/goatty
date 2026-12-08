@@ -9,6 +9,10 @@
 //! plugin's condition) comes from `goatty_shell::aliases::table`, the same
 //! table `goattyd alias list` prints.
 //!
+//! Suffix aliases (#480: `suffix_aliases`, `plugins.<id>.disabled_suffix_aliases`)
+//! have their own section, from `goatty_shell::aliases::suffix_table`, and
+//! the same dialog with an extension in place of the name.
+//!
 //! The aliases the user's own `.zshrc`/`.bashrc` defines can be copied in
 //! once ("From your ~/.zshrc"): goatty's shell never applies them live. The
 //! list comes from the host's import check (`goatty_shell::import`, the
@@ -17,8 +21,8 @@
 
 use std::collections::HashSet;
 
-use goatty_config::{HostSettings, UserAlias, alias_name_problem};
-use goatty_shell::aliases::{self, Group, PluginAliases, Row, Source};
+use goatty_config::{HostSettings, UserAlias, alias_name_problem, suffix_name_problem};
+use goatty_shell::aliases::{self, Group, Kind, PluginAliases, Row, Source};
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, Subscription,
     Window, div, prelude::*, px,
@@ -61,8 +65,9 @@ pub enum Scope {
 pub struct AliasesPage {
     filter: Entity<TextInput>,
     inputs: Inputs,
-    /// The form is open: `Some(None)` adds, `Some(Some(name))` edits `name`.
-    form: Option<Option<String>>,
+    /// The form is open for an alias of this kind: `None` adds, `Some(name)`
+    /// edits `name` (a suffix alias's extension).
+    form: Option<(Kind, Option<String>)>,
     /// Why the last Save didn't go through.
     form_error: Option<String>,
     scope: Scope,
@@ -123,14 +128,18 @@ impl AliasesPage {
 /// What a row's switch and buttons act on.
 #[derive(Debug, Clone)]
 enum Target {
-    User(String),
-    Plugin { id: String, alias: String },
+    User(Kind, String),
+    Plugin { kind: Kind, id: String, alias: String },
 }
 
 fn group_key(g: &Group) -> String {
+    let kind = match g.kind {
+        Kind::Name => "",
+        Kind::Suffix => "suffix-",
+    };
     match &g.source {
-        Source::User { group } => format!("user:{}", group.to_lowercase()),
-        Source::Plugin { id, .. } => format!("plugin:{id}"),
+        Source::User { group } => format!("{kind}user:{}", group.to_lowercase()),
+        Source::Plugin { id, .. } => format!("{kind}plugin:{id}"),
     }
 }
 
@@ -145,15 +154,30 @@ fn matches(query: &str, group: &Group, r: &Row) -> bool {
 
 /// Check the form before it goes into the draft: `Err` blocks saving.
 /// `editing` is the alias being edited (its own name isn't "taken").
-pub fn check_form(settings: &HostSettings, editing: Option<&str>, name: &str, command: &str) -> Result<(), String> {
-    if let Some(why) = alias_name_problem(name) {
-        return Err(format!("Name: {why}."));
+pub fn check_form(settings: &HostSettings, kind: Kind, editing: Option<&str>, name: &str, command: &str) -> Result<(), String> {
+    match kind {
+        Kind::Name => {
+            if let Some(why) = alias_name_problem(name) {
+                return Err(format!("Name: {why}."));
+            }
+            if command.trim().is_empty() {
+                return Err("Command: what should typing the name run?".into());
+            }
+        }
+        Kind::Suffix => {
+            if let Some(why) = suffix_name_problem(name) {
+                return Err(format!("Extension: {why}."));
+            }
+            if command.trim().is_empty() {
+                return Err("Command: what should open these files?".into());
+            }
+        }
     }
-    if command.trim().is_empty() {
-        return Err("Command: what should typing the name run?".into());
-    }
-    if editing != Some(name) && settings.aliases.contains_key(name) {
-        return Err(format!("You already have an alias {name}: edit that one, or pick another name."));
+    if editing != Some(name) && kind.user(settings).contains_key(name) {
+        return Err(match kind {
+            Kind::Name => format!("You already have an alias {name}: edit that one, or pick another name."),
+            Kind::Suffix => format!("You already have a suffix alias for .{name} files: edit that one."),
+        });
     }
     Ok(())
 }
@@ -167,25 +191,32 @@ pub(super) fn group_suggestions(groups: &[String], typed: &str) -> Vec<String> {
 impl SettingsWindow {
     /// The aliases table for the draft (else the host's settings), with
     /// the installed plugins from the catalog.
-    fn alias_table(&self) -> Vec<Group> {
+    fn alias_table(&self, kind: Kind) -> Vec<Group> {
         let Some(h) = self.host_value() else { return Vec::new() };
         let installed = self.plugins.catalog.as_ref().map(|c| c.installed.as_slice()).unwrap_or_default();
         let refs: Vec<PluginAliases<'_>> = installed
             .iter()
-            .map(|i| PluginAliases { manifest: &i.manifest, enabled: h.plugins.get(&i.id).is_none_or(|p| p.enabled) })
+            .map(|i| PluginAliases {
+                manifest: &i.manifest,
+                suffix: i.suffix_aliases(),
+                enabled: h.plugins.get(&i.id).is_none_or(|p| p.enabled),
+            })
             .collect();
-        aliases::table(h, &refs)
+        match kind {
+            Kind::Name => aliases::table(h, &refs),
+            Kind::Suffix => aliases::suffix_table(h, &refs),
+        }
     }
 
     fn set_alias_enabled(&mut self, target: Target, on: bool, cx: &mut Context<'_, Self>) {
         self.edit_host(cx, move |h| match target {
-            Target::User(name) => {
-                if let Some(a) = h.aliases.get_mut(&name) {
+            Target::User(kind, name) => {
+                if let Some(a) = kind.user_mut(h).get_mut(&name) {
                     a.enabled = on;
                 }
             }
-            Target::Plugin { id, alias } => {
-                let off = &mut h.plugins.entry(id).or_default().disabled_aliases;
+            Target::Plugin { kind, id, alias } => {
+                let off = kind.disabled_mut(h.plugins.entry(id).or_default());
                 if on {
                     off.remove(&alias);
                 } else {
@@ -199,9 +230,10 @@ impl SettingsWindow {
     fn set_group_enabled(&mut self, group: &Group, on: bool, cx: &mut Context<'_, Self>) {
         let names: Vec<String> = group.rows.iter().map(|r| r.name.clone()).collect();
         let plugin = group.plugin_id().map(str::to_owned);
+        let kind = group.kind;
         self.edit_host(cx, move |h| match plugin {
             Some(id) => {
-                let off = &mut h.plugins.entry(id).or_default().disabled_aliases;
+                let off = kind.disabled_mut(h.plugins.entry(id).or_default());
                 for n in names {
                     if on {
                         off.remove(&n);
@@ -212,7 +244,7 @@ impl SettingsWindow {
             }
             None => {
                 for n in names {
-                    if let Some(a) = h.aliases.get_mut(&n) {
+                    if let Some(a) = kind.user_mut(h).get_mut(&n) {
                         a.enabled = on;
                     }
                 }
@@ -220,18 +252,27 @@ impl SettingsWindow {
         });
     }
 
-    /// Open the form, filled with `fields` (name, command, group,
-    /// description); `editing`: the alias it changes.
-    fn open_alias_form(&mut self, editing: Option<String>, fields: [&str; 4], window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Open the form for an alias of `kind`, filled with `fields` (name or
+    /// extension, command, group, description); `editing`: the alias it changes.
+    fn open_alias_form(&mut self, kind: Kind, editing: Option<String>, fields: [&str; 4], window: &mut Window, cx: &mut Context<'_, Self>) {
         let i = &self.aliases.inputs;
         for (input, text) in [&i.name, &i.command, &i.group, &i.description].into_iter().zip(fields) {
             input.update(cx, |input, cx| input.set_text(text.to_owned(), cx));
         }
+        let (name_hint, name_label, command_hint) = match kind {
+            Kind::Name => ("gst", "Alias name", "git status"),
+            Kind::Suffix => ("md", "File extension", "bat --paging=always"),
+        };
+        i.name.update(cx, |input, cx| {
+            input.set_placeholder(name_hint, cx);
+            input.set_label(name_label);
+        });
+        i.command.update(cx, |input, cx| input.set_placeholder(command_hint, cx));
         // Editing starts at the command; a new alias at its name.
         let first = if editing.is_some() || !fields[0].is_empty() { &i.command } else { &i.name };
         self.aliases.opener = window.focused(cx);
         window.focus(&first.focus_handle(cx), cx);
-        self.aliases.form = Some(editing);
+        self.aliases.form = Some((kind, editing));
         self.aliases.form_error = None;
         cx.notify();
     }
@@ -259,32 +300,37 @@ impl SettingsWindow {
 
     /// The form's values into the draft (checked first).
     fn save_alias(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(editing) = self.aliases.form.clone() else { return };
+        let Some((kind, editing)) = self.aliases.form.clone() else { return };
         let Some(h) = self.host_value() else { return };
         let i = &self.aliases.inputs;
         let text = |e: &Entity<TextInput>| e.read(cx).text().trim().to_owned();
-        let (name, command, group, description) = (text(&i.name), text(&i.command), text(&i.group), text(&i.description));
-        if let Err(e) = check_form(h, editing.as_deref(), &name, &command) {
+        let (mut name, command, group, description) = (text(&i.name), text(&i.command), text(&i.group), text(&i.description));
+        if kind == Kind::Suffix {
+            // `*.md` and `.md` mean md.
+            name = name.trim_start_matches('*').trim_start_matches('.').to_owned();
+        }
+        if let Err(e) = check_form(h, kind, editing.as_deref(), &name, &command) {
             self.aliases.form_error = Some(e);
             cx.notify();
             return;
         }
-        let enabled = editing.as_ref().and_then(|e| h.aliases.get(e)).is_none_or(|a| a.enabled);
+        let enabled = editing.as_ref().and_then(|e| kind.user(h).get(e)).is_none_or(|a| a.enabled);
         self.edit_host(cx, move |h| {
+            let map = kind.user_mut(h);
             if let Some(old) = &editing {
-                h.aliases.remove(old);
+                map.remove(old);
             }
-            h.aliases.insert(name, UserAlias { command, group, description, enabled });
+            map.insert(name, UserAlias { command, group, description, enabled });
         });
         self.close_alias_form(false, cx);
     }
 
-    fn delete_alias(&mut self, name: String, cx: &mut Context<'_, Self>) {
-        if self.aliases.form.as_ref().is_some_and(|e| e.as_deref() == Some(name.as_str())) {
+    fn delete_alias(&mut self, kind: Kind, name: String, cx: &mut Context<'_, Self>) {
+        if self.aliases.form.as_ref().is_some_and(|(k, e)| *k == kind && e.as_deref() == Some(name.as_str())) {
             self.close_alias_form(false, cx);
         }
         self.edit_host(cx, move |h| {
-            h.aliases.remove(&name);
+            kind.user_mut(h).remove(&name);
         });
     }
 
@@ -322,11 +368,14 @@ impl SettingsWindow {
                 vec![format!("goatty's managed {shell_name} is off on this host. Turn it on in Shell.")],
             ));
         }
-        let groups = self.alias_table();
+        let groups = self.alias_table(Kind::Name);
+        let suffix_groups = self.alias_table(Kind::Suffix);
         let query = self.aliases.filter.read(cx).text().trim().to_lowercase();
         let (mine, theirs): (Vec<&Group>, Vec<&Group>) = groups.iter().partition(|g| g.plugin_id().is_none());
         let count = |gs: &[&Group]| gs.iter().map(|g| g.rows.len()).sum::<usize>();
-        let (mine_n, theirs_n) = (count(&mine), count(&theirs));
+        let suffix_mine: Vec<&Group> = suffix_groups.iter().filter(|g| g.plugin_id().is_none()).collect();
+        let suffix_theirs: Vec<&Group> = suffix_groups.iter().filter(|g| g.plugin_id().is_some()).collect();
+        let (mine_n, theirs_n) = (count(&mine) + count(&suffix_mine), count(&theirs) + count(&suffix_theirs));
         let scope = self.aliases.scope;
         let set_scope = |s: Scope| {
             self.act(cx, move |v, cx| {
@@ -352,7 +401,7 @@ impl SettingsWindow {
                                 "New alias",
                                 ButtonKind::Primary,
                                 ui,
-                                self.act_window(cx, |v, window, cx| v.open_alias_form(None, ["", "", "", ""], window, cx)),
+                                self.act_window(cx, |v, window, cx| v.open_alias_form(Kind::Name, None, ["", "", "", ""], window, cx)),
                             )
                             .h(px(38.)),
                         ),
@@ -426,6 +475,58 @@ impl SettingsWindow {
                 page = page.child(s);
             }
         }
+        // Suffix aliases: their own section, the user's then the plugins'.
+        {
+            let new = button_with(
+                "alias-new-suffix",
+                Some(Icon::Plus),
+                "New",
+                ButtonKind::Normal,
+                ui,
+                self.act_window(cx, |v, window, cx| v.open_alias_form(Kind::Suffix, None, ["", "", "", ""], window, cx)),
+            );
+            let mut s = section(ui, "Suffix aliases")
+                .desc("Type a file's name to open it: README.md runs the command with the file")
+                .action(new)
+                .plain();
+            let mut any = false;
+            let listed: Vec<&Group> = suffix_groups
+                .iter()
+                .filter(|g| match scope {
+                    Scope::All => true,
+                    Scope::Mine => g.plugin_id().is_none(),
+                    Scope::Plugins => g.plugin_id().is_some(),
+                })
+                .collect();
+            for g in &listed {
+                let rows: Vec<&Row> = g.rows.iter().filter(|r| matches(&query, g, r)).collect();
+                if !rows.is_empty() {
+                    any = true;
+                    shown += rows.len();
+                    s = s.child(self.alias_group(ui, g, &rows, !query.is_empty(), cx));
+                }
+            }
+            if listed.is_empty() && query.is_empty() && scope != Scope::Plugins {
+                let example = if windows { "Invoke-Item" } else { "bat --paging=always" };
+                s = s.child(
+                    card(ui).child(
+                        kit::row(ui, "Open files by typing their name")
+                            .icon(Icon::FileText)
+                            .desc(format!("md → {example}: typing README.md runs {example} README.md"))
+                            .on_click("alias-suffix-first", {
+                                let f = self.act_window(cx, move |v, window, cx| {
+                                    v.open_alias_form(Kind::Suffix, None, ["md", example, "", ""], window, cx)
+                                });
+                                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| f(window, cx)
+                            }),
+                    ),
+                );
+                any = true;
+            }
+            if any || (query.is_empty() && scope != Scope::Plugins) {
+                page = page.child(s);
+            }
+        }
         if shown == 0 && !query.is_empty() {
             page = page.child(card(ui).child(kit::empty(
                 ui,
@@ -459,6 +560,11 @@ impl SettingsWindow {
             return None;
         }
         let file = self.alias_import_file();
+        // How a picked alias is told apart: its name, `*.ext` for a suffix alias.
+        let key = |a: &goatty_shell::import::Alias| match a.kind {
+            goatty_shell::import::AliasKind::Suffix => Kind::Suffix.display(&a.name),
+            _ => a.name.clone(),
+        };
         let own = offer.iter().filter(|a| a.own).count();
         let others = offer.len() - own;
         let Some(picks) = &self.aliases.import_picks else {
@@ -470,7 +576,7 @@ impl SettingsWindow {
             } else {
                 format!("{others} from frameworks and plugins you load there. Pick the ones you want")
             };
-            let names: HashSet<String> = offer.iter().filter(|a| a.own).map(|a| a.name.clone()).collect();
+            let names: HashSet<String> = offer.iter().filter(|a| a.own).map(|a| key(a)).collect();
             let open = button_with(
                 "alias-import-open",
                 Some(Icon::Download),
@@ -496,10 +602,11 @@ impl SettingsWindow {
             if k > 0 {
                 list = list.child(divider(ui));
             }
-            let on = picks.contains(&a.name);
-            let name = a.name.clone();
+            let name = key(a);
+            let on = picks.contains(&name);
+            let shown_name = name.clone();
             let switch = toggle(
-                SharedString::from(format!("alias-import-{}", a.name)),
+                SharedString::from(format!("alias-import-{name}")),
                 on,
                 ui,
                 self.act(cx, move |v, cx| {
@@ -511,7 +618,7 @@ impl SettingsWindow {
                     cx.notify();
                 }),
             )
-            .aria_label(SharedString::from(format!("Copy alias {}", a.name)));
+            .aria_label(SharedString::from(format!("Copy alias {shown_name}")));
             list = list.child(
                 div()
                     .flex()
@@ -531,7 +638,7 @@ impl SettingsWindow {
                             .text_size(px(text::BODY))
                             .font_weight(FontWeight::BOLD)
                             .text_color(if on { ui.text } else { ui.faint })
-                            .child(SharedString::from(a.name.clone())),
+                            .child(SharedString::from(shown_name.clone())),
                     )
                     .child(
                         div()
@@ -546,8 +653,14 @@ impl SettingsWindow {
                     .when(!a.own, |d| d.child(badge("Framework", Tone::Neutral, ui))),
             );
         }
-        let picked: Vec<(String, String)> =
-            offer.iter().filter(|a| picks.contains(&a.name)).map(|a| (a.name.clone(), a.value.clone())).collect();
+        let picked: Vec<(Kind, String, String)> = offer
+            .iter()
+            .filter(|a| picks.contains(&key(a)))
+            .map(|a| {
+                let kind = if a.kind == goatty_shell::import::AliasKind::Suffix { Kind::Suffix } else { Kind::Name };
+                (kind, a.name.clone(), a.value.clone())
+            })
+            .collect();
         let n = picked.len();
         let group = format!("From {file}");
         let add = button_with(
@@ -564,8 +677,8 @@ impl SettingsWindow {
                 focus::hand_over(&v.focus, focus::Handover::Control("alias-new".into()), window, cx);
                 v.aliases.import_picks = None;
                 v.edit_host(cx, move |h| {
-                    for (name, command) in picked {
-                        h.aliases.entry(name).or_insert_with(|| UserAlias { group: group.clone(), ..UserAlias::new(command) });
+                    for (kind, name, command) in picked {
+                        kind.user_mut(h).entry(name).or_insert_with(|| UserAlias { group: group.clone(), ..UserAlias::new(command) });
                     }
                 });
             }),
@@ -640,7 +753,8 @@ impl SettingsWindow {
                 .child(div().text_color(ui.faint).child("→"))
                 .child(div().text_color(ui.muted).child(command))
                 .on_click({
-                    let f = self.act_window(cx, move |v, window, cx| v.open_alias_form(None, [name, command, group, ""], window, cx));
+                    let f = self
+                        .act_window(cx, move |v, window, cx| v.open_alias_form(Kind::Name, None, [name, command, group, ""], window, cx));
                     move |_, window, cx| f(window, cx)
                 });
             chips = chips.child(focus::tab(chip, &eid, ui, Ring::Outer, Scroller::Page));
@@ -695,7 +809,10 @@ impl SettingsWindow {
                     ui,
                     self.act(cx, move |v, cx| v.set_group_enabled(&group, !any_on, cx)),
                 )
-                .aria_label(SharedString::from(format!("All {title} aliases")))
+                .aria_label(SharedString::from(match g.kind {
+                    Kind::Name => format!("All {title} aliases"),
+                    Kind::Suffix => format!("All {title} suffix aliases"),
+                }))
             })
             .on_click({
                 let key = key.clone();
@@ -722,10 +839,12 @@ impl SettingsWindow {
 
     fn alias_row(&self, ui: Ui, g: &Group, r: &Row, cx: &Context<'_, Self>) -> AnyElement {
         let mono = kit::mono(cx);
+        let kind = g.kind;
         let target = match g.plugin_id() {
-            Some(id) => Target::Plugin { id: id.to_owned(), alias: r.name.clone() },
-            None => Target::User(r.name.clone()),
+            Some(id) => Target::Plugin { kind, id: id.to_owned(), alias: r.name.clone() },
+            None => Target::User(kind, r.name.clone()),
         };
+        let shown = kind.display(&r.name);
         let gid = SharedString::from(format!("alias-row-{}-{}", group_key(g), r.name));
         let id = |what: &str| SharedString::from(format!("alias-{what}-{}-{}", group_key(g), r.name));
         let on = r.enabled;
@@ -761,34 +880,35 @@ impl SettingsWindow {
         let actions_id: gpui::ElementId = id("actions").into();
         let header_id: gpui::ElementId = SharedString::from(format!("alias-fold-{}", group_key(g))).into();
         let actions = match &target {
-            Target::User(name) => {
+            Target::User(_, name) => {
                 let (edit_name, delete_name) = (name.clone(), name.clone());
                 focus::show_when_focused(div().flex().gap(px(2.)).opacity(0.).group_hover(gid.clone(), |s| s.opacity(1.)), &actions_id)
                     .child(icon_button(
                         id("edit"),
                         Icon::Pencil,
-                        format!("Edit alias {edit_name}"),
+                        format!("Edit {} {shown}", kind.noun()),
                         ui,
                         self.act_window(cx, move |v, window, cx| {
-                            let Some(a) = v.host_value().and_then(|h| h.aliases.get(&edit_name)).cloned() else { return };
-                            v.open_alias_form(Some(edit_name.clone()), [&edit_name, &a.command, &a.group, &a.description], window, cx);
+                            let Some(a) = v.host_value().and_then(|h| kind.user(h).get(&edit_name)).cloned() else { return };
+                            let fields = [edit_name.as_str(), &a.command, &a.group, &a.description];
+                            v.open_alias_form(kind, Some(edit_name.clone()), fields, window, cx);
                         }),
                     ))
                     .child(icon_button(
                         id("delete"),
                         Icon::Trash,
-                        format!("Delete alias {delete_name}"),
+                        format!("Delete {} {shown}", kind.noun()),
                         ui,
                         self.act_window(cx, move |v, window, cx| {
                             // The row is going: focus waits on the group's header.
                             focus::hand_over(&v.focus, focus::Handover::Control(header_id.clone()), window, cx);
-                            v.delete_alias(delete_name.clone(), cx);
+                            v.delete_alias(kind, delete_name.clone(), cx);
                         }),
                     ))
             }
             Target::Plugin { .. } => {
                 let (name, expansion, plugin) = (r.name.clone(), r.expansion.clone(), g.title().to_owned());
-                let mine = self.host_value().is_some_and(|h| h.aliases.contains_key(&name));
+                let mine = self.host_value().is_some_and(|h| kind.user(h).contains_key(&name));
                 let settings =
                     r.condition.is_some() && !r.active && r.enabled && r.note.as_deref().is_some_and(|n| n.starts_with("only while"));
                 focus::show_when_focused(div().flex().gap(px(2.)).opacity(0.).group_hover(gid.clone(), |s| s.opacity(1.)), &actions_id)
@@ -809,9 +929,11 @@ impl SettingsWindow {
                         d.child(icon_button(
                             id("customize"),
                             Icon::Pencil,
-                            format!("Customize {name} (yours replaces the plugin's)"),
+                            format!("Customize {shown} (yours replaces the plugin's)"),
                             ui,
-                            self.act_window(cx, move |v, window, cx| v.open_alias_form(None, [&name, &expansion, &plugin, ""], window, cx)),
+                            self.act_window(cx, move |v, window, cx| {
+                                v.open_alias_form(kind, None, [&name, &expansion, &plugin, ""], window, cx)
+                            }),
                         ))
                     })
             }
@@ -828,8 +950,12 @@ impl SettingsWindow {
             .hover(|s| s.bg(ui.surface_hover))
             .child({
                 let target = target.clone();
-                toggle(id("on"), on, ui, self.act(cx, move |v, cx| v.set_alias_enabled(target.clone(), !on, cx)))
-                    .aria_label(SharedString::from(format!("Alias {}", r.name)))
+                toggle(id("on"), on, ui, self.act(cx, move |v, cx| v.set_alias_enabled(target.clone(), !on, cx))).aria_label(
+                    SharedString::from(match kind {
+                        Kind::Name => format!("Alias {shown}"),
+                        Kind::Suffix => format!("Suffix alias {shown}"),
+                    }),
+                )
             })
             .child(
                 div()
@@ -840,7 +966,7 @@ impl SettingsWindow {
                     .font_weight(FontWeight::BOLD)
                     .truncate()
                     .text_color(if r.active { ui.text } else { ui.faint })
-                    .child(SharedString::from(r.name.clone())),
+                    .child(SharedString::from(shown.clone())),
             )
             .child(text_col.when(!r.active, |d| d.opacity(0.7)))
             .child(actions)
@@ -849,15 +975,19 @@ impl SettingsWindow {
 
     /// The add/edit dialog, while it's open.
     pub(super) fn alias_modal(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let editing = self.aliases.form.clone()?;
+        let (kind, editing) = self.aliases.form.clone()?;
         let h = self.host_value()?;
         let i = &self.aliases.inputs;
         let mono = kit::mono(cx);
-        let name = i.name.read(cx).text().trim().to_owned();
+        let mut name = i.name.read(cx).text().trim().to_owned();
+        if kind == Kind::Suffix {
+            name = name.trim_start_matches('*').trim_start_matches('.').to_owned();
+        }
         let command = i.command.read(cx).text().trim().to_owned();
-        let title = match &editing {
-            Some(n) => format!("Edit {n}"),
-            None => "New alias".to_owned(),
+        let title = match (&editing, kind) {
+            (Some(n), _) => format!("Edit {}", kind.display(n)),
+            (None, Kind::Name) => "New alias".to_owned(),
+            (None, Kind::Suffix) => "New suffix alias".to_owned(),
         };
 
         // The group field completes the user's existing groups.
@@ -883,6 +1013,13 @@ impl SettingsWindow {
         });
 
         // What it will do, and what it replaces, while typing.
+        let typed = match (kind, name.is_empty()) {
+            (Kind::Name, true) => "…".to_owned(),
+            (Kind::Name, false) => name.clone(),
+            (Kind::Suffix, true) => "file.…".to_owned(),
+            (Kind::Suffix, false) => format!("file.{name}"),
+        };
+        let cmd_shown = if command.is_empty() { "…".to_owned() } else { command.clone() };
         let preview = (!name.is_empty() || !command.is_empty()).then(|| {
             div()
                 .flex()
@@ -895,19 +1032,22 @@ impl SettingsWindow {
                 .border_color(ui.divider)
                 .font_family(mono.clone())
                 .text_size(px(text::LABEL))
-                .child(div().flex().gap(px(8.)).child(div().text_color(ui.success).child("❯")).child(
-                    div().font_weight(FontWeight::BOLD).child(SharedString::from(if name.is_empty() {
-                        "…".into()
-                    } else {
-                        name.clone()
-                    })),
-                ))
-                .child(div().flex().gap(px(8.)).text_color(ui.muted).child(div().child("runs")).child(
-                    div().text_color(ui.text).child(SharedString::from(if command.is_empty() { "…".into() } else { command.clone() })),
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().text_color(ui.success).child("❯"))
+                        .child(div().font_weight(FontWeight::BOLD).child(SharedString::from(typed.clone()))),
+                )
+                .child(div().flex().gap(px(8.)).text_color(ui.muted).child(div().child("runs")).child(div().text_color(ui.text).child(
+                    SharedString::from(match kind {
+                        Kind::Name => cmd_shown.clone(),
+                        Kind::Suffix => format!("{cmd_shown} {typed}"),
+                    }),
+                )))
         });
         let replaces: Vec<String> = self
-            .alias_table()
+            .alias_table(kind)
             .iter()
             .filter(|g| g.plugin_id().is_some() && g.rows.iter().any(|r| r.name == name))
             .map(|g| g.title().to_owned())
@@ -921,7 +1061,17 @@ impl SettingsWindow {
                 div()
                     .flex()
                     .gap(px(12.))
-                    .child(field(ui, "Name", div().font_family(mono.clone()).child(i.name.clone())).w(px(150.)))
+                    .child(
+                        field(
+                            ui,
+                            match kind {
+                                Kind::Name => "Name",
+                                Kind::Suffix => "Extension",
+                            },
+                            div().font_family(mono.clone()).child(i.name.clone()),
+                        )
+                        .w(px(150.)),
+                    )
                     .child(field(ui, "Command", div().font_family(mono.clone()).child(i.command.clone())).flex_1()),
             )
             .child(
@@ -932,6 +1082,13 @@ impl SettingsWindow {
                     .child(field(ui, "Description", i.description.clone()).flex_1()),
             )
             .children(preview)
+            .when(kind == Kind::Suffix, |d| {
+                d.child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(if self.host_is_windows() {
+                    "Only a file name without a folder, for a file that exists; real commands of that name still win."
+                } else {
+                    "zsh runs it for any command word ending in the extension, even before the file exists."
+                }))
+            })
             .children(replaces.into_iter().map(|p| {
                 div()
                     .flex()
@@ -940,7 +1097,7 @@ impl SettingsWindow {
                     .text_size(px(text::SMALL))
                     .text_color(ui.muted)
                     .child(Icon::Info.svg().size(px(14.)).text_color(ui.muted))
-                    .child(SharedString::from(format!("Replaces the {p} plugin's {name}")))
+                    .child(SharedString::from(format!("Replaces the {p} plugin's {}", kind.display(&name))))
             }))
             .children(self.aliases.form_error.clone().map(|e| banner(ui, Tone::Danger, e, Vec::new())));
         let footer = div()
@@ -950,7 +1107,11 @@ impl SettingsWindow {
             .child(button("alias-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_alias_form(true, cx))))
             .child(button(
                 "alias-save",
-                if editing.is_some() { "Save" } else { "Add alias" },
+                match (&editing, kind) {
+                    (Some(_), _) => "Save",
+                    (None, Kind::Name) => "Add alias",
+                    (None, Kind::Suffix) => "Add suffix alias",
+                },
                 ButtonKind::Primary,
                 ui,
                 self.act(cx, |v, cx| v.save_alias(cx)),
@@ -978,17 +1139,26 @@ mod tests {
     fn form_checks() {
         let mut h = HostSettings::default();
         h.aliases.insert("gs".into(), UserAlias::new("git status"));
-        assert_eq!(check_form(&h, None, "gd", "git diff"), Ok(()));
-        assert!(check_form(&h, None, "g d", "x").unwrap_err().starts_with("Name:"));
-        assert!(check_form(&h, None, "gd", "  ").unwrap_err().starts_with("Command:"));
-        assert!(check_form(&h, None, "gs", "x").unwrap_err().contains("already have"));
-        assert_eq!(check_form(&h, Some("gs"), "gs", "git status -s"), Ok(()), "editing keeps its own name");
-        assert!(check_form(&h, Some("gd"), "gs", "x").is_err(), "renaming onto another alias");
+        let n = Kind::Name;
+        assert_eq!(check_form(&h, n, None, "gd", "git diff"), Ok(()));
+        assert!(check_form(&h, n, None, "g d", "x").unwrap_err().starts_with("Name:"));
+        assert!(check_form(&h, n, None, "gd", "  ").unwrap_err().starts_with("Command:"));
+        assert!(check_form(&h, n, None, "gs", "x").unwrap_err().contains("already have"));
+        assert_eq!(check_form(&h, n, Some("gs"), "gs", "git status -s"), Ok(()), "editing keeps its own name");
+        assert!(check_form(&h, n, Some("gd"), "gs", "x").is_err(), "renaming onto another alias");
+
+        let s = Kind::Suffix;
+        h.suffix_aliases.insert("md".into(), UserAlias::new("glow"));
+        assert_eq!(check_form(&h, s, None, "gs", "less"), Ok(()), "suffix aliases have their own names");
+        assert!(check_form(&h, s, None, "tar.gz", "x").unwrap_err().starts_with("Extension:"));
+        assert!(check_form(&h, s, None, "pdf", " ").unwrap_err().starts_with("Command:"));
+        assert!(check_form(&h, s, None, "md", "bat").unwrap_err().contains("already have"));
+        assert_eq!(check_form(&h, s, Some("md"), "md", "bat"), Ok(()));
     }
 
     #[test]
     fn filtering() {
-        let g = Group { source: Source::User { group: "Git".into() }, rows: Vec::new() };
+        let g = Group { kind: Kind::Name, source: Source::User { group: "Git".into() }, rows: Vec::new() };
         let r = Row {
             name: "gs".into(),
             expansion: "git status".into(),

@@ -33,6 +33,9 @@ $global:_goatty_inside = ($env:TERM_PROGRAM -eq 'goatty')
 $global:_goatty_state = [ordered]@{}
 $global:_goatty_prompt = $null
 $global:_goatty_psreadline = $false
+# Suffix aliases (#480): extension (no dot) -> script block, filled by plugins.ps1 and
+# aliases.ps1; the CommandNotFoundAction below runs it for a bare file name that exists.
+$global:_goatty_suffix = @{}
 
 function global:_goatty_ok([string]$name, [string]$detail) {
     $global:_goatty_state[$name] = "ok`t$detail"
@@ -632,11 +635,13 @@ if ($global:_goatty_psreadline -and ($global:_goatty_exp_active -or $global:_goa
 # set HistorySavePath.
 _goatty_hist_sync_init
 
-# --- Command spelling correction (shell.correct_commands, #482) -------------
-# PowerShell has no built-in auto-correct. Share one CommandNotFoundAction
-# hook (also ready for suffix aliases, #480) that caches command names per
-# PATH / loaded-module change, finds the closest match by Damerau-Levenshtein
-# distance, and asks before running it.
+# --- Suffix aliases (#480) and command spelling correction (#482) -----------
+# PowerShell has neither. One CommandNotFoundAction hook does both: a typed
+# bare file name (`README.md`) that exists and whose extension has a suffix
+# alias runs that alias with the file's full path (real commands never get
+# here, so they win); otherwise, with shell.correct_commands, it caches
+# command names per PATH / loaded-module change, finds the closest match by
+# Damerau-Levenshtein distance, and asks before running it.
 if (-not (Test-Path 'Variable:global:_goatty_cnf_delegate')) { $global:_goatty_cnf_delegate = $null }
 if (-not (Test-Path 'Variable:global:_goatty_prev_cnf')) { $global:_goatty_prev_cnf = $null }
 if (-not (Test-Path 'Variable:global:_goatty_correct_path')) { $global:_goatty_correct_path = $null }
@@ -811,6 +816,26 @@ function global:_goatty_correct_find {
     return $bestName
 }
 
+function global:_goatty_suffix_alias {
+    param(
+        [string]$CommandName,
+        [System.Management.Automation.CommandLookupEventArgs]$EventArgs
+    )
+    if ($global:_goatty_suffix.Count -eq 0) { return $false }
+    if ($EventArgs.CommandOrigin -ne [System.Management.Automation.CommandOrigin]::Runspace) { return $false }
+    # Only a bare file name: `.\README.md` and `C:\x\README.md` keep PowerShell's own handling.
+    if ([string]::IsNullOrEmpty($CommandName) -or $CommandName.IndexOfAny([char[]]@('\', '/', ':')) -ge 0) { return $false }
+    $dot = $CommandName.LastIndexOf('.')
+    if ($dot -lt 1 -or $dot -ge $CommandName.Length - 1) { return $false }
+    $handler = $global:_goatty_suffix[$CommandName.Substring($dot + 1)]
+    if ($null -eq $handler) { return $false }
+    if (-not (Test-Path -LiteralPath $CommandName -PathType Leaf)) { return $false }
+    $file = (Resolve-Path -LiteralPath $CommandName).ProviderPath
+    $EventArgs.CommandScriptBlock = { & $handler $file @args }.GetNewClosure()
+    $EventArgs.StopSearch = $true
+    return $true
+}
+
 function global:_goatty_command_not_found {
     param(
         [string]$CommandName,
@@ -822,6 +847,9 @@ function global:_goatty_command_not_found {
         } catch {}
     }
     if ($null -ne $EventArgs.Command -or $null -ne $EventArgs.CommandScriptBlock) { return }
+    try {
+        if (_goatty_suffix_alias $CommandName $EventArgs) { return }
+    } catch {}
     if (-not $global:_goatty_correct) { return }
     if ($global:_goatty_correct_busy) { return }
     if ($EventArgs.CommandOrigin -ne [System.Management.Automation.CommandOrigin]::Runspace) { return }
@@ -872,15 +900,14 @@ $_goatty_is_ours_cnf = ($null -ne $global:_goatty_cnf_delegate) -and [object]::R
 if (-not $_goatty_is_ours_cnf) {
     $global:_goatty_prev_cnf = $_goatty_cur_cnf
 }
-if (_goatty_on 'correct') {
-    $global:_goatty_correct = $true
+$global:_goatty_correct = [bool](_goatty_on 'correct')
+if ($global:_goatty_correct -or $global:_goatty_suffix.Count -gt 0) {
     $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
         param([string]$CommandName, [System.Management.Automation.CommandLookupEventArgs]$EventArgs)
         _goatty_command_not_found $CommandName $EventArgs
     }
     $global:_goatty_cnf_delegate = $ExecutionContext.InvokeCommand.CommandNotFoundAction
 } else {
-    $global:_goatty_correct = $false
     if ($_goatty_is_ours_cnf) {
         $ExecutionContext.InvokeCommand.CommandNotFoundAction = $global:_goatty_prev_cnf
     }

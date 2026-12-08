@@ -11,10 +11,11 @@ Code: `crates/goatty-plugin` (format, trust, bin `goatty-plugin`), `crates/goatt
 | Install programs | `[[package]]` + `[[package.asset]]` (url, sha256, size) | `tools/<pkg>/<version>/`, links in `bin/` (on PATH in goatty shells only) | `binaries` (reason required) |
 | Install shell plugins | `[[package]]` with `source` (a `.zsh` script, with `system_paths`; or a `.ps1`/`.psm1` for PowerShell) | `plugins/<pkg>` → the package; sourced (zsh, a distro copy first), dot-sourced (`.ps1`) or imported (`.psm1`) at the plugin's slot | `binaries` (reason required) |
 | Multi-call programs | `[[package]] applets` (more names for its one `bin`) | `bin/<applet>` → the program (a hard link `<applet>.exe` on Windows), so `xargs` and `find -exec` find them too | `binaries` |
-| Per OS or shell | `os`, `shells` on `[[setting]]`, `[[alias]]`, `[[env]]`, `[[file]]`, `[[command]]`, `[[snippet]]` | only on hosts with that OS and managed shell ([Platforms](#platforms)) | – |
+| Per OS or shell | `os`, `shells` on `[[setting]]`, `[[alias]]`, `[[suffix_alias]]`, `[[env]]`, `[[file]]`, `[[command]]`, `[[snippet]]` | only on hosts with that OS and managed shell ([Platforms](#platforms)) | – |
 | Load order | `zsh.load` / `powershell.load` (`line-editor`, `prompt`, `normal`, `last`), `zsh.after` / `powershell.after` | the plugin's code goes into that slot's file, after the named plugins | – |
 | Settings | `[[setting]]` (bool, choice, integer, string, path, list) | controls on the Plugins page, values in `host.json` | – |
 | Aliases | `[[alias]]` (command, args templates, `when`) | `alias -- name='cmd args…'` (zsh) or `function global:name { … }` (PowerShell), only when the command exists | `aliases` |
+| Suffix aliases | `[[suffix_alias]]` (ext, command, args templates, `when`) | typing `README.md` runs `cmd args… README.md`: `alias -s -- md='cmd args…'` (zsh), an entry in `$_goatty_suffix` (PowerShell), only when the command exists ([Suffix aliases](#suffix-aliases)) | `aliases` |
 | Environment | `[[env]]` (value template, `when`) | `export NAME='value'` (zsh) or `Set-Item -Path 'Env:NAME' -Value 'value'` (PowerShell) in the early init file | `env` |
 | Config files | `[[file]]` (`lines` or `text`, optional `env` pointing at it) | a file in the generation, e.g. bat's `BAT_CONFIG_PATH` | `config-files` |
 | Completions | `zsh.fpath` (directories in the plugin) | `fpath` entries before compinit | – |
@@ -118,6 +119,11 @@ name = "ls"
 command = "eza"                 # a package executable or a required command
 args = ["{args}"]
 when = "replace_ls"
+
+[[suffix_alias]]                # typing README.md runs `bat --paging=always README.md`
+ext = "md"                      # the extension, without the dot
+command = "bat"                 # a package executable or a required command
+args = ["--paging=always"]      # the file name comes after these
 
 [[env]]
 name = "_ZO_EXCLUDE_DIRS"
@@ -268,6 +274,15 @@ Used in alias `args`, `[[env]] value`, `[[file]] lines`/`template`:
 As a whole list item, `{id.arg}`/`{args}` expand to zero or more items. Inside a string they're joined with spaces, each quoted where needed for the host's managed shell (POSIX quoting for zsh, PowerShell's on Windows; for variables holding a command, like `FZF_DEFAULT_COMMAND`). `~` and `~/…` in path settings and list entries become the home directory.
 
 Conditions (`when`): `id` (bool on), `!id`, `id=value`, `id!=value`; checked against the settings at validation. A condition on a setting the host doesn't have (see [Platforms](#platforms)) is false, whichever form it has.
+
+### Suffix aliases
+
+`[[suffix_alias]]` (#480) opens a file by typing its name: with `ext = "md"`, `command = "bat"`, `args = ["--paging=always"]`, typing `README.md` runs `bat --paging=always README.md` (and `README.md more` passes `more` after it). `ext` is what follows the file name's last dot, without it (`gz`, not `tar.gz`): letters, digits and `_ + -`, compared literally in zsh (`md` and `MD` are two entries), case-insensitively in PowerShell. `command` must be one of the plugin's executables or `requires.commands`, as for `[[alias]]`; a plugin that hands files to the desktop lists `xdg-open` (Linux), `open` (macOS) or `Invoke-Item` (Windows, with `os` limits per entry) in `requires.commands`. `args`, `when`, `description`, `os` and `shells` work as on `[[alias]]`; the same `ext` twice for the same condition is an error.
+
+- **zsh** gets zsh's own `alias -s -- md='bat --paging=always'` in the plugin's slot file. zsh applies it to any command word ending in `.md`, whether or not the file exists (that's zsh's rule, not goatty's), and a regular alias of the exact word wins.
+- **PowerShell** has no suffix aliases. The plugin's slot file sets `$global:_goatty_suffix['md'] = { & 'bat' --paging=always @args }`, and `init.ps1`'s `CommandNotFoundAction` (shared with the spelling correction, #482) runs it with the file's full path when a typed command (`CommandOrigin` Runspace, not a script) is a bare file name (no `\`, `/` or `:`) that exists and has an entry. So real commands always win, and `.\README.md` keeps PowerShell's own handling (the default app). The hook is only installed when there's at least one suffix alias or correction is on, and calls a `CommandNotFoundAction` set before it first.
+
+The install plan lists them under the `aliases` permission as `*.md → bat --paging=always <file>`. The user switches single ones off on the Aliases page (`plugins.<id>.disabled_suffix_aliases`, by extension) or with `goattyd alias disable --suffix md`, and their own `suffix_aliases` for the same extension replace the plugin's. Older goatty builds refuse manifests with `[[suffix_alias]]`, so set `compat.goatty` to a release that has it. Over the wire the entries travel on `api::Installed::suffix_aliases`, never inside `manifest` (an older client's `Manifest` denies unknown fields), so an older GUI still reads the catalog of a newer goattyd.
 
 ### Platforms
 

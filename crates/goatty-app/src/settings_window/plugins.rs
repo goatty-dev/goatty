@@ -2732,6 +2732,7 @@ mod tests {
             }],
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
+            suffix_aliases: Vec::new(),
         });
         let mut repair_plan = test_plan("eza");
         repair_plan.replaces = Some("1.0.0".into());
@@ -2823,6 +2824,7 @@ mod tests {
             packages: Vec::new(),
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
+            suffix_aliases: Vec::new(),
         });
         cat.available.push(api::Available {
             id: "eza".into(),

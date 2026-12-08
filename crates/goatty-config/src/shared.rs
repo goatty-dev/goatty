@@ -80,7 +80,7 @@ pub const MAX_PARENTS: usize = 64;
 
 /// Maps whose entries are one value each (an alias is replaced as a whole,
 /// not field by field).
-const ATOMIC_MAPS: &[&str] = &["aliases", "snippets", "expansions"];
+const ATOMIC_MAPS: &[&str] = &["aliases", "suffix_aliases", "snippets", "expansions"];
 
 // ---- Clocks ----------------------------------------------------------------------------
 
@@ -982,7 +982,7 @@ pub fn sparse(settings: &HostSettings) -> Value {
 }
 
 /// A settings document as one value per path. Objects are walked into,
-/// except entries of aliases, snippets and expansions (an alias is one value); lists and
+/// except entries of aliases, suffix aliases, snippets and expansions (an alias is one value); lists and
 /// empty objects are values.
 pub fn flatten(doc: &Value) -> BTreeMap<String, Value> {
     fn walk(v: &Value, path: &mut Vec<String>, out: &mut BTreeMap<String, Value>) {

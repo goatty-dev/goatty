@@ -71,7 +71,8 @@ pub fn import(svc: &crate::HostService, refresh: bool) -> Result<()> {
     let offer = crate::import::offer_aliases(h, &svc.settings().value);
     println!("aliases goatty doesn't have yet ({}; not imported: copy them under Settings → Aliases, or goattyd alias add)", offer.len());
     for a in offer {
-        println!("  {}={}{}", a.name, a.value, if a.own { "" } else { "  (from a framework or plugin)" });
+        let name = if a.kind == crate::import::AliasKind::Suffix { format!("*.{}", a.name) } else { a.name.clone() };
+        println!("  {name}={}{}", a.value, if a.own { "" } else { "  (from a framework or plugin)" });
     }
     if !h.stderr.is_empty() {
         println!("stderr");
