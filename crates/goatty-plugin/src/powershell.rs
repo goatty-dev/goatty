@@ -433,14 +433,26 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
         .map(|(p, src)| (format!("(Join-Path {} {})", ctx.packages, quote(&format!("{}/{src}", p.id))), src.ends_with(".psm1")))
         .collect();
     let mut body = Vec::new();
+    let mut aliases = Vec::new();
     for a in m.aliases.iter().filter(|a| applies(&a.when, values)) {
-        let expanded = expand_list_in(q, &a.args, m, values);
-        for line in render_alias_fn(&a.name, &a.command, &expanded).lines() {
-            body.push(line.to_owned());
-        }
+        aliases.push((a.command.as_str(), render_alias_fn(&a.name, &a.command, &expand_list_in(q, &a.args, m, values))));
     }
     for a in m.suffix_aliases.iter().filter(|a| applies(&a.when, values)) {
-        body.push(render_suffix_fn(&a.ext, &a.command, &expand_list_in(q, &a.args, m, values)));
+        aliases.push((a.command.as_str(), render_suffix_fn(&a.ext, &a.command, &expand_list_in(q, &a.args, m, values))));
+    }
+    // Aliases that run an optional command (`requires.optional`) are only
+    // defined when that command is there; the rest of the plugin doesn't
+    // wait for it. One Get-Command for each run of aliases with the same command.
+    for (guard, codes) in crate::alias::guarded_runs(m, &aliases) {
+        let lines = codes.iter().flat_map(|c| c.lines());
+        match guard {
+            Some(command) => {
+                body.push(format!("if (Get-Command -Name {} -ErrorAction SilentlyContinue) {{", quote(command)));
+                body.extend(lines.map(|l| format!("  {l}")));
+                body.push("}".into());
+            }
+            None => body.extend(lines.map(str::to_owned)),
+        }
     }
     if let Some(init) = m.powershell.init.as_ref().filter(|_| applies(&m.powershell.when, values)) {
         let pairs: Vec<String> = m
@@ -594,6 +606,24 @@ mod tests {
         let m = parse(&text, None).unwrap();
         let r = render(&m, &resolve(&m, &BTreeMap::new()).0, &ctx());
         assert!(r.main.contains("  $global:_goatty_suffix['md'] = { & 'eza' @args }\n"), "{}", r.main);
+    }
+
+    #[test]
+    fn optional_commands_guard_only_their_aliases() {
+        let text = EXAMPLE.replace(
+            "[permissions]",
+            "[compat]\nshells = [\"zsh\", \"powershell\"]\n\n[requires]\noptional = [\"bat\"]\n\n[[suffix_alias]]\next = \"md\"\ncommand = \"bat\"\n\n[permissions]",
+        );
+        let m = parse(&text, None).unwrap();
+        let r = render(&m, &resolve(&m, &BTreeMap::new()).0, &ctx());
+        assert!(!r.main.contains("Get-Command -Name 'bat' -ErrorAction SilentlyContinue) -and"), "{}", r.main);
+        assert!(
+            r.main.contains(
+                "  if (Get-Command -Name 'bat' -ErrorAction SilentlyContinue) {\n    $global:_goatty_suffix['md'] = { & 'bat' @args }\n  }\n"
+            ),
+            "{}",
+            r.main
+        );
     }
 
     #[test]

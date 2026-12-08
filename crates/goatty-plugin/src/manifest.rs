@@ -133,6 +133,14 @@ pub struct Requires {
     /// install them), e.g. `docker`. The integration is skipped without them.
     #[serde(default)]
     pub commands: Vec<String>,
+    /// Commands the plugin uses when they're there (#32): only the aliases
+    /// and suffix aliases that run one are skipped without it, the rest of
+    /// the plugin stays on. For a plugin that hands files to `xdg-open` on
+    /// Linux and `open` on macOS, or uses `bat` only for some entries.
+    /// [`Manifest::for_platform`] keeps only the ones its items still use.
+    /// Never serialized: older clients' `Requires` denies unknown fields.
+    #[serde(default, skip_serializing)]
+    pub optional: Vec<String>,
     /// Other plugins that must be installed first.
     #[serde(default)]
     pub plugins: Vec<String>,
@@ -817,7 +825,27 @@ impl Manifest {
         for pk in &mut m.packages {
             pk.completions = Completions::Command(pk.completions.for_shell(p.shell).unwrap_or_default());
         }
+        let used: BTreeSet<String> = m.optional_users().map(str::to_owned).collect();
+        m.requires.optional.retain(|c| used.contains(c));
         m
+    }
+
+    /// Whether `command` is one the plugin uses only when it's there
+    /// (`requires.optional`).
+    pub fn is_optional(&self, command: &str) -> bool {
+        self.requires.optional.iter().any(|c| c == command)
+    }
+
+    /// The first words of what the plugin runs: aliases, suffix aliases,
+    /// palette commands, snippets and their suggestion sources.
+    fn optional_users(&self) -> impl Iterator<Item = &str> {
+        self.aliases
+            .iter()
+            .map(|a| a.command.as_str())
+            .chain(self.suffix_aliases.iter().map(|a| a.command.as_str()))
+            .chain(self.commands.iter().filter_map(|c| c.run.first().map(String::as_str)))
+            .chain(self.commands.iter().flat_map(|c| c.inputs.iter()).filter_map(|i| i.source.as_ref()?.run.first().map(String::as_str)))
+            .chain(self.snippets.iter().flat_map(|s| s.inputs.iter()).filter_map(|i| i.source.as_ref()?.run.first().map(String::as_str)))
     }
 }
 
@@ -1069,6 +1097,13 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
             err("requires.commands".into(), format!("{c:?} is not a command name"));
         }
     }
+    for c in &m.requires.optional {
+        if !is_plain(c) {
+            err("requires.optional".into(), format!("{c:?} is not a command name"));
+        } else if m.requires.commands.contains(c) || m.executables().any(|e| e == c) {
+            err("requires.optional".into(), format!("{c:?} is already required or installed by the plugin"));
+        }
+    }
     for p in &m.requires.plugins {
         if !is_id(p) || *p == m.id {
             err("requires.plugins".into(), format!("{p:?} is not another plugin's id"));
@@ -1212,6 +1247,7 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
         .map(String::as_str)
         .chain(m.packages.iter().flat_map(|p| p.bin.iter().map(|b| bin_name(b))))
         .chain(m.requires.commands.iter().map(String::as_str))
+        .chain(m.requires.optional.iter().map(String::as_str))
         .collect();
     let scope = |at: &str, os: &[String], shells: &[String], out: &mut Vec<Problem>| {
         for (field, message) in scope_problems(m, os, shells) {
@@ -1237,7 +1273,7 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
         if !commands.contains(a.command.as_str()) {
             out.push(Problem {
                 path: format!("{at}.command"),
-                message: format!("{:?} is neither a package executable nor in requires.commands", a.command),
+                message: format!("{:?} is neither a package executable nor in requires.commands or requires.optional", a.command),
             });
         }
         for t in &a.args {
@@ -1261,7 +1297,7 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
         if !commands.contains(a.command.as_str()) {
             out.push(Problem {
                 path: format!("{at}.command"),
-                message: format!("{:?} is neither a package executable nor in requires.commands", a.command),
+                message: format!("{:?} is neither a package executable nor in requires.commands or requires.optional", a.command),
             });
         }
         for t in &a.args {
@@ -1620,6 +1656,27 @@ binaries = "eza is a program: goatty downloads it from its GitHub releases."
         let linux = m.for_platform(&Platform { os: "linux".into(), shell: "zsh" });
         assert_eq!(linux.suffix_aliases.len(), 1);
         assert!(linux.suffix_aliases[0].args.is_empty() && linux.suffix_aliases[0].os.is_empty());
+    }
+
+    #[test]
+    fn optional_commands_are_checked_and_kept_where_used() {
+        let with = |entries: &str| EXAMPLE.replace("[permissions]", &format!("{entries}\n[permissions]"));
+        let text = with(
+            "[requires]\noptional = [\"xdg-open\", \"open\"]\n\
+             [[suffix_alias]]\next = \"png\"\ncommand = \"xdg-open\"\nos = [\"linux\"]\n\
+             [[suffix_alias]]\next = \"png\"\ncommand = \"open\"\nos = [\"macos\"]\n",
+        );
+        let m = parse(&text, None).unwrap();
+        assert!(m.is_optional("open") && !m.is_optional("eza"));
+        let linux = m.for_platform(&Platform { os: "linux".into(), shell: "zsh" });
+        assert_eq!(linux.requires.optional, ["xdg-open"], "only what the host's items use");
+        assert!(!serde_json::to_string(&m).unwrap().contains("optional"), "never sent inside the manifest");
+
+        let p = problems(&with("[requires]\ncommands = [\"git\"]\noptional = [\"git\", \"eza\", \"a b\"]\n"));
+        let has = |s: &str| p.iter().any(|x| x.contains(s));
+        assert!(has("requires.optional: \"git\" is already required"), "{p:?}");
+        assert!(has("requires.optional: \"eza\" is already required or installed"), "{p:?}");
+        assert!(has("requires.optional: \"a b\" is not a command name"), "{p:?}");
     }
 
     #[test]

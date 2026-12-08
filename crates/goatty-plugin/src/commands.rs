@@ -1169,7 +1169,7 @@ pub(crate) fn check(m: &Manifest, programs: &BTreeSet<&str>) -> Vec<Problem> {
             Some(_) if !c.keys.is_empty() => err(format!("{at}.run"), "run and keys: a command does one of them".into()),
             None => err(format!("{at}.run"), "empty (or send keys instead)".into()),
             Some(p) if !programs.contains(p.as_str()) => {
-                err(format!("{at}.run"), format!("{p:?} is neither a package executable nor in requires.commands"))
+                err(format!("{at}.run"), format!("{p:?} is neither a package executable nor in requires.commands or requires.optional"))
             }
             Some(_) => {}
         }

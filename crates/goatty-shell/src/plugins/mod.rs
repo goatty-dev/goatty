@@ -1324,6 +1324,10 @@ fn required_commands(m: &Manifest, on_path: &dyn Fn(&str) -> Option<PathBuf>) ->
             Some(p) => format!("{cmd}: found at {}", p.display()),
             None => format!("{cmd}: not installed here (goatty doesn't install it); the integration stays off until it is"),
         })
+        .chain(m.requires.optional.iter().map(|cmd| match on_path(cmd) {
+            Some(p) => format!("{cmd} (optional): found at {}", p.display()),
+            None => format!("{cmd} (optional): not installed here; the aliases that use it stay off until it is"),
+        }))
         .collect()
 }
 
