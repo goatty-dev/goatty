@@ -244,6 +244,8 @@ pub const INDEX: &[Entry] = &[
     e(Page::Expansions, "My expansions", "My expansions", "expansion abbreviation abbr shortcut gc git cursor").keys(&["expansions"]),
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),
     e(Page::Shell, "Program", "Shell", "program zsh bash fish powershell pwsh cmd login shell").keys(&["shell.program"]),
+    e(Page::Shell, "Program", "Editor", "editor visual nano micro vim nvim neovim helix emacs vscode code zed sublime notepad git commit")
+        .keys(&["shell.editor"]),
     e(Page::Shell, "Your dotfiles", "Dotfiles", "zshrc bashrc dotfiles import oh-my-zsh existing config").unix(),
     e(Page::Shell, "Your profile", "Shell profile", "profile powershell pwsh dotfiles import existing config").windows(),
     e(
@@ -521,6 +523,7 @@ mod tests {
         assert!(labels("starship").contains(&"Use my own starship.toml"));
         assert!(labels("gui font").contains(&"Interface font"));
         assert!(labels("typo").contains(&"Suggest a fix for mistyped commands"));
+        assert!(labels("nano").contains(&"Editor"));
         assert!(labels("zzzz").is_empty());
     }
 

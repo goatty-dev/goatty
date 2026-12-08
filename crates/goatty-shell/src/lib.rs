@@ -41,6 +41,7 @@ pub mod cmd;
 pub mod completions;
 pub mod dirs;
 pub mod doctor;
+pub mod editors;
 pub mod everywhere;
 pub mod expansion_cmd;
 pub mod expansions;

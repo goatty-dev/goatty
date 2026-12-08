@@ -225,6 +225,8 @@ fn render_settings(cfg: &ZshConfig<'_>) -> String {
     let imp = &s.shell.import;
     scalar("_goatty_import", flag(imp.enabled));
     scalar("_goatty_import_file", &d.import_file().to_string_lossy());
+    // shell.editor (#479): .zshrc exports it after the import, before ~/.zshrc and the additions.
+    scalar("_goatty_editor", s.shell.editor.as_deref().unwrap_or_default());
     scalar("_goatty_hist_size", &s.history.size.to_string());
     scalar("_goatty_prompt_two_line", flag(s.prompt.two_line));
     scalar("_goatty_prompt_transient", flag(s.prompt.transient));
@@ -328,6 +330,12 @@ mod tests {
             nerd_font: false,
         });
         assert!(with_correct.contains("_goatty_features=(integration expansions correct)"), "{with_correct}");
+        assert!(with_correct.contains("_goatty_editor=''"), "the environment's editor by default: {with_correct}");
+
+        // shell.editor (#479).
+        s.shell.editor = Some("code --wait".into());
+        let with_editor = render_settings(&ZshConfig { settings: &s, dirs: &dirs, daemon_exe: None, plugins: &[], nerd_font: false });
+        assert!(with_editor.contains("_goatty_editor='code --wait'"), "{with_editor}");
     }
 
     #[test]

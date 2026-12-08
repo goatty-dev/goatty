@@ -315,6 +315,13 @@ if (( _goatty_import )); then
   _goatty_path_marks+=("imported"$'\t'"$PATH")
 fi
 
+# --- Editor (shell.editor, #479) ---------------------------------------------
+# The editor picked in goatty's settings wins over the environment and the
+# import; your .zshrc and additions (below) can still change it.
+if [[ -n $_goatty_editor ]]; then
+  builtin export EDITOR=$_goatty_editor VISUAL=$_goatty_editor
+fi
+
 # --- Options ----------------------------------------------------------------
 setopt auto_cd auto_pushd pushd_ignore_dups pushd_silent
 setopt interactive_comments no_beep

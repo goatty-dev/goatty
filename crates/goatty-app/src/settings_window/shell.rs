@@ -1,6 +1,7 @@
 //! The host's shell pages: Shell and History (Prompt is in `prompt.rs`).
 
 use goatty_config::HostSettings;
+use goatty_shell::editors::{Editor, Known};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 use super::kit::{self, group, opt, row, section};
@@ -12,7 +13,98 @@ use crate::ui::style::Ui;
 /// The built-in plugins the Shell page used to switch, now on Plugins.
 const BUILTIN_TOOLS: &[&str] = &["autosuggestions", "syntax-highlighting", "fzf", "fzf-tab", "starship"];
 
+/// The editors the host has, for the Editor dropdown (`shell.editor`, #479).
+#[derive(Default)]
+pub(super) struct EditorsState {
+    /// `None`: not asked yet, or the host can't say (an older goattyd):
+    /// every editor is offered.
+    list: Option<Vec<Editor>>,
+    loading: bool,
+    /// "Other…" was picked: the command line field shows before anything is typed.
+    custom: bool,
+}
+
+impl EditorsState {
+    /// Whether the host has `command`; `None` when it isn't known.
+    fn installed(&self, command: &str) -> Option<bool> {
+        self.list.as_ref().map(|l| l.iter().any(|e| e.command == command && e.path.is_some()))
+    }
+}
+
 impl SettingsWindow {
+    /// Ask the host which editors it has.
+    pub(super) fn load_editors(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(link) = self.link.clone() else { return };
+        if self.editors.loading {
+            return;
+        }
+        self.editors.loading = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { link.editors() }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.editors.loading = false;
+                match result {
+                    Ok(list) => v.editors.list = Some(list),
+                    // An older goattyd doesn't know: offer them all.
+                    Err(e) => log::debug!("the host's editors: {e:#}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The Shell page's Editor row (and the command line for "Other…").
+    fn editor_rows(&self, ui: Ui, h: &HostSettings, windows: bool, off: bool, shell_name: &str, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let current = h.shell.editor.clone();
+        let choice: String = match current.as_deref() {
+            _ if self.editors.custom => "custom".into(),
+            None => "env".into(),
+            Some(c) => Known::of(c).map_or_else(|| "custom".into(), |k| k.command.into()),
+        };
+        let mut opts = vec![opt("env".to_string(), "From my environment").desc("EDITOR and VISUAL as your environment sets them")];
+        for k in Known::offered(windows) {
+            let o = opt(k.command.to_string(), k.name);
+            opts.push(match self.editors.installed(k.command) {
+                Some(false) => o.desc("Not installed").disabled(true),
+                _ => o.desc(k.command),
+            });
+        }
+        opts.push(opt("custom".to_string(), "Other…").desc("A command line you type"));
+        let this = cx.entity().downgrade();
+        let select = self.select("editor", "Editor", opts, &choice, cx, move |c: String, _, cx| {
+            let _ = this.update(cx, |v, cx| {
+                v.editors.custom = c == "custom";
+                if c == "custom" {
+                    cx.notify();
+                    return;
+                }
+                v.edit_host(cx, |h| h.shell.editor = (c != "env").then_some(c));
+            });
+        });
+        let mut rows = vec![
+            row(ui, "Editor")
+                .desc(if off {
+                    format!("Only with goatty's managed {shell_name}")
+                } else {
+                    "What git, crontab -e and editing the command line open (EDITOR, VISUAL)".to_string()
+                })
+                .disabled(off)
+                .control(select)
+                .into_any_element(),
+        ];
+        if choice == "custom" {
+            rows.push(
+                row(ui, "Editor command")
+                    .desc("A program and its arguments; GUI editors need their wait flag. Enter saves")
+                    .disabled(off)
+                    .below(self.editor_command.clone())
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     /// Problems loading the host's settings, shown on top of its pages.
     /// `None` in the second place: nothing to edit (yet).
     pub(super) fn host_status(&self, ui: Ui) -> (Vec<AnyElement>, Option<HostSettings>) {
@@ -117,6 +209,7 @@ impl SettingsWindow {
                     opt("custom", "Other…").desc("A program you name"),
                 ]
             };
+            let off = !(managed && supported);
             let program_section = section(ui, "Program")
                 .child(row(ui, "Shell").control(self.select(
                     "program",
@@ -153,8 +246,8 @@ impl SettingsWindow {
                         .desc("A path or a name on PATH. Enter saves")
                         .below(self.shell_path.clone())
                         .into_any_element()
-                });
-            let off = !(managed && supported);
+                })
+                .children(self.editor_rows(ui, h, windows, off, shell_name, cx));
             let imp = &h.shell.import;
             let mut used = Vec::new();
             if imp.enabled {

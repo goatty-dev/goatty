@@ -619,6 +619,10 @@ pub struct SettingsWindow {
     shell_path: Entity<TextInput>,
     /// The Shell page's "Programs to start again" (restore.programs).
     restore_programs: Entity<TextInput>,
+    /// The Shell page's command line for "Other…" editors (shell.editor).
+    editor_command: Entity<TextInput>,
+    /// The editors the host has, for the Shell page's Editor dropdown.
+    editors: shell::EditorsState,
     /// The PATH page's "Add a folder" field (shell.path).
     path_entry: Entity<TextInput>,
     file_opener: Entity<TextInput>,
@@ -714,6 +718,7 @@ impl SettingsWindow {
         let initial_windows = current_host_is_windows(cx);
         let shell_path = cx.new(|cx| TextInput::new(shell_path_placeholder(initial_windows), "", cx).label("Shell program"));
         let restore_programs = cx.new(|cx| TextInput::new("lazygit, htop", "", cx).label("Programs to start again"));
+        let editor_command = cx.new(|cx| TextInput::new("code --wait", "", cx).label("Editor command"));
         let path_entry = cx.new(|cx| TextInput::new(path_entry_placeholder(initial_windows), "", cx).label("Folder to add to PATH"));
         let picker = cx.new(|cx| ColorPicker::new(cx.global::<AppSettings>().colors.get(ColorSlot::Background), cx));
         let theme_name = cx.new(|cx| TextInput::new("Name for a new theme", "", cx).label("Theme name"));
@@ -809,6 +814,12 @@ impl SettingsWindow {
                     this.edit_host(cx, |h| h.shell.program = (!text.is_empty()).then_some(text));
                 }
             }),
+            cx.subscribe(&editor_command, |this, _, ev: &TextInputEvent, cx| {
+                if let TextInputEvent::Submitted(text) = ev {
+                    let text = text.trim().to_string();
+                    this.edit_host(cx, |h| h.shell.editor = (!text.is_empty()).then_some(text));
+                }
+            }),
             cx.subscribe(&restore_programs, |this, _, ev: &TextInputEvent, cx| {
                 if let TextInputEvent::Submitted(text) = ev {
                     let programs = shell::parse_programs(text);
@@ -851,6 +862,8 @@ impl SettingsWindow {
             ui_font_filter,
             shell_path,
             restore_programs,
+            editor_command,
+            editors: shell::EditorsState::default(),
             path_entry,
             file_opener,
             remote_file_opener,
@@ -978,6 +991,7 @@ impl SettingsWindow {
         self.dotfiles.reset();
         self.everywhere.reset();
         self.agent_hooks.reset();
+        self.editors = shell::EditorsState::default();
         self.load_host(cx);
         self.load_plugins(false, cx);
         match self.page {
@@ -988,6 +1002,7 @@ impl SettingsWindow {
             Page::Shell => {
                 self.load_everywhere(cx);
                 self.load_agent_hooks(cx);
+                self.load_editors(cx);
             }
             _ => {}
         }
@@ -1036,6 +1051,7 @@ impl SettingsWindow {
             Page::Shell => {
                 self.load_everywhere(cx);
                 self.load_agent_hooks(cx);
+                self.load_editors(cx);
             }
             _ => {}
         }

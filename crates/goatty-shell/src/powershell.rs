@@ -163,6 +163,8 @@ fn render_settings(cfg: &PowerShellConfig<'_>) -> String {
     scalar(&mut out, "_goatty_import_file", &d.import_file_for(true).to_string_lossy());
     let skip_vars: Vec<String> = s.shell.import.skip_vars.iter().map(|v| ps::quote(v)).collect();
     out.push_str(&format!("$global:_goatty_import_skip_vars = @({})\n", skip_vars.join(", ")));
+    // shell.editor (#479): init.ps1 sets $env:EDITOR/$env:VISUAL after the import, before the profiles.
+    scalar(&mut out, "_goatty_editor", s.shell.editor.as_deref().unwrap_or_default());
     out.push_str(&format!("$global:_goatty_hist_size = {}\n", s.history.size));
     flag(&mut out, "_goatty_hist_no_dups", s.history.ignore_duplicates);
     flag(&mut out, "_goatty_hist_ignore_space", s.history.ignore_space);
@@ -257,6 +259,12 @@ mod tests {
             plugins: &[],
         });
         assert!(with_correct.contains("$global:_goatty_features = @('integration', 'expansions', 'correct')"), "{with_correct}");
+        assert!(default_out.contains("$global:_goatty_editor = ''"), "{default_out}");
+
+        // shell.editor (#479).
+        s.shell.editor = Some("notepad++ -multiInst".into());
+        let with_editor = render_settings(&PowerShellConfig { settings: &s, dirs: &dirs, daemon_exe: None, plugins: &[] });
+        assert!(with_editor.contains("$global:_goatty_editor = 'notepad++ -multiInst'"), "{with_editor}");
     }
 
     #[test]
