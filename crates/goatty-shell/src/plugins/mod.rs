@@ -1145,6 +1145,7 @@ impl Plugins<'_> {
                 packages: package_status(&m),
                 unavailable_commands: unavailable_of(&m),
                 command_open_in: Installed::command_open_in_map(&m),
+                suffix_aliases: m.suffix_aliases.clone(),
                 builtin: true,
                 manifest: for_clients(m),
                 update: None,
@@ -1177,6 +1178,7 @@ impl Plugins<'_> {
                 packages: package_status(&m),
                 unavailable_commands: unavailable_of(&m),
                 command_open_in: Installed::command_open_in_map(&m),
+                suffix_aliases: m.suffix_aliases.clone(),
                 builtin: false,
                 manifest: for_clients(m),
                 update,
@@ -1268,8 +1270,8 @@ pub fn missing_plugin_issue(issue: &str) -> Option<&str> {
     msg.starts_with("not installed on this host").then_some(id)
 }
 
-/// A plugin's aliases and variables as the plan shows them, with the
-/// current settings.
+/// A plugin's aliases (suffix aliases as `*.md → bat <file>`) and
+/// variables as the plan shows them, with the current settings.
 fn shell_additions(m: &Manifest, settings: &HostSettings) -> (Vec<String>, Vec<String>) {
     let stored = settings.plugins.get(&m.id).map(|c| c.settings.clone()).unwrap_or_default();
     let (values, _) = schema::resolve(m, &stored);
@@ -1285,6 +1287,15 @@ fn shell_additions(m: &Manifest, settings: &HostSettings) -> (Vec<String>, Vec<S
             }
             s
         })
+        .chain(m.suffix_aliases.iter().map(|a| {
+            let mut s = format!("*.{} → {} <file>", a.ext, goatty_plugin::alias::suffix_expansion(m, a, &values));
+            if let Some(w) = &a.when {
+                let on = manifest::applies(&a.when, &values);
+                let when = goatty_plugin::alias::describe(m, w);
+                s.push_str(&format!("  (while {when}: {})", if on { "on now" } else { "off now" }));
+            }
+            s
+        }))
         .collect();
     let env = m
         .env
@@ -1434,6 +1445,9 @@ pub fn active(dirs: &Dirs, settings: &HostSettings) -> (Vec<Active>, Vec<String>
         // Aliases the user switched off stay out of the shell (#88).
         if let Some(off) = config.map(|c| &c.disabled_aliases).filter(|d| !d.is_empty()) {
             m.aliases.retain(|a| !off.contains(&a.name));
+        }
+        if let Some(off) = config.map(|c| &c.disabled_suffix_aliases).filter(|d| !d.is_empty()) {
+            m.suffix_aliases.retain(|a| !off.contains(&a.ext));
         }
         values
     };

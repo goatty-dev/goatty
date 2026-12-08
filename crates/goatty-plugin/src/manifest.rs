@@ -64,6 +64,11 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(default, rename = "alias")]
     pub aliases: Vec<Alias>,
+    /// Run a file by typing its name (#480): zsh's `alias -s`. Never
+    /// serialized: older clients' `Manifest` denies unknown fields, so wire
+    /// replies carry these on `api::Installed::suffix_aliases` instead.
+    #[serde(default, rename = "suffix_alias", skip_serializing)]
+    pub suffix_aliases: Vec<SuffixAlias>,
     #[serde(default)]
     pub env: Vec<EnvVar>,
     #[serde(default, rename = "file")]
@@ -466,6 +471,33 @@ pub struct Alias {
     pub shells: Vec<String>,
 }
 
+/// `alias -s ext='command args…'` (#480): typing a file's name that ends in
+/// `.ext` runs `command args… <file>`. Defined only when `command` is
+/// installed, like [`Alias`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuffixAlias {
+    /// The file extension, without the dot: `md`.
+    pub ext: String,
+    /// One of the plugin's package executables or required commands.
+    pub command: String,
+    /// Templates (see [`crate::template`]); the file name comes after them.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Condition on settings (see [`Condition`]).
+    #[serde(default)]
+    pub when: Option<String>,
+    /// Shown in the install plan and the settings window.
+    #[serde(default)]
+    pub description: String,
+    /// Only on these OSes; empty: everywhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub os: Vec<String>,
+    /// Only with these managed shells; empty: every shell the plugin supports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shells: Vec<String>,
+}
+
 /// An exported environment variable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -775,6 +807,7 @@ impl Manifest {
             kept
         };
         m.aliases.retain_mut(|a| keep(&mut a.os, &mut a.shells, &a.when));
+        m.suffix_aliases.retain_mut(|a| keep(&mut a.os, &mut a.shells, &a.when));
         m.env.retain_mut(|e| keep(&mut e.os, &mut e.shells, &e.when));
         m.files.retain_mut(|f| keep(&mut f.os, &mut f.shells, &f.when));
         m.commands.retain_mut(|c| keep(&mut c.os, &mut c.shells, &c.when));
@@ -917,6 +950,12 @@ fn is_alias_name(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
         && !s.starts_with('-')
         && !s.starts_with('.')
+}
+
+/// Suffix alias extensions: what follows a file name's last `.`, without
+/// it (`goatty_config::is_suffix_name`, which this crate can't depend on).
+pub fn is_suffix_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b)) && !s.starts_with('-')
 }
 
 pub fn is_env_name(s: &str) -> bool {
@@ -1194,6 +1233,30 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
         }
         if !alias_names.insert((&a.name, &a.when, &a.os, &a.shells)) {
             out.push(Problem { path: format!("{at}.name"), message: format!("{:?} is defined twice for the same condition", a.name) });
+        }
+        if !commands.contains(a.command.as_str()) {
+            out.push(Problem {
+                path: format!("{at}.command"),
+                message: format!("{:?} is neither a package executable nor in requires.commands", a.command),
+            });
+        }
+        for t in &a.args {
+            if let Err(e) = crate::template::check_item(t, m) {
+                out.push(Problem { path: format!("{at}.args"), message: e });
+            }
+        }
+        cond(format!("{at}.when"), &a.when, &mut out);
+        scope(&at, &a.os, &a.shells, &mut out);
+    }
+    let mut suffixes = BTreeSet::new();
+    for (i, a) in m.suffix_aliases.iter().enumerate() {
+        let at = format!("suffix_alias[{i}]");
+        if !is_suffix_name(&a.ext) {
+            let hint = if a.ext.contains('.') { " (without the dot, only the part after the last one)" } else { "" };
+            out.push(Problem { path: format!("{at}.ext"), message: format!("{:?} is not a file extension{hint}", a.ext) });
+        }
+        if !suffixes.insert((&a.ext, &a.when, &a.os, &a.shells)) {
+            out.push(Problem { path: format!("{at}.ext"), message: format!("{:?} is defined twice for the same condition", a.ext) });
         }
         if !commands.contains(a.command.as_str()) {
             out.push(Problem {
@@ -1525,6 +1588,38 @@ binaries = "eza is a program: goatty downloads it from its GitHub releases."
     fn alias_commands_must_be_provided() {
         let p = problems(&EXAMPLE.replace("command = \"eza\"", "command = \"rm\""));
         assert!(p[0].contains("neither a package executable"), "{p:?}");
+    }
+
+    #[test]
+    fn suffix_aliases_are_checked_and_limited_like_aliases() {
+        let with = |entries: &str| EXAMPLE.replace("[permissions]", &format!("{entries}\n[permissions]"));
+        let m =
+            parse(&with("[[suffix_alias]]\next = \"md\"\ncommand = \"eza\"\nargs = [\"{args}\"]\nwhen = \"replace_ls\"\n"), None).unwrap();
+        assert_eq!(m.suffix_aliases[0].ext, "md");
+        assert!(crate::permissions::derived(&m).contains(&crate::permissions::Permission::Aliases));
+        assert!(!serde_json::to_string(&m).unwrap().contains("suffix_alias"), "never sent inside the manifest");
+
+        let p = problems(&with(
+            "[[suffix_alias]]\next = \".md\"\ncommand = \"eza\"\n\
+             [[suffix_alias]]\next = \"txt\"\ncommand = \"rm\"\n\
+             [[suffix_alias]]\next = \"log\"\ncommand = \"eza\"\nwhen = \"icons\"\n\
+             [[suffix_alias]]\next = \"pdf\"\ncommand = \"eza\"\n[[suffix_alias]]\next = \"pdf\"\ncommand = \"eza\"\n",
+        ));
+        let has = |s: &str| p.iter().any(|x| x.contains(s));
+        assert!(has("suffix_alias[0].ext: \".md\" is not a file extension (without the dot"), "{p:?}");
+        assert!(has("suffix_alias[1].command: \"rm\" is neither"), "{p:?}");
+        assert!(has("suffix_alias[2].when: icons is not a bool"), "{p:?}");
+        assert!(has("suffix_alias[4].ext: \"pdf\" is defined twice"), "{p:?}");
+
+        // `os` limits apply per host.
+        let m = parse(
+            &with("[[suffix_alias]]\next = \"md\"\ncommand = \"eza\"\nos = [\"linux\"]\n[[suffix_alias]]\next = \"md\"\ncommand = \"eza\"\nos = [\"macos\"]\nargs = [\"-l\"]\n"),
+            None,
+        )
+        .unwrap();
+        let linux = m.for_platform(&Platform { os: "linux".into(), shell: "zsh" });
+        assert_eq!(linux.suffix_aliases.len(), 1);
+        assert!(linux.suffix_aliases[0].args.is_empty() && linux.suffix_aliases[0].os.is_empty());
     }
 
     #[test]

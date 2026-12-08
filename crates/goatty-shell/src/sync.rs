@@ -563,6 +563,7 @@ mod tests {
             packages: Vec::new(),
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
+            suffix_aliases: Vec::new(),
         }
     }
 

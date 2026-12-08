@@ -1,9 +1,10 @@
 //! A plugin's aliases as the user sees them (#88): the name, what it runs
 //! with the current settings, and whether the condition it depends on
 //! holds. The settings window's Aliases page, `goattyd alias list` and the
-//! install plan show these.
+//! install plan show these. Suffix aliases (#480) show the same way, with
+//! the extension as their name.
 
-use crate::manifest::{Alias, Condition, Manifest, SettingKind, applies};
+use crate::manifest::{Alias, Condition, Manifest, SettingKind, SuffixAlias, applies};
 use crate::schema::Values;
 use crate::template::expand_list;
 use crate::zsh::word;
@@ -25,7 +26,17 @@ pub struct AliasView {
 /// each quoted only where the shell needs it (the alias's value in
 /// `plugins.zsh`).
 pub fn expansion(m: &Manifest, a: &Alias, values: &Values) -> String {
-    std::iter::once(word(&a.command)).chain(expand_list(&a.args, m, values).iter().map(|w| word(w))).collect::<Vec<_>>().join(" ")
+    command_line(m, &a.command, &a.args, values)
+}
+
+/// What suffix alias `a` runs with `values`, before the file name (the
+/// value of `alias -s`).
+pub fn suffix_expansion(m: &Manifest, a: &SuffixAlias, values: &Values) -> String {
+    command_line(m, &a.command, &a.args, values)
+}
+
+fn command_line(m: &Manifest, command: &str, args: &[String], values: &Values) -> String {
+    std::iter::once(word(command)).chain(expand_list(args, m, values).iter().map(|w| word(w))).collect::<Vec<_>>().join(" ")
 }
 
 /// One row per alias name, in manifest order. A name defined for several
@@ -42,6 +53,29 @@ pub fn views(m: &Manifest, values: &Values) -> Vec<AliasView> {
             on,
         };
         match out.iter_mut().find(|v| v.name == a.name) {
+            Some(existing) if on && !existing.on => *existing = view,
+            Some(_) => {}
+            None => out.push(view),
+        }
+    }
+    out
+}
+
+/// One row per extension of `suffix` (a plugin's suffix aliases, from its
+/// manifest or `api::Installed::suffix_aliases`), like [`views`]: `name`
+/// is the extension.
+pub fn suffix_views(m: &Manifest, suffix: &[SuffixAlias], values: &Values) -> Vec<AliasView> {
+    let mut out: Vec<AliasView> = Vec::new();
+    for a in suffix {
+        let on = applies(&a.when, values);
+        let view = AliasView {
+            name: a.ext.clone(),
+            expansion: suffix_expansion(m, a, values),
+            description: a.description.clone(),
+            condition: a.when.as_deref().map(|w| describe(m, w)),
+            on,
+        };
+        match out.iter_mut().find(|v| v.name == a.ext) {
             Some(existing) if on && !existing.on => *existing = view,
             Some(_) => {}
             None => out.push(view),
@@ -114,6 +148,12 @@ name = "dm"
 command = "demo"
 args = ["--x"]
 when = "mode=b"
+[[suffix_alias]]
+ext = "md"
+command = "demo"
+args = ["{mode.arg}"]
+when = "short"
+description = "Show it"
 "#;
 
     fn values(m: &Manifest, set: &[(&str, serde_json::Value)]) -> Values {
@@ -138,5 +178,16 @@ when = "mode=b"
         assert_eq!(v[0].expansion, r"demo --fancy 'it'\''s'");
         assert_eq!(v[1].expansion, "demo --x");
         assert!(v[1].on);
+    }
+
+    #[test]
+    fn suffix_views_follow_the_settings() {
+        let m = parse(M, None).unwrap();
+        let v = suffix_views(&m, &m.suffix_aliases, &values(&m, &[]));
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].name.as_str(), v[0].expansion.as_str(), v[0].on), ("md", "demo", true));
+        assert_eq!(v[0].condition.as_deref(), Some("\"Short aliases\" is on"));
+        let v = suffix_views(&m, &m.suffix_aliases, &values(&m, &[("short", false.into()), ("mode", "b".into())]));
+        assert_eq!((v[0].expansion.as_str(), v[0].on), ("demo --fancy", false));
     }
 }

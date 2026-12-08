@@ -356,6 +356,21 @@ pub fn render_alias_fn(name: &str, command: &str, args: &[String]) -> String {
     }
 }
 
+/// A suffix alias (#480) for goatty's PowerShell: an entry in
+/// `$global:_goatty_suffix` (extension → script block), which `init.ps1`'s
+/// CommandNotFoundAction runs with the file's full path when a bare file
+/// name with that extension is typed and the file exists. `command` is
+/// looked up as PowerShell would (an application, a cmdlet like
+/// `Invoke-Item`, or an alias like `start`).
+pub fn render_suffix_fn(ext: &str, command: &str, args: &[String]) -> String {
+    let mut call = format!("& {}", quote(command));
+    for arg in args {
+        call.push(' ');
+        call.push_str(&word(arg));
+    }
+    format!("$global:_goatty_suffix[{}] = {{ {call} @args }}", quote(ext))
+}
+
 /// Effective load slot for PowerShell: `[powershell].load` when `[powershell]`
 /// sets one (or is present), falling back to `[zsh].load` for purely
 /// declarative plugins that only set load order in `[zsh]`.
@@ -423,6 +438,9 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
         for line in render_alias_fn(&a.name, &a.command, &expanded).lines() {
             body.push(line.to_owned());
         }
+    }
+    for a in m.suffix_aliases.iter().filter(|a| applies(&a.when, values)) {
+        body.push(render_suffix_fn(&a.ext, &a.command, &expand_list_in(q, &a.args, m, values)));
     }
     if let Some(init) = m.powershell.init.as_ref().filter(|_| applies(&m.powershell.when, values)) {
         let pairs: Vec<String> = m
@@ -561,6 +579,21 @@ mod tests {
         let r = render(&m, &v, &ctx());
         assert!(r.early.contains("-Value 'eza ''--icons=@auto''"), "{}", r.early);
         assert!(crate::zsh::render(&m, &v, &crate::zsh::tests::ctx()).early.contains("'eza --icons=@auto'"));
+    }
+
+    #[test]
+    fn renders_suffix_aliases_into_the_table() {
+        assert_eq!(
+            render_suffix_fn("md", "bat", &["--paging=always".into(), "a b".into()]),
+            "$global:_goatty_suffix['md'] = { & 'bat' --paging=always 'a b' @args }"
+        );
+        let text = EXAMPLE.replace(
+            "[permissions]",
+            "[compat]\nshells = [\"zsh\", \"powershell\"]\n\n[[suffix_alias]]\next = \"md\"\ncommand = \"eza\"\n\n[permissions]",
+        );
+        let m = parse(&text, None).unwrap();
+        let r = render(&m, &resolve(&m, &BTreeMap::new()).0, &ctx());
+        assert!(r.main.contains("  $global:_goatty_suffix['md'] = { & 'eza' @args }\n"), "{}", r.main);
     }
 
     #[test]

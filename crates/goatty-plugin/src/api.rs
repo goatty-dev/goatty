@@ -279,6 +279,11 @@ pub struct Installed {
     /// decode `Catalog` and `Installed` replies cleanly (#241).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub command_open_in: BTreeMap<String, crate::commands::OpenIn>,
+    /// The manifest's `[[suffix_alias]]`s (#480), which `manifest` never
+    /// carries over the wire (older clients' `Manifest` denies unknown
+    /// fields). Read them with [`Self::suffix_aliases`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suffix_aliases: Vec<crate::manifest::SuffixAlias>,
 }
 
 impl Installed {
@@ -291,6 +296,12 @@ impl Installed {
     /// [`Self::command_open_in`] map when `manifest` came over JSON.
     pub fn command_open_in_for(&self, cmd: &crate::commands::PaletteCommand) -> crate::commands::OpenIn {
         self.command_open_in.get(&cmd.id).copied().unwrap_or(cmd.open_in)
+    }
+
+    /// The plugin's suffix aliases: the manifest's own (on the host), else
+    /// the ones the reply carried.
+    pub fn suffix_aliases(&self) -> &[crate::manifest::SuffixAlias] {
+        if self.manifest.suffix_aliases.is_empty() { &self.suffix_aliases } else { &self.manifest.suffix_aliases }
     }
 }
 
@@ -592,6 +603,7 @@ publisher = "tests"
             packages: vec![],
             unavailable_commands: vec![],
             command_open_in: BTreeMap::new(),
+            suffix_aliases: vec![],
         };
         let empty_json = serde_json::to_string(&inst).unwrap();
         assert!(!empty_json.contains("unavailable_commands"), "{empty_json}");
@@ -642,6 +654,7 @@ open_in = "split-right"
             builtin: false,
             packages: vec![],
             unavailable_commands: vec![],
+            suffix_aliases: vec![],
         };
         let split_json = serde_json::to_string(&inst_split).unwrap();
         let v: serde_json::Value = serde_json::from_str(&split_json).unwrap();
@@ -650,6 +663,21 @@ open_in = "split-right"
         assert_eq!(v["command_open_in"]["lazygit"], "split-right");
         let back_split: Installed = serde_json::from_str(&split_json).unwrap();
         assert_eq!(back_split.command_open_in_for(&back_split.manifest.commands[0]), crate::commands::OpenIn::SplitRight);
+
+        // Suffix aliases (#480) travel next to the manifest, never inside it.
+        let m_md: Manifest = toml::from_str(
+            "schema = 1\nid = \"md\"\nname = \"Md\"\nversion = \"1.0.0\"\nsummary = \"s\"\npublisher = \"p\"\n\
+             [requires]\ncommands = [\"bat\"]\n[[suffix_alias]]\next = \"md\"\ncommand = \"bat\"\n",
+        )
+        .unwrap();
+        let inst_md = Installed { id: "md".into(), suffix_aliases: m_md.suffix_aliases.clone(), manifest: m_md, ..inst_split.clone() };
+        assert_eq!(inst_md.suffix_aliases()[0].ext, "md");
+        let md_json = serde_json::to_value(&inst_md).unwrap();
+        assert!(md_json["manifest"].get("suffix_alias").is_none(), "{md_json}");
+        assert_eq!(md_json["suffix_aliases"][0]["ext"], "md");
+        let back_md: Installed = serde_json::from_value(md_json).unwrap();
+        assert!(back_md.manifest.suffix_aliases.is_empty());
+        assert_eq!(back_md.suffix_aliases()[0].command, "bat");
 
         let req_json = serde_json::to_string(&Request::Installed).unwrap();
         assert_eq!(req_json, r#"{"op":"installed"}"#);
