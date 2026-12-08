@@ -104,6 +104,22 @@ pub fn describe(m: &Manifest, when: &str) -> String {
     }
 }
 
+/// Rendered aliases `(command, code)` in order, grouped into runs: each
+/// run of aliases whose command is optional (`requires.optional`) and the
+/// same comes with that command, to check once; the others come with
+/// `None`. Order is kept, so a later alias for the same name still wins.
+pub fn guarded_runs<'a>(m: &Manifest, aliases: &'a [(&'a str, String)]) -> Vec<(Option<&'a str>, Vec<&'a str>)> {
+    let mut runs: Vec<(Option<&str>, Vec<&str>)> = Vec::new();
+    for (command, code) in aliases {
+        let guard = m.is_optional(command).then_some(*command);
+        match runs.last_mut() {
+            Some((g, codes)) if *g == guard => codes.push(code),
+            _ => runs.push((guard, vec![code])),
+        }
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

@@ -1431,7 +1431,7 @@ fn check_source_common(src: &Source, earlier: &[&str], all: &[&str], at: &str, o
         (Some(_), Some(_), _) => err(format!("{at}.run"), "use `run` or `sh`, not both".into()),
         (None, None, _) => err(format!("{at}.run"), "the program and its arguments".into()),
         (None, Some(p), Owner::Plugin(programs)) if !programs.contains(p.as_str()) => {
-            err(format!("{at}.run"), format!("{p:?} is neither a package executable nor in requires.commands"))
+            err(format!("{at}.run"), format!("{p:?} is neither a package executable nor in requires.commands or requires.optional"))
         }
         (None, Some(p), _) if p.is_empty() || p.contains(['{', '}', '/', ' ']) && !p.starts_with('/') => {
             err(format!("{at}.run"), format!("{p:?}: the first word is a program's name"))

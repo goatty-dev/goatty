@@ -25,6 +25,7 @@ Code: `crates/goatty-plugin` (format, trust, bin `goatty-plugin`), `crates/goatt
 | Suggestions (lists to pick from) | `[snippet.input.source]`, `[command.input.source]` (`run`: argv of a package executable or required command; `split`, `column`, `label`, `detail`, `skip`, `on_fail`, `timeout`; commands also `params`) | the host runs it when the field opens, in the pane's directory, without a shell | `snippet-sources` (reason required) |
 | Expansions | `[[expansion]]` (`say` → `to`, `position` anywhere/command, placeholders typed `word`/`integer`, `{cursor}`, `id`, `os`/`shells`) | a row in the generation's `expansions.zsh` / `expansions.ps1`, rewritten on Space by goatty's widget | `snippets` |
 | Needs a system program | `[requires] commands` | integration only when present (`plugin:x missing` otherwise) | – |
+| Uses a system program when there | `[requires] optional` | only the aliases and suffix aliases that run it wait for it; the rest of the plugin is on ([Optional commands](#optional-commands)) | – |
 | Needs other plugins | `[requires] plugins` | the missing ones are installed along with it, after one review | – |
 
 Everything goatty writes itself is quoted: a setting value can never become shell syntax (`tests: values_cannot_escape_quotes` runs real zsh; `powershell_startup` tests PowerShell quoting). The only code a plugin brings is its `zsh.init` or `powershell.init` file, which is shown in full before installing and re-checked against its approved checksum every time a configuration is built.
@@ -55,6 +56,7 @@ shells = ["zsh", "powershell"]  # default: ["zsh"]
 
 [requires]
 commands = ["docker"]           # must exist on the host; goatty won't install them
+optional = ["xdg-open"]         # used when there: only the aliases that run one wait for it
 plugins = []                    # installed along with it (from the registries) when missing
 
 [[package]]
@@ -277,12 +279,16 @@ Conditions (`when`): `id` (bool on), `!id`, `id=value`, `id!=value`; checked aga
 
 ### Suffix aliases
 
-`[[suffix_alias]]` (#480) opens a file by typing its name: with `ext = "md"`, `command = "bat"`, `args = ["--paging=always"]`, typing `README.md` runs `bat --paging=always README.md` (and `README.md more` passes `more` after it). `ext` is what follows the file name's last dot, without it (`gz`, not `tar.gz`): letters, digits and `_ + -`, compared literally in zsh (`md` and `MD` are two entries), case-insensitively in PowerShell. `command` must be one of the plugin's executables or `requires.commands`, as for `[[alias]]`; a plugin that hands files to the desktop lists `xdg-open` (Linux), `open` (macOS) or `Invoke-Item` (Windows, with `os` limits per entry) in `requires.commands`. `args`, `when`, `description`, `os` and `shells` work as on `[[alias]]`; the same `ext` twice for the same condition is an error.
+`[[suffix_alias]]` (#480) opens a file by typing its name: with `ext = "md"`, `command = "bat"`, `args = ["--paging=always"]`, typing `README.md` runs `bat --paging=always README.md` (and `README.md more` passes `more` after it). `ext` is what follows the file name's last dot, without it (`gz`, not `tar.gz`): letters, digits and `_ + -`, compared literally in zsh (`md` and `MD` are two entries), case-insensitively in PowerShell. `command` must be one of the plugin's executables or `requires.commands`, as for `[[alias]]`; a plugin that hands files to the desktop lists `xdg-open` (Linux), `open` (macOS) and `Invoke-Item` (Windows) in `requires.optional` ([Optional commands](#optional-commands)), with `os` limits per entry. `args`, `when`, `description`, `os` and `shells` work as on `[[alias]]`; the same `ext` twice for the same condition is an error.
 
 - **zsh** gets zsh's own `alias -s -- md='bat --paging=always'` in the plugin's slot file. zsh applies it to any command word ending in `.md`, whether or not the file exists (that's zsh's rule, not goatty's), and a regular alias of the exact word wins.
 - **PowerShell** has no suffix aliases. The plugin's slot file sets `$global:_goatty_suffix['md'] = { & 'bat' --paging=always @args }`, and `init.ps1`'s `CommandNotFoundAction` (shared with the spelling correction, #482) runs it with the file's full path when a typed command (`CommandOrigin` Runspace, not a script) is a bare file name (no `\`, `/` or `:`) that exists and has an entry. So real commands always win, and `.\README.md` keeps PowerShell's own handling (the default app). The hook is only installed when there's at least one suffix alias or correction is on, and calls a `CommandNotFoundAction` set before it first.
 
 The install plan lists them under the `aliases` permission as `*.md → bat --paging=always <file>`. The user switches single ones off on the Aliases page (`plugins.<id>.disabled_suffix_aliases`, by extension) or with `goattyd alias disable --suffix md`, and their own `suffix_aliases` for the same extension replace the plugin's. Older goatty builds refuse manifests with `[[suffix_alias]]`, so set `compat.goatty` to a release that has it. Over the wire the entries travel on `api::Installed::suffix_aliases`, never inside `manifest` (an older client's `Manifest` denies unknown fields), so an older GUI still reads the catalog of a newer goattyd.
+
+### Optional commands
+
+`[requires] optional` (#32) lists system programs a plugin uses when they're there, for a plugin whose parts don't all need the same program: one that opens files with `xdg-open` on Linux, `open` on macOS and `Invoke-Item` on Windows, or that hands text files to `bat` and images to the desktop. Every name in `requires.commands` must exist for anything of the plugin to load, so listing all three openers there would keep it off on every OS. An `[[alias]]` or `[[suffix_alias]]` whose `command` is optional gets its own check instead: `(( $+commands[bat] )) && alias -s -- md='bat'` in zsh, `if (Get-Command -Name 'bat' …) { … }` in PowerShell, and the rest of the plugin doesn't wait for it. Palette commands and suggestion sources may run one too (they're already left out while their program is missing). A name can't be both required and optional, nor one of the plugin's own executables. `Manifest::for_platform` keeps only the optional commands the host's items still use, so a Linux plan doesn't list `open`; the plan lists each one as found or "not installed here; the aliases that use it stay off until it is". Like suffix aliases, they're never serialized into the wire `manifest`, and older goatty builds refuse manifests with `optional`, so set `compat.goatty` to a release that has it.
 
 ### Platforms
 

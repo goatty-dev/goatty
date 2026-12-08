@@ -145,12 +145,26 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
         find.push(format!("_goatty_find {} && _goatty_src[{}]=$REPLY", candidates.join(" "), p.id));
     }
     let mut body = Vec::new();
+    let mut aliases = Vec::new();
     for a in m.aliases.iter().filter(|a| applies(&a.when, values)) {
-        body.push(format!("alias -- {}={}", a.name, quote(&crate::alias::expansion(m, a, values))));
+        aliases.push((a.command.as_str(), format!("alias -- {}={}", a.name, quote(&crate::alias::expansion(m, a, values)))));
     }
     for a in m.suffix_aliases.iter().filter(|a| applies(&a.when, values)) {
         // Extensions are `[A-Za-z0-9_+-]` (validated), which zsh takes literally.
-        body.push(format!("alias -s -- {}={}", a.ext, quote(&crate::alias::suffix_expansion(m, a, values))));
+        aliases.push((a.command.as_str(), format!("alias -s -- {}={}", a.ext, quote(&crate::alias::suffix_expansion(m, a, values)))));
+    }
+    // Aliases that run an optional command (`requires.optional`) are only
+    // defined when that command is there; the rest of the plugin doesn't
+    // wait for it. One check for each run of aliases with the same command.
+    for (guard, lines) in crate::alias::guarded_runs(m, &aliases) {
+        match guard {
+            Some(command) => {
+                body.push(format!("if (( $+commands[{command}] )); then"));
+                body.extend(lines.iter().map(|l| format!("  {l}")));
+                body.push("fi".into());
+            }
+            None => body.extend(lines.iter().map(|l| l.to_string())),
+        }
     }
     if let Some(init) = m.zsh.init.as_ref().filter(|_| applies(&m.zsh.when, values)) {
         let pairs: Vec<String> =
@@ -244,6 +258,23 @@ pub(crate) mod tests {
         let off: BTreeMap<String, Value> = serde_json::from_str(r#"{"replace_ls": false}"#).unwrap();
         let r = render(&m, &resolve(&m, &off).0, &ctx());
         assert!(!r.main.contains("c++"), "{}", r.main);
+    }
+
+    #[test]
+    fn optional_commands_guard_only_their_aliases() {
+        let text = EXAMPLE.replace(
+            "[permissions]",
+            "[requires]\noptional = [\"bat\"]\n[[suffix_alias]]\next = \"md\"\ncommand = \"bat\"\n[[suffix_alias]]\next = \"txt\"\ncommand = \"bat\"\n[[suffix_alias]]\next = \"log\"\ncommand = \"eza\"\n\n[permissions]",
+        );
+        let m = parse(&text, None).unwrap();
+        let r = render(&m, &resolve(&m, &BTreeMap::new()).0, &ctx());
+        assert!(r.main.contains("if (( $+commands[eza] )); then"), "optional commands don't guard the plugin: {}", r.main);
+        assert!(
+            r.main.contains("  if (( $+commands[bat] )); then\n    alias -s -- md='bat'\n    alias -s -- txt='bat'\n  fi\n"),
+            "{}",
+            r.main
+        );
+        assert!(r.main.contains("  alias -s -- log='eza'\n"), "{}", r.main);
     }
 
     #[test]
