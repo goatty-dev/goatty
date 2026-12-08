@@ -241,6 +241,14 @@ if ($_goatty_import_enabled) {
 }
 $global:_goatty_path_marks.Add("imported`t$env:PATH")
 
+# --- Editor (shell.editor, #479) ---------------------------------------------
+# The editor picked in goatty's settings wins over the environment and the
+# import; your $PROFILE and profile.ps1 (below) can still change it.
+if (-not [string]::IsNullOrEmpty($_goatty_editor)) {
+    $env:EDITOR = $_goatty_editor
+    $env:VISUAL = $_goatty_editor
+}
+
 foreach ($_d in $_goatty_path) {
     _goatty_append_path $_d
 }

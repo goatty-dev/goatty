@@ -1017,3 +1017,36 @@ fn command_correction_prompts_and_runs_on_yes() {
         assert_eq!(declined.matches("instead? [Y/n]").count(), 1, "{ps} prompted more than once: {declined}");
     }
 }
+
+/// `shell.editor` (#479): init.ps1 sets `$env:EDITOR`/`$env:VISUAL` only when it's set.
+#[test]
+fn editor_setting_sets_editor_and_visual() {
+    let shells = all_powershells();
+    if shells.is_empty() {
+        eprintln!("PowerShell not installed; skipping");
+        return;
+    }
+    for ps in &shells {
+        for (editor, want) in [(None, "EDITOR:from-env|from-env"), (Some("code --wait"), "EDITOR:code --wait|code --wait")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dirs = Dirs::under(tmp.path());
+            let mut host = HostSettings::default();
+            host.shell.program = Some(ps.clone());
+            host.shell.editor = editor.map(str::to_owned);
+            let launch = Launcher::new(Some(dirs.clone()), None).launch(&Effective::plain(host));
+            assert!(launch.managed);
+            let init = dirs.pwsh_dir().join("init.ps1");
+            let script =
+                format!(". '{}'; Write-Output ('EDITOR:' + $env:EDITOR + '|' + $env:VISUAL)", init.to_string_lossy().replace('\'', "''"),);
+            let out = Command::new(ps)
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+                .env("EDITOR", "from-env")
+                .env("VISUAL", "from-env")
+                .output()
+                .unwrap_or_else(|e| panic!("run {ps}: {e}"));
+            assert!(out.status.success(), "{ps} stderr: {}", String::from_utf8_lossy(&out.stderr));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(stdout.contains(want), "{ps} {editor:?}: {stdout}");
+        }
+    }
+}

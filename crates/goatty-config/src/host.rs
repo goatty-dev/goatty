@@ -202,6 +202,10 @@ pub struct ShellSettings {
     /// `CommandNotFoundAction` prompt. Off by default because it adds a prompt
     /// in front of unrecognized commands.
     pub correct_commands: bool,
+    /// The editor programs open (#479): `EDITOR` and `VISUAL` in goatty's
+    /// managed shell, a command line like `nano` or `code --wait`. `None`:
+    /// whatever the environment (or `shell.import`) sets.
+    pub editor: Option<String>,
 }
 
 impl Default for ShellSettings {
@@ -215,6 +219,7 @@ impl Default for ShellSettings {
             import: ImportSettings::default(),
             expansions: true,
             correct_commands: false,
+            editor: None,
         }
     }
 }
@@ -489,6 +494,14 @@ impl Document for HostSettings {
         }
         programs.sort();
         programs.dedup();
+        if let Some(editor) = self.shell.editor.take() {
+            let editor = editor.trim();
+            if editor.contains(['\n', '\r', '\0']) {
+                issues.push(Issue::new("shell.editor", "not a single command line; using the environment's editor"));
+            } else if !editor.is_empty() {
+                self.shell.editor = Some(editor.to_owned());
+            }
+        }
         let skip = &mut self.shell.import.skip_vars;
         skip.retain(|n| !n.trim().is_empty());
         skip.sort();
@@ -1057,5 +1070,24 @@ mod tests {
         assert!(loaded.value.shell.correct_commands);
         let saved = crate::store::to_json(&loaded.value, &loaded.unknown);
         assert!(saved.contains(r#""correct_commands": true"#), "{saved}");
+    }
+
+    #[test]
+    fn editor_is_optional_trimmed_and_single_line() {
+        let def = HostSettings::default();
+        assert_eq!(def.shell.editor, None, "the environment's editor by default");
+        assert!(crate::store::is_known_key::<HostSettings>("shell.editor"));
+        assert!(!crate::store::to_json(&def, &[]).contains("editor"));
+
+        let loaded = crate::store::parse::<HostSettings>(r#"{"shell": {"editor": "  code --wait "}}"#);
+        assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
+        assert_eq!(loaded.value.shell.editor.as_deref(), Some("code --wait"));
+        assert!(crate::store::to_json(&loaded.value, &loaded.unknown).contains(r#""editor": "code --wait""#));
+
+        let blank = crate::store::parse::<HostSettings>(r#"{"shell": {"editor": "  "}}"#);
+        assert!(blank.issues.is_empty() && blank.value.shell.editor.is_none());
+        let bad = crate::store::parse::<HostSettings>(r#"{"shell": {"editor": "vim\nrm -rf"}}"#);
+        assert_eq!(bad.value.shell.editor, None);
+        assert_eq!(bad.issues.len(), 1, "{:?}", bad.issues);
     }
 }

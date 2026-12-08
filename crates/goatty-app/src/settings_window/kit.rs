@@ -751,15 +751,22 @@ pub struct Opt<T> {
     pub value: T,
     pub label: SharedString,
     pub desc: Option<SharedString>,
+    /// Shown, but can't be picked (its description says why).
+    pub disabled: bool,
 }
 
 pub fn opt<T>(value: T, label: impl Into<SharedString>) -> Opt<T> {
-    Opt { value, label: label.into(), desc: None }
+    Opt { value, label: label.into(), desc: None, disabled: false }
 }
 
 impl<T> Opt<T> {
     pub fn desc(mut self, d: impl Into<SharedString>) -> Self {
         self.desc = Some(d.into());
+        self
+    }
+
+    pub fn disabled(mut self, d: bool) -> Self {
+        self.disabled = d;
         self
     }
 }
@@ -982,10 +989,15 @@ impl SettingsWindow {
                 if focus_on == Some(i) {
                     focus::autofocus(item_id.clone().into());
                 }
-                list = list.child(menu_item(ui, item_id, o.label, o.desc, on).on_click(move |_, window, cx| {
-                    f(value.clone(), window, cx);
-                    let _ = this.update(cx, |v, cx| v.close_menu(window, cx));
-                }));
+                let item = menu_item(ui, item_id, o.label, o.desc, on);
+                list = list.child(if o.disabled && !on {
+                    item.opacity(0.5).cursor_default().hover(move |s| s.bg(ui.menu))
+                } else {
+                    item.on_click(move |_, window, cx| {
+                        f(value.clone(), window, cx);
+                        let _ = this.update(cx, |v, cx| v.close_menu(window, cx));
+                    })
+                });
             }
         }
         let trigger = select_trigger(ui, id.clone(), name.to_owned(), current.clone(), div().child(current), open);

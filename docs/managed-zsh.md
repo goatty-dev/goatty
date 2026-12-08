@@ -93,6 +93,7 @@ XDG variables are respected. History stays in the file plain zsh would use (`${Z
 | `shell.zsh.integration` | on | |
 | `shell.zsh.highlight_paste`: show a paste in reverse video until the next key (plain zsh's `zle_highlight` default); off sets `paste:none` | off | |
 | `shell.correct_commands`: opt-in spelling correction for mistyped commands (zsh: `setopt correct`, `SPROMPT`, `CORRECT_IGNORE='_*'`; PowerShell: `CommandNotFoundAction` edit-distance prompt, #482) | off | |
+| `shell.editor`: `EDITOR` and `VISUAL` (a command line like `nano` or `code --wait`, #479); exported in `.zshrc` after the import and before `~/.zshrc` and your additions (PowerShell: `init.ps1`, before the profiles). Settings → Shell lists the well-known editors the host has (`setup::Request::Editors`) | unset: the environment's | |
 | `aliases.<name>` (#88) and `suffix_aliases.<ext>` (#480; [below](#suffix-aliases)): `command`, `group`, `description`, `enabled`, edited on Settings → Aliases or with `goattyd alias [--suffix]` | none | |
 | `shell.path`: folders added to the end of PATH (before goatty's `bin/`), `~/…` = home, missing ones skipped; edited on Settings → PATH and with the palette's "Shell: Add a folder to PATH…" | none | |
 | `prompt.style` (`rich`/`lean`/`classic`/`rainbow`), `prompt.symbols` (`nerd`/`emoji`/`text`/`none`), `prompt.show` (`all`/`essential`) | rich, nerd, all | |

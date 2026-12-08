@@ -240,6 +240,15 @@ impl HostLink {
         }
     }
 
+    /// The well-known editors `shell.editor` offers and which the host has
+    /// (#479).
+    pub fn editors(&self) -> Result<Vec<goatty_shell::editors::Editor>> {
+        match self.shell(setup::Request::Editors)? {
+            setup::Reply::Editors { list } => Ok(list),
+            other => bail!("unexpected reply from the host: {other:?}"),
+        }
+    }
+
     /// goatty's shell in every terminal on the host: the line in its
     /// `.zshenv`, after `action` (`on` writes the file there).
     /// `shown`: the files the user agreed to (nothing is written when

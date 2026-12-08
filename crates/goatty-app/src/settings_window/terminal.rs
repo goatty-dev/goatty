@@ -94,7 +94,10 @@ impl SettingsWindow {
                         }),
                     )),
             )
-            .footer("Paths count when the file or folder exists on that host. Right-click a link for all options.");
+            .footer(
+                "Paths count when the file or folder exists on that host. Right-click a link for all options. \
+                 The editor programs like git open is on Shell → Editor.",
+            );
 
         let sel = s.selection;
         let selection = section(ui, "Selection")

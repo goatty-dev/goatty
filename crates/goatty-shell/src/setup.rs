@@ -91,6 +91,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<crate::agent_hooks::Agent>,
     },
+    /// The well-known editors `shell.editor` offers and which are
+    /// installed here (#479). Reply: `Editors`.
+    Editors,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +109,7 @@ pub enum Reply {
     Import(Box<crate::import::Status>),
     Everywhere(Box<crate::everywhere::Status>),
     AgentHooks(Box<crate::agent_hooks::Status>),
+    Editors { list: Vec<crate::editors::Editor> },
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -340,6 +344,7 @@ impl HostService {
                 Ok(Reply::Done)
             }
             Request::AgentHooks { action, agent } => Ok(Reply::AgentHooks(Box::new(self.agent_hooks(action, agent)?))),
+            Request::Editors => Ok(Reply::Editors { list: crate::editors::detect(dirs_of(self)?, &self.settings().value) }),
         }
     }
 }
@@ -681,6 +686,14 @@ mod tests {
         assert_eq!(text, r#"{"op":"install","tools":["starship"]}"#);
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), req);
         let reply = Reply::Installed(Installed { lines: vec!["x".into()], failed: 0 });
+        assert_eq!(serde_json::from_str::<Reply>(&serde_json::to_string(&reply).unwrap()).unwrap(), reply);
+        assert_eq!(serde_json::to_string(&Request::Editors).unwrap(), r#"{"op":"editors"}"#);
+        let reply = Reply::Editors {
+            list: vec![
+                crate::editors::Editor { command: "nano".into(), path: Some("/usr/bin/nano".into()) },
+                crate::editors::Editor { command: "code --wait".into(), path: None },
+            ],
+        };
         assert_eq!(serde_json::from_str::<Reply>(&serde_json::to_string(&reply).unwrap()).unwrap(), reply);
     }
 

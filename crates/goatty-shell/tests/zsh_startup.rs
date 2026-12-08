@@ -2784,3 +2784,29 @@ fn command_correction_is_opt_in_and_prompts_on_typo() {
     assert!(last_output(&sh).contains("PROBED:ok-arg"), "corrected command should run with args: {:?}", last_output(&sh));
     let _ = sh.input.write(b"exit\r");
 }
+
+/// `shell.editor` (#479): unset leaves `EDITOR`/`VISUAL` to the environment;
+/// set, it wins over the user's `.zshenv`, and the user's additions can
+/// still change it.
+#[test]
+fn editor_setting_exports_editor_and_visual() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    sb.file(".zshenv", "export EDITOR=from-env VISUAL=from-env\n");
+    let show = "print -r -- \"$EDITOR|$VISUAL\"";
+
+    let launch = sb.launch_with(no_highlighting(), None);
+    assert_eq!(stdout(&sb.run(&launch, show)).trim(), "from-env|from-env", "unset: the environment's editor");
+
+    let mut s = no_highlighting();
+    s.shell.editor = Some("code --wait".into());
+    let launch = sb.launch_with(s.clone(), None);
+    let out = sb.run(&launch, show);
+    assert!(String::from_utf8_lossy(&out.stderr).trim().is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out).trim(), "code --wait|code --wait");
+
+    std::fs::create_dir_all(sb.dirs.user_zshrc().parent().unwrap()).unwrap();
+    std::fs::write(sb.dirs.user_zshrc(), "export EDITOR=mine\n").unwrap();
+    let launch = sb.launch_with(s, None);
+    assert_eq!(stdout(&sb.run(&launch, show)).trim(), "mine|code --wait", "the additions come after");
+}

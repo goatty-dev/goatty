@@ -208,6 +208,9 @@ impl SettingsWindow {
         if let Some(programs) = self.host_value().map(|h| h.restore.programs.join(", ")) {
             self.restore_programs.update(cx, |input, cx| input.set_text(programs, cx));
         }
+        if let Some(editor) = self.host_value().map(|h| h.shell.editor.clone().unwrap_or_default()) {
+            self.editor_command.update(cx, |input, cx| input.set_text(editor, cx));
+        }
         let Some(p) = self.host_value().map(|h| h.prompt.clone()) else { return };
         let i = &self.prompt.inputs;
         for (input, text) in [

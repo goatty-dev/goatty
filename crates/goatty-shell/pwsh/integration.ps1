@@ -157,7 +157,11 @@ if ($global:_goatty_inside -and $global:_goatty_psreadline) {
             $esc = [char]27; $bel = [char]7
             [Console]::Write("$esc]7337;zle=0$bel")
             try {
-                & $editor $tmp
+                # A command line like `code --wait`: the program, then its arguments.
+                $words = @([regex]::Matches($editor, '"[^"]*"|\S+') | ForEach-Object { $_.Value.Trim('"') })
+                if (Test-Path -LiteralPath $editor -PathType Leaf) { $words = @($editor) }
+                $editorArgs = @($words | Select-Object -Skip 1)
+                & $words[0] @editorArgs $tmp
                 if (Test-Path -LiteralPath $tmp) {
                     $edited = [System.IO.File]::ReadAllText($tmp, $utf8).TrimEnd("`r", "`n")
                     [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0, $line.Length, $edited)
