@@ -4,7 +4,12 @@
 //! settings window draws it with sample values. Keeping one description
 //! keeps the preview honest.
 
-use super::{Connection, Frame, Module, PromptSettings, PromptStyle, Side};
+use super::{AccentTier, Connection, Edge, Frame, Module, PromptSettings, PromptStyle, SegmentPalette, Side, accent_tier};
+
+/// Starship's dynamic style token referring to the previous rendered span's
+/// background color. Used to join adjacent powerline segments seamlessly even
+/// when optional modules in between are hidden.
+pub const PREV_BG: &str = "prev_bg";
 
 /// Colors and weight, as Starship styles them (`bold fg:cyan bg:236`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -111,9 +116,36 @@ pub struct Look {
 }
 
 impl PromptSettings {
-    /// The background of `m`'s segment in Rainbow: its lead module's color.
-    pub fn segment_color(&self, m: &Module) -> &str {
-        super::module(m.lead()).map_or(self.default_color(m), |lead| self.module_color(lead))
+    /// The background of `m`'s segment in Segments/Rainbow: its lead module's color.
+    pub fn segment_color<'a>(&'a self, m: &'a Module) -> &'a str {
+        super::module(m.lead()).map_or_else(|| self.default_color(m), |lead| self.module_color(lead))
+    }
+
+    /// The text color drawn on `m`'s segment in Segments/Rainbow ("" = terminal bg).
+    pub fn segment_text_color(&self, m: &Module) -> &str {
+        if self.colors.palette != SegmentPalette::Accent {
+            return &self.colors.segment_text;
+        }
+        let lead = super::module(m.lead()).unwrap_or(m);
+        if self.modules.get(lead.id).and_then(|c| c.color.as_deref()).is_some() {
+            return &self.colors.accent_text;
+        }
+        if accent_tier(lead) == AccentTier::Hero {
+            return &self.colors.accent_text;
+        }
+        match m.id {
+            "git_status" | "git_state" => &self.colors.accent,
+            "status" => "red",
+            _ if !self.colors.segment_text.is_empty() => &self.colors.segment_text,
+            _ => "white",
+        }
+    }
+
+    /// Whether multi-segment backgrounds (`PromptStyle::Rainbow`) draw as
+    /// separated capsules with a space between them, rather than interlocking
+    /// powerline transitions.
+    pub fn separated_segments(&self) -> bool {
+        matches!(self.heads, Edge::Blurred) || matches!(self.tails, Edge::Blurred) || (self.tails != Edge::Flat && self.heads == self.tails)
     }
 
     pub fn look(&self, m: &Module) -> Look {
@@ -124,7 +156,7 @@ impl PromptSettings {
             PromptStyle::Lean => Look { word: "", lead: "", trail: " ", style: Style::fg(color).bold(dir) },
             PromptStyle::Classic => Look { word: "", lead: " ", trail: "", style: Style::on(color, &self.colors.segment).bold(dir) },
             PromptStyle::Rainbow => {
-                Look { word: "", lead: " ", trail: "", style: Style::segment(&self.colors.segment_text, self.segment_color(m)).bold(dir) }
+                Look { word: "", lead: " ", trail: "", style: Style::segment(self.segment_text_color(m), self.segment_color(m)).bold(dir) }
             }
         }
     }
@@ -202,17 +234,15 @@ impl PromptSettings {
         };
         match self.style {
             PromptStyle::Rich | PromptStyle::Lean => segs.iter().flat_map(|s| modules(s)).collect(),
-            PromptStyle::Rainbow => segs
-                .iter()
-                .map(|seg| {
-                    let bg = self.segment_color(seg[0]).to_owned();
-                    let mut g: Vec<Piece> = Piece::text(open, Style::fg(&bg)).into_iter().collect();
-                    g.extend(modules(seg));
-                    g.push(Piece::Text(" ".into(), Style::bg(&bg)));
-                    g.extend(Piece::text(close, Style::fg(&bg)));
-                    Piece::Group(g)
-                })
-                .collect(),
+            PromptStyle::Rainbow => {
+                if segs.is_empty() {
+                    return Vec::new();
+                }
+                if self.separated_segments() {
+                    return self.separated_rainbow_pieces(segs, open, close);
+                }
+                self.connected_rainbow_pieces(segs, side, open, close)
+            }
             PromptStyle::Classic => {
                 if segs.is_empty() {
                     return Vec::new();
@@ -244,6 +274,101 @@ impl PromptSettings {
                 bar.extend(inner);
                 bar.push(Piece::Text(" ".into(), Style::bg(bg)));
                 bar.extend(Piece::text(close, Style::fg(bg)));
+                vec![Piece::Group(bar)]
+            }
+        }
+    }
+
+    /// Separated capsules (`Round`+`Round` pills, `Sharp`+`Sharp` ribbons,
+    /// `Slanted`+`Slanted` badges, or `Blurred`): each segment gets both caps
+    /// and a clean space between neighbours.
+    fn separated_rainbow_pieces(&self, segs: &[Vec<&'static Module>], open: &str, close: &str) -> Vec<Piece> {
+        let modules = |seg: &[&'static Module]| seg.iter().map(|m| Piece::Module(m)).collect::<Vec<_>>();
+        let anchor = segs.iter().position(|s| s.iter().any(|m| m.always));
+        let space = Piece::Text(" ".into(), Style::default());
+        let mut out = Vec::new();
+        for (i, seg) in segs.iter().enumerate() {
+            let bg = self.segment_color(seg[0]).to_owned();
+            let mut g = Vec::new();
+            let lead_space = match anchor {
+                Some(a) => i > a,
+                None => i > 0,
+            };
+            let trail_space = anchor.is_some_and(|a| i < a);
+            if lead_space {
+                g.push(space.clone());
+            }
+            g.extend(Piece::text(open, Style::fg(&bg)));
+            g.extend(modules(seg));
+            g.push(Piece::Text(" ".into(), Style::bg(&bg)));
+            g.extend(Piece::text(close, Style::fg(&bg)));
+            if trail_space {
+                g.push(space.clone());
+            }
+            out.push(Piece::Group(g));
+        }
+        out
+    }
+
+    /// Seamless interlocking powerline segments joined via Starship's
+    /// `prev_bg` token, so hidden optional modules never leave notches or
+    /// mismatched colors.
+    fn connected_rainbow_pieces(&self, segs: &[Vec<&'static Module>], side: Side, open: &str, close: &str) -> Vec<Piece> {
+        let modules = |seg: &[&'static Module]| seg.iter().map(|m| Piece::Module(m)).collect::<Vec<_>>();
+        match side {
+            Side::Left => {
+                let Some(a) = segs.iter().position(|s| s.iter().any(|m| m.always)) else {
+                    // No always-on anchor on the left: fall back to separated
+                    // capsules so `prev_bg` is never read while unset.
+                    return self.separated_rainbow_pieces(segs, open, close);
+                };
+                let mut out = Vec::new();
+                // Any optional segments placed before the anchor render as
+                // self-contained badges with a space so the anchor's opening
+                // edge starts cleanly.
+                for seg in &segs[..a] {
+                    let bg = self.segment_color(seg[0]).to_owned();
+                    let mut g = Vec::new();
+                    g.extend(Piece::text(open, Style::fg(&bg)));
+                    g.extend(modules(seg));
+                    g.push(Piece::Text(" ".into(), Style::bg(&bg)));
+                    g.extend(Piece::text(close, Style::fg(&bg)));
+                    g.push(Piece::Text(" ".into(), Style::default()));
+                    out.push(Piece::Group(g));
+                }
+                // The anchor always shows: opens the connected bar and sets `prev_bg`.
+                let anchor_bg = self.segment_color(segs[a][0]).to_owned();
+                out.extend(Piece::text(open, Style::fg(&anchor_bg)));
+                out.extend(modules(&segs[a]));
+                out.push(Piece::Text(" ".into(), Style::bg(&anchor_bg)));
+                // Every segment after the anchor transitions seamlessly from `prev_bg`.
+                for seg in &segs[a + 1..] {
+                    let bg = self.segment_color(seg[0]).to_owned();
+                    let mut g = Vec::new();
+                    g.extend(Piece::text(close, Style::on(PREV_BG, &bg)));
+                    g.extend(modules(seg));
+                    g.push(Piece::Text(" ".into(), Style::bg(&bg)));
+                    out.push(Piece::Group(g));
+                }
+                // Closing edge of the last visible segment onto the terminal background.
+                out.extend(Piece::text(close, Style::fg(PREV_BG)));
+                out
+            }
+            Side::Right => {
+                // Right-side segments point left: each opens with `fg:this bg:prev_bg`.
+                // When `prev_bg` is unset (the first visible right segment), Starship
+                // leaves the background transparent; after that it carries the
+                // previous segment's color seamlessly.
+                let mut bar = Vec::new();
+                for seg in segs {
+                    let bg = self.segment_color(seg[0]).to_owned();
+                    let mut g = Vec::new();
+                    g.extend(Piece::text(open, Style::on(&bg, PREV_BG)));
+                    g.extend(modules(seg));
+                    g.push(Piece::Text(" ".into(), Style::bg(&bg)));
+                    bar.push(Piece::Group(g));
+                }
+                bar.extend(Piece::text(close, Style::fg(PREV_BG)));
                 vec![Piece::Group(bar)]
             }
         }

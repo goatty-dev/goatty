@@ -728,6 +728,61 @@ pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, select
     focus::tab(el, &id, ui, Ring::Inner, Scroller::Page)
 }
 
+/// A visual choice with a label and a short one-line description under the
+/// preview (prompt look and content presets). The caller adds `on_click`.
+pub fn choice_card_desc(
+    ui: Ui,
+    id: impl Into<ElementId>,
+    label: &'static str,
+    desc: &'static str,
+    selected: bool,
+    preview: impl IntoElement,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let el = div()
+        .id(id.clone())
+        .role(Role::RadioButton)
+        .aria_selected(selected)
+        .aria_label(SharedString::from(format!("{label}: {desc}")))
+        .flex_1()
+        .flex()
+        .flex_col()
+        .rounded(px(radius::of(12.)))
+        .overflow_hidden()
+        .border_2()
+        .border_color(if selected { ui.accent } else { ui.divider })
+        .cursor_pointer()
+        .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
+        .child(preview)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(12.))
+                .py(px(8.))
+                .bg(ui.card)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(text::LABEL))
+                                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                .text_color(if selected { ui.accent_text } else { ui.text })
+                                .truncate()
+                                .child(label),
+                        )
+                        .when(selected, |d| d.child(Icon::Check.svg().flex_shrink_0().size(px(14.)).text_color(ui.accent_text))),
+                )
+                .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).truncate().child(desc)),
+        );
+    focus::tab(el, &id, ui, Ring::Inner, Scroller::Page)
+}
+
 /// A labelled field in a form.
 pub fn field(ui: Ui, label: &str, input: impl IntoElement) -> Div {
     div()

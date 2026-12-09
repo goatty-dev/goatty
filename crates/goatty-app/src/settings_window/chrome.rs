@@ -842,6 +842,29 @@ impl SettingsWindow {
         let notes = if query.is_empty() { self.row_notes(cx) } else { Default::default() };
         kit::set_row_notes(window.window_handle().window_id(), notes);
         let cx: &Context<'_, Self> = cx;
+        let compact = f32::from(window.viewport_size().width) < RAIL_BELOW;
+        let gutter = if compact { 24. } else { 40. };
+        let pin_prompt = query.is_empty()
+            && self.page == Page::Prompt
+            && f32::from(window.viewport_size().height) >= 640.
+            && self.host_value().is_some();
+        let pinned_prompt = pin_prompt.then(|| {
+            let h = self.host_value().expect("checked above");
+            div().flex_shrink_0().border_b_1().border_color(ui.divider).bg(ui.bg).child(
+                div().flex().justify_center().px(px(gutter)).child(
+                    div()
+                        .w_full()
+                        .max_w(px(780.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.))
+                        .pt(px(if title_bar.is_some() { 12. } else { 26. }))
+                        .pb(px(16.))
+                        .child(self.header(ui, cx))
+                        .child(self.prompt_preview(ui, h, cx)),
+                ),
+            )
+        });
         let page = if !query.is_empty() {
             self.search_results(ui, &query, cx)
         } else {
@@ -855,7 +878,7 @@ impl SettingsWindow {
                 Page::Shell => self.shell(ui, cx),
                 Page::Dotfiles => self.dotfiles_page(ui, window, cx),
                 Page::Path => self.path_page(ui, window, cx),
-                Page::Prompt => self.prompt(ui, window, cx),
+                Page::Prompt => self.prompt(ui, !pin_prompt, window, cx),
                 Page::History => self.history(ui, cx),
                 Page::Aliases => self.aliases_page(ui, window, cx),
                 Page::Expansions => self.expansions_page(ui, window, cx),
@@ -887,8 +910,6 @@ impl SettingsWindow {
         if modal.is_none() {
             self.modal_scroll.reset();
         }
-        let compact = f32::from(window.viewport_size().width) < RAIL_BELOW;
-        let gutter = if compact { 24. } else { 40. };
         let nav = if compact {
             self.rail(ui, title_bar, window, cx).into_any_element()
         } else {
@@ -953,6 +974,7 @@ impl SettingsWindow {
                     .h_full()
                     // Over the page: the window buttons, in the page's color.
                     .children(title_bar.map(|bar| title_strip("page-title-bar", bar, true, window, cx)))
+                    .children(pinned_prompt)
                     .child(
                         // Toasts sit over the page's corner, above the bar.
                         div()
@@ -968,9 +990,15 @@ impl SettingsWindow {
                                             .flex()
                                             .flex_col()
                                             .gap(px(28.))
-                                            .pt(px(if title_bar.is_some() { 12. } else { 30. }))
+                                            .pt(px(if pin_prompt {
+                                                20.
+                                            } else if title_bar.is_some() {
+                                                12.
+                                            } else {
+                                                30.
+                                            }))
                                             .pb(px(48.))
-                                            .child(self.header(ui, cx))
+                                            .when(!pin_prompt, |d| d.child(self.header(ui, cx)))
                                             .children(query.is_empty().then(|| self.shared_page_banner(ui, cx)).flatten())
                                             .child(page),
                                     ),

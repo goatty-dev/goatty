@@ -1,7 +1,7 @@
 //! Reusable visual previews shared between the Settings window and the
 //! first-run onboarding flow.
 
-use goatty_config::prompt::{Frame, ModuleSet, Preset, PromptSettings};
+use goatty_config::prompt::{ContentPreset, Frame, ModuleSet, Preset, PromptSettings};
 use goatty_config::{ClientSettings, CursorShape, TabStyle, ThemeColors, ThemeEntry};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement, Role, SharedString, Styled, Window, div,
@@ -196,23 +196,22 @@ pub fn tab_style_preview(style: TabStyle, ui: Ui, colors: ThemeColors, mono: Sha
     }
 }
 
-/// A card's small prompt in `preset`'s look (as picking it would make
-/// `from`, with a bar fitted to `colors`): one line, the directory, git and
-/// whatever the preset adds (the OS icon, the clock).
-pub fn preset_card_preview(preset: Preset, from: &PromptSettings, colors: &ThemeColors, mono: &str) -> Div {
+/// A card's small prompt in `preset`'s look (with colors fitted to `colors`):
+/// keeps the preset's one-line or two-line rhythm with concise `goatty/src`
+/// and git status so nothing clips even in narrow grids.
+pub fn preset_card_preview(preset: Preset, _from: &PromptSettings, colors: &ThemeColors, mono: &str) -> Div {
     let mut sample = PromptSettings {
-        two_line: false,
-        frame: Frame::None,
         show: ModuleSet::Essential,
         duration_threshold_ms: 0,
         newline_before: false,
-        ..preset.apply(from, Some(colors))
+        ..preset.apply(&PromptSettings::default(), Some(colors))
     };
-    sample.directory.truncation_length = 1;
-    sample.directory.repo_root = false;
-    let preview = Preview { p: &sample, theme: colors, starship: true, line_height: 20. };
+    sample.directory.truncation_length = 2;
+    sample.directory.truncate_to_repo = true;
+    sample.directory.truncation_symbol = String::new();
+    let preview = Preview { p: &sample, theme: colors, starship: true, line_height: 19. };
     div()
-        .h(px(56.))
+        .h(px(62.))
         .px(px(12.))
         .flex()
         .flex_col()
@@ -220,8 +219,37 @@ pub fn preset_card_preview(preset: Preset, from: &PromptSettings, colors: &Theme
         .overflow_hidden()
         .bg(h(colors.background))
         .font(crate::fonts::terminal(mono))
-        .text_size(px(12.))
+        .text_size(px(11.5))
         .children(preview.prompt(Moment::Fresh, div()))
+}
+
+/// A card's small prompt showing a [`ContentPreset`] rendered in the user's
+/// current visual look (`from`), so they see immediately where modules sit on
+/// the left and right.
+pub fn content_preset_card_preview(content: ContentPreset, from: &PromptSettings, colors: &ThemeColors, mono: &str) -> Div {
+    let mut sample = content.apply(from);
+    sample.newline_before = false;
+    // Keep the small card uncluttered and unclipped at 760 px window width:
+    // show directory, git branch, Rust, duration/clock (and OS when on),
+    // hiding the extra package version and git status inside the thumbnail.
+    sample.edit_module("package", |c| c.enabled = Some(false));
+    sample.edit_module("git_status", |c| c.enabled = Some(false));
+    sample.edit_module("status", |c| c.enabled = Some(false));
+    sample.directory.truncation_length = 1;
+    sample.directory.truncate_to_repo = true;
+    sample.directory.truncation_symbol = String::new();
+    let preview = Preview { p: &sample, theme: colors, starship: true, line_height: 18. };
+    div()
+        .h(px(58.))
+        .px(px(12.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .overflow_hidden()
+        .bg(h(colors.background))
+        .font(crate::fonts::terminal(mono))
+        .text_size(px(11.))
+        .children(preview.prompt(Moment::Failed, div()))
 }
 
 /// Unified live terminal preview combining window/tab chrome (`TabStyle`),

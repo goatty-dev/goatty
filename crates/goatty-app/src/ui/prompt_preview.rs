@@ -2,10 +2,19 @@
 //! sample values (a repository `goatty`, a Rust crate, a command that took
 //! 4 s and failed). It walks the same [`Layout`] goatty-shell turns into
 //! `starship.toml`, so the preview and the shell agree on what goes where.
+//!
+//! Powerline caps/arrows (`U+E0B0..=U+E0BF`) and box-drawing separators/frames
+//! (`U+2500..=U+257F`) are rendered with [`crate::terminal::box_drawing`], the
+//! exact same vector renderer goatty's terminal uses, at the exact line height
+//! of adjacent background spans so edges never step or drift.
 
 use goatty_config::ThemeColors;
-use goatty_config::prompt::{Connection, Layout, Module, Piece, PromptSettings, PromptStyle, Style, palette};
-use gpui::{AnyElement, Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgb};
+use goatty_config::prompt::{Connection, Layout, Module, PREV_BG, Piece, PromptSettings, PromptStyle, Style, palette};
+use gpui::{
+    AnyElement, ContentMask, Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, canvas, div, prelude::*, px, rgb,
+};
+
+use crate::terminal::box_drawing;
 
 /// A color from the settings, in the theme's palette ("" is the
 /// terminal's background, as for text on Rainbow segments).
@@ -39,27 +48,116 @@ pub struct Preview<'a> {
 }
 
 impl Preview<'_> {
-    fn hsla(&self, c: &Option<String>, fallback: Hsla) -> Hsla {
-        c.as_deref().and_then(|c| resolve(c, self.theme)).unwrap_or(fallback)
+    fn hsla(&self, c: Option<&str>, fallback: Hsla) -> Hsla {
+        c.and_then(|c| resolve(c, self.theme)).unwrap_or(fallback)
     }
 
     fn fg(&self) -> Hsla {
         rgb(self.theme.foreground.0).into()
     }
 
-    fn span(&self, text: String, style: &Style) -> Div {
+    fn bg(&self) -> Hsla {
+        rgb(self.theme.background.0).into()
+    }
+
+    /// Resolve a span's effective `(fg, bg)` using `prev_bg`, and update
+    /// `prev_bg` to match Starship's `prev_bg` tracking.
+    fn resolve_span_colors(&self, style: &Style, prev_bg: &mut Option<String>) -> (Hsla, Option<Hsla>) {
+        let fg_name = match style.fg.as_deref() {
+            Some(PREV_BG) => prev_bg.as_deref(),
+            other => other,
+        };
+        let bg_name = match style.bg.as_deref() {
+            Some(PREV_BG) => prev_bg.as_deref(),
+            other => other,
+        };
         let (fg, bg) = if style.inverted {
             // Swapped: the text takes the background (the terminal's if none).
-            (self.hsla(&style.bg, rgb(self.theme.background.0).into()), Some(self.hsla(&style.fg, self.fg())))
+            (self.hsla(bg_name, self.bg()), Some(self.hsla(fg_name, self.fg())))
         } else {
-            (self.hsla(&style.fg, self.fg()), style.bg.as_deref().and_then(|c| resolve(c, self.theme)))
+            (self.hsla(fg_name, self.fg()), bg_name.and_then(|c| resolve(c, self.theme)))
         };
-        div()
-            .flex_shrink_0()
-            .text_color(fg)
-            .when_some(bg, |d, bg| d.bg(bg))
-            .when(style.bold, |d| d.font_weight(FontWeight::BOLD))
-            .child(SharedString::from(text))
+        // Starship's `prev_bg` tracks the explicit background color (not `inverted` fg).
+        *prev_bg = bg_name.map(str::to_owned);
+        (fg, bg)
+    }
+
+    /// Render one span, splitting out geometric glyphs (Powerline caps/arrows
+    /// and box-drawing lines) so they paint at exact cell height via
+    /// `box_drawing::draw` while regular text shares the exact same height.
+    fn render_span(&self, text: &str, style: &Style, prev_bg: &mut Option<String>) -> Vec<AnyElement> {
+        let (fg, bg) = self.resolve_span_colors(style, prev_bg);
+        let bold = style.bold;
+        let lh = self.line_height;
+        let mut out = Vec::new();
+        let mut buf = String::new();
+        let flush = |buf: &mut String, out: &mut Vec<AnyElement>| {
+            if buf.is_empty() {
+                return;
+            }
+            let chunk = std::mem::take(buf);
+            out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .h(px(lh))
+                    .text_color(fg)
+                    .when_some(bg, |d, bg| d.bg(bg))
+                    .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                    .child(SharedString::from(chunk))
+                    .into_any_element(),
+            );
+        };
+        for ch in text.chars() {
+            if box_drawing::is_custom(ch) {
+                flush(&mut buf, &mut out);
+                out.push(self.geometric_glyph(ch, fg, bg));
+            } else {
+                buf.push(ch);
+            }
+        }
+        flush(&mut buf, &mut out);
+        out
+    }
+
+    /// Paint a single Powerline or box-drawing glyph using `box_drawing::draw`,
+    /// spanning the exact `line_height` so caps and arrows align seamlessly
+    /// with adjacent segment backgrounds.
+    fn geometric_glyph(&self, ch: char, fg: Hsla, bg: Option<Hsla>) -> AnyElement {
+        let lh = self.line_height;
+        let cw = (lh * 0.5).round().max(6.0);
+        let font_size = (lh * 0.65).max(10.0);
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let scale = window.scale_factor();
+                if let Some(bg) = bg {
+                    window.paint_quad(gpui::fill(bounds, bg));
+                }
+                let grid = box_drawing::CellGrid::new(bounds.origin, bounds.size.width, bounds.size.height, px(font_size), scale);
+                let cell = grid.cell(0, 0);
+                let mut rects = Vec::new();
+                let mut paths = Vec::new();
+                box_drawing::draw(ch, cell, &grid, fg, &mut rects, &mut paths);
+                for r in rects {
+                    window.paint_quad(gpui::fill(r.to_bounds(scale), r.color));
+                }
+                for p in paths {
+                    if let Some(clip) = p.clip {
+                        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                            window.paint_path(p.path, p.color);
+                        });
+                    } else {
+                        window.paint_path(p.path, p.color);
+                    }
+                }
+            },
+        )
+        .flex_shrink_0()
+        .w(px(cw))
+        .h(px(lh))
+        .into_any_element()
     }
 
     /// The prompt's lines; the last one ends with `input` (what's typed,
@@ -85,7 +183,7 @@ impl Preview<'_> {
                     line = line.children(input.take());
                     let r: Vec<Item> = right_items.drain(..).flatten().collect();
                     if !r.is_empty() {
-                        line = line.child(div().flex_1().min_w(px(8.))).children(r.into_iter().map(|it| self.item(it)));
+                        line = line.child(div().flex_1().min_w(px(8.))).children(self.render_items(r));
                     }
                 }
                 line
@@ -109,24 +207,31 @@ impl Preview<'_> {
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
-            .children(items.into_iter().map(|it| self.item(it)))
+            .children(self.render_items(items))
     }
 
-    fn item(&self, it: Item) -> AnyElement {
-        match it {
-            Item::Span(text, style) => self.span(text, &style).into_any_element(),
-            Item::Fill => {
-                let c = &self.p.connection;
-                let fill = div().flex_1().min_w(px(8.)).overflow_hidden();
-                if *c == Connection::None {
-                    fill.into_any_element()
-                } else {
-                    fill.text_color(self.hsla(&Some(self.p.colors.frame.clone()), self.fg()))
-                        .child(SharedString::from(c.symbol().repeat(240)))
-                        .into_any_element()
+    fn render_items(&self, items: Vec<Item>) -> Vec<AnyElement> {
+        let mut prev_bg: Option<String> = None;
+        let mut out = Vec::new();
+        for it in items {
+            match it {
+                Item::Span(text, style) => out.extend(self.render_span(&text, &style, &mut prev_bg)),
+                Item::Fill => {
+                    prev_bg = None;
+                    let c = &self.p.connection;
+                    let fill = div().flex_1().min_w(px(8.)).h(px(self.line_height)).flex().items_center().overflow_hidden();
+                    let el = if *c == Connection::None {
+                        fill.into_any_element()
+                    } else {
+                        fill.text_color(self.hsla(Some(&self.p.colors.frame), self.fg()))
+                            .child(SharedString::from(c.symbol().repeat(240)))
+                            .into_any_element()
+                    };
+                    out.push(el);
                 }
             }
         }
+        out
     }
 
     fn walk(&self, pieces: &[Piece], moment: Moment, lines: &mut Vec<Vec<Item>>) {

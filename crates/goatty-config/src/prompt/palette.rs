@@ -1,17 +1,23 @@
-//! Colors for the segment styles (Classic and Rainbow), taken from the
-//! terminal theme's 16 colors so the prompt matches whatever theme is on.
+//! Colors for the segment styles (Classic and Segments/Rainbow), derived from
+//! the terminal theme so the prompt matches whatever theme is on.
 //!
-//! Starship colors that aren't one of the 16 (Starship's own `208` for
-//! the package version, `#FFAFF3` for Gleam) are moved to the nearest of
-//! the theme's six hues ([`theme_hue`]). Rainbow text defaults to the
-//! terminal's background (Starship's `inverted`), which themes already keep
-//! readable on their colors. [`fit_bar`] picks a Classic bar for a theme and
-//! [`contrast_problems`] checks the text against it, with the theme editor's
-//! WCAG ratio.
+//! Three segment palettes:
+//! - [`SegmentPalette::Accent`]: the theme's accent color on the directory
+//!   hero segment, paired with two stepped tonal surfaces for the rest.
+//! - [`SegmentPalette::Normal`]: the theme's six ANSI hues (rainbow).
+//! - [`SegmentPalette::Bright`]: their bright variants (pastel rainbow).
+//!
+//! Starship colors that aren't one of the 16 (Starship's own `208` for the
+//! package version, `#FFAFF3` for Gleam) are moved to the nearest of the
+//! theme's six hues ([`theme_hue`]). Rainbow text defaults to the terminal's
+//! background (Starship's `inverted`), which themes already keep readable on
+//! their colors. [`fit_bar`] picks a Classic bar for a theme, [`fit_accent`]
+//! derives the accent and tonal surface ramp for [`SegmentPalette::Accent`],
+//! and [`contrast_problems`] checks every showing segment with WCAG contrast.
 
 use serde::{Deserialize, Serialize};
 
-use super::{MODULES, Module, PromptColor, PromptSettings, PromptStyle, xterm_rgb};
+use super::{Category, MODULES, Module, PromptColor, PromptSettings, PromptStyle, xterm_rgb};
 use crate::colorspace::contrast_ratio;
 use crate::theme::{Color, ThemeColors};
 
@@ -24,16 +30,47 @@ pub enum SegmentPalette {
     Normal,
     /// Their bright variants: softer, pastel segments.
     Bright,
+    /// The theme's accent color on the directory, paired with stepped tonal
+    /// surfaces for the remaining segments.
+    Accent,
 }
 
 impl SegmentPalette {
-    pub const ALL: [Self; 2] = [Self::Normal, Self::Bright];
+    pub const ALL: [Self; 3] = [Self::Accent, Self::Normal, Self::Bright];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Normal => "Theme colors",
-            Self::Bright => "Bright theme colors",
+            Self::Accent => "Accent & tonal",
+            Self::Normal => "Theme hues",
+            Self::Bright => "Bright hues",
         }
+    }
+}
+
+/// Which tonal tier a module uses in [`SegmentPalette::Accent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccentTier {
+    /// The hero segment (`directory`): theme accent background + `accent_text`.
+    Hero,
+    /// Primary elevated surface (`colors.segment`).
+    Primary,
+    /// Secondary elevated surface (`colors.surface`), alternating with Primary
+    /// so adjacent tonal segments stay visibly distinct.
+    Secondary,
+}
+
+/// Tonal tier for `m` in [`SegmentPalette::Accent`]: directory is the hero,
+/// and common neighbours (`os → dir → git → pkg → lang → duration → time`)
+/// alternate between Primary and Secondary surfaces.
+pub fn accent_tier(m: &Module) -> AccentTier {
+    match m.id {
+        "directory" => AccentTier::Hero,
+        "os" | "cmd_duration" | "status" | "jobs" => AccentTier::Secondary,
+        "time" => AccentTier::Primary,
+        _ => match m.category {
+            Category::Vcs | Category::Languages => AccentTier::Primary,
+            Category::Build | Category::Environment | Category::Cloud | Category::System | Category::Status => AccentTier::Secondary,
+        },
     }
 }
 
@@ -93,11 +130,13 @@ pub fn theme_hue(color: &str) -> Option<&'static str> {
 }
 
 /// `m`'s default color in Classic (its text) and Rainbow (its background):
-/// one of the theme's colors.
+/// one of the theme's colors. For [`SegmentPalette::Accent`], callers use
+/// [`PromptSettings::segment_bg`] / [`PromptSettings::default_color`] which
+/// read the fitted accent and tonal surface colors from [`PromptColors`].
 pub fn segment_color(m: &Module, palette: SegmentPalette) -> &'static str {
     let base = SEGMENT.iter().find(|(id, _)| *id == m.id).map(|(_, c)| *c).or_else(|| theme_hue(m.color)).unwrap_or("cyan");
     match (palette, base) {
-        (SegmentPalette::Normal, b) => b,
+        (SegmentPalette::Normal | SegmentPalette::Accent, b) => b,
         (SegmentPalette::Bright, "red") => "bright-red",
         (SegmentPalette::Bright, "green") => "bright-green",
         (SegmentPalette::Bright, "yellow") => "bright-yellow",
@@ -134,14 +173,99 @@ pub struct LowContrast {
     pub ratio: f32,
 }
 
+/// Fitted colors for [`SegmentPalette::Accent`] derived from a terminal theme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccentColors {
+    pub accent: String,
+    pub accent_text: String,
+    pub segment: String,
+    pub surface: String,
+    pub segment_text: String,
+    pub separator: String,
+}
+
+/// Derive a cohesive accent + stepped tonal surface palette from `theme`,
+/// ensuring high WCAG contrast on both dark and light themes.
+pub fn fit_accent(theme: &ThemeColors) -> AccentColors {
+    let (bg, fg, accent) = (theme.background, theme.foreground, theme.accent());
+    let dark = theme.is_dark();
+
+    // Primary and secondary tonal surfaces: subtly tinted toward the accent
+    // so they harmonize with the theme while remaining visibly distinct steps.
+    let (t_primary, t_secondary, tint_p, tint_s) = if dark { (0.14, 0.08, 0.05, 0.03) } else { (0.075, 0.04, 0.035, 0.02) };
+    let primary = mix(mix(bg, fg, t_primary), accent, tint_p);
+    let secondary = mix(mix(bg, fg, t_secondary), accent, tint_s);
+
+    // Ensure the accent stays readable when drawn as text on `primary` (e.g.
+    // git status indicators and Bar's directory label) without losing its hue.
+    let accent_fit = ensure_contrast(accent, primary, fg, 3.2);
+
+    // High-contrast ink on the accent hero segment.
+    let accent_text = best_ink(accent_fit, bg, dark);
+    // High-contrast ink on tonal surfaces (prefer the theme's foreground).
+    let segment_text =
+        if contrast_ratio(fg, primary) >= 4.5 && contrast_ratio(fg, secondary) >= 4.5 { fg } else { best_ink(primary, fg, dark) };
+    let separator = mix(primary, fg, if dark { 0.34 } else { 0.38 });
+
+    AccentColors {
+        accent: format!("{accent_fit}"),
+        accent_text: format!("{accent_text}"),
+        segment: format!("{primary}"),
+        surface: format!("{secondary}"),
+        segment_text: format!("{segment_text}"),
+        separator: format!("{separator}"),
+    }
+}
+
+/// Nudge `color` toward `target` until it reaches `min_ratio` contrast on `bg`.
+pub fn ensure_contrast(color: Color, bg: Color, target: Color, min_ratio: f32) -> Color {
+    if contrast_ratio(color, bg) >= min_ratio {
+        return color;
+    }
+    for step in 1..=24 {
+        let cand = mix(color, target, step as f32 / 24.0);
+        if contrast_ratio(cand, bg) >= min_ratio {
+            return cand;
+        }
+    }
+    target
+}
+
+/// A readable accent color for text drawn directly on `theme.background`
+/// (used by accent-tinted Lean presets like Pure and Minimal).
+pub fn accent_on_bg(theme: &ThemeColors) -> String {
+    format!("{}", ensure_contrast(theme.accent(), theme.background, theme.foreground, MIN_CONTRAST))
+}
+
+/// A readable accent color for text drawn on a tonal surface `bar` (Classic + Accent).
+pub fn accent_on_surface(theme: &ThemeColors, bar: Color) -> String {
+    format!("{}", ensure_contrast(theme.accent(), bar, theme.foreground, 3.5))
+}
+
+/// Best readable text color on `surface` (preferring `preferred` when dark
+/// and already >= 4.5:1 so dark themes get cohesive terminal-bg ink).
+fn best_ink(surface: Color, preferred: Color, dark: bool) -> Color {
+    let dark_ink = Color(0x101014);
+    let light_ink = Color(0xffffff);
+    if dark && contrast_ratio(preferred, surface) >= 4.5 && contrast_ratio(preferred, surface) >= contrast_ratio(light_ink, surface) {
+        return preferred;
+    }
+    if contrast_ratio(dark_ink, surface) >= contrast_ratio(light_ink, surface) { dark_ink } else { light_ink }
+}
+
 impl PromptSettings {
     /// The text color on `m`'s segment and the segment's background, in
-    /// Classic and Rainbow ("" stands for the terminal's background).
+    /// Classic and Segments/Rainbow ("" stands for the terminal's background).
     pub fn segment_colors(&self, m: &Module) -> Option<(String, String)> {
-        match self.style {
-            PromptStyle::Classic => Some((self.module_color(m).to_owned(), self.colors.segment.clone())),
-            PromptStyle::Rainbow => Some((self.colors.segment_text.clone(), self.segment_color(m).to_owned())),
-            _ => None,
+        if !self.style.has_segments() {
+            return None;
+        }
+        let look = self.look(m);
+        let style = &look.style;
+        if style.inverted {
+            Some((style.bg.clone().unwrap_or_default(), style.fg.clone().unwrap_or_default()))
+        } else {
+            Some((style.fg.clone().unwrap_or_default(), style.bg.clone().unwrap_or_default()))
         }
     }
 
@@ -166,9 +290,30 @@ impl PromptSettings {
         out
     }
 
-    /// Fit the colors to `theme`: a Classic bar the text reads well on
-    /// ([`fit_bar`]) and Rainbow text in the terminal's background.
+    /// Fit the prompt's colors to `theme`:
+    /// - For [`SegmentPalette::Accent`], updates the accent, tonal surfaces,
+    ///   text and separator (and the prompt character if it matched the old
+    ///   accent).
+    /// - For `Classic` with hue palettes, fits the bar and separator ([`fit_bar`]).
+    /// - For `Rainbow` with hue palettes, resets segment text to the terminal's
+    ///   background (`inverted`).
     pub fn fit_to_theme(&mut self, theme: &ThemeColors) {
+        if self.colors.palette == SegmentPalette::Accent {
+            let old_accent = self.colors.accent.clone();
+            let fitted = fit_accent(theme);
+            let char_was_accent = self.character.success_color == old_accent;
+            let bar_color = resolve(&fitted.segment, theme).unwrap_or(theme.background);
+            self.colors.accent = if self.style == PromptStyle::Classic { accent_on_surface(theme, bar_color) } else { fitted.accent };
+            self.colors.accent_text = fitted.accent_text;
+            self.colors.segment = fitted.segment;
+            self.colors.surface = fitted.surface;
+            self.colors.segment_text = fitted.segment_text;
+            self.colors.separator = fitted.separator;
+            if char_was_accent {
+                self.character.success_color = accent_on_bg(theme);
+            }
+            return;
+        }
         (self.colors.segment, self.colors.separator) = fit_bar(self, theme);
         self.colors.segment_text = String::new();
     }

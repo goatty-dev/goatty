@@ -21,10 +21,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use layout::{Layout, Look, Piece, Style};
+pub use layout::{Layout, Look, PREV_BG, Piece, Style};
 pub use modules::MODULES;
-pub use palette::{SegmentPalette, fit_bar};
-pub use presets::Preset;
+pub use palette::{AccentColors, AccentTier, SegmentPalette, accent_on_bg, accent_tier, fit_accent, fit_bar};
+pub use presets::{ContentPreset, Preset};
 
 use crate::store::Issue;
 
@@ -51,7 +51,7 @@ impl PromptStyle {
             Self::Rich => "Starship",
             Self::Lean => "Lean",
             Self::Classic => "Classic",
-            Self::Rainbow => "Rainbow",
+            Self::Rainbow => "Segments",
         }
     }
 
@@ -517,19 +517,28 @@ impl Default for CharacterPrompt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PromptColors {
-    /// The background of the Classic bar (the theme's black unless fitted
-    /// to the theme, [`fit_bar`]).
+    /// The background of the Classic bar, or the primary tonal surface in
+    /// [`SegmentPalette::Accent`].
     pub segment: String,
-    /// Text on Rainbow segments; "" (the default): the terminal's
-    /// background, which themes keep readable on their colors.
+    /// Text on colored segments; "" (the default for hue palettes): the
+    /// terminal's background (`inverted`), which themes keep readable on their
+    /// colors. For [`SegmentPalette::Accent`], the text on tonal surfaces.
     pub segment_text: String,
     /// The thin separators in the Classic bar.
     pub separator: String,
     /// The frame and the connection line.
     pub frame: String,
-    /// The theme's normal or bright colors for segments (Classic text,
-    /// Rainbow backgrounds).
+    /// How segments are colored: accent & tonal surfaces, theme hues, or
+    /// bright theme hues.
     pub palette: SegmentPalette,
+    /// Hero segment and highlight color for [`SegmentPalette::Accent`]
+    /// (fitted to the active terminal theme's accent).
+    pub accent: String,
+    /// Text on the hero accent segment ("" = terminal background via `inverted`).
+    pub accent_text: String,
+    /// Secondary tonal surface for alternating segments in
+    /// [`SegmentPalette::Accent`] ("" = same as [`segment`](Self::segment)).
+    pub surface: String,
 }
 
 impl Default for PromptColors {
@@ -540,6 +549,9 @@ impl Default for PromptColors {
             separator: "bright-black".into(),
             frame: "bright-black".into(),
             palette: SegmentPalette::Normal,
+            accent: "blue".into(),
+            accent_text: String::new(),
+            surface: String::new(),
         }
     }
 }
@@ -766,9 +778,34 @@ impl PromptSettings {
     }
 
     /// `m`'s color unless it has its own: Starship's, or in Classic and
-    /// Rainbow the theme's ([`palette::segment_color`]).
-    pub fn default_color(&self, m: &Module) -> &'static str {
-        if self.style.has_segments() { palette::segment_color(m, self.colors.palette) } else { m.color }
+    /// Segments the palette's color (accent/tonal, or the theme's hues).
+    pub fn default_color<'a>(&'a self, m: &'a Module) -> &'a str {
+        if !self.style.has_segments() {
+            return m.color;
+        }
+        if self.colors.palette == SegmentPalette::Accent {
+            return match self.style {
+                PromptStyle::Classic => match m.id {
+                    "directory" | "git_status" | "git_state" => &self.colors.accent,
+                    "status" => "red",
+                    _ if !self.colors.segment_text.is_empty() => &self.colors.segment_text,
+                    _ => "white",
+                },
+                PromptStyle::Rainbow => match palette::accent_tier(m) {
+                    AccentTier::Hero => &self.colors.accent,
+                    AccentTier::Primary => &self.colors.segment,
+                    AccentTier::Secondary => {
+                        if self.colors.surface.is_empty() {
+                            &self.colors.segment
+                        } else {
+                            &self.colors.surface
+                        }
+                    }
+                },
+                _ => m.color,
+            };
+        }
+        palette::segment_color(m, self.colors.palette)
     }
 
     /// The symbol `m` shows: the user's, else the one from [`symbols`](Self::symbols).
@@ -898,6 +935,13 @@ impl PromptSettings {
         }
         check_color(&mut k.separator, &dk.separator, "prompt.colors.separator", issues);
         check_color(&mut k.frame, &dk.frame, "prompt.colors.frame", issues);
+        check_color(&mut k.accent, &dk.accent, "prompt.colors.accent", issues);
+        if !k.accent_text.is_empty() {
+            check_color(&mut k.accent_text, &dk.accent_text, "prompt.colors.accent_text", issues);
+        }
+        if !k.surface.is_empty() {
+            check_color(&mut k.surface, &dk.surface, "prompt.colors.surface", issues);
+        }
         let unknown: Vec<String> = self.modules.keys().filter(|id| module(id).is_none()).cloned().collect();
         for id in unknown {
             issues.push(Issue::new(format!("prompt.modules.{id}"), "not a Starship module goatty knows; ignored"));

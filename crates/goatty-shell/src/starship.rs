@@ -230,7 +230,7 @@ pub fn transient_prompt_ansi(p: &PromptSettings, failed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goatty_config::prompt::{Connection, Edge, Frame, ModuleSet, Preset, Substitution};
+    use goatty_config::prompt::{Connection, ContentPreset, Edge, Frame, ModuleSet, Preset, SegmentPalette, Substitution};
 
     fn parse(s: &HostSettings) -> Table {
         let text = render(s);
@@ -340,17 +340,32 @@ mod tests {
     #[test]
     fn rainbow_text_takes_the_terminal_background_and_order_reaches_the_format() {
         let mut s = HostSettings::default();
-        s.prompt = Preset::Pastel.apply(&s.prompt, None);
+        s.prompt = ContentPreset::Full.apply(&Preset::Rainbow.apply(&s.prompt, None));
+        s.prompt.colors.palette = SegmentPalette::Bright;
+        s.prompt.time_format = goatty_config::prompt::TimeFormat::Hours12;
         // Past vcsh (Starship puts it between), then past the directory.
         assert!(s.prompt.move_module("git_branch", true) && s.prompt.move_module("git_branch", true));
         let t = parse(&s);
         assert_eq!(str_at(&t, "rust.format"), "([ $symbol($version)](inverted fg:bright-red))");
-        assert_eq!(str_at(&t, "directory.style"), "bold inverted fg:bright-blue");
+        assert_eq!(str_at(&t, "directory.repo_root_style"), "bold inverted fg:bright-blue");
         assert_eq!(str_at(&t, "time.time_format"), "%-I:%M %p");
         let f = str_at(&t, "format");
         let at = |m: &str| f.find(m).unwrap_or_else(|| panic!("{m} in {f}"));
         assert!(at("$git_branch") < at("$directory") && at("$os") < at("$git_branch"), "{f}");
-        assert!(str_at(&t, "right_format").contains("$time"));
+        assert!(f.contains("$time"), "two-line full puts right side on line 1: {f}");
+    }
+
+    #[test]
+    fn every_look_and_content_combination_renders_valid_starship_toml() {
+        let theme = goatty_config::find_theme(goatty_config::DEFAULT_THEME).unwrap().colors;
+        for look in Preset::ALL {
+            for content in ContentPreset::ALL {
+                let mut s = HostSettings::default();
+                s.prompt = content.apply(&look.apply(&s.prompt, Some(&theme)));
+                let t = parse(&s);
+                assert!(!str_at(&t, "format").is_empty(), "{look:?} + {content:?}");
+            }
+        }
     }
 
     /// PowerShell's transient prompt is the prompt character alone, in
@@ -401,11 +416,13 @@ mod tests {
                 }
             }
         }
+        let theme = goatty_config::find_theme(goatty_config::DEFAULT_THEME).unwrap().colors;
         for preset in Preset::ALL {
-            let mut s = HostSettings::default();
-            s.prompt = preset.apply(&s.prompt, None);
-            s.prompt.move_module("git_branch", true);
-            check(&s, &format!("{preset:?}"));
+            for content in ContentPreset::ALL {
+                let mut s = HostSettings::default();
+                s.prompt = content.apply(&preset.apply(&s.prompt, Some(&theme)));
+                check(&s, &format!("{preset:?} + {content:?}"));
+            }
         }
     }
 

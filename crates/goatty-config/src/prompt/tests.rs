@@ -146,7 +146,9 @@ fn rainbow_segments_close_themselves_in_their_lead_color() {
     p.edit_module("git_branch", |c| c.color = Some("green".into()));
     let l = p.layout();
     let (o, c) = (Edge::Round.glyph(Side::Left), Edge::Round.glyph(Side::Right));
-    assert_eq!(ids(&l.left)[1], format!("('{o}' git_branch git_status ' ' '{c}')"));
+    // Round+Round draws separated capsules with a clean space between them.
+    assert_eq!(ids(&l.left)[0], format!("('{o}' directory ' ' '{c}')"));
+    assert_eq!(ids(&l.left)[1], format!("(' ' '{o}' git_branch git_status ' ' '{c}')"));
     assert_eq!(ids(&l.left)[2], "FILL");
     let status = p.look(module("git_status").unwrap());
     assert_eq!(status.style, Style::reversed("green"), "git status sits on the branch's color, in the terminal's background");
@@ -155,6 +157,32 @@ fn rainbow_segments_close_themselves_in_their_lead_color() {
     p.colors.segment_text = "white".into();
     assert_eq!(p.look(module("git_status").unwrap()).style, Style::on("white", "green"));
     assert_eq!((status.lead, status.trail), (" ", ""));
+}
+
+#[test]
+fn connected_segments_interlock_via_prev_bg() {
+    let mut p = PromptSettings { style: PromptStyle::Rainbow, tails: Edge::Round, heads: Edge::Sharp, ..Default::default() };
+    only(&mut p, &["git_branch", "git_status", "rust", "time"]);
+    let l = p.layout();
+    let open = Edge::Round.glyph(Side::Left);
+    let arrow_r = Edge::Sharp.glyph(Side::Right);
+    let arrow_l = Edge::Sharp.glyph(Side::Left);
+    let close_r = Edge::Round.glyph(Side::Right);
+    // Directory anchors the left bar; git and rust interlock with prev_bg.
+    assert_eq!(l.left[0], Piece::Text(open.into(), Style::fg("blue")));
+    assert_eq!(l.left[1], Piece::Module(module("directory").unwrap()));
+    assert_eq!(l.left[2], Piece::Text(" ".into(), Style::bg("blue")));
+    let Piece::Group(git_g) = &l.left[3] else { panic!("expected git group") };
+    assert_eq!(git_g[0], Piece::Text(arrow_r.into(), Style::on(PREV_BG, "green")));
+    let Piece::Group(rust_g) = &l.left[4] else { panic!("expected rust group") };
+    assert_eq!(rust_g[0], Piece::Text(arrow_r.into(), Style::on(PREV_BG, "red")));
+    assert_eq!(l.left[5], Piece::Text(arrow_r.into(), Style::fg(PREV_BG)));
+    assert_eq!(l.left[6], Piece::Fill);
+    // Right side opens each segment with fg:bg bg:prev_bg and closes with fg:prev_bg.
+    let Piece::Group(right_bar) = &l.left[7] else { panic!("expected right bar group") };
+    let Piece::Group(time_g) = &right_bar[0] else { panic!("expected time group") };
+    assert_eq!(time_g[0], Piece::Text(arrow_l.into(), Style::on("cyan", PREV_BG)));
+    assert_eq!(right_bar[1], Piece::Text(close_r.into(), Style::fg(PREV_BG)));
 }
 
 #[test]
@@ -306,31 +334,30 @@ fn worst(p: &PromptSettings, theme: &crate::ThemeColors) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
-/// Rainbow text in the terminal's background reads at least as well as the
-/// old black text on every bundled theme (or clears WCAG's 3:1), and a
-/// fitted Classic bar at least as well as the old fixed 236.
+/// Accent/tonal presets, Rainbow and Classic bars read well on every bundled
+/// theme (dark and light).
 /// `cargo test -p goatty-config segment_text -- --nocapture` prints the table.
 #[test]
 fn segment_text_reads_on_every_bundled_theme() {
     for theme in crate::THEMES {
         let t = &theme.colors;
+        let goatty = Preset::Goatty.apply(&PromptSettings::default(), Some(t));
+        let bar = Preset::Bar.apply(&PromptSettings::default(), Some(t));
         let rainbow = Preset::Rainbow.apply(&PromptSettings::default(), Some(t));
-        let pastel = Preset::Pastel.apply(&PromptSettings::default(), Some(t));
         let mut old = rainbow.clone();
         old.colors.segment_text = "black".into();
-        let mut old_pastel = pastel.clone();
-        old_pastel.colors.segment_text = "black".into();
-        let classic = Preset::Powerline.apply(&PromptSettings::default(), Some(t));
+        let mut classic = PromptSettings { style: PromptStyle::Classic, ..Default::default() };
+        classic.fit_to_theme(t);
         let mut old_classic = classic.clone();
         old_classic.colors.segment = "236".into();
-        let row =
-            [worst(&rainbow, t), worst(&old, t), worst(&pastel, t), worst(&old_pastel, t), worst(&classic, t), worst(&old_classic, t)];
+        let row = [worst(&goatty, t), worst(&bar, t), worst(&rainbow, t), worst(&old, t), worst(&classic, t), worst(&old_classic, t)];
         println!(
-            "{:18} rainbow {:.1} (black text {:.1})  pastel {:.1} ({:.1})  classic {:.1} on {} (236: {:.1})",
+            "{:18} goatty {:.1}  bar {:.1}  rainbow {:.1} (black text {:.1})  classic {:.1} on {} (236: {:.1})",
             theme.id, row[0], row[1], row[2], row[3], row[4], classic.colors.segment, row[5]
         );
-        assert!(row[0] >= row[1].min(palette::MIN_CONTRAST), "{}: rainbow", theme.id);
-        assert!(row[2] >= row[3].min(palette::MIN_CONTRAST), "{}: pastel", theme.id);
+        assert!(row[0] >= palette::MIN_CONTRAST, "{}: goatty accent contrast {:.1}", theme.id, row[0]);
+        assert!(row[1] >= palette::MIN_CONTRAST, "{}: bar accent contrast {:.1}", theme.id, row[1]);
+        assert!(row[2] >= row[3].min(palette::MIN_CONTRAST), "{}: rainbow", theme.id);
         assert!(row[4] + 0.25 >= row[5].min(palette::MIN_CONTRAST), "{}: classic", theme.id);
     }
 }
@@ -365,7 +392,7 @@ fn presets_are_whole_looks_that_stay_editable() {
             p.transient && p.icons_elsewhere == IconsElsewhere::Never && p.directory.substitutions.len() == 1,
             "{preset:?} keeps the rest"
         );
-        assert!(!p.modules.contains_key("rust"), "{preset:?} replaces the look");
+        assert!(!p.modules.contains_key("rust"), "{preset:?} replaces per-module color");
         assert_eq!(p.needs_nerd_font(), preset.nerd_font(), "{preset:?}");
         let mut checked = p.clone();
         let mut issues = Vec::new();
@@ -378,9 +405,41 @@ fn presets_are_whole_looks_that_stay_editable() {
     let mut edited = Preset::Pure.apply(&mine, None);
     edited.two_line = false;
     assert_eq!(Preset::of(&edited), None, "an edited preset is just settings");
-    let mut fitted = Preset::Powerline.apply(&mine, None);
+    let mut fitted = Preset::Goatty.apply(&mine, None);
+    fitted.colors.accent = "#268bd2".into();
     fitted.colors.segment = "#202020".into();
-    assert_eq!(Preset::of(&fitted), Some(Preset::Powerline), "a bar fitted to another theme");
+    assert_eq!(Preset::of(&fitted), Some(Preset::Goatty), "an accent look fitted to another theme");
+}
+
+#[test]
+fn look_and_content_presets_are_orthogonal() {
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    assert_eq!(ContentPreset::of(&PromptSettings::default()), Some(ContentPreset::AllLeft));
+    for look in Preset::ALL {
+        for content in ContentPreset::ALL {
+            let p = content.apply(&look.apply(&PromptSettings::default(), Some(&theme)));
+            assert_eq!(Preset::of(&p), Some(look), "content {content:?} kept look {look:?}");
+            assert_eq!(ContentPreset::of(&p), Some(content), "content {content:?} matched");
+
+            // Applying in reverse order yields the same match on both axes.
+            let q = look.apply(&content.apply(&PromptSettings::default()), Some(&theme));
+            assert_eq!(Preset::of(&q), Some(look), "look {look:?} matched");
+            assert_eq!(ContentPreset::of(&q), Some(content), "look {look:?} kept content {content:?}");
+            assert_eq!(p, q, "Look and Content presets commute for ({look:?}, {content:?})");
+        }
+    }
+    // Split puts python/rust/duration on the right and keeps directory/git on the left.
+    let split = ContentPreset::Split.apply(&PromptSettings::default());
+    assert_eq!(split.module_side(module("directory").unwrap()), Side::Left);
+    assert_eq!(split.module_side(module("git_branch").unwrap()), Side::Left);
+    assert_eq!(split.module_side(module("python").unwrap()), Side::Right);
+    assert_eq!(split.module_side(module("rust").unwrap()), Side::Right);
+    assert_eq!(split.module_side(module("cmd_duration").unwrap()), Side::Right);
+    // Full additionally enables OS (left), status (right) and time (right).
+    let full = ContentPreset::Full.apply(&PromptSettings::default());
+    assert!(full.module_on(module("os").unwrap()) && full.module_side(module("os").unwrap()) == Side::Left);
+    assert!(full.module_on(module("time").unwrap()) && full.module_side(module("time").unwrap()) == Side::Right);
+    assert!(full.module_on(module("status").unwrap()) && full.module_side(module("status").unwrap()) == Side::Right);
 }
 
 #[test]
