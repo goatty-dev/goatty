@@ -296,11 +296,14 @@ impl Preview<'_> {
             let base = if root.is_empty() { look.style.clone() } else { look.style.clone().bold(false) };
             items.push(Item::Span(format!("{}{before}", look.lead), base.clone()));
             if !root.is_empty() {
-                items.push(Item::Span(root, look.style.clone().bold(true)));
+                items.push(Item::Span(root, look.style.clone().bold_if_safe(true)));
                 items.push(Item::Span(after, base));
             }
         } else {
-            let symbol = if m.content.contains("$symbol") || m.content.contains("${symbol}") { self.p.module_symbol(m) } else { "" };
+            let mut symbol = if m.content.contains("$symbol") || m.content.contains("${symbol}") { self.p.module_symbol(m) } else { "" };
+            if self.p.style.has_segments() && matches!(m.content, "$symbol" | "${symbol}") {
+                symbol = symbol.trim_end();
+            }
             items.push(Item::Span(format!("{}{symbol}{sample}", look.lead), look.style.clone()));
         }
         if !look.trail.is_empty() {

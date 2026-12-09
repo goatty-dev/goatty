@@ -195,6 +195,22 @@ pub fn open_host_color(cx: &mut App, host: &str) {
     }
 }
 
+/// Reload the Settings window's host view after a background update (such as
+/// automatic prompt-theme syncing) when the user has no unapplied draft.
+pub fn refresh_host_if_clean(cx: &mut App) {
+    let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) else { return };
+    let _ = handle.update(cx, |view, _, cx| {
+        if view.draft.is_some() || view.applying || view.busy {
+            return;
+        }
+        if view.scope.is_some() {
+            view.reload_scope(cx);
+        } else {
+            view.load_host(cx);
+        }
+    });
+}
+
 /// Show a toast in the open settings window, falling back to the app-wide
 /// router if the window isn't open. Deferred so callbacks running inside an
 /// active `SettingsWindow` entity update never re-enter it.
@@ -750,6 +766,12 @@ impl SettingsWindow {
             cx.observe_global::<AppSettings>(|this, cx| {
                 this.sync_picker(cx);
                 this.sync_remote_opener(cx);
+                let committed = cx.global::<AppSettings>().committed_colors;
+                if let Some(draft) = this.draft.as_mut()
+                    && draft.prompt.sync_to_theme(&committed)
+                {
+                    cx.notify();
+                }
                 if this.sync_recording(cx) {
                     cx.notify();
                 }

@@ -290,18 +290,23 @@ impl PromptSettings {
         out
     }
 
-    /// Fit the prompt's colors to `theme`:
-    /// - For [`SegmentPalette::Accent`], updates the accent, tonal surfaces,
-    ///   text and separator (and the prompt character if it matched the old
-    ///   accent).
-    /// - For `Classic` with hue palettes, fits the bar and separator ([`fit_bar`]).
-    /// - For `Rainbow` with hue palettes, resets segment text to the terminal's
-    ///   background (`inverted`).
-    pub fn fit_to_theme(&mut self, theme: &ThemeColors) {
-        if self.colors.palette == SegmentPalette::Accent {
-            let old_accent = self.colors.accent.clone();
+    /// Sync theme-derived prompt colors to `theme` when `colors.follow_theme`
+    /// is enabled. Returns `true` if any field changed.
+    ///
+    /// - [`SegmentPalette::Accent`]: updates accent, tonal surfaces, text,
+    ///   separator, and prompt character color.
+    /// - `Lean` with accent-tinted presets (`Pure` / `Minimal`) or hex accent
+    ///   colors: updates the directory and prompt character accent color.
+    /// - `Classic` with hue palettes: updates the bar and separator via [`fit_bar`].
+    /// - `Rich` (`Starship`) and `Rainbow` with ANSI hue palettes already
+    ///   follow the terminal's ANSI palette dynamically, so nothing changes.
+    pub fn sync_to_theme(&mut self, theme: &ThemeColors) -> bool {
+        if !self.colors.follow_theme {
+            return false;
+        }
+        let before = self.clone();
+        if self.style.has_segments() && self.colors.palette == SegmentPalette::Accent {
             let fitted = fit_accent(theme);
-            let char_was_accent = self.character.success_color == old_accent;
             let bar_color = resolve(&fitted.segment, theme).unwrap_or(theme.background);
             self.colors.accent = if self.style == PromptStyle::Classic { accent_on_surface(theme, bar_color) } else { fitted.accent };
             self.colors.accent_text = fitted.accent_text;
@@ -309,13 +314,35 @@ impl PromptSettings {
             self.colors.surface = fitted.surface;
             self.colors.segment_text = fitted.segment_text;
             self.colors.separator = fitted.separator;
-            if char_was_accent {
-                self.character.success_color = accent_on_bg(theme);
+            self.character.success_color = accent_on_bg(theme);
+        } else if self.style == PromptStyle::Lean {
+            let accent_tinted = matches!(super::Preset::of(self), Some(super::Preset::Pure | super::Preset::Minimal))
+                || self.modules.get("directory").and_then(|c| c.color.as_deref()).is_some_and(|c| c.starts_with('#'))
+                || self.character.success_color.starts_with('#');
+            if accent_tinted {
+                let accent = accent_on_bg(theme);
+                self.edit_module("directory", |m| m.color = Some(accent.clone()));
+                self.character.success_color = accent;
             }
-            return;
+        } else if self.style == PromptStyle::Classic {
+            (self.colors.segment, self.colors.separator) = fit_bar(self, theme);
+            self.colors.segment_text = String::new();
         }
-        (self.colors.segment, self.colors.separator) = fit_bar(self, theme);
-        self.colors.segment_text = String::new();
+        *self != before
+    }
+
+    /// Fit the prompt's colors to `theme` and enable `colors.follow_theme`:
+    /// - For [`SegmentPalette::Accent`], updates the accent, tonal surfaces,
+    ///   text, separator and prompt character.
+    /// - For `Classic` with hue palettes, fits the bar and separator ([`fit_bar`]).
+    /// - For `Rainbow` with hue palettes, resets segment text to the terminal's
+    ///   background (`inverted`).
+    pub fn fit_to_theme(&mut self, theme: &ThemeColors) {
+        self.colors.follow_theme = true;
+        self.sync_to_theme(theme);
+        if self.style == PromptStyle::Rainbow && self.colors.palette != SegmentPalette::Accent {
+            self.colors.segment_text = String::new();
+        }
     }
 }
 

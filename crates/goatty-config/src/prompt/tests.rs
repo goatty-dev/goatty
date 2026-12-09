@@ -475,3 +475,88 @@ fn modules_follow_the_users_order() {
     bad.validate(&mut issues);
     assert_eq!((bad.order.as_slice(), issues.len()), (&["rust".to_owned()][..], 1));
 }
+
+#[test]
+fn rainbow_normal_palette_does_not_bold_inverted_ansi_directory() {
+    let dir = module("directory").unwrap();
+    let rainbow = Preset::Rainbow.apply(&PromptSettings::default(), None);
+    let look = rainbow.look(dir);
+    assert!(look.style.inverted);
+    assert!(!look.style.bold, "bold + inverted ANSI 0..7 triggers bold_is_bright color mismatch");
+    assert_eq!(look.style.starship(), "inverted fg:blue");
+    assert_eq!(look.style.clone().bold_if_safe(true).starship(), "inverted fg:blue");
+
+    // Bright palette (ANSI 8..15) and Accent (#rrggbb) keep bold cleanly.
+    let mut bright = rainbow.clone();
+    bright.colors.palette = SegmentPalette::Bright;
+    assert_eq!(bright.look(dir).style.starship(), "bold inverted fg:bright-blue");
+
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    let goatty = Preset::Goatty.apply(&PromptSettings::default(), Some(&theme));
+    assert!(goatty.look(dir).style.bold);
+}
+
+#[test]
+fn os_icon_drops_leading_space_after_shaped_open_cap() {
+    let os = module("os").unwrap();
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    for preset in [Preset::Goatty, Preset::Pills, Preset::Rainbow, Preset::Bar] {
+        let p = ContentPreset::Full.apply(&preset.apply(&PromptSettings::default(), Some(&theme)));
+        assert_eq!(p.look(os).lead, "", "{preset:?} has a shaped open cap, so os needs no extra leading space");
+    }
+    // Slanted opens flat (no opening cap), so os keeps its leading space.
+    let slanted = ContentPreset::Full.apply(&Preset::Slanted.apply(&PromptSettings::default(), Some(&theme)));
+    assert_eq!(slanted.look(os).lead, " ");
+
+    // Moving os past directory in connected Goatty puts it behind ``, so it regains its leading space.
+    let mut moved = ContentPreset::Full.apply(&Preset::Goatty.apply(&PromptSettings::default(), Some(&theme)));
+    moved.order = vec!["directory".into(), "os".into()];
+    assert_eq!(moved.look(os).lead, " ");
+}
+
+#[test]
+fn sync_to_theme_tracks_theme_changes_and_respects_manual_override() {
+    let dark = crate::find_theme("goatty-night").unwrap().colors;
+    let light = crate::find_theme("catppuccin-latte").unwrap().colors;
+    let tokyo = crate::find_theme("tokyo-night").unwrap().colors;
+
+    for preset in [Preset::Goatty, Preset::Pills, Preset::Slanted, Preset::Bar, Preset::Pure, Preset::Minimal] {
+        let mut p = preset.apply(&PromptSettings::default(), Some(&dark));
+        assert!(p.colors.follow_theme);
+        assert!(!p.sync_to_theme(&dark), "{preset:?} already matches dark");
+        assert!(p.sync_to_theme(&light), "{preset:?} should update on theme switch");
+        assert!(!p.sync_to_theme(&light), "{preset:?} already matches light");
+        assert_eq!(Preset::of(&p), Some(preset), "{preset:?} keeps its preset identity");
+
+        // Turning off follow_theme protects manual custom colors.
+        p.colors.follow_theme = false;
+        let snapshot = p.clone();
+        assert!(!p.sync_to_theme(&tokyo), "{preset:?} must not overwrite manual colors");
+        assert_eq!(p, snapshot);
+    }
+
+    // ANSI-driven presets (Starship, Rainbow) need no baked hex updates.
+    for preset in [Preset::Starship, Preset::Rainbow] {
+        let mut p = preset.apply(&PromptSettings::default(), Some(&dark));
+        assert!(!p.sync_to_theme(&light), "{preset:?} follows ANSI palette natively");
+    }
+}
+
+#[test]
+fn compact_and_minimal_layouts_shed_modules_for_narrow_terminals() {
+    let flat = |pieces: &[Piece]| ids(pieces).join(" ");
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    let full = ContentPreset::Full.apply(&Preset::Goatty.apply(&PromptSettings::default(), Some(&theme)));
+    let compact = flat(&full.layout_compact().left);
+    assert!(compact.contains("os") && compact.contains("directory") && compact.contains("git_branch"), "{compact}");
+    assert!(!compact.contains("time") && !compact.contains("rust") && !compact.contains("FILL"), "{compact}");
+    let minimal = flat(&full.layout_minimal().left);
+    assert!(minimal.contains("directory") && !minimal.contains("os") && !minimal.contains("git_branch"), "{minimal}");
+    assert!(minimal.ends_with("BR CHAR"), "{minimal}");
+
+    // When all modules are on the left, compact sheds tools and keeps directory + git.
+    let all_left = ContentPreset::AllLeft.apply(&Preset::Goatty.apply(&PromptSettings::default(), Some(&theme)));
+    let compact_left = flat(&all_left.layout_compact().left);
+    assert!(compact_left.contains("directory") && compact_left.contains("git_branch"), "{compact_left}");
+    assert!(!compact_left.contains("rust") && !compact_left.contains("python"), "{compact_left}");
+}

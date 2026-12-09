@@ -173,6 +173,7 @@ impl Preset {
         let mut made = self.apply(p, None);
         // Allow theme-fitted palette colors so switching terminal themes doesn't
         // unexpectedly un-select the active Look preset.
+        made.colors.follow_theme = p.colors.follow_theme;
         if made.colors.palette == SegmentPalette::Accent {
             made.colors.accent.clone_from(&p.colors.accent);
             made.colors.accent_text.clone_from(&p.colors.accent_text);

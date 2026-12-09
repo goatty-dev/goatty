@@ -468,7 +468,9 @@ impl SettingsWindow {
     pub(super) fn prompt_preview(&self, ui: Ui, h: &HostSettings, cx: &Context<'_, Self>) -> impl IntoElement {
         let t = &cx.global::<AppSettings>().colors;
         let fg: gpui::Hsla = rgb(t.foreground.0).into();
-        let p = &h.prompt;
+        let mut live_prompt = h.prompt.clone();
+        live_prompt.sync_to_theme(t);
+        let p = &live_prompt;
         let starship = h.plugin_enabled("starship");
         let own = starship && h.plugin_bool("starship", "prefer_user_config", builtin_bool_default("starship", "prefer_user_config"));
         let problems = if starship && !own && p.style.has_segments() { p.contrast_problems(t) } else { Vec::new() };
@@ -1150,7 +1152,10 @@ impl SettingsWindow {
                 current.as_deref(),
                 p.default_color(directory),
                 cx,
-                |h, c| h.prompt.edit_module("directory", |m| m.color = c),
+                |h, c| {
+                    h.prompt.colors.follow_theme = false;
+                    h.prompt.edit_module("directory", |m| m.color = c);
+                },
             )))
             .child(row(ui, "Path replacements").desc("Show a path as something shorter, in order").disabled(off).below(subs))
     }
@@ -1215,13 +1220,35 @@ impl SettingsWindow {
         };
         section(ui, "Colors")
             .desc(if off { "Needs Starship" } else { "Each module's own color is in its settings (Content → Choose modules)" })
+            .child(
+                row(ui, "Follow terminal theme")
+                    .desc("Update prompt colors and reload shells automatically when the theme changes (including matugen and dark/light mode)")
+                    .disabled(off)
+                    .control(toggle(
+                        "prompt-follow-theme",
+                        p.colors.follow_theme,
+                        ui,
+                        self.act(cx, move |v, cx| {
+                            v.edit_host(cx, |h| {
+                                if h.prompt.colors.follow_theme {
+                                    h.prompt.colors.follow_theme = false;
+                                } else {
+                                    h.prompt.fit_to_theme(&theme);
+                                }
+                            });
+                        }),
+                    )),
+            )
             .child(row(ui, "Prompt character").desc("After success").disabled(off).control(self.color_select(
                 "prompt-color-ok",
                 "Prompt character",
                 opt_of(&p.character.success_color, &dc.success_color).as_deref(),
                 &dc.success_color,
                 cx,
-                move |h, c| h.prompt.character.success_color = c.unwrap_or_else(|| prompt::CharacterPrompt::default().success_color),
+                move |h, c| {
+                    h.prompt.colors.follow_theme = false;
+                    h.prompt.character.success_color = c.unwrap_or_else(|| prompt::CharacterPrompt::default().success_color);
+                },
             )))
             .child(row(ui, "Prompt character after failure").disabled(off).control(self.color_select(
                 "prompt-color-err",
@@ -1246,7 +1273,10 @@ impl SettingsWindow {
                         opt_of(&p.colors.accent, &d.accent).as_deref(),
                         &d.accent,
                         cx,
-                        |h, c| h.prompt.colors.accent = c.unwrap_or_else(|| prompt::PromptColors::default().accent),
+                        |h, c| {
+                            h.prompt.colors.follow_theme = false;
+                            h.prompt.colors.accent = c.unwrap_or_else(|| prompt::PromptColors::default().accent);
+                        },
                     )),
             )
             .child(
@@ -1263,7 +1293,10 @@ impl SettingsWindow {
                         opt_of(&p.colors.accent_text, &d.accent_text).as_deref(),
                         &d.accent_text,
                         cx,
-                        |h, c| h.prompt.colors.accent_text = c.unwrap_or_else(|| prompt::PromptColors::default().accent_text),
+                        |h, c| {
+                            h.prompt.colors.follow_theme = false;
+                            h.prompt.colors.accent_text = c.unwrap_or_else(|| prompt::PromptColors::default().accent_text);
+                        },
                     )),
             )
             .child(
@@ -1282,7 +1315,10 @@ impl SettingsWindow {
                         opt_of(&p.colors.segment, &d.segment).as_deref(),
                         &d.segment,
                         cx,
-                        |h, c| h.prompt.colors.segment = c.unwrap_or_else(|| prompt::PromptColors::default().segment),
+                        |h, c| {
+                            h.prompt.colors.follow_theme = false;
+                            h.prompt.colors.segment = c.unwrap_or_else(|| prompt::PromptColors::default().segment);
+                        },
                     )),
             )
             .child(
@@ -1299,7 +1335,10 @@ impl SettingsWindow {
                         opt_of(&p.colors.surface, &d.surface).as_deref(),
                         if p.colors.surface.is_empty() { &p.colors.segment } else { &d.surface },
                         cx,
-                        |h, c| h.prompt.colors.surface = c.unwrap_or_else(|| prompt::PromptColors::default().surface),
+                        |h, c| {
+                            h.prompt.colors.follow_theme = false;
+                            h.prompt.colors.surface = c.unwrap_or_else(|| prompt::PromptColors::default().surface);
+                        },
                     )),
             )
             .child(
@@ -1312,7 +1351,10 @@ impl SettingsWindow {
                         opt_of(&p.colors.separator, &d.separator).as_deref(),
                         &d.separator,
                         cx,
-                        |h, c| h.prompt.colors.separator = c.unwrap_or_else(|| prompt::PromptColors::default().separator),
+                        |h, c| {
+                            h.prompt.colors.follow_theme = false;
+                            h.prompt.colors.separator = c.unwrap_or_else(|| prompt::PromptColors::default().separator);
+                        },
                     )),
             )
             .child(
@@ -1333,7 +1375,10 @@ impl SettingsWindow {
                         opt_of(&p.colors.segment_text, &d.segment_text).as_deref(),
                         &d.segment_text,
                         cx,
-                        |h, c| h.prompt.colors.segment_text = c.unwrap_or_else(|| prompt::PromptColors::default().segment_text),
+                        |h, c| {
+                            h.prompt.colors.follow_theme = false;
+                            h.prompt.colors.segment_text = c.unwrap_or_else(|| prompt::PromptColors::default().segment_text);
+                        },
                     )),
             )
             .child(

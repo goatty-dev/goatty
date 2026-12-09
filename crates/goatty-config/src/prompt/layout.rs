@@ -55,6 +55,18 @@ impl Style {
         self
     }
 
+    /// Apply `bold` only when it won't shift an inverted ANSI 0–7 segment's
+    /// background via terminal `bold_is_bright` (e.g. `bold inverted fg:blue`
+    /// turning into `bright-blue` while caps and adjacent text stay `blue`).
+    pub fn bold_if_safe(self, b: bool) -> Self {
+        let unsafe_bright = self.inverted
+            && self.fg.as_deref().and_then(super::PromptColor::parse).is_some_and(|c| match c {
+                super::PromptColor::Ansi(i) | super::PromptColor::Indexed(i) => i < 8,
+                super::PromptColor::Rgb(..) => false,
+            });
+        self.bold(b && !unsafe_bright)
+    }
+
     /// Starship's style string ("" for none).
     pub fn starship(&self) -> String {
         let mut parts = Vec::new();
@@ -148,21 +160,85 @@ impl PromptSettings {
         self.tails != Edge::Flat && self.heads == self.tails
     }
 
+    /// Whether `os` sits right after a shaped opening edge (e.g. `` in Pills,
+    /// Goatty, Rainbow, Bar), where adding a leading space pushes the single
+    /// icon glyph noticeably off-center to the right.
+    fn os_follows_open(&self) -> bool {
+        if !self.style.has_segments() {
+            return false;
+        }
+        let Some(os) = super::module("os") else { return false };
+        match self.module_side(os) {
+            Side::Left => {
+                if self.tails == Edge::Flat {
+                    return false;
+                }
+                if self.style == PromptStyle::Rainbow && self.separated_segments() {
+                    return true;
+                }
+                // Connected Rainbow / Classic: `os` sits right after `open` when
+                // it is the first enabled module (or first always-on anchor) on
+                // the left.
+                let left_on: Vec<&'static Module> =
+                    self.ordered().into_iter().filter(|m| self.module_on(m) && self.module_side(m) == Side::Left).collect();
+                match self.style {
+                    PromptStyle::Classic => left_on.first().is_some_and(|m| m.id == "os"),
+                    PromptStyle::Rainbow => {
+                        let first_always = left_on.iter().find(|m| m.always).map(|m| m.id);
+                        first_always == Some("os") || left_on.first().is_some_and(|m| m.id == "os")
+                    }
+                    _ => false,
+                }
+            }
+            Side::Right => self.heads != Edge::Flat,
+        }
+    }
+
     pub fn look(&self, m: &Module) -> Look {
         let color = self.module_color(m);
         let dir = m.id == "directory";
+        let seg_lead = if m.id == "os" && self.os_follows_open() { "" } else { " " };
         match self.style {
             PromptStyle::Rich => Look { word: m.word, lead: "", trail: " ", style: Style::fg(color).bold(m.style.contains("bold")) },
             PromptStyle::Lean => Look { word: "", lead: "", trail: " ", style: Style::fg(color).bold(dir) },
-            PromptStyle::Classic => Look { word: "", lead: " ", trail: "", style: Style::on(color, &self.colors.segment).bold(dir) },
-            PromptStyle::Rainbow => {
-                Look { word: "", lead: " ", trail: "", style: Style::segment(self.segment_text_color(m), self.segment_color(m)).bold(dir) }
-            }
+            PromptStyle::Classic => Look { word: "", lead: seg_lead, trail: "", style: Style::on(color, &self.colors.segment).bold(dir) },
+            PromptStyle::Rainbow => Look {
+                word: "",
+                lead: seg_lead,
+                trail: "",
+                style: Style::segment(self.segment_text_color(m), self.segment_color(m)).bold_if_safe(dir),
+            },
         }
     }
 
     pub fn layout(&self) -> Layout {
         let on: Vec<&'static Module> = self.ordered().into_iter().filter(|m| self.module_on(m)).collect();
+        self.layout_from(&on, true)
+    }
+
+    /// Compact layout for narrow terminals: drops right-side modules on two-line
+    /// prompts (or keeps only directory + git when everything sits on the left).
+    pub fn layout_compact(&self) -> Layout {
+        let on: Vec<&'static Module> = self.ordered().into_iter().filter(|m| self.module_on(m)).collect();
+        let has_right = on.iter().any(|m| self.module_side(m) == Side::Right);
+        if self.two_line && has_right {
+            let left_only: Vec<&'static Module> = on.into_iter().filter(|m| self.module_side(m) == Side::Left).collect();
+            self.layout_from(&left_only, false)
+        } else {
+            let core: Vec<&'static Module> =
+                on.into_iter().filter(|m| matches!(m.id, "directory" | "git_branch" | "git_state" | "git_status")).collect();
+            self.layout_from(&core, false)
+        }
+    }
+
+    /// Minimal layout for very narrow terminals: just the directory segment and
+    /// prompt character.
+    pub fn layout_minimal(&self) -> Layout {
+        let dir: Vec<&'static Module> = super::module("directory").into_iter().collect();
+        self.layout_from(&dir, false)
+    }
+
+    fn layout_from(&self, on: &[&'static Module], allow_full_frame: bool) -> Layout {
         let side = |s: Side| -> Vec<Vec<&'static Module>> {
             // Neighbours sharing a lead form one segment.
             let mut segs: Vec<Vec<&'static Module>> = Vec::new();
@@ -179,7 +255,7 @@ impl PromptSettings {
         let segments = self.style.has_segments();
         let frame = Style::fg(&self.colors.frame);
         let (two, framed) = (self.two_line, self.two_line && self.frame != Frame::None);
-        let full = two && self.frame == Frame::Full;
+        let full = allow_full_frame && two && self.frame == Frame::Full;
 
         let mut left = Vec::new();
         if framed {

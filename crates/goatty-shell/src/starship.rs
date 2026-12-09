@@ -46,6 +46,13 @@ pub fn render(s: &HostSettings) -> String {
     fill.insert("symbol".into(), p.connection.symbol().into());
     fill.insert("style".into(), p.colors.frame.clone().into());
     root.insert("fill".into(), Value::Table(fill));
+    // Compact and minimal profiles let goatty's zsh Starship wrapper drop
+    // right-side / secondary modules cleanly when the terminal is narrow
+    // instead of wrapping line 1 onto 3+ lines.
+    let mut profiles = Table::new();
+    profiles.insert("compact".into(), format(&p.layout_compact().left).into());
+    profiles.insert("minimal".into(), format(&p.layout_minimal().left).into());
+    root.insert("profiles".into(), Value::Table(profiles));
     format!("{HEADER}{}", toml::to_string(&root).expect("a TOML table serializes"))
 }
 
@@ -203,7 +210,7 @@ fn directory(p: &PromptSettings, t: &mut Table, color: &str, look: Option<&Look>
         let plain = look.style.clone().bold(false);
         t.insert("style".into(), plain.starship().into());
         t.insert("before_repo_root_style".into(), plain.starship().into());
-        t.insert("repo_root_style".into(), look.style.clone().bold(true).starship().into());
+        t.insert("repo_root_style".into(), look.style.clone().bold_if_safe(true).starship().into());
         t.insert(
             "repo_root_format".into(),
             format!(
@@ -364,6 +371,21 @@ mod tests {
         let at = |m: &str| f.find(m).unwrap_or_else(|| panic!("{m} in {f}"));
         assert!(at("$git_branch") < at("$directory") && at("$os") < at("$git_branch"), "{f}");
         assert!(f.contains("$time"), "two-line full puts right side on line 1: {f}");
+    }
+
+    #[test]
+    fn rainbow_normal_directory_avoids_bold_is_bright_mismatch_and_exports_narrow_profiles() {
+        let mut s = HostSettings::default();
+        s.prompt = ContentPreset::Full.apply(&Preset::Rainbow.apply(&s.prompt, None));
+        let t = parse(&s);
+        assert_eq!(str_at(&t, "directory.style"), "inverted fg:blue");
+        assert_eq!(str_at(&t, "directory.before_repo_root_style"), "inverted fg:blue");
+        assert_eq!(str_at(&t, "directory.repo_root_style"), "inverted fg:blue");
+        assert_eq!(str_at(&t, "os.format"), "[$symbol](inverted fg:purple)");
+        let compact = str_at(&t, "profiles.compact");
+        let minimal = str_at(&t, "profiles.minimal");
+        assert!(compact.contains("$directory") && !compact.contains("$fill") && !compact.contains("$time"), "{compact}");
+        assert!(minimal.contains("$directory") && !minimal.contains("$git_branch") && !minimal.contains("$os"), "{minimal}");
     }
 
     #[test]

@@ -509,10 +509,19 @@ impl Default for CharacterPrompt {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Colors that don't belong to one module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PromptColors {
+    /// Automatically re-fit prompt colors whenever the terminal theme changes
+    /// (including dynamic themes like matugen and system dark/light switches).
+    /// Turned off automatically when the user picks custom colors by hand.
+    #[serde(default = "default_true")]
+    pub follow_theme: bool,
     /// The background of the Classic bar, or the primary tonal surface in
     /// [`SegmentPalette::Accent`].
     pub segment: String,
@@ -540,6 +549,7 @@ pub struct PromptColors {
 impl Default for PromptColors {
     fn default() -> Self {
         Self {
+            follow_theme: true,
             segment: "black".into(),
             segment_text: String::new(),
             separator: "bright-black".into(),

@@ -329,6 +329,8 @@ pub const INDEX: &[Entry] = &[
     e(Page::Prompt, "Layout", "Empty line before each prompt", "newline blank space sparse compact").keys(&["prompt.newline_before"]),
     e(Page::Prompt, "Layout", "Shrink old prompts", "transient prompt scrollback").keys(&["prompt.transient"]),
     e(Page::Prompt, "Layout", "Show how long commands took", "duration time took").keys(&["prompt.duration_threshold_ms"]),
+    e(Page::Prompt, "Colors", "Follow terminal theme", "follow theme dynamic matugen pywal auto sync reload colors")
+        .keys(&["prompt.colors.follow_theme"]),
     e(Page::Prompt, "Colors", "Prompt character", "color green accent success").keys(&["prompt.character.success_color"]),
     e(Page::Prompt, "Colors", "Prompt character after failure", "color red error").keys(&["prompt.character.error_color"]),
     e(Page::Prompt, "Colors", "Readable segments", "contrast wcag readable legible fit theme"),
