@@ -65,8 +65,7 @@ pub enum AccentTier {
 pub fn accent_tier(m: &Module) -> AccentTier {
     match m.id {
         "directory" => AccentTier::Hero,
-        "os" | "cmd_duration" | "status" | "jobs" => AccentTier::Secondary,
-        "time" => AccentTier::Primary,
+        "os" | "cmd_duration" | "status" | "jobs" | "time" => AccentTier::Secondary,
         _ => match m.category {
             Category::Vcs | Category::Languages => AccentTier::Primary,
             Category::Build | Category::Environment | Category::Cloud | Category::System | Category::Status => AccentTier::Secondary,
@@ -191,8 +190,8 @@ pub fn fit_accent(theme: &ThemeColors) -> AccentColors {
     let dark = theme.is_dark();
 
     // Primary and secondary tonal surfaces: subtly tinted toward the accent
-    // so they harmonize with the theme while remaining visibly distinct steps.
-    let (t_primary, t_secondary, tint_p, tint_s) = if dark { (0.14, 0.08, 0.05, 0.03) } else { (0.075, 0.04, 0.035, 0.02) };
+    // so they harmonize with the theme while remaining clearly distinct steps.
+    let (t_primary, t_secondary, tint_p, tint_s) = if dark { (0.17, 0.085, 0.05, 0.03) } else { (0.095, 0.045, 0.035, 0.02) };
     let primary = mix(mix(bg, fg, t_primary), accent, tint_p);
     let secondary = mix(mix(bg, fg, t_secondary), accent, tint_s);
 

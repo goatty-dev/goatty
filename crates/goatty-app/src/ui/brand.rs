@@ -136,8 +136,8 @@ mod tests {
     fn default_theme_matches_brand_orange_and_ear_shade() {
         let night = goatty_config::find_theme("goatty-night").unwrap().colors;
         let p = BrandPalette::from_theme(&night);
-        assert_eq!(p.accent, Color(0xff5a00));
-        assert_eq!(p.ear_shadow, Color(0x8f3200));
+        assert_eq!(p.accent, Color(0xe08558));
+        assert_eq!(p.ear_shadow, mix(Color(0xe08558), Color(0x000000), 0.44));
         assert_eq!(p.face, night.foreground);
     }
 

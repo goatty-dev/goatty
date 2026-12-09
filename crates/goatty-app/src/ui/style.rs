@@ -254,7 +254,7 @@ mod tests {
 
         let mut colors = goatty_config::find_theme("goatty-night").unwrap().colors;
         let default_ui = Ui::from_theme(&colors);
-        assert_eq!(default_ui.accent, h(Color(0xff5a00)));
+        assert_eq!(default_ui.accent, h(Color(0xe08558)));
 
         let green = colors.ansi[2];
         colors.accent = Some(green);

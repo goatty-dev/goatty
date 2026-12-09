@@ -654,6 +654,7 @@ impl SettingsWindow {
             if style.has_segments() && !p.style.has_segments() {
                 sample.fit_to_theme(&t);
             }
+            sample.edit_module("git_status", |c| c.enabled = Some(false));
             sample.directory.truncation_length = 1;
             sample.directory.truncation_symbol = String::new();
             sample.directory.repo_root = false;

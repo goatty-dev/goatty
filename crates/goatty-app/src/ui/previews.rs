@@ -239,6 +239,9 @@ pub fn content_preset_card_preview(content: ContentPreset, from: &PromptSettings
     sample.directory.truncate_to_repo = true;
     sample.directory.truncation_symbol = String::new();
     let preview = Preview { p: &sample, theme: colors, starship: true, line_height: 18. };
+    // Full already shows the clock on the right; using Fresh avoids crowding
+    // the 2-column thumbnail with both duration and time.
+    let moment = if content == ContentPreset::Full { Moment::Fresh } else { Moment::Failed };
     div()
         .h(px(58.))
         .px(px(12.))
@@ -249,7 +252,7 @@ pub fn content_preset_card_preview(content: ContentPreset, from: &PromptSettings
         .bg(h(colors.background))
         .font(crate::fonts::terminal(mono))
         .text_size(px(11.))
-        .children(preview.prompt(Moment::Failed, div()))
+        .children(preview.prompt(moment, div()))
 }
 
 /// Unified live terminal preview combining window/tab chrome (`TabStyle`),
