@@ -595,6 +595,12 @@ impl PtyShell {
     fn wait_for_idle(&mut self) {
         let start = self.out.windows(7).rposition(|w| w == b"\x1b]133;B").unwrap_or(0);
         self.wait_for_from(start, b"\x1b[?2004h");
+        self.wait_until_reading_keys();
+    }
+
+    /// Waits (up to 2s) until the shell has the pty out of canonical mode and
+    /// is blocked reading it. On macOS there's no wchan, so it settles briefly.
+    fn wait_until_reading_keys(&self) {
         let wchan = self.pty.pid().map(|pid| format!("/proc/{pid}/wchan")).filter(|w| Path::new(w).exists());
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -2778,6 +2784,9 @@ fn command_correction_is_opt_in_and_prompts_on_typo() {
     sh.wait_for_from(start, b"did you mean");
     let prompt_text = String::from_utf8_lossy(&sh.out[start..]);
     assert!(prompt_text.contains("goattyprobe"), "expected suggestion in prompt: {prompt_text:?}");
+    // zsh prints SPROMPT before it reads the answer, and its getquery answers
+    // `n` by itself if a key is already waiting, so only answer once it reads.
+    sh.wait_until_reading_keys();
     sh.input.write(b"y").unwrap();
     sh.wait_for_prompts(before + 1);
     sh.wait_for_idle();
