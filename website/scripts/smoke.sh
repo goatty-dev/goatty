@@ -76,6 +76,9 @@ for file in \
   _redirects \
   robots.txt \
   sitemap-index.xml \
+  llms.txt \
+  llms-full.txt \
+  og.png \
   docs/index.html \
   docs/getting-started/index.html; do
   [[ -f "$DIST/$file" ]] || fail "missing dist/$file"
@@ -109,6 +112,8 @@ expect_status / 200
 expect_status /docs/getting-started 200
 expect_status /robots.txt 200
 expect_status /sitemap-index.xml 200
+expect_status /llms.txt 200
+expect_status /og.png 200
 expect_status /does-not-exist 404
 expect_redirect /install.sh https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.sh
 expect_redirect /install.ps1 https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.ps1
@@ -118,5 +123,9 @@ expect_body /docs/getting-started "getting-started"
 expect_body /robots.txt "Sitemap:"
 expect_body /sitemap-index.xml "sitemap-0.xml"
 expect_body /does-not-exist "Page not found"
+expect_body / "application/ld+json"
+expect_body / "og:image"
+expect_body /llms.txt "# goatty"
+expect_body /does-not-exist "noindex"
 
 echo "==> Smoke test passed"

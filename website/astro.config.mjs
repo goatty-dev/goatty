@@ -2,9 +2,11 @@
 import sitemap from "@astrojs/sitemap";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
+import starlightLlmsTxt from "starlight-llms-txt";
 
 // Update this URL once your Cloudflare Workers subdomain or custom domain is finalized.
 const site = process.env.SITE_URL ?? "https://goatty.leon-goett.workers.dev";
+const ogImage = new URL("/og.png", site).href;
 
 export default defineConfig({
   site,
@@ -34,6 +36,27 @@ export default defineConfig({
           attrs: { name: "theme-color", content: "#080809" },
         },
         {
+          tag: "meta",
+          attrs: {
+            name: "robots",
+            content:
+              "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1",
+          },
+        },
+        { tag: "meta", attrs: { property: "og:image", content: ogImage } },
+        { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
+        { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
+        { tag: "meta", attrs: { name: "twitter:image", content: ogImage } },
+        {
+          tag: "link",
+          attrs: {
+            rel: "alternate",
+            type: "text/plain",
+            title: "LLM-friendly docs",
+            href: "/llms.txt",
+          },
+        },
+        {
           tag: "link",
           attrs: { rel: "preconnect", href: "https://fonts.googleapis.com" },
         },
@@ -52,6 +75,66 @@ export default defineConfig({
             href: "https://fonts.googleapis.com/css2?family=Epilogue:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Silkscreen:wght@400&display=swap",
           },
         },
+      ],
+      plugins: [
+        // Generates /llms.txt, /llms-full.txt and /llms-small.txt from the docs
+        // so AI assistants can read them as plain Markdown.
+        starlightLlmsTxt({
+          projectName: "goatty",
+          description:
+            "goatty is a fast, batteries-included GPU-rendered terminal for Linux, macOS, and Windows. It ships a managed zsh (autosuggestions, syntax highlighting, fuzzy search and a prompt work from the first command), a visual settings GUI instead of config files, tabs/panes/workspaces, remote hosts over SSH and Tailscale, plugins, and a daemon (goattyd) that keeps sessions running after the window closes.",
+          details: [
+            "- Install on Linux or macOS: `curl -fsSL " +
+              new URL("/install.sh", site).href +
+              " | sh` (no root needed).",
+            "- Install on Windows (PowerShell): `irm " +
+              new URL("/install.ps1", site).href +
+              " | iex`.",
+            "- Also available via Homebrew (`brew install --cask goatty-dev/tap/goatty`), the AUR (`goatty-bin`), and .deb/.rpm/.dmg packages on GitHub Releases.",
+            "- Source code: https://github.com/goatty-dev/goatty (MIT OR Apache-2.0).",
+          ].join("\n"),
+          optionalLinks: [
+            {
+              label: "Technical docs",
+              url: "https://github.com/goatty-dev/goatty/tree/main/docs",
+              description: "architecture and internals in the goatty repo",
+            },
+            {
+              label: "Releases",
+              url: "https://github.com/goatty-dev/goatty/releases",
+              description: "downloads and release notes",
+            },
+          ],
+          customSets: [
+            {
+              label: "Using goatty",
+              paths: ["docs/using/**"],
+              description:
+                "tabs, panes, workspaces, sessions, coding agents, managed shell, snippets and remote hosts",
+            },
+            {
+              label: "Customize",
+              paths: ["docs/customize/**"],
+              description: "settings, profiles, sync and plugins",
+            },
+            {
+              label: "Reference",
+              paths: ["docs/reference/**"],
+              description:
+                "keyboard shortcuts, command line, goatty:// links and troubleshooting",
+            },
+          ],
+          promote: ["docs/getting-started*"],
+          customSelectors: {
+            // Heading anchor links and the install tab buttons add noise to
+            // plain text; each install panel carries a hidden .panel-label.
+            all: [
+              ".sl-anchor-link",
+              ".os-tablist-wrap",
+              ".linux-methods-header",
+            ],
+          },
+        }),
       ],
       customCss: ["./src/styles/starlight.css"],
       components: {

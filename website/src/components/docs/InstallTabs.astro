@@ -48,6 +48,7 @@ const linuxMethods = [
     aria-labelledby="install-os-tab-macos"
     data-os-panel="macos"
   >
+    <p class="panel-label" hidden><strong>macOS</strong></p>
     <p>
       macOS 11 (Big Sur) or newer — one universal app for Apple silicon and
       Intel. Installs <code>goatty.app</code> into <code>/Applications</code>
@@ -74,6 +75,7 @@ const linuxMethods = [
     data-os-panel="linux"
     hidden
   >
+    <p class="panel-label" hidden><strong>Linux</strong></p>
     <p>
       Any x86_64 distro with glibc 2.35+, no root required. Verifies{" "}
       <code>SHA256SUMS</code> and installs into <code>~/.local</code>. Run it
@@ -117,6 +119,7 @@ const linuxMethods = [
         aria-labelledby="install-linux-tab-arch"
         data-linux-panel="arch"
       >
+        <p class="panel-label" hidden><strong>Arch Linux</strong></p>
         <p>From the AUR:</p>
         <Code
           code="paru -S goatty-bin    # or: yay -S goatty-bin"
@@ -132,6 +135,7 @@ const linuxMethods = [
         data-linux-panel="debian"
         hidden
       >
+        <p class="panel-label" hidden><strong>Ubuntu / Debian</strong></p>
         <p>
           Ubuntu 22.04+ and Debian 12+. Download the <code>.deb</code> from{" "}
           <a href={releasesUrl} target="_blank" rel="noopener">
@@ -153,6 +157,7 @@ const linuxMethods = [
         data-linux-panel="fedora"
         hidden
       >
+        <p class="panel-label" hidden><strong>Fedora</strong></p>
         <p>
           Download the <code>.rpm</code> from{" "}
           <a href={releasesUrl} target="_blank" rel="noopener">
@@ -174,6 +179,7 @@ const linuxMethods = [
         data-linux-panel="tarball"
         hidden
       >
+        <p class="panel-label" hidden><strong>Tarball</strong></p>
         <p>
           Works on any Linux distro without root. Installs into{" "}
           <code>~/.local/bin</code> and adds a desktop launcher:
@@ -198,6 +204,7 @@ const linuxMethods = [
     data-os-panel="windows"
     hidden
   >
+    <p class="panel-label" hidden><strong>Windows</strong></p>
     <p>
       Windows 10/11 in PowerShell, no administrator rights required. Verifies{" "}
       <code>SHA256SUMS</code>, installs into{" "}

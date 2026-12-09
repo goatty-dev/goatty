@@ -8,11 +8,63 @@ import PluginConfigDemo from "@/components/PluginConfigDemo.astro";
 import SessionsTimeline from "@/components/SessionsTimeline.astro";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { RELEASES_URL, REPO_URL } from "@/scripts/platform";
+
+const siteUrl = new URL("/", Astro.site).href;
+const description =
+  "goatty is a fast GPU terminal for Linux, macOS, and Windows. Autosuggestions, syntax highlighting, fuzzy search and a prompt work from the first command, every setting is in a visual GUI, and sessions keep running after you close the window.";
+
+// schema.org data so search engines can show goatty as a software product.
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${siteUrl}#website`,
+      url: siteUrl,
+      name: "goatty",
+      description,
+      inLanguage: "en",
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${siteUrl}#software`,
+      name: "goatty",
+      alternateName: "goatty terminal",
+      description,
+      url: siteUrl,
+      image: new URL("/og.png", Astro.site).href,
+      applicationCategory: "DeveloperApplication",
+      applicationSubCategory: "Terminal emulator",
+      operatingSystem: "Linux, macOS, Windows",
+      downloadUrl: RELEASES_URL,
+      installUrl: new URL("/docs/getting-started", Astro.site).href,
+      softwareHelp: new URL("/docs/getting-started", Astro.site).href,
+      codeRepository: REPO_URL,
+      license: [
+        "https://opensource.org/license/mit",
+        "https://www.apache.org/licenses/LICENSE-2.0",
+      ],
+      isAccessibleForFree: true,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      featureList: [
+        "GPU-rendered terminal",
+        "Managed zsh with autosuggestions, syntax highlighting and fuzzy search",
+        "Visual settings GUI, no config files to write",
+        "Persistent daemon sessions that survive closing the window",
+        "Tabs, panes and workspaces",
+        "Remote hosts over SSH and Tailscale",
+        "Plugins",
+      ],
+      sameAs: [REPO_URL],
+    },
+  ],
+};
 ---
 
 <BaseLayout
   title="goatty — A GPU terminal for Linux, macOS, and Windows that's ready when you open it"
-  description="goatty is a fast GPU terminal for Linux, macOS, and Windows. Autosuggestions, syntax highlighting, fuzzy search and a prompt work from the first command, every setting is in a visual GUI, and sessions keep running after you close the window."
+  description={description}
+  jsonLd={jsonLd}
 >
   <a class="skip-link" href="#main">Skip to content</a>
 
