@@ -24,6 +24,23 @@ release:
 run *args:
     cargo run --release -p goatty-app --bin goatty -- {{args}}
 
+# Build both `goattyd` and `goatty` (release), replace any running `goattyd` (keeping sessions), refresh shell files and launch `goatty`.
+[unix]
+dev *args:
+    cargo build --release -p goatty-daemon --bin goattyd -p goatty-app --bin goatty
+    ./target/release/goattyd restart
+    ./target/release/goattyd shell refresh
+    ./target/release/goattyd shell reload >/dev/null 2>&1 || true
+    exec ./target/release/goatty {{args}}
+
+# Build both `goattyd` and `goatty` (release), replace any running `goattyd`, refresh shell files and launch `goatty`.
+[windows]
+dev *args:
+    cargo build --release -p goatty-daemon --bin goattyd -p goatty-app --bin goatty
+    .\target\release\goattyd.exe restart --force
+    .\target\release\goattyd.exe shell refresh
+    .\target\release\goatty.exe {{args}}
+
 # Run the daemon CLI (release build), e.g. `just daemon list`.
 daemon *args:
     cargo run --release -p goatty-daemon --bin goattyd -- {{args}}
