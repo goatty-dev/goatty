@@ -26,6 +26,7 @@ mod paste_confirm;
 mod pickers;
 mod plugin_commands;
 mod plugin_updates;
+mod prompt_theme_sync;
 mod session;
 mod settings;
 mod settings_window;

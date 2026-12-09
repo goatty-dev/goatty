@@ -46,6 +46,13 @@ pub fn render(s: &HostSettings) -> String {
     fill.insert("symbol".into(), p.connection.symbol().into());
     fill.insert("style".into(), p.colors.frame.clone().into());
     root.insert("fill".into(), Value::Table(fill));
+    // Compact and minimal profiles let goatty's zsh Starship wrapper drop
+    // right-side / secondary modules cleanly when the terminal is narrow
+    // instead of wrapping line 1 onto 3+ lines.
+    let mut profiles = Table::new();
+    profiles.insert("compact".into(), format(&p.layout_compact().left).into());
+    profiles.insert("minimal".into(), format(&p.layout_minimal().left).into());
+    root.insert("profiles".into(), Value::Table(profiles));
     format!("{HEADER}{}", toml::to_string(&root).expect("a TOML table serializes"))
 }
 
@@ -115,6 +122,10 @@ fn module_table(p: &PromptSettings, m: &Module) -> Table {
         t.insert("disabled".into(), false.into());
     }
     for (k, v) in m.preset(p.symbols) {
+        // Segment styles add their own trailing space after the segment, so
+        // symbol-only modules (`os`, `sudo`, `guix_shell`) trim the preset's
+        // trailing space to avoid double padding.
+        let v = if p.style.has_segments() && matches!(m.content, "$symbol" | "${symbol}") { v.trim_end() } else { v };
         insert_path(&mut t, k, v.into());
     }
     if p.symbols == Symbols::None && m.has_symbol() {
@@ -139,8 +150,15 @@ fn module_table(p: &PromptSettings, m: &Module) -> Table {
         }
         // The style goes into the format itself: not every module has a
         // `style` key (username, battery, the line counts).
+        // Starship conditional groups `(...)` only render when a dynamic
+        // variable inside them is non-empty, and `$symbol` does not count as
+        // one — so symbol-only modules (`os`, `sudo`, `guix_shell`) must not
+        // be wrapped in `(...)` or Starship suppresses them completely.
         Some(look) => {
-            t.insert("format".into(), format!("([{}{}]({}){})", look.lead, m.content, look.style.starship(), look.trail).into());
+            let inner = format!("[{}{}]({}){}", look.lead, m.content, look.style.starship(), look.trail);
+            let bare = matches!(m.content, "$symbol" | "${symbol}") && !(m.id == "os" && p.symbols == Symbols::None);
+            let fmt = if bare { inner } else { format!("({inner})") };
+            t.insert("format".into(), fmt.into());
         }
     }
     match m.id {
@@ -192,7 +210,7 @@ fn directory(p: &PromptSettings, t: &mut Table, color: &str, look: Option<&Look>
         let plain = look.style.clone().bold(false);
         t.insert("style".into(), plain.starship().into());
         t.insert("before_repo_root_style".into(), plain.starship().into());
-        t.insert("repo_root_style".into(), look.style.clone().bold(true).starship().into());
+        t.insert("repo_root_style".into(), look.style.clone().bold_if_safe(true).starship().into());
         t.insert(
             "repo_root_format".into(),
             format!(
@@ -230,7 +248,7 @@ pub fn transient_prompt_ansi(p: &PromptSettings, failed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goatty_config::prompt::{Connection, Edge, Frame, ModuleSet, Preset, Substitution};
+    use goatty_config::prompt::{Connection, ContentPreset, Edge, Frame, ModuleSet, Preset, SegmentPalette, Substitution};
 
     fn parse(s: &HostSettings) -> Table {
         let text = render(s);
@@ -281,10 +299,10 @@ mod tests {
         p.edit_module("time", |c| c.enabled = Some(true));
         p.edit_module("os", |c| c.enabled = Some(true));
         let t = parse(&s);
-        assert_eq!(str_at(&t, "os.symbols.Arch"), "\u{f303} ");
+        assert_eq!(str_at(&t, "os.symbols.Arch"), "\u{f303}");
         let f = str_at(&t, "format");
         assert!(
-            f.starts_with("[╭─](fg:bright-black)($os([ \u{e0b1}](fg:bright-black bg:black)$username)"),
+            f.starts_with("[╭─](fg:bright-black)($os([ \u{e0b1}](fg:bright-black bg:black)$username$hostname)"),
             "the OS icon always shows, so it anchors the separators: {f}"
         );
         assert!(f.contains("([ \u{e0b1}](fg:bright-black bg:black)$git_branch$git_commit"), "{f}");
@@ -340,17 +358,47 @@ mod tests {
     #[test]
     fn rainbow_text_takes_the_terminal_background_and_order_reaches_the_format() {
         let mut s = HostSettings::default();
-        s.prompt = Preset::Pastel.apply(&s.prompt, None);
+        s.prompt = ContentPreset::Full.apply(&Preset::Rainbow.apply(&s.prompt, None));
+        s.prompt.colors.palette = SegmentPalette::Bright;
+        s.prompt.time_format = goatty_config::prompt::TimeFormat::Hours12;
         // Past vcsh (Starship puts it between), then past the directory.
         assert!(s.prompt.move_module("git_branch", true) && s.prompt.move_module("git_branch", true));
         let t = parse(&s);
         assert_eq!(str_at(&t, "rust.format"), "([ $symbol($version)](inverted fg:bright-red))");
-        assert_eq!(str_at(&t, "directory.style"), "bold inverted fg:bright-blue");
+        assert_eq!(str_at(&t, "directory.repo_root_style"), "bold inverted fg:bright-blue");
         assert_eq!(str_at(&t, "time.time_format"), "%-I:%M %p");
         let f = str_at(&t, "format");
         let at = |m: &str| f.find(m).unwrap_or_else(|| panic!("{m} in {f}"));
         assert!(at("$git_branch") < at("$directory") && at("$os") < at("$git_branch"), "{f}");
-        assert!(str_at(&t, "right_format").contains("$time"));
+        assert!(f.contains("$time"), "two-line full puts right side on line 1: {f}");
+    }
+
+    #[test]
+    fn rainbow_normal_directory_avoids_bold_is_bright_mismatch_and_exports_narrow_profiles() {
+        let mut s = HostSettings::default();
+        s.prompt = ContentPreset::Full.apply(&Preset::Rainbow.apply(&s.prompt, None));
+        let t = parse(&s);
+        assert_eq!(str_at(&t, "directory.style"), "inverted fg:blue");
+        assert_eq!(str_at(&t, "directory.before_repo_root_style"), "inverted fg:blue");
+        assert_eq!(str_at(&t, "directory.repo_root_style"), "inverted fg:blue");
+        assert_eq!(str_at(&t, "os.format"), "[$symbol](inverted fg:purple)");
+        let compact = str_at(&t, "profiles.compact");
+        let minimal = str_at(&t, "profiles.minimal");
+        assert!(compact.contains("$directory") && !compact.contains("$fill") && !compact.contains("$time"), "{compact}");
+        assert!(minimal.contains("$directory") && !minimal.contains("$git_branch") && !minimal.contains("$os"), "{minimal}");
+    }
+
+    #[test]
+    fn every_look_and_content_combination_renders_valid_starship_toml() {
+        let theme = goatty_config::find_theme(goatty_config::DEFAULT_THEME).unwrap().colors;
+        for look in Preset::ALL {
+            for content in ContentPreset::ALL {
+                let mut s = HostSettings::default();
+                s.prompt = content.apply(&look.apply(&s.prompt, Some(&theme)));
+                let t = parse(&s);
+                assert!(!str_at(&t, "format").is_empty(), "{look:?} + {content:?}");
+            }
+        }
     }
 
     /// PowerShell's transient prompt is the prompt character alone, in
@@ -401,12 +449,33 @@ mod tests {
                 }
             }
         }
+        let theme = goatty_config::find_theme(goatty_config::DEFAULT_THEME).unwrap().colors;
         for preset in Preset::ALL {
-            let mut s = HostSettings::default();
-            s.prompt = preset.apply(&s.prompt, None);
-            s.prompt.move_module("git_branch", true);
-            check(&s, &format!("{preset:?}"));
+            for content in ContentPreset::ALL {
+                let mut s = HostSettings::default();
+                s.prompt = content.apply(&preset.apply(&s.prompt, Some(&theme)));
+                check(&s, &format!("{preset:?} + {content:?}"));
+            }
         }
+        // Symbol-only modules like `os` must actually render (not be suppressed
+        // by an outer Starship conditional group).
+        let mut full = HostSettings::default();
+        full.prompt = ContentPreset::Full.apply(&Preset::Slanted.apply(&full.prompt, Some(&theme)));
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("starship.toml");
+        std::fs::write(&config, render(&full)).unwrap();
+        let os_out = std::process::Command::new("starship")
+            .args(["module", "os"])
+            .env("STARSHIP_CONFIG", &config)
+            .env("STARSHIP_CACHE", tmp.path())
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap();
+        assert!(
+            os_out.status.success() && !os_out.stdout.is_empty(),
+            "os module rendered empty: {:?}",
+            String::from_utf8_lossy(&os_out.stderr)
+        );
     }
 
     /// Starship draws `s`'s config without a warning.

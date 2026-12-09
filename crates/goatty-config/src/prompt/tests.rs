@@ -146,7 +146,9 @@ fn rainbow_segments_close_themselves_in_their_lead_color() {
     p.edit_module("git_branch", |c| c.color = Some("green".into()));
     let l = p.layout();
     let (o, c) = (Edge::Round.glyph(Side::Left), Edge::Round.glyph(Side::Right));
-    assert_eq!(ids(&l.left)[1], format!("('{o}' git_branch git_status ' ' '{c}')"));
+    // Round+Round draws separated capsules with a clean space between them.
+    assert_eq!(ids(&l.left)[0], format!("('{o}' directory ' ' '{c}')"));
+    assert_eq!(ids(&l.left)[1], format!("(' ' '{o}' git_branch git_status ' ' '{c}')"));
     assert_eq!(ids(&l.left)[2], "FILL");
     let status = p.look(module("git_status").unwrap());
     assert_eq!(status.style, Style::reversed("green"), "git status sits on the branch's color, in the terminal's background");
@@ -155,6 +157,32 @@ fn rainbow_segments_close_themselves_in_their_lead_color() {
     p.colors.segment_text = "white".into();
     assert_eq!(p.look(module("git_status").unwrap()).style, Style::on("white", "green"));
     assert_eq!((status.lead, status.trail), (" ", ""));
+}
+
+#[test]
+fn connected_segments_interlock_via_prev_bg() {
+    let mut p = PromptSettings { style: PromptStyle::Rainbow, tails: Edge::Round, heads: Edge::Sharp, ..Default::default() };
+    only(&mut p, &["git_branch", "git_status", "rust", "time"]);
+    let l = p.layout();
+    let open = Edge::Round.glyph(Side::Left);
+    let arrow_r = Edge::Sharp.glyph(Side::Right);
+    let arrow_l = Edge::Sharp.glyph(Side::Left);
+    let close_r = Edge::Round.glyph(Side::Right);
+    // Directory anchors the left bar; git and rust interlock with prev_bg.
+    assert_eq!(l.left[0], Piece::Text(open.into(), Style::fg("blue")));
+    assert_eq!(l.left[1], Piece::Module(module("directory").unwrap()));
+    assert_eq!(l.left[2], Piece::Text(" ".into(), Style::bg("blue")));
+    let Piece::Group(git_g) = &l.left[3] else { panic!("expected git group") };
+    assert_eq!(git_g[0], Piece::Text(arrow_r.into(), Style::on(PREV_BG, "green")));
+    let Piece::Group(rust_g) = &l.left[4] else { panic!("expected rust group") };
+    assert_eq!(rust_g[0], Piece::Text(arrow_r.into(), Style::on(PREV_BG, "red")));
+    assert_eq!(l.left[5], Piece::Text(arrow_r.into(), Style::fg(PREV_BG)));
+    assert_eq!(l.left[6], Piece::Fill);
+    // Right side opens each segment with fg:bg bg:prev_bg and closes with fg:prev_bg.
+    let Piece::Group(right_bar) = &l.left[7] else { panic!("expected right bar group") };
+    let Piece::Group(time_g) = &right_bar[0] else { panic!("expected time group") };
+    assert_eq!(time_g[0], Piece::Text(arrow_l.into(), Style::on("cyan", PREV_BG)));
+    assert_eq!(right_bar[1], Piece::Text(close_r.into(), Style::fg(PREV_BG)));
 }
 
 #[test]
@@ -213,7 +241,7 @@ fn validation_cleans_up() {
 
 #[test]
 fn plain_prompt_needs_no_nerd_font() {
-    let mut p = PromptSettings { style: PromptStyle::Rainbow, heads: Edge::Round, tails: Edge::Blurred, ..Default::default() };
+    let mut p = PromptSettings { style: PromptStyle::Rainbow, heads: Edge::Round, tails: Edge::Slanted, ..Default::default() };
     p.directory.home_symbol = "\u{f015}".into();
     p.character.success = "\u{e0b0}".into();
     p.edit_module("git_branch", |c| {
@@ -226,7 +254,7 @@ fn plain_prompt_needs_no_nerd_font() {
     assert!(p.needs_nerd_font() && p.elsewhere() == IconsElsewhere::Auto);
     let plain = p.plain();
     assert_eq!(plain.symbols, Symbols::Text);
-    assert_eq!((plain.separator, plain.heads, plain.tails), (Separator::Angled, Edge::Flat, Edge::Blurred), "Rainbow draws no separators");
+    assert_eq!((plain.separator, plain.heads, plain.tails), (Separator::Angled, Edge::Flat, Edge::Flat), "Rainbow draws no separators");
     assert_eq!(plain.directory.home_symbol, "~");
     assert!(plain.character.success.is_empty());
     assert_eq!(plain.modules["git_branch"].symbol, None, "a Nerd Font symbol goes back to the default");
@@ -306,31 +334,30 @@ fn worst(p: &PromptSettings, theme: &crate::ThemeColors) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
-/// Rainbow text in the terminal's background reads at least as well as the
-/// old black text on every bundled theme (or clears WCAG's 3:1), and a
-/// fitted Classic bar at least as well as the old fixed 236.
+/// Accent/tonal presets, Rainbow and Classic bars read well on every bundled
+/// theme (dark and light).
 /// `cargo test -p goatty-config segment_text -- --nocapture` prints the table.
 #[test]
 fn segment_text_reads_on_every_bundled_theme() {
     for theme in crate::THEMES {
         let t = &theme.colors;
+        let goatty = Preset::Goatty.apply(&PromptSettings::default(), Some(t));
+        let bar = Preset::Bar.apply(&PromptSettings::default(), Some(t));
         let rainbow = Preset::Rainbow.apply(&PromptSettings::default(), Some(t));
-        let pastel = Preset::Pastel.apply(&PromptSettings::default(), Some(t));
         let mut old = rainbow.clone();
         old.colors.segment_text = "black".into();
-        let mut old_pastel = pastel.clone();
-        old_pastel.colors.segment_text = "black".into();
-        let classic = Preset::Powerline.apply(&PromptSettings::default(), Some(t));
+        let mut classic = PromptSettings { style: PromptStyle::Classic, ..Default::default() };
+        classic.fit_to_theme(t);
         let mut old_classic = classic.clone();
         old_classic.colors.segment = "236".into();
-        let row =
-            [worst(&rainbow, t), worst(&old, t), worst(&pastel, t), worst(&old_pastel, t), worst(&classic, t), worst(&old_classic, t)];
+        let row = [worst(&goatty, t), worst(&bar, t), worst(&rainbow, t), worst(&old, t), worst(&classic, t), worst(&old_classic, t)];
         println!(
-            "{:18} rainbow {:.1} (black text {:.1})  pastel {:.1} ({:.1})  classic {:.1} on {} (236: {:.1})",
+            "{:18} goatty {:.1}  bar {:.1}  rainbow {:.1} (black text {:.1})  classic {:.1} on {} (236: {:.1})",
             theme.id, row[0], row[1], row[2], row[3], row[4], classic.colors.segment, row[5]
         );
-        assert!(row[0] >= row[1].min(palette::MIN_CONTRAST), "{}: rainbow", theme.id);
-        assert!(row[2] >= row[3].min(palette::MIN_CONTRAST), "{}: pastel", theme.id);
+        assert!(row[0] >= palette::MIN_CONTRAST, "{}: goatty accent contrast {:.1}", theme.id, row[0]);
+        assert!(row[1] >= palette::MIN_CONTRAST, "{}: bar accent contrast {:.1}", theme.id, row[1]);
+        assert!(row[2] >= row[3].min(palette::MIN_CONTRAST), "{}: rainbow", theme.id);
         assert!(row[4] + 0.25 >= row[5].min(palette::MIN_CONTRAST), "{}: classic", theme.id);
     }
 }
@@ -365,7 +392,7 @@ fn presets_are_whole_looks_that_stay_editable() {
             p.transient && p.icons_elsewhere == IconsElsewhere::Never && p.directory.substitutions.len() == 1,
             "{preset:?} keeps the rest"
         );
-        assert!(!p.modules.contains_key("rust"), "{preset:?} replaces the look");
+        assert!(!p.modules.contains_key("rust"), "{preset:?} replaces per-module color");
         assert_eq!(p.needs_nerd_font(), preset.nerd_font(), "{preset:?}");
         let mut checked = p.clone();
         let mut issues = Vec::new();
@@ -378,9 +405,41 @@ fn presets_are_whole_looks_that_stay_editable() {
     let mut edited = Preset::Pure.apply(&mine, None);
     edited.two_line = false;
     assert_eq!(Preset::of(&edited), None, "an edited preset is just settings");
-    let mut fitted = Preset::Powerline.apply(&mine, None);
+    let mut fitted = Preset::Goatty.apply(&mine, None);
+    fitted.colors.accent = "#268bd2".into();
     fitted.colors.segment = "#202020".into();
-    assert_eq!(Preset::of(&fitted), Some(Preset::Powerline), "a bar fitted to another theme");
+    assert_eq!(Preset::of(&fitted), Some(Preset::Goatty), "an accent look fitted to another theme");
+}
+
+#[test]
+fn look_and_content_presets_are_orthogonal() {
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    assert_eq!(ContentPreset::of(&PromptSettings::default()), Some(ContentPreset::AllLeft));
+    for look in Preset::ALL {
+        for content in ContentPreset::ALL {
+            let p = content.apply(&look.apply(&PromptSettings::default(), Some(&theme)));
+            assert_eq!(Preset::of(&p), Some(look), "content {content:?} kept look {look:?}");
+            assert_eq!(ContentPreset::of(&p), Some(content), "content {content:?} matched");
+
+            // Applying in reverse order yields the same match on both axes.
+            let q = look.apply(&content.apply(&PromptSettings::default()), Some(&theme));
+            assert_eq!(Preset::of(&q), Some(look), "look {look:?} matched");
+            assert_eq!(ContentPreset::of(&q), Some(content), "look {look:?} kept content {content:?}");
+            assert_eq!(p, q, "Look and Content presets commute for ({look:?}, {content:?})");
+        }
+    }
+    // Split puts python/rust/duration on the right and keeps directory/git on the left.
+    let split = ContentPreset::Split.apply(&PromptSettings::default());
+    assert_eq!(split.module_side(module("directory").unwrap()), Side::Left);
+    assert_eq!(split.module_side(module("git_branch").unwrap()), Side::Left);
+    assert_eq!(split.module_side(module("python").unwrap()), Side::Right);
+    assert_eq!(split.module_side(module("rust").unwrap()), Side::Right);
+    assert_eq!(split.module_side(module("cmd_duration").unwrap()), Side::Right);
+    // Full additionally enables OS (left), status (right) and time (right).
+    let full = ContentPreset::Full.apply(&PromptSettings::default());
+    assert!(full.module_on(module("os").unwrap()) && full.module_side(module("os").unwrap()) == Side::Left);
+    assert!(full.module_on(module("time").unwrap()) && full.module_side(module("time").unwrap()) == Side::Right);
+    assert!(full.module_on(module("status").unwrap()) && full.module_side(module("status").unwrap()) == Side::Right);
 }
 
 #[test]
@@ -415,4 +474,89 @@ fn modules_follow_the_users_order() {
     let mut issues = Vec::new();
     bad.validate(&mut issues);
     assert_eq!((bad.order.as_slice(), issues.len()), (&["rust".to_owned()][..], 1));
+}
+
+#[test]
+fn rainbow_normal_palette_does_not_bold_inverted_ansi_directory() {
+    let dir = module("directory").unwrap();
+    let rainbow = Preset::Rainbow.apply(&PromptSettings::default(), None);
+    let look = rainbow.look(dir);
+    assert!(look.style.inverted);
+    assert!(!look.style.bold, "bold + inverted ANSI 0..7 triggers bold_is_bright color mismatch");
+    assert_eq!(look.style.starship(), "inverted fg:blue");
+    assert_eq!(look.style.clone().bold_if_safe(true).starship(), "inverted fg:blue");
+
+    // Bright palette (ANSI 8..15) and Accent (#rrggbb) keep bold cleanly.
+    let mut bright = rainbow.clone();
+    bright.colors.palette = SegmentPalette::Bright;
+    assert_eq!(bright.look(dir).style.starship(), "bold inverted fg:bright-blue");
+
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    let goatty = Preset::Goatty.apply(&PromptSettings::default(), Some(&theme));
+    assert!(goatty.look(dir).style.bold);
+}
+
+#[test]
+fn os_icon_drops_leading_space_after_shaped_open_cap() {
+    let os = module("os").unwrap();
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    for preset in [Preset::Goatty, Preset::Pills, Preset::Rainbow, Preset::Bar] {
+        let p = ContentPreset::Full.apply(&preset.apply(&PromptSettings::default(), Some(&theme)));
+        assert_eq!(p.look(os).lead, "", "{preset:?} has a shaped open cap, so os needs no extra leading space");
+    }
+    // Slanted opens flat (no opening cap), so os keeps its leading space.
+    let slanted = ContentPreset::Full.apply(&Preset::Slanted.apply(&PromptSettings::default(), Some(&theme)));
+    assert_eq!(slanted.look(os).lead, " ");
+
+    // Moving os past directory in connected Goatty puts it behind ``, so it regains its leading space.
+    let mut moved = ContentPreset::Full.apply(&Preset::Goatty.apply(&PromptSettings::default(), Some(&theme)));
+    moved.order = vec!["directory".into(), "os".into()];
+    assert_eq!(moved.look(os).lead, " ");
+}
+
+#[test]
+fn sync_to_theme_tracks_theme_changes_and_respects_manual_override() {
+    let dark = crate::find_theme("goatty-night").unwrap().colors;
+    let light = crate::find_theme("catppuccin-latte").unwrap().colors;
+    let tokyo = crate::find_theme("tokyo-night").unwrap().colors;
+
+    for preset in [Preset::Goatty, Preset::Pills, Preset::Slanted, Preset::Bar, Preset::Pure, Preset::Minimal] {
+        let mut p = preset.apply(&PromptSettings::default(), Some(&dark));
+        assert!(p.colors.follow_theme);
+        assert!(!p.sync_to_theme(&dark), "{preset:?} already matches dark");
+        assert!(p.sync_to_theme(&light), "{preset:?} should update on theme switch");
+        assert!(!p.sync_to_theme(&light), "{preset:?} already matches light");
+        assert_eq!(Preset::of(&p), Some(preset), "{preset:?} keeps its preset identity");
+
+        // Turning off follow_theme protects manual custom colors.
+        p.colors.follow_theme = false;
+        let snapshot = p.clone();
+        assert!(!p.sync_to_theme(&tokyo), "{preset:?} must not overwrite manual colors");
+        assert_eq!(p, snapshot);
+    }
+
+    // ANSI-driven presets (Starship, Rainbow) need no baked hex updates.
+    for preset in [Preset::Starship, Preset::Rainbow] {
+        let mut p = preset.apply(&PromptSettings::default(), Some(&dark));
+        assert!(!p.sync_to_theme(&light), "{preset:?} follows ANSI palette natively");
+    }
+}
+
+#[test]
+fn compact_and_minimal_layouts_shed_modules_for_narrow_terminals() {
+    let flat = |pieces: &[Piece]| ids(pieces).join(" ");
+    let theme = crate::find_theme(crate::DEFAULT_THEME).unwrap().colors;
+    let full = ContentPreset::Full.apply(&Preset::Goatty.apply(&PromptSettings::default(), Some(&theme)));
+    let compact = flat(&full.layout_compact().left);
+    assert!(compact.contains("os") && compact.contains("directory") && compact.contains("git_branch"), "{compact}");
+    assert!(!compact.contains("time") && !compact.contains("rust") && !compact.contains("FILL"), "{compact}");
+    let minimal = flat(&full.layout_minimal().left);
+    assert!(minimal.contains("directory") && !minimal.contains("os") && !minimal.contains("git_branch"), "{minimal}");
+    assert!(minimal.ends_with("BR CHAR"), "{minimal}");
+
+    // When all modules are on the left, compact sheds tools and keeps directory + git.
+    let all_left = ContentPreset::AllLeft.apply(&Preset::Goatty.apply(&PromptSettings::default(), Some(&theme)));
+    let compact_left = flat(&all_left.layout_compact().left);
+    assert!(compact_left.contains("directory") && compact_left.contains("git_branch"), "{compact_left}");
+    assert!(!compact_left.contains("rust") && !compact_left.contains("python"), "{compact_left}");
 }

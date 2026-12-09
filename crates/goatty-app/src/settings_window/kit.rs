@@ -696,6 +696,9 @@ pub fn modal(ui: Ui, id: &str, title: impl Into<SharedString>, body: impl IntoEl
 /// shapes, tab styles). The caller adds `on_click`.
 pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, selected: bool, preview: impl IntoElement) -> Stateful<Div> {
     let id: ElementId = id.into();
+    // `overflow_hidden` clips to a rectangle in GPUI, so inner corners round to
+    // outer radius (12) minus border width (2).
+    let inner = px(radius::of(10.));
     let el = div()
         .id(id.clone())
         .role(Role::RadioButton)
@@ -710,7 +713,7 @@ pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, select
         .border_color(if selected { ui.accent } else { ui.divider })
         .cursor_pointer()
         .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
-        .child(preview)
+        .child(div().rounded_t(inner).overflow_hidden().child(preview))
         .child(
             div()
                 .flex()
@@ -718,12 +721,72 @@ pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, select
                 .justify_center()
                 .gap(px(6.))
                 .h(px(32.))
+                .rounded_b(inner)
                 .bg(ui.card)
                 .text_size(px(text::SMALL))
                 .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                 .text_color(if selected { ui.accent_text } else { ui.text })
                 .when(selected, |d| d.child(Icon::Check.svg().size(px(13.)).text_color(ui.accent_text)))
                 .child(label),
+        );
+    focus::tab(el, &id, ui, Ring::Inner, Scroller::Page)
+}
+
+/// A visual choice with a label and a short one-line description under the
+/// preview (prompt look and content presets). The caller adds `on_click`.
+pub fn choice_card_desc(
+    ui: Ui,
+    id: impl Into<ElementId>,
+    label: &'static str,
+    desc: &'static str,
+    selected: bool,
+    preview: impl IntoElement,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    // Match the card's inner radius (12 - 2 border) on both top and bottom
+    // children so background fills never leak past the rounded border in GPUI.
+    let inner = px(radius::of(10.));
+    let el = div()
+        .id(id.clone())
+        .role(Role::RadioButton)
+        .aria_selected(selected)
+        .aria_label(SharedString::from(format!("{label}: {desc}")))
+        .flex_1()
+        .flex()
+        .flex_col()
+        .rounded(px(radius::of(12.)))
+        .overflow_hidden()
+        .border_2()
+        .border_color(if selected { ui.accent } else { ui.divider })
+        .cursor_pointer()
+        .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
+        .child(div().rounded_t(inner).overflow_hidden().child(preview))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded_b(inner)
+                .bg(ui.card)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(text::LABEL))
+                                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                .text_color(if selected { ui.accent_text } else { ui.text })
+                                .truncate()
+                                .child(label),
+                        )
+                        .when(selected, |d| d.child(Icon::Check.svg().flex_shrink_0().size(px(14.)).text_color(ui.accent_text))),
+                )
+                .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).truncate().child(desc)),
         );
     focus::tab(el, &id, ui, Ring::Inner, Scroller::Page)
 }

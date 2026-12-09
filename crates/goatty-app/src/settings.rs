@@ -59,6 +59,10 @@ pub struct AppSettings {
     pub system_dark: bool,
     /// The active theme's colors with overrides: what everything renders with.
     pub colors: ThemeColors,
+    /// The last committed (non-preview) theme colors: updated on saves, theme
+    /// reloads (e.g. matugen), and desktop dark/light switches, but never while
+    /// hovering themes or dragging color sliders.
+    pub committed_colors: ThemeColors,
     /// Themes the settings name that don't exist.
     pub theme_issues: Vec<Issue>,
     /// Settings that parse but don't work on this machine (a font that
@@ -109,6 +113,7 @@ impl AppSettings {
             themes_stamp,
             system_dark: is_dark(cx.window_appearance()),
             colors: goatty_config::ThemeSettings::default().colors(),
+            committed_colors: goatty_config::ThemeSettings::default().colors(),
             theme_issues: Vec::new(),
             env_issues: Vec::new(),
             client: Arc::new(ClientSettings::default()),
@@ -129,6 +134,7 @@ impl AppSettings {
             theme_base: None,
         };
         s.recompute();
+        s.committed_colors = s.colors;
         log::info!(
             "font: {} {}px, ui font: {}, theme {}{}",
             s.client.font.family.as_deref().unwrap_or("?"),
@@ -192,6 +198,9 @@ impl AppSettings {
         let mut s = cx.global::<Self>().clone();
         s.system_dark = dark;
         s.recompute();
+        if s.theme_base.is_none() {
+            s.committed_colors = s.colors;
+        }
         log::info!("desktop appearance: {}", if dark { "dark" } else { "light" });
         cx.set_global(s);
     }
@@ -203,11 +212,14 @@ impl AppSettings {
         s.themes_stamp = themes.dir.as_deref().map(ThemeLibrary::stamp).unwrap_or_default();
         s.themes = Arc::new(themes);
         s.recompute();
+        if s.theme_base.is_none() {
+            s.committed_colors = s.colors;
+        }
         cx.set_global(s);
     }
 
     /// Replace the stored settings and apply them everywhere.
-    fn replace(cx: &mut App, file: Loaded<ClientSettings>, save_error: Option<String>) {
+    fn replace(cx: &mut App, file: Loaded<ClientSettings>, save_error: Option<String>, commit_colors: bool) {
         let mut s = cx.global::<Self>().clone();
         let old_keys = s.client.keybindings.clone();
         s.file = file;
@@ -219,6 +231,9 @@ impl AppSettings {
         s.save_error = save_error;
         s.stamp = s.path.as_deref().map(FileStamp::of).unwrap_or_default();
         s.recompute();
+        if commit_colors && s.theme_base.is_none() {
+            s.committed_colors = s.colors;
+        }
         if s.client.keybindings != old_keys {
             s.key_errors = crate::actions::apply_keybindings(&s.client.keybindings, cx);
         }
@@ -273,7 +288,7 @@ impl AppSettings {
         let save_error = s.save_error.clone();
         file.value.theme = theme;
         file.issues = file.value.validate();
-        Self::replace(cx, file, save_error);
+        Self::replace(cx, file, save_error, false);
     }
 
     fn update_with(cx: &mut App, f: impl FnOnce(&mut ClientSettings), save: bool) {
@@ -316,10 +331,11 @@ impl AppSettings {
                 }),
             )
         });
+        let commit_colors = save && previewing.is_none();
         if let Some(shown) = previewing {
             file.value.theme = shown;
         }
-        Self::replace(cx, file, save_error);
+        Self::replace(cx, file, save_error, commit_colors);
         if save_toast.is_some() {
             cx.global_mut::<Self>().save_toast = save_toast;
         }
@@ -355,7 +371,7 @@ impl AppSettings {
             for issue in &file.issues {
                 log::warn!("settings: {issue}");
             }
-            Self::replace(cx, file, None);
+            Self::replace(cx, file, None, true);
         }
         Self::announce_changes(cx);
     }

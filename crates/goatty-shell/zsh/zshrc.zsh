@@ -930,7 +930,12 @@ TRAPURG() {
 # wait for the next command to reload.
 if (( $+builtins[zle] )); then
   _goatty_reload_line_init() {
-    (( _goatty_reload_pending )) && [[ -z $BUFFER ]] && zle .send-break
+    if (( _goatty_reload_pending )) && [[ -z $BUFFER ]]; then
+      # Prevent zsh from redrawing an unexpanded $(...) PS1 after send-break
+      # while errflag is set, right before precmd execs the fresh shell.
+      PS1=''
+      zle .send-break
+    fi
     return 0
   }
   builtin autoload -Uz add-zle-hook-widget

@@ -63,9 +63,9 @@ impl Default for Palette {
             ],
             foreground: Rgb::hex(0xecece8),
             background: Rgb::hex(0x0c0c0f),
-            cursor: Rgb::hex(0xff5a00),
+            cursor: Rgb::hex(0xe08558),
             selection_fg: Rgb::hex(0xf2f2f0),
-            selection_bg: Rgb::hex(0x3d2418),
+            selection_bg: Rgb::hex(0x3a2820),
             bold_is_bright: true,
         }
     }

@@ -262,11 +262,11 @@ pub static THEMES: &[Theme] = &[
         ],
         0xecece8,
         0x0c0c0f,
-        0xff5a00,
+        0xe08558,
         0xf2f2f0,
-        0x3d2418,
+        0x3a2820,
     )
-    .with_accent(0xff5a00),
+    .with_accent(0xe08558),
     theme(
         "goatty-day",
         "goatty day",
@@ -276,11 +276,11 @@ pub static THEMES: &[Theme] = &[
         ],
         0x18181d,
         0xf7f6f3,
-        0xe04f00,
+        0xb8562b,
         0x18181d,
-        0xf3d8c6,
+        0xeedcd0,
     )
-    .with_accent(0xe04f00),
+    .with_accent(0xb8562b),
     theme(
         "solarized-dark",
         "Solarized Dark",
@@ -593,9 +593,9 @@ mod tests {
             assert_eq!(t.colors.accent(), t.colors.accent.unwrap_or(t.colors.ansi[4]), "{}", t.id);
         }
         assert!(find_theme(DEFAULT_THEME).unwrap().colors.is_dark());
-        assert_eq!(find_theme(DEFAULT_THEME).unwrap().colors.accent, Some(Color(0xff5a00)));
+        assert_eq!(find_theme(DEFAULT_THEME).unwrap().colors.accent, Some(Color(0xe08558)));
         assert!(!find_theme("goatty-day").unwrap().colors.is_dark());
-        assert_eq!(find_theme("goatty-day").unwrap().colors.accent, Some(Color(0xe04f00)));
+        assert_eq!(find_theme("goatty-day").unwrap().colors.accent, Some(Color(0xb8562b)));
         assert_eq!(find_theme("nord").unwrap().colors.accent, None);
     }
 
@@ -608,8 +608,8 @@ mod tests {
         assert_eq!(c.background, Color(0));
         assert_eq!(c.ansi[1], Color(0xff0000));
         assert_eq!(c.ansi[0], find_theme(DEFAULT_THEME).unwrap().colors.ansi[0]);
-        assert_eq!(c.accent, Some(Color(0xff5a00)));
-        assert_eq!(c.accent(), Color(0xff5a00));
+        assert_eq!(c.accent, Some(Color(0xe08558)));
+        assert_eq!(c.accent(), Color(0xe08558));
         let round = ThemeColors::from_slice(&c.to_vec()).unwrap();
         // `to_vec`/`from_slice` carry only the 21 terminal colors over the wire, not the UI accent.
         assert_eq!(round, ThemeColors { accent: None, ..c });

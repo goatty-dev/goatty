@@ -1370,6 +1370,7 @@ impl Welcome {
                             .items_center()
                             .justify_center()
                             .h(px(32.))
+                            .rounded_b(px(radius::of(10.)))
                             .bg(ui.card)
                             .text_size(px(text::SMALL))
                             .text_color(ui.muted)

@@ -139,6 +139,7 @@ pub fn run(
         crate::custom_commands::init(cx);
         crate::plugin_commands::init(cx);
         crate::plugin_updates::init(cx);
+        crate::prompt_theme_sync::init(cx);
         crate::update::init(cx);
         crate::snippets::init(cx);
         // The WSL distributions, for the new-tab menu and the palette.
