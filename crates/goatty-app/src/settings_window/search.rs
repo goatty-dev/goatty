@@ -314,8 +314,8 @@ pub const INDEX: &[Entry] = &[
         .keys(&["prompt.colors.palette"]),
     e(Page::Prompt, "Style", "Symbols", "icons nerd font emoji text plain ascii").keys(&["prompt.symbols"]),
     e(Page::Prompt, "Style", "Separators", "powerline angled round slanted vertical").keys(&["prompt.separator"]),
-    e(Page::Prompt, "Style", "Segment heads", "powerline round edges ends caps sharp blurred pill").keys(&["prompt.heads"]),
-    e(Page::Prompt, "Style", "Segment tails", "powerline round edges ends caps sharp blurred pill").keys(&["prompt.tails"]),
+    e(Page::Prompt, "Style", "Segment heads", "powerline round edges ends caps sharp pill").keys(&["prompt.heads"]),
+    e(Page::Prompt, "Style", "Segment tails", "powerline round edges ends caps sharp pill").keys(&["prompt.tails"]),
     e(
         Page::Prompt,
         "Style",

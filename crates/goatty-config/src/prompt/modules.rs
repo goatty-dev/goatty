@@ -179,7 +179,7 @@ pub static MODULES: &[Module] = &[
         style: "green dimmed bold",
         content: "$ssh_symbol$hostname",
         word: "",
-        segment: None,
+        segment: Some("username"),
         symbol: "",
         nerd: &[("ssh_symbol", " ")],
         text: &[("ssh_symbol", "ssh ")],

@@ -115,6 +115,10 @@ fn module_table(p: &PromptSettings, m: &Module) -> Table {
         t.insert("disabled".into(), false.into());
     }
     for (k, v) in m.preset(p.symbols) {
+        // Segment styles add their own trailing space after the segment, so
+        // symbol-only modules (`os`, `sudo`, `guix_shell`) trim the preset's
+        // trailing space to avoid double padding.
+        let v = if p.style.has_segments() && matches!(m.content, "$symbol" | "${symbol}") { v.trim_end() } else { v };
         insert_path(&mut t, k, v.into());
     }
     if p.symbols == Symbols::None && m.has_symbol() {
@@ -139,8 +143,15 @@ fn module_table(p: &PromptSettings, m: &Module) -> Table {
         }
         // The style goes into the format itself: not every module has a
         // `style` key (username, battery, the line counts).
+        // Starship conditional groups `(...)` only render when a dynamic
+        // variable inside them is non-empty, and `$symbol` does not count as
+        // one — so symbol-only modules (`os`, `sudo`, `guix_shell`) must not
+        // be wrapped in `(...)` or Starship suppresses them completely.
         Some(look) => {
-            t.insert("format".into(), format!("([{}{}]({}){})", look.lead, m.content, look.style.starship(), look.trail).into());
+            let inner = format!("[{}{}]({}){}", look.lead, m.content, look.style.starship(), look.trail);
+            let bare = matches!(m.content, "$symbol" | "${symbol}") && !(m.id == "os" && p.symbols == Symbols::None);
+            let fmt = if bare { inner } else { format!("({inner})") };
+            t.insert("format".into(), fmt.into());
         }
     }
     match m.id {
@@ -281,10 +292,10 @@ mod tests {
         p.edit_module("time", |c| c.enabled = Some(true));
         p.edit_module("os", |c| c.enabled = Some(true));
         let t = parse(&s);
-        assert_eq!(str_at(&t, "os.symbols.Arch"), "\u{f303} ");
+        assert_eq!(str_at(&t, "os.symbols.Arch"), "\u{f303}");
         let f = str_at(&t, "format");
         assert!(
-            f.starts_with("[╭─](fg:bright-black)($os([ \u{e0b1}](fg:bright-black bg:black)$username)"),
+            f.starts_with("[╭─](fg:bright-black)($os([ \u{e0b1}](fg:bright-black bg:black)$username$hostname)"),
             "the OS icon always shows, so it anchors the separators: {f}"
         );
         assert!(f.contains("([ \u{e0b1}](fg:bright-black bg:black)$git_branch$git_commit"), "{f}");
@@ -424,6 +435,25 @@ mod tests {
                 check(&s, &format!("{preset:?} + {content:?}"));
             }
         }
+        // Symbol-only modules like `os` must actually render (not be suppressed
+        // by an outer Starship conditional group).
+        let mut full = HostSettings::default();
+        full.prompt = ContentPreset::Full.apply(&Preset::Slanted.apply(&full.prompt, Some(&theme)));
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("starship.toml");
+        std::fs::write(&config, render(&full)).unwrap();
+        let os_out = std::process::Command::new("starship")
+            .args(["module", "os"])
+            .env("STARSHIP_CONFIG", &config)
+            .env("STARSHIP_CACHE", tmp.path())
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap();
+        assert!(
+            os_out.status.success() && !os_out.stdout.is_empty(),
+            "os module rendered empty: {:?}",
+            String::from_utf8_lossy(&os_out.stderr)
+        );
     }
 
     /// Starship draws `s`'s config without a warning.

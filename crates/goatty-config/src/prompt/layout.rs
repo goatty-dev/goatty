@@ -145,7 +145,7 @@ impl PromptSettings {
     /// separated capsules with a space between them, rather than interlocking
     /// powerline transitions.
     pub fn separated_segments(&self) -> bool {
-        matches!(self.heads, Edge::Blurred) || matches!(self.tails, Edge::Blurred) || (self.tails != Edge::Flat && self.heads == self.tails)
+        self.tails != Edge::Flat && self.heads == self.tails
     }
 
     pub fn look(&self, m: &Module) -> Look {

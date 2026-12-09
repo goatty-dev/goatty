@@ -696,6 +696,9 @@ pub fn modal(ui: Ui, id: &str, title: impl Into<SharedString>, body: impl IntoEl
 /// shapes, tab styles). The caller adds `on_click`.
 pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, selected: bool, preview: impl IntoElement) -> Stateful<Div> {
     let id: ElementId = id.into();
+    // `overflow_hidden` clips to a rectangle in GPUI, so inner corners round to
+    // outer radius (12) minus border width (2).
+    let inner = px(radius::of(10.));
     let el = div()
         .id(id.clone())
         .role(Role::RadioButton)
@@ -710,7 +713,7 @@ pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, select
         .border_color(if selected { ui.accent } else { ui.divider })
         .cursor_pointer()
         .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
-        .child(preview)
+        .child(div().rounded_t(inner).overflow_hidden().child(preview))
         .child(
             div()
                 .flex()
@@ -718,6 +721,7 @@ pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, select
                 .justify_center()
                 .gap(px(6.))
                 .h(px(32.))
+                .rounded_b(inner)
                 .bg(ui.card)
                 .text_size(px(text::SMALL))
                 .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
@@ -739,6 +743,9 @@ pub fn choice_card_desc(
     preview: impl IntoElement,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
+    // Match the card's inner radius (12 - 2 border) on both top and bottom
+    // children so background fills never leak past the rounded border in GPUI.
+    let inner = px(radius::of(10.));
     let el = div()
         .id(id.clone())
         .role(Role::RadioButton)
@@ -753,7 +760,7 @@ pub fn choice_card_desc(
         .border_color(if selected { ui.accent } else { ui.divider })
         .cursor_pointer()
         .hover(|s| s.border_color(if selected { ui.accent } else { ui.border }))
-        .child(preview)
+        .child(div().rounded_t(inner).overflow_hidden().child(preview))
         .child(
             div()
                 .flex()
@@ -761,6 +768,7 @@ pub fn choice_card_desc(
                 .gap(px(2.))
                 .px(px(12.))
                 .py(px(8.))
+                .rounded_b(inner)
                 .bg(ui.card)
                 .child(
                     div()

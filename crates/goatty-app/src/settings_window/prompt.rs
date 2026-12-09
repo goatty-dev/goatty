@@ -16,7 +16,7 @@ use std::rc::Rc;
 use goatty_config::HostSettings;
 use goatty_config::prompt::{
     self, COLOR_NAMES, Category, Connection, ContentPreset, DirectoryPrompt, Edge, Frame, IconsElsewhere, MAX_TEXT, MODULES, Module,
-    ModuleSet, Preset, PromptColor, PromptSettings, PromptStyle, SegmentPalette, Separator, Side, Substitution, Symbols, TimeFormat,
+    Preset, PromptColor, PromptSettings, PromptStyle, SegmentPalette, Separator, Side, Substitution, Symbols, TimeFormat,
 };
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, IntoElement, MouseButton, ParentElement, Role, SharedString, Styled,
@@ -77,6 +77,9 @@ pub struct PromptPage {
     pub sub: Sub,
     /// The module whose dialog is open.
     pub dialog: Option<&'static str>,
+    /// Content preset awaiting confirmation before overwriting a custom module
+    /// selection/order.
+    pub confirm_content: Option<ContentPreset>,
     pub(super) modal_focus: FocusHandle,
     opener: Option<FocusHandle>,
     /// Where focus goes on the next frame, after the dialog closed.
@@ -158,6 +161,7 @@ impl PromptPage {
         Self {
             sub: Sub::Main,
             dialog: None,
+            confirm_content: None,
             modal_focus: cx.focus_handle(),
             opener: None,
             restore: None,
@@ -230,7 +234,7 @@ impl SettingsWindow {
     }
 
     pub(super) fn prompt_modal_open(&self) -> bool {
-        self.prompt.dialog.is_some()
+        self.prompt.dialog.is_some() || self.prompt.confirm_content.is_some()
     }
 
     fn open_module_dialog(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -245,6 +249,7 @@ impl SettingsWindow {
 
     pub(super) fn close_module_dialog(&mut self, cx: &mut Context<'_, Self>) {
         self.prompt.dialog = None;
+        self.prompt.confirm_content = None;
         self.menu = None;
         self.menu_opener = None;
         self.menu_autofocus.set(false);
@@ -256,6 +261,7 @@ impl SettingsWindow {
     pub(super) fn close_prompt_modules(&mut self, cx: &mut Context<'_, Self>) {
         self.prompt.sub = Sub::Main;
         self.prompt.dialog = None;
+        self.prompt.confirm_content = None;
         self.scroll.reset();
         cx.notify();
     }
@@ -285,8 +291,26 @@ impl SettingsWindow {
     }
 
     /// Apply a content & placement preset while keeping the current look.
-    fn apply_content_preset(&mut self, content: ContentPreset, cx: &mut Context<'_, Self>) {
+    /// If the user has customized their module selection, placement or order
+    /// (doesn't match any untouched ContentPreset), ask before overwriting it.
+    fn pick_content_preset(&mut self, content: ContentPreset, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let custom = self.host_value().is_some_and(|h| ContentPreset::of(&h.prompt).is_none());
+        if custom {
+            self.prompt.opener = window.focused(cx);
+            window.focus(&self.prompt.modal_focus, cx);
+            self.prompt.confirm_content = Some(content);
+            cx.notify();
+            return;
+        }
         self.edit_host(cx, |h| h.prompt = content.apply(&h.prompt));
+    }
+
+    /// Confirm applying the queued content preset and close the dialog.
+    fn confirm_content_preset(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(content) = self.prompt.confirm_content.take() {
+            self.edit_host(cx, |h| h.prompt = content.apply(&h.prompt));
+        }
+        self.close_module_dialog(cx);
     }
 
     /// Move module `id` up or down past the next row on its side that the
@@ -539,6 +563,8 @@ impl SettingsWindow {
         } else {
             None
         };
+        let inner = px(radius::of(radius::CARD - 1.));
+        let has_strip = strip.is_some();
         div()
             .flex()
             .flex_col()
@@ -549,6 +575,8 @@ impl SettingsWindow {
             .child(
                 div()
                     .bg(rgb(t.background.0))
+                    .rounded_t(inner)
+                    .when(!has_strip, |d| d.rounded_b(inner))
                     .px(px(16.))
                     .py(px(13.))
                     .font(Self::mono_font(cx))
@@ -556,7 +584,7 @@ impl SettingsWindow {
                     .text_color(fg)
                     .children(lines),
             )
-            .children(strip)
+            .children(strip.map(|s| s.rounded_b(inner)))
     }
 
     /// One line of the prompt other terminals get ([`PromptSettings::plain`]).
@@ -628,73 +656,13 @@ impl SettingsWindow {
             )
             .min_w(px(150.));
             if starship {
-                card.on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| v.apply_content_preset(content, cx)))
+                card.on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, window, cx| v.pick_content_preset(content, window, cx)))
                     .into_any_element()
             } else {
                 card.opacity(0.45).into_any_element()
             }
         });
         div().grid().grid_cols(2).gap(px(10.)).p(px(14.)).children(cards)
-    }
-
-    /// The style cards, each showing a small prompt in that style.
-    fn style_cards(&self, ui: Ui, p: &PromptSettings, starship: bool, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        let t = cx.global::<AppSettings>().colors;
-        let cols = if f32::from(window.viewport_size().width) < 920. { 2 } else { 4 };
-        let cards = PromptStyle::ALL.into_iter().map(|style| {
-            let mut sample = PromptSettings {
-                style,
-                two_line: false,
-                frame: Frame::None,
-                show: ModuleSet::Essential,
-                modules: Default::default(),
-                duration_threshold_ms: 0,
-                ..p.clone()
-            };
-            if style.has_segments() && !p.style.has_segments() {
-                sample.fit_to_theme(&t);
-            }
-            sample.edit_module("git_status", |c| c.enabled = Some(false));
-            sample.directory.truncation_length = 1;
-            sample.directory.truncation_symbol = String::new();
-            sample.directory.repo_root = false;
-            let preview = Preview { p: &sample, theme: &t, starship: true, line_height: 19. };
-            let lines = preview.prompt(Moment::Fresh, div());
-            let body = div()
-                .h(px(52.))
-                .px(px(10.))
-                .flex()
-                .flex_col()
-                .justify_center()
-                .overflow_hidden()
-                .bg(rgb(t.background.0))
-                .font(Self::mono_font(cx))
-                .text_size(px(11.5))
-                .children(lines);
-            let card = kit::choice_card(
-                ui,
-                SharedString::from(format!("prompt-style-{}", style.label())),
-                style.label(),
-                starship && p.style == style,
-                body,
-            );
-            if starship {
-                card.on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                    let theme = cx.global::<AppSettings>().colors;
-                    v.edit_host(cx, |h| {
-                        let entering_segments = style.has_segments() && !h.prompt.style.has_segments();
-                        h.prompt.style = style;
-                        if entering_segments {
-                            h.prompt.fit_to_theme(&theme);
-                        }
-                    });
-                }))
-                .into_any_element()
-            } else {
-                card.opacity(0.45).into_any_element()
-            }
-        });
-        div().grid().grid_cols(cols).gap(px(10.)).p(px(14.)).children(cards)
     }
 
     pub(super) fn prompt(&self, ui: Ui, show_preview: bool, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
@@ -793,7 +761,6 @@ impl SettingsWindow {
                             Edge::Sharp => "Pointed powerline arrows",
                             Edge::Round => "Rounded pill caps",
                             Edge::Slanted => "Diagonal architectural cuts",
-                            Edge::Blurred => "Shaded block fade",
                         })
                     })
                     .collect::<Vec<_>>()
@@ -801,7 +768,6 @@ impl SettingsWindow {
             let style =
                 section(ui, "Style")
                     .desc(needs(starship, "Fine-tune how segments, edges and icons are drawn"))
-                    .child(self.style_cards(ui, &p, starship, window, cx))
                     .child(
                         row(ui, "Segment colors")
                             .desc(if segments {
@@ -1681,8 +1647,45 @@ impl SettingsWindow {
         focus::tab(el, &row_id, ui, Ring::Inner, Scroller::Page).into_any_element()
     }
 
-    /// The open module's dialog: on/off, side, symbol, color.
+    /// The open module's dialog (on/off, side, symbol, color), or the
+    /// confirmation modal when a content preset would overwrite a custom
+    /// module selection.
     pub(super) fn module_modal(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        if let Some(content) = self.prompt.confirm_content {
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(div().text_size(px(text::BODY)).text_color(ui.text).child(SharedString::from(format!(
+                    "Switch to “{}” ({})?",
+                    content.label(),
+                    content.description()
+                ))))
+                .child(
+                    div()
+                        .text_size(px(text::SMALL))
+                        .text_color(ui.muted)
+                        .child("This will replace your custom module selection, left/right placement and module order. Your visual look and per-module colors and symbols will stay."),
+                );
+            let footer = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(button("prompt-content-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_module_dialog(cx))))
+                .child(button(
+                    "prompt-content-confirm",
+                    "Replace modules",
+                    ButtonKind::Primary,
+                    ui,
+                    self.act(cx, |v, cx| v.confirm_content_preset(cx)),
+                ));
+            return Some(
+                modal(ui, "prompt-content-confirm-modal", "Replace custom module layout?", body, footer)
+                    .track_focus(&self.prompt.modal_focus)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| v.close_module_dialog(cx)))
+                    .into_any_element(),
+            );
+        }
         let m = self.prompt.dialog.and_then(prompt::module)?;
         let h = self.host_value()?;
         let p = &h.prompt;

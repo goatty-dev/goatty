@@ -65,6 +65,7 @@ pub enum AccentTier {
 pub fn accent_tier(m: &Module) -> AccentTier {
     match m.id {
         "directory" => AccentTier::Hero,
+        "username" | "hostname" => AccentTier::Primary,
         "os" | "cmd_duration" | "status" | "jobs" | "time" => AccentTier::Secondary,
         _ => match m.category {
             Category::Vcs | Category::Languages => AccentTier::Primary,

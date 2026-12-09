@@ -152,11 +152,10 @@ pub enum Edge {
     Sharp,
     Round,
     Slanted,
-    Blurred,
 }
 
 impl Edge {
-    pub const ALL: [Self; 5] = [Self::Flat, Self::Sharp, Self::Round, Self::Slanted, Self::Blurred];
+    pub const ALL: [Self; 4] = [Self::Flat, Self::Sharp, Self::Round, Self::Slanted];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -164,7 +163,6 @@ impl Edge {
             Self::Sharp => "Sharp",
             Self::Round => "Round",
             Self::Slanted => "Slanted",
-            Self::Blurred => "Blurred",
         }
     }
 
@@ -179,8 +177,6 @@ impl Edge {
             (Self::Round, Side::Right) => "\u{e0b4}",
             (Self::Slanted, Side::Left) => "\u{e0ba}",
             (Self::Slanted, Side::Right) => "\u{e0bc}",
-            (Self::Blurred, Side::Left) => "░▒▓",
-            (Self::Blurred, Side::Right) => "▓▒░",
         }
     }
 }

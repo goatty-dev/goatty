@@ -241,7 +241,7 @@ fn validation_cleans_up() {
 
 #[test]
 fn plain_prompt_needs_no_nerd_font() {
-    let mut p = PromptSettings { style: PromptStyle::Rainbow, heads: Edge::Round, tails: Edge::Blurred, ..Default::default() };
+    let mut p = PromptSettings { style: PromptStyle::Rainbow, heads: Edge::Round, tails: Edge::Slanted, ..Default::default() };
     p.directory.home_symbol = "\u{f015}".into();
     p.character.success = "\u{e0b0}".into();
     p.edit_module("git_branch", |c| {
@@ -254,7 +254,7 @@ fn plain_prompt_needs_no_nerd_font() {
     assert!(p.needs_nerd_font() && p.elsewhere() == IconsElsewhere::Auto);
     let plain = p.plain();
     assert_eq!(plain.symbols, Symbols::Text);
-    assert_eq!((plain.separator, plain.heads, plain.tails), (Separator::Angled, Edge::Flat, Edge::Blurred), "Rainbow draws no separators");
+    assert_eq!((plain.separator, plain.heads, plain.tails), (Separator::Angled, Edge::Flat, Edge::Flat), "Rainbow draws no separators");
     assert_eq!(plain.directory.home_symbol, "~");
     assert!(plain.character.success.is_empty());
     assert_eq!(plain.modules["git_branch"].symbol, None, "a Nerd Font symbol goes back to the default");
