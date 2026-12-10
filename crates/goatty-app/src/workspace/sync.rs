@@ -1038,7 +1038,14 @@ impl Workspace {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(conn) = spawner.connection().cloned() else { return };
-        let Joined { info, seq, list, revision, base, show, sessions, extra } = *j;
+        let Joined { info, seq, list, revision, base, show, sessions, extra, restored_empty } = *j;
+        if restored_empty {
+            let host = super::groups::host_label(&spawner);
+            let toast = Toast::info(format!("Nothing left to restore on {host}"))
+                .body("Those tabs' shells ended meanwhile; here's a new one.")
+                .key("workspace.restore");
+            toast::show_in(window, cx, toast);
+        }
         let mut target = show;
         // A second connecting tab to a host this window shows already (or a
         // window that switched while connecting): the same workspace takes
@@ -1450,6 +1457,7 @@ impl Workspace {
                         show: Layout::new(Vec::new(), Vec::new()),
                         sessions: HashMap::new(),
                         extra: vec![(session, None)],
+                        restored_empty: false,
                     }),
                 )))
             }

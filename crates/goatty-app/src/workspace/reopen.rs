@@ -452,7 +452,7 @@ pub fn update(cx: &mut App, id: WindowId, key: u64, record: Option<WindowRecord>
 }
 
 /// Terminal window `id` closed: forgotten unless it was the last one (then
-/// goatty quits, and the next one reopens it).
+/// goatty either quits or enters warm standby, and the next launch reopens it).
 pub fn window_closed(cx: &mut App, id: WindowId) {
     let Some(w) = cx.try_global::<Windows>() else { return };
     if !w.open.contains(&id) {
@@ -463,6 +463,25 @@ pub fn window_closed(cx: &mut App, id: WindowId) {
     if !w.quitting && !w.open.is_empty() && w.records.remove(&id).is_some() {
         w.write();
     }
+}
+
+/// Take the saved record(s) of the last closed window(s) while this process
+/// is in zero-window warm standby, moving them to `reserved` until the
+/// reopened window records itself.
+pub fn take_standby_records(cx: &mut App) -> Vec<WindowRecord> {
+    let Some(w) = cx.try_global::<Windows>() else { return Vec::new() };
+    if !w.open.is_empty() {
+        return Vec::new();
+    }
+    let w = cx.global_mut::<Windows>();
+    let records: Vec<WindowRecord> = w.records.drain().map(|(_, r)| r).filter(|r| !r.hosts.is_empty()).collect();
+    if !records.is_empty() {
+        for r in &records {
+            w.reserved.retain(|e| e.key != r.key);
+            w.reserved.push(r.clone());
+        }
+    }
+    records
 }
 
 /// A record's process key: random per window.

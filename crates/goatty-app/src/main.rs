@@ -82,6 +82,13 @@ fn main() -> Result<()> {
     let parent_console = attach_parent_console();
     #[cfg(target_os = "macos")]
     macos_gui_path();
+    // Ultra-fast single-instance window handoff for plain `goatty` or
+    // `goatty --new` / `-n`: bypasses clap command-tree construction, logger
+    // init, `settings.json`, and `windows.json` when a GUI instance (active or
+    // in warm standby) is already running in the same environment.
+    if try_fast_window_handoff() {
+        return Ok(());
+    }
     // Finder on old macOS versions passes `-psn_<n>_<n>` to apps it starts.
     let cli = Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
     // Subcommands work without a window (and without a display).
@@ -207,6 +214,22 @@ fn main() -> Result<()> {
         }
         initial_links.extend(undelivered);
     }
+    // Fast-path single-instance window handoff BEFORE logger init, reading
+    // `settings.json`, or locking `windows.json`: if another `goatty` GUI
+    // process (active or in warm standby) is already running in the same
+    // environment and no `GOATTY_*` env overrides or custom `--via` apply,
+    // ask it to open the window directly (reusing its warm GPU/fonts/pool).
+    let env_overrides = goatty_config::ClientSettings::env_overrides(|k| std::env::var(k).ok());
+    let endpoint = cli.endpoint()?;
+    if env_overrides.is_empty()
+        && !cli.smoke_test
+        && initial_links.is_empty()
+        && let Some(ep) = endpoint.as_ref()
+        && let Some(req) = links::WindowLaunch::from_cli_fast(&cli, ep)
+        && links::send_open_window(req) == links::SendOutcome::Delivered
+    {
+        return Ok(());
+    }
     if let Some(page) = &cli.settings {
         initial_links
             .push(links::Link::Settings { page: settings_window::Page::from_name(page).map(links::PageTarget::Known), setting: None });
@@ -230,12 +253,14 @@ fn main() -> Result<()> {
     let loaded_settings: goatty_config::Loaded<goatty_config::ClientSettings> =
         settings_path.as_deref().map(goatty_config::store::load).unwrap_or_default();
     let mut client = loaded_settings.value.clone();
-    let env_overrides = goatty_config::ClientSettings::env_overrides(|k| std::env::var(k).ok());
     client.apply_env(|k| std::env::var(k).ok());
     let on_launch = client.workspace.on_launch;
+    let is_transparent = client.terminal.is_transparent();
+    // Start Vulkan pre-initialization before reading/locking `windows.json`
+    // so driver init overlaps reopen state I/O too.
+    prepare_gui_process(is_transparent);
 
     let mode = cli.attach_mode(on_launch == OnLaunch::New);
-    let endpoint = cli.endpoint()?;
     // Plain `goatty`: every window of the last run, with its tabs on every
     // host (#252). `--ssh`, `--new` and `--attach` ask for something else.
     // The smoke test opens one new window of its own: it reopens no windows of
@@ -251,7 +276,6 @@ fn main() -> Result<()> {
         Vec::new()
     };
     if !reopen.is_empty() {
-        prepare_gui_process();
         let first = Initial::Reopen(reopen.remove(0), Vec::new());
         app::run(
             first,
@@ -262,25 +286,6 @@ fn main() -> Result<()> {
         smoke::finish();
         return Ok(());
     }
-    // Single-instance window handoff: if another `goatty` GUI process is
-    // already running in the same environment (same daemon socket, config,
-    // and display) and no env overrides or custom `--via` command apply, ask
-    // it to open the new window directly (reusing its warm GPU/fonts/pool).
-    if env_overrides.is_empty()
-        && !cli.smoke_test
-        && let Some(ep) = endpoint.as_ref()
-    {
-        let plain = match ep {
-            Endpoint::Ssh(target) => cli.plain || client.ssh.plain(&target.host),
-            _ => false,
-        };
-        if let Some(req) = links::WindowLaunch::from_cli(ep, mode, plain, cli.settings.clone())
-            && links::send_open_window(req) == links::SendOutcome::Delivered
-        {
-            return Ok(());
-        }
-    }
-    prepare_gui_process();
     let initial = match endpoint {
         None => {
             // No daemon: this process owns the shell and the host settings.
@@ -340,12 +345,35 @@ fn macos_gui_path() {
     }
 }
 
+/// Zero-clap fast handoff for the common `goatty` and `goatty --new` / `-n`
+/// invocations when a matching GUI process is already running (or in standby).
+fn try_fast_window_handoff() -> bool {
+    let mut args = std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("-psn_"));
+    let mode = match (args.next(), args.next()) {
+        (None, None) => links::LaunchMode::Default,
+        (Some(arg), None) if arg == "--new" || arg == "-n" => links::LaunchMode::New,
+        _ => return false,
+    };
+    if !goatty_config::ClientSettings::env_overrides(|k| std::env::var(k).ok()).is_empty() {
+        return false;
+    }
+    let req = links::WindowLaunch { mode, endpoint: links::LaunchEndpoint::Local, settings: None };
+    links::send_open_window(req) == links::SendOutcome::Delivered
+}
+
 /// Single-threaded pre-GUI setup (called only when this process will actually
 /// open a window, after single-instance handoff was checked).
-fn prepare_gui_process() {
+fn prepare_gui_process(transparent: bool) {
     suppress_unused_egl_probe();
-    // goatty's completions in the managed shell, kept current off the UI thread.
+    #[cfg(target_os = "linux")]
+    gpui_wgpu::WgpuContext::start_prewarm(transparent);
+    #[cfg(not(target_os = "linux"))]
+    let _ = transparent;
+    // goatty's completions in the managed shell, kept current off the UI thread
+    // after a short delay so clap completion generation never competes with
+    // Frame 1 or cold shell startup.
     let _ = std::thread::Builder::new().name("completions".into()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
         let shell = if cfg!(windows) { clap_complete::Shell::PowerShell } else { clap_complete::Shell::Zsh };
         goatty_shell::completions::write_own_if_stale(goatty_shell::Dirs::from_env().as_ref(), "goatty", || cli::completion_script(shell));
     });

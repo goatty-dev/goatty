@@ -493,10 +493,14 @@ impl PrestartedWindow {
                 let reopen_key = record.key;
                 let (events_tx, events_rx) = flume::unbounded();
                 let join = saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) };
+                let single_host = record.hosts.len() == 1;
                 let preconnects = record
                     .hosts
                     .iter()
-                    .map(|h| Some(Preconnect::start(h.host.host_ref().endpoint(), AttachMode::Restore(h.workspace), Some(join.clone()))))
+                    .map(|h| {
+                        let mode = if single_host { AttachMode::RestoreOrNew(h.workspace) } else { AttachMode::Restore(h.workspace) };
+                        Some(Preconnect::start(h.host.host_ref().endpoint(), mode, Some(join.clone())))
+                    })
                     .collect();
                 Some(Self { reopen_key, join, events_rx, preconnects })
             }
@@ -745,12 +749,14 @@ impl Workspace {
         self.reopen_key = record.key;
         self.join.view = record.key;
         let mut active = None;
+        let single_host = record.hosts.len() == 1;
         let active_host = record.active.min(record.hosts.len().saturating_sub(1));
         for (i, h) in record.hosts.into_iter().enumerate() {
             let pre = preconnects.get_mut(i).and_then(Option::take);
+            let mode = if single_host { AttachMode::RestoreOrNew(h.workspace) } else { AttachMode::Restore(h.workspace) };
             let plan = ConnectPlan {
                 endpoint: h.host.host_ref().endpoint(),
-                mode: AttachMode::Restore(h.workspace),
+                mode,
                 // Initial links (`--settings`, `goatty open`): once the active tab's host is there.
                 initial_links: if i == active_host { std::mem::take(&mut initial_links) } else { Vec::new() },
                 plain: false,
@@ -1089,10 +1095,12 @@ impl Workspace {
             }
         };
         match mode {
-            AttachMode::Join(Some(id)) | AttachMode::Restore(id) if id != current => self.switch_workspace(&conn, id, window, cx),
+            AttachMode::Join(Some(id)) | AttachMode::Restore(id) | AttachMode::RestoreOrNew(id) if id != current => {
+                self.switch_workspace(&conn, id, window, cx)
+            }
             // Another workspace's detached tabs: show it, with them back.
             AttachMode::Undetach(id) if id != current => self.switch_workspace_with(&conn, AttachMode::Undetach(id), window, cx),
-            AttachMode::Join(_) | AttachMode::Restore(_) => show_host(self, window, cx),
+            AttachMode::Join(_) | AttachMode::Restore(_) | AttachMode::RestoreOrNew(_) => show_host(self, window, cx),
             AttachMode::Undetach(_) => {
                 let all: Vec<u64> = self.shown[i].detached.iter().map(|t| t.id).collect();
                 self.undetach_tabs(i, Some(all), window, cx);

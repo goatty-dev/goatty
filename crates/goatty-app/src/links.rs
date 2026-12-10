@@ -315,12 +315,18 @@ fn parse_plugins(segments: Vec<String>, query: Vec<(String, String)>) -> Result<
 pub struct LinkInbox {
     queue: Mutex<VecDeque<Link>>,
     windows: Mutex<VecDeque<WindowLaunch>>,
+    standby_exit: AtomicBool,
     waker: Waker,
 }
 
 impl LinkInbox {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { queue: Mutex::new(VecDeque::new()), windows: Mutex::new(VecDeque::new()), waker: Waker::default() })
+        Arc::new(Self {
+            queue: Mutex::new(VecDeque::new()),
+            windows: Mutex::new(VecDeque::new()),
+            standby_exit: AtomicBool::new(false),
+            waker: Waker::default(),
+        })
     }
 
     /// Push a link from any thread (the socket listener or macOS `on_open_urls`)
@@ -334,6 +340,18 @@ impl LinkInbox {
     pub fn push_window(&self, req: WindowLaunch) {
         self.windows.lock().push_back(req);
         self.waker.wake();
+    }
+
+    /// Ask a zero-window standby GUI process to exit cleanly (for example,
+    /// because a newer/different `goatty` binary was launched in the same env).
+    pub fn request_standby_exit(&self) {
+        self.standby_exit.store(true, Ordering::Release);
+        self.waker.wake();
+    }
+
+    /// Whether a standby exit was requested since the last check.
+    pub fn take_standby_exit(&self) -> bool {
+        self.standby_exit.swap(false, Ordering::AcqRel)
     }
 
     /// Take every queued link in arrival order.
@@ -355,13 +373,33 @@ impl LinkInbox {
 // ---- Wire protocol ----------------------------------------------------------
 
 /// Environment identity that must match for GUI-to-GUI window handoff, so
-/// sandboxed instances or separate displays never cross-talk.
+/// sandboxed instances, separate displays, or different builds never cross-talk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppIdentity {
     pub socket: String,
     pub config: Option<String>,
     pub wayland_display: Option<String>,
     pub display: Option<String>,
+    /// Fingerprint of the `goatty` executable so an updated build replaces an
+    /// idle standby process instead of handing off to an older binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_stamp: Option<String>,
+}
+
+fn current_exe_stamp() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let meta = std::fs::metadata(&exe).ok()?;
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+    let (secs, nanos) = mtime.map(|d| (d.as_secs(), d.subsec_nanos())).unwrap_or((0, 0));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("{}:{}:{}:{}:{}.{}", exe.display(), meta.dev(), meta.ino(), meta.len(), secs, nanos))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(format!("{}:{}:{}.{}", exe.display(), meta.len(), secs, nanos))
+    }
 }
 
 impl AppIdentity {
@@ -371,7 +409,16 @@ impl AppIdentity {
             config: goatty_config::client_file().map(|p| p.to_string_lossy().into_owned()),
             wayland_display: std::env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty()),
             display: std::env::var("DISPLAY").ok().filter(|s| !s.is_empty()),
+            exe_stamp: current_exe_stamp(),
         }
+    }
+
+    /// Same environment (socket, config, display), ignoring `exe_stamp`.
+    fn same_env(&self, other: &Self) -> bool {
+        self.socket == other.socket
+            && self.config == other.config
+            && self.wayland_display == other.wayland_display
+            && self.display == other.display
     }
 }
 
@@ -379,9 +426,15 @@ impl AppIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LaunchMode {
+    /// Plain `goatty` invocation (no `--new`/`--attach`): the receiving GUI
+    /// applies its loaded `workspace.on_launch` setting (and reopens standby
+    /// window records when no windows are currently open).
+    Default,
     Join,
     New,
-    Attach { id: u64 },
+    Attach {
+        id: u64,
+    },
 }
 
 /// Serializable endpoint for single-instance window handoff (`--via` is
@@ -421,6 +474,7 @@ pub struct WindowLaunch {
 impl WindowLaunch {
     /// Convert a CLI endpoint + mode into a handoff request (`None` for
     /// endpoints that must run in their own process, such as `--via`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_cli(
         endpoint: &goatty_client::Endpoint,
         mode: crate::session::AttachMode,
@@ -433,6 +487,24 @@ impl WindowLaunch {
             crate::session::AttachMode::Id(id) => LaunchMode::Attach { id },
             _ => return None,
         };
+        Self::with_endpoint(endpoint, mode, plain, settings)
+    }
+
+    /// Fast-path CLI conversion that avoids loading `settings.json` before
+    /// handing off to an already-running GUI process (which already has
+    /// `AppSettings` loaded in memory).
+    pub fn from_cli_fast(cli: &crate::cli::Cli, endpoint: &goatty_client::Endpoint) -> Option<Self> {
+        let mode = if let Some(id) = cli.attach {
+            LaunchMode::Attach { id }
+        } else if cli.new {
+            LaunchMode::New
+        } else {
+            LaunchMode::Default
+        };
+        Self::with_endpoint(endpoint, mode, cli.plain, cli.settings.clone())
+    }
+
+    fn with_endpoint(endpoint: &goatty_client::Endpoint, mode: LaunchMode, plain: bool, settings: Option<String>) -> Option<Self> {
         let endpoint = match endpoint {
             goatty_client::Endpoint::Local => LaunchEndpoint::Local,
             goatty_client::Endpoint::Ssh(t) => LaunchEndpoint::Ssh { host: t.host.clone(), remote_daemon: t.remote_daemon.clone(), plain },
@@ -444,9 +516,17 @@ impl WindowLaunch {
     }
 
     /// Turn this request into a [`crate::connect::ConnectPlan`] + initial links
-    /// inside the receiving GUI process.
-    pub fn into_plan(self) -> (crate::connect::ConnectPlan, Vec<Link>) {
+    /// inside the receiving GUI process, resolving `LaunchMode::Default` and
+    /// `ssh.plain` against the already-loaded client settings.
+    pub fn into_plan_with(self, client: &goatty_config::ClientSettings) -> (crate::connect::ConnectPlan, Vec<Link>) {
         let mode = match self.mode {
+            LaunchMode::Default => {
+                if client.workspace.on_launch == goatty_config::OnLaunch::New {
+                    crate::session::AttachMode::New
+                } else {
+                    crate::session::AttachMode::Join(None)
+                }
+            }
             LaunchMode::Join => crate::session::AttachMode::Join(None),
             LaunchMode::New => crate::session::AttachMode::New,
             LaunchMode::Attach { id } => crate::session::AttachMode::Id(id),
@@ -454,10 +534,11 @@ impl WindowLaunch {
         let (endpoint, plain) = match self.endpoint {
             LaunchEndpoint::Local => (goatty_client::Endpoint::Local, false),
             LaunchEndpoint::Ssh { host, remote_daemon, plain } => {
+                let effective_plain = plain || client.ssh.plain(&host);
                 let mut target = goatty_client::SshTarget::new(&host);
                 target.remote_daemon = remote_daemon;
                 target.askpass = std::env::current_exe().ok();
-                (goatty_client::Endpoint::Ssh(target), plain)
+                (goatty_client::Endpoint::Ssh(target), effective_plain)
             }
             LaunchEndpoint::Tailnet { dns, name } => (
                 goatty_client::Endpoint::Tailnet(goatty_client::TailnetTarget {
@@ -715,6 +796,12 @@ fn handle_client(mut stream: LocalStream, inbox: &LinkInbox, server_identity: &A
                 inbox.push_window(open_window);
                 OpenReply { ok: true, error: None, mismatch: false }
             } else {
+                // Same environment but a different/updated binary: if this
+                // process is sitting idle in zero-window standby, let it exit
+                // cleanly so the new binary takes over.
+                if identity.same_env(server_identity) && identity.exe_stamp != server_identity.exe_stamp {
+                    inbox.request_standby_exit();
+                }
                 OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true }
             }
         }
@@ -776,13 +863,23 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32) -> Result<SendOu
     payload.push('\n');
 
     let active_pid = read_active_in(dir).filter(|&p| p != self_pid);
-    let mut candidates: Vec<(u32, PathBuf)> = Vec::new();
     let mut active_missing = false;
 
+    // Fast path: try `app-active` directly before scanning the runtime dir.
     if let Some(pid) = active_pid {
         let p = socket_path_in(dir, pid);
         if p.exists() {
-            candidates.push((pid, p));
+            match send_one(&p, payload.as_bytes()) {
+                SendAttempt::Delivered => return Ok(SendOutcome::Delivered),
+                SendAttempt::Rejected(msg) => bail!("{msg}"),
+                SendAttempt::Stale => {
+                    let _ = std::fs::remove_file(&p);
+                    remove_active_if_pid(dir, pid);
+                }
+                SendAttempt::Unreachable(e) => {
+                    log::debug!("skipping {}: {e}", p.display());
+                }
+            }
         } else {
             active_missing = true;
         }
@@ -802,17 +899,13 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32) -> Result<SendOu
         }
     }
     others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    candidates.extend(others.into_iter().map(|(_, pid, path)| (pid, path)));
 
-    for (pid, path) in candidates {
+    for (_, _pid, path) in others {
         match send_one(&path, payload.as_bytes()) {
             SendAttempt::Delivered => return Ok(SendOutcome::Delivered),
             SendAttempt::Rejected(msg) => bail!("{msg}"),
             SendAttempt::Stale => {
                 let _ = std::fs::remove_file(&path);
-                if Some(pid) == active_pid {
-                    remove_active_if_pid(dir, pid);
-                }
             }
             SendAttempt::Unreachable(e) => {
                 log::debug!("skipping {}: {e}", path.display());
@@ -878,7 +971,7 @@ fn send_one(path: &Path, payload: &[u8]) -> SendAttempt {
 /// environment.
 pub fn open_external_url(url: &str, cx: &mut App) {
     #[cfg(target_os = "linux")]
-    if std::env::var_os(goatty_proto::process::SUPPRESSED_EGL_ENV).is_some_and(|v| v == goatty_proto::process::SUPPRESSED_EGL_SENTINEL) {
+    if goatty_proto::process::has_suppressed_env() {
         let mut cmd = std::process::Command::new("xdg-open");
         goatty_proto::process::clean_child_env(&mut cmd);
         cmd.arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -1330,6 +1423,7 @@ mod tests {
             config: Some("/tmp/a/settings.json".into()),
             wayland_display: Some("wayland-1".into()),
             display: None,
+            exe_stamp: Some("v1".into()),
         };
         let id_b = AppIdentity { socket: "/tmp/b/goattyd.sock".into(), ..id_a.clone() };
         let _listener = AppListener::bind_in_with_identity(dir.path(), 2001, inbox.clone(), id_a.clone()).unwrap();
@@ -1429,5 +1523,42 @@ mod tests {
             let mut ok = std::process::Command::new("true");
             assert!(spawn_folder_opener(&mut ok).is_ok());
         }
+    }
+
+    #[test]
+    fn window_launch_default_mode_respects_on_launch_setting() {
+        let req = WindowLaunch { mode: LaunchMode::Default, endpoint: LaunchEndpoint::Local, settings: None };
+
+        let mut reattach = goatty_config::ClientSettings::default();
+        reattach.workspace.on_launch = goatty_config::OnLaunch::Reattach;
+        let (plan, _) = req.clone().into_plan_with(&reattach);
+        assert_eq!(plan.mode, crate::session::AttachMode::Join(None));
+
+        let mut fresh = goatty_config::ClientSettings::default();
+        fresh.workspace.on_launch = goatty_config::OnLaunch::New;
+        let (plan, _) = req.into_plan_with(&fresh);
+        assert_eq!(plan.mode, crate::session::AttachMode::New);
+    }
+
+    #[test]
+    fn updated_exe_stamp_requests_standby_exit_without_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = LinkInbox::new();
+        let old_id = AppIdentity {
+            socket: "/tmp/test.sock".into(),
+            config: Some("/tmp/settings.json".into()),
+            wayland_display: Some("wayland-1".into()),
+            display: None,
+            exe_stamp: Some("old-build".into()),
+        };
+        let new_id = AppIdentity { exe_stamp: Some("new-build".into()), ..old_id.clone() };
+        let _listener = AppListener::bind_in_with_identity(dir.path(), 1001, inbox.clone(), old_id).unwrap();
+        write_active_in(dir.path(), 1001).unwrap();
+
+        let req = WindowLaunch { mode: LaunchMode::Default, endpoint: LaunchEndpoint::Local, settings: None };
+        let outcome = send_open_window_in(dir.path(), req, new_id, 2002).unwrap();
+        assert_eq!(outcome, SendOutcome::NoRunningApp);
+        assert!(inbox.take_standby_exit(), "mismatched exe_stamp in same env must ask standby to exit");
+        assert!(inbox.drain_windows().is_empty(), "window request must not be accepted by older binary");
     }
 }

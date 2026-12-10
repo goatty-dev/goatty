@@ -24,6 +24,7 @@ portable-pty = "0.9.0"
 # snapshots stop, fall back to a git dep on zed-industries/zed at a pinned rev.)
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
 parking_lot = "0.13"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -147,3 +148,8 @@ debug = "line-tables-only"
 inherits = "release"
 debug = false
 strip = "debuginfo"
+
+[patch.crates-io]
+# Startup optimizations for Linux GPUI: shared/lazy/parallel wgpu pipelines,
+# persistent Vulkan pipeline cache, and background Vulkan pre-initialization.
+gpui-pre-wgpu = { path = "patches/gpui-pre-wgpu" }

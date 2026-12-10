@@ -1356,6 +1356,13 @@ pub fn prepare(dirs: &Dirs, settings: &HostSettings, ctx: &Context) -> Result<Pr
                 Prepared::Cached
             }
         }
+        None if !user_files(source.kind, &ctx.home, &ctx.zdotdir(zdotdir.as_deref())).iter().any(|p| p.exists()) => {
+            // No prior harvest and no user-owned startup files exist yet: the
+            // managed login shell already reads system-wide startup files, so
+            // harvest in the background instead of stalling the first prompt.
+            refresh_in_background(dirs.clone(), settings.shell.import.from, ctx.clone());
+            Prepared::Refreshing
+        }
         _ => match refresh(dirs, settings.shell.import.from, ctx, Deadline::Within(SYNC_TIMEOUT), false)? {
             Some((true, _)) => Prepared::Harvested,
             Some((false, _)) => Prepared::Failed,

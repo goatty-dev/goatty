@@ -439,7 +439,17 @@ impl Workspace {
         }
         let first = here.first().copied();
         let pos = first.and_then(|id| self.tab_index(id)).unwrap_or(self.tabs.len());
-        let j = Joined { info, seq, list, revision: layout.revision, base, show, sessions: HashMap::new(), extra: Vec::new() };
+        let j = Joined {
+            info,
+            seq,
+            list,
+            revision: layout.revision,
+            base,
+            show,
+            sessions: HashMap::new(),
+            extra: Vec::new(),
+            restored_empty: false,
+        };
         self.show_joined(pos, Box::new(j), Spawner::Daemon(conn.clone()), first, true, window, cx);
     }
 }

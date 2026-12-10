@@ -20,6 +20,19 @@ use crate::workspace::{PrestartedWindow, Workspace};
 struct LinkServer(Option<AppListener>);
 impl Global for LinkServer {}
 
+/// Warm zero-window standby state on Linux/Windows: when the last terminal
+/// window closes while the local `goattyd` is running, keep the initialized
+/// GPU/font/Wayland process alive and hold the local daemon connection warm so
+/// reopening `goatty` takes milliseconds instead of a full cold Vulkan init.
+/// Exits automatically as soon as `goattyd` disconnects or stops, or when an
+/// updated `goatty` binary launches.
+struct Standby {
+    enabled: bool,
+    conn: Option<std::sync::Arc<goatty_client::Connection>>,
+    watch_gen: u64,
+}
+impl Global for Standby {}
+
 /// What a terminal window starts with.
 pub enum Initial {
     /// A session to show right away (`--local`).
@@ -42,6 +55,7 @@ pub fn run(
     initial_links: Vec<Link>,
     preloaded_settings: Option<(Option<PathBuf>, Loaded<ClientSettings>)>,
 ) {
+    let is_local_pty = matches!(initial, Initial::Ready { .. });
     // Start connecting to goattyd and joining/attaching workspaces BEFORE
     // GPUI initializes Wayland, fontdb, and Vulkan/wgpu, so daemon work runs
     // in parallel with GPU setup and Frame 1 renders the live terminal.
@@ -49,7 +63,7 @@ pub fn run(
     let prestarted_more: Vec<Option<PrestartedWindow>> = more.iter().map(PrestartedWindow::start).collect();
 
     let inbox = LinkInbox::new();
-    let app = gpui_platform::application().with_assets(crate::ui::icons::Assets);
+    let app = gpui_platform::application().with_assets(crate::ui::icons::Assets).with_quit_mode(gpui::QuitMode::Explicit);
     // macOS (and any platform delivering URLs to a running app): feed the same
     // inbox as the per-process app socket.
     let url_inbox = inbox.clone();
@@ -95,11 +109,27 @@ pub fn run(
         crate::agent::notify::init(cx);
         crate::workspace::reopen::init(cx);
         links::init_active_writer(cx);
-        match AppListener::bind(inbox.clone()) {
-            Ok(listener) => cx.set_global(LinkServer(Some(listener))),
-            Err(e) => log::warn!("couldn't open app link socket: {e:#}"),
-        }
+        let has_listener = match AppListener::bind(inbox.clone()) {
+            Ok(listener) => {
+                cx.set_global(LinkServer(Some(listener)));
+                true
+            }
+            Err(e) => {
+                log::warn!("couldn't open app link socket: {e:#}");
+                false
+            }
+        };
+        let standby_enabled = !cfg!(target_os = "macos") && !crate::smoke::enabled() && !is_local_pty && has_listener;
+        crate::hosts::pool::set_keep_local(standby_enabled);
+        cx.set_global(Standby { enabled: standby_enabled, conn: None, watch_gen: 0 });
         cx.on_app_quit(|cx| {
+            crate::hosts::pool::set_keep_local(false);
+            if cx.has_global::<Standby>() {
+                let s = cx.global_mut::<Standby>();
+                s.enabled = false;
+                s.conn = None;
+                s.watch_gen = s.watch_gen.wrapping_add(1);
+            }
             if cx.has_global::<LinkServer>() {
                 drop(cx.global_mut::<LinkServer>().0.take());
             }
@@ -111,14 +141,46 @@ pub fn run(
         cx.spawn(async move |cx| {
             while wake_rx.recv_async().await.is_ok() {
                 wake.clear();
+                let standby_exit = drain_inbox.take_standby_exit();
                 let incoming_links = drain_inbox.drain();
                 let incoming_windows = drain_inbox.drain_windows();
-                if incoming_links.is_empty() && incoming_windows.is_empty() {
+                if !standby_exit && incoming_links.is_empty() && incoming_windows.is_empty() {
                     continue;
                 }
                 cx.update(|cx| {
+                    if standby_exit && cx.windows().is_empty() && incoming_windows.is_empty() && incoming_links.is_empty() {
+                        cx.quit();
+                        return;
+                    }
                     for req in incoming_windows {
-                        let (plan, win_links) = req.into_plan();
+                        let on_launch = cx.global::<AppSettings>().client.workspace.on_launch;
+                        if cx.windows().is_empty()
+                            && req.mode == links::LaunchMode::Default
+                            && matches!(req.endpoint, links::LaunchEndpoint::Local)
+                            && on_launch == goatty_config::OnLaunch::Reattach
+                        {
+                            let mut records = crate::workspace::reopen::take_standby_records(cx);
+                            if !records.is_empty() {
+                                let mut first_links = Vec::new();
+                                if let Some(page) = req.settings {
+                                    first_links.push(Link::Settings {
+                                        page: settings_window::Page::from_name(&page).map(links::PageTarget::Known),
+                                        setting: None,
+                                    });
+                                }
+                                let first = Initial::Reopen(records.remove(0), Vec::new());
+                                let pre_first = PrestartedWindow::start(&first);
+                                let more: Vec<Initial> = records.into_iter().map(|r| Initial::Reopen(r, Vec::new())).collect();
+                                let pre_more: Vec<Option<PrestartedWindow>> = more.iter().map(PrestartedWindow::start).collect();
+                                open_terminal_window_with(cx, first, pre_first, first_links, false);
+                                for (initial, pre) in more.into_iter().zip(pre_more) {
+                                    open_terminal_window_with(cx, initial, pre, Vec::new(), false);
+                                }
+                                cx.activate(true);
+                                continue;
+                            }
+                        }
+                        let (plan, win_links) = req.into_plan_with(&cx.global::<AppSettings>().client);
                         let initial = Initial::Connect(plan);
                         let pre = PrestartedWindow::start(&initial);
                         open_terminal_window_with(cx, initial, pre, win_links, false);
@@ -138,26 +200,64 @@ pub fn run(
         command_palette::register_builtins(cx);
         crate::custom_commands::init(cx);
         crate::plugin_commands::init(cx);
-        crate::plugin_updates::init(cx);
         crate::prompt_theme_sync::init(cx);
-        crate::update::init(cx);
         crate::snippets::init(cx);
-        // The WSL distributions, for the new-tab menu and the palette.
-        crate::wsl::refresh(cx);
 
         let show_welcome = crate::welcome::should_show_first_run(allow_auto_onboarding(&initial, &more, &initial_links));
-        cx.background_executor().spawn(async { crate::terminal::cleanup_stale_remote_cache() }).detach();
         open_terminal_window_with(cx, initial, prestarted_first, initial_links, show_welcome);
         for (initial, pre) in more.into_iter().zip(prestarted_more) {
             open_terminal_window_with(cx, initial, pre, Vec::new(), false);
         }
-        // Quit with the last window (the settings window may outlive the
-        // terminal window briefly, or close first). macOS apps keep running
-        // without windows: the Dock icon or the menu bar opens one again.
+        // Start background maintenance after `open_window()` has committed the
+        // initial Wayland surface so it overlaps compositor configure instead
+        // of delaying Frame 1.
+        crate::plugin_updates::init(cx);
+        crate::update::init(cx);
+        // The WSL distributions, for the new-tab menu and the palette.
+        crate::wsl::refresh(cx);
+        cx.background_executor().spawn(async { crate::terminal::cleanup_stale_remote_cache() }).detach();
+        // Quit with the last window unless warm standby keeps this process
+        // ready while the local `goattyd` is running. macOS apps always keep
+        // running without windows (the Dock icon or menu bar opens one again).
         cx.on_window_closed(|cx, id| {
             crate::workspace::reopen::window_closed(cx, id);
             if cx.windows().is_empty() && !cfg!(target_os = "macos") {
-                cx.quit();
+                let standby_ok = cx.try_global::<Standby>().is_some_and(|s| s.enabled);
+                if standby_ok
+                    && let Some(conn) = crate::hosts::pool::live(&goatty_client::Endpoint::Local)
+                    && conn.is_connected()
+                {
+                    let watch_gen = {
+                        let s = cx.global_mut::<Standby>();
+                        s.watch_gen = s.watch_gen.wrapping_add(1);
+                        s.conn = Some(conn.clone());
+                        s.watch_gen
+                    };
+                    log::debug!("entering warm standby while local goattyd is running");
+                    cx.spawn(async move |cx| {
+                        loop {
+                            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                            let done = cx.update(|cx| {
+                                let Some(s) = cx.try_global::<Standby>() else { return true };
+                                if s.watch_gen != watch_gen || !cx.windows().is_empty() {
+                                    return true;
+                                }
+                                if !conn.is_connected() {
+                                    log::debug!("local goattyd disconnected during standby; exiting");
+                                    cx.quit();
+                                    return true;
+                                }
+                                false
+                            });
+                            if done {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                } else {
+                    cx.quit();
+                }
             }
         })
         .detach();
@@ -189,6 +289,11 @@ fn open_terminal_window_with(
     initial_links: Vec<Link>,
     show_welcome: bool,
 ) {
+    if cx.has_global::<Standby>() {
+        let s = cx.global_mut::<Standby>();
+        s.conn = None;
+        s.watch_gen = s.watch_gen.wrapping_add(1);
+    }
     let (initial, initial_links) = match initial {
         Initial::Connect(mut plan) => {
             plan.initial_links.extend(initial_links);

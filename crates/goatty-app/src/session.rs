@@ -134,6 +134,10 @@ pub enum AttachMode {
     /// A window reopened from the last run: like `Join`, but nothing left
     /// to show is `saved::Startup::Nothing` rather than a fresh tab.
     Restore(goatty_proto::WorkspaceId),
+    /// A single-host window reopened from the last run: if nothing is left to
+    /// restore, immediately create a fallback shell in the background connect
+    /// thread so shell startup overlaps with GPU initialization.
+    RestoreOrNew(goatty_proto::WorkspaceId),
     /// The most recently active workspace, with a fresh tab added
     /// (`--new`, `workspace.on_launch = new`, a new tab on a host).
     New,
@@ -150,7 +154,7 @@ pub enum AttachMode {
 impl AttachMode {
     /// Restoring something that was there (the connect screen says so).
     pub fn restores(&self) -> bool {
-        matches!(self, AttachMode::Restore(_) | AttachMode::AllDetached | AttachMode::Undetach(_))
+        matches!(self, AttachMode::Restore(_) | AttachMode::RestoreOrNew(_) | AttachMode::AllDetached | AttachMode::Undetach(_))
     }
 }
 
@@ -521,10 +525,8 @@ impl Session {
         #[cfg(target_os = "linux")]
         let cmd = {
             let mut cmd = cmd;
-            if std::env::var_os(goatty_proto::process::SUPPRESSED_EGL_ENV)
-                .is_some_and(|v| v == goatty_proto::process::SUPPRESSED_EGL_SENTINEL)
-            {
-                cmd.env_remove.push(goatty_proto::process::SUPPRESSED_EGL_ENV.to_owned());
+            for var in goatty_proto::process::suppressed_env_names() {
+                cmd.env_remove.push(var.to_owned());
             }
             cmd
         };

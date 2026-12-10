@@ -82,6 +82,28 @@ fn write_disk_cache(cache_dir: &Path, stamp: &str, pat: &str, found: bool) {
     }
 }
 
+/// Fast non-blocking lookup of the in-memory / on-disk fontconfig probe cache.
+/// Returns `None` if `fc-list` has not been run for this glyph set yet (so
+/// first-run shell launches don't block on `fc-list` while `shell-warm` probes
+/// in the background).
+pub fn installed_for_cached(cache_dir: Option<&Path>, text: &str) -> Option<bool> {
+    let glyphs = glyphs(text);
+    if glyphs.is_empty() {
+        return Some(true);
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        return Some(false);
+    }
+    let pattern = pattern(&glyphs);
+    if let Some(dir) = cache_dir {
+        let stamp = font_dirs_stamp();
+        if let Some(found) = read_disk_cache(dir, &stamp, &pattern) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Whether one installed font has every Nerd Font glyph in `text` (no
 /// glyphs: true). Runs `fc-list` (~0.1 s), remembered in memory for a minute
 /// and on disk (in `cache_dir`, when given) across process restarts until a
