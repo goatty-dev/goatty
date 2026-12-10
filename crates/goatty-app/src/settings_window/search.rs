@@ -213,21 +213,33 @@ pub const INDEX: &[Entry] = &[
         "sync copy mirror plugins aliases prompt remote same everywhere follow member override trust device",
     ),
     e(Page::Hosts, "From ~/.ssh/config", "List these hosts too", "ssh config discover").keys(&["ssh.discover"]),
+    e(Page::Network, "Tailscale", "Tailscale", "tailscale tailnet status installed connected logged in sign in"),
+    e(Page::Network, "Your computers", "Your computers", "tailscale tailnet connect paired hosts peers forget remote without ssh"),
     e(
         Page::Network,
-        "Your other computers",
-        "Pair with a host or pairing code",
-        "tailscale tailnet pair headless vps server token code port",
+        "Add a computer",
+        "Pair with a code or Tailscale name",
+        "tailscale tailnet pair pairing code token goatty-pair host ip port add headless vps server goattyd net pair",
     ),
-    e(Page::Network, "Your other computers", "Pair a headless server", "tailscale tailnet pair headless vps server cli ssh goattyd"),
-    e(Page::Network, "Your other computers", "List computers on your tailnet", "tailscale tailnet discover peers switcher")
-        .keys(&["tailnet.discover"]),
-    e(Page::Network, "Your other computers", "Include tagged and shared devices", "tailscale tailnet tagged shared vps server other users")
-        .keys(&["tailnet.all_devices"]),
-    e(Page::Network, "Share this computer", "Make this computer available", "tailscale tailnet serve remote reach without ssh"),
+    e(Page::Network, "Add a computer", "Pair a server over SSH", "tailscale tailnet pair ssh server vps one click"),
+    e(
+        Page::Network,
+        "Share this computer",
+        "Allow connections over Tailscale",
+        "tailscale tailnet serve share available remote reach without ssh",
+    ),
+    e(Page::Network, "Share this computer", "Pair a new device", "pair pairing code allow tailscale tailnet trust"),
     e(Page::Network, "Share this computer", "Port", "tailscale tailnet serve port"),
-    e(Page::Network, "Pairing", "Allow a new device", "pair pairing code tailscale tailnet trust"),
-    e(Page::Network, "Paired devices", "Paired devices", "revoke forget trust tailscale tailnet"),
+    e(
+        Page::Network,
+        "Devices allowed on this computer",
+        "Devices allowed on this computer",
+        "paired devices revoke remove trust tailscale tailnet",
+    ),
+    e(Page::Network, "Discovery", "Find computers on your tailnet", "tailscale tailnet discover peers switcher")
+        .keys(&["tailnet.discover"]),
+    e(Page::Network, "Discovery", "Include tagged and shared computers", "tailscale tailnet tagged shared devices vps server other users")
+        .keys(&["tailnet.all_devices"]),
     e(Page::Plugins, "Updates", "Tell me about plugin updates", "plugin update notify notification new version")
         .keys(&["plugins.notify_updates"]),
     e(Page::Shortcuts, "Custom", "Custom commands", "custom command shortcut lazygit split tab send keys").keys(&["commands.custom"]),

@@ -17,7 +17,7 @@ goattyd net pair
 `goattyd net pair` starts `goattyd` if needed, adds the `tailscale serve` TCP route if it isn't enabled yet (or prints the exact `sudo tailscale set --operator=$USER` command once), opens a 5-minute pairing window, and prints a single-use `goatty-pair:…` pairing code (carrying the host's MagicDNS/IP, exact port, pinned public key, and a 128-bit single-use secret).
 
 On your laptop/desktop:
-- Paste the `goatty-pair:…` code into **Settings → Network → Pair with a host or pairing code**, or **Ctrl+Shift+P → Tailnet: Pair with a host or code…**, or
+- Paste the `goatty-pair:…` code into **Settings → Network → Add a computer → Pair with a code or Tailscale name**, or **Ctrl+Shift+P → Tailnet: Pair with a host or code…**, or
 - Run `goatty net pair <code…>` from a terminal.
 
 Non-interactive / scripted form: `goatty net pair "$(ssh vps goattyd net pair --token-only)"`.
@@ -26,16 +26,16 @@ Non-interactive / scripted form: `goatty net pair "$(ssh vps goattyd net pair --
 
 If the headless server is reachable over SSH right now (for example on your local LAN before you leave home, or while SSH is open):
 
-- From an active SSH tab in goatty: **Ctrl+Shift+P → Tailnet: Pair this SSH host over Tailscale**, right-click the host's tab group → **Pair over Tailscale**, or open **Settings → Network** → **Pair over Tailscale**.
-- From anywhere: **Ctrl+Shift+P → Tailnet: Pair an SSH host over Tailscale…** or `goatty net pair --ssh HOST`.
+- From an active SSH tab in goatty: **Ctrl+Shift+P → Tailnet: Pair this SSH host over Tailscale**, right-click the host's tab group → **Pair over Tailscale**, or open **Settings → Network** → **Reach HOST without SSH** → **Pair**.
+- From anywhere: **Settings → Network → Add a computer → Pair a server over SSH**, **Ctrl+Shift+P → Tailnet: Pair an SSH host over Tailscale…**, or `goatty net pair --ssh HOST`.
 
 goatty enables Tailscale Serve on the remote host over the already-authenticated SSH link, authorizes this computer's device key there, pins the host locally, and verifies Tailscale reachability. From then on it connects directly over Tailscale without SSH (`Ctrl+Shift+H` or `goatty --tailnet HOST`).
 
 ### Two computers with screens (6-digit code)
 
-On the host: Settings → Network → **Make this computer available** and **Allow a new device** (or `goattyd net pair`). On the other computer: pick it in **Ctrl+Shift+H** or **Settings → Network** (or enter its Tailscale name/IP with optional `:port`), compare the 6-digit code, and confirm on both.
+On the host: Settings → Network → **Allow connections over Tailscale** and **Pair a new device** (or `goattyd net pair`). On the other computer: pick it in **Ctrl+Shift+H** or **Settings → Network** (or enter its Tailscale name/IP with optional `:port`), compare the 6-digit code, and confirm on both.
 
-Settings → Network also shows Tailscale's state, the port, discovered tailnet peers, the paired devices (revoke), and the hosts this computer paired with (connect / forget).
+Settings → Network is laid out by direction: Tailscale's state first, then connecting out (**Your computers**: paired and discovered hosts, connect / forget; **Add a computer**), then sharing the active tab's host (**Share this computer**: availability, pairing a new device, port; **Devices allowed on this computer**: revoke), then **Discovery**. When the window shows a remote host, managing that host comes first.
 - Host CLI: `goattyd net status|enable [--port N]|disable|pair [--port N] [--no-wait] [--token-only]|authorize KEY [NAME]|devices|revoke KEY|leave`.
 - Client CLI: `goatty net list|pair <code|host[:port]|--ssh HOST>|forget HOST`, and `goatty --tailnet HOST`.
 
