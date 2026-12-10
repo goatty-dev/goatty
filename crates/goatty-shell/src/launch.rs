@@ -194,7 +194,7 @@ impl Launcher {
                     NerdFont::Given(b) => b,
                     NerdFont::Probe => {
                         let rendered = crate::starship::render(settings);
-                        let found = crate::fonts::installed_for_in(Some(&dirs.cache), &rendered);
+                        let found = crate::fonts::installed_for_cached(Some(&dirs.cache), &rendered).unwrap_or(false);
                         starship_toml = Some(rendered);
                         found
                     }

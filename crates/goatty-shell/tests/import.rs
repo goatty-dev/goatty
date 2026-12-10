@@ -283,3 +283,18 @@ fn harvest_from_polluted_process_env_still_imports_user_path_and_vars() {
     assert_eq!(var(&h, "FROM_XDG_CONFIG"), Some("yes"));
     assert_eq!(var(&h, "VIRTUAL_ENV"), None);
 }
+
+#[test]
+fn prepare_defers_first_harvest_when_no_user_dotfiles_exist() {
+    if find("zsh").is_none() {
+        return;
+    }
+    let sb = Sandbox::new();
+    let ctx = sb.ctx("zsh");
+    let mut settings = HostSettings::default();
+    settings.shell.import.enabled = true;
+    // Empty sandbox home has no user dotfiles, so first prepare defers to
+    // background instead of blocking initial shell startup.
+    assert_eq!(import::prepare(&sb.dirs, &settings, &ctx).unwrap(), Prepared::Refreshing);
+    assert!(sb.dirs.import_file().exists(), "empty import.zsh published immediately");
+}

@@ -43,6 +43,7 @@ tempfile.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gpui_wgpu.workspace = true
 x11rb.workspace = true
 
 [target.'cfg(windows)'.dependencies]

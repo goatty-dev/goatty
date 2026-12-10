@@ -458,7 +458,9 @@ WORDCHARS=${WORDCHARS//\/}
 # --- Completion -------------------------------------------------------------
 [[ -d $_goatty_cache ]] || command mkdir -p -m 0700 -- "$_goatty_cache"
 zmodload -i zsh/complist
+typeset -gi _goatty_comp_custom=$(( ${+functions[compinit]} ))
 autoload -Uz compinit
+typeset -gi _goatty_comp_pending=0
 () {
   local dump="$_goatty_cache/zcompdump-$ZSH_VERSION"
   local fpath_stamp="$dump.fpath"
@@ -473,6 +475,64 @@ autoload -Uz compinit
      && { IFS= builtin read -r saved_fpath < "$fpath_stamp"; } 2>/dev/null \
      && [[ $saved_fpath == "$cur_fpath" ]]; then
     compinit -C -d "$dump"
+  elif (( ! _goatty_comp_custom )) && [[ -z ${ZSH_EXECUTION_STRING-} && -o zle ]]; then
+    # Cold or stale zcompdump in an interactive terminal: build the dump in a
+    # disowned background subshell so the first prompt appears right away
+    # (~200 ms faster). Completion loads via `compinit -C` (~3 ms) on the next
+    # prompt once the dump is ready, or immediately on demand when Tab is pressed.
+    typeset -g _goatty_comp_dump=$dump _goatty_comp_stamp=$fpath_stamp _goatty_comp_fpath=$cur_fpath
+    _goatty_comp_pending=1
+    (
+      builtin emulate -L zsh
+      autoload -Uz compinit
+      local tmp="$dump.tmp.$$"
+      if compinit -i -d "$tmp" 2>/dev/null && [[ -f $tmp && ! -L $tmp ]]; then
+        if command mv -f -- "$tmp" "$dump" 2>/dev/null; then
+          [[ ! -L $fpath_stamp ]] && { builtin print -r -- "$cur_fpath" >| "$fpath_stamp"; } 2>/dev/null
+          (( $+builtins[zcompile] )) && builtin zcompile -U -- "$dump" 2>/dev/null
+        else
+          command rm -f -- "$tmp" 2>/dev/null
+        fi
+      fi
+    ) </dev/null >/dev/null 2>&1 &!
+    _goatty_finish_compinit() {
+      (( _goatty_comp_pending )) || return 0
+      _goatty_comp_pending=0
+      precmd_functions=(${precmd_functions:#_goatty_comp_precmd})
+      local -A st
+      if (( $+builtins[zstat] )) \
+         && builtin zstat -L -H st -- "$_goatty_comp_dump" 2>/dev/null \
+         && (( (st[mode] & 8#170000) == 8#100000 && st[uid] == EUID && (st[mode] & 8#0022) == 0 && st[size] > 0 )); then
+        compinit -C -d "$_goatty_comp_dump"
+      else
+        compinit -i -d "$_goatty_comp_dump"
+        if [[ -f $_goatty_comp_dump && ! -L $_goatty_comp_dump ]]; then
+          [[ ! -L $_goatty_comp_stamp ]] && { builtin print -r -- "$_goatty_comp_fpath" >| "$_goatty_comp_stamp"; } 2>/dev/null
+          (( $+builtins[zcompile] )) && builtin zcompile -U -- "$_goatty_comp_dump" 2>/dev/null
+        fi
+      fi
+      (( ${+functions[compdef]} && ${+functions[copy]} )) && compdef _files copy
+      (( ${+functions[compdef]} && ${+functions[goatty-copy]} )) && compdef _files goatty-copy
+      (( ${+functions[compdef]} && ${+functions[icat]} )) && compdef _files icat
+      (( ${+functions[enable-fzf-tab]} )) && enable-fzf-tab 2>/dev/null
+      builtin unset _goatty_comp_dump _goatty_comp_stamp _goatty_comp_fpath
+      builtin unfunction _goatty_comp_precmd _goatty_finish_compinit _goatty_lazy_complete 2>/dev/null
+    }
+    _goatty_comp_precmd() {
+      (( _goatty_comp_pending )) || { precmd_functions=(${precmd_functions:#_goatty_comp_precmd}); return 0; }
+      local -A st
+      if (( $+builtins[zstat] )) \
+         && builtin zstat -L -H st -- "$_goatty_comp_dump" 2>/dev/null \
+         && (( (st[mode] & 8#170000) == 8#100000 && st[uid] == EUID && (st[mode] & 8#0022) == 0 && st[size] > 0 )); then
+        _goatty_finish_compinit
+      fi
+    }
+    _goatty_lazy_complete() {
+      _goatty_finish_compinit
+      zle expand-or-complete
+    }
+    zle -N expand-or-complete _goatty_lazy_complete
+    precmd_functions+=(_goatty_comp_precmd)
   else
     compinit -i -d "$dump"
     if [[ -f $dump && ! -L $dump ]]; then
@@ -483,6 +543,7 @@ autoload -Uz compinit
     fi
   fi
 }
+builtin unset _goatty_comp_custom
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=*' 'l:|=* r:|=*'
 zstyle ':completion:*' list-colors ${(s.:.)LS_COLORS}
@@ -705,6 +766,14 @@ if [[ -r $_goatty_user_zshrc ]]; then
   builtin source -- "$_goatty_user_zshrc"
 fi
 _goatty_path_marks+=("additions"$'\t'"$PATH")
+
+# If cold compinit is still building in the background, ensure fzf-tab doesn't
+# invoke completion before `_goatty_finish_compinit` runs `compinit -C` and
+# calls `enable-fzf-tab`.
+if (( _goatty_comp_pending )) && (( ${+functions[disable-fzf-tab]} )); then
+  disable-fzf-tab 2>/dev/null
+  zle -N expand-or-complete _goatty_lazy_complete
+fi
 
 # --- Plugins that load last: syntax highlighting ---------------------------
 # It wraps every line editor widget defined before it, yours included.

@@ -67,9 +67,28 @@ fn is_newer(running: Build, installed: Build) -> bool {
 }
 
 /// `Some` when the local daemon with `pid` (from its `Hello`) runs an older
-/// build than a restart would start.
+/// build than a restart would start. Positive "current" results are briefly
+/// cached per `(pid, socket)` so opening multiple windows on the same live
+/// daemon doesn't repeatedly stat `/proc` and service files.
 pub fn outdated(pid: u32) -> Option<Outdated> {
-    outdated_than(pid, installed_daemon()?)
+    use std::sync::Mutex;
+    static RECENT_OK: Mutex<Option<(u32, PathBuf, Instant)>> = Mutex::new(None);
+    let sock = goatty_proto::socket_path();
+    if let Ok(guard) = RECENT_OK.lock()
+        && let Some((cached_pid, cached_sock, at)) = guard.as_ref()
+        && *cached_pid == pid
+        && *cached_sock == sock
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return None;
+    }
+    let res = outdated_than(pid, installed_daemon()?);
+    if res.is_none()
+        && let Ok(mut guard) = RECENT_OK.lock()
+    {
+        *guard = Some((pid, sock, Instant::now()));
+    }
+    res
 }
 
 /// [`outdated`] against a given `installed` goattyd.

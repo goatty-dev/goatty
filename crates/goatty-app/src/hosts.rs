@@ -42,6 +42,7 @@ use crate::toast::{self, Toast};
 /// The goattyd connections in use, so tabs on the same host share one.
 /// Weak: a connection closes with the last tab (or picker) holding it.
 pub mod pool {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Weak};
 
     use anyhow::Result;
@@ -49,6 +50,24 @@ pub mod pool {
     use parking_lot::Mutex;
 
     static LIVE: Mutex<Vec<(String, Weak<Connection>)>> = Mutex::new(Vec::new());
+    /// Strong reference to the local daemon connection while warm standby is
+    /// enabled, so closing the last window doesn't tear down the local socket
+    /// before `on_window_closed` enters standby.
+    static KEEP_LOCAL: AtomicBool = AtomicBool::new(false);
+    static HELD_LOCAL: Mutex<Option<Arc<Connection>>> = Mutex::new(None);
+
+    /// Enable or disable holding a strong reference to the local `goattyd`
+    /// connection across zero-window warm standby.
+    pub fn set_keep_local(keep: bool) {
+        KEEP_LOCAL.store(keep, Ordering::Release);
+        if keep {
+            if let Some(conn) = live(&Endpoint::Local) {
+                *HELD_LOCAL.lock() = Some(conn);
+            }
+        } else {
+            *HELD_LOCAL.lock() = None;
+        }
+    }
 
     /// Which connections can be shared: the local daemon's, SSH hosts' and
     /// WSL distributions' (`--via` commands are one-offs).
@@ -177,6 +196,9 @@ pub mod pool {
     /// Share `conn` from now on (opened elsewhere, e.g. after installing goattyd).
     pub fn add(conn: &Arc<Connection>) {
         let Some(key) = key(conn.endpoint()) else { return };
+        if conn.endpoint().is_local() && KEEP_LOCAL.load(Ordering::Acquire) {
+            *HELD_LOCAL.lock() = Some(conn.clone());
+        }
         let mut live = LIVE.lock();
         live.retain(|(k, w)| w.strong_count() > 0 && *k != key);
         live.push((key, Arc::downgrade(conn)));

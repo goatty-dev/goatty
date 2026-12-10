@@ -481,6 +481,9 @@ pub struct Joined {
     /// Sessions to show as new tabs (a fresh shell, `--attach`, the
     /// detached sessions no workspace shows); `Some(host)`: a plain SSH tab.
     pub extra: Vec<(Arc<Session>, Option<String>)>,
+    /// True when `AttachMode::RestoreOrNew` found nothing left to restore and
+    /// already started a fresh fallback shell in the background connect thread.
+    pub restored_empty: bool,
 }
 
 impl Joined {
@@ -559,7 +562,7 @@ pub fn startup(
     let mut held = Held(made.iter().map(|(s, _)| s.clone()).collect());
     let target = match mode {
         AttachMode::Join(id) => id,
-        AttachMode::Restore(id) | AttachMode::Undetach(id) => Some(id),
+        AttachMode::Restore(id) | AttachMode::RestoreOrNew(id) | AttachMode::Undetach(id) => Some(id),
         AttachMode::Id(session) => conn.list_workspaces()?.iter().find(|w| w.sessions.contains(&session)).map(|w| w.id),
         AttachMode::New | AttachMode::AllDetached => None,
     };
@@ -629,14 +632,17 @@ fn joined(
     if let Some(made) = made {
         extra.push(made);
     }
-    let fresh = matches!(mode, AttachMode::New) || (matches!(mode, AttachMode::Join(_)) && show.tabs.is_empty() && extra.is_empty());
+    let restored_empty = matches!(mode, AttachMode::RestoreOrNew(_)) && show.tabs.is_empty() && extra.is_empty();
+    let fresh = matches!(mode, AttachMode::New)
+        || (matches!(mode, AttachMode::Join(_)) && show.tabs.is_empty() && extra.is_empty())
+        || restored_empty;
     if fresh {
         let s = Session::daemon(conn.clone(), size, None, None)?;
         held.keep(&s);
         extra.push((s, None));
     }
     log::info!("joined workspace {:?} on {} ({} tabs)", info.name, conn.endpoint().label(), show.tabs.len());
-    Ok(Joined { revision: wl.revision, info, seq, list, base, show, sessions, extra })
+    Ok(Joined { revision: wl.revision, info, seq, list, base, show, sessions, extra, restored_empty })
 }
 
 /// Attach `ids` (sessions another window of this goatty shows are shared),

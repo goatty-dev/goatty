@@ -12,12 +12,40 @@ pub const SUPPRESSED_EGL_ENV: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 /// Sentinel value indicating that `goatty` itself suppressed EGL probing.
 pub const SUPPRESSED_EGL_SENTINEL: &str = "/dev/null/goatty-skip-egl";
 
+/// Whether `goatty` set any startup-only graphics env suppression in this process.
+pub fn has_suppressed_env() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os(SUPPRESSED_EGL_ENV).is_some_and(|v| v == SUPPRESSED_EGL_SENTINEL)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Names of startup-only graphics env vars that `goatty` itself set and that
+/// must be removed from spawned child processes (such as `--local` PTYs).
+pub fn suppressed_env_names() -> Vec<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut out = Vec::new();
+        if std::env::var_os(SUPPRESSED_EGL_ENV).is_some_and(|v| v == SUPPRESSED_EGL_SENTINEL) {
+            out.push(SUPPRESSED_EGL_ENV);
+        }
+        out
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
 /// Remove goatty's startup-only EGL probe suppression from `cmd`'s environment
 /// if goatty set it (leaving any user-configured value untouched).
 pub fn clean_child_env(cmd: &mut Command) -> &mut Command {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os(SUPPRESSED_EGL_ENV).is_some_and(|v| v == SUPPRESSED_EGL_SENTINEL) {
-        cmd.env_remove(SUPPRESSED_EGL_ENV);
+    for var in suppressed_env_names() {
+        cmd.env_remove(var);
     }
     cmd
 }
