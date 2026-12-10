@@ -15,6 +15,7 @@ use goatty_config::keys::ACTIONS;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 use super::kit::{self, card, row, section};
+use super::prompt::Sub;
 use super::{Page, SettingsWindow};
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
@@ -41,16 +42,24 @@ pub struct Entry {
     /// `keys` are in `host.json` (a host page's rows, or a host section's).
     pub host: bool,
     pub platform: Platform,
+    /// The sub-page of Prompt the row is on.
+    pub sub: Option<Sub>,
 }
 
 const fn e(page: Page, section: &'static str, label: &'static str, keywords: &'static str) -> Entry {
-    Entry { page, label, section, keywords, keys: &[], host: page.is_host(), platform: Platform::All }
+    Entry { page, label, section, keywords, keys: &[], host: page.is_host(), platform: Platform::All, sub: None }
 }
 
 impl Entry {
     /// A host setting on a page for this computer (in a host section).
     const fn host(mut self) -> Self {
         self.host = true;
+        self
+    }
+
+    /// A row on one of Prompt's sub-pages.
+    const fn sub(mut self, sub: Sub) -> Self {
+        self.sub = Some(sub);
         self
     }
 
@@ -337,58 +346,98 @@ pub const INDEX: &[Entry] = &[
     e(Page::Shell, "Integration", "Highlight pasted text", "paste selected marked reverse video zle_highlight bracketed")
         .keys(&["shell.zsh.highlight_paste"])
         .unix(),
-    e(Page::Prompt, "Look", "Look", "preset template goatty pills slanted bar starship pure minimal rainbow accent finished look p10k"),
-    e(Page::Prompt, "Content", "Content", "preset layout split left right venv python modules full minimal clock").keys(&["prompt.show"]),
-    e(Page::Prompt, "Content", "Choose modules", "modules rust node python venv aws kubernetes time battery git symbol right side")
-        .keys(&["prompt.modules", "prompt.time_format"]),
-    e(Page::Prompt, "Content", "Arrange modules", "order reorder move first before after left right sort").keys(&["prompt.order"]),
-    e(Page::Prompt, "Style", "Style", "starship lean classic segments rainbow powerline p10k powerlevel look theme")
-        .keys(&["prompt.style"]),
-    e(Page::Prompt, "Style", "Segment colors", "palette accent tonal bright pastel theme hues colors rainbow classic")
-        .keys(&["prompt.colors.palette"]),
-    e(Page::Prompt, "Style", "Symbols", "icons nerd font emoji text plain ascii").keys(&["prompt.symbols"]),
-    e(Page::Prompt, "Style", "Separators", "powerline angled round slanted vertical").keys(&["prompt.separator"]),
-    e(Page::Prompt, "Style", "Segment heads", "powerline round edges ends caps sharp pill").keys(&["prompt.heads"]),
-    e(Page::Prompt, "Style", "Segment tails", "powerline round edges ends caps sharp pill").keys(&["prompt.tails"]),
+    e(Page::Prompt, "Prompt", "Starship", "prompt git starship recommended").keys(&["plugins.starship.enabled"]),
+    e(Page::Prompt, "Prompt", "Simple", "simple built-in plain minimal no starship off"),
+    e(Page::Prompt, "Prompt", "My own starship.toml", "use my own starship toml config file prefer user")
+        .keys(&["plugins.starship.settings.prefer_user_config"]),
     e(
         Page::Prompt,
-        "Style",
+        "Look",
+        "Look",
+        "preset template goatty pills slanted bar starship pure minimal rainbow accent finished look p10k style lean classic segments powerline powerlevel theme",
+    )
+    .keys(&["prompt.style"]),
+    e(Page::Prompt, "Look", "Match the terminal theme", "follow theme dynamic matugen pywal auto sync reload colors fit")
+        .keys(&["prompt.colors.follow_theme"]),
+    e(Page::Prompt, "Content", "Content", "preset layout split left right venv python modules full minimal clock").keys(&["prompt.show"]),
+    e(Page::Prompt, "Fine-tune", "Modules", "choose modules rust node python venv aws kubernetes time battery git symbol right side")
+        .keys(&["prompt.modules", "prompt.time_format"]),
+    e(Page::Prompt, "Fine-tune", "Order", "arrange order reorder move modules first before after left right sort").keys(&["prompt.order"]),
+    e(Page::Prompt, "Shapes & symbols", "Symbols", "icons nerd font emoji text plain ascii").keys(&["prompt.symbols"]).sub(Sub::Shapes),
+    e(Page::Prompt, "Shapes & symbols", "Segment colors", "palette accent tonal bright pastel theme hues colors rainbow classic")
+        .keys(&["prompt.colors.palette"])
+        .sub(Sub::Shapes),
+    e(Page::Prompt, "Shapes & symbols", "Segment start", "tails powerline round edges ends caps sharp pill outer")
+        .keys(&["prompt.tails"])
+        .sub(Sub::Shapes),
+    e(Page::Prompt, "Shapes & symbols", "Segment end", "heads powerline round edges ends caps sharp pill arrow")
+        .keys(&["prompt.heads"])
+        .sub(Sub::Shapes),
+    e(Page::Prompt, "Shapes & symbols", "Separators", "powerline angled round slanted vertical").keys(&["prompt.separator"]).sub(Sub::Shapes),
+    e(
+        Page::Prompt,
+        "Shapes & symbols",
         "Icons in other terminals",
         "nerd font icons vscode ide everywhere glyphs boxes ghostty wezterm kitty automatic always never",
     )
-    .keys(&["prompt.icons_elsewhere"]),
-    e(Page::Prompt, "Layout", "Input on its own line", "two line newline").keys(&["prompt.two_line"]),
-    e(Page::Prompt, "Layout", "Frame", "box border lines").keys(&["prompt.frame"]),
-    e(Page::Prompt, "Layout", "Connection line", "fill dotted solid gap").keys(&["prompt.connection"]),
-    e(Page::Prompt, "Layout", "Empty line before each prompt", "newline blank space sparse compact").keys(&["prompt.newline_before"]),
-    e(Page::Prompt, "Layout", "Shrink old prompts", "transient prompt scrollback").keys(&["prompt.transient"]),
-    e(Page::Prompt, "Layout", "Show how long commands took", "duration time took").keys(&["prompt.duration_threshold_ms"]),
-    e(Page::Prompt, "Colors", "Follow terminal theme", "follow theme dynamic matugen pywal auto sync reload colors")
-        .keys(&["prompt.colors.follow_theme"]),
-    e(Page::Prompt, "Colors", "Prompt character", "color green accent success").keys(&["prompt.character.success_color"]),
-    e(Page::Prompt, "Colors", "Prompt character after failure", "color red error").keys(&["prompt.character.error_color"]),
-    e(Page::Prompt, "Colors", "Readable segments", "contrast wcag readable legible fit theme"),
-    e(Page::Prompt, "Colors", "Accent color", "accent hero directory highlight tonal").keys(&["prompt.colors.accent"]),
-    e(Page::Prompt, "Colors", "Text on accent", "accent foreground text contrast").keys(&["prompt.colors.accent_text"]),
-    e(Page::Prompt, "Colors", "Bar background", "classic segment primary surface background gray").keys(&["prompt.colors.segment"]),
-    e(Page::Prompt, "Colors", "Secondary surface", "tonal surface background alternating").keys(&["prompt.colors.surface"]),
-    e(Page::Prompt, "Colors", "Separator color", "classic separator").keys(&["prompt.colors.separator"]),
-    e(Page::Prompt, "Colors", "Text on segments", "segments rainbow foreground").keys(&["prompt.colors.segment_text"]),
-    e(Page::Prompt, "Colors", "Frame and connection line", "frame fill color").keys(&["prompt.colors.frame"]),
-    e(Page::Prompt, "Directory", "Folders shown", "path truncate length cwd").keys(&["prompt.directory.truncation_length"]),
-    e(Page::Prompt, "Directory", "Cut folders", "abbreviate fish shorten path").keys(&["prompt.directory.abbreviate"]),
-    e(Page::Prompt, "Directory", "Start at the repository", "git repo root truncate").keys(&["prompt.directory.truncate_to_repo"]),
-    e(Page::Prompt, "Directory", "Highlight the repository", "git repo root bold anchor").keys(&["prompt.directory.repo_root"]),
-    e(Page::Prompt, "Directory", "Lock on read-only folders", "read only lock permission").keys(&["prompt.directory.read_only"]),
-    e(Page::Prompt, "Directory", "Home folder as", "home tilde symbol").keys(&["prompt.directory.home_symbol"]),
-    e(Page::Prompt, "Directory", "Cut folders as", "truncation symbol ellipsis").keys(&["prompt.directory.truncation_symbol"]),
-    e(Page::Prompt, "Directory", "Directory color", "path color cwd").keys(&["prompt.modules.directory"]),
-    e(Page::Prompt, "Directory", "Path replacements", "substitutions alias rename path").keys(&["prompt.directory.substitutions"]),
-    e(Page::Prompt, "Prompt character", "After success", "character symbol arrow chevron").keys(&["prompt.character.success"]),
-    e(Page::Prompt, "Prompt character", "After failure", "character symbol error").keys(&["prompt.character.error"]),
-    e(Page::Prompt, "Prompt character", "In vi command mode", "character vim vicmd normal mode").keys(&["prompt.character.vicmd"]),
-    e(Page::Prompt, "Starship", "Starship", "prompt git").keys(&["plugins.starship.enabled"]),
-    e(Page::Prompt, "Starship", "Use my own starship.toml", "starship config").keys(&["plugins.starship.settings.prefer_user_config"]),
+    .keys(&["prompt.icons_elsewhere"])
+    .sub(Sub::Shapes),
+    e(Page::Prompt, "Layout", "Input on its own line", "two line newline").keys(&["prompt.two_line"]).sub(Sub::Layout),
+    e(Page::Prompt, "Layout", "Frame", "box border lines").keys(&["prompt.frame"]).sub(Sub::Layout),
+    e(Page::Prompt, "Layout", "Line across the gap", "connection line fill dotted solid gap right side").keys(&["prompt.connection"]).sub(Sub::Layout),
+    e(Page::Prompt, "Layout", "Empty line before each prompt", "newline blank space sparse compact")
+        .keys(&["prompt.newline_before"])
+        .sub(Sub::Layout),
+    e(Page::Prompt, "Layout", "Shrink old prompts", "transient prompt scrollback").keys(&["prompt.transient"]).sub(Sub::Layout),
+    e(Page::Prompt, "Layout", "Show how long commands took", "duration time took")
+        .keys(&["prompt.duration_threshold_ms"])
+        .sub(Sub::Layout),
+    e(Page::Prompt, "Colors", "Prompt character", "color green accent success").keys(&["prompt.character.success_color"]).sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Prompt character after failure", "color red error")
+        .keys(&["prompt.character.error_color"])
+        .sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Readable text on segments", "contrast wcag readable legible fit theme").sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Accent color", "accent hero directory highlight tonal").keys(&["prompt.colors.accent"]).sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Text on the accent segment", "text on accent foreground contrast")
+        .keys(&["prompt.colors.accent_text"])
+        .sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Segment background", "bar background classic segment primary surface gray")
+        .keys(&["prompt.colors.segment"])
+        .sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Second segment color", "secondary surface tonal background alternating")
+        .keys(&["prompt.colors.surface"])
+        .sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Separator color", "classic separator").keys(&["prompt.colors.separator"]).sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Text on segments", "segments rainbow foreground").keys(&["prompt.colors.segment_text"]).sub(Sub::Colors),
+    e(Page::Prompt, "Colors", "Frame and line across the gap", "frame connection fill color").keys(&["prompt.colors.frame"]).sub(Sub::Colors),
+    e(Page::Prompt, "Directory", "Folders shown", "path truncate length cwd")
+        .keys(&["prompt.directory.truncation_length"])
+        .sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Cut folders", "abbreviate fish shorten path").keys(&["prompt.directory.abbreviate"]).sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Start at the repository", "git repo root truncate")
+        .keys(&["prompt.directory.truncate_to_repo"])
+        .sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Highlight the repository", "git repo root bold anchor")
+        .keys(&["prompt.directory.repo_root"])
+        .sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Lock on read-only folders", "read only lock permission")
+        .keys(&["prompt.directory.read_only"])
+        .sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Home folder as", "home tilde symbol").keys(&["prompt.directory.home_symbol"]).sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Cut folders as", "truncation symbol ellipsis")
+        .keys(&["prompt.directory.truncation_symbol"])
+        .sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Directory color", "path color cwd").keys(&["prompt.modules.directory"]).sub(Sub::Directory),
+    e(Page::Prompt, "Directory", "Path replacements", "substitutions alias rename path")
+        .keys(&["prompt.directory.substitutions"])
+        .sub(Sub::Directory),
+    e(Page::Prompt, "Prompt character", "After success", "character symbol arrow chevron")
+        .keys(&["prompt.character.success"])
+        .sub(Sub::Character),
+    e(Page::Prompt, "Prompt character", "After failure", "character symbol error").keys(&["prompt.character.error"]).sub(Sub::Character),
+    e(Page::Prompt, "Prompt character", "In vi command mode", "character vim vicmd normal mode")
+        .keys(&["prompt.character.vicmd"])
+        .sub(Sub::Character),
     e(Page::History, "Saving", "Commands to keep", "size length histsize").keys(&["history.size"]),
     e(Page::History, "Saving", "Skip duplicates", "dedupe repeat").keys(&["history.ignore_duplicates"]),
     e(Page::History, "Saving", "Skip commands starting with a space", "secret ignore space private").keys(&["history.ignore_space"]),
@@ -475,6 +524,9 @@ impl SettingsWindow {
                 self.go(e.page, cx);
                 if e.section == "Theme" && e.label == "Customize colors" {
                     self.colors_open = true;
+                }
+                if e.page == Page::Prompt {
+                    self.prompt.sub = e.sub.unwrap_or_default();
                 }
                 self.highlight = Some((e.label.into(), Instant::now()));
             }
@@ -578,7 +630,9 @@ mod tests {
         assert!(labels("transparent").contains(&"Background opacity"));
         assert!(labels("accent").contains(&"Customize colors"));
         assert!(labels("cursor blink").contains(&"Blinking"));
-        assert!(labels("starship").contains(&"Use my own starship.toml"));
+        assert!(labels("starship").contains(&"My own starship.toml"));
+        assert!(labels("connection line").contains(&"Line across the gap"));
+        assert!(labels("heads").contains(&"Segment end"));
         assert!(labels("gui font").contains(&"Interface font"));
         assert!(labels("typo").contains(&"Suggest a fix for mistyped commands"));
         assert!(labels("nano").contains(&"Editor"));
@@ -596,7 +650,7 @@ mod tests {
         }
         assert_eq!(entry_for(false, "terminal.padding.top").map(|e| e.label), Some("Padding"));
         assert_eq!(entry_for(false, "font.ui_family").map(|e| e.label), Some("Interface font"));
-        assert_eq!(entry_for(true, "prompt.style").map(|e| (e.page, e.label)), Some((Page::Prompt, "Style")));
+        assert_eq!(entry_for(true, "prompt.style").map(|e| (e.page, e.label)), Some((Page::Prompt, "Look")));
         assert_eq!(entry_for(false, "tabs.style").map(|e| (e.page, e.label)), Some((Page::Appearance, "Style")));
         // A host setting in a host section on a page for this computer.
         assert_eq!(entry_for(true, "restore.sessions").map(|e| (e.page, e.label)), Some((Page::Tabs, "Reopen tabs")));
@@ -612,7 +666,7 @@ mod tests {
         // Case-insensitive lookups for `goatty://settings` links.
         assert_eq!(entry_for_page(Page::Mouse, "LINKS.OPEN_ON").map(|e| e.label), Some("Open links"));
         assert!(entry_for_page(Page::Appearance, "links.open_on").is_none());
-        assert_eq!(entry_for_key("Prompt.Style").map(|e| (e.page, e.label)), Some((Page::Prompt, "Style")));
+        assert_eq!(entry_for_key("Prompt.Style").map(|e| (e.page, e.label)), Some((Page::Prompt, "Look")));
         assert!(entry_for_key("no.such.key").is_none());
     }
 

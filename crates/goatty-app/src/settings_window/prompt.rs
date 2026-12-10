@@ -1,13 +1,12 @@
-//! The Prompt page: a live preview, presets (finished prompts to start
-//! from), the style (Starship's look, lean, classic, rainbow) with its
-//! symbols, segment ends and separators, the layout (lines, frame,
-//! connection, transient prompt), the directory, the prompt character and
-//! colors (with a contrast check against the terminal theme); and two
-//! sub-pages: the module list, each module with a dialog for its side,
-//! symbol and color, and the module order, left and right.
+//! The Prompt page: a live preview, then the choice (Starship, goatty's
+//! Simple prompt, or your own starship.toml), the look and content presets,
+//! and navigation rows to the fine-tuning sub-pages: the module list (each
+//! module with a dialog for its side, symbol and color), the module order,
+//! shapes & symbols, layout, colors (with a contrast check against the
+//! terminal theme), the directory and the prompt character.
 //!
-//! Everything edits `prompt` in the host's draft (`goatty_config::prompt`),
-//! applied with Preview/Apply like the other shell pages.
+//! Everything edits the host's draft (`prompt`, and the `starship` plugin
+//! for the choice), applied with Preview/Apply like the other shell pages.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -23,7 +22,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px, rgb,
 };
 
-use super::kit::{self, card, chip, divider, field, modal, opt, row, search_field, section};
+use super::kit::{self, card, chip, divider, field, group, modal, opt, row, search_field, section};
 use super::{SettingsWindow, builtin_bool_default};
 use crate::settings::AppSettings;
 use crate::ui::controls::{ButtonKind, Tone, badge, button, icon_button, segmented, toggle};
@@ -46,6 +45,178 @@ pub enum Sub {
     Modules,
     /// The module order.
     Arrange,
+    /// Symbols, segment colors and ends, separators, icons elsewhere.
+    Shapes,
+    /// Lines, frame, spacing, old prompts, durations.
+    Layout,
+    /// The prompt's colors.
+    Colors,
+    Directory,
+    /// The prompt character.
+    Character,
+}
+
+impl Sub {
+    /// A sub-page's title and summary, for the page header.
+    pub fn title(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::Main => return None,
+            Self::Modules => ("Prompt modules", "What the prompt shows, and where"),
+            Self::Arrange => ("Module order", "Their order on the left and on the right"),
+            Self::Shapes => ("Shapes & symbols", "How segments, their ends and icons are drawn"),
+            Self::Layout => ("Prompt layout", "Lines, frame and spacing"),
+            Self::Colors => ("Prompt colors", "The colors of the prompt's parts"),
+            Self::Directory => ("Directory", "How the working directory is shown"),
+            Self::Character => ("Prompt character", "What your input follows"),
+        })
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Modules => "modules",
+            Self::Arrange => "order",
+            Self::Shapes => "shapes",
+            Self::Layout => "layout",
+            Self::Colors => "colors",
+            Self::Directory => "directory",
+            Self::Character => "character",
+        }
+    }
+}
+
+/// Which prompt the shell shows: the `starship` plugin and its
+/// `prefer_user_config` setting, as one choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// Starship, drawn from goatty's settings.
+    Starship,
+    /// goatty's small built-in prompt (Starship off).
+    Simple,
+    /// Starship with the user's own `~/.config/starship.toml`.
+    Own,
+}
+
+impl Choice {
+    const ALL: [Self; 3] = [Self::Starship, Self::Simple, Self::Own];
+
+    pub fn of(h: &HostSettings) -> Self {
+        if !h.plugin_enabled("starship") {
+            Self::Simple
+        } else if h.plugin_bool("starship", OWN_CONFIG, builtin_bool_default("starship", OWN_CONFIG)) {
+            Self::Own
+        } else {
+            Self::Starship
+        }
+    }
+
+    /// Make `h` use this prompt.
+    fn apply(self, h: &mut HostSettings) {
+        let default = builtin_bool_default("starship", OWN_CONFIG);
+        h.edit_plugin("starship", |p| {
+            p.enabled = self != Self::Simple;
+            if self != Self::Simple {
+                if (self == Self::Own) == default {
+                    p.settings.remove(OWN_CONFIG);
+                } else {
+                    p.settings.insert(OWN_CONFIG.into(), (self == Self::Own).into());
+                }
+            }
+        });
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Starship => "starship",
+            Self::Simple => "simple",
+            Self::Own => "own",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Starship => "Starship",
+            Self::Simple => "Simple",
+            Self::Own => "My own starship.toml",
+        }
+    }
+
+    fn desc(self) -> &'static str {
+        match self {
+            Self::Starship => "Recommended",
+            Self::Simple => "Built into goatty",
+            Self::Own => "Your file, as it is",
+        }
+    }
+
+    /// What the chosen prompt is, under the cards.
+    fn footer(self) -> &'static str {
+        match self {
+            Self::Starship => "Git status, languages, how long commands took, in the look you choose below",
+            Self::Simple => "goatty's small built-in prompt: the folder, then ❯, red after a failure. Looks and modules come with Starship",
+            Self::Own => {
+                "Starship reads ~/.config/starship.toml and goatty changes nothing in it. Without that file, it uses goatty's Starship settings"
+            }
+        }
+    }
+}
+
+/// The `starship` plugin's setting for using the user's own starship.toml.
+const OWN_CONFIG: &str = "prefer_user_config";
+
+/// "Icons · round ends".
+fn shapes_summary(p: &PromptSettings) -> String {
+    let symbols = match p.symbols {
+        Symbols::Nerd => "Nerd Font icons",
+        Symbols::Emoji => "Emoji",
+        Symbols::Text => "Text symbols",
+        Symbols::None => "No symbols",
+    };
+    if !p.style.has_segments() {
+        return symbols.to_owned();
+    }
+    let ends = if p.heads == p.tails {
+        format!("{} ends", p.heads.label().to_lowercase())
+    } else {
+        format!("{} and {} ends", p.tails.label().to_lowercase(), p.heads.label().to_lowercase())
+    };
+    format!("{symbols} · {ends}")
+}
+
+/// "Two lines · no frame · old prompts shrink", as far as `choice` has them.
+fn layout_summary(p: &PromptSettings, choice: Choice) -> String {
+    let mut parts = Vec::new();
+    if choice != Choice::Own {
+        parts.push(if p.two_line { "Two lines" } else { "One line" });
+    }
+    if choice == Choice::Starship && p.two_line {
+        parts.push(match p.frame {
+            Frame::None => "no frame",
+            Frame::Left => "frame on the left",
+            Frame::Full => "frame around",
+        });
+    }
+    if p.transient {
+        parts.push("old prompts shrink");
+    } else if choice == Choice::Own {
+        parts.push("old prompts stay whole");
+    }
+    let mut s = parts.join(" · ");
+    if let Some(first) = s.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    s
+}
+
+/// "Last 3 folders, from the repository".
+fn directory_summary(p: &PromptSettings) -> String {
+    let d = &p.directory;
+    let length = match d.truncation_length {
+        0 => "Whole path".to_owned(),
+        1 => "Last folder".to_owned(),
+        n => format!("Last {n} folders"),
+    };
+    if d.truncate_to_repo { format!("{length}, from the repository") } else { length }
 }
 
 /// Which modules the list shows.
@@ -257,7 +428,17 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Leave the module list or order.
+    fn open_prompt_sub(&mut self, sub: Sub, cx: &mut Context<'_, Self>) {
+        self.prompt.sub = sub;
+        self.scroll.reset();
+        cx.notify();
+    }
+
+    fn set_prompt_choice(&mut self, choice: Choice, cx: &mut Context<'_, Self>) {
+        self.edit_host(cx, |h| choice.apply(h));
+    }
+
+    /// Leave a sub-page.
     pub(super) fn close_prompt_modules(&mut self, cx: &mut Context<'_, Self>) {
         self.prompt.sub = Sub::Main;
         self.prompt.dialog = None;
@@ -492,30 +673,9 @@ impl SettingsWindow {
         }
         lines.extend(preview.prompt(Moment::Failed, cursor).into_iter().map(IntoElement::into_any_element));
         let theme_copy = *t;
+        // The choice itself (Starship, Simple, your own file) is in the cards below.
         let strip = if !starship {
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .px(px(14.))
-                    .py(px(8.))
-                    .bg(ui.card)
-                    .border_t_1()
-                    .border_color(ui.divider)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(text::SMALL))
-                            .text_color(ui.muted)
-                            .child(Icon::Info.svg().size(px(14.)).text_color(ui.muted))
-                            .child("Starship is off — showing goatty's small built-in prompt"),
-                    )
-                    .child(button("prompt-enable-starship", "Turn on", ButtonKind::Normal, ui, self.toggle_plugin(cx, "starship"))),
-            )
+            None
         } else if own {
             Some(
                 div()
@@ -616,318 +776,402 @@ impl SettingsWindow {
     }
 
     /// The look preset cards, each showing a small prompt in that look.
-    fn preset_cards(&self, ui: Ui, p: &PromptSettings, starship: bool, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn preset_cards(&self, ui: Ui, p: &PromptSettings, cx: &Context<'_, Self>) -> gpui::Div {
         let app = cx.global::<AppSettings>();
         let (t, mono) = (app.colors, app.client.font.family.clone().unwrap_or_else(|| "monospace".into()));
         let current = Preset::of(p);
         let cards = Preset::ALL.into_iter().map(|preset| {
             let body = previews::preset_card_preview(preset, p, &t, &mono);
-            let card = kit::choice_card_desc(
+            kit::choice_card_desc(
                 ui,
                 SharedString::from(format!("prompt-preset-{}", preset.label())),
                 preset.label(),
                 preset.description(),
-                starship && current == Some(preset),
+                current == Some(preset),
                 body,
             )
-            .min_w(px(150.));
-            if starship {
-                card.on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| v.apply_preset(preset, cx))).into_any_element()
-            } else {
-                card.opacity(0.45).into_any_element()
-            }
+            .min_w(px(150.))
+            .on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| v.apply_preset(preset, cx)))
         });
         div().grid().grid_cols(2).gap(px(10.)).p(px(14.)).children(cards)
     }
 
     /// The content preset cards, rendered in the user's current visual look so
     /// they see immediately what sits on the left vs right.
-    fn content_preset_cards(&self, ui: Ui, p: &PromptSettings, starship: bool, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn content_preset_cards(&self, ui: Ui, p: &PromptSettings, cx: &Context<'_, Self>) -> gpui::Div {
         let app = cx.global::<AppSettings>();
         let (t, mono) = (app.colors, app.client.font.family.clone().unwrap_or_else(|| "monospace".into()));
         let current = ContentPreset::of(p);
         let cards = ContentPreset::ALL.into_iter().map(|content| {
             let body = previews::content_preset_card_preview(content, p, &t, &mono);
-            let card = kit::choice_card_desc(
+            kit::choice_card_desc(
                 ui,
                 SharedString::from(format!("prompt-content-{}", content.label())),
                 content.label(),
                 content.description(),
-                starship && current == Some(content),
+                current == Some(content),
                 body,
             )
-            .min_w(px(150.));
-            if starship {
-                card.on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, window, cx| v.pick_content_preset(content, window, cx)))
-                    .into_any_element()
-            } else {
-                card.opacity(0.45).into_any_element()
-            }
+            .min_w(px(150.))
+            .on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, window, cx| v.pick_content_preset(content, window, cx)))
         });
         div().grid().grid_cols(2).gap(px(10.)).p(px(14.)).children(cards)
     }
 
+    /// The three prompt choices as cards, each with a small prompt.
+    fn choice_cards(&self, ui: Ui, h: &HostSettings, choice: Choice, cx: &Context<'_, Self>) -> gpui::Div {
+        let t = cx.global::<AppSettings>().colors;
+        let fg: gpui::Hsla = rgb(t.foreground.0).into();
+        let mut sample = PromptSettings {
+            show: prompt::ModuleSet::Essential,
+            two_line: false,
+            frame: Frame::None,
+            newline_before: false,
+            duration_threshold_ms: 0,
+            ..h.prompt.clone()
+        };
+        sample.sync_to_theme(&t);
+        sample.directory.truncation_length = 1;
+        sample.directory.truncation_symbol = String::new();
+        let thumb = || {
+            div()
+                .h(px(52.))
+                .px(px(12.))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .overflow_hidden()
+                .bg(rgb(t.background.0))
+                .font(Self::mono_font(cx))
+                .text_size(px(11.5))
+                .text_color(fg)
+        };
+        let cards = Choice::ALL.into_iter().map(|c| {
+            let body = match c {
+                Choice::Starship | Choice::Simple => {
+                    let preview = Preview { p: &sample, theme: &t, starship: c == Choice::Starship, line_height: 19. };
+                    thumb().children(preview.prompt(Moment::Fresh, div()))
+                }
+                Choice::Own => thumb().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(Icon::FileText.svg().flex_shrink_0().size(px(14.)).text_color(fg.opacity(0.7)))
+                        .child(div().truncate().child("starship.toml")),
+                ),
+            };
+            let card =
+                kit::choice_card_desc(ui, SharedString::from(format!("prompt-choice-{}", c.id())), c.label(), c.desc(), c == choice, body)
+                    .min_w(px(150.))
+                    .on_click(cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| v.set_prompt_choice(c, cx)));
+            kit::focus_target(ui, c.label(), div().flex().flex_col().child(card))
+        });
+        div().grid().grid_cols(3).gap(px(10.)).p(px(14.)).children(cards)
+    }
+
+    /// A navigation row to a sub-page, with a summary of what's set there.
+    fn sub_row(&self, ui: Ui, label: &'static str, icon: Icon, summary: String, sub: Sub, cx: &Context<'_, Self>) -> kit::Row {
+        row(ui, label)
+            .icon(icon)
+            .desc(summary)
+            .on_click(SharedString::from(format!("prompt-sub-{}", sub.id())), cx.listener(move |v, _, _, cx| v.open_prompt_sub(sub, cx)))
+    }
+
     pub(super) fn prompt(&self, ui: Ui, show_preview: bool, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
-        match self.prompt.sub {
-            Sub::Modules => {
-                return self.host_page(ui, |h| {
-                    let mut els = Vec::new();
-                    if show_preview {
-                        els.push(self.prompt_preview(ui, h, cx).into_any_element());
-                    }
-                    els.push(self.prompt_modules(ui, h, window, cx));
-                    els
+        let sub = self.prompt.sub;
+        if sub != Sub::Main {
+            return self.host_page(ui, |h| {
+                let choice = Choice::of(h);
+                let p = h.prompt.clone();
+                if sub == Sub::Arrange && choice == Choice::Starship {
+                    return vec![self.prompt_arrange(ui, h, show_preview, window, cx)];
+                }
+                let mut els = Vec::new();
+                if show_preview {
+                    els.push(self.prompt_preview(ui, h, cx).into_any_element());
+                }
+                els.push(match sub {
+                    Sub::Layout => self.layout_section(ui, &p, choice, cx).into_any_element(),
+                    _ if choice != Choice::Starship => self.starship_only(ui, choice, cx).into_any_element(),
+                    Sub::Modules => self.prompt_modules(ui, h, window, cx),
+                    Sub::Shapes => self.shapes_section(ui, &p, cx).into_any_element(),
+                    Sub::Colors => self.colors_section(ui, &p, cx).into_any_element(),
+                    Sub::Directory => self.directory_section(ui, &p, cx).into_any_element(),
+                    Sub::Character => self.character_section(ui, &p, cx).into_any_element(),
+                    Sub::Main | Sub::Arrange => unreachable!("handled above"),
                 });
-            }
-            Sub::Arrange => return self.host_page(ui, |h| vec![self.prompt_arrange(ui, h, show_preview, window, cx)]),
-            Sub::Main => {}
+                els
+            });
         }
         self.host_page(ui, |h| {
             let p = h.prompt.clone();
-            let starship = h.plugin_enabled("starship");
-            let own = h.plugin_bool("starship", "prefer_user_config", builtin_bool_default("starship", "prefer_user_config"));
-            let needs = |on: bool, desc: &'static str| if on { desc } else { "Needs Starship" };
-            let segments = p.style.has_segments();
+            let choice = Choice::of(h);
+            let starship = choice == Choice::Starship;
             let theme = cx.global::<AppSettings>().colors;
-            let fitted = {
-                let mut f = p.clone();
-                f.fit_to_theme(&theme);
-                f == p
-            };
 
-            let mut look = section(ui, "Look")
-                .desc(needs(starship, "Pick a finished visual style — keeps your modules and left/right layout"))
-                .child(self.preset_cards(ui, &p, starship, cx));
-            let preview_has_fit = starship && !own && segments && !p.contrast_problems(&theme).is_empty();
-            if starship && segments && !fitted && !preview_has_fit {
-                look = look.action(button(
-                    "prompt-look-fit-theme",
-                    "Match theme",
-                    ButtonKind::Ghost,
-                    ui,
-                    self.act(cx, move |v, cx| v.edit_host(cx, |h| h.prompt.fit_to_theme(&theme))),
-                ));
+            let mut out = Vec::new();
+            if show_preview {
+                out.push(self.prompt_preview(ui, h, cx).into_any_element());
+            }
+            out.push(section(ui, "Prompt").child(self.choice_cards(ui, h, choice, cx)).footer(choice.footer()).into_any_element());
+
+            if starship {
+                let segments = p.style.has_segments();
+                let fitted = {
+                    let mut f = p.clone();
+                    f.fit_to_theme(&theme);
+                    f == p
+                };
+                let mut look = section(ui, "Look")
+                    .desc("A finished style. Keeps your modules and where they sit")
+                    .child(kit::focus_target(ui, "Look", self.preset_cards(ui, &p, cx)))
+                    .child(
+                        row(ui, "Match the terminal theme")
+                            .desc("Fit the prompt's colors to the theme, and again whenever it changes (dark/light mode, matugen)")
+                            .control(toggle(
+                                "prompt-follow-theme",
+                                p.colors.follow_theme,
+                                ui,
+                                self.act(cx, move |v, cx| {
+                                    v.edit_host(cx, |h| {
+                                        if h.prompt.colors.follow_theme {
+                                            h.prompt.colors.follow_theme = false;
+                                        } else {
+                                            h.prompt.fit_to_theme(&theme);
+                                        }
+                                    });
+                                }),
+                            )),
+                    );
+                let preview_has_fit = segments && !p.contrast_problems(&theme).is_empty();
+                if segments && !fitted && !preview_has_fit {
+                    look = look.action(button(
+                        "prompt-look-fit-theme",
+                        "Match theme",
+                        ButtonKind::Ghost,
+                        ui,
+                        self.act(cx, move |v, cx| v.edit_host(cx, |h| h.prompt.fit_to_theme(&theme))),
+                    ));
+                }
+                let content = section(ui, "Content")
+                    .desc("What the prompt shows and which side it sits on. Keeps your look")
+                    .child(kit::focus_target(ui, "Content", self.content_preset_cards(ui, &p, cx)));
+                out.push(look.into_any_element());
+                out.push(content.into_any_element());
             }
 
-            let on = MODULES.iter().filter(|m| p.module_on(m)).count();
-            let arranged = if p.order.is_empty() { "Starship's order" } else { "Your own order" };
-            let content = section(ui, "Content")
-                .desc(needs(starship, "Choose what the prompt shows and which side it sits on — keeps your look"))
-                .child(self.content_preset_cards(ui, &p, starship, cx))
-                .child(
-                    row(ui, "Choose modules")
-                        .icon(Icon::Puzzle)
-                        .desc(format!("Switch each one, put it on the right, change its symbol or color · {on} of {} on", MODULES.len()))
-                        .disabled(!starship)
-                        .on_click(
-                            "prompt-modules",
-                            cx.listener(|v, _, _, cx| {
-                                v.prompt.sub = Sub::Modules;
-                                v.scroll.reset();
-                                cx.notify();
-                            }),
-                        ),
-                )
-                .child(
-                    row(ui, "Arrange modules")
-                        .icon(Icon::ArrowUpDown)
-                        .desc(format!("Their order on the left and on the right · {arranged}"))
-                        .disabled(!starship)
-                        .on_click(
-                            "prompt-arrange",
-                            cx.listener(|v, _, _, cx| {
-                                v.prompt.sub = Sub::Arrange;
-                                v.scroll.reset();
-                                cx.notify();
-                            }),
-                        ),
-                );
+            let mut fine = section(ui, "Fine-tune");
+            if starship {
+                let on = MODULES.iter().filter(|m| p.module_on(m)).count();
+                let arranged = if p.order.is_empty() { "Starship's order" } else { "Your own order" };
+                fine = fine
+                    .child(self.sub_row(ui, "Modules", Icon::Puzzle, format!("{on} of {} on", MODULES.len()), Sub::Modules, cx))
+                    .child(self.sub_row(ui, "Order", Icon::ArrowUpDown, arranged.into(), Sub::Arrange, cx))
+                    .child(self.sub_row(ui, "Shapes & symbols", Icon::Braces, shapes_summary(&p), Sub::Shapes, cx));
+            }
+            fine = fine.child(self.sub_row(ui, "Layout", Icon::Rows2, layout_summary(&p, choice), Sub::Layout, cx));
+            if starship {
+                let colors = if p.colors.follow_theme { "Follow the theme" } else { "Your own colors" };
+                let [ok, err, _] = p.character_symbols();
+                fine = fine
+                    .child(self.sub_row(ui, "Colors", Icon::Palette, colors.into(), Sub::Colors, cx))
+                    .child(self.sub_row(ui, "Directory", Icon::FolderOpen, directory_summary(&p), Sub::Directory, cx))
+                    .child(self.sub_row(
+                        ui,
+                        "Prompt character",
+                        Icon::TextCursorInput,
+                        format!("{} · {} after a failure", ok.trim(), err.trim()),
+                        Sub::Character,
+                        cx,
+                    ));
+            }
+            out.push(fine.into_any_element());
+            out
+        })
+    }
 
-            let symbols = Symbols::ALL
+    /// A sub-page that only the Starship prompt has, while another prompt is chosen.
+    fn starship_only(&self, ui: Ui, choice: Choice, cx: &Context<'_, Self>) -> impl IntoElement {
+        let desc = match choice {
+            Choice::Own => "Your own starship.toml decides how the prompt looks",
+            _ => "The Simple prompt has no options here",
+        };
+        group(ui).child(row(ui, "These settings are for goatty's Starship prompt").desc(desc).control(button(
+            "prompt-use-starship",
+            "Use Starship",
+            ButtonKind::Normal,
+            ui,
+            self.act(cx, |v, cx| v.set_prompt_choice(Choice::Starship, cx)),
+        )))
+    }
+
+    /// Shapes & symbols: segment colors, symbols, the ends of segments,
+    /// separators and icons in other terminals.
+    fn shapes_section(&self, ui: Ui, p: &PromptSettings, cx: &Context<'_, Self>) -> impl IntoElement {
+        let segments = p.style.has_segments();
+        let theme = cx.global::<AppSettings>().colors;
+        let symbols = Symbols::ALL
+            .into_iter()
+            .map(|s| {
+                opt(s, s.label()).desc(match s {
+                    Symbols::Nerd => "Nerd Font icons, drawn with goatty's bundled font",
+                    Symbols::Emoji => "Starship's own symbols, mostly emoji",
+                    Symbols::Text => "Short words like “git” and “rs”: any font",
+                    Symbols::None => "Just the values",
+                })
+            })
+            .collect();
+        let edges = || {
+            Edge::ALL
                 .into_iter()
-                .map(|s| {
-                    opt(s, s.label()).desc(match s {
-                        Symbols::Nerd => "Nerd Font icons, drawn with goatty's bundled font",
-                        Symbols::Emoji => "Starship's own symbols, mostly emoji",
-                        Symbols::Text => "Short words like “git” and “rs”: any font",
-                        Symbols::None => "Just the values",
+                .map(|e| {
+                    opt(e, e.label()).desc(match e {
+                        Edge::Flat => "Straight cut edges",
+                        Edge::Sharp => "Pointed powerline arrows",
+                        Edge::Round => "Rounded pill caps",
+                        Edge::Slanted => "Diagonal architectural cuts",
                     })
                 })
-                .collect();
-            let edges = || {
-                Edge::ALL
-                    .into_iter()
-                    .map(|e| {
-                        opt(e, e.label()).desc(match e {
-                            Edge::Flat => "Straight cut edges",
-                            Edge::Sharp => "Pointed powerline arrows",
-                            Edge::Round => "Rounded pill caps",
-                            Edge::Slanted => "Diagonal architectural cuts",
+                .collect::<Vec<_>>()
+        };
+        // goatty draws Nerd Font glyphs with its own font; other terminals
+        // (goatty's shell in every terminal) need one.
+        let nerd = p.needs_nerd_font();
+        let icons = row(ui, "Icons in other terminals")
+            .desc(match (nerd, p.icons_elsewhere) {
+                (false, _) => "This prompt draws in any font",
+                (true, IconsElsewhere::Auto) => {
+                    "Where they draw: Ghostty, WezTerm, kitty, and any terminal on this computer once a Nerd Font is installed"
+                }
+                (true, IconsElsewhere::Always) => "Your terminals all use a Nerd Font",
+                (true, IconsElsewhere::Never) => "Text and flat edges outside goatty, so no Nerd Font is needed",
+            })
+            .disabled(!nerd)
+            .control(
+                self.select(
+                    "prompt-icons-elsewhere",
+                    "Icons in other terminals",
+                    IconsElsewhere::ALL
+                        .into_iter()
+                        .map(|m| {
+                            opt(m, m.label()).desc(match m {
+                                IconsElsewhere::Auto => "In terminals that draw them",
+                                IconsElsewhere::Always => "Every terminal has a Nerd Font",
+                                IconsElsewhere::Never => "Text instead, in any font",
+                            })
                         })
+                        .collect(),
+                    &p.icons_elsewhere,
+                    cx,
+                    self.set_prompt(cx, |p, m| p.icons_elsewhere = m),
+                ),
+            );
+        let icons =
+            if nerd && p.icons_elsewhere != IconsElsewhere::Always { icons.below(self.plain_prompt_preview(ui, p, cx)) } else { icons };
+        group(ui)
+            .child(row(ui, "Symbols").desc("Icons, emoji, words or nothing before each value").control(self.select(
+                "prompt-symbols",
+                "Symbols",
+                symbols,
+                &p.symbols,
+                cx,
+                self.set_prompt(cx, |p, s| p.symbols = s),
+            )))
+            .child(
+                row(ui, "Segment colors")
+                    .desc(if segments {
+                        "Accent with tonal surfaces, or the theme's full color palette"
+                    } else {
+                        "Only for Classic and Segments"
                     })
-                    .collect::<Vec<_>>()
-            };
-            let style =
-                section(ui, "Style")
-                    .desc(needs(starship, "Fine-tune how segments, edges and icons are drawn"))
-                    .child(
-                        row(ui, "Segment colors")
-                            .desc(if segments {
-                                "Accent with tonal surfaces, or the theme's full color palette"
-                            } else {
-                                "Only for Classic and Segments"
-                            })
-                            .disabled(!segments || !starship)
-                            .control(
-                                self.select(
-                                    "prompt-palette",
-                                    "Segment colors",
-                                    SegmentPalette::ALL
-                                        .into_iter()
-                                        .map(|s| {
-                                            opt(s, s.label()).desc(match s {
-                                                SegmentPalette::Accent => "Theme accent on directory with stepped tonal surfaces",
-                                                SegmentPalette::Normal => "Red, green, blue and the rest, as the theme has them",
-                                                SegmentPalette::Bright => "Their bright versions: softer, pastel segments",
-                                            })
-                                        })
-                                        .collect(),
-                                    &p.colors.palette,
-                                    cx,
-                                    self.set_prompt(cx, move |p, s| {
-                                        p.colors.palette = s;
-                                        p.fit_to_theme(&theme);
-                                    }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        row(ui, "Symbols")
-                            .desc(needs(starship, "Icons, emoji, words or nothing before each value"))
-                            .disabled(!starship)
-                            .control(self.select(
-                                "prompt-symbols",
-                                "Symbols",
-                                symbols,
-                                &p.symbols,
-                                cx,
-                                self.set_prompt(cx, |p, s| p.symbols = s),
-                            )),
-                    )
-                    .child(
-                        row(ui, "Segment heads")
-                            .desc(if segments { "The end that points toward your input" } else { "Only for Classic and Segments" })
-                            .disabled(!segments || !starship)
-                            .control(self.select(
-                                "prompt-heads",
-                                "Segment heads",
-                                edges(),
-                                &p.heads,
-                                cx,
-                                self.set_prompt(cx, |p, e| p.heads = e),
-                            )),
-                    )
-                    .child(
-                        row(ui, "Segment tails")
-                            .desc(if segments {
-                                "The outer end (match heads & tails for separated pills)"
-                            } else {
-                                "Only for Classic and Segments"
-                            })
-                            .disabled(!segments || !starship)
-                            .control(self.select(
-                                "prompt-tails",
-                                "Segment tails",
-                                edges(),
-                                &p.tails,
-                                cx,
-                                self.set_prompt(cx, |p, e| p.tails = e),
-                            )),
-                    )
-                    .child(
-                        row(ui, "Separators")
-                            .desc(if p.style == PromptStyle::Classic { "Between segments of the Classic bar" } else { "Only for Classic" })
-                            .disabled(p.style != PromptStyle::Classic || !starship)
-                            .control(self.select(
-                                "prompt-separator",
-                                "Separators",
-                                Separator::ALL.into_iter().map(|s| opt(s, s.label())).collect(),
-                                &p.separator,
-                                cx,
-                                self.set_prompt(cx, |p, s| p.separator = s),
-                            )),
-                    )
-                    .child({
-                        // goatty draws Nerd Font glyphs with its own font; other
-                        // terminals (goatty's shell in every terminal) need one.
-                        let nerd = p.needs_nerd_font();
-                        let row = row(ui, "Icons in other terminals")
-                        .desc(match (starship, nerd, p.icons_elsewhere) {
-                            (false, _, _) => "Needs Starship",
-                            (true, false, _) => "This prompt draws in any font",
-                            (true, true, IconsElsewhere::Auto) => {
-                                "Where they draw: Ghostty, WezTerm, kitty, and any terminal on this computer once a Nerd Font is installed"
-                            }
-                            (true, true, IconsElsewhere::Always) => "Your terminals all use a Nerd Font",
-                            (true, true, IconsElsewhere::Never) => "Text and flat edges outside goatty, so no Nerd Font is needed",
-                        })
-                        .disabled(!starship || !nerd)
-                        .control(self.select(
-                            "prompt-icons-elsewhere",
-                            "Icons in other terminals",
-                            IconsElsewhere::ALL
+                    .disabled(!segments)
+                    .control(
+                        self.select(
+                            "prompt-palette",
+                            "Segment colors",
+                            SegmentPalette::ALL
                                 .into_iter()
-                                .map(|m| {
-                                    opt(m, m.label()).desc(match m {
-                                        IconsElsewhere::Auto => "In terminals that draw them",
-                                        IconsElsewhere::Always => "Every terminal has a Nerd Font",
-                                        IconsElsewhere::Never => "Text instead, in any font",
+                                .map(|s| {
+                                    opt(s, s.label()).desc(match s {
+                                        SegmentPalette::Accent => "Theme accent on directory with stepped tonal surfaces",
+                                        SegmentPalette::Normal => "Red, green, blue and the rest, as the theme has them",
+                                        SegmentPalette::Bright => "Their bright versions: softer, pastel segments",
                                     })
                                 })
                                 .collect(),
-                            &p.icons_elsewhere,
+                            &p.colors.palette,
                             cx,
-                            self.set_prompt(cx, |p, m| p.icons_elsewhere = m),
-                        ));
-                        if starship && nerd && p.icons_elsewhere != IconsElsewhere::Always {
-                            row.below(self.plain_prompt_preview(ui, &p, cx))
-                        } else {
-                            row
-                        }
-                    });
+                            self.set_prompt(cx, move |p, s| {
+                                p.colors.palette = s;
+                                p.fit_to_theme(&theme);
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                row(ui, "Segment start")
+                    .desc(if segments { "The outer end, away from your input" } else { "Only for Classic and Segments" })
+                    .disabled(!segments)
+                    .control(self.select("prompt-tails", "Segment start", edges(), &p.tails, cx, self.set_prompt(cx, |p, e| p.tails = e))),
+            )
+            .child(
+                row(ui, "Segment end")
+                    .desc(if segments { "The end that points toward your input" } else { "Only for Classic and Segments" })
+                    .disabled(!segments)
+                    .control(self.select("prompt-heads", "Segment end", edges(), &p.heads, cx, self.set_prompt(cx, |p, e| p.heads = e))),
+            )
+            .child(
+                row(ui, "Separators")
+                    .desc(if p.style == PromptStyle::Classic { "Between segments of the Classic bar" } else { "Only for Classic" })
+                    .disabled(p.style != PromptStyle::Classic)
+                    .control(self.select(
+                        "prompt-separator",
+                        "Separators",
+                        Separator::ALL.into_iter().map(|s| opt(s, s.label())).collect(),
+                        &p.separator,
+                        cx,
+                        self.set_prompt(cx, |p, s| p.separator = s),
+                    )),
+            )
+            .child(icons)
+    }
 
-            let mut durations: Vec<u32> = vec![0, 1000, 2000, 3000, 5000, 10_000, 30_000, 60_000];
-            if !durations.contains(&p.duration_threshold_ms) {
-                durations.push(p.duration_threshold_ms);
-                durations.sort_unstable();
-            }
-            let duration_opts = durations
-                .into_iter()
-                .map(|ms| match ms {
-                    0 => opt(0, "Never"),
-                    ms if ms % 1000 == 0 => opt(ms, format!("After {} s", ms / 1000)),
-                    ms => opt(ms, format!("After {ms} ms")),
-                })
-                .collect();
-            let two = p.two_line;
-            let right = MODULES.iter().any(|m| p.module_on(m) && p.module_side(m) == Side::Right);
-            let layout = section(ui, "Layout")
-                .child(row(ui, "Input on its own line").desc("Type commands on a line below the directory").control(toggle(
-                    "two-line",
-                    p.two_line,
-                    ui,
-                    self.host(cx, |h| h.prompt.two_line = !h.prompt.two_line),
-                )))
+    /// Layout: lines, frame, spacing, shrinking old prompts, durations. The
+    /// Simple prompt has the first and the shrinking, your own starship.toml
+    /// only the shrinking.
+    fn layout_section(&self, ui: Ui, p: &PromptSettings, choice: Choice, cx: &Context<'_, Self>) -> impl IntoElement {
+        let starship = choice == Choice::Starship;
+        let mut durations: Vec<u32> = vec![0, 1000, 2000, 3000, 5000, 10_000, 30_000, 60_000];
+        if !durations.contains(&p.duration_threshold_ms) {
+            durations.push(p.duration_threshold_ms);
+            durations.sort_unstable();
+        }
+        let duration_opts = durations
+            .into_iter()
+            .map(|ms| match ms {
+                0 => opt(0, "Never"),
+                ms if ms % 1000 == 0 => opt(ms, format!("After {} s", ms / 1000)),
+                ms => opt(ms, format!("After {ms} ms")),
+            })
+            .collect();
+        let two = p.two_line;
+        let right = MODULES.iter().any(|m| p.module_on(m) && p.module_side(m) == Side::Right);
+        let mut layout = group(ui);
+        if choice != Choice::Own {
+            layout = layout.child(row(ui, "Input on its own line").desc("Type commands on a line below the directory").control(toggle(
+                "two-line",
+                p.two_line,
+                ui,
+                self.host(cx, |h| h.prompt.two_line = !h.prompt.two_line),
+            )));
+        }
+        if starship {
+            layout = layout
                 .child(
                     row(ui, "Frame")
-                        .desc(if !starship {
-                            "Needs Starship"
-                        } else if two {
-                            "Lines around the prompt's two lines"
-                        } else {
-                            "Needs the input on its own line"
-                        })
-                        .disabled(!two || !starship)
+                        .desc(if two { "Lines around the prompt's two lines" } else { "Needs the input on its own line" })
+                        .disabled(!two)
                         .control(segmented(
                             "prompt-frame",
                             &Frame::ALL.map(|f| (f, f.label())),
@@ -937,17 +1181,15 @@ impl SettingsWindow {
                         )),
                 )
                 .child(
-                    row(ui, "Connection line")
-                        .desc(if !starship {
-                            "Needs Starship"
-                        } else if !two {
+                    row(ui, "Line across the gap")
+                        .desc(if !two {
                             "Needs the input on its own line"
                         } else if right || p.frame == Frame::Full {
-                            "Fills the gap to what's on the right"
+                            "Fills the gap between the left and the right side"
                         } else {
                             "Shows once something is on the right (Content)"
                         })
-                        .disabled(!two || !starship)
+                        .disabled(!two)
                         .control(segmented(
                             "prompt-connection",
                             &Connection::ALL.map(|c| (c, c.label())),
@@ -956,69 +1198,35 @@ impl SettingsWindow {
                             self.set_prompt(cx, |p, c| p.connection = c),
                         )),
                 )
-                .child(
-                    row(ui, "Empty line before each prompt")
-                        .desc(needs(starship, "Space between one command's output and the next prompt"))
-                        .disabled(!starship)
-                        .control(toggle(
-                            "newline",
-                            p.newline_before,
-                            ui,
-                            self.host(cx, |h| h.prompt.newline_before = !h.prompt.newline_before),
-                        )),
-                )
-                .child(
-                    row(ui, "Shrink old prompts")
-                        .desc("Once a command runs, its prompt becomes just ❯, so scrollback stays tidy")
-                        .control(toggle("transient", p.transient, ui, self.host(cx, |h| h.prompt.transient = !h.prompt.transient))),
-                )
-                .child(
-                    row(ui, "Show how long commands took")
-                        .desc(needs(starship, "For commands that ran at least this long"))
-                        .disabled(!starship)
-                        .control(self.select(
-                            "duration",
-                            "Show how long commands took",
-                            duration_opts,
-                            &p.duration_threshold_ms,
-                            cx,
-                            self.set_prompt(cx, |p, ms| p.duration_threshold_ms = ms),
-                        )),
-                );
-
-            let starship_section = section(ui, "Starship")
-                .child(row(ui, "Starship").desc("Git status, durations and more. Off: goatty's small built-in prompt").control(toggle(
-                    "starship",
-                    starship,
-                    ui,
-                    self.toggle_plugin(cx, "starship"),
-                )))
-                .child(
-                    row(ui, "Use my own starship.toml")
-                        .desc(needs(starship, "~/.config/starship.toml, when it exists, instead of these settings"))
-                        .disabled(!starship)
-                        .control(toggle("own-starship", own, ui, self.toggle_plugin_bool(cx, "starship", "prefer_user_config"))),
-                );
-
-            let mut out = Vec::new();
-            if show_preview {
-                out.push(self.prompt_preview(ui, h, cx).into_any_element());
-            }
-            out.extend([
-                look.into_any_element(),
-                content.into_any_element(),
-                style.into_any_element(),
-                layout.into_any_element(),
-                self.colors_section(ui, &p, starship, cx).into_any_element(),
-                self.directory_section(ui, &p, starship, cx).into_any_element(),
-                self.character_section(ui, &p, starship, cx).into_any_element(),
-                starship_section.into_any_element(),
-            ]);
-            out
-        })
+                .child(row(ui, "Empty line before each prompt").desc("Space between one command's output and the next prompt").control(
+                    toggle("newline", p.newline_before, ui, self.host(cx, |h| h.prompt.newline_before = !h.prompt.newline_before)),
+                ));
+        }
+        layout =
+            layout.child(
+                row(ui, "Shrink old prompts")
+                    .desc("Once a command runs, its prompt becomes just ❯, so scrollback stays tidy")
+                    .control(toggle("transient", p.transient, ui, self.host(cx, |h| h.prompt.transient = !h.prompt.transient))),
+            );
+        if starship {
+            layout =
+                layout.child(row(ui, "Show how long commands took").desc("For commands that ran at least this long").control(self.select(
+                    "duration",
+                    "Show how long commands took",
+                    duration_opts,
+                    &p.duration_threshold_ms,
+                    cx,
+                    self.set_prompt(cx, |p, ms| p.duration_threshold_ms = ms),
+                )));
+        }
+        match choice {
+            Choice::Starship => layout,
+            Choice::Simple => layout.footer("A frame, spacing and how long commands took come with the Starship prompt"),
+            Choice::Own => layout.footer("Your own starship.toml decides the rest of the layout"),
+        }
     }
 
-    fn directory_section(&self, ui: Ui, p: &PromptSettings, starship: bool, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn directory_section(&self, ui: Ui, p: &PromptSettings, cx: &Context<'_, Self>) -> impl IntoElement {
         let d = &p.directory;
         let mut lengths: Vec<u8> = (0..=8).collect();
         if !lengths.contains(&d.truncation_length) {
@@ -1042,7 +1250,6 @@ impl SettingsWindow {
             .collect();
         let directory = prompt::module("directory").expect("directory module");
         let current = p.modules.get("directory").and_then(|c| c.color.clone());
-        let off = !starship;
         let sub_len = d.substitutions.len();
         let subs = div()
             .flex()
@@ -1093,9 +1300,8 @@ impl SettingsWindow {
                     .child(field(ui, "Shown as", div().font(Self::mono_font(cx)).child(self.prompt.inputs.to.clone())).flex_1())
                     .child(button("prompt-sub-add", "Add", ButtonKind::Normal, ui, self.act(cx, |v, cx| v.add_substitution(cx)))),
             );
-        section(ui, "Directory")
-            .desc(if off { "Needs Starship" } else { "How the working directory is shown" })
-            .child(row(ui, "Folders shown").desc("Long paths are cut to this many folders").disabled(off).control(self.select(
+        group(ui)
+            .child(row(ui, "Folders shown").desc("Long paths are cut to this many folders").control(self.select(
                 "prompt-dir-length",
                 "Folders shown",
                 length_opts,
@@ -1103,7 +1309,7 @@ impl SettingsWindow {
                 cx,
                 self.set_prompt(cx, |p, n| p.directory.truncation_length = n),
             )))
-            .child(row(ui, "Cut folders").desc("What's left of the folders that were cut").disabled(off).control(self.select(
+            .child(row(ui, "Cut folders").desc("What's left of the folders that were cut").control(self.select(
                 "prompt-dir-abbreviate",
                 "Cut folders",
                 abbreviate_opts,
@@ -1111,42 +1317,27 @@ impl SettingsWindow {
                 cx,
                 self.set_prompt(cx, |p, n| p.directory.abbreviate = n),
             )))
-            .child(
-                row(ui, "Start at the repository")
-                    .desc("Inside a git repository, show the path from its top folder")
-                    .disabled(off)
-                    .control(toggle(
-                        "prompt-dir-repo",
-                        d.truncate_to_repo,
-                        ui,
-                        self.host(cx, |h| h.prompt.directory.truncate_to_repo = !h.prompt.directory.truncate_to_repo),
-                    )),
-            )
-            .child(row(ui, "Highlight the repository").desc("Its top folder in bold").disabled(off).control(toggle(
+            .child(row(ui, "Start at the repository").desc("Inside a git repository, show the path from its top folder").control(toggle(
+                "prompt-dir-repo",
+                d.truncate_to_repo,
+                ui,
+                self.host(cx, |h| h.prompt.directory.truncate_to_repo = !h.prompt.directory.truncate_to_repo),
+            )))
+            .child(row(ui, "Highlight the repository").desc("Its top folder in bold").control(toggle(
                 "prompt-dir-root",
                 d.repo_root,
                 ui,
                 self.host(cx, |h| h.prompt.directory.repo_root = !h.prompt.directory.repo_root),
             )))
-            .child(row(ui, "Lock on read-only folders").desc("A lock after folders you can't write to").disabled(off).control(toggle(
+            .child(row(ui, "Lock on read-only folders").desc("A lock after folders you can't write to").control(toggle(
                 "prompt-dir-lock",
                 d.read_only,
                 ui,
                 self.host(cx, |h| h.prompt.directory.read_only = !h.prompt.directory.read_only),
             )))
-            .child(
-                row(ui, "Home folder as")
-                    .desc("Stands for your home folder")
-                    .disabled(off)
-                    .control(Self::symbol_field(&self.prompt.inputs.home, cx)),
-            )
-            .child(
-                row(ui, "Cut folders as")
-                    .desc("Marks where folders were cut")
-                    .disabled(off)
-                    .control(Self::symbol_field(&self.prompt.inputs.cut, cx)),
-            )
-            .child(row(ui, "Directory color").disabled(off).control(self.color_select(
+            .child(row(ui, "Home folder as").desc("Stands for your home folder").control(Self::symbol_field(&self.prompt.inputs.home, cx)))
+            .child(row(ui, "Cut folders as").desc("Marks where folders were cut").control(Self::symbol_field(&self.prompt.inputs.cut, cx)))
+            .child(row(ui, "Directory color").control(self.color_select(
                 "prompt-dir-color",
                 "Directory color",
                 current.as_deref(),
@@ -1157,31 +1348,22 @@ impl SettingsWindow {
                     h.prompt.edit_module("directory", |m| m.color = c);
                 },
             )))
-            .child(row(ui, "Path replacements").desc("Show a path as something shorter, in order").disabled(off).below(subs))
+            .child(row(ui, "Path replacements").desc("Show a path as something shorter, in order").below(subs))
     }
 
-    fn character_section(&self, ui: Ui, p: &PromptSettings, starship: bool, cx: &Context<'_, Self>) -> impl IntoElement {
-        let off = !starship;
+    fn character_section(&self, ui: Ui, p: &PromptSettings, cx: &Context<'_, Self>) -> impl IntoElement {
         let auto = if p.symbols == Symbols::Text { "Empty: > with text symbols" } else { "Empty: ❯" };
-        section(ui, "Prompt character")
-            .desc(if off { "Needs Starship" } else { "What your input follows" })
-            .child(row(ui, "After success").desc(auto).disabled(off).control(Self::symbol_field(&self.prompt.inputs.success, cx)))
-            .child(
-                row(ui, "After failure")
-                    .desc("When the last command failed")
-                    .disabled(off)
-                    .control(Self::symbol_field(&self.prompt.inputs.error, cx)),
-            )
+        group(ui)
+            .child(row(ui, "After success").desc(auto).control(Self::symbol_field(&self.prompt.inputs.success, cx)))
+            .child(row(ui, "After failure").desc("When the last command failed").control(Self::symbol_field(&self.prompt.inputs.error, cx)))
             .child(
                 row(ui, "In vi command mode")
                     .desc("With vi keys, outside insert mode")
-                    .disabled(off)
                     .control(Self::symbol_field(&self.prompt.inputs.vicmd, cx)),
             )
     }
 
-    fn colors_section(&self, ui: Ui, p: &PromptSettings, starship: bool, cx: &Context<'_, Self>) -> impl IntoElement {
-        let off = !starship;
+    fn colors_section(&self, ui: Ui, p: &PromptSettings, cx: &Context<'_, Self>) -> impl IntoElement {
         let d = prompt::PromptColors::default();
         let dc = prompt::CharacterPrompt::default();
         let opt_of = |cur: &str, def: &str| (cur != def).then(|| cur.to_owned());
@@ -1206,7 +1388,7 @@ impl SettingsWindow {
         } else {
             "All segment text reads well in this theme".to_owned()
         };
-        let readable_row = row(ui, "Readable segments").desc(readable).disabled(off || !segments);
+        let readable_row = row(ui, "Readable text on segments").desc(readable).disabled(!segments);
         let readable_row = if segments && !fitted {
             readable_row.control(button(
                 "prompt-fit-theme",
@@ -1218,28 +1400,13 @@ impl SettingsWindow {
         } else {
             readable_row
         };
-        section(ui, "Colors")
-            .desc(if off { "Needs Starship" } else { "Each module's own color is in its settings (Content → Choose modules)" })
-            .child(
-                row(ui, "Follow terminal theme")
-                    .desc("Update prompt colors and reload shells automatically when the theme changes (including matugen and dark/light mode)")
-                    .disabled(off)
-                    .control(toggle(
-                        "prompt-follow-theme",
-                        p.colors.follow_theme,
-                        ui,
-                        self.act(cx, move |v, cx| {
-                            v.edit_host(cx, |h| {
-                                if h.prompt.colors.follow_theme {
-                                    h.prompt.colors.follow_theme = false;
-                                } else {
-                                    h.prompt.fit_to_theme(&theme);
-                                }
-                            });
-                        }),
-                    )),
-            )
-            .child(row(ui, "Prompt character").desc("After success").disabled(off).control(self.color_select(
+        let note = if p.colors.follow_theme {
+            "Changing a color here stops matching the terminal theme (Look). Each module's own color is in Modules"
+        } else {
+            "Each module's own color is in Modules"
+        };
+        group(ui)
+            .child(row(ui, "Prompt character").desc("After success").control(self.color_select(
                 "prompt-color-ok",
                 "Prompt character",
                 opt_of(&p.character.success_color, &dc.success_color).as_deref(),
@@ -1250,7 +1417,7 @@ impl SettingsWindow {
                     h.prompt.character.success_color = c.unwrap_or_else(|| prompt::CharacterPrompt::default().success_color);
                 },
             )))
-            .child(row(ui, "Prompt character after failure").disabled(off).control(self.color_select(
+            .child(row(ui, "Prompt character after failure").control(self.color_select(
                 "prompt-color-err",
                 "Prompt character after failure",
                 opt_of(&p.character.error_color, &dc.error_color).as_deref(),
@@ -1266,7 +1433,7 @@ impl SettingsWindow {
                     } else {
                         "Only with Accent & tonal segment colors"
                     })
-                    .disabled(off || !accent_palette)
+                    .disabled(!accent_palette)
                     .control(self.color_select(
                         "prompt-color-accent",
                         "Accent color",
@@ -1280,16 +1447,16 @@ impl SettingsWindow {
                     )),
             )
             .child(
-                row(ui, "Text on accent")
+                row(ui, "Text on the accent segment")
                     .desc(if rainbow && accent_palette {
                         "Text inside the hero accent segment"
                     } else {
                         "Only for Segments with Accent & tonal"
                     })
-                    .disabled(off || !(rainbow && accent_palette))
+                    .disabled(!(rainbow && accent_palette))
                     .control(self.color_select(
                         "prompt-color-accent-text",
-                        "Text on accent",
+                        "Text on the accent segment",
                         opt_of(&p.colors.accent_text, &d.accent_text).as_deref(),
                         &d.accent_text,
                         cx,
@@ -1300,18 +1467,18 @@ impl SettingsWindow {
                     )),
             )
             .child(
-                row(ui, "Bar background")
+                row(ui, "Segment background")
                     .desc(if classic {
                         "Behind the Classic bar"
                     } else if accent_palette {
-                        "Primary tonal surface for git and language segments"
+                        "Behind the git and language segments"
                     } else {
                         "Only for Classic or Accent & tonal"
                     })
-                    .disabled(off || !(classic || accent_palette))
+                    .disabled(!(classic || accent_palette))
                     .control(self.color_select(
                         "prompt-color-segment",
-                        "Bar background",
+                        "Segment background",
                         opt_of(&p.colors.segment, &d.segment).as_deref(),
                         &d.segment,
                         cx,
@@ -1322,16 +1489,16 @@ impl SettingsWindow {
                     )),
             )
             .child(
-                row(ui, "Secondary surface")
+                row(ui, "Second segment color")
                     .desc(if rainbow && accent_palette {
-                        "Alternating tonal surface for OS, tools and clock segments"
+                        "Every other segment: OS, tools and the clock"
                     } else {
                         "Only for Segments with Accent & tonal"
                     })
-                    .disabled(off || !(rainbow && accent_palette))
+                    .disabled(!(rainbow && accent_palette))
                     .control(self.color_select(
                         "prompt-color-surface",
-                        "Secondary surface",
+                        "Second segment color",
                         opt_of(&p.colors.surface, &d.surface).as_deref(),
                         if p.colors.surface.is_empty() { &p.colors.segment } else { &d.surface },
                         cx,
@@ -1344,7 +1511,7 @@ impl SettingsWindow {
             .child(
                 row(ui, "Separator color")
                     .desc(if classic { "Between segments of the bar" } else { "Only for Classic" })
-                    .disabled(off || !classic)
+                    .disabled(!classic)
                     .control(self.color_select(
                         "prompt-color-separator",
                         "Separator color",
@@ -1368,7 +1535,7 @@ impl SettingsWindow {
                     } else {
                         "Only for Segments"
                     })
-                    .disabled(off || !rainbow)
+                    .disabled(!rainbow)
                     .control(self.color_select(
                         "prompt-color-text",
                         "Text on segments",
@@ -1382,18 +1549,19 @@ impl SettingsWindow {
                     )),
             )
             .child(
-                row(ui, "Frame and connection line")
-                    .desc(if framed { "The lines around and across the prompt" } else { "With a frame or connection line" })
-                    .disabled(off || !framed)
+                row(ui, "Frame and line across the gap")
+                    .desc(if framed { "The lines around and across the prompt" } else { "With a frame or a line across the gap (Layout)" })
+                    .disabled(!framed)
                     .control(self.color_select(
                         "prompt-color-frame",
-                        "Frame and connection line",
+                        "Frame and line across the gap",
                         opt_of(&p.colors.frame, &d.frame).as_deref(),
                         &d.frame,
                         cx,
                         |h, c| h.prompt.colors.frame = c.unwrap_or_else(|| prompt::PromptColors::default().frame),
                     )),
             )
+            .footer(note)
     }
 
     // ---- Order ------------------------------------------------------------------
@@ -1478,7 +1646,7 @@ impl SettingsWindow {
             .child(
                 kit::hint(
                     ui,
-                    "A module shows only where it's relevant, so most of these take no room. Switch modules on or off in Choose modules.",
+                    "A module shows only where it's relevant, so most of these take no room. Switch modules on or off in Modules.",
                 )
                 .px(px(4.)),
             )
