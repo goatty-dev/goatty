@@ -13,7 +13,7 @@
 # That line sources entry.zsh, which sources this file from inside the
 # user's .zshenv (`_goatty_hooked`): it must not source that file again.
 
-# PATH after each startup step (interactive shells), so goatty's PATH page
+# PATH after each startup step (interactive shells), so goatty's Environment page
 # can tell where each folder came from: step<TAB>$PATH. Anything new here
 # came from the system's zshenv.
 [[ -o interactive ]] && typeset -ga _goatty_path_marks=("etc-zshenv"$'\t'"$PATH")

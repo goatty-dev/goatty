@@ -1,15 +1,16 @@
 //! The Appearance page: a live preview, the theme gallery and color editor,
-//! text, cursor and window settings.
+//! text, cursor, how tabs look, and window settings.
 
 use goatty_config::{
-    ClientSettings, ColorSlot, CursorShape, FontSettings, Renderer, TerminalSettings, ThemeColors, ThemeEntry, TitleBar, WindowSettings,
+    ClientSettings, ColorSlot, CursorShape, FontSettings, Renderer, TabBarShow, TabSettings, TabStyle, TerminalSettings, ThemeColors,
+    ThemeEntry, TitleBar, WindowSettings,
 };
 use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window, div,
     prelude::*, px, rgb,
 };
 
-use super::kit::{self, Opt, chip, field, menu, menu_item, modal, opt, row, search_field, section, select_trigger};
+use super::kit::{self, Opt, chip, choice_card, field, menu, menu_item, modal, opt, row, search_field, section, select_trigger};
 use super::{SettingsWindow, ThemeTarget, client};
 use crate::settings::AppSettings;
 use crate::ui::controls::{
@@ -50,8 +51,100 @@ impl SettingsWindow {
             .child(self.theme_section(ui, cx))
             .child(self.text_section(ui, window, cx))
             .child(self.cursor_section(ui, cx))
+            .child(self.tabs_look_section(ui, cx))
             .child(self.window_section(ui, cx))
             .into_any_element()
+    }
+
+    // ---- Tabs ------------------------------------------------------------------------
+
+    /// How tabs look: the style cards, the tab bar, the vertical sidebar.
+    /// How they behave is on Tabs & panes.
+    fn tabs_look_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let s = &cx.global::<AppSettings>().file.value;
+        let vertical = s.tabs.style == TabStyle::Vertical;
+        let (width, min_w, max_w) = (s.tabs.sidebar_width, TabSettings::MIN_SIDEBAR_WIDTH, TabSettings::MAX_SIDEBAR_WIDTH);
+        section(ui, "Tabs")
+            .child(row(ui, "Style").below(self.tab_style_cards(ui, cx)))
+            .child(row(ui, "Show the tab bar").control(segmented(
+                "tabs-show",
+                &[(TabBarShow::Always, "Always"), (TabBarShow::Multiple, "With 2+ tabs")],
+                &s.tabs.show,
+                ui,
+                |v, _, cx| AppSettings::update(cx, |s| s.tabs.show = v),
+            )))
+            .child(
+                row(ui, "Sidebar width")
+                    .desc(if vertical { "Or drag the sidebar's edge" } else { "Only with vertical tabs" })
+                    .disabled(!vertical)
+                    .control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(slider("tabs-sidebar-width", (width - min_w) / (max_w - min_w), ui, move |t, done, _, cx| {
+                                let v = (min_w + t * (max_w - min_w)).round().clamp(min_w, max_w);
+                                if done {
+                                    AppSettings::update(cx, |s| s.tabs.sidebar_width = v);
+                                } else if cx.global::<AppSettings>().file.value.tabs.sidebar_width != v {
+                                    AppSettings::preview(cx, |s| s.tabs.sidebar_width = v);
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .w(px(48.))
+                                    .text_size(px(text::LABEL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(SharedString::from(format!("{width:.0} px"))),
+                            ),
+                    ),
+            )
+            .child(
+                row(ui, "Fold the sidebar to icons")
+                    .desc(if vertical {
+                        format!("{} folds and unfolds it", crate::ui::context_menu::shortcut_or("toggle_tab_sidebar", "A shortcut", cx))
+                    } else {
+                        "Only with vertical tabs".to_string()
+                    })
+                    .disabled(!vertical)
+                    .control(toggle(
+                        "tabs-sidebar-collapsed",
+                        s.tabs.sidebar_collapsed,
+                        ui,
+                        client(|s| s.tabs.sidebar_collapsed = !s.tabs.sidebar_collapsed),
+                    )),
+            )
+            .child(row(ui, "Program icons").desc("nvim, git, docker… and coding agents' logos in each tab").control(toggle(
+                "tabs-icons",
+                s.tabs.icons,
+                ui,
+                client(|s| s.tabs.icons = !s.tabs.icons),
+            )))
+    }
+
+    fn tab_style_cards(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let s = &cx.global::<AppSettings>().file.value;
+        let t = cx.global::<AppSettings>().colors;
+        let mono = super::kit::mono(cx);
+        let shell_label = if cfg!(windows) { "pwsh" } else { "zsh" };
+        let modern = crate::ui::previews::tab_style_preview(TabStyle::Modern, ui, t, mono.clone(), shell_label);
+        let compact = crate::ui::previews::tab_style_preview(TabStyle::Compact, ui, t, mono.clone(), shell_label);
+        let vertical = crate::ui::previews::tab_style_preview(TabStyle::Vertical, ui, t, mono, shell_label);
+        div()
+            .flex()
+            .gap(px(10.))
+            .child(
+                choice_card(ui, "tabs-modern", "Modern", s.tabs.style == TabStyle::Modern, modern)
+                    .on_click(|_, _, cx| AppSettings::update(cx, |s| s.tabs.style = TabStyle::Modern)),
+            )
+            .child(
+                choice_card(ui, "tabs-compact", "Compact", s.tabs.style == TabStyle::Compact, compact)
+                    .on_click(|_, _, cx| AppSettings::update(cx, |s| s.tabs.style = TabStyle::Compact)),
+            )
+            .child(
+                choice_card(ui, "tabs-vertical", "Vertical", s.tabs.style == TabStyle::Vertical, vertical)
+                    .on_click(|_, _, cx| AppSettings::update(cx, |s| s.tabs.style = TabStyle::Vertical)),
+            )
     }
 
     // ---- Preview -----------------------------------------------------------------

@@ -34,7 +34,7 @@ pub struct Applied {
     pub generation: Option<u32>,
 }
 
-/// A generation as the Profile page lists it.
+/// A generation as the Backup & reset page lists it.
 #[derive(Debug, Clone)]
 pub struct GenRow {
     pub entry: history::Entry,

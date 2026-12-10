@@ -853,7 +853,7 @@ impl TerminalView {
             None => "a program".to_string(),
         };
         if mode == ProgramCopy::Deny {
-            let body = format!("Blocked {from}. Settings → Terminal → Clipboard allows it.");
+            let body = format!("Blocked {from}. Settings → Mouse & clipboard → When a program copies allows it.");
             toast::show(cx, Toast::info("A program tried to copy").body(body).key("terminal.program-copy"));
             return;
         }
@@ -1348,7 +1348,7 @@ impl TerminalView {
                                                 cx,
                                                 Toast::info(format!("{} is a folder", info.path))
                                                     .body(format!(
-                                                        "{h}:{} is a folder; set \"Open remote files with\" under Settings → Terminal to open folders.",
+                                                        "{h}:{} is a folder; set \"Open remote files with\" under Settings → Mouse & clipboard to open folders.",
                                                         info.path
                                                     ))
                                                     .action("Copy path", move |_, cx| {
@@ -1735,7 +1735,7 @@ impl TerminalView {
                     Some(argv) => {
                         if let Err(e) = links::spawn_opener(&argv) {
                             let toast = Toast::error(format!("Couldn't run {}", argv[0]))
-                                .body(format!("{e}. Change the command under Settings → Terminal → Open files with."))
+                                .body(format!("{e}. Change the command under Settings → Mouse & clipboard → Open files with."))
                                 .key("terminal.link");
                             toast::show_in(window, cx, toast);
                         }
@@ -1783,7 +1783,7 @@ impl TerminalView {
                         if let Err(e) = links::spawn_opener(&argv) {
                             let copy_path = path.clone();
                             let toast = Toast::error(format!("Couldn't run {}", argv[0]))
-                                .body(format!("{e}. Change the command under Settings → Terminal → Open remote files with."))
+                                .body(format!("{e}. Change the command under Settings → Mouse & clipboard → Open remote files with."))
                                 .action("Copy path", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone())))
                                 .key("terminal.link");
                             toast::show_in(window, cx, toast);
@@ -1799,7 +1799,9 @@ impl TerminalView {
                         } else if !self.session.connection().is_some_and(|c| c.supports_remote_files()) {
                             format!("goattyd on {host} is too old to fetch files (protocol v13 required).")
                         } else if is_dir {
-                            format!("{host}:{path} is a folder; set \"Open remote files with\" under Settings → Terminal to open folders.")
+                            format!(
+                                "{host}:{path} is a folder; set \"Open remote files with\" under Settings → Mouse & clipboard to open folders."
+                            )
                         } else {
                             format!("Copied path on {host}.")
                         };
@@ -2042,7 +2044,7 @@ impl TerminalView {
                                     cx,
                                     toast_id,
                                     Toast::error(format!("Couldn't run {}", argv[0]))
-                                        .body(format!("{e}. Change the command under Settings → Terminal → Open files with."))
+                                        .body(format!("{e}. Change the command under Settings → Mouse & clipboard → Open files with."))
                                         .key("terminal.link"),
                                 );
                                 return;
@@ -2078,7 +2080,7 @@ impl TerminalView {
                         toast_id,
                         Toast::info(format!("{filename} is a folder"))
                             .body(format!(
-                                "{host}:{resolved_path} is a folder; set \"Open remote files with\" under Settings → Terminal to open folders."
+                                "{host}:{resolved_path} is a folder; set \"Open remote files with\" under Settings → Mouse & clipboard to open folders."
                             ))
                             .action("Copy path", move |_, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));

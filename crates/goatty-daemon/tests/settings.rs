@@ -341,7 +341,7 @@ fn shell_status_over_the_protocol() {
     assert!(startup.features.iter().any(|f| f.id == "integration" && matches!(f.state, FeatureState::Loaded { .. })), "{startup:?}");
     assert!(s.generation.is_some(), "the probe built the configuration");
 
-    // The PATH page's report: a real shell's PATH, attributed.
+    // The Environment page's report: a real shell's PATH, attributed.
     std::fs::create_dir_all(d.home.join("bin")).unwrap();
     let (issues, _, applied, _) = set(&d, r#"{"shell": {"path": ["~/bin", "~/missing"]}}"#, true);
     assert!(applied, "{issues:?}");

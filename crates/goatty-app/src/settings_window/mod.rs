@@ -1,6 +1,6 @@
 //! The settings window: every setting in the GUI (Stage 4).
 //!
-//! Client settings (appearance, shortcuts, workspace) apply live and are
+//! Client settings (appearance, keyboard, tabs…) apply live and are
 //! saved right away. Host settings (shell, prompt, history) belong to the
 //! connected goattyd's host: edits are staged as a draft, can be previewed
 //! as a diff of the generated shell configuration, and are applied as a new
@@ -16,27 +16,32 @@ mod about;
 mod agent_hooks;
 mod aliases;
 mod appearance;
+mod backup;
 mod chrome;
-mod diagnostics;
+mod commands;
 mod dotfiles;
 mod everywhere;
 mod expansions;
 mod host;
 mod hosts;
+mod keyboard;
 pub(crate) mod kit;
+mod mouse;
 mod network;
+mod notifications;
 mod path;
 mod plugin_review;
 mod plugins;
 mod problems;
-mod profile;
 mod prompt;
 mod scope;
 mod search;
 mod shell;
 mod shortcuts;
 pub mod snippets;
-mod terminal;
+mod sync;
+mod tabs;
+mod troubleshooting;
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -47,8 +52,8 @@ use gpui::{
     WindowHandle, WindowOptions, actions, px, size,
 };
 
-pub use diagnostics::progress_card;
 pub use host::{GenRow, HostLink, HostLinkGlobal};
+pub use troubleshooting::progress_card;
 
 use crate::actions::{DismissNotifications, PressNotificationButton};
 use crate::settings::AppSettings;
@@ -124,13 +129,13 @@ fn current_host_is_windows(cx: &App) -> bool {
     cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.as_ref()).map_or(cfg!(windows), HostLink::is_windows)
 }
 
-/// Open the settings window where the client setting `path` is edited,
-/// highlighting its row; the Profile page (which lists every problem) when
-/// no row edits it. For "Show" on a problem toast.
+/// Open the settings window where the setting `path` is edited (a host
+/// setting when `is_host`), highlighting its row; Troubleshooting (which
+/// lists every problem) when no row edits it. For "Show" on a problem toast.
 pub fn open_issue(cx: &mut App, is_host: bool, path: &str) {
     let windows = current_host_is_windows(cx);
     let entry = search::entry_for_platform(is_host, path, windows);
-    open_at(cx, Some(entry.map_or(Page::Profile, |e| e.page)));
+    open_at(cx, Some(entry.map_or(Page::Troubleshooting, |e| e.page)));
     if let Some(e) = entry
         && let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
     {
@@ -374,71 +379,135 @@ pub fn open_at(cx: &mut App, page: Option<Page>) {
     }
 }
 
+/// A page of the settings window. Pages are grouped by topic ([`Group`]),
+/// not by where a setting is stored: whether a page edits this computer or
+/// a host shows in its header, or in a host section's heading
+/// (`kit::Section::host`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Appearance,
-    Terminal,
-    Workspace,
-    Shortcuts,
-    Hosts,
-    Network,
+    Prompt,
+    Keyboard,
+    /// Mouse & clipboard.
+    Mouse,
+    /// Tabs & panes.
+    Tabs,
+    Notifications,
     Shell,
     Dotfiles,
-    Path,
-    Prompt,
+    /// PATH folders (and variables, #529).
+    Environment,
     History,
+    Plugins,
     Aliases,
     Expansions,
     Snippets,
-    Plugins,
-    Diagnostics,
-    Profile,
+    /// Custom commands.
+    Commands,
+    Hosts,
+    Network,
+    /// The shared shell config (#313).
+    Sync,
+    Troubleshooting,
+    /// Backup & reset.
+    Backup,
     About,
 }
 
+/// The sidebar's groups, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Look,
+    Behavior,
+    Shell,
+    Commands,
+    Connections,
+    /// Troubleshooting, Backup & reset and About, under a divider.
+    Maintenance,
+}
+
+impl Group {
+    pub const ALL: [Group; 6] = [Group::Look, Group::Behavior, Group::Shell, Group::Commands, Group::Connections, Group::Maintenance];
+
+    /// The caption over the group in the sidebar (`None`: a divider only).
+    pub fn title(self) -> Option<&'static str> {
+        match self {
+            Group::Look => Some("Look"),
+            Group::Behavior => Some("Behavior"),
+            Group::Shell => Some("Shell"),
+            Group::Commands => Some("Commands"),
+            Group::Connections => Some("Connections"),
+            Group::Maintenance => None,
+        }
+    }
+
+    /// The group's pages, in sidebar order.
+    pub fn pages(self) -> impl Iterator<Item = Page> {
+        Page::ALL.into_iter().filter(move |p| p.group() == self)
+    }
+}
+
 impl Page {
-    /// Sidebar order: this computer's pages, the host's shell pages, then
-    /// the files and About.
-    pub const ALL: [Page; 18] = [
+    /// Sidebar order (Up/Down and Ctrl+PageUp/Down follow it): looks
+    /// first, then everyday behaviour, the shell, saved commands, other
+    /// machines, and maintenance at the bottom.
+    pub const ALL: [Page; 21] = [
         Page::Appearance,
-        Page::Terminal,
-        Page::Workspace,
-        Page::Shortcuts,
-        Page::Hosts,
-        Page::Network,
+        Page::Prompt,
+        Page::Keyboard,
+        Page::Mouse,
+        Page::Tabs,
+        Page::Notifications,
         Page::Shell,
         Page::Dotfiles,
-        Page::Path,
-        Page::Prompt,
+        Page::Environment,
         Page::History,
+        Page::Plugins,
         Page::Aliases,
         Page::Expansions,
         Page::Snippets,
-        Page::Plugins,
-        Page::Diagnostics,
-        Page::Profile,
+        Page::Commands,
+        Page::Hosts,
+        Page::Network,
+        Page::Sync,
+        Page::Troubleshooting,
+        Page::Backup,
         Page::About,
     ];
+
+    pub fn group(self) -> Group {
+        match self {
+            Page::Appearance | Page::Prompt => Group::Look,
+            Page::Keyboard | Page::Mouse | Page::Tabs | Page::Notifications => Group::Behavior,
+            Page::Shell | Page::Dotfiles | Page::Environment | Page::History | Page::Plugins => Group::Shell,
+            Page::Aliases | Page::Expansions | Page::Snippets | Page::Commands => Group::Commands,
+            Page::Hosts | Page::Network | Page::Sync => Group::Connections,
+            Page::Troubleshooting | Page::Backup | Page::About => Group::Maintenance,
+        }
+    }
 
     pub fn title(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
-            Page::Terminal => "Terminal",
-            Page::Workspace => "Workspace",
-            Page::Shortcuts => "Shortcuts",
-            Page::Hosts => "Hosts",
-            Page::Network => "Network",
+            Page::Prompt => "Prompt",
+            Page::Keyboard => "Keyboard",
+            Page::Mouse => "Mouse & clipboard",
+            Page::Tabs => "Tabs & panes",
+            Page::Notifications => "Notifications",
             Page::Shell => "Shell",
             Page::Dotfiles => "Dotfiles",
-            Page::Path => "PATH",
-            Page::Prompt => "Prompt",
+            Page::Environment => "Environment",
             Page::History => "History",
+            Page::Plugins => "Plugins",
             Page::Aliases => "Aliases",
             Page::Expansions => "Expansions",
             Page::Snippets => "Snippets",
-            Page::Plugins => "Plugins",
-            Page::Diagnostics => "Diagnostics",
-            Page::Profile => "Profile",
+            Page::Commands => "Custom commands",
+            Page::Hosts => "Hosts",
+            Page::Network => "Network",
+            Page::Sync => "Sync",
+            Page::Troubleshooting => "Troubleshooting",
+            Page::Backup => "Backup & reset",
             Page::About => "About",
         }
     }
@@ -454,64 +523,77 @@ impl Page {
     /// One line under the page title, adapted to the connected host's OS.
     pub fn summary_for(self, windows: bool) -> &'static str {
         match self {
-            Page::Appearance => "Theme, font, cursor and window",
-            Page::Terminal => "Links, selection, pasting and keys",
-            Page::Workspace => "Startup, tabs and split panes",
-            Page::Shortcuts => "Keys for terminal windows",
-            Page::Hosts => "Machines to open sessions on over SSH",
-            Page::Network => "Open your other computers from here, without SSH",
-            Page::Shell => "The shell goatty starts",
+            Page::Appearance => "Theme, fonts, cursor, tabs and window",
+            Page::Prompt => "How the prompt looks and what it shows",
+            Page::Keyboard => "Shortcuts and how keys behave",
+            Page::Mouse => "Selecting, copying, pasting and links",
+            Page::Tabs => "Startup, tabs, split panes, after a reboot",
+            Page::Notifications => "When agents and programs need you",
+            Page::Shell => "Which shell, your existing setup, features",
             Page::Dotfiles if windows => "What goatty uses from your PowerShell profile",
             Page::Dotfiles => "What goatty uses from your .zshrc or .bashrc",
-            Page::Path => "Where the shell looks for programs",
-            Page::Prompt => "What the prompt shows",
+            Page::Environment => "PATH folders and variables",
             Page::History => "What the shell remembers",
-            Page::Aliases => "Short names for longer commands",
-            Page::Expansions => "Shortcuts and phrases that expand as you type",
-            Page::Snippets => "Commands with blanks to fill in",
             Page::Plugins => "Tools and extensions for the shell",
-            Page::Diagnostics => "What the shell loads, and how fast it starts",
-            Page::Profile => "Settings files, sharing and generations",
-            Page::About => "Version, links and credits",
+            Page::Aliases => "Short names for longer commands",
+            Page::Expansions => "Words that expand as you type",
+            Page::Snippets => "Commands with blanks to fill in",
+            Page::Commands => "Your commands in the palette and on keys",
+            Page::Hosts => "Servers you open over SSH",
+            Page::Network => "Your computers over Tailscale, without SSH",
+            Page::Sync => "The same shell setup on every machine",
+            Page::Troubleshooting => "Shell status, startup time and problems",
+            Page::Backup => "Export, import, earlier versions, reset",
+            Page::About => "Version and updates",
         }
     }
 
     pub fn icon(self) -> Icon {
         match self {
             Page::Appearance => Icon::Palette,
-            Page::Terminal => Icon::SquareTerminal,
-            Page::Workspace => Icon::AppWindow,
-            Page::Shortcuts => Icon::Keyboard,
-            Page::Hosts => Icon::Server,
-            Page::Network => Icon::Globe,
+            Page::Prompt => Icon::Terminal,
+            Page::Keyboard => Icon::Keyboard,
+            Page::Mouse => Icon::MousePointer,
+            Page::Tabs => Icon::Columns2,
+            Page::Notifications => Icon::Bell,
             Page::Shell => Icon::Shell,
             Page::Dotfiles => Icon::FileText,
-            Page::Path => Icon::FolderOpen,
-            Page::Prompt => Icon::TextCursorInput,
+            Page::Environment => Icon::Variable,
             Page::History => Icon::History,
-            Page::Aliases => Icon::Link2,
-            Page::Expansions => Icon::Zap,
-            Page::Snippets => Icon::Code,
             Page::Plugins => Icon::Puzzle,
-            Page::Diagnostics => Icon::Activity,
-            Page::Profile => Icon::UserRound,
+            Page::Aliases => Icon::Tag,
+            Page::Expansions => Icon::Replace,
+            Page::Snippets => Icon::Braces,
+            Page::Commands => Icon::Play,
+            Page::Hosts => Icon::Server,
+            Page::Network => Icon::Globe,
+            Page::Sync => Icon::ArrowLeftRight,
+            Page::Troubleshooting => Icon::Stethoscope,
+            Page::Backup => Icon::Archive,
             Page::About => Icon::Info,
         }
     }
 
+    /// The page a name in a `goatty://settings/<page>` link, `goatty
+    /// --settings=<page>` or a palette command means: its title, a slug
+    /// of it, an old page name (links made before the pages were
+    /// renamed keep landing), or a word for what's on it.
     pub fn from_name(name: &str) -> Option<Self> {
-        let name = name.trim().to_lowercase();
+        let name = name.trim().to_lowercase().replace(['-', '_'], " ");
         let alias = match name.as_str() {
-            "keys" | "keybindings" | "keyboard" => Some(Page::Shortcuts),
+            "keys" | "keybindings" | "shortcuts" => Some(Page::Keyboard),
             "theme" | "themes" | "colors" | "font" => Some(Page::Appearance),
-            "tabs" | "panes" => Some(Page::Workspace),
+            "terminal" | "mouse" | "clipboard" | "mouse and clipboard" | "links" | "paste" | "pasting" | "selection" => Some(Page::Mouse),
+            "workspace" | "tabs" | "panes" | "tabs and panes" | "restore" | "reboot" => Some(Page::Tabs),
+            "notify" | "notification" => Some(Page::Notifications),
             "ssh" => Some(Page::Hosts),
             "tailscale" | "tailnet" | "pair" | "pairing" => Some(Page::Network),
-            "path" | "env" | "environment" => Some(Page::Path),
-            "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell_profile" | "shell profile" | "shell-profile" | "shell_profile"
-            | "startup" => Some(Page::Dotfiles),
-            "profiles" | "files" => Some(Page::Profile),
-            "doctor" | "status" | "setup" => Some(Page::Diagnostics),
+            "shared" | "shared config" => Some(Page::Sync),
+            "path" | "env" | "variables" => Some(Page::Environment),
+            "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell profile" | "shell profile" | "startup" => Some(Page::Dotfiles),
+            "commands" | "custom" | "custom command" => Some(Page::Commands),
+            "profile" | "profiles" | "files" | "backup" | "backup and reset" | "reset" | "generations" => Some(Page::Backup),
+            "diagnostics" | "doctor" | "status" | "setup" | "problems" => Some(Page::Troubleshooting),
             "snippet" | "cheatsheet" => Some(Page::Snippets),
             "expansion" | "abbreviations" | "abbr" => Some(Page::Expansions),
             _ => None,
@@ -519,21 +601,50 @@ impl Page {
         alias.or_else(|| Self::ALL.into_iter().find(|p| p.title().eq_ignore_ascii_case(&name)))
     }
 
-    /// Edits the connected host's settings (staged, then applied).
-    pub fn is_host(self) -> bool {
+    /// Other words a page is found by in search: its old names (pages were
+    /// renamed in #528) and what people call it.
+    pub fn keywords(self) -> &'static str {
+        match self {
+            Page::Keyboard => "shortcuts keys keybindings",
+            Page::Mouse => "terminal links selection paste",
+            Page::Tabs => "workspace startup restore reboot",
+            Page::Environment => "path variables",
+            Page::Commands => "custom shortcuts palette",
+            Page::Sync => "shared config hosts",
+            Page::Troubleshooting => "diagnostics doctor status problems",
+            Page::Backup => "profile export import generations",
+            _ => "",
+        }
+    }
+
+    /// Edits the connected host's settings (staged, then applied): its
+    /// header shows the host, or the scope picker (#313).
+    pub const fn is_host(self) -> bool {
         matches!(
             self,
             Page::Shell
                 | Page::Dotfiles
-                | Page::Path
+                | Page::Environment
                 | Page::Prompt
                 | Page::History
                 | Page::Aliases
                 | Page::Expansions
                 | Page::Snippets
                 | Page::Plugins
-                | Page::Diagnostics
         )
+    }
+
+    /// Has host settings on it: a host page, or a page for this computer
+    /// with a host section (`kit::Section::host`, like Tabs & panes' After
+    /// a reboot). Its host rows follow the scope like a host page's.
+    pub fn edits_host(self) -> bool {
+        self.is_host() || matches!(self, Page::Tabs)
+    }
+
+    /// Its header names the active tab's host (a host page, or a page
+    /// about that host that edits nothing there).
+    pub fn shows_host(self) -> bool {
+        self.is_host() || matches!(self, Page::Troubleshooting)
     }
 }
 
@@ -633,13 +744,13 @@ pub struct SettingsWindow {
     font_filter: Entity<TextInput>,
     ui_font_filter: Entity<TextInput>,
     shell_path: Entity<TextInput>,
-    /// The Shell page's "Programs to start again" (restore.programs).
+    /// The Tabs & panes page's "Programs to start again" (restore.programs).
     restore_programs: Entity<TextInput>,
     /// The Shell page's command line for "Other…" editors (shell.editor).
     editor_command: Entity<TextInput>,
     /// The editors the host has, for the Shell page's Editor dropdown.
     editors: shell::EditorsState,
-    /// The PATH page's "Add a folder" field (shell.path).
+    /// Environment's "Add a folder" field (shell.path).
     path_entry: Entity<TextInput>,
     file_opener: Entity<TextInput>,
     remote_file_opener: Entity<TextInput>,
@@ -675,7 +786,7 @@ pub struct SettingsWindow {
     /// (action it was recorded for, message).
     shortcut_note: Option<(String, String)>,
     plugins: plugins::PluginsPage,
-    diag: diagnostics::DiagPage,
+    diag: troubleshooting::DiagPage,
     path: path::PathPage,
     dotfiles: dotfiles::DotfilesPage,
     everywhere: everywhere::EverywhereState,
@@ -685,23 +796,24 @@ pub struct SettingsWindow {
     expansions: expansions::ExpansionsPage,
     prompt: prompt::PromptPage,
     hosts: hosts::HostsPage,
+    sync: sync::SyncPage,
     net: network::NetPage,
     shortcuts: shortcuts::ShortcutsPage,
     /// Rows that just got focus from a search result, briefly highlighted.
     highlight: Option<(SharedString, Instant)>,
     /// What was just copied (a path, "about"), to say so for a moment.
     copied: Option<(SharedString, Instant)>,
-    /// Profile: non-builtin plugins present in the last imported profile.
+    /// Backup & reset: non-builtin plugins present in the last imported profile.
     imported_plugins: Vec<String>,
-    /// Profile: "Reset…" was clicked once.
+    /// Backup & reset: "Reset…" was clicked once.
     confirm_reset: bool,
-    /// Profile: every generation, not only the recent ones.
+    /// Backup & reset: every generation, not only the recent ones.
     gens_expanded: bool,
-    /// Profile: the generation whose details are open.
+    /// Backup & reset: the generation whose details are open.
     gen_open: Option<u32>,
-    /// Profile: the open generation's name, being edited.
+    /// Backup & reset: the open generation's name, being edited.
     gen_name: Entity<TextInput>,
-    /// Profile: a generation's file changes (`None`: loading).
+    /// Backup & reset: a generation's file changes (`None`: loading).
     gen_diff: Option<(u32, Option<GenDiff>)>,
     toasts: Entity<ToastLayer>,
     /// Focus the search field on the first frame (once its width is known:
@@ -844,7 +956,7 @@ impl SettingsWindow {
             }),
             cx.subscribe(&restore_programs, |this, _, ev: &TextInputEvent, cx| {
                 if let TextInputEvent::Submitted(text) = ev {
-                    let programs = shell::parse_programs(text);
+                    let programs = tabs::parse_programs(text);
                     this.edit_host(cx, |h| h.restore.programs = programs);
                 }
             }),
@@ -914,7 +1026,7 @@ impl SettingsWindow {
             recording: None,
             shortcut_note: None,
             plugins: plugins::PluginsPage::default(),
-            diag: diagnostics::DiagPage::default(),
+            diag: troubleshooting::DiagPage::default(),
             path: path::PathPage::new(cx),
             dotfiles: dotfiles::DotfilesPage::new(cx),
             everywhere: everywhere::EverywhereState::new(cx),
@@ -924,6 +1036,7 @@ impl SettingsWindow {
             expansions: expansions::ExpansionsPage::new(cx),
             prompt: prompt::PromptPage::new(cx),
             hosts: hosts::HostsPage::new(cx),
+            sync: sync::SyncPage::default(),
             net,
             shortcuts: shortcuts::ShortcutsPage::new(cx),
             highlight: None,
@@ -948,7 +1061,7 @@ impl SettingsWindow {
                 }));
                 subs.push(cx.observe_global::<crate::command_palette::CommandRegistry>(|this, cx| {
                     let canceled = this.sync_recording(cx);
-                    if this.page == Page::Shortcuts || canceled {
+                    if this.page == Page::Keyboard || canceled {
                         cx.notify();
                     }
                 }));
@@ -1007,7 +1120,7 @@ impl SettingsWindow {
         self.gen_diff = None;
         self.plugins = plugins::PluginsPage::default();
         self.plugins.pending_link = pending_link;
-        self.diag = diagnostics::DiagPage::default();
+        self.diag = troubleshooting::DiagPage::default();
         self.net.reset();
         self.path.reset();
         self.dotfiles.reset();
@@ -1017,15 +1130,15 @@ impl SettingsWindow {
         self.load_host(cx);
         self.load_plugins(false, cx);
         match self.page {
-            Page::Diagnostics => self.load_diagnostics(cx),
+            Page::Troubleshooting => self.load_diagnostics(cx),
             Page::Network => self.load_net(cx),
-            Page::Path => self.load_path_report(cx),
+            Page::Environment => self.load_path_report(cx),
             Page::Dotfiles => self.load_dotfiles(false, cx),
             Page::Shell => {
                 self.load_everywhere(cx);
-                self.load_agent_hooks(cx);
                 self.load_editors(cx);
             }
+            Page::Tabs => self.load_agent_hooks(cx),
             _ => {}
         }
         cx.notify();
@@ -1066,15 +1179,16 @@ impl SettingsWindow {
                     crate::snippets::ensure(link, cx);
                 }
             }
-            Page::Diagnostics => self.load_diagnostics(cx),
-            Page::Path => self.load_path_report(cx),
+            Page::Troubleshooting => self.load_diagnostics(cx),
+            Page::Environment => self.load_path_report(cx),
             Page::Dotfiles => self.load_dotfiles(false, cx),
-            // What the host's .zshenv and agent configs have now (the user may have edited them).
+            // What the host's .zshenv has now (the user may have edited it).
             Page::Shell => {
                 self.load_everywhere(cx);
-                self.load_agent_hooks(cx);
                 self.load_editors(cx);
             }
+            // What the coding agents' configs have now.
+            Page::Tabs => self.load_agent_hooks(cx),
             _ => {}
         }
         cx.notify();

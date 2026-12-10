@@ -77,7 +77,7 @@ impl SettingsWindow {
         if self.leave_unavailable_scope(cx) {
             return;
         }
-        if self.page.is_host() {
+        if self.page.edits_host() {
             self.reload_scope(cx);
         }
     }
@@ -212,17 +212,17 @@ impl SettingsWindow {
             let avail = state.available_shared().into_iter().next()?;
             let signers = avail.signer_names();
             let desc = if signers.is_empty() || signers == avail.label {
-                format!("{} has a shared shell config. Adopt it or keep this computer separate in Hosts.", avail.label)
+                format!("{} has a shared shell config. Adopt it or keep this computer separate in Sync.", avail.label)
             } else {
-                format!("{} follows a shared shell config (from {signers}). Adopt it or keep separate in Hosts.", avail.label)
+                format!("{} follows a shared shell config (from {signers}). Adopt it or keep separate in Sync.", avail.label)
             };
             let review = button_with(
                 "shell-banner-review-shared",
-                Some(Icon::Server),
-                "Review in Hosts",
+                Some(Icon::ArrowLeftRight),
+                "Review in Sync",
                 ButtonKind::Primary,
                 ui,
-                self.act(cx, |v, cx| v.go(Page::Hosts, cx)),
+                self.act(cx, |v, cx| v.go(Page::Sync, cx)),
             );
             return Some(
                 banner(ui, Tone::Accent, format!("Shared shell config available from {}", avail.label), vec![desc])
@@ -242,10 +242,10 @@ impl SettingsWindow {
             let review = button_with(
                 "shell-banner-review-conflicts",
                 Some(Icon::TriangleAlert),
-                "Review in Hosts",
+                "Review in Sync",
                 ButtonKind::Primary,
                 ui,
-                self.act(cx, |v, cx| v.go(Page::Hosts, cx)),
+                self.act(cx, |v, cx| v.go(Page::Sync, cx)),
             );
             return Some(banner(ui, Tone::Warning, title, vec![desc]).items_center().child(review).into_any_element());
         }
@@ -260,7 +260,7 @@ impl SettingsWindow {
         let Some(state) = shared_sync::state(cx) else { return };
         let link_id = self.link_host_id(cx);
         let windows = self.host_is_windows();
-        for e in INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows) && !e.keys.is_empty()) {
+        for e in INDEX.iter().filter(|e| e.page == page && e.host && e.matches_platform(windows) && !e.keys.is_empty()) {
             let machine = e.keys.iter().all(|k| HostSettings::scope(k) == SettingScope::Machine);
             let note = match &scope {
                 Scope::All if machine => Some(ScopeNote {
@@ -360,7 +360,7 @@ impl SettingsWindow {
         if scope == Scope::All && !state.is_local_member() {
             return refuse(
                 self,
-                "This computer no longer follows the shared config, so these changes can't be shared. Discard them, or turn sync back on under Hosts.".into(),
+                "This computer no longer follows the shared config, so these changes can't be shared. Discard them, or turn sync back on in Sync.".into(),
                 cx,
             );
         }
@@ -609,7 +609,7 @@ impl Done {
     }
 }
 
-/// Most lines shown for one host; the rest are on the Hosts page.
+/// Most lines shown for one host; the rest are on the Sync page.
 const PROBLEMS_PER_HOST: usize = 2;
 
 /// The result card for a shared change some hosts couldn't apply: a title
@@ -623,7 +623,7 @@ fn problem_lines(problems: &[HostProblem]) -> Vec<String> {
     for p in problems {
         lines.extend(p.problems.iter().take(PROBLEMS_PER_HOST).map(|l| format!("{}: {l}", p.host)));
         if p.problems.len() > PROBLEMS_PER_HOST {
-            lines.push(format!("{}: {} more under Hosts", p.host, p.problems.len() - PROBLEMS_PER_HOST));
+            lines.push(format!("{}: {} more on the Sync page", p.host, p.problems.len() - PROBLEMS_PER_HOST));
         }
     }
     lines.push("The change stays in the shared config; they try again on their next sync.".into());

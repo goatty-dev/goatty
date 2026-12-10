@@ -1507,7 +1507,7 @@ pub fn path_origin_file(dirs: &Dirs) -> Option<(PathBuf, bool)> {
 }
 
 /// Where a PATH folder imported from the user's shell came from, for the
-/// PATH page: their `.zshrc`, `.bashrc`, or PowerShell profile.
+/// Environment page: their `.zshrc`, `.bashrc`, or PowerShell profile.
 pub fn path_origin(dirs: &Dirs) -> String {
     let file = path_origin_file(dirs).map(|(p, _)| tilde(&p));
     format!("{} (imported)", file.unwrap_or_else(|| "your shell's startup files".into()))

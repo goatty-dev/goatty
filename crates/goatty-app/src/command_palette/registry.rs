@@ -217,8 +217,19 @@ pub fn builtins() -> Vec<Command> {
     };
     vec![
         Command::action("settings.open", "Settings", "Open settings", "open_settings").keywords(&["preferences", "options", "config"]),
-        page("settings.shortcuts", "Keyboard shortcuts", Page::Shortcuts, &["keybindings", "keys", "hotkeys", "bind"]),
-        page("settings.appearance", "Appearance and themes", Page::Appearance, &["theme", "colors", "font", "cursor"]),
+        // The ids stay as they were (the recently-used list keeps them); the titles use the pages' names.
+        page(
+            "settings.shortcuts",
+            "Keyboard: shortcuts and how keys behave",
+            Page::Keyboard,
+            &["keybindings", "keys", "hotkeys", "bind", "shortcuts"],
+        ),
+        page(
+            "settings.appearance",
+            "Appearance: theme, fonts, tabs",
+            Page::Appearance,
+            &["theme", "colors", "font", "cursor", "tab style"],
+        ),
         page("settings.shell", "Shell", Page::Shell, &["zsh", "powershell", "pwsh", "managed", "dotfiles", "profile", "zshrc"]),
         page("settings.prompt", "Prompt", Page::Prompt, &["starship"]),
         page("settings.history", "History", Page::History, &["fzf", "ctrl+r", "fzf-tab", "completion", "atuin"]),
@@ -236,6 +247,12 @@ pub fn builtins() -> Vec<Command> {
         ),
         page("settings.snippets", "Snippets: add and edit snippets", Page::Snippets, &["snippet", "cheatsheet", "template"]),
         page(
+            "settings.commands",
+            "Custom commands: add and edit your commands",
+            Page::Commands,
+            &["custom", "command", "run", "send keys", "lazygit"],
+        ),
+        page(
             "plugins.open",
             "Plugins: browse, install and configure",
             Page::Plugins,
@@ -243,18 +260,30 @@ pub fn builtins() -> Vec<Command> {
         ),
         page(
             "settings.terminal",
-            "Links and pasting",
-            Page::Terminal,
-            &["terminal", "urls", "hyperlinks", "paste", "confirm", "open files", "right click", "mouse", "context menu"],
+            "Mouse & clipboard: copying, pasting, links",
+            Page::Mouse,
+            &["terminal", "urls", "hyperlinks", "paste", "confirm", "open files", "right click", "mouse", "context menu", "selection"],
         ),
         page(
             "settings.workspace",
-            "Workspace: tabs, panes and sessions",
-            Page::Workspace,
-            &["launch", "tab bar", "style", "compact", "vertical", "sidebar", "icons", "split", "dim"],
+            "Tabs & panes: startup, tabs, panes, after a reboot",
+            Page::Tabs,
+            &["workspace", "launch", "split", "dim", "floating", "restore", "reboot", "reopen"],
         ),
-        page("settings.profile", "Profile: export and import", Page::Profile, &["backup", "sync"]),
+        page(
+            "settings.notifications",
+            "Notifications: agents, programs, updates",
+            Page::Notifications,
+            &["notify", "alert", "desktop", "agent", "claude", "codex"],
+        ),
+        page(
+            "settings.profile",
+            "Backup & reset: export, import, earlier versions",
+            Page::Backup,
+            &["profile", "backup", "generations", "rollback"],
+        ),
         page("settings.hosts", "Hosts: add hosts, plain SSH", Page::Hosts, &["ssh", "remote", "servers", "connect"]),
+        page("settings.sync", "Sync: the same shell setup on every machine", Page::Sync, &["shared", "config", "conflicts", "trust"]),
         page(
             "settings.network",
             "Network: your computers over Tailscale, pairing",
@@ -287,7 +316,12 @@ pub fn builtins() -> Vec<Command> {
             "remote",
         ]),
         page("settings.about", "About goatty", Page::About, &["version", "info", "bug report", "license"]),
-        page("shell.diagnostics", "Shell diagnostics", Page::Diagnostics, &["doctor", "status", "startup", "slow", "missing", "tools"]),
+        page(
+            "shell.diagnostics",
+            "Troubleshooting: shell status and problems",
+            Page::Troubleshooting,
+            &["diagnostics", "doctor", "status", "startup", "slow", "missing", "tools", "problems"],
+        ),
         Command::handler("app.welcome", "goatty", "Welcome and setup", crate::welcome::open).keywords(&[
             "first run",
             "onboarding",

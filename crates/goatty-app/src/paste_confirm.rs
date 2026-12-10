@@ -251,7 +251,7 @@ impl Render for PasteConfirm {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().text_xs().text_color(ui.muted).child("Settings → Terminal decides when goatty asks"));
+            .child(div().flex_1().text_xs().text_color(ui.muted).child("Settings → Mouse & clipboard decides when goatty asks"));
         buttons = buttons.child(next_btn(button("paste-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, None))));
         if self.lines > 1 {
             let one = paste::join_lines(&paste::clean(&self.request.text));

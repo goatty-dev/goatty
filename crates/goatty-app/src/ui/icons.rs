@@ -118,6 +118,14 @@ icons! {
     WindowMinimize => "window-minimize.svg",
     WindowRestore => "window-restore.svg",
     WrapText => "wrap-text.svg",
+    Archive => "archive.svg",
+    Braces => "braces.svg",
+    MousePointer => "mouse-pointer.svg",
+    Play => "play.svg",
+    Replace => "replace.svg",
+    Stethoscope => "stethoscope.svg",
+    Tag => "tag.svg",
+    Variable => "variable.svg",
     Zap => "zap.svg",
 }
 

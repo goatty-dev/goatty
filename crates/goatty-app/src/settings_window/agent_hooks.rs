@@ -1,5 +1,5 @@
-//! Coding agents' session hooks on the Shell page (#344, "After a
-//! restart"): one row per agent set up on the host, with what installing
+//! Coding agents' session hooks on Tabs & panes (#344, "After a
+//! reboot"): one row per agent set up on the host, with what installing
 //! changes (the agent's config file) and a button. Only the button writes
 //! the file (`goatty_shell::agent_hooks`, a copy is kept); a hook makes the
 //! tab resume exactly that agent's conversation after a reboot.

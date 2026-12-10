@@ -1,7 +1,8 @@
 //! Problems with the settings, where people look for them (#53, #85):
 //! on the row of the setting (a warning under its description, or "Set by
-//! GOATTY_…" with the control disabled), and all of them on the Profile
-//! page, with a button that copies them as text for a bug report.
+//! GOATTY_…" with the control disabled), and all of them on the
+//! Troubleshooting page, with a button that copies them as text for a bug
+//! report.
 
 use std::collections::HashMap;
 
@@ -85,20 +86,18 @@ impl SettingsWindow {
         self.host.as_ref().map_or_else(Vec::new, |h| h.env_overrides.iter().map(|v| (v.clone(), HostSettings::env_keys(v))).collect())
     }
 
-    fn page_problems(&self, page: Page, cx: &App) -> (Vec<Issue>, Overrides) {
-        if page.is_host() {
-            (self.host_issues(), self.host_overrides())
-        } else {
-            let app = cx.global::<AppSettings>();
-            (app.issues(), app.env_overrides.iter().map(|v| (v.to_string(), ClientSettings::env_keys(v))).collect())
-        }
+    fn client_problems(cx: &App) -> (Vec<Issue>, Overrides) {
+        let app = cx.global::<AppSettings>();
+        (app.issues(), app.env_overrides.iter().map(|v| (v.to_string(), ClientSettings::env_keys(v))).collect())
     }
 
-    /// What each row of the current page should say, by label.
+    /// What each row of the current page should say, by label. A page can
+    /// hold both kinds of rows (a host section on a page for this computer).
     pub(super) fn row_notes(&self, cx: &Context<'_, Self>) -> HashMap<SharedString, RowNote> {
-        let (issues, overrides) = self.page_problems(self.page, cx);
-        let mut out = notes(self.page, &issues, &overrides, self.host_is_windows());
-        if self.page.is_host() {
+        let client = Self::client_problems(cx);
+        let host = if self.page.edits_host() { (self.host_issues(), self.host_overrides()) } else { Default::default() };
+        let mut out = notes(self.page, (&client.0, &client.1), (&host.0, &host.1), self.host_is_windows());
+        if self.page.edits_host() {
             self.scope_notes(self.page, &mut out, cx);
         }
         out
@@ -109,7 +108,7 @@ impl SettingsWindow {
     pub(super) fn unshown_host_problems(&self, page: Page) -> (Vec<String>, Vec<String>) {
         let windows = self.host_is_windows();
         let keys: Vec<&str> =
-            INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows)).flat_map(|e| e.keys.iter().copied()).collect();
+            INDEX.iter().filter(|e| e.page == page && e.host && e.matches_platform(windows)).flat_map(|e| e.keys.iter().copied()).collect();
         let issues = self.host_issues().into_iter().filter(|i| !keys.iter().any(|k| i.concerns(k))).map(|i| i.to_string()).collect();
         let vars =
             self.host_overrides().into_iter().filter(|(_, replaced)| !replaced.iter().any(|k| keys.contains(k))).map(|(v, _)| v).collect();
@@ -134,13 +133,24 @@ impl SettingsWindow {
         text
     }
 
-    /// Profile: each problem with the setting it's about and a way there.
-    /// `None` when there are none.
-    pub(super) fn problems_section(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    /// How many settings couldn't be used, this computer's and the host's.
+    pub(super) fn problem_count(&self, cx: &App) -> usize {
+        cx.global::<AppSettings>().issues().len() + self.host_issues().len()
+    }
+
+    /// Troubleshooting: each problem with the setting it's about and a way
+    /// there, or a line saying there are none.
+    pub(super) fn problems_section(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let client = cx.global::<AppSettings>().issues();
         let host = self.host_issues();
         if client.is_empty() && host.is_empty() {
-            return None;
+            return section(ui, "Settings files")
+                .child(
+                    row(ui, "Every setting was read as written")
+                        .icon(Icon::CircleCheck)
+                        .desc(format!("No problems in this computer's settings or in the shell settings on {}", self.host_label())),
+                )
+                .into_any_element();
         }
         let label = self.host_label();
         let local = self.link.as_ref().is_some_and(|l| l.is_local());
@@ -184,27 +194,31 @@ impl SettingsWindow {
                     "Review & install",
                     ButtonKind::Ghost,
                     ui,
-                    self.act(cx, move |v, cx| v.review_plugin_from(pid.clone(), Page::Profile, cx)),
+                    self.act(cx, move |v, cx| v.review_plugin_from(pid.clone(), Page::Troubleshooting, cx)),
                 ));
             }
             rows.push(r);
         }
         let n = rows.len();
-        Some(
-            section(ui, if n == 1 { "1 problem".to_string() } else { format!("{n} problems") })
-                .desc("goatty couldn't use these settings as written")
-                .action(self.copy_button(ui, "problems-copy", "Copy all", self.problems_report(cx), cx))
-                .children(rows)
-                .into_any_element(),
-        )
+        section(ui, "Settings files")
+            .desc(if n == 1 {
+                "goatty couldn't use 1 setting as written".to_string()
+            } else {
+                format!("goatty couldn't use {n} settings as written")
+            })
+            .action(self.copy_button(ui, "problems-copy", "Copy all", self.problems_report(cx), cx))
+            .children(rows)
+            .into_any_element()
     }
 }
 
 /// The notes for `page`'s rows: problems with the settings a row edits,
-/// and the variable overriding them.
-fn notes(page: Page, issues: &[Issue], overrides: &Overrides, windows: bool) -> HashMap<SharedString, RowNote> {
+/// and the variable overriding them, from this computer's settings or the
+/// host's (by the row).
+fn notes(page: Page, client: (&[Issue], &Overrides), host: (&[Issue], &Overrides), windows: bool) -> HashMap<SharedString, RowNote> {
     let mut out = HashMap::new();
     for e in INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows) && !e.keys.is_empty()) {
+        let (issues, overrides) = if e.host { host } else { client };
         let problems: Vec<SharedString> = issues
             .iter()
             .filter(|i| e.keys.iter().any(|k| i.concerns(k)))
@@ -242,25 +256,37 @@ mod tests {
             Issue::new("tabs.style", "unknown variant"),
         ];
         let overrides: Overrides = vec![("GOATTY_THEME".into(), ClientSettings::env_keys("GOATTY_THEME"))];
-        let n = notes(Page::Appearance, &issues, &overrides, false);
+        let none: Overrides = Vec::new();
+        let n = notes(Page::Appearance, (&issues, &overrides), (&[], &none), false);
         assert_eq!(n["Size"].problems, [SharedString::from("400 is outside 6–48; using 48")]);
         assert_eq!(n["Padding"].problems, [SharedString::from("terminal.padding.top: 99 is outside 0–48; using 48")]);
         assert_eq!(n["Follow the system"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_THEME"));
-        assert!(!n.contains_key("Style"), "tabs.style is on the Workspace page");
-        assert_eq!(n.len(), 3);
-        assert!(notes(Page::Workspace, &issues, &overrides, false).contains_key("Style"));
+        assert_eq!(n["Style"].problems, [SharedString::from("unknown variant")], "tabs.style is on Appearance");
+        assert_eq!(n.len(), 4);
+        assert!(!notes(Page::Tabs, (&issues, &overrides), (&[], &none), false).contains_key("Style"));
 
         let host: Overrides = vec![
             ("GOATTY_SHELL".into(), HostSettings::env_keys("GOATTY_SHELL")),
             ("GOATTY_SHELL_MANAGED".into(), HostSettings::env_keys("GOATTY_SHELL_MANAGED")),
         ];
-        let unix = notes(Page::Shell, &[Issue::new("shell.program", "\"fish\" isn't installed")], &host, false);
+        let unix = notes(Page::Shell, (&[], &none), (&[Issue::new("shell.program", "\"fish\" isn't installed")], &host), false);
         assert_eq!(unix["Shell"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_SHELL"));
         assert_eq!(unix["Shell"].problems.len(), 1);
         assert!(unix.contains_key("goatty's managed zsh"));
         assert!(!unix.contains_key("goatty's managed PowerShell"));
 
-        let win = notes(Page::Shell, &[], &host, true);
+        let win = notes(Page::Shell, (&[], &none), (&[], &host), true);
+        assert!(win.contains_key("goatty's managed PowerShell"));
+
+        // A host section on a page for this computer: its rows take the host's problems.
+        let tabs = notes(
+            Page::Tabs,
+            (&[Issue::new("panes.dim_inactive", "2 is outside 0–0.9")], &none),
+            (&[Issue::new("restore.sessions", "not a boolean")], &none),
+            false,
+        );
+        assert_eq!(tabs["Reopen tabs"].problems, [SharedString::from("not a boolean")]);
+        assert_eq!(tabs["Fade inactive panes"].problems.len(), 1);
         assert!(win.contains_key("goatty's managed PowerShell"));
         assert!(!win.contains_key("goatty's managed zsh"));
     }

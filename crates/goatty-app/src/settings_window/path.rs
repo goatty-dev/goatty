@@ -1,4 +1,4 @@
-//! The PATH page (#90, #385): the folders goatty adds to PATH on the
+//! The Environment page (#90, #385): the folders goatty adds to PATH on the
 //! connected host (`shell.path`, edited in the host draft like every host
 //! setting), with what became of each one, and the whole PATH a new shell
 //! gets, each folder with where it came from. Editable entries — Windows User
@@ -374,7 +374,7 @@ impl SettingsWindow {
     pub(super) fn path_host_changed(&mut self, cx: &mut Context<'_, Self>) {
         let generation = self.host.as_ref().and_then(|h| h.generation);
         if self.path.report.is_some() && self.path.generation != generation {
-            if self.page == Page::Path {
+            if self.page == Page::Environment {
                 self.load_path_report(cx);
             } else {
                 self.path.invalidate_report();

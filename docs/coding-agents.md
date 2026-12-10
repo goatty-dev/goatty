@@ -80,7 +80,7 @@ Checked against the binaries on a development machine (Nov 2026: Claude Code 2.1
 
 ## Notifications
 
-`notifications.in_app` and `notifications.system` (Settings → Workspace → Notifications) each pick never, when not looking (the pane isn't on screen: another tab, or goatty isn't focused; the default in goatty), when goatty isn't focused (the default on the desktop), or always. `agent_waiting`, `agent_done` and `programs` pick the events.
+`notifications.in_app` and `notifications.system` (Settings → Notifications) each pick never, when not looking (the pane isn't on screen: another tab, or goatty isn't focused; the default in goatty), when goatty isn't focused (the default on the desktop), or always. `agent_waiting`, `agent_done` and `programs` pick the events.
 
 - A pane notifies on *news*: a report that makes the record deserving the most attention blocked, done or failed when it wasn't that already (another record, state or kind). `goatty-term` decides per report, in stream order, and sends the record with `UiEvent::Status`, so a quick `working` → `done` between two frames still counts. Lifecycle cleanups and snapshot replays are never news, so repeated identical reports and reattaching stay quiet. A pane's agent news is told before its program's own notifications from the same read, so the echo rule below sees them in order.
 - One toast per pane (keyed): blocked stays until dealt with; it goes when the agent moves on (back to work, cleared) or the user looks at the pane. "Show" brings the pane forward.

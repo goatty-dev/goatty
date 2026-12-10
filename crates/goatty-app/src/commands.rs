@@ -986,7 +986,7 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
             println!("  needs review: {}: {}", r.id, sanitize_terminal(&r.reason));
         }
         if st.conflicts > 0 {
-            println!("  {} unresolved setting conflict(s) (review under Settings → Hosts)", st.conflicts);
+            println!("  {} unresolved setting conflict(s) (review under Settings → Sync)", st.conflicts);
         }
         if i == 0 && local_member_now {
             for u in &st.untrusted {

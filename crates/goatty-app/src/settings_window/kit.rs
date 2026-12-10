@@ -42,6 +42,8 @@ pub struct Section {
     title: Option<SharedString>,
     desc: Option<SharedString>,
     action: Option<AnyElement>,
+    /// Where a host section applies, next to its title.
+    host: Option<AnyElement>,
     rows: Vec<AnyElement>,
     footer: Option<SharedString>,
     /// Children go straight under the heading, without a card.
@@ -49,12 +51,12 @@ pub struct Section {
 }
 
 pub fn section(ui: Ui, title: impl Into<SharedString>) -> Section {
-    Section { ui, title: Some(title.into()), desc: None, action: None, rows: Vec::new(), footer: None, plain: false }
+    Section { ui, title: Some(title.into()), desc: None, action: None, host: None, rows: Vec::new(), footer: None, plain: false }
 }
 
 /// A card of rows without a heading.
 pub fn group(ui: Ui) -> Section {
-    Section { ui, title: None, desc: None, action: None, rows: Vec::new(), footer: None, plain: false }
+    Section { ui, title: None, desc: None, action: None, host: None, rows: Vec::new(), footer: None, plain: false }
 }
 
 impl Section {
@@ -66,6 +68,14 @@ impl Section {
     /// A control on the heading's right (a small button, a filter).
     pub fn action(mut self, a: impl IntoElement) -> Self {
         self.action = Some(a.into_any_element());
+        self
+    }
+
+    /// Make this a host section on a page for this computer: its rows edit
+    /// host settings, and `chip` (from `SettingsWindow::host_chip`, the
+    /// same text as a host page's header) says where, next to the title.
+    pub fn host(mut self, chip: impl IntoElement) -> Self {
+        self.host = Some(chip.into_any_element());
         self
     }
 
@@ -115,7 +125,13 @@ impl RenderOnce for Section {
                         .gap(px(2.))
                         .min_w_0()
                         .when_some(self.title, |d, t| {
-                            d.child(div().text_size(px(text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(t))
+                            let title = div().text_size(px(text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(t);
+                            match self.host {
+                                Some(chip) => {
+                                    d.child(div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.)).child(title).child(chip))
+                                }
+                                None => d.child(title),
+                            }
                         })
                         .when_some(self.desc, |d, t| d.child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(t))),
                 )

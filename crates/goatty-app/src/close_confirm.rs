@@ -222,7 +222,7 @@ impl Render for CloseConfirm {
                     .items_center()
                     .gap_2()
                     .child(self.stops.wrap(0, toggle("close-dont-ask", self.dont_ask, ui, flip).aria_label("Don't ask again"), ui, ui.bg))
-                    .child(div().text_xs().text_color(ui.muted).child("Don't ask again (Settings → Workspace)")),
+                    .child(div().text_xs().text_color(ui.muted).child("Don't ask again (Settings → Tabs & panes)")),
             )
             .child(
                 div()
