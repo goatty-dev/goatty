@@ -265,11 +265,9 @@ impl Workspace {
                         .justify_center()
                         .rounded(px(radius::of(radius::CONTROL)))
                         .hover(|s| s.bg(c.hover))
-                        .tooltip(tooltip("New tab on another host, detached tabs, new window"))
                         .child(Icon::ChevronDown.svg().size(px(12.)).text_color(c.ui.muted))
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::on_new_tab_right_click)),
                 )
-                .tooltip(tooltip("New tab (right-click for more)"))
                 .on_click(dispatch(NewTab))
                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(Self::on_new_tab_right_click));
             let footer = div()

@@ -308,7 +308,6 @@ impl Workspace {
             .cursor_pointer()
             .text_color(c.ui.muted)
             .hover(|s| s.bg(c.hover).text_color(c.ui.text))
-            .tooltip(tooltip("New tab (right-click for more)"))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(NewTab), cx))
             .on_mouse_down(
                 MouseButton::Right,
@@ -331,7 +330,6 @@ impl Workspace {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
-            .tooltip(tooltip("New tab on another host, detached tabs, new window"))
             .child(Icon::ChevronDown.svg().size(px(if modern { 12. } else { 11. })).text_color(c.ui.muted))
             .on_mouse_down(
                 MouseButton::Left,
