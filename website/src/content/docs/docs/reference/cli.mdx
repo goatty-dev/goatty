@@ -5,7 +5,7 @@ description: Every goatty and goattyd command, grouped by what you want to do.
 
 Two binaries ship with goatty:
 
-- **`goatty`** — the desktop app plus client-side commands (`settings`, `theme`, `net`, `sync`, `open`, `icat`).
+- **`goatty`** — the desktop app plus client-side commands (`settings`, `theme`, `net`, `sync`, `open`, `icat`, `update`).
 - **`goattyd`** — the background daemon on each host, handy locally and over SSH.
 
 Run either with `--help` for full flags. goatty's managed shell includes completions for both, and `goatty completions <shell>` / `goattyd completions <shell>` print scripts for zsh, bash, fish, elvish, and PowerShell.
@@ -24,6 +24,15 @@ goatty --ssh myserver --plain                      # plain ssh inside a local se
 goatty --ssh myserver --remote-daemon PATH         # custom goattyd path on the remote
 goatty --tailnet myserver                          # connect to a paired Tailscale host
 goatty --via 'docker exec -i box goattyd proxy'    # any stdio command running goattyd proxy
+goatty --wsl Ubuntu                                # Windows: goattyd inside a WSL distribution
+```
+
+## Updates
+
+```bash
+goatty update                                      # install the latest release now
+goatty update --check                              # only check, install nothing
+goatty update --yes                                # Windows: don't ask before the installer ends sessions
 ```
 
 ## Images & deep links
@@ -89,6 +98,7 @@ goattyd settings set KEY VALUE [--shared | --host]
 goattyd settings unset KEY [--shared | --host]
 
 goattyd alias list | add NAME CMD… | edit NAME | rm NAME… | enable | disable
+goattyd alias add --suffix md bat                  # suffix alias: typing README.md runs `bat README.md`
 goattyd expansion list | add SAY TO [--command|--anywhere] | rm ID… | enable | disable
 goattyd snippet list | show ID | add TITLE LINE | rm ID… | export [FILE] | import FILE
 ```
