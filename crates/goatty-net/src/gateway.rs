@@ -600,7 +600,7 @@ impl Gateway {
             let mut p = self.pairing.lock();
             if !p.is_open() {
                 drop(p);
-                let reason = format!("pairing isn't open on {}: choose \"Pair a new device\" there first", self.info.name);
+                let reason = format!("pairing isn't open on {}: choose \"Show pairing code\" there first", self.info.name);
                 refuse(stream, Refusal::PairingClosed, &reason)?;
                 return Ok(());
             }

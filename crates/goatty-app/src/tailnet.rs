@@ -336,7 +336,7 @@ pub fn pair_address(cx: &mut App, target: String) {
             Err(e) => {
                 let t = match GatewayError::refusal(&e) {
                     Some(Refusal::PairingClosed) => Toast::warning(format!("{target} isn't ready to pair")).body(format!(
-                        "On {target}, run `goattyd net pair` (or open Settings → Network → Pair a new device), then try again."
+                        "On {target}, run `goattyd net pair` (or open Settings → Network → Show pairing code there), then try again."
                     )),
                     _ => Toast::error(format!("Couldn't pair with {target}")).body(format!("{e:#}")),
                 };
@@ -555,7 +555,7 @@ pub fn pair(cx: &mut App, found: Found) {
             Err(e) => {
                 let t = match GatewayError::refusal(&e) {
                     Some(Refusal::PairingClosed) => Toast::warning(format!("{name} isn't ready to pair")).body(format!(
-                        "On {name}, run `goattyd net pair` (or open Settings → Network → Pair a new device), then try again."
+                        "On {name}, run `goattyd net pair` (or open Settings → Network → Show pairing code there), then try again."
                     )),
                     _ => Toast::error(format!("Couldn't pair with {name}")).body(format!("{e:#}")),
                 };
@@ -711,9 +711,8 @@ pub fn forget(cx: &mut App, dns: &str) {
         Ok(_) => {
             toast::show(
                 cx,
-                Toast::success(format!("Forgot {name}")).body(format!(
-                    "This computer won't connect to it any more. To revoke this computer there too: Settings → Network on {name}."
-                )),
+                Toast::success(format!("Unpaired {name}"))
+                    .body(format!("This computer can't open {name} any more. Pair again to undo it.")),
             );
             refresh_now(cx);
         }

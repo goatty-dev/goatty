@@ -213,32 +213,23 @@ pub const INDEX: &[Entry] = &[
         "sync copy mirror plugins aliases prompt remote same everywhere follow member override trust device",
     ),
     e(Page::Hosts, "From ~/.ssh/config", "List these hosts too", "ssh config discover").keys(&["ssh.discover"]),
-    e(Page::Network, "Tailscale", "Tailscale", "tailscale tailnet status installed connected logged in sign in"),
-    e(Page::Network, "Your computers", "Your computers", "tailscale tailnet connect paired hosts peers forget remote without ssh"),
     e(
         Page::Network,
-        "Add a computer",
-        "Pair with a code or Tailscale name",
-        "tailscale tailnet pair pairing code token goatty-pair host ip port add headless vps server goattyd net pair",
+        "Connect your computers",
+        "Connect your computers",
+        "pair pairing add a computer show pairing code tailscale tailnet ssh headless vps server goattyd net pair token without ssh",
     ),
-    e(Page::Network, "Add a computer", "Pair a server over SSH", "tailscale tailnet pair ssh server vps one click"),
     e(
         Page::Network,
-        "Share this computer",
-        "Allow connections over Tailscale",
-        "tailscale tailnet serve share available remote reach without ssh",
+        "Your computers",
+        "Your computers",
+        "connect open paired hosts devices unpair revoke remove forget peers tailscale tailnet",
     ),
-    e(Page::Network, "Share this computer", "Pair a new device", "pair pairing code allow tailscale tailnet trust"),
-    e(Page::Network, "Share this computer", "Port", "tailscale tailnet serve port"),
-    e(
-        Page::Network,
-        "Devices allowed on this computer",
-        "Devices allowed on this computer",
-        "paired devices revoke remove trust tailscale tailnet",
-    ),
-    e(Page::Network, "Discovery", "Find computers on your tailnet", "tailscale tailnet discover peers switcher")
+    e(Page::Network, "Advanced", "Let paired computers open this one", "tailscale tailnet serve share available allow connections"),
+    e(Page::Network, "Advanced", "Port", "tailscale tailnet serve port"),
+    e(Page::Network, "Advanced", "Find computers on your Tailscale network", "tailscale tailnet discover peers switcher")
         .keys(&["tailnet.discover"]),
-    e(Page::Network, "Discovery", "Include tagged and shared computers", "tailscale tailnet tagged shared devices vps server other users")
+    e(Page::Network, "Advanced", "Include tagged and shared devices", "tailscale tailnet tagged shared devices vps server other users")
         .keys(&["tailnet.all_devices"]),
     e(Page::Plugins, "Updates", "Tell me about plugin updates", "plugin update notify notification new version")
         .keys(&["plugins.notify_updates"]),
