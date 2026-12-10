@@ -33,6 +33,10 @@ copy -p notes.txt   # Linux primary selection
 
 Programs like vim and tmux can also copy via OSC 52. goatty shows a toast when one does, and **never** lets programs read your clipboard ([When a program copies](goatty://settings/terminal?setting=clipboard.programs)).
 
+### Drop files into the terminal
+
+Drag files or folders from your file manager onto a pane and goatty types their paths at the cursor, quoted correctly for that shell (zsh, PowerShell, or Command Prompt). In a WSL tab, Windows paths turn into `/mnt/c/…` paths automatically.
+
 ## Images & `icat`
 
 goatty displays images right inside the terminal — supporting **Kitty graphics** (including Unicode placeholders, so `yazi` previews work out of the box), **Sixel**, and **iTerm2** inline images on Linux, macOS, and Windows. Images work over SSH and survive reattaching.
@@ -54,8 +58,9 @@ Supports PNG, JPEG, GIF (first frame), WebP, BMP, TIFF, ICO, and PNM, with autom
 - Switch to plain click under [Open links](goatty://settings/terminal?setting=links.open_on).
 - Pick your editor with [Open files with](goatty://settings/terminal?setting=links.file_opener), e.g. `code --goto {path}:{line}:{column}`.
 - Files on a [remote host](/docs/using/remote-hosts) open as a read-only local copy by default, or in your remote editor via [Remote files](goatty://settings/terminal?setting=links.remote_files).
+- Right-click a pane and choose **Open this folder in the file manager** to jump to the folder you're working in (local and WSL tabs).
 
-## Search & command navigation
+## Search, navigate & clear
 
 | Linux & Windows | macOS | Does |
 | --- | --- | --- |
@@ -63,6 +68,8 @@ Supports PNG, JPEG, GIF (first frame), WebP, BMP, TIFF, ICO, and PNM, with autom
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | View the last command's output |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>Cmd</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | Jump to the previous / next command |
 | <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Scroll by one screen |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>K</kbd> | Clear the screen and scrollback, keeping what you've typed |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | Clear everything, including the typed command |
 
 Jumping between commands and viewing the last output rely on [shell integration](goatty://settings/shell?setting=shell.zsh.integration), on by default in the [managed shell](/docs/using/managed-zsh).
 

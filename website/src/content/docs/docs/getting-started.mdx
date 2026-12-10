@@ -14,6 +14,12 @@ goatty is a fast GPU terminal for **Linux, macOS, and Windows**. It ships with a
 
 Every [GitHub release](https://github.com/goatty-dev/goatty/releases) also lists exact install commands and checksums.
 
+### Staying up to date
+
+goatty updates itself. It checks for new releases in the background, installs them without interrupting your shells, and offers **Restart** when it suits you. On Windows it asks first, since the installer stops running sessions. If a package manager installed goatty (AUR, apt, dnf, Homebrew), goatty tells you about the update and lets it do the installing.
+
+Choose between installing automatically, just notifying you, or off under [Settings → About](goatty://settings/about?setting=updates.mode) — that's also where you can opt into release candidates. To update right now, run `goatty update`.
+
 ## First launch
 
 <Steps>

@@ -15,7 +15,9 @@ goattyd
 
 ## Tabs
 
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> (<kbd>Cmd</kbd>+<kbd>T</kbd> on macOS) opens a tab in the current directory. Right-click **+** for another host, detached tabs, or a new window. Right-click any tab to rename, duplicate, detach, or close it.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> (<kbd>Cmd</kbd>+<kbd>T</kbd> on macOS) opens a tab in the current directory. Right-click **+** for another host, detached tabs, or a new window (on Windows it also lists your [WSL distributions](/docs/using/remote-hosts#wsl-distributions-windows), Command Prompt, and Windows PowerShell). Right-click any tab to rename, duplicate, detach, or close it.
+
+**Drag tabs between windows:** drop a tab onto another goatty window to move it there, or drop it anywhere outside goatty to give it a window of its own (also **Move to new window** in the tab's right-click menu). The shells inside keep running — nothing restarts or reconnects.
 
 | Linux & Windows | macOS | Does |
 | --- | --- | --- |
@@ -42,7 +44,7 @@ Pick your tab bar under [Workspace → Style](goatty://settings/workspace?settin
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> | Split down |
 | <kbd>Alt</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>←↑↓→</kbd> | Focus pane |
 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>←↑↓→</kbd> | Resize pane |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Zoom pane, and back |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Zoom pane, and back |
 
 New panes open in the focused pane's folder on the same host. The palette also has split left/up, swap, rotate, equalize, move pane to another tab, and merge tab. Dim unfocused splits with [Fade inactive panes](goatty://settings/workspace?setting=panes.dim_inactive).
 

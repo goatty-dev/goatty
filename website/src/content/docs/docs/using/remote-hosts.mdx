@@ -25,34 +25,45 @@ Manage saved hosts under [Settings → Hosts](goatty://settings/hosts):
 ### Plain SSH & custom transports (`--via`)
 
 - **Plain SSH:** don't want `goattyd` on a server? Pick **Plain SSH** (or `goatty --ssh host --plain`). Runs standard `ssh` in a local session — survives window closes, not network drops, and uses the server's own shell.
-- **Containers, WSL & custom transports:** anything that runs `goattyd proxy` over stdio works:
+- **Containers & custom transports:** anything that runs `goattyd proxy` over stdio works:
 
 ```bash
 goatty --via 'docker exec -i devbox goattyd proxy'
-goatty --via 'wsl.exe -d Ubuntu -- goattyd proxy'     # Windows → WSL
 ```
+
+## WSL distributions (Windows)
+
+On Windows, every WSL distribution is a host of its own. Pick one from the new-tab menu beside **+** or from the command palette — or run `goatty --wsl Ubuntu`.
+
+The first time, goatty asks before installing `goattyd` inside the distribution. After that, WSL tabs work like any other host: they get goatty's [managed shell](/docs/using/managed-zsh) and keep running when you close the window (goatty keeps the distribution awake while it has sessions). Prefer not to install anything? **Plain WSL** opens the distribution without it, just like Plain SSH.
+
+The same menu also opens **Command Prompt** and **Windows PowerShell** tabs, the way Windows Terminal does.
 
 ## Connect over Tailscale
 
 Pair two machines on your tailnet without SSH. goatty uses your existing Tailscale installation — it never installs Tailscale, logs in, runs `sudo`, or opens its own network port.
 
+Pairing takes two steps, and [Settings → Network](goatty://settings/network) walks you through them (including a short checklist if Tailscale isn't set up yet):
+
 <Tabs>
   <TabItem label="Two computers with screens" icon="laptop">
     <Steps>
-    1. On the host you want to reach, enable [Settings → Network → Make this computer available](goatty://settings/network) and click **Allow a new device** (5-minute window).
-    2. On your other machine, press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>), pick the host, and confirm the matching 6-digit code.
+    1. On the computer you want to open, go to [Settings → Network](goatty://settings/network) and click **Show pairing code**.
+    2. On the computer you're using, click **Add a computer** on the same page and paste the code. That's it — the first computer updates by itself.
     </Steps>
+
+    Both computers already showing up in each other's list? Click **Pair** next to the name instead and confirm that both screens show the same 6-digit code.
   </TabItem>
 
   <TabItem label="Headless server / VPS" icon="seti:shell">
     <Steps>
-    1. On the server, run `goattyd net enable` then `goattyd net pair` to print a one-time pairing code.
-    2. On your computer, paste the code into [Settings → Network](goatty://settings/network) or run `goatty net pair <code>`.
+    1. On the server, run `goattyd net pair` to print a one-time pairing code.
+    2. On your computer, paste it under [Settings → Network → Add a computer](goatty://settings/network) or run `goatty net pair <code>`.
     </Steps>
   </TabItem>
 
   <TabItem label="Already reachable over SSH" icon="rocket">
-    Set up Tailscale Serve and pair in one command (or click **Pair over Tailscale** on [Settings → Network](goatty://settings/network)):
+    No code needed: goatty sets up Tailscale Serve and pairs over your SSH connection. While a window shows that host, click **Open HOST without SSH → Pair** on [Settings → Network](goatty://settings/network) — or run:
 
     ```bash
     goatty net pair --ssh myserver
@@ -60,7 +71,9 @@ Pair two machines on your tailnet without SSH. goatty uses your existing Tailsca
   </TabItem>
 </Tabs>
 
-Once paired, connect from the host switcher or `goatty --tailnet myserver`. Manage paired devices under [Settings → Network](goatty://settings/network) (`goatty net list` / `goattyd net status`).
+Once paired, connect from the host switcher or `goatty --tailnet myserver`.
+
+**Your computers** on [Settings → Network](goatty://settings/network) lists every computer you're connected with in one place. Pairing works one way — the computer where you paste the code can open the other — so each entry says which way it works (*You can open it from here*, *It can open this computer*, or *Paired both ways*), and one **Unpair** click removes both directions. Sharing, the port, and discovery live under **Advanced** (`goatty net list` / `goattyd net status` on the command line).
 
 <Aside type="note" title="If Tailscale asks for operator permission">
   Sharing a machine adds one `tailscale serve` route. If Tailscale doesn't allow your user to manage routes yet, goatty shows the exact command to run once (on Linux: `sudo tailscale set --operator=$USER`) without running it itself.

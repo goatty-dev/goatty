@@ -32,6 +32,8 @@ Every shortcut can be rebound on [Settings → Shortcuts](goatty://settings/shor
 | View last command's output | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> |
 | Previous / next command | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>Cmd</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> |
 | Scroll back / forward one screen | <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> |
+| Clear screen & scrollback (keep typed command) | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>K</kbd> |
+| Clear everything, including typed command | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> |
 | Bigger / smaller / reset text size | <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | <kbd>Cmd</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> |
 
 ## Tabs & windows
@@ -57,7 +59,7 @@ Every shortcut can be rebound on [Settings → Shortcuts](goatty://settings/shor
 | Split down | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> |
 | Focus pane | <kbd>Alt</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>←↑↓→</kbd> |
 | Resize pane | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>←↑↓→</kbd> |
-| Zoom pane, and back | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> |
+| Zoom pane, and back | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> |
 | Toggle floating panes (open, focus, hide) | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>F</kbd> |
 | New floating pane | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
 
@@ -81,8 +83,9 @@ Every shortcut can be rebound on [Settings → Shortcuts](goatty://settings/shor
 
 Bind any of these on [Settings → Shortcuts](goatty://settings/shortcuts) if you use them often:
 
-- **Tabs & hosts:** detach pane/tab/other tabs/host, rename or duplicate tab, toggle vertical tabs, switch between host groups.
+- **Tabs & hosts:** detach pane/tab/other tabs/host, rename or duplicate tab, move tab to a new window, toggle vertical tabs, switch between host groups.
 - **Panes:** split left or up, swap, rotate, equalize, move pane to a new or existing tab, merge tab, float/dock pane, minimize floating pane, take session size.
 - **Workspaces:** new, rename, or close workspace.
 - **Command line:** toggle `sudo`, copy/clear/save prompt line, open prompt in `$EDITOR`.
+- **Files:** open the pane's folder in your file manager.
 - **Notifications & custom commands:** dismiss or act on notifications, plus [your own custom commands](goatty://settings/shortcuts?setting=commands.custom) and plugin commands.

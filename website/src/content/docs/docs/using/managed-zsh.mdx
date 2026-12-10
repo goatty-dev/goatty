@@ -3,7 +3,7 @@ title: Managed shell
 description: The ready-to-use shell goatty sets up on Linux, macOS (zsh), and Windows (PowerShell) with suggestions, highlighting, fzf, Starship, copy, and icat.
 ---
 
-import { Aside, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
+import { Aside, Badge, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
 
 Every goatty pane starts a preconfigured shell: **zsh** on Linux and macOS, and **PowerShell** on Windows (PowerShell 7 if installed, otherwise Windows PowerShell 5.1). Your own dotfiles stay untouched.
 
@@ -22,6 +22,14 @@ Every goatty pane starts a preconfigured shell: **zsh** on Linux and macOS, and 
 Each shell tool is a built-in [plugin](/docs/customize/plugins) you can tweak or turn off under [Settings → Plugins](goatty://settings/plugins). Missing tools download into goatty's own folder without `sudo`.
 
 Shell integration (`OSC 133` / `OSC 7`) tells goatty where each prompt starts and which folder you're in — powering prompt jumping, the output viewer, new tabs opening in the same folder, and [reboot recovery](/docs/using/sessions#how-reboot-recovery-works).
+
+## Typing helpers
+
+- **Undo & redo:** <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes your last edit at the prompt and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redoes it. While a program runs, <kbd>Ctrl</kbd>+<kbd>Z</kbd> still suspends it as usual — and on an empty prompt it brings the suspended program back (`fg`).
+- **Typo fixes** <Badge text="Opt-in" variant="tip" />: turn on [Suggest a fix for mistyped commands](goatty://settings/shell?setting=shell.correct_commands) and a typo like `gti status` asks *goatty: did you mean git?* before running.
+- **Open files by typing their name:** with a suffix alias, typing just `README.md` runs the command you set for `.md` files — say, `bat`. Add them in their own section on [Settings → Aliases](goatty://settings/aliases), or with `goattyd alias add --suffix md bat`. Plugins can bring some too.
+- **Your editor:** pick [Editor](goatty://settings/shell?setting=shell.editor) from the editors installed on the host (or type a command like `code --wait`). goatty sets `EDITOR` and `VISUAL`, so `git commit`, `crontab -e`, and editing the current command in your editor all use it.
+- **PowerShell like zsh:** <kbd>Ctrl</kbd>+<kbd>D</kbd> on an empty line exits, and history can be shared live between tabs too.
 
 ## Your existing setup
 
@@ -46,11 +54,11 @@ Shell *functions* and hooks (`nvm`, `conda activate`, `direnv`) aren't imported 
 
 Optional and off by default (zsh on Linux & macOS). Enable **Use goatty's shell in every terminal** on [Settings → Shell](goatty://settings/shell) (or run `goattyd shell everywhere on`) to get goatty's managed zsh inside VS Code, other terminals, tmux, and SSH logins too.
 
-It adds **one guarded line to `~/.zshenv`** (showing the exact change first, with a backup) and removes it cleanly when switched off. Prompt icons fall back automatically in terminals without a Nerd Font ([Icons in other terminals](goatty://settings/prompt?setting=prompt.icons_elsewhere)).
+It adds **one guarded line to `~/.zshenv`** (showing the exact change first, with a backup) and removes it cleanly when switched off. If something would keep other terminals from picking it up — say, your login shell is bash, not zsh — goatty tells you right under the switch and shows the command that fixes it (it never runs it for you). Prompt icons fall back automatically in terminals without a Nerd Font ([Icons in other terminals](goatty://settings/prompt?setting=prompt.icons_elsewhere)).
 
 ## Prompt, history & editable PATH
 
-- [**Prompt**](goatty://settings/prompt) — live preview with styles (`rich`, `lean`, `classic`, `rainbow`), symbol sets, one- or two-line layout, and per-module toggles. Prefer your own Starship file? Enable [Use my own starship.toml](goatty://settings/prompt?setting=plugins.starship.settings.prefer_user_config).
+- [**Prompt**](goatty://settings/prompt) — start from a **Look** preset (Goatty, Pills, Slanted, Bar, Pure, Minimal, …) and a **Content** preset (what shows, and on which side), then fine-tune with a live preview: styles, symbol sets, one- or two-line layout, per-module toggles, and **Arrange modules** to change their order. Colors follow your theme automatically, with a contrast check for hard-to-read segments. Prefer your own Starship file? Enable [Use my own starship.toml](goatty://settings/prompt?setting=plugins.starship.settings.prefer_user_config).
 - [**History**](goatty://settings/history) — size ([100,000 by default](goatty://settings/history?setting=history.size)), duplicate skipping, ignoring space-prefixed commands, and live sharing across tabs.
 - [**PATH**](goatty://settings/path) — inspect the exact `PATH` every new shell receives and where each folder comes from. Add, reorder, edit, or remove folders — including entries in writable dotfiles (`.zshenv`, `.zprofile`, `.zshrc`, `$PROFILE`) and the Windows User & System Registry (applied in one click, prompting once for admin rights only if Windows System PATH changes).
 
