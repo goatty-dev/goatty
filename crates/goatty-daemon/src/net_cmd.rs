@@ -216,9 +216,7 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
     }
     if let Some(tok) = &token {
         println!();
-        println!(
-            "Fastest — paste this pairing code in goatty (Settings → Network, or Ctrl+Shift+P → \"Tailnet: Pair with a host or code…\"):"
-        );
+        println!("Fastest — paste this pairing code in goatty on your other computer (Settings → Network → Add a computer):");
         println!("  {tok}");
         println!();
         println!("Or from a terminal on your other computer:");

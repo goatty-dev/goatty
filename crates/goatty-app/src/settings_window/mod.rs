@@ -459,7 +459,7 @@ impl Page {
             Page::Workspace => "Startup, tabs and split panes",
             Page::Shortcuts => "Keys for terminal windows",
             Page::Hosts => "Machines to open sessions on over SSH",
-            Page::Network => "Your computers over Tailscale, without SSH",
+            Page::Network => "Open your other computers from here, without SSH",
             Page::Shell => "The shell goatty starts",
             Page::Dotfiles if windows => "What goatty uses from your PowerShell profile",
             Page::Dotfiles => "What goatty uses from your .zshrc or .bashrc",

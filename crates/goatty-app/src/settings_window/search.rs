@@ -215,19 +215,22 @@ pub const INDEX: &[Entry] = &[
     e(Page::Hosts, "From ~/.ssh/config", "List these hosts too", "ssh config discover").keys(&["ssh.discover"]),
     e(
         Page::Network,
-        "Your other computers",
-        "Pair with a host or pairing code",
-        "tailscale tailnet pair headless vps server token code port",
+        "Connect your computers",
+        "Connect your computers",
+        "pair pairing add a computer show pairing code tailscale tailnet ssh headless vps server goattyd net pair token without ssh",
     ),
-    e(Page::Network, "Your other computers", "Pair a headless server", "tailscale tailnet pair headless vps server cli ssh goattyd"),
-    e(Page::Network, "Your other computers", "List computers on your tailnet", "tailscale tailnet discover peers switcher")
+    e(
+        Page::Network,
+        "Your computers",
+        "Your computers",
+        "connect open paired hosts devices unpair revoke remove forget peers tailscale tailnet",
+    ),
+    e(Page::Network, "Advanced", "Let paired computers open this one", "tailscale tailnet serve share available allow connections"),
+    e(Page::Network, "Advanced", "Port", "tailscale tailnet serve port"),
+    e(Page::Network, "Advanced", "Find computers on your Tailscale network", "tailscale tailnet discover peers switcher")
         .keys(&["tailnet.discover"]),
-    e(Page::Network, "Your other computers", "Include tagged and shared devices", "tailscale tailnet tagged shared vps server other users")
+    e(Page::Network, "Advanced", "Include tagged and shared devices", "tailscale tailnet tagged shared devices vps server other users")
         .keys(&["tailnet.all_devices"]),
-    e(Page::Network, "Share this computer", "Make this computer available", "tailscale tailnet serve remote reach without ssh"),
-    e(Page::Network, "Share this computer", "Port", "tailscale tailnet serve port"),
-    e(Page::Network, "Pairing", "Allow a new device", "pair pairing code tailscale tailnet trust"),
-    e(Page::Network, "Paired devices", "Paired devices", "revoke forget trust tailscale tailnet"),
     e(Page::Plugins, "Updates", "Tell me about plugin updates", "plugin update notify notification new version")
         .keys(&["plugins.notify_updates"]),
     e(Page::Shortcuts, "Custom", "Custom commands", "custom command shortcut lazygit split tab send keys").keys(&["commands.custom"]),

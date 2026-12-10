@@ -184,7 +184,7 @@ fn modal_scroll() -> Option<SmoothScroll> {
     MODAL_SCROLL.with_borrow(Clone::clone)
 }
 
-fn is_focus_row(label: &str) -> bool {
+pub fn is_focus_row(label: &str) -> bool {
     FOCUS_ROW.with_borrow(|f| f.as_ref().is_some_and(|f| f.label == label))
 }
 
