@@ -182,8 +182,10 @@ pub enum ButtonKind {
     Normal,
     /// Text only until hovered: secondary actions in toolbars and rows.
     Ghost,
-    /// Destructive.
+    /// Destructive, tonal: a soft red pill (Delete in a row).
     Danger,
+    /// Destructive, filled: the main action of a dialog that ends something.
+    Destructive,
 }
 
 /// A pill button.
@@ -210,7 +212,14 @@ pub fn button_with(
         ButtonKind::Primary => (ui.accent, ui.on_accent, ui.accent.opacity(0.88)),
         ButtonKind::Normal => (ui.field, ui.text, ui.field_hover),
         ButtonKind::Ghost => (ui.field.opacity(0.0), ui.text, ui.field),
-        ButtonKind::Danger => (ui.danger.opacity(0.12), ui.danger, ui.danger.opacity(0.2)),
+        ButtonKind::Danger => {
+            let t = ui.tone(Tone::Danger);
+            (t.container, t.text, t.container_hover)
+        }
+        ButtonKind::Destructive => {
+            let t = ui.tone(Tone::Danger);
+            (t.solid, t.on_solid, t.solid.opacity(0.88))
+        }
     };
     let id: ElementId = id.into();
     let label: SharedString = label.into();
@@ -288,27 +297,7 @@ pub fn icon_button_tinted(
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
 }
 
-/// How a badge is tinted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Neutral,
-    Accent,
-    Success,
-    Warning,
-    Danger,
-}
-
-impl Tone {
-    pub fn color(self, ui: Ui) -> Hsla {
-        match self {
-            Tone::Neutral => ui.muted,
-            Tone::Accent => ui.accent_text,
-            Tone::Success => ui.success,
-            Tone::Warning => ui.warning,
-            Tone::Danger => ui.danger,
-        }
-    }
-}
+pub use super::style::Tone;
 
 /// A small tinted label: status, counts.
 pub fn badge(label: impl Into<SharedString>, tone: Tone, ui: Ui) -> Div {
@@ -364,15 +353,14 @@ pub fn banner(ui: Ui, tone: Tone, title: impl Into<SharedString>, lines: Vec<Str
         Tone::Danger => Icon::CircleX,
         Tone::Neutral | Tone::Accent => Icon::Info,
     };
+    let t = ui.tone(tone);
     div()
         .flex()
         .gap(px(12.))
         .p(px(14.))
         .rounded(px(radius::of(radius::CARD)))
-        .bg(c.opacity(if ui.dark { 0.1 } else { 0.08 }))
-        .border_1()
-        .border_color(c.opacity(0.28))
-        .child(icon.svg().size(px(18.)).mt(px(1.)).text_color(c))
+        .bg(if tone == Tone::Neutral { t.container } else { t.wash })
+        .child(icon.svg().size(px(18.)).mt(px(1.)).flex_none().text_color(c))
         .child(
             div()
                 .flex()
@@ -579,9 +567,7 @@ impl Render for Tooltip {
             .py(px(6.))
             .rounded(px(radius::of(8.)))
             .bg(ui.menu)
-            .border_1()
-            .border_color(ui.border)
-            .shadow_md()
+            .shadow(super::style::Elevation::Menu.shadow(ui))
             .text_size(px(text::SMALL))
             .text_color(ui.text)
             .child(self.0.clone())

@@ -4428,20 +4428,13 @@ fn waiting_badge(status: &crate::agent::AgentStatus, ui: Ui, font: gpui::SharedS
         .py(px(3.))
         .rounded(px(radius::pill()))
         .bg(ui.menu)
-        .border_1()
-        .border_color(ui.warning.opacity(0.6))
-        .shadow_md()
+        .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
         .font_family(font)
         .text_size(px(crate::ui::style::text::CAPTION))
         .text_color(ui.text)
         .child(icon.show(|s| s.size(px(12.)).text_color(ui.warning)))
         .child(format!("{} · {}", status.who(), status.summary()));
     div().absolute().inset_0().border_2().border_color(ui.warning.opacity(0.7)).child(pill)
-}
-
-/// A dialog centered over the window, which it dims.
-fn modal(dialog: impl IntoElement) -> impl IntoElement {
-    div().absolute().inset_0().bg(gpui::black().opacity(0.35)).flex().items_center().justify_center().px_4().child(dialog)
 }
 
 /// Last non-empty line on a terminal screen, trimmed and truncated for a toast.
@@ -4611,6 +4604,7 @@ impl Render for Workspace {
                 .into_any_element();
             return chrome::window_frame(self, root, window, cx);
         }
+        let ui = Ui::get(cx);
         let tabs = &cx.global::<AppSettings>().client.tabs;
         // The workspace chip lives in the tab bar: it shows with two workspaces.
         // Renaming a tab also needs the bar visible so its inline field is shown.
@@ -4770,8 +4764,12 @@ impl Render for Workspace {
             .when_some(self.recent.as_ref(), |d, (view, _)| {
                 d.child(div().absolute().top(px(48.)).left(px(panes_left)).right_0().px_4().flex().justify_center().child(view.clone()))
             })
-            .when_some(self.paste.as_ref(), |d, (dialog, _, _)| d.child(modal(dialog.clone())))
-            .when_some(self.close.as_ref(), |d, (dialog, _, _)| d.child(modal(dialog.clone())))
+            .when_some(self.paste.as_ref(), |d, (dialog, _, _)| {
+                d.child(crate::ui::dialog::overlay(ui, "paste-confirm-overlay", dialog.clone()))
+            })
+            .when_some(self.close.as_ref(), |d, (dialog, _, _)| {
+                d.child(crate::ui::dialog::overlay(ui, "close-confirm-overlay", dialog.clone()))
+            })
             .into_any_element();
         chrome::window_frame(self, root, window, cx)
     }

@@ -5,6 +5,7 @@ pub mod brand;
 pub mod color_picker;
 pub mod context_menu;
 pub mod controls;
+pub mod dialog;
 pub mod focus;
 pub mod icons;
 pub mod previews;

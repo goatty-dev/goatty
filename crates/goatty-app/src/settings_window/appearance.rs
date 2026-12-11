@@ -556,9 +556,7 @@ impl SettingsWindow {
             .p(px(5.))
             .rounded(px(radius::of(14.)))
             .bg(ui.menu)
-            .border_1()
-            .border_color(ui.border)
-            .shadow_lg();
+            .shadow(crate::ui::style::Elevation::Menu.shadow(ui));
         if open {
             let query = filter_input.read(cx).text().to_lowercase();
             // Until the monospace scan is done, the kind filter lets everything through.

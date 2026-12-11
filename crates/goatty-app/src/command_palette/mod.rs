@@ -1630,11 +1630,9 @@ impl Render for CommandPalette {
             .font_family(ui_font)
             .text_sm()
             .text_color(ui.text)
-            .bg(ui.bg)
-            .border_1()
-            .border_color(ui.border)
+            .bg(ui.popover)
             .rounded(px(radius::of(PALETTE_RADIUS)))
-            .shadow_lg()
+            .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
             .overflow_hidden()
             .when_some(self.asking.as_ref(), |d, a| {
                 let mono = cx.global::<AppSettings>().client.font.family.clone().unwrap_or_else(|| "monospace".into());
@@ -1707,7 +1705,7 @@ impl Render for CommandPalette {
                 if !self.hits.is_empty() {
                     hint.push_str(if a.field().strict() { " · ↑↓: pick" } else { " · ↑↓: pick · Tab: fill in" });
                 }
-                d.child(div().px_4().pt_1().border_t_1().border_color(ui.border).text_xs().text_color(ui.muted).child(hint))
+                d.child(div().px_4().pt_1().text_xs().text_color(ui.muted).child(hint))
             })
             .when(self.asking.is_none() && matches!(self.scope, Scope::Sessions(_)), |d| {
                 let open_in = cx.global::<AppSettings>().client.ssh.open_in;
@@ -1720,7 +1718,7 @@ impl Render for CommandPalette {
                     name(open_in),
                     name(open_in.flip())
                 );
-                d.child(div().px_4().pt_1().border_t_1().border_color(ui.border).text_xs().text_color(ui.muted).child(hint))
+                d.child(div().px_4().pt_1().text_xs().text_color(ui.muted).child(hint))
             })
     }
 }

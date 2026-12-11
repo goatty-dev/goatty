@@ -8,7 +8,7 @@
 //! selected-but-quiet things (the sidebar's current page, chips).
 
 use goatty_config::{Color, ThemeColors};
-use gpui::{App, Hsla, rgb};
+use gpui::{App, BoxShadow, Hsla, point, px, rgb};
 
 use crate::settings::AppSettings;
 
@@ -27,6 +27,8 @@ pub mod text {
     pub const SMALL: f32 = 12.5;
     /// Badges, keycaps, captions.
     pub const CAPTION: f32 = 11.5;
+    /// A dialog's title: above the section headings in it, below a page title.
+    pub const DIALOG: f32 = 19.0;
 }
 
 /// Corner radii (px), at the default roundness. Everything goatty rounds
@@ -35,7 +37,11 @@ pub mod text {
 pub mod radius {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// Cards / groups, dialogs.
+    /// Dialogs.
+    pub const DIALOG: f32 = 24.0;
+    /// Notifications.
+    pub const TOAST: f32 = 16.0;
+    /// Cards / groups.
     pub const CARD: f32 = 14.0;
     /// Inputs, menus, list items.
     pub const CONTROL: f32 = 10.0;
@@ -134,6 +140,127 @@ pub struct Ui {
     pub danger: Hsla,
     /// Behind dialogs.
     pub scrim: Hsla,
+    /// The command palette and pickers (menus and tooltips use `menu`).
+    pub popover: Hsla,
+    /// Notifications.
+    pub toast: Hsla,
+    /// Dialogs.
+    pub dialog: Hsla,
+    /// A dialog's action bar: a step below the dialog, so the actions read
+    /// as their own zone without a rule.
+    pub dialog_footer: Hsla,
+    tones: [ToneColors; 5],
+}
+
+/// A color role for status: badges, banners, notifications, dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+impl Tone {
+    /// The tone as text or an icon on goatty's surfaces.
+    pub fn color(self, ui: Ui) -> Hsla {
+        ui.tone(self).text
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// One tone's colors. Containers are translucent so they sit on any
+/// surface (a card, a notification, a dialog) and keep its character.
+#[derive(Debug, Clone, Copy)]
+pub struct ToneColors {
+    /// The tone itself: filled buttons, the dot of a status.
+    pub solid: Hsla,
+    /// Text and icons on `solid`.
+    pub on_solid: Hsla,
+    /// The tone as text or an icon: at least 3:1 on the page, cards and
+    /// raised surfaces, also inside `container`.
+    pub text: Hsla,
+    /// A soft fill: icon badges, tonal buttons.
+    pub container: Hsla,
+    /// `container` under the pointer.
+    pub container_hover: Hsla,
+    /// A faint wash of the tone, for a surface's tinted edge (a
+    /// notification's leading side, a dialog's header).
+    pub wash: Hsla,
+}
+
+/// How far a surface floats above what's under it. Higher surfaces get a
+/// lighter tone in dark themes (shadows barely show on dark backgrounds)
+/// and a longer, softer shadow; every level has a hairline contact edge
+/// drawn as a shadow, so no surface needs an outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Elevation {
+    /// Tooltips, context menus, dropdowns.
+    Menu,
+    /// The command palette, pickers, floating bars.
+    Popover,
+    /// Notifications.
+    Toast,
+    /// Dialogs over a scrim.
+    Dialog,
+}
+
+impl Elevation {
+    /// The surface color at this level.
+    pub fn surface(self, ui: Ui) -> Hsla {
+        match self {
+            Elevation::Menu => ui.menu,
+            Elevation::Popover => ui.popover,
+            Elevation::Toast => ui.toast,
+            Elevation::Dialog => ui.dialog,
+        }
+    }
+
+    /// The shadows at this level: a contact edge, then a key and an ambient
+    /// shadow growing with the level, plus (dark themes) a faint lit top
+    /// edge inside.
+    pub fn shadow(self, ui: Ui) -> Vec<BoxShadow> {
+        let black = |a: f32| Hsla { h: 0., s: 0., l: 0., a };
+        let sh = |a: f32, y: f32, blur: f32, spread: f32| BoxShadow {
+            color: black(a),
+            offset: point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(spread),
+            inset: false,
+        };
+        // (key alpha, key y, key blur), (ambient alpha, ambient y, ambient blur)
+        let (key, ambient) = match (self, ui.dark) {
+            (Elevation::Menu, true) => ((0.32, 4., 10.), (0.28, 10., 24.)),
+            (Elevation::Menu, false) => ((0.08, 2., 6.), (0.10, 8., 20.)),
+            (Elevation::Popover, true) => ((0.34, 6., 14.), (0.34, 18., 40.)),
+            (Elevation::Popover, false) => ((0.08, 3., 8.), (0.12, 14., 36.)),
+            (Elevation::Toast, true) => ((0.36, 6., 14.), (0.38, 16., 36.)),
+            (Elevation::Toast, false) => ((0.08, 3., 8.), (0.13, 12., 32.)),
+            (Elevation::Dialog, true) => ((0.40, 10., 24.), (0.45, 28., 64.)),
+            (Elevation::Dialog, false) => ((0.10, 6., 16.), (0.18, 24., 60.)),
+        };
+        let mut v = vec![
+            // The contact edge: defines the shape against a background of
+            // the same tone (a dark popover over a dark terminal).
+            sh(if ui.dark { 0.5 } else { 0.07 }, 0., 0., 1.),
+            sh(key.0, key.1, key.2, -2.),
+            sh(ambient.0, ambient.1, ambient.2, -6.),
+        ];
+        if ui.dark {
+            v.push(BoxShadow {
+                color: Hsla { h: 0., s: 0., l: 1., a: 0.06 },
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            });
+        }
+        v
+    }
 }
 
 /// `a` moved towards `b` by `t` (0..1), in RGB.
@@ -188,6 +315,27 @@ fn derive_accent_text(accent: Color, fg: Color, page: Color, card: Color, accent
     if min_contrast(opposite) > min_contrast(target) { opposite } else { target }
 }
 
+/// `c`, or the nearest color towards the text (or away from it) that keeps
+/// 3:1 contrast against every color in `against`: a yellow warning on a
+/// white card turns ochre, a dark red error on a black one turns brighter.
+fn readable(c: Color, fg: Color, against: &[Color], dark: bool) -> Color {
+    const MIN_CONTRAST: f32 = 3.0;
+    let min_contrast = |x: Color| against.iter().map(|&b| contrast_ratio(x, b)).fold(f32::MAX, f32::min);
+    if min_contrast(c) >= MIN_CONTRAST {
+        return c;
+    }
+    let toward = if dark { if min_contrast(fg) >= MIN_CONTRAST { fg } else { Color(0xffffff) } } else { Color(0) };
+    for target in [toward, if dark { Color(0) } else { Color(0xffffff) }] {
+        for step in 1..=32 {
+            let cand = mix(c, target, step as f32 / 32.0);
+            if min_contrast(cand) >= MIN_CONTRAST {
+                return cand;
+            }
+        }
+    }
+    toward
+}
+
 pub fn h(c: Color) -> Hsla {
     rgb(c.0).into()
 }
@@ -210,6 +358,42 @@ impl Ui {
         } else {
             mix(accent, Color(0), 0.12)
         };
+        let menu_c = mix(card_c, fg, if dark { 0.06 } else { 0.0 });
+        let (popover_c, toast_c, dialog_c) =
+            if dark { (mix(bg, fg, 0.085), mix(bg, fg, 0.1), mix(bg, fg, 0.08)) } else { (card_c, card_c, card_c) };
+        let dialog_footer = if dark { mix(bg, fg, 0.05) } else { mix(bg, fg, 0.035) };
+        // Tone text must read on everything it's drawn on.
+        let surfaces = [page, card_c, menu_c, popover_c, toast_c, dialog_c, dialog_footer];
+        let neutral = mix(bg, fg, 0.66);
+        let tone_of = |solid: Color, text: Color| {
+            let container_on = mix(toast_c, solid, if dark { 0.2 } else { 0.14 });
+            let mut against = surfaces.to_vec();
+            against.push(container_on);
+            let text = readable(text, fg, &against, dark);
+            ToneColors {
+                solid: h(solid),
+                on_solid: h(if solid.luma() > 0.55 { Color(0x101010) } else { Color(0xffffff) }),
+                text: h(text),
+                container: h(solid).opacity(if dark { 0.2 } else { 0.14 }),
+                container_hover: h(solid).opacity(if dark { 0.28 } else { 0.2 }),
+                wash: h(solid).opacity(if dark { 0.13 } else { 0.09 }),
+            }
+        };
+        let mut tones = [
+            tone_of(neutral, neutral),
+            tone_of(accent, accent_text),
+            tone_of(c.ansi[2], c.ansi[2]),
+            tone_of(c.ansi[3], c.ansi[3]),
+            tone_of(c.ansi[1], c.ansi[1]),
+        ];
+        // Neutral: quiet fills from the surface tones, not a gray "color".
+        tones[0].container = h(mix(card_c, fg, if dark { 0.07 } else { 0.06 }));
+        tones[0].container_hover = h(mix(card_c, fg, if dark { 0.12 } else { 0.1 }));
+        tones[0].wash = h(fg).opacity(0.0);
+        tones[0].solid = h(mix(bg, fg, 0.8));
+        tones[0].on_solid = h(bg);
+        // Accent text keeps its own derivation (tested per theme).
+        tones[1].text = h(accent_text);
         Self {
             dark,
             bg: h(page),
@@ -220,7 +404,7 @@ impl Ui {
             field: h(mix(card_c, fg, if dark { 0.07 } else { 0.06 })),
             field_hover: h(mix(card_c, fg, if dark { 0.12 } else { 0.1 })),
             input_bg: h(mix(card_c, fg, if dark { 0.03 } else { 0.0 })),
-            menu: h(mix(card_c, fg, if dark { 0.06 } else { 0.0 })),
+            menu: h(menu_c),
             divider: h(mix(card_c, fg, if dark { 0.075 } else { 0.08 })),
             border: h(mix(card_c, fg, if dark { 0.16 } else { 0.18 })),
             text: h(fg),
@@ -233,8 +417,18 @@ impl Ui {
             success: h(c.ansi[2]),
             warning: h(c.ansi[3]),
             danger: h(c.ansi[1]),
-            scrim: Hsla { h: 0.0, s: 0.0, l: 0.0, a: if dark { 0.5 } else { 0.32 } },
+            scrim: Hsla { h: 0.0, s: 0.0, l: 0.0, a: if dark { 0.56 } else { 0.3 } },
+            popover: h(popover_c),
+            toast: h(toast_c),
+            dialog: h(dialog_c),
+            dialog_footer: h(dialog_footer),
+            tones,
         }
+    }
+
+    /// The colors of `tone`.
+    pub fn tone(&self, tone: Tone) -> ToneColors {
+        self.tones[tone.index()]
     }
 
     /// Colors for the current theme.

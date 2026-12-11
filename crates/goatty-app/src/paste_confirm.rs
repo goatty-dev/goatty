@@ -17,10 +17,10 @@ use gpui::{
 use crate::settings::AppSettings;
 use crate::terminal::PasteRequest;
 use crate::ui::controls::{ButtonKind, button};
+use crate::ui::dialog::Dialog;
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
-use crate::ui::style::Ui;
-use crate::ui::style::radius;
+use crate::ui::style::{Tone, Ui, radius, text};
 
 pub const CONTEXT: &str = "PasteConfirm";
 
@@ -203,75 +203,97 @@ impl Render for PasteConfirm {
 
         let risks = self.request.risks.iter().map(|risk| {
             let (heading, detail, severe) = describe(risk);
-            let color = if severe { ui.warning } else { ui.muted };
-            div().flex().gap_2().child(Icon::TriangleAlert.svg().size(px(16.)).mt(px(2.)).flex_shrink_0().text_color(color)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_color(ui.text).font_weight(FontWeight::SEMIBOLD).child(heading))
-                    .child(div().text_xs().text_color(ui.muted).child(detail)),
-            )
+            let tone = ui.tone(if severe { Tone::Warning } else { Tone::Neutral });
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_none()
+                        .mt(px(1.))
+                        .size(px(24.))
+                        .rounded(px(radius::pill()))
+                        .bg(tone.container)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::TriangleAlert.svg().size(px(13.)).text_color(if severe { tone.text } else { ui.muted })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_color(ui.text).font_weight(FontWeight::SEMIBOLD).child(heading))
+                        .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(detail)),
+                )
         });
 
         let preview_box = div()
             .flex()
             .flex_col()
-            .p_2()
-            .rounded(px(radius::of(6.)))
-            .bg(ui.input_bg)
-            .border_1()
-            .border_color(ui.border)
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(radius::of(radius::CONTROL)))
+            .bg(ui.dialog_footer)
             .font_family(mono)
-            .text_xs()
+            .text_size(px(text::SMALL))
             .overflow_hidden()
             .children(lines.into_iter().map(|pieces| {
-                div().flex().min_h(px(16.)).overflow_hidden().whitespace_nowrap().children(pieces.into_iter().map(|p| {
+                div().flex().min_h(px(18.)).overflow_hidden().whitespace_nowrap().children(pieces.into_iter().map(|p| {
                     if p.marked {
-                        div().px(px(1.)).rounded(px(radius::of(4.))).bg(ui.danger.opacity(0.2)).text_color(ui.danger).child(p.text)
+                        let t = ui.tone(Tone::Danger);
+                        div().px(px(2.)).rounded(px(radius::of(4.))).bg(t.container).text_color(t.text).child(p.text)
                     } else {
                         div().text_color(ui.text).child(p.text)
                     }
                 }))
             }))
             .when(more > 0, |d| {
-                d.child(div().pt_1().text_color(ui.muted).child(if more == 1 {
+                d.child(div().pt(px(6.)).text_color(ui.muted).child(if more == 1 {
                     "… 1 more line".to_string()
                 } else {
                     format!("… {more} more lines")
                 }))
             });
 
+        // What's behind the buttons, for the gap in their focus rings.
+        let bar = ui.dialog_footer;
         let mut idx = 0usize;
         let mut next_btn = |btn| {
             let i = idx;
             idx += 1;
-            self.stops.wrap(i, btn, ui, ui.bg)
+            self.stops.wrap(i, btn, ui, bar)
         };
-        let mut buttons = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().text_xs().text_color(ui.muted).child("Settings → Terminal decides when goatty asks"));
-        buttons = buttons.child(next_btn(button("paste-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, None))));
+        let mut actions = vec![next_btn(button("paste-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, None)))];
         if self.lines > 1 {
             let one = paste::join_lines(&paste::clean(&self.request.text));
-            buttons =
-                buttons.child(next_btn(button("paste-one-line", "Paste as one line", ButtonKind::Normal, ui, self.done(cx, Some(one)))));
+            actions.push(next_btn(button("paste-one-line", "Paste as one line", ButtonKind::Normal, ui, self.done(cx, Some(one)))));
         }
         if self.unsafe_chars > 0 {
             let raw = Some(self.request.text.clone());
-            buttons = buttons.child(next_btn(button("paste-raw", "Paste as is", ButtonKind::Danger, ui, self.done(cx, raw))));
+            actions.push(next_btn(button("paste-raw", "Paste as is", ButtonKind::Danger, ui, self.done(cx, raw))));
             let label = if self.unsafe_chars == 1 {
                 "Remove 1 character and paste".to_string()
             } else {
                 format!("Remove {} characters and paste", self.unsafe_chars)
             };
-            buttons = buttons.child(next_btn(button("paste-clean", label, ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
+            actions.push(next_btn(button("paste-clean", label, ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
         } else {
-            buttons = buttons.child(next_btn(button("paste-ok", "Paste", ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
+            actions.push(next_btn(button("paste-ok", "Paste", ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
         }
 
-        div()
+        let (tone, icon) = if serious { (Tone::Warning, Icon::TriangleAlert) } else { (Tone::Accent, Icon::ClipboardPaste) };
+        Dialog::new("paste-confirm", title)
+            .tone(tone)
+            .icon(icon)
+            .body(div().flex().flex_col().gap(px(14.)).children(risks).child(preview_box))
+            .note("Settings → Terminal decides when goatty asks")
+            .actions(actions)
+            .width(WIDTH)
+            .card(ui)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::cancel))
@@ -279,25 +301,7 @@ impl Render for PasteConfirm {
             .on_action(cx.listener(Self::focus_prev))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PasteConfirmEvent::Done(None))))
-            .occlude()
-            .w(px(WIDTH))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
             .font_family(ui_font)
-            .text_sm()
-            .text_color(ui.text)
-            .bg(ui.bg)
-            .border_1()
-            .border_color(if serious { ui.warning.opacity(0.6) } else { ui.border })
-            .rounded(px(radius::of(8.)))
-            .shadow_lg()
-            .child(div().text_base().font_weight(FontWeight::BOLD).child(title))
-            .child(div().flex().flex_col().gap_2().children(risks))
-            .child(preview_box)
-            .child(buttons)
     }
 }
 

@@ -7,20 +7,20 @@
 //! shell) and shows a [`CloseConfirm`] over the window. It emits
 //! [`CloseConfirmEvent::Done`]; "Don't ask again" turns the setting off.
 
-use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, Window, actions, div, prelude::*, px,
-};
+use gpui::{App, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Window, actions, div, prelude::*, px};
 
 use crate::settings::AppSettings;
 use crate::ui::controls::{ButtonKind, button, toggle};
+use crate::ui::dialog::Dialog;
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
-use crate::ui::style::Ui;
-use crate::ui::style::radius;
+use crate::ui::style::{Tone, Ui};
 
 pub const CONTEXT: &str = "CloseConfirm";
 
 const WIDTH: f32 = 460.;
+/// Room for the third button.
+const WIDE: f32 = 540.;
 
 actions!(close_confirm, [Cancel, Detach, FocusNext, FocusPrev]);
 
@@ -182,8 +182,39 @@ impl Render for CloseConfirm {
         };
 
         let close_idx = self.stops.len().saturating_sub(1);
+        // What's behind the buttons, for the gap in their focus rings.
+        let bar = ui.dialog_footer;
+        let note = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(self.stops.wrap(0, toggle("close-dont-ask", self.dont_ask, ui, flip).aria_label("Don't ask again"), ui, bar))
+            .child("Don't ask again");
+        let mut actions =
+            vec![self.stops.wrap(1, button("close-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, CloseChoice::Cancel)), ui, bar)];
+        if self.can_detach {
+            actions.push(self.stops.wrap(
+                2,
+                button("close-detach", detach_label, ButtonKind::Normal, ui, self.done(cx, CloseChoice::Detach)),
+                ui,
+                bar,
+            ));
+        }
+        actions.push(self.stops.wrap(
+            close_idx,
+            button("close-ok", label, ButtonKind::Destructive, ui, self.done(cx, CloseChoice::Close)),
+            ui,
+            bar,
+        ));
 
-        div()
+        Dialog::new("close-confirm", title)
+            .tone(Tone::Warning)
+            .icon(Icon::TriangleAlert)
+            .description(body)
+            .note(note)
+            .actions(actions)
+            .width(if self.can_detach { WIDE } else { WIDTH })
+            .card(ui)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::cancel))
@@ -192,64 +223,7 @@ impl Render for CloseConfirm {
             .on_action(cx.listener(Self::focus_prev))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish(CloseChoice::Cancel, cx)))
-            .occlude()
-            .w(px(WIDTH))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
             .font_family(ui_font)
-            .text_sm()
-            .text_color(ui.text)
-            .bg(ui.bg)
-            .border_1()
-            .border_color(ui.warning.opacity(0.6))
-            .rounded(px(radius::of(8.)))
-            .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Icon::TriangleAlert.svg().size(px(18.)).text_color(ui.warning))
-                    .child(div().text_base().font_weight(FontWeight::BOLD).child(title)),
-            )
-            .child(div().text_color(ui.muted).child(body))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(self.stops.wrap(0, toggle("close-dont-ask", self.dont_ask, ui, flip).aria_label("Don't ask again"), ui, ui.bg))
-                    .child(div().text_xs().text_color(ui.muted).child("Don't ask again (Settings → Workspace)")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(self.stops.wrap(
-                        1,
-                        button("close-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, CloseChoice::Cancel)),
-                        ui,
-                        ui.bg,
-                    ))
-                    .when(self.can_detach, |d| {
-                        d.child(self.stops.wrap(
-                            2,
-                            button("close-detach", detach_label, ButtonKind::Normal, ui, self.done(cx, CloseChoice::Detach)),
-                            ui,
-                            ui.bg,
-                        ))
-                    })
-                    .child(self.stops.wrap(
-                        close_idx,
-                        button("close-ok", label, ButtonKind::Danger, ui, self.done(cx, CloseChoice::Close)),
-                        ui,
-                        ui.bg,
-                    )),
-            )
     }
 }
 
