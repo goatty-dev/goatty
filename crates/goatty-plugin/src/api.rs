@@ -357,6 +357,14 @@ pub struct Available {
     pub incompatible: Option<String>,
     /// The installed version, if any.
     pub installed: Option<String>,
+    /// The gallery group (`files`, `git`, …; [`crate::showcase::GROUPS`]).
+    /// `None` without a showcase, or from an older goattyd.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// How galleries show it: the registry's verified `showcase.toml`.
+    /// Presentation only; never part of an install plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub showcase: Option<crate::showcase::Showcase>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

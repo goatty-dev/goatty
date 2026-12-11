@@ -572,11 +572,9 @@ impl SettingsWindow {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(6.))
-                .rounded(px(radius::of(20.)))
-                .bg(ui.menu)
-                .border_1()
-                .border_color(ui.border)
-                .shadow_xl()
+                .rounded(px(crate::ui::style::Elevation::Popover.radius()))
+                .bg(ui.popover)
+                .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
                 .child(banner(ui, tone, title, lines));
             let mut actions = div().flex().items_center().justify_end().gap(px(8.)).px(px(8.)).pb(px(6.));
             if !o.diff.is_empty() {
@@ -628,10 +626,8 @@ impl SettingsWindow {
                     .pl(px(20.))
                     .pr(px(10.))
                     .rounded(px(radius::pill()))
-                    .bg(ui.menu)
-                    .border_1()
-                    .border_color(ui.border)
-                    .shadow_xl()
+                    .bg(ui.popover)
+                    .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
                     // While a preview or apply is on its way the pill says so where its
                     // status dot is, and the buttons (which would only be refused) go away.
                     .child(if self.applying {
@@ -711,10 +707,8 @@ impl SettingsWindow {
                     .pl(px(20.))
                     .pr(px(10.))
                     .rounded(px(radius::pill()))
-                    .bg(ui.menu)
-                    .border_1()
-                    .border_color(ui.border)
-                    .shadow_xl()
+                    .bg(ui.popover)
+                    .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
                     .child(if needs_admin {
                         Icon::Shield.svg().size(px(16.)).text_color(ui.warning).into_any_element()
                     } else {

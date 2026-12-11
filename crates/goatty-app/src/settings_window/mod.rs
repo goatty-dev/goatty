@@ -37,6 +37,7 @@ mod scope;
 mod search;
 mod shell;
 mod shortcuts;
+mod showcase;
 pub mod snippets;
 mod sync;
 mod tabs;

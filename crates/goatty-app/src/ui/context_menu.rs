@@ -420,10 +420,8 @@ impl ContextMenu {
             .flex()
             .flex_col()
             .bg(ui.menu)
-            .border_1()
-            .border_color(ui.border)
-            .rounded(px(radius::of(radius::CONTROL)))
-            .shadow_lg()
+            .rounded(px(crate::ui::style::Elevation::Menu.radius()))
+            .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .text_size(px(text::LABEL))
             .text_color(ui.text);

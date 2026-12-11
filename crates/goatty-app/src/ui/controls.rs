@@ -36,7 +36,7 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, ui: Ui, f: impl Fn(&mut Window
         .border_2()
         .cursor_pointer()
         .when(on, |d| d.bg(ui.accent).border_color(ui.accent).justify_end().pr(px(2.)))
-        .when(!on, |d| d.bg(ui.field).border_color(ui.border).pl(px(4.)).hover(|s| s.border_color(ui.muted)))
+        .when(!on, |d| d.bg(ui.control).border_color(ui.border).pl(px(4.)).hover(|s| s.border_color(ui.muted)))
         .child(div().rounded(px(radius::pill())).when(on, |d| d.size(px(16.)).bg(ui.on_accent)).when(!on, |d| d.size(px(12.)).bg(ui.muted)))
         .on_click(move |_, window, cx| f(window, cx));
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
@@ -178,12 +178,15 @@ enum StepIcon {
 pub enum ButtonKind {
     /// Filled with the accent: the one main action of a view.
     Primary,
-    /// Tonal: a filled neutral pill for ordinary actions.
+    /// Tonal: a filled neutral pill for ordinary actions (`ui.control`,
+    /// translucent, so it reads on a card, a toast or a dialog alike).
     Normal,
     /// Text only until hovered: secondary actions in toolbars and rows.
     Ghost,
-    /// Destructive.
+    /// Destructive, tonal: a soft red pill (Delete in a row).
     Danger,
+    /// Destructive, filled: the main action of a dialog that ends something.
+    Destructive,
 }
 
 /// A pill button.
@@ -207,10 +210,17 @@ pub fn button_with(
     f: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let (bg, fg, hover) = match kind {
-        ButtonKind::Primary => (ui.accent, ui.on_accent, ui.accent.opacity(0.88)),
-        ButtonKind::Normal => (ui.field, ui.text, ui.field_hover),
-        ButtonKind::Ghost => (ui.field.opacity(0.0), ui.text, ui.field),
-        ButtonKind::Danger => (ui.danger.opacity(0.12), ui.danger, ui.danger.opacity(0.2)),
+        ButtonKind::Primary => (ui.primary, ui.on_primary, ui.primary.opacity(0.88)),
+        ButtonKind::Normal => (ui.control, ui.text, ui.control_hover),
+        ButtonKind::Ghost => (ui.control.opacity(0.0), ui.text, ui.control),
+        ButtonKind::Danger => {
+            let t = ui.tone(Tone::Danger);
+            (t.container, t.text, t.container_hover)
+        }
+        ButtonKind::Destructive => {
+            let t = ui.tone(Tone::Danger);
+            (t.solid, t.on_solid, t.solid.opacity(0.88))
+        }
     };
     let id: ElementId = id.into();
     let label: SharedString = label.into();
@@ -288,27 +298,7 @@ pub fn icon_button_tinted(
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
 }
 
-/// How a badge is tinted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Neutral,
-    Accent,
-    Success,
-    Warning,
-    Danger,
-}
-
-impl Tone {
-    pub fn color(self, ui: Ui) -> Hsla {
-        match self {
-            Tone::Neutral => ui.muted,
-            Tone::Accent => ui.accent_text,
-            Tone::Success => ui.success,
-            Tone::Warning => ui.warning,
-            Tone::Danger => ui.danger,
-        }
-    }
-}
+pub use super::style::Tone;
 
 /// A small tinted label: status, counts.
 pub fn badge(label: impl Into<SharedString>, tone: Tone, ui: Ui) -> Div {
@@ -364,15 +354,14 @@ pub fn banner(ui: Ui, tone: Tone, title: impl Into<SharedString>, lines: Vec<Str
         Tone::Danger => Icon::CircleX,
         Tone::Neutral | Tone::Accent => Icon::Info,
     };
+    let t = ui.tone(tone);
     div()
         .flex()
         .gap(px(12.))
         .p(px(14.))
         .rounded(px(radius::of(radius::CARD)))
-        .bg(c.opacity(if ui.dark { 0.1 } else { 0.08 }))
-        .border_1()
-        .border_color(c.opacity(0.28))
-        .child(icon.svg().size(px(18.)).mt(px(1.)).text_color(c))
+        .bg(if tone == Tone::Neutral { t.container } else { t.wash })
+        .child(icon.svg().size(px(18.)).mt(px(1.)).flex_none().text_color(c))
         .child(
             div()
                 .flex()
@@ -577,11 +566,9 @@ impl Render for Tooltip {
             .max_w(px(320.))
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(radius::of(8.)))
+            .rounded(px(super::style::Elevation::Menu.radius()))
             .bg(ui.menu)
-            .border_1()
-            .border_color(ui.border)
-            .shadow_md()
+            .shadow(super::style::Elevation::Menu.shadow(ui))
             .text_size(px(text::SMALL))
             .text_color(ui.text)
             .child(self.0.clone())

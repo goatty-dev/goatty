@@ -17,14 +17,13 @@ use gpui::{
 use crate::settings::AppSettings;
 use crate::terminal::PasteRequest;
 use crate::ui::controls::{ButtonKind, button};
+use crate::ui::dialog::{self, Dialog, Size};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
-use crate::ui::style::Ui;
-use crate::ui::style::radius;
+use crate::ui::style::{Tone, Ui, radius, text};
 
 pub const CONTEXT: &str = "PasteConfirm";
 
-const WIDTH: f32 = 640.;
 const PREVIEW_LINES: usize = 12;
 const PREVIEW_COLS: usize = 160;
 
@@ -191,6 +190,22 @@ impl PasteConfirm {
     }
 }
 
+/// A marked piece as it reads in its chip: a control character's name
+/// ("ESC") rather than its control picture (`␛`), which is too small to read
+/// at preview size.
+fn marker_label(piece: &str) -> String {
+    const NAMES: [&str; 32] = [
+        "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR", "SO", "SI", "DLE", "DC1", "DC2", "DC3",
+        "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US",
+    ];
+    let mut chars = piece.chars();
+    match (chars.next(), chars.next()) {
+        (Some('\u{2421}'), None) => "DEL".into(),
+        (Some(c), None) if ('\u{2400}'..='\u{241f}').contains(&c) => NAMES[c as usize - 0x2400].into(),
+        _ => piece.into(),
+    }
+}
+
 impl Render for PasteConfirm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let ui = Ui::get(cx);
@@ -203,75 +218,84 @@ impl Render for PasteConfirm {
 
         let risks = self.request.risks.iter().map(|risk| {
             let (heading, detail, severe) = describe(risk);
-            let color = if severe { ui.warning } else { ui.muted };
-            div().flex().gap_2().child(Icon::TriangleAlert.svg().size(px(16.)).mt(px(2.)).flex_shrink_0().text_color(color)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_color(ui.text).font_weight(FontWeight::SEMIBOLD).child(heading))
-                    .child(div().text_xs().text_color(ui.muted).child(detail)),
+            dialog::callout(
+                ui,
+                if severe { Tone::Warning } else { Tone::Neutral },
+                Icon::TriangleAlert,
+                heading,
+                Some(detail.into()),
+                false,
             )
         });
 
         let preview_box = div()
             .flex()
             .flex_col()
-            .p_2()
-            .rounded(px(radius::of(6.)))
-            .bg(ui.input_bg)
-            .border_1()
-            .border_color(ui.border)
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(radius::of(radius::CONTROL)))
+            .bg(ui.inset)
             .font_family(mono)
-            .text_xs()
+            .text_size(px(text::SMALL))
             .overflow_hidden()
             .children(lines.into_iter().map(|pieces| {
-                div().flex().min_h(px(16.)).overflow_hidden().whitespace_nowrap().children(pieces.into_iter().map(|p| {
+                div().flex().min_h(px(18.)).overflow_hidden().whitespace_nowrap().children(pieces.into_iter().map(|p| {
                     if p.marked {
-                        div().px(px(1.)).rounded(px(radius::of(4.))).bg(ui.danger.opacity(0.2)).text_color(ui.danger).child(p.text)
+                        let t = ui.tone(Tone::Danger);
+                        div()
+                            .mx(px(1.))
+                            .px(px(4.))
+                            .rounded(px(radius::of(radius::SMALL)))
+                            .bg(t.container)
+                            .text_color(t.text)
+                            .text_size(px(text::CAPTION))
+                            .font_weight(FontWeight::BOLD)
+                            .child(marker_label(&p.text))
                     } else {
                         div().text_color(ui.text).child(p.text)
                     }
                 }))
             }))
             .when(more > 0, |d| {
-                d.child(div().pt_1().text_color(ui.muted).child(if more == 1 {
+                d.child(div().pt(px(6.)).text_color(ui.muted).child(if more == 1 {
                     "… 1 more line".to_string()
                 } else {
                     format!("… {more} more lines")
                 }))
             });
 
+        // What's behind the buttons, for the gap in their focus rings.
+        let bar = ui.dialog;
         let mut idx = 0usize;
         let mut next_btn = |btn| {
             let i = idx;
             idx += 1;
-            self.stops.wrap(i, btn, ui, ui.bg)
+            self.stops.wrap(i, btn, ui, bar)
         };
-        let mut buttons = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().text_xs().text_color(ui.muted).child("Settings → Mouse & clipboard decides when goatty asks"));
-        buttons = buttons.child(next_btn(button("paste-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, None))));
+        let mut actions = vec![next_btn(button("paste-cancel", "Cancel", ButtonKind::Ghost, ui, self.done(cx, None)))];
         if self.lines > 1 {
             let one = paste::join_lines(&paste::clean(&self.request.text));
-            buttons =
-                buttons.child(next_btn(button("paste-one-line", "Paste as one line", ButtonKind::Normal, ui, self.done(cx, Some(one)))));
+            actions.push(next_btn(button("paste-one-line", "Paste as one line", ButtonKind::Normal, ui, self.done(cx, Some(one)))));
         }
         if self.unsafe_chars > 0 {
             let raw = Some(self.request.text.clone());
-            buttons = buttons.child(next_btn(button("paste-raw", "Paste as is", ButtonKind::Danger, ui, self.done(cx, raw))));
-            let label = if self.unsafe_chars == 1 {
-                "Remove 1 character and paste".to_string()
-            } else {
-                format!("Remove {} characters and paste", self.unsafe_chars)
-            };
-            buttons = buttons.child(next_btn(button("paste-clean", label, ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
+            actions.push(next_btn(button("paste-raw", "Paste as is", ButtonKind::Danger, ui, self.done(cx, raw))));
+            // Short, so four buttons fit one row: the risk above says how
+            // many characters, and the preview marks them.
+            actions.push(next_btn(button("paste-clean", "Remove and paste", ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
         } else {
-            buttons = buttons.child(next_btn(button("paste-ok", "Paste", ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
+            actions.push(next_btn(button("paste-ok", "Paste", ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
         }
 
-        div()
+        let (tone, icon) = if serious { (Tone::Warning, Icon::TriangleAlert) } else { (Tone::Accent, Icon::ClipboardPaste) };
+        Dialog::new("paste-confirm", title)
+            .tone(tone)
+            .icon(icon)
+            .body(div().flex().flex_col().gap(px(14.)).children(risks).child(preview_box))
+            .note("Settings → Mouse & clipboard decides when goatty asks")
+            .actions(actions)
+            .size(Size::Large)
+            .card(ui)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::cancel))
@@ -279,25 +303,7 @@ impl Render for PasteConfirm {
             .on_action(cx.listener(Self::focus_prev))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PasteConfirmEvent::Done(None))))
-            .occlude()
-            .w(px(WIDTH))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
             .font_family(ui_font)
-            .text_sm()
-            .text_color(ui.text)
-            .bg(ui.bg)
-            .border_1()
-            .border_color(if serious { ui.warning.opacity(0.6) } else { ui.border })
-            .rounded(px(radius::of(8.)))
-            .shadow_lg()
-            .child(div().text_base().font_weight(FontWeight::BOLD).child(title))
-            .child(div().flex().flex_col().gap_2().children(risks))
-            .child(preview_box)
-            .child(buttons)
     }
 }
 
@@ -314,6 +320,14 @@ mod tests {
         let (lines, more) = preview("echo\thi\x1b[31m\nls \u{202e}gnp.exe\r\n", 10, 100);
         assert_eq!(more, 0);
         assert_eq!(lines.iter().map(|l| plain(l)).collect::<Vec<_>>(), ["echo⇥hi[␛][31m", "ls [<U+202E>]gnp.exe"]);
+    }
+
+    #[test]
+    fn markers_name_control_characters() {
+        assert_eq!(marker_label("\u{241b}"), "ESC");
+        assert_eq!(marker_label("\u{2400}"), "NUL");
+        assert_eq!(marker_label("\u{2421}"), "DEL");
+        assert_eq!(marker_label("<U+202E>"), "<U+202E>");
     }
 
     #[test]

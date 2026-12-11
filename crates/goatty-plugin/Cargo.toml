@@ -24,6 +24,9 @@ zstd.workspace = true
 clap.workspace = true
 regex.workspace = true
 similar.workspace = true
+unicode-width.workspace = true
+# `showcase capture` runs the command on a terminal, so it prints its colors.
+portable-pty.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

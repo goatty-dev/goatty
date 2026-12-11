@@ -232,6 +232,14 @@ pub fn refresh(dirs: &Dirs, source: &Source, fetch: &dyn Fetch) -> Result<Snapsh
                     let rel = Path::new("plugins").join(id).join(v);
                     goatty_plugin::bundle::copy_verified(&src.join(&rel), &staging.join(&rel), &ver.files)?;
                 }
+                // Checked by `verify_snapshot` above when it's there.
+                if e.showcase.is_some() {
+                    let rel = Path::new("plugins").join(id).join(goatty_plugin::showcase::FILE);
+                    if let Ok(bytes) = std::fs::read(src.join(&rel)) {
+                        std::fs::create_dir_all(staging.join("plugins").join(id))?;
+                        std::fs::write(staging.join(&rel), bytes)?;
+                    }
+                }
             }
             std::fs::write(staging.join(".fetched"), now().to_string())?;
             Ok(())

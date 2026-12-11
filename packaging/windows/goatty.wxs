@@ -3,8 +3,8 @@
   goatty's Windows installer: a per-user MSI (WiX v5), built by
   scripts/package-windows.ps1 (release.yml). No Administrator prompt: it
   installs into %LOCALAPPDATA%\Programs\goatty, adds that folder to the user's
-  PATH, a Start Menu shortcut and a desktop shortcut, and removes them on
-  uninstall. goatty's settings and logs (%APPDATA%\goatty, %LOCALAPPDATA%\goatty)
+  PATH, a Start Menu shortcut, a desktop shortcut and the goatty:// URL
+  scheme, and removes them on uninstall. goatty's settings and logs (%APPDATA%\goatty, %LOCALAPPDATA%\goatty)
   stay. The last page offers to start goatty (checked by default).
 
   Properties: DESKTOPSHORTCUT=0 skips the desktop shortcut. Upgrades (also the
@@ -113,6 +113,20 @@
       <File Id="goattyd_x86_64_macos" Source="$(Source)\remote\goattyd-x86_64-macos" />
       <File Id="goattyd_aarch64_macos" Source="$(Source)\remote\goattyd-aarch64-macos" />
       <RemoveFolder Id="RemoveRemoteDir" On="uninstall" />
+    </Component>
+
+    <!-- The goatty:// URL scheme (docs/links.md), per user, so browsers hand
+         links such as the website's "Open in goatty" to `goatty open`, which
+         passes them to a running window or starts goatty. Uninstalling
+         removes the whole key; an upgrade writes it again with the new
+         install folder. -->
+    <Component Id="UrlScheme" Directory="INSTALLFOLDER" Guid="5E0B7C1A-3F4D-4C8E-9A2B-6D1F0E7A9C43">
+      <RegistryKey Root="HKCU" Key="Software\Classes\goatty" ForceDeleteOnUninstall="yes">
+        <RegistryValue Type="string" Value="URL:goatty" KeyPath="yes" />
+        <RegistryValue Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]goatty.exe&quot;,0" />
+        <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]goatty.exe&quot; open &quot;%1&quot;" />
+      </RegistryKey>
     </Component>
 
     <!-- Microsoft's binaries keep Microsoft's signatures: never re-sign them. -->

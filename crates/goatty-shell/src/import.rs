@@ -1360,6 +1360,10 @@ pub fn prepare(dirs: &Dirs, settings: &HostSettings, ctx: &Context) -> Result<Pr
             // No prior harvest and no user-owned startup files exist yet: the
             // managed login shell already reads system-wide startup files, so
             // harvest in the background instead of stalling the first prompt.
+            // Publish the (empty) import file first: once the background
+            // harvest holds the lock, `publish` skips the write, and the first
+            // session would start without it.
+            publish(dirs, &record, ctx)?;
             refresh_in_background(dirs.clone(), settings.shell.import.from, ctx.clone());
             Prepared::Refreshing
         }

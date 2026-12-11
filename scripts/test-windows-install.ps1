@@ -7,7 +7,8 @@
 #      running (it must stop it, without asking for a reboot) and replaces it
 #      instead of installing a second copy;
 #   3. the installed goatty works (its GUI too), has the bundled ConPTY, is on
-#      PATH and has its Start Menu and desktop shortcuts;
+#      PATH, has its Start Menu and desktop shortcuts and handles goatty://
+#      links (#535);
 #   4. uninstalling removes all of it;
 #   5. DESKTOPSHORTCUT=0 skips the desktop shortcut, and an upgrade keeps that.
 param(
@@ -23,6 +24,7 @@ $upgradeCode = "{DCFDA8F6-615A-4ABF-9125-1EE2ABE2A257}" # packaging/windows/goat
 $dir = Join-Path $env:LOCALAPPDATA "Programs\goatty"
 $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\goatty.lnk"
 $desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "goatty.lnk"
+$scheme = "HKCU:\Software\Classes\goatty"
 
 # scripts/fetch-conpty.ps1's files, beside goatty.exe and goattyd.exe.
 $conpty = "conpty.dll", "x64\OpenConsole.exe", "arm64\OpenConsole.exe", "LICENSE-ConPTY.txt"
@@ -110,6 +112,7 @@ Check-Gui (Join-Path $pdir "goatty.exe")
 Check-Version (Get-ChildItem $Packages -Filter "goattyd-x86_64-windows.exe").FullName goattyd
 
 Step "install an older version and start its goattyd"
+if (Test-Path $scheme) { throw "$scheme exists before any install" }
 $old = (Get-ChildItem $UpgradeTest -Filter "*.msi" | Select-Object -First 1).FullName
 $new = (Get-ChildItem $Packages -Filter "goatty-$version-x86_64-windows.msi" | Select-Object -First 1).FullName
 Msiexec i $old
@@ -142,12 +145,27 @@ function Check-Shortcut($path) {
     Write-Output "shortcut: $path ($aumid)"
 }
 
-Step "PATH and shortcuts"
+# The goatty:// URL scheme, as browsers look it up (docs/links.md).
+function Check-Scheme {
+    if (-not (Test-Path $scheme)) { throw "goatty:// isn't registered: no $scheme" }
+    $key = Get-Item $scheme
+    if ($key.GetValue("") -ne "URL:goatty") { throw "$scheme's default value is '$($key.GetValue(''))'" }
+    if ($null -eq $key.GetValue("URL Protocol")) { throw "$scheme has no 'URL Protocol' value" }
+    $exe = Join-Path $dir "goatty.exe"
+    $icon = (Get-Item "$scheme\DefaultIcon").GetValue("")
+    if ($icon -ne "`"$exe`",0") { throw "$scheme\DefaultIcon is '$icon'" }
+    $command = (Get-Item "$scheme\shell\open\command").GetValue("")
+    if ($command -ne "`"$exe`" open `"%1`"") { throw "$scheme\shell\open\command is '$command'" }
+    Write-Output "goatty:// opens with: $command"
+}
+
+Step "PATH, shortcuts and the goatty:// scheme"
 $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
 Write-Output "user PATH: $userPath"
 if (-not ($userPath -split ";" | Where-Object { $_.TrimEnd("\") -eq $dir })) { throw "$dir isn't on the user's PATH" }
 Check-Shortcut $shortcut
 Check-Shortcut $desktopShortcut
+Check-Scheme
 
 Step "uninstall"
 $daemon = Start-Goattyd
@@ -156,6 +174,7 @@ if (-not $daemon.WaitForExit(10000)) { throw "uninstalling didn't stop the runni
 if (Test-Path $dir) { throw "$dir is still there: $(Get-ChildItem -Recurse $dir)" }
 if (Test-Path $shortcut) { throw "the Start Menu shortcut is still there" }
 if (Test-Path $desktopShortcut) { throw "the desktop shortcut is still there" }
+if (Test-Path $scheme) { throw "goatty:// is still registered: $scheme is still there" }
 $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
 if ($userPath -and ($userPath -split ";" | Where-Object { $_.TrimEnd("\") -eq $dir })) { throw "$dir is still on the user's PATH" }
 if (@(Installed-Products).Count -ne 0) { throw "goatty is still registered as installed" }

@@ -957,6 +957,8 @@ impl Plugins<'_> {
                     permissions: ver.permissions.clone(),
                     incompatible,
                     installed: lock.plugins.get(id).map(|e| e.version.clone()),
+                    group: entry.group.clone(),
+                    showcase: goatty_plugin::index::read_showcase(&s.dir, id, entry),
                 });
             }
         }
