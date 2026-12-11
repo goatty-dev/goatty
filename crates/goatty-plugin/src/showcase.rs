@@ -740,6 +740,9 @@ pub fn trim(mut lines: Vec<Line>) -> (Vec<Line>, Trimmed) {
     if lines.len() > MAX_OUTPUT_LINES {
         t.lines = lines.len() - MAX_OUTPUT_LINES;
         lines.truncate(MAX_OUTPUT_LINES);
+        while lines.last().is_some_and(Vec::is_empty) {
+            lines.pop();
+        }
     }
     for l in &mut lines {
         if line_width(l) <= MAX_OUTPUT_COLUMNS {
@@ -930,6 +933,9 @@ does = "search your history"
             raw.push_str(&format!("line {i}   \n"));
         }
         raw.push_str(&"y".repeat(100));
+        // A blank line where the cut falls doesn't end the output.
+        let (cut, _) = trim(from_ansi(b"1\n2\n3\n4\n5\n6\n7\n\n9\n"));
+        assert_eq!(cut.len(), 7);
         let (lines, t) = trim(from_ansi(raw.as_bytes()));
         assert_eq!(lines.len(), MAX_OUTPUT_LINES);
         assert_eq!(lines[0][0].text, "line 0");
