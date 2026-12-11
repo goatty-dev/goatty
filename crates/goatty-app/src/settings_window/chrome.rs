@@ -469,12 +469,10 @@ impl SettingsWindow {
         if let Some(title) = self.theme_editor_title() {
             return Some(title);
         }
-        if self.page == Page::Prompt {
-            match self.prompt.sub {
-                prompt::Sub::Modules => return Some(("Prompt modules".into(), "What the prompt shows, and where".into())),
-                prompt::Sub::Arrange => return Some(("Arrange modules".into(), "Their order on the left and on the right".into())),
-                prompt::Sub::Main => {}
-            }
+        if self.page == Page::Prompt
+            && let Some((title, summary)) = self.prompt.sub.title()
+        {
+            return Some((title.into(), summary.into()));
         }
         if self.page != Page::Plugins {
             return None;
