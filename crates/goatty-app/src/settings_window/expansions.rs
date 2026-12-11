@@ -24,6 +24,7 @@ use gpui::{
 
 use super::aliases::group_suggestions;
 use super::kit::{self, card, chip, divider, field, modal, search_field, section};
+use super::works_as::{self, WorksAs};
 use super::{Page, SettingsWindow};
 use crate::ui::controls::{ButtonKind, Tone, badge, button, button_with, icon_button, keycap, segmented, toggle};
 use crate::ui::focus::{self, Ring, Scroller};
@@ -59,6 +60,9 @@ struct Form {
     editing: Option<String>,
     /// Opened from a plugin's rule: that plugin's name.
     customizing: Option<String>,
+    /// Came from the alias dialog ("Works as"): saving moves this alias
+    /// (by name) into the expansions.
+    from_alias: Option<String>,
     say: Entity<TextInput>,
     to: Entity<TextInput>,
     group: Entity<TextInput>,
@@ -361,6 +365,7 @@ impl SettingsWindow {
         self.expansions.form = Some(Box::new(Form {
             editing,
             customizing,
+            from_alias: None,
             say,
             to,
             group,
@@ -374,6 +379,64 @@ impl SettingsWindow {
         self.expansions.opener = window.focused(cx);
         window.focus(&first.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// Open the dialog from the alias dialog's "Works as": `editing` an
+    /// expansion it came from, else a new one that replaces alias
+    /// `from_alias` when saved. Focus goes back to `opener` on Cancel.
+    pub(super) fn open_expansion_form_moving(
+        &mut self,
+        editing: Option<String>,
+        from_alias: Option<String>,
+        e: Expansion,
+        opener: Option<gpui::FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let from_alias = if editing.is_some() { None } else { from_alias };
+        self.open_expansion_form(editing, None, e, window, cx);
+        if let Some(f) = &mut self.expansions.form {
+            f.from_alias = from_alias;
+        }
+        self.expansions.opener = opener;
+    }
+
+    /// "Works as: Alias" in the dialog: what's typed goes into the alias
+    /// dialog, unless it needs what only an expansion has (blanks, the
+    /// cursor). Saving there moves the expansion being edited.
+    pub(super) fn expansion_form_to_alias(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(f) = &self.expansions.form else { return };
+        let e = self.form_expansion(f, cx);
+        let (editing, from_alias) = (f.editing.clone(), f.from_alias.clone());
+        let refuse = if !e.placeholders().is_empty() {
+            Some(ExpansionError {
+                field: Field::Say,
+                message: "An alias can't have blanks to fill in: take out the {placeholders} first".into(),
+            })
+        } else if works_as::literal(&e.to).is_none() {
+            Some(ExpansionError { field: Field::To, message: "An alias runs the command as it is: take out {cursor} first".into() })
+        } else {
+            None
+        };
+        if let Some(err) = refuse {
+            if let Some(f) = &mut self.expansions.form {
+                f.error = Some(err);
+            }
+            cx.notify();
+            return;
+        }
+        let say = works_as::literal(&e.say).unwrap_or(e.say);
+        let to = works_as::literal(&e.to).unwrap_or(e.to);
+        let opener = self.expansions.opener.take();
+        self.expansions.form = None;
+        self.open_alias_form_moving(
+            from_alias,
+            editing,
+            [say.as_str(), to.as_str(), e.group.as_str(), e.description.as_str()],
+            opener,
+            window,
+            cx,
+        );
     }
 
     /// "You type" changed: guess the position (until the user picks one) and
@@ -428,15 +491,19 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
-        let id = editing
-            .clone()
-            .unwrap_or_else(|| super::snippets::slug(e.say.trim_start_matches(['|', ' ']), &|c| h.expansions.contains_key(c)));
-        let enabled = editing.as_ref().and_then(|id| h.expansions.get(id)).and_then(|v| v.get("enabled")).and_then(|v| v.as_bool());
-        let mut value = serde_json::to_value(&e).unwrap_or_default();
-        if let (Some(false), Some(o)) = (enabled, value.as_object_mut()) {
-            o.insert("enabled".into(), false.into());
-        }
+        let id = editing.clone().unwrap_or_else(|| works_as::new_expansion_id(h, &e));
+        let from_alias = f.from_alias.clone();
+        let enabled = match &from_alias {
+            Some(name) => h.aliases.get(name).is_none_or(|a| a.enabled),
+            None => {
+                editing.as_ref().and_then(|id| h.expansions.get(id)).and_then(|v| v.get("enabled")).and_then(|v| v.as_bool()) != Some(false)
+            }
+        };
+        let value = works_as::expansion_value(&e, enabled);
         self.edit_host(cx, move |h| {
+            if let Some(name) = &from_alias {
+                h.aliases.remove(name);
+            }
             h.expansions.insert(id, value);
         });
         self.close_expansion_form(false, cx);
@@ -461,7 +528,7 @@ impl SettingsWindow {
 
     pub(super) fn expansions_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let (notes, h) = self.host_status(ui);
-        let mut page = div().flex().flex_col().gap(px(20.)).children(notes);
+        let mut page = div().flex().flex_col().gap(px(20.)).children(notes).children(self.commands_intro(ui, Page::Expansions, cx));
         let Some(h) = h else { return page.into_any_element() };
         let (groups, loaded) = self.expansion_table(cx);
         page = page.child(self.expansions_top(ui, &h, &groups, cx));
@@ -694,9 +761,9 @@ impl SettingsWindow {
             .pb(px(20.))
             .child(kit::empty(
                 ui,
-                Icon::Zap,
+                Icon::Replace,
                 "No expansions of your own yet",
-                "Short words that turn into a command when you press Space. Start with one of these:",
+                "Type gc and Space: it becomes git commit -m \"\" with the cursor inside. Want the command hidden? Make it an alias. Or start with one of these:",
             ))
             .child(chips.px(px(20.)))
             .into_any_element()
@@ -850,6 +917,16 @@ impl SettingsWindow {
                             v.open_expansion_form(Some(edit_key.clone()), None, e, window, cx);
                         }),
                     ))
+                    .child({
+                        let (key, header) = (key.clone(), header_id.clone());
+                        icon_button(
+                            id("works-as"),
+                            Icon::Tag,
+                            format!("Turn {} into an alias", e.say),
+                            ui,
+                            self.act_window(cx, move |v, window, cx| v.turn_expansion_into_alias(key.clone(), header.clone(), window, cx)),
+                        )
+                    })
                     .child(icon_button(
                         id("delete"),
                         Icon::Trash,
@@ -1080,6 +1157,7 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .gap(px(16.))
+            .when(f.customizing.is_none(), |d| d.child(self.works_as_field(ui, WorksAs::Expansion, cx)))
             .when_some(f.customizing.clone(), |d, plugin| {
                 d.child(
                     div()
@@ -1139,6 +1217,7 @@ impl SettingsWindow {
             )
             .children(preview);
         let title = match (&f.editing, &f.customizing) {
+            (None, None) if f.from_alias.is_some() => "Turn into an expansion",
             (Some(_), _) => "Edit expansion",
             (None, Some(_)) => "Customize expansion",
             (None, None) => "New expansion",
@@ -1150,7 +1229,7 @@ impl SettingsWindow {
             .child(button("expansion-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_expansion_form(true, cx))))
             .child(button(
                 "expansion-save",
-                if f.editing.is_some() { "Save" } else { "Add expansion" },
+                if f.editing.is_some() || f.from_alias.is_some() { "Save" } else { "Add expansion" },
                 ButtonKind::Primary,
                 ui,
                 self.act(cx, |v, cx| v.save_expansion(cx)),

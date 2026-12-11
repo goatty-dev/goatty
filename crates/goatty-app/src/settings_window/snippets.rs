@@ -427,7 +427,7 @@ impl SettingsWindow {
 
     pub(super) fn snippets_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let (notes, h) = self.host_status(ui);
-        let mut page = div().flex().flex_col().gap(px(20.)).children(notes);
+        let mut page = div().flex().flex_col().gap(px(20.)).children(notes).children(self.commands_intro(ui, Page::Snippets, cx));
         let Some(h) = h else { return page.into_any_element() };
         let mono = kit::mono(cx);
         let query = self.snippets.filter.read(cx).text().trim().to_lowercase();
@@ -504,10 +504,10 @@ impl SettingsWindow {
             if mine.is_empty() && query.is_empty() {
                 s = s.child(card(ui).pb(px(20.)).child(kit::empty(
                     ui,
-                    Icon::Code,
+                    Icon::Braces,
                     "No snippets of your own yet",
                     format!(
-                        "A snippet is a command with blanks: write {{name}} where a value goes, and goatty asks for it. {} finds and fills them in.",
+                        "A snippet is a command with blanks: ssh {{host}} asks for the host. {} finds and fills them in. Always the same command? Make it an alias.",
                         crate::ui::context_menu::shortcut_or("snippets", "The snippet picker", cx)
                     ),
                 )));

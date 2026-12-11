@@ -1,7 +1,7 @@
 //! The Custom commands page (#242): your own commands, which run a
 //! program or send keys from the command palette and from a shortcut.
-//! Their keys are set in the Keyboard page's table; the add/edit dialog
-//! and its form are in `shortcuts.rs`.
+//! Their keys are recorded in the add/edit dialog and listed in the
+//! Keyboard page's table; the dialog and its form are in `shortcuts.rs`.
 
 use std::collections::HashMap;
 
@@ -43,7 +43,7 @@ impl SettingsWindow {
                 ui,
                 Icon::Play,
                 "No custom commands yet",
-                "Add one to run a program (lazygit in a split) or send keys from the palette or a shortcut.",
+                "Add one to run lazygit in a split, or send keys, from the palette or a shortcut. Only for the shell's prompt? Make it an alias.",
             ));
         }
         let ids: Vec<&String> = s.commands.custom.keys().collect();
@@ -88,15 +88,35 @@ impl SettingsWindow {
         let keyboard = section(ui, "Keys").child(
             row(ui, "Shortcuts for your commands")
                 .icon(Icon::Keyboard)
-                .desc("Set them in the Custom group of the Keyboard page's table")
+                .desc("Record one in a command's dialog, or see them all in Keyboard's table")
                 .on_click("commands-keyboard", self.listener_go(cx, Page::Keyboard)),
         );
 
-        let mut page = div().flex().flex_col().gap(px(28.));
+        let mut page = div().flex().flex_col().gap(px(28.)).children(self.commands_intro(ui, Page::Commands, cx));
         let issues: Vec<String> = app.issues().into_iter().filter(|i| i.concerns("commands.custom")).map(|i| i.to_string()).collect();
         if !issues.is_empty() {
             page = page.child(banner(ui, Tone::Warning, "Some custom commands couldn't be used", issues));
         }
         page.child(list).child(keyboard).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::search;
+    use super::*;
+
+    /// Links to Shortcuts' old custom commands section
+    /// (`goatty://settings/shortcuts?setting=commands.custom`) land here:
+    /// the named page (now Keyboard) has no row for it, so the setting's
+    /// own page wins.
+    #[test]
+    fn old_shortcuts_links_land_here() {
+        assert_eq!(Page::from_name("shortcuts"), Some(Page::Keyboard));
+        assert_eq!(Page::from_name("custom-commands"), Some(Page::Commands));
+        for key in ["commands.custom", "commands.custom.lazygit"] {
+            assert!(search::entry_for_page_for(Page::Keyboard, key, false).is_none(), "{key}");
+            assert_eq!(search::entry_for_key_for(key, false).map(|e| e.page), Some(Page::Commands), "{key}");
+        }
     }
 }
