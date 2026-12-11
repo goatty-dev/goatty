@@ -17,7 +17,7 @@ use gpui::{
 use crate::settings::AppSettings;
 use crate::terminal::PasteRequest;
 use crate::ui::controls::{ButtonKind, button};
-use crate::ui::dialog::{Dialog, Size};
+use crate::ui::dialog::{self, Dialog, Size};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
 use crate::ui::style::{Tone, Ui, radius, text};
@@ -190,6 +190,22 @@ impl PasteConfirm {
     }
 }
 
+/// A marked piece as it reads in its chip: a control character's name
+/// ("ESC") rather than its control picture (`␛`), which is too small to read
+/// at preview size.
+fn marker_label(piece: &str) -> String {
+    const NAMES: [&str; 32] = [
+        "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR", "SO", "SI", "DLE", "DC1", "DC2", "DC3",
+        "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US",
+    ];
+    let mut chars = piece.chars();
+    match (chars.next(), chars.next()) {
+        (Some('\u{2421}'), None) => "DEL".into(),
+        (Some(c), None) if ('\u{2400}'..='\u{241f}').contains(&c) => NAMES[c as usize - 0x2400].into(),
+        _ => piece.into(),
+    }
+}
+
 impl Render for PasteConfirm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let ui = Ui::get(cx);
@@ -202,32 +218,14 @@ impl Render for PasteConfirm {
 
         let risks = self.request.risks.iter().map(|risk| {
             let (heading, detail, severe) = describe(risk);
-            let tone = ui.tone(if severe { Tone::Warning } else { Tone::Neutral });
-            div()
-                .flex()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_none()
-                        .mt(px(1.))
-                        .size(px(24.))
-                        .rounded(px(radius::pill()))
-                        .bg(tone.container)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::TriangleAlert.svg().size(px(13.)).text_color(if severe { tone.icon } else { ui.muted })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().text_color(ui.text).font_weight(FontWeight::SEMIBOLD).child(heading))
-                        .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(detail)),
-                )
+            dialog::callout(
+                ui,
+                if severe { Tone::Warning } else { Tone::Neutral },
+                Icon::TriangleAlert,
+                heading,
+                Some(detail.into()),
+                false,
+            )
         });
 
         let preview_box = div()
@@ -244,7 +242,15 @@ impl Render for PasteConfirm {
                 div().flex().min_h(px(18.)).overflow_hidden().whitespace_nowrap().children(pieces.into_iter().map(|p| {
                     if p.marked {
                         let t = ui.tone(Tone::Danger);
-                        div().px(px(2.)).rounded(px(radius::of(4.))).bg(t.container).text_color(t.text).child(p.text)
+                        div()
+                            .mx(px(1.))
+                            .px(px(4.))
+                            .rounded(px(radius::of(radius::SMALL)))
+                            .bg(t.container)
+                            .text_color(t.text)
+                            .text_size(px(text::CAPTION))
+                            .font_weight(FontWeight::BOLD)
+                            .child(marker_label(&p.text))
                     } else {
                         div().text_color(ui.text).child(p.text)
                     }
@@ -259,14 +265,14 @@ impl Render for PasteConfirm {
             });
 
         // What's behind the buttons, for the gap in their focus rings.
-        let bar = ui.action_bar;
+        let bar = ui.dialog;
         let mut idx = 0usize;
         let mut next_btn = |btn| {
             let i = idx;
             idx += 1;
             self.stops.wrap(i, btn, ui, bar)
         };
-        let mut actions = vec![next_btn(button("paste-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, None)))];
+        let mut actions = vec![next_btn(button("paste-cancel", "Cancel", ButtonKind::Ghost, ui, self.done(cx, None)))];
         if self.lines > 1 {
             let one = paste::join_lines(&paste::clean(&self.request.text));
             actions.push(next_btn(button("paste-one-line", "Paste as one line", ButtonKind::Normal, ui, self.done(cx, Some(one)))));
@@ -274,12 +280,9 @@ impl Render for PasteConfirm {
         if self.unsafe_chars > 0 {
             let raw = Some(self.request.text.clone());
             actions.push(next_btn(button("paste-raw", "Paste as is", ButtonKind::Danger, ui, self.done(cx, raw))));
-            let label = if self.unsafe_chars == 1 {
-                "Remove 1 character and paste".to_string()
-            } else {
-                format!("Remove {} characters and paste", self.unsafe_chars)
-            };
-            actions.push(next_btn(button("paste-clean", label, ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
+            // Short, so four buttons fit one row: the risk above says how
+            // many characters, and the preview marks them.
+            actions.push(next_btn(button("paste-clean", "Remove and paste", ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
         } else {
             actions.push(next_btn(button("paste-ok", "Paste", ButtonKind::Primary, ui, self.done(cx, Some(self.primary())))));
         }
@@ -317,6 +320,14 @@ mod tests {
         let (lines, more) = preview("echo\thi\x1b[31m\nls \u{202e}gnp.exe\r\n", 10, 100);
         assert_eq!(more, 0);
         assert_eq!(lines.iter().map(|l| plain(l)).collect::<Vec<_>>(), ["echo⇥hi[␛][31m", "ls [<U+202E>]gnp.exe"]);
+    }
+
+    #[test]
+    fn markers_name_control_characters() {
+        assert_eq!(marker_label("\u{241b}"), "ESC");
+        assert_eq!(marker_label("\u{2400}"), "NUL");
+        assert_eq!(marker_label("\u{2421}"), "DEL");
+        assert_eq!(marker_label("<U+202E>"), "<U+202E>");
     }
 
     #[test]

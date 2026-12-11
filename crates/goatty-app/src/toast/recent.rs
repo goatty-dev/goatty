@@ -243,17 +243,8 @@ impl RecentNotifications {
             .when(selected, |d| d.bg(ui.surface_hover))
             .when(!selected, |d| d.hover(|s| s.bg(ui.surface)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
-            .child(
-                div()
-                    .size(px(22.))
-                    .flex_none()
-                    .rounded(px(radius::pill()))
-                    .bg(color.opacity(0.14))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(level_icon(e.level).svg().size(px(13.)).text_color(color)),
-            )
+            // On the title's line, as in the toast itself.
+            .child(div().flex_none().h(px(22.)).flex().items_center().child(level_icon(e.level).svg().size(px(16.)).text_color(color)))
             .child(
                 div()
                     .flex_1()
@@ -274,7 +265,7 @@ impl RecentNotifications {
                                         .flex_none()
                                         .px_1p5()
                                         .rounded(px(radius::pill()))
-                                        .bg(ui.surface_hover)
+                                        .bg(ui.control)
                                         .text_xs()
                                         .text_color(ui.muted)
                                         .child(format!("×{}", e.count)),

@@ -2,18 +2,23 @@
 //! a busy pane, a risky paste, a remote host's problem, the settings
 //! window's editors).
 //!
-//! A dialog has three zones, top to bottom, told apart by type and tone
-//! rather than lines:
-//! - the header: an optional tone badge (what kind of question), the title
-//!   at [`text::DIALOG`] and one muted sentence;
-//! - the body (optional), which scrolls when the window is short;
-//! - the action bar, a step darker than the dialog, with an optional note
-//!   or switch on the left and the buttons on the right (the main one last).
+//! A dialog is one calm surface, read top to bottom, with no bands, rules
+//! or tints splitting it up:
+//! - the header: an optional tone badge (a round icon in the tone's soft
+//!   fill) on its own line, then the title at [`text::DIALOG`] with one
+//!   muted sentence tight under it, so the two read as one block;
+//! - the body (optional), which scrolls only when the window is too short
+//!   for it;
+//! - an optional note or switch ("Don't ask again") on its own line, then
+//!   the actions, right-aligned (the main one last).
 //!
-//! The card floats at [`Elevation::Dialog`] (no outline: a contact edge,
-//! a key and an ambient shadow). A toned dialog also gets a faint wash of
-//! its tone across the header, unless its body already carries a callout
-//! in that tone ([`Dialog::wash`]). Widths come from [`Size`].
+//! Every zone shares the same padding ([`PAD`]), so the badge, the title,
+//! the body and the note start on one line and the last button ends on the
+//! other. Status lives in the badge and the buttons, never in the surface:
+//! the card is [`Elevation::Dialog`]'s plain surface (a hairline ring, a key
+//! and an ambient shadow). Widths come from [`Size`]. A body that needs a
+//! status line uses [`callout`], whose icon sits on its first line.
+//!
 //! [`overlay`] puts a card over the window: a scrim that fades in and the
 //! card rising into place on a spring. [`leaving`] plays it backwards for
 //! the moment after the dialog closed (the caller keeps the card for
@@ -32,7 +37,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Div, FontWeight, IntoElement, MouseButton, SharedString, SpringAnimation, SpringConfig, Stateful,
-    div, ease_out_quint, linear_color_stop, linear_gradient, prelude::*, px,
+    div, ease_out_quint, prelude::*, px,
 };
 
 use super::icons::Icon;
@@ -63,9 +68,16 @@ impl Size {
 
 /// Room kept between a dialog and the window's edges.
 const MARGIN: f32 = 16.;
-/// The left and right padding of every zone, the action bar included, so
-/// the note lines up with the text above and the last button with its edge.
-const PAD_X: f32 = 24.;
+/// The padding around and between the zones: the badge, the title, the
+/// body and the note start on one line, the last button ends on the other.
+const PAD: f32 = 24.;
+/// The tone badge's diameter, and its icon's size.
+const BADGE: f32 = 36.;
+const BADGE_ICON: f32 = 18.;
+/// Line heights: set, not left to GPUI's default (1.618), so the title and
+/// its sentence sit close together and wrapped lines don't drift apart.
+const TITLE_LINE: f32 = 24.;
+const BODY_LINE: f32 = 20.;
 /// How far the card rises when it opens.
 const RISE: f32 = 18.;
 /// How far it drops while it leaves.
@@ -88,7 +100,6 @@ pub struct Dialog {
     note: Option<AnyElement>,
     actions: Vec<AnyElement>,
     size: Size,
-    wash: bool,
     scroll: Option<SmoothScroll>,
 }
 
@@ -104,7 +115,6 @@ impl Dialog {
             note: None,
             actions: Vec::new(),
             size: Size::default(),
-            wash: true,
             scroll: None,
         }
     }
@@ -134,7 +144,7 @@ impl Dialog {
         self
     }
 
-    /// Left of the buttons: a short note or a "Don't ask again" switch.
+    /// Above the buttons: a short note or a "Don't ask again" switch.
     pub fn note(mut self, note: impl IntoElement) -> Self {
         self.note = Some(note.into_any_element());
         self
@@ -151,14 +161,6 @@ impl Dialog {
         self
     }
 
-    /// Whether a toned header gets the tone's wash (on by default). Turn it
-    /// off when the body has a callout in the same tone, so the dialog
-    /// doesn't say "warning" three times.
-    pub fn wash(mut self, wash: bool) -> Self {
-        self.wash = wash;
-        self
-    }
-
     /// Scroll the body with `scroll` (so keyboard focus can reveal controls in it).
     pub fn scroll(mut self, scroll: Option<SmoothScroll>) -> Self {
         self.scroll = scroll;
@@ -169,85 +171,56 @@ impl Dialog {
     /// reaching the scrim.
     pub fn card(self, ui: Ui) -> Stateful<Div> {
         let tone = ui.tone(self.tone);
-        let r = Elevation::Dialog.radius();
-        let surface = Elevation::Dialog.surface(ui);
-        let bg = if self.tone == Tone::Neutral || !self.wash {
-            surface.into()
-        } else {
-            linear_gradient(180., linear_color_stop(surface.blend(tone.wash), 0.), linear_color_stop(surface, 0.42))
-        };
+        let badge = self.icon.map(|icon| {
+            let (bg, fg) = if self.tone == Tone::Neutral { (ui.control, ui.text) } else { (tone.container, tone.icon) };
+            div()
+                .flex_none()
+                .size(px(BADGE))
+                .mb(px(14.))
+                .rounded(px(radius::pill()))
+                .bg(bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon.show(|s| s.size(px(BADGE_ICON)).text_color(fg)))
+        });
         let header = div()
             .flex_none()
             .flex()
+            .flex_col()
             .items_start()
-            .gap(px(16.))
-            .px(px(PAD_X))
-            .pt(px(PAD_X))
-            .pb(px(if self.body.is_some() { 8. } else { 20. }))
-            .when_some(self.icon, |d, icon| {
-                let (bg, fg) = if self.tone == Tone::Neutral { (ui.field, ui.text) } else { (tone.container, tone.icon) };
-                d.child(
-                    div()
-                        .flex_none()
-                        .size(px(40.))
-                        .rounded(px(radius::of(radius::BADGE)))
-                        .bg(bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon.show(|s| s.size(px(20.)).text_color(fg))),
-                )
-            })
+            .px(px(PAD))
+            .pt(px(PAD))
+            .children(badge)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    // Level with the middle of the badge for a one-line title.
-                    .when(self.icon.is_some(), |d| d.pt(px(7.)))
-                    .child(
-                        div()
-                            .text_size(px(text::DIALOG))
-                            .line_height(px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ui.text)
-                            .child(self.title.clone()),
-                    )
-                    .when_some(self.description, |d, t| d.child(div().text_size(px(text::BODY)).text_color(ui.muted).child(t))),
-            );
+                    .text_size(px(text::DIALOG))
+                    .line_height(px(TITLE_LINE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ui.text)
+                    .child(self.title.clone()),
+            )
+            .when_some(self.description, |d, t| d.child(div().mt(px(6.)).text_color(ui.muted).child(t)));
         let body = self.body.map(|body| {
             div()
                 .id(SharedString::from(format!("{}-body", self.id)))
-                .flex_1()
+                // Takes its natural height; shrinks (and scrolls) only when
+                // the window is too short for the whole card.
+                .flex_shrink(1.)
                 .min_h_0()
                 .overflow_y_scroll()
                 .when_some(self.scroll, |d, scroll| d.smooth_scroll(&scroll))
-                .px(px(PAD_X))
-                .pt(px(8.))
-                .pb(px(20.))
+                .px(px(PAD))
+                .pt(px(20.))
                 .child(body)
         });
-        let has_actions = !self.actions.is_empty() || self.note.is_some();
-        let footer = has_actions.then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap(px(8.))
-                .px(px(PAD_X))
-                .py(px(14.))
-                .rounded_b(px(r))
-                .bg(ui.action_bar)
-                .when_some(self.note, |d, note| {
-                    // Takes the room the buttons leave and wraps above them when there's none.
-                    d.child(div().flex_1().min_w(px(160.)).mr(px(8.)).text_size(px(text::SMALL)).text_color(ui.muted).child(note))
-                })
-                .children(self.actions)
-        });
+        // The note on its own line (a switch with two lines of text never
+        // fits beside three buttons), then the buttons, right-aligned.
+        let note = self.note.map(|note| div().w_full().pt(px(20.)).text_size(px(text::SMALL)).text_color(ui.muted).child(note));
+        let actions = (!self.actions.is_empty())
+            .then(|| div().w_full().flex().flex_wrap().items_center().justify_end().gap(px(8.)).pt(px(PAD)).children(self.actions));
+        let footer =
+            (note.is_some() || actions.is_some()).then(|| div().flex_none().flex().flex_col().px(px(PAD)).children(note).children(actions));
         div()
             .id(SharedString::from(format!("{}-card", self.id)))
             .occlude()
@@ -256,16 +229,45 @@ impl Dialog {
             .min_h_0()
             .flex()
             .flex_col()
-            .rounded(px(r))
-            .bg(bg)
+            .pb(px(PAD))
+            .rounded(px(Elevation::Dialog.radius()))
+            .bg(Elevation::Dialog.surface(ui))
             .shadow(Elevation::Dialog.shadow(ui))
             .text_size(px(text::BODY))
+            .line_height(px(BODY_LINE))
             .text_color(ui.text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .children(body)
             .children(footer)
     }
+}
+
+/// A status line in a dialog's body: the tone's icon on the first line of
+/// `title`, `detail` muted under it, on the tone's faint fill (`filled`) or
+/// on the dialog itself (a list of them, like paste-confirm's risks).
+pub fn callout(ui: Ui, tone: Tone, icon: Icon, title: impl Into<SharedString>, detail: Option<SharedString>, filled: bool) -> Div {
+    let t = ui.tone(tone);
+    let fg = if tone == Tone::Neutral { ui.muted } else { t.icon };
+    div()
+        .flex()
+        .items_start()
+        .gap(px(12.))
+        .when(filled, |d| d.px(px(14.)).py(px(12.)).rounded(px(radius::of(radius::CONTROL))).bg(t.wash))
+        // As tall as the first line, so the icon sits on it.
+        .child(div().flex_none().h(px(BODY_LINE)).flex().items_center().child(icon.svg().size(px(16.)).text_color(fg)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_color(ui.text).font_weight(FontWeight::MEDIUM).child(title.into()))
+                .when_some(detail, |d, detail| {
+                    d.child(div().text_size(px(text::SMALL)).line_height(px(18.)).text_color(ui.muted).child(detail))
+                }),
+        )
 }
 
 /// `card` over the window: a scrim that fades in, the card rising into the

@@ -36,7 +36,7 @@ pub fn toggle(id: impl Into<ElementId>, on: bool, ui: Ui, f: impl Fn(&mut Window
         .border_2()
         .cursor_pointer()
         .when(on, |d| d.bg(ui.accent).border_color(ui.accent).justify_end().pr(px(2.)))
-        .when(!on, |d| d.bg(ui.field).border_color(ui.border).pl(px(4.)).hover(|s| s.border_color(ui.muted)))
+        .when(!on, |d| d.bg(ui.control).border_color(ui.border).pl(px(4.)).hover(|s| s.border_color(ui.muted)))
         .child(div().rounded(px(radius::pill())).when(on, |d| d.size(px(16.)).bg(ui.on_accent)).when(!on, |d| d.size(px(12.)).bg(ui.muted)))
         .on_click(move |_, window, cx| f(window, cx));
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
@@ -178,7 +178,8 @@ enum StepIcon {
 pub enum ButtonKind {
     /// Filled with the accent: the one main action of a view.
     Primary,
-    /// Tonal: a filled neutral pill for ordinary actions.
+    /// Tonal: a filled neutral pill for ordinary actions (`ui.control`,
+    /// translucent, so it reads on a card, a toast or a dialog alike).
     Normal,
     /// Text only until hovered: secondary actions in toolbars and rows.
     Ghost,
@@ -209,9 +210,9 @@ pub fn button_with(
     f: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let (bg, fg, hover) = match kind {
-        ButtonKind::Primary => (ui.accent, ui.on_accent, ui.accent.opacity(0.88)),
-        ButtonKind::Normal => (ui.field, ui.text, ui.field_hover),
-        ButtonKind::Ghost => (ui.field.opacity(0.0), ui.text, ui.field),
+        ButtonKind::Primary => (ui.primary, ui.on_primary, ui.primary.opacity(0.88)),
+        ButtonKind::Normal => (ui.control, ui.text, ui.control_hover),
+        ButtonKind::Ghost => (ui.control.opacity(0.0), ui.text, ui.control),
         ButtonKind::Danger => {
             let t = ui.tone(Tone::Danger);
             (t.container, t.text, t.container_hover)

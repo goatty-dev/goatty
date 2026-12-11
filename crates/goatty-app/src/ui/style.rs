@@ -28,7 +28,7 @@ pub mod text {
     /// Badges, keycaps, captions.
     pub const CAPTION: f32 = 11.5;
     /// A dialog's title: above the section headings in it, below a page title.
-    pub const DIALOG: f32 = 19.0;
+    pub const DIALOG: f32 = 18.0;
 }
 
 /// Corner radii (px), at the default roundness. Everything goatty rounds
@@ -40,15 +40,13 @@ pub mod radius {
     // Floating surfaces: one radius per `Elevation` level, growing with it
     // (`Elevation::radius`). Pills (floating bars, chips) stay pills.
     /// Dialogs.
-    pub const DIALOG: f32 = 24.0;
+    pub const DIALOG: f32 = 20.0;
     /// Notifications.
     pub const TOAST: f32 = 16.0;
     /// The command palette, pickers, floating bars.
     pub const POPOVER: f32 = 14.0;
     /// Tooltips, context menus, dropdowns, hint chips.
     pub const MENU: f32 = 10.0;
-    /// A tone's icon badge (a notification's, a dialog's).
-    pub const BADGE: f32 = 10.0;
     /// Cards / groups.
     pub const CARD: f32 = 14.0;
     /// Inputs, menus, list items.
@@ -154,13 +152,21 @@ pub struct Ui {
     pub toast: Hsla,
     /// Dialogs.
     pub dialog: Hsla,
-    /// A dialog's action bar: a step below the dialog, so the actions read
-    /// as their own zone without a rule. Only dialogs use it.
-    pub action_bar: Hsla,
     /// Recessed areas: a well inside a raised surface (a dialog body's
     /// preview or option row) and the hint band at the bottom of a popover.
-    /// Visibly darker than both the popover and a dialog's action bar.
     pub inset: Hsla,
+    /// A secondary button's fill (and a ghost button's under the pointer):
+    /// the foreground, translucent, so it reads on whatever it sits on (a
+    /// card, a toast, a dialog). Its alpha is picked per theme so the pill
+    /// stands out from the dialog by a fixed step of OKLab lightness, even
+    /// in low-contrast themes (solarized).
+    pub control: Hsla,
+    pub control_hover: Hsla,
+    /// A primary button's fill and label: the accent, a little deeper in
+    /// light themes when that lets white text reach 4.5:1 (solarized's
+    /// blue), otherwise the accent with whichever text reads better.
+    pub primary: Hsla,
+    pub on_primary: Hsla,
     tones: [ToneColors; 5],
 }
 
@@ -269,18 +275,25 @@ impl Elevation {
             (Elevation::Dialog, true) => ((0.40, 10., 24.), (0.45, 28., 64.)),
             (Elevation::Dialog, false) => ((0.10, 6., 16.), (0.18, 24., 60.)),
         };
+        // The hairline: defines the shape against a background of the same
+        // tone (a dark popover over a dark terminal, a white menu over a
+        // white one). Dark: a faint light ring, like a lit edge; light: a
+        // faint dark one. Drawn as a shadow, so it never shifts the layout.
+        let ring = if ui.dark { Hsla { a: 0.09, ..ui.text } } else { black(0.10) };
         let mut v = vec![
-            // The contact edge: defines the shape against a background of
-            // the same tone (a dark popover over a dark terminal, a white
-            // menu over a white terminal: light surfaces all sit on `bg`,
-            // so this edge is what an outline used to do).
-            sh(if ui.dark { 0.5 } else { 0.11 }, 0., 0., 1.),
+            BoxShadow { color: ring, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
             sh(key.0, key.1, key.2, -2.),
             sh(ambient.0, ambient.1, ambient.2, -6.),
         ];
+        if !ui.dark {
+            // A tight contact shadow right under the edge: light surfaces
+            // sit on a background close to their own color.
+            v.push(sh(0.07, 1., 2., 0.));
+        }
         if ui.dark {
+            // A touch of light along the top edge.
             v.push(BoxShadow {
-                color: Hsla { h: 0., s: 0., l: 1., a: 0.06 },
+                color: Hsla { h: 0., s: 0., l: 1., a: 0.05 },
                 offset: point(px(0.), px(1.)),
                 blur_radius: px(0.),
                 spread_radius: px(0.),
@@ -297,6 +310,75 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     let (br, bg, bb) = b.rgb();
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u32;
     Color((m(ar, br) << 16) | (m(ag, bg) << 8) | m(ab, bb))
+}
+
+fn srgb_to_linear(channel: u8) -> f32 {
+    let v = channel as f32 / 255.0;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn linear_to_srgb(v: f32) -> f32 {
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// OKLab (L, a, b) of `c`: perceptually even, unlike the RGB mixes, so a
+/// step in it looks the same in every theme.
+fn oklab(c: Color) -> (f32, f32, f32) {
+    let (r, g, b) = c.rgb();
+    let (r, g, b) = (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    (
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    )
+}
+
+/// The sRGB color at OKLab (L, a, b), or `None` outside the sRGB gamut.
+fn from_oklab(l: f32, a: f32, b: f32) -> Option<Color> {
+    let l_ = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m_ = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let s_ = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    let rgb = [
+        4.076_741_7 * l_ - 3.307_711_6 * m_ + 0.230_969_94 * s_,
+        -1.268_438 * l_ + 2.609_757_4 * m_ - 0.341_319_38 * s_,
+        -0.004_196_086_3 * l_ - 0.703_418_6 * m_ + 1.707_614_7 * s_,
+    ];
+    if rgb.iter().any(|&v| !(-0.001..=1.001).contains(&v)) {
+        return None;
+    }
+    let [r, g, b] = rgb.map(|v| (linear_to_srgb(v.clamp(0., 1.)) * 255.).round() as u32);
+    Some(Color((r << 16) | (g << 8) | b))
+}
+
+/// OKLab lightness (0 black … 1 white).
+pub fn oklab_l(c: Color) -> f32 {
+    oklab(c).0
+}
+
+/// A color of `hue`'s hue (OKLCH) at lightness `l` with at most `chroma`,
+/// less where sRGB can't show it: a tinted fill that keeps the tone's
+/// color without the mud of a translucent blend over gray.
+fn tint(hue: Color, l: f32, chroma: f32) -> Color {
+    let (_, a, b) = oklab(hue);
+    let (c, h) = ((a * a + b * b).sqrt(), b.atan2(a));
+    let mut c = c.min(chroma);
+    loop {
+        if let Some(out) = from_oklab(l.clamp(0., 1.), c * h.cos(), c * h.sin()) {
+            return out;
+        }
+        c *= 0.9;
+        if c < 0.001 {
+            return from_oklab(l.clamp(0., 1.), 0., 0.).unwrap_or(hue);
+        }
+    }
+}
+
+/// `a` with `b` laid over it at `alpha` (what a translucent fill shows as).
+fn over(a: Color, b: Color, alpha: f32) -> Color {
+    mix(a, b, alpha)
 }
 
 fn relative_luminance(c: Color) -> f32 {
@@ -345,6 +427,12 @@ fn derive_accent_text(accent: Color, fg: Color, page: Color, card: Color, accent
 
 /// Text contrast for small text (WCAG AA).
 const TEXT_CONTRAST: f32 = 4.5;
+/// goatty's own primary text (labels, titles, button text): well above
+/// the bar, so it holds up in low-contrast themes (solarized's base00).
+const PRIMARY_CONTRAST: f32 = 7.0;
+/// How far a secondary button's fill sits from the dialog, in OKLab
+/// lightness: enough to see the pill without an outline.
+const CONTROL_STEP: f32 = 0.075;
 /// Contrast for icons and large text (WCAG AA, non-text).
 const ICON_CONTRAST: f32 = 3.0;
 
@@ -352,6 +440,37 @@ const ICON_CONTRAST: f32 = 3.0;
 fn on_color(c: Color) -> Color {
     let (dark, light) = (Color(0x101010), Color(0xffffff));
     if contrast_ratio(c, dark) >= contrast_ratio(c, light) { dark } else { light }
+}
+
+/// A hue reference for [`tint`]: `c` itself, or for a yellow-green
+/// (OKLCH 90°–130°) an amber (about 70°), since [`tint`] only takes the
+/// hue and caps the chroma. Built at a modest lightness and chroma so it
+/// stays inside sRGB.
+fn warmed(c: Color) -> Color {
+    let (_, a, b) = oklab(c);
+    let (chroma, hue) = ((a * a + b * b).sqrt(), b.atan2(a).to_degrees());
+    if !(90.0..=130.0).contains(&hue) || chroma < 0.02 {
+        return c;
+    }
+    let hue = (70. + (hue - 90.) * 0.15).to_radians();
+    from_oklab(0.7, 0.1 * hue.cos(), 0.1 * hue.sin()).unwrap_or(c)
+}
+
+/// A filled button's color and label for `c`. In light themes a label in
+/// white reads crisper than near-black on a saturated fill, so `c` deepens
+/// (in OKLCH, up to 0.12 of lightness) when that gets white to 4.5:1;
+/// otherwise, and in dark themes, `c` keeps its color and takes
+/// [`on_color`].
+fn filled(c: Color, dark: bool) -> (Color, Color) {
+    let white = Color(0xffffff);
+    if dark || contrast_ratio(c, white) >= TEXT_CONTRAST {
+        return (c, on_color(c));
+    }
+    let l = oklab_l(c);
+    (1..=12)
+        .map(|i| tint(c, l - i as f32 / 100., 1.0))
+        .find(|&d| contrast_ratio(d, white) >= TEXT_CONTRAST)
+        .map_or((c, on_color(c)), |d| (d, white))
 }
 
 /// `c`, or the nearest color towards the text (or away from it) that keeps
@@ -397,30 +516,67 @@ impl Ui {
             mix(accent, Color(0), 0.12)
         };
         // Floating surfaces. Dark: one scale from `bg` towards `fg`, a
-        // visible step per level, so higher reads lighter (the card is
-        // 0.055). Light: all on the theme's background; shadows and the
-        // contact edge carry the depth.
-        let lift = |t: f32| if dark { mix(bg, fg, t) } else { card_c };
-        let (menu_c, popover_c, toast_c, dialog_c) = (lift(0.08), lift(0.10), lift(0.12), lift(0.14));
-        // A step below the dialog for its action bar; recessed wells and
-        // popover bands further down, so they never match the bar.
-        let action_bar = if dark { mix(bg, fg, 0.10) } else { mix(bg, fg, 0.035) };
-        let inset = if dark { mix(bg, fg, 0.06) } else { mix(bg, fg, 0.065) };
-        // Tone text must read on everything it's drawn on.
-        let surfaces = [page, card_c, menu_c, popover_c, toast_c, dialog_c, action_bar, inset];
+        // step per level, so higher reads lighter (the card is 0.055), but
+        // all close to the terminal: a pale gray card looks chalky over a
+        // dark scrim; the hairline ring and the shadows carry the edge.
+        // Light: a little brighter than the theme's background (towards
+        // white), so a toast over a terminal of the same color keeps its
+        // top edge; the shadows carry the rest.
+        let lift = |t: f32| if dark { mix(bg, fg, t) } else { mix(card_c, Color(0xffffff), t * 7.) };
+        let (menu_c, popover_c, toast_c, dialog_c) = (lift(0.065), lift(0.07), lift(0.078), lift(0.085));
+        // Recessed wells and popover bands: a step below the surfaces.
+        let inset = if dark { mix(bg, fg, 0.06) } else { mix(bg, fg, 0.05) };
+        // Text must read on everything it's drawn on.
+        let surfaces = [page, card_c, menu_c, popover_c, toast_c, dialog_c, inset];
+        // A secondary button: an ink in the surface's own hue (warm on
+        // solarized's parchment, cool on nord) laid over the dialog, as
+        // faint as still reads as a pill.
+        let ink = tint(dialog_c, if dark { 0.97 } else { 0.25 }, 1.0);
+        let control_alpha = (6..=40)
+            .map(|i| i as f32 / 100.)
+            .find(|&a| (oklab_l(over(dialog_c, ink, a)) - oklab_l(dialog_c)).abs() >= CONTROL_STEP)
+            .unwrap_or(0.4);
+        let control_c = over(dialog_c, ink, control_alpha);
+        let mut on_surfaces = surfaces.to_vec();
+        on_surfaces.push(control_c);
+        // Primary text keeps the theme's foreground unless it's faint on
+        // goatty's surfaces; secondary and tertiary text are held to the
+        // small-text and non-text bars.
+        let text_c = readable(fg, fg, &on_surfaces, dark, PRIMARY_CONTRAST);
+        let muted_c = readable(mix(bg, fg, 0.66), text_c, &surfaces, dark, TEXT_CONTRAST);
+        let faint_c = readable(mix(bg, fg, 0.45), text_c, &surfaces, dark, ICON_CONTRAST);
         let neutral = mix(bg, fg, 0.66);
+        // Tone fills are built in OKLCH from the dialog's lightness: the
+        // tone's hue, a fixed step lighter (dark) or darker (light), with
+        // capped chroma, so a warning badge reads as soft amber rather
+        // than an olive blend, and every theme gets the same step.
+        let base_l = oklab_l(dialog_c);
+        let fill = |solid: Color, step: f32, chroma: f32| {
+            // Yellow at a dark fill's lightness turns olive: dark themes
+            // pull a yellow-green hue (dracula's) towards amber.
+            let hue = if dark { warmed(solid) } else { solid };
+            tint(hue, base_l + if dark { step } else { -step * 0.8 }, chroma)
+        };
+        let primary = filled(accent, dark);
         let tone_of = |solid: Color, text: Color| {
-            let container_on = mix(toast_c, solid, if dark { 0.2 } else { 0.14 });
+            let (solid, on_solid) = filled(solid, dark);
+            let container = fill(solid, 0.07, if dark { 0.075 } else { 0.065 });
+            let container_hover = fill(solid, 0.11, if dark { 0.09 } else { 0.08 });
             let mut against = surfaces.to_vec();
-            against.push(container_on);
+            against.push(container);
+            // On its own soft fill (a Danger button) the tone's text gets
+            // more room than the bar, or it reads as disabled.
+            let label = readable(readable(text, fg, &against, dark, TEXT_CONTRAST), fg, &[container, container_hover], dark, 5.5);
             ToneColors {
                 solid: h(solid),
-                on_solid: h(on_color(solid)),
-                text: h(readable(text, fg, &against, dark, TEXT_CONTRAST)),
+                on_solid: h(on_solid),
+                text: h(label),
+                // From the theme's own color, not the label: an icon on a
+                // plain surface keeps its saturation.
                 icon: h(readable(text, fg, &against, dark, ICON_CONTRAST)),
-                container: h(solid).opacity(if dark { 0.2 } else { 0.14 }),
-                container_hover: h(solid).opacity(if dark { 0.28 } else { 0.2 }),
-                wash: h(solid).opacity(if dark { 0.13 } else { 0.09 }),
+                container: h(container),
+                container_hover: h(container_hover),
+                wash: h(fill(solid, 0.03, if dark { 0.035 } else { 0.045 })),
             }
         };
         let mut tones = [
@@ -440,7 +596,7 @@ impl Ui {
         // theme); accent text is held to the text bar from there.
         tones[1].icon = h(accent_text);
         let mut against = surfaces.to_vec();
-        against.push(mix(toast_c, accent, if dark { 0.2 } else { 0.14 }));
+        against.push(fill(accent, 0.07, if dark { 0.075 } else { 0.065 }));
         tones[1].text = h(readable(accent_text, fg, &against, dark, TEXT_CONTRAST));
         Self {
             dark,
@@ -455,9 +611,9 @@ impl Ui {
             menu: h(menu_c),
             divider: h(mix(card_c, fg, if dark { 0.075 } else { 0.08 })),
             border: h(mix(card_c, fg, if dark { 0.16 } else { 0.18 })),
-            text: h(fg),
-            muted: h(mix(bg, fg, 0.66)),
-            faint: h(mix(bg, fg, 0.45)),
+            text: h(text_c),
+            muted: h(muted_c),
+            faint: h(faint_c),
             accent: h(accent),
             on_accent: h(on_color(accent)),
             accent_soft: h(accent_soft_c),
@@ -465,12 +621,15 @@ impl Ui {
             success: h(c.ansi[2]),
             warning: h(c.ansi[3]),
             danger: h(c.ansi[1]),
-            scrim: Hsla { h: 0.0, s: 0.0, l: 0.0, a: if dark { 0.56 } else { 0.3 } },
+            scrim: Hsla { h: 0.0, s: 0.0, l: 0.0, a: if dark { 0.56 } else { 0.24 } },
             popover: h(popover_c),
             toast: h(toast_c),
             dialog: h(dialog_c),
-            action_bar: h(action_bar),
             inset: h(inset),
+            control: h(ink).opacity(control_alpha),
+            control_hover: h(ink).opacity(control_alpha * 1.6),
+            primary: h(primary.0),
+            on_primary: h(primary.1),
             tones,
         }
     }
@@ -505,8 +664,7 @@ mod tests {
             for w in levels.windows(2) {
                 assert!(w[1] > w[0], "{}: each level is lighter than the one below ({levels:?})", theme.id);
             }
-            assert!(lum(ui.action_bar) < lum(ui.dialog), "{}: the action bar sits below the dialog", theme.id);
-            assert!(lum(ui.inset) < lum(ui.action_bar), "{}: insets never match the action bar", theme.id);
+            assert!(lum(ui.inset) < lum(ui.dialog), "{}: insets sit below the dialog", theme.id);
             checked += 1;
         }
         assert!(checked >= 3, "a few dark themes are checked");
@@ -516,7 +674,7 @@ mod tests {
     fn tone_text_reads_as_small_text_and_icons_as_icons() {
         for theme in goatty_config::THEMES {
             let ui = Ui::from_theme(&theme.colors);
-            let surfaces = [ui.bg, ui.card, ui.menu, ui.popover, ui.toast, ui.dialog, ui.action_bar, ui.inset];
+            let surfaces = [ui.bg, ui.card, ui.menu, ui.popover, ui.toast, ui.dialog, ui.inset];
             for tone in [Tone::Neutral, Tone::Accent, Tone::Success, Tone::Warning, Tone::Danger] {
                 let t = ui.tone(tone);
                 for s in surfaces {
@@ -547,6 +705,20 @@ mod tests {
                 assert!(ratio >= 3.0, "{} {tone:?}: {ratio:.2}:1 on the filled tone", theme.id);
             }
         }
+    }
+
+    #[test]
+    fn dark_yellow_fills_turn_amber_not_olive() {
+        let hue = |c: Hsla| {
+            let rgba = c.to_rgb();
+            let to = |v: f32| (v * 255.).round() as u32;
+            let (_, a, b) = oklab(Color((to(rgba.r) << 16) | (to(rgba.g) << 8) | to(rgba.b)));
+            b.atan2(a).to_degrees()
+        };
+        let dracula = goatty_config::find_theme("dracula").unwrap();
+        let ui = Ui::from_theme(&dracula.colors);
+        let h = hue(ui.tone(Tone::Warning).container);
+        assert!((55.0..=85.0).contains(&h), "dracula's warning badge is amber: {h:.0}°");
     }
 
     #[test]

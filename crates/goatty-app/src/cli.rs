@@ -75,8 +75,9 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub smoke_test: bool,
 
-    /// Open a window showing every elevation level and tone in two dark and
-    /// two light themes, for checking the UI tokens by eye (`ui::gallery`).
+    /// Open a window showing goatty's dialogs, notifications, buttons and
+    /// tones over a terminal, in two dark and two light themes (Tab steps
+    /// through them), for checking the UI by eye (`ui::gallery`).
     #[arg(long, hide = true)]
     pub ui_gallery: bool,
 

@@ -44,8 +44,8 @@ use goatty_client::{Connection, Endpoint, RemoteProblem, SshTarget};
 use goatty_shell::HostService;
 use goatty_term::TermSize;
 use gpui::{
-    App, AsyncWindowContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, Render, SharedString,
-    WeakEntity, Window, actions, div, prelude::*, px,
+    App, AsyncWindowContext, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Render, SharedString, WeakEntity,
+    Window, actions, div, prelude::*, px,
 };
 
 use crate::hosts::pool;
@@ -1175,6 +1175,8 @@ impl Render for ConnectView {
                         let kind = match choice {
                             Choice::Restart if ask.warning.is_some() => ButtonKind::Destructive,
                             Choice::Restart => ButtonKind::Primary,
+                            // Dismissing is the quietest choice, as in every dialog.
+                            Choice::Cancel => ButtonKind::Ghost,
                             _ if i == last => ButtonKind::Primary,
                             _ => ButtonKind::Normal,
                         };
@@ -1182,7 +1184,7 @@ impl Render for ConnectView {
                         let btn = button(SharedString::from(format!("connect-{i}")), label.clone(), kind, ui, move |window, cx| {
                             let _ = view.update(cx, |v, cx| v.choose(choice, window, cx));
                         });
-                        self.stops.wrap(extra + i, btn, ui, ui.action_bar)
+                        self.stops.wrap(extra + i, btn, ui, ui.dialog)
                     })
                     .collect();
                 let sync_toggle = self.offer_sync_on_install.then(|| {
@@ -1212,25 +1214,11 @@ impl Render for ConnectView {
                 let mut paragraphs = ask.body.iter();
                 let lead = paragraphs.next().cloned().unwrap_or_default();
                 let rest: Vec<_> = paragraphs.map(|p| div().text_color(ui.text).child(SharedString::from(p.clone()))).collect();
-                let warning = ask.warning.clone().map(|w| {
-                    let t = ui.tone(Tone::Warning);
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(radius::of(radius::CONTROL)))
-                        .bg(t.wash)
-                        .child(Icon::TriangleAlert.svg().size(px(16.)).mt(px(2.)).flex_none().text_color(t.icon))
-                        .child(div().flex_1().min_w_0().text_color(ui.text).font_weight(FontWeight::MEDIUM).child(w))
-                });
+                let warning = ask.warning.clone().map(|w| dialog::callout(ui, Tone::Warning, Icon::TriangleAlert, w, None, true));
                 let has_body = !rest.is_empty() || warning.is_some() || sync_toggle.is_some();
-                // The warning callout in the body says "warning" already: the
-                // header keeps its badge but not the wash.
                 let dialog = Dialog::new("connect-ask", ask.title.clone())
                     .tone(tone)
                     .icon(icon)
-                    .wash(ask.warning.is_none())
                     .description(lead)
                     .size(dialog::Size::Medium)
                     .actions(buttons);

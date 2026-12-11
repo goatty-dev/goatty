@@ -179,7 +179,7 @@ impl Render for CloseConfirm {
 
         let close_idx = self.stops.len().saturating_sub(1);
         // What's behind the buttons, for the gap in their focus rings.
-        let bar = ui.action_bar;
+        let bar = ui.dialog;
         let note = div()
             .flex()
             .items_center()
@@ -194,7 +194,7 @@ impl Render for CloseConfirm {
                     .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child("Turn it back on in Settings → Workspace")),
             );
         let mut actions =
-            vec![self.stops.wrap(1, button("close-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, CloseChoice::Cancel)), ui, bar)];
+            vec![self.stops.wrap(1, button("close-cancel", "Cancel", ButtonKind::Ghost, ui, self.done(cx, CloseChoice::Cancel)), ui, bar)];
         if self.can_detach {
             actions.push(self.stops.wrap(
                 2,

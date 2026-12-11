@@ -57,7 +57,7 @@ use std::time::{Duration, SystemTime};
 use gpui::{AnyWindowHandle, App, Global, SharedString, WeakEntity, Window};
 
 use history::History;
-pub use layer::ToastLayer;
+pub use layer::{ToastLayer, preview};
 
 /// How a toast looks and how long it stays by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
