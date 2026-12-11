@@ -1,0 +1,233 @@
+---
+/**
+ * A small goatty window showing what a plugin gives you: the commands you
+ * type with it, and its command palette entries or snippets the way goatty
+ * lists them. Drawn from the plugin's manifest, so it never goes stale.
+ */
+import Icon from "@/components/Icon.astro";
+import {
+  escapeHtml,
+  type Plugin,
+  type PromptLine,
+  promptLines,
+} from "@/lib/registry";
+
+interface Props {
+  plugin: Plugin;
+  /** Fewer lines, for the gallery's preview pane. */
+  compact?: boolean;
+}
+
+const { plugin, compact = false } = Astro.props;
+const lines = promptLines(plugin, compact ? 3 : 5);
+
+// Built as strings so the spacing between colored tokens is exact.
+function inputHtml(line: PromptLine): string {
+  if (/^(Ctrl|Alt|Cmd)\+/.test(line.input)) {
+    return line.input
+      .split("+")
+      .map((key) => `<kbd>${escapeHtml(key)}</kbd>`)
+      .join("");
+  }
+  const [command, ...rest] = line.input.split(" ");
+  const tone = line.fails ? "t-err" : "t-ok";
+  const args = rest.length ? ` ${escapeHtml(rest.join(" "))}` : "";
+  return `<span class="t-caret">❯</span> <span class="${tone}">${escapeHtml(command)}</span>${args}`;
+}
+
+// One picker at most: palette commands win over snippets, as they run on Enter.
+const picker = plugin.paletteCommands.length
+  ? {
+      keys: ["Ctrl", "Shift", "P"],
+      title: "Command palette",
+      items: plugin.paletteCommands,
+    }
+  : plugin.snippets.length
+    ? {
+        keys: ["Ctrl", "Shift", "S"],
+        title: "Snippets",
+        items: plugin.snippets,
+      }
+    : null;
+const pickerItems = picker?.items.slice(0, compact ? 3 : 4) ?? [];
+const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
+---
+
+<figure class:list={["pt", { "is-compact": compact }]}>
+  <figcaption class="sr-only">
+    What you type with the {plugin.name} plugin in goatty.
+  </figcaption>
+  <div class="pt-bar" aria-hidden="true">
+    <span class="pt-tab">
+      <Icon name="terminal" size={14} />
+      {plugin.id}
+    </span>
+  </div>
+
+  <div class="pt-body">
+    {lines.length > 0 && (
+      <div class="pt-lines">
+        {lines.map((line) => (
+          <>
+            <span class="pt-in" set:html={inputHtml(line)} />
+            <span class="pt-note">{line.note && `# ${line.note}`}</span>
+            {line.output && <span class="pt-out">{line.output}</span>}
+          </>
+        ))}
+      </div>
+    )}
+
+    {picker && (
+      <div class="pt-picker">
+        <div class="pt-picker-head">
+          <span class="pt-picker-keys">
+            {picker.keys.map((key) => (
+              <kbd>{key}</kbd>
+            ))}
+          </span>
+          <span class="pt-picker-title">{picker.title}</span>
+        </div>
+        <ul class="pt-picker-list">
+          {pickerItems.map((item, i) => (
+            <li class:list={{ "is-active": i === 0 }}>{item}</li>
+          ))}
+          {pickerMore > 0 && <li class="pt-more">and {pickerMore} more</li>}
+        </ul>
+      </div>
+    )}
+  </div>
+</figure>
+
+<style>
+.pt {
+  margin: 0;
+  border-radius: var(--radius-surface);
+  border: 1px solid var(--border-strong);
+  background-color: #0b0b0d;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 40px 80px -30px rgba(0, 0, 0, 0.9);
+  overflow: hidden;
+}
+
+.pt-bar {
+  display: flex;
+  padding: 8px 10px 0;
+  background-color: #08080a;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pt-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding-inline: 14px 18px;
+  border-radius: 8px 8px 0 0;
+  background-color: #0b0b0d;
+  box-shadow:
+    1px 0 0 var(--border-hairline),
+    -1px 0 0 var(--border-hairline),
+    0 1px 0 #0b0b0d;
+  position: relative;
+  top: 1px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ink-primary);
+}
+
+.pt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 22px 24px 26px;
+  font-family: var(--font-term);
+  font-size: 0.875rem;
+  line-height: 1.75;
+  color: var(--ink-secondary);
+}
+
+.pt-lines {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 2.5ch;
+  align-items: baseline;
+}
+
+.pt-in {
+  white-space: pre;
+  color: var(--ink-primary);
+}
+
+.pt-in :global(kbd + kbd) {
+  margin-left: 4px;
+}
+
+.pt-note {
+  color: var(--term-ghost);
+}
+
+.pt-out {
+  grid-column: 1 / -1;
+  margin-top: -4px;
+  color: var(--term-yellow);
+}
+
+/* A picker the way goatty draws one: the shortcut, then the list */
+.pt-picker {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background-color: var(--bg-surface);
+  font-family: var(--font-sans);
+  overflow: hidden;
+}
+
+.pt-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pt-picker-keys {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.pt-picker-title {
+  font-size: 0.8125rem;
+  color: var(--ink-muted);
+}
+
+.pt-picker-list {
+  list-style: none;
+  padding: 6px;
+  margin: 0;
+}
+
+.pt-picker-list li {
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.pt-picker-list li.is-active {
+  background-color: rgba(255, 90, 0, 0.12);
+  color: var(--ink-primary);
+  box-shadow: inset 2px 0 0 var(--accent-orange);
+}
+
+.pt-picker-list .pt-more {
+  color: var(--ink-muted);
+  font-size: 0.8125rem;
+}
+
+.is-compact .pt-body {
+  padding: 18px 20px 22px;
+  gap: 18px;
+  font-size: 0.8125rem;
+}
+</style>

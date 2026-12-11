@@ -1,0 +1,188 @@
+---
+import GoattyLogo from "@/components/GoattyLogo.astro";
+import Icon from "@/components/Icon.astro";
+import { REPO_URL } from "@/scripts/platform";
+
+interface Props {
+  /** Which nav entry is the current page. */
+  current?: "plugins";
+}
+
+const { current } = Astro.props;
+---
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<div class="nav-wrap">
+  <header class="floating-pill" data-floating-pill>
+    <a href="/" class="brand-link" aria-label="goatty home">
+      <GoattyLogo size={24} />
+    </a>
+
+    <nav class="pill-nav" aria-label="Primary">
+      <a href="/#built-in">Features</a>
+      <a href="/#sessions">Sessions</a>
+      <a
+        href="/plugins"
+        aria-current={current === "plugins" ? "page" : undefined}
+      >
+        Plugins
+      </a>
+      <a href="/docs/getting-started">Docs</a>
+    </nav>
+
+    <div class="pill-actions">
+      <a
+        href={REPO_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="pill-icon"
+        aria-label="goatty on GitHub"
+      >
+        <Icon name="github" size={18} />
+      </a>
+      <a href="/#install" class="btn btn-primary btn-small">
+        <Icon name="download" size={15} />
+        <span>Download</span>
+      </a>
+    </div>
+  </header>
+</div>
+
+<script>
+// Lift the navbar off the page once it floats over content.
+const floatingPill = document.querySelector<HTMLElement>(
+  "[data-floating-pill]",
+);
+if (floatingPill) {
+  const syncNavScroll = () => {
+    floatingPill.classList.toggle("is-scrolled", window.scrollY > 12);
+  };
+  syncNavScroll();
+  window.addEventListener("scroll", syncNavScroll, { passive: true });
+}
+</script>
+
+<style>
+.skip-link {
+  position: absolute;
+  left: 16px;
+  top: -60px;
+  z-index: 60;
+  padding: 10px 16px;
+  border-radius: var(--radius-pill);
+  background-color: var(--ink-primary);
+  color: var(--bg-canvas);
+  font-weight: 600;
+}
+
+.skip-link:focus {
+  top: 16px;
+}
+
+/* Floating pill navbar */
+.nav-wrap {
+  position: sticky;
+  top: 16px;
+  z-index: 50;
+  padding-inline: var(--gutter);
+  pointer-events: none;
+}
+
+.floating-pill {
+  pointer-events: auto;
+  max-width: 820px;
+  margin-inline: auto;
+  padding: 6px 6px 6px 20px;
+  border-radius: var(--radius-pill);
+  background-color: rgba(16, 16, 20, 0.82);
+  backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid #24242b;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.floating-pill.is-scrolled {
+  background-color: rgba(18, 18, 23, 0.9);
+  border-color: var(--border-strong);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+}
+
+.brand-link {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.pill-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pill-nav a {
+  padding: 8px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.pill-nav a:hover,
+.pill-nav a[aria-current="page"] {
+  color: var(--ink-primary);
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.pill-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+  color: var(--ink-muted);
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.pill-icon:hover {
+  color: var(--ink-primary);
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+@media (max-width: 680px) {
+  .pill-nav {
+    display: none;
+  }
+
+  .floating-pill {
+    padding-left: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .floating-pill,
+  .pill-nav a,
+  .pill-icon {
+    transition: none;
+  }
+}
+</style>
