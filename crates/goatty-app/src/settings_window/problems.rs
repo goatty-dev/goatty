@@ -272,11 +272,11 @@ mod tests {
         let unix = notes(Page::Shell, (&[], &none), (&[Issue::new("shell.program", "\"fish\" isn't installed")], &host), false);
         assert_eq!(unix["Shell"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_SHELL"));
         assert_eq!(unix["Shell"].problems.len(), 1);
-        assert!(unix.contains_key("goatty's managed zsh"));
-        assert!(!unix.contains_key("goatty's managed PowerShell"));
+        assert!(unix.contains_key("Use goatty's setup for zsh"));
+        assert!(!unix.contains_key("Use goatty's setup for PowerShell"));
 
         let win = notes(Page::Shell, (&[], &none), (&[], &host), true);
-        assert!(win.contains_key("goatty's managed PowerShell"));
+        assert!(win.contains_key("Use goatty's setup for PowerShell"));
 
         // A host section on a page for this computer: its rows take the host's problems.
         let tabs = notes(
@@ -287,7 +287,7 @@ mod tests {
         );
         assert_eq!(tabs["Reopen tabs"].problems, [SharedString::from("not a boolean")]);
         assert_eq!(tabs["Fade inactive panes"].problems.len(), 1);
-        assert!(win.contains_key("goatty's managed PowerShell"));
-        assert!(!win.contains_key("goatty's managed zsh"));
+        assert!(win.contains_key("Use goatty's setup for PowerShell"));
+        assert!(!win.contains_key("Use goatty's setup for zsh"));
     }
 }

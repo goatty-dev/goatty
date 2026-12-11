@@ -1,13 +1,25 @@
-//! The Environment page (#90, #385): the folders goatty adds to PATH on the
-//! connected host (`shell.path`, edited in the host draft like every host
-//! setting), with what became of each one, and the whole PATH a new shell
-//! gets, each folder with where it came from. Editable entries — Windows User
-//! and System Registry PATHs, writable user startup files (`.zshenv`,
-//! `.zprofile`, `.zshrc`, `$PROFILE`), and `shell.path` — can be edited or
-//! removed right here; external edits are staged and applied in one click
-//! (prompting once for administrator rights if Windows System PATH changes).
+//! The Environment page (#90, #385, #529): what a new shell on the connected
+//! host gets, each thing once with one switch.
+//!
+//! - **PATH**: the folders goatty adds (`shell.path`, edited in the host
+//!   draft like every host setting), with what became of each one, then
+//!   the whole PATH a new shell gets, each folder with where it came from.
+//!   The folders the user's startup files add come in through the import
+//!   (`goatty_shell::import`) behind one switch at the top of that list
+//!   (`PATH` in `shell.import.skip_vars`). Editable entries — Windows User
+//!   and System Registry PATHs, writable user startup files (`.zshenv`,
+//!   `.zprofile`, `.zshrc`, `$PROFILE`), and `shell.path` — can be edited
+//!   or removed right here; external edits are staged and applied in one
+//!   click (prompting once for administrator rights if Windows System PATH
+//!   changes).
+//! - **Variables**: the ones the import found, each switchable.
+//!
+//! Whether the import runs at all, and which files it reads, is on Shell
+//! (`shell.rs`, "Your existing setup"). Both reports come from starting a
+//! shell, so the header has one "Check again" for them.
 
-use goatty_config::{HostSettings, is_windows_abs_path, normalize_path_entry, path_entry_problem_for};
+use goatty_config::{HostSettings, ImportSettings, is_windows_abs_path, normalize_path_entry, path_entry_problem_for};
+use goatty_shell::import::{Harvest, Status};
 use goatty_shell::path_edit::{self, EditSource, PathEdit, PathOp};
 use goatty_shell::path_report::{self, Entry, FolderState, Origin, Report};
 use gpui::{
@@ -18,7 +30,7 @@ use gpui::{
 use super::kit::{self, card, chip, divider, modal, row, search_field, section};
 use super::{Page, SettingsWindow};
 use crate::toast::{self, Toast};
-use crate::ui::controls::{ButtonKind, Tone, badge, banner, button, button_with, icon_button};
+use crate::ui::controls::{ButtonKind, Tone, badge, banner, button, button_with, icon_button, toggle};
 use crate::ui::focus;
 use crate::ui::icons::Icon;
 use crate::ui::style::radius;
@@ -27,6 +39,15 @@ use crate::ui::text_input::{TextInput, TextInputEvent};
 
 const KEY: &str = "shell.path";
 const EDIT_KEY: &str = "shell.path.edit";
+
+/// The switch at the top of the full PATH (its search label; the row adds
+/// the number of folders).
+pub(super) const PATH_IMPORT: &str = "Use the folders your startup files add";
+pub(super) const PATH_IMPORT_WINDOWS: &str = "Use the folders your profile adds";
+
+/// A full PATH longer than this is folded to its first [`FOLDED`] folders.
+const FOLD_OVER: usize = 14;
+const FOLDED: usize = 10;
 
 /// Which entry the "Edit PATH entry" modal is currently editing.
 #[derive(Clone)]
@@ -48,6 +69,8 @@ pub struct PathPage {
     filter: Entity<TextInput>,
     /// Only folders that don't exist.
     missing_only: bool,
+    /// A long full PATH shows every folder, not only the first few.
+    expanded: bool,
     /// Staged edits to Windows Registry PATH and/or user dotfiles, applied
     /// together when the user clicks Apply.
     staged: Vec<PathEdit>,
@@ -84,6 +107,7 @@ impl PathPage {
             generation: None,
             filter,
             missing_only: false,
+            expanded: false,
             staged: Vec::new(),
             edit_target: None,
             edit_input,
@@ -99,6 +123,7 @@ impl PathPage {
         self.invalidate_report();
         self.loading = false;
         self.applying = false;
+        self.expanded = false;
         self.staged.clear();
         self.edit_target = None;
     }
@@ -382,7 +407,7 @@ impl SettingsWindow {
         }
     }
 
-    pub(super) fn path_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+    pub(super) fn environment_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let windows = self.host_is_windows();
         let shell_name = crate::shell_path::managed_shell_name(windows);
         let (notes, h) = self.host_status(ui);
@@ -392,13 +417,32 @@ impl SettingsWindow {
             page = page.child(div().flex().flex_col().gap(px(10.)).child(banner(
                 ui,
                 Tone::Warning,
-                "Your folders aren't added",
-                vec![format!("Only goatty's managed {shell_name} adds them, and it isn't used on this host. Turn it on in Shell.")],
+                "Your folders and variables aren't added",
+                vec![format!("Only goatty's setup for {shell_name} adds them, and it isn't used on this host. Turn it on in Shell.")],
             )));
         }
         page = page.child(self.path_folders(ui, &h, cx));
         page = page.child(self.path_current(ui, &h, window, cx));
+        page = page.child(self.variables_section(ui, &h, window, cx));
         page.into_any_element()
+    }
+
+    /// The header's "Check again": the PATH report and the import both
+    /// come from starting a shell on the host.
+    pub(super) fn environment_check(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+        let busy = self.path.loading || self.dotfiles.checking;
+        button_with(
+            "env-check",
+            Some(Icon::Refresh),
+            if busy { "Checking…" } else { "Check again" },
+            ButtonKind::Ghost,
+            ui,
+            self.act(cx, |v, cx| {
+                v.load_path_report(cx);
+                v.load_import(true, cx);
+            }),
+        )
+        .into_any_element()
     }
 
     /// The editable list (`shell.path`) and the "Add a folder" row.
@@ -652,18 +696,10 @@ impl SettingsWindow {
     /// The PATH a new shell gets, each folder with where it came from.
     fn path_current(&self, ui: Ui, h: &HostSettings, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let windows = self.host_is_windows();
-        let refresh = button_with(
-            "path-refresh",
-            Some(Icon::Refresh),
-            if self.path.loading { "Checking…" } else { "Check again" },
-            ButtonKind::Ghost,
-            ui,
-            self.act(cx, |v, cx| v.load_path_report(cx)),
-        );
-        let s = section(ui, "PATH in a new shell")
+        let s = section(ui, "Full PATH in a new shell")
             .desc(format!("Where shells on {} look for programs: the first folder that has it wins", self.host_label()))
-            .action(refresh)
-            .plain();
+            .plain()
+            .when_some_child(self.path_import_row(ui, h, cx), |r| card(ui).child(r).into_any_element());
         let Some(r) = &self.path.report else {
             return match &self.path.error {
                 Some(e) => s.child(banner(ui, Tone::Danger, "Couldn't read PATH", vec![e.clone()])).into_any_element(),
@@ -787,8 +823,10 @@ impl SettingsWindow {
         }
         let mono = kit::mono(cx);
         let applying = self.path.applying;
+        let long = query.is_empty() && !missing_only && shown.len() > FOLD_OVER;
+        let fold = long && !self.path.expanded;
         let mut list = card(ui);
-        for (k, (i, e)) in shown.iter().enumerate() {
+        for (k, (i, e)) in shown.iter().take(if fold { FOLDED } else { shown.len() }).enumerate() {
             if k > 0 {
                 list = list.child(divider(ui));
             }
@@ -1036,6 +1074,16 @@ impl SettingsWindow {
                     .when(e.edit.is_some(), |d| d.child(actions)),
             );
         }
+        if long {
+            let label = if fold { format!("Show all {} folders", shown.len()) } else { format!("Show the first {FOLDED} only") };
+            list = list.child(divider(ui)).child(row(ui, label).icon(if fold { Icon::ChevronDown } else { Icon::ChevronUp }).on_click(
+                "path-fold",
+                cx.listener(|v, _, _, cx| {
+                    v.path.expanded = !v.path.expanded;
+                    cx.notify();
+                }),
+            ));
+        }
         s = s.child(list);
         if missing > 0 && !missing_only {
             let note = if editable_missing > 0 || self.path.has_staged() {
@@ -1150,9 +1198,15 @@ fn same_dir_for(a: &str, b: &str, windows: bool) -> bool {
     }
 }
 
-/// Short, for the badge: `~/.zprofile`, `Inherited`, `System PATH`, `User PATH`.
+/// How the host marks the folders the import brought (`path_report`).
+const IMPORTED: &str = " (imported)";
+
+/// Short, for the badge: `~/.zprofile`, `From ~/.zshrc` (imported),
+/// `Inherited`, `System PATH`, `User PATH`.
 fn origin_label(o: &Origin) -> String {
     match o {
+        // The import's folders (`~/.zshrc (imported)` from the host).
+        Origin::User { file } if file.ends_with(IMPORTED) => format!("From {}", file.trim_end_matches(IMPORTED)),
         Origin::Inherited => "Inherited".into(),
         Origin::Tools => "goatty's tools".into(),
         Origin::Plugins => "A plugin".into(),
@@ -1194,6 +1248,464 @@ impl SettingsWindow {
     }
 }
 
+// ---- The import: what the user's startup files set up ---------------------------
+
+/// Which variables the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Show {
+    #[default]
+    All,
+    Off,
+}
+
+/// What the host's import found (`shell.import`, on by default): goatty
+/// runs the user's login shell in a separate process and brings the PATH
+/// folders and variables it adds into new shells, each switchable
+/// (`goatty_shell::import`). Environment shows it; Shell (its counts) and
+/// Aliases (the aliases to copy) read it too.
+pub struct ImportState {
+    pub status: Option<Status>,
+    pub loading: bool,
+    /// The host runs the user's shell right now.
+    pub checking: bool,
+    pub error: Option<String>,
+    /// Asked for a check once for this host (no harvest yet).
+    auto_checked: bool,
+    /// Numbers requests: a reply to an older one (another host, or before
+    /// a reset) is dropped.
+    request: u64,
+    /// The host's settings changed while a request ran: ask again after it.
+    stale: bool,
+    /// The host generation the status belongs to.
+    generation: Option<u32>,
+    filter: Entity<TextInput>,
+    show: Show,
+    /// Shell's advanced rows (running the startup files in goatty's shell)
+    /// are unfolded.
+    pub advanced: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl ImportState {
+    pub fn new(cx: &mut Context<'_, SettingsWindow>) -> Self {
+        let filter = cx.new(|cx| TextInput::new("Find a variable", "", cx).bare());
+        let subs = vec![cx.subscribe(&filter, |_, _, ev: &TextInputEvent, cx| {
+            if let TextInputEvent::Changed(_) = ev {
+                cx.notify();
+            }
+        })];
+        Self {
+            status: None,
+            loading: false,
+            checking: false,
+            error: None,
+            auto_checked: false,
+            request: 0,
+            stale: false,
+            generation: None,
+            filter,
+            show: Show::default(),
+            advanced: false,
+            _subs: subs,
+        }
+    }
+
+    /// Forget what the host said (another host). A request still running
+    /// is dropped when it replies.
+    pub fn reset(&mut self) {
+        self.status = None;
+        self.error = None;
+        self.auto_checked = false;
+        self.generation = None;
+        self.loading = false;
+        self.checking = false;
+        self.stale = false;
+        self.request += 1;
+    }
+}
+
+/// One imported variable.
+pub(super) struct Item {
+    /// Switching it adds or removes it in `shell.import.skip_vars`.
+    pub name: String,
+    pub value: String,
+    pub on: bool,
+    /// Overrides goatty's own setup (`ImportSettings::CONFLICTING`), so it
+    /// starts switched off: the note saying so.
+    conflict: Option<&'static str>,
+}
+
+/// The imported variables (PATH has its own switch on the full PATH).
+pub(super) fn items(h: &Harvest, s: &HostSettings) -> Vec<Item> {
+    let imp = &s.shell.import;
+    h.vars
+        .iter()
+        .map(|v| Item {
+            name: v.name.clone(),
+            value: v.value.clone(),
+            on: !imp.skip_vars.contains(&v.name),
+            conflict: ImportSettings::CONFLICTING
+                .contains(&v.name.as_str())
+                .then_some("Overrides goatty's fzf look and keys, so it starts off"),
+        })
+        .collect()
+}
+
+/// Whether the folders the startup files add are used (`PATH` isn't in
+/// `shell.import.skip_vars`).
+pub(super) fn path_imported(s: &HostSettings) -> bool {
+    !s.shell.import.skip_vars.iter().any(|n| n == "PATH")
+}
+
+/// `3 min ago`.
+fn ago(secs: u64) -> String {
+    match secs {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86400),
+    }
+}
+
+/// `~/a, ~/b and 3 more`.
+fn some_of(list: &[String], max: usize) -> String {
+    let shown = list.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
+    match list.len().saturating_sub(max) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+impl SettingsWindow {
+    /// Ask the host what the import has; `refresh`: run the user's shell first.
+    pub fn load_import(&mut self, refresh: bool, cx: &mut Context<'_, Self>) {
+        let Some(link) = self.link.clone() else {
+            self.dotfiles.error = Some("This window isn't connected to a goatty host.".into());
+            return;
+        };
+        if self.dotfiles.loading || self.dotfiles.checking {
+            return;
+        }
+        if refresh {
+            self.dotfiles.checking = true;
+        } else {
+            self.dotfiles.loading = true;
+        }
+        self.dotfiles.request += 1;
+        let request = self.dotfiles.request;
+        let generation = self.host.as_ref().and_then(|h| h.generation);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let label = link.label();
+            let result = cx.background_executor().spawn(async move { link.import_status(refresh) }).await;
+            let _ = this.update(cx, |view, cx| {
+                let d = &mut view.dotfiles;
+                if d.request != request {
+                    return;
+                }
+                d.loading = false;
+                d.checking = false;
+                if std::mem::take(&mut d.stale) {
+                    view.load_import(false, cx);
+                    return;
+                }
+                match result {
+                    Ok(s) => {
+                        // Nothing checked yet, but there are files: look once, so the list isn't empty.
+                        let check = !refresh
+                            && !d.auto_checked
+                            && s.harvest.is_none()
+                            && s.failure.is_none()
+                            && s.source.is_some()
+                            && s.files.iter().any(|f| f.exists);
+                        d.status = Some(s);
+                        d.error = None;
+                        d.generation = generation;
+                        if check {
+                            d.auto_checked = true;
+                            view.load_import(true, cx);
+                        }
+                    }
+                    Err(e) => {
+                        let e = format!("{e:#}");
+                        d.error = Some(if e.contains("unknown variant") {
+                            format!("goattyd on {label} is older than this goatty and can't import your shell setup. Update it to use this page.")
+                        } else {
+                            e
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The host's settings changed (applied, rolled back): ask again.
+    pub(super) fn import_host_changed(&mut self, cx: &mut Context<'_, Self>) {
+        let generation = self.host.as_ref().and_then(|h| h.generation);
+        if self.dotfiles.loading || self.dotfiles.checking {
+            self.dotfiles.stale = true;
+        } else if self.dotfiles.status.is_some() && self.dotfiles.generation != generation {
+            if matches!(self.page, Page::Environment | Page::Shell) {
+                self.load_import(false, cx);
+            } else {
+                self.dotfiles.reset();
+            }
+        }
+    }
+
+    /// The one switch for the PATH folders the user's startup files add,
+    /// at the top of the full PATH (they show in it, marked with their
+    /// file). `None` until the import found some.
+    fn path_import_row(&self, ui: Ui, h: &HostSettings, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let hv = self.dotfiles.status.as_ref()?.harvest.as_ref()?;
+        let added: Vec<String> = hv.added_path().iter().map(|d| goatty_shell::setup::tilde(std::path::Path::new(d))).collect();
+        if added.is_empty() {
+            return None;
+        }
+        let windows = self.host_is_windows();
+        let shell_name = crate::shell_path::managed_shell_name(windows);
+        let managed = crate::shell_path::managed_shell(h, windows);
+        let imp = &h.shell.import;
+        let on = path_imported(h);
+        let label = if windows { PATH_IMPORT_WINDOWS } else { PATH_IMPORT };
+        let desc = if !managed {
+            format!("Only with goatty's setup for {shell_name}")
+        } else if !imp.enabled {
+            format!("Turn on “{}” in Shell first", super::shell::import_label(windows))
+        } else if on {
+            "They're in the list below, marked with the file that adds them".to_string()
+        } else {
+            format!("Off: {} stay out of new shells", some_of(&added, 2))
+        };
+        let switch = toggle(
+            "import-path",
+            on,
+            ui,
+            self.host(cx, |h| {
+                let list = &mut h.shell.import.skip_vars;
+                if let Some(at) = list.iter().position(|x| x == "PATH") {
+                    list.remove(at);
+                } else {
+                    list.push("PATH".into());
+                    list.sort();
+                }
+            }),
+        );
+        let r = row(ui, format!("{label} ({})", added.len())).icon(Icon::Download).desc(desc).disabled(!managed).control(switch);
+        Some(kit::focus_target(ui, label, div().child(r)).into_any_element())
+    }
+
+    /// The variables the import found, each switchable.
+    fn variables_section(&self, ui: Ui, h: &HostSettings, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let d = &self.dotfiles;
+        let windows = self.host_is_windows();
+        let mut s = section(ui, "Variables")
+            .desc(if windows {
+                "What your PowerShell profile sets, brought into new shells without running it there"
+            } else {
+                "What your startup files export, brought into new shells without running them there"
+            })
+            .plain();
+        let Some(st) = &d.status else {
+            return match &d.error {
+                Some(e) => s.child(banner(ui, Tone::Danger, "Couldn't ask the host", vec![e.clone()])).into_any_element(),
+                None => s.child(card(ui).child(kit::empty(ui, Icon::Loader, "Asking the host…", ""))).into_any_element(),
+            };
+        };
+        if let Some(e) = &d.error {
+            s = s.child(banner(ui, Tone::Danger, "Couldn't ask the host again", vec![e.clone()]));
+        }
+        let found: Vec<&str> = st.files.iter().filter(|f| f.exists).map(|f| f.path.as_str()).collect();
+        let mut desc = match &st.source {
+            Some(src) if found.is_empty() => format!("{} ({}) · no startup files of yours", src.program, src.why),
+            Some(src) => format!("{} from {} ({})", found.join(", "), src.program, src.why),
+            None => String::new(),
+        };
+        if let Some(hv) = &st.harvest {
+            desc.push_str(&format!(" · checked {} in {} ms", ago(st.now.saturating_sub(hv.at)), hv.ms));
+        }
+        if !desc.is_empty() {
+            s = s.child(kit::hint(ui, desc).px(px(4.)));
+        }
+        if let Some(p) = &st.problem {
+            s = s.child(banner(ui, Tone::Neutral, "Nothing to import from", vec![p.clone()]));
+        }
+        if let Some(f) = st.failure.as_ref().filter(|f| st.harvest.as_ref().is_none_or(|hv| f.at >= hv.at)) {
+            let mut lines = vec![f.message.clone()];
+            if !f.stderr.is_empty() {
+                lines.push(format!("It printed: {}", f.stderr.lines().take(6).collect::<Vec<_>>().join(" · ")));
+            }
+            if st.harvest.is_some() {
+                lines.push("New shells keep what the check before found.".into());
+            }
+            s = s.child(banner(ui, Tone::Warning, format!("The last check didn't work ({})", ago(st.now.saturating_sub(f.at))), lines));
+        }
+        let Some(hv) = &st.harvest else {
+            let (icon, title, line) = if d.checking {
+                (
+                    Icon::Loader,
+                    "Running your shell…",
+                    "goatty starts it without a terminal and notes what it sets up. Startup files that are slow take a moment.",
+                )
+            } else {
+                (Icon::FileText, "Nothing checked yet", "Check again runs your shell once to see what it sets up.")
+            };
+            return s.child(card(ui).child(kit::empty(ui, icon, title, line))).into_any_element();
+        };
+        let all = items(hv, h);
+        if all.is_empty() {
+            return s
+                .child(card(ui).child(kit::empty(
+                    ui,
+                    Icon::FileText,
+                    "Your startup files set no variables",
+                    "None beyond what goatty's shell has anyway.",
+                )))
+                .into_any_element();
+        }
+        let query = d.filter.read(cx).text().trim().to_lowercase();
+        let n_off = all.iter().filter(|i| !i.on).count();
+        let chip_for = |show: Show, id: &'static str, label: &'static str, n: usize| {
+            chip(
+                ui,
+                id,
+                label,
+                Some(n),
+                d.show == show,
+                self.act(cx, move |v, cx| {
+                    v.dotfiles.show = if v.dotfiles.show == show { Show::All } else { show };
+                    cx.notify();
+                }),
+            )
+        };
+        s = s.child(kit::focus_target(
+            ui,
+            "Variables",
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w(px(200.)).child(search_field(ui, "import-search", &d.filter, window, cx)))
+                .child(chip_for(Show::All, "import-all", "All", all.len()))
+                .child(chip_for(Show::Off, "import-off", "Off", n_off)),
+        ));
+        let shown: Vec<&Item> = all
+            .iter()
+            .filter(|i| match d.show {
+                Show::All => true,
+                Show::Off => !i.on,
+            })
+            .filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query) || i.value.to_lowercase().contains(&query))
+            .collect();
+        if shown.is_empty() {
+            return s
+                .child(card(ui).child(kit::empty(ui, Icon::Search, "Nothing matches", "Try part of a name or a value.")))
+                .into_any_element();
+        }
+        let mono = kit::mono(cx);
+        let mut list = card(ui);
+        for (k, item) in shown.iter().enumerate() {
+            if k > 0 {
+                list = list.child(divider(ui));
+            }
+            list = list.child(self.imported_row(ui, item, d.show == Show::Off, &mono, cx));
+        }
+        s = s.child(list);
+        if !hv.stderr.is_empty() {
+            s = s.child(
+                kit::hint(ui, format!("Your startup printed: {}", hv.stderr.lines().take(4).collect::<Vec<_>>().join(" · "))).px(px(4.)),
+            );
+        }
+        let note = if h.shell.import.enabled {
+            "Switched-off variables stay out of new shells. Apply to use your changes."
+        } else {
+            "This is what turning the import on in Shell would bring. Nothing of it is used yet."
+        };
+        s.child(kit::hint(ui, note).px(px(4.))).into_any_element()
+    }
+
+    /// `only_off`: the list shows switched-off variables, so switching this
+    /// one on removes its row.
+    fn imported_row(&self, ui: Ui, item: &Item, only_off: bool, mono: &SharedString, cx: &Context<'_, Self>) -> AnyElement {
+        let id = |what: &str| SharedString::from(format!("import-{what}-var-{}", item.name));
+        let name = item.name.clone();
+        let on = item.on;
+        let switch = toggle(
+            id("on"),
+            on,
+            ui,
+            self.act_window(cx, move |v, window, cx| {
+                if only_off {
+                    // The row is going: focus waits on the filter that hid it.
+                    focus::hand_over(&v.focus, focus::Handover::Control("import-off".into()), window, cx);
+                }
+                let name = name.clone();
+                v.edit_host(cx, move |h| {
+                    let list = &mut h.shell.import.skip_vars;
+                    if let Some(at) = list.iter().position(|x| *x == name) {
+                        list.remove(at);
+                    } else {
+                        list.push(name);
+                        list.sort();
+                    }
+                });
+            }),
+        )
+        .aria_label(SharedString::from(format!("Import variable {}", item.name)));
+        div()
+            .id(id("row"))
+            .flex()
+            .items_start()
+            .gap(px(14.))
+            .min_h(px(48.))
+            .px(px(16.))
+            .py(px(10.))
+            .child(switch)
+            .child(
+                div()
+                    .w(px(150.))
+                    .min_w(px(80.))
+                    .flex_shrink(1.)
+                    .font_family(mono.clone())
+                    .text_size(px(text::BODY))
+                    .font_weight(FontWeight::BOLD)
+                    .truncate()
+                    .text_color(if on { ui.text } else { ui.faint })
+                    .child(SharedString::from(item.name.clone())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_size(px(text::LABEL))
+                            .text_color(if on { ui.muted } else { ui.faint })
+                            .truncate()
+                            .child(SharedString::from(if item.value.is_empty() { "(empty)".to_owned() } else { item.value.clone() })),
+                    )
+                    .when_some(item.conflict, |d, why| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(badge("Conflicts with goatty", Tone::Warning, ui))
+                                .child(div().text_size(px(text::LABEL)).text_color(ui.muted).child(why)),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1213,5 +1725,48 @@ mod tests {
         assert_eq!(origin_text(&Origin::User { file: "~/.zprofile".into() }), "Your ~/.zprofile");
         assert_eq!(origin_text(&Origin::System { file: "System PATH".into() }), "Windows system PATH");
         assert_eq!(origin_text(&Origin::User { file: "User PATH".into() }), "Windows user PATH");
+        assert_eq!(origin_label(&Origin::User { file: "~/.zshrc (imported)".into() }), "From ~/.zshrc");
+        assert_eq!(origin_label(&Origin::User { file: "~/.zprofile".into() }), "~/.zprofile");
+    }
+
+    fn harvest() -> Harvest {
+        use goatty_shell::import::{Alias, AliasKind, Kind, Source, Var};
+        Harvest {
+            source: Source { kind: Kind::Zsh, program: "/bin/zsh".into(), why: String::new() },
+            at: 0,
+            ms: 0,
+            vars: vec![Var { name: "EDITOR".into(), value: "nvim".into() }],
+            path: vec!["/opt/a".into(), "/usr/bin".into()],
+            base_path: vec!["/usr/bin".into()],
+            aliases: vec![Alias { name: "ll".into(), value: "ls -l".into(), kind: AliasKind::Regular, own: true }],
+            zdotdir: None,
+            stderr: String::new(),
+            fingerprint: String::new(),
+        }
+    }
+
+    /// Each variable once, and PATH not among them: it has its own switch
+    /// on the full PATH.
+    #[test]
+    fn items_follow_the_skip_lists() {
+        let mut s = HostSettings::default();
+        s.shell.import.skip_vars = vec!["PATH".into()];
+        let list = items(&harvest(), &s);
+        let names: Vec<_> = list.iter().map(|i| (i.name.as_str(), i.on)).collect();
+        assert_eq!(names, [("EDITOR", true)], "aliases aren't imported live, PATH isn't a variable here");
+        assert!(!path_imported(&s));
+        assert!(path_imported(&HostSettings::default()));
+        assert_eq!(harvest().added_path(), ["/opt/a"], "only the folders the startup added");
+        let mut h = harvest();
+        h.vars.push(goatty_shell::import::Var { name: "FZF_DEFAULT_OPTS".into(), value: "--color=dark".into() });
+        let list = items(&h, &HostSettings::default());
+        let fzf = list.iter().find(|i| i.name == "FZF_DEFAULT_OPTS").unwrap();
+        assert!(!fzf.on && fzf.conflict.is_some(), "imported but off, with a note");
+        assert!(list.iter().find(|i| i.name == "EDITOR").unwrap().conflict.is_none());
+        assert_eq!(ago(30), "just now");
+        assert_eq!(ago(7200), "2 h ago");
+        let dirs = ["~/a".to_string(), "~/b".into(), "~/c".into()];
+        assert_eq!(some_of(&dirs, 2), "~/a, ~/b and 1 more");
+        assert_eq!(some_of(&dirs[..2], 2), "~/a, ~/b");
     }
 }

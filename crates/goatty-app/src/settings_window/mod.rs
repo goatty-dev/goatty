@@ -19,7 +19,7 @@ mod appearance;
 mod backup;
 mod chrome;
 mod commands;
-mod dotfiles;
+mod environment;
 mod everywhere;
 mod expansions;
 mod host;
@@ -29,7 +29,6 @@ pub(crate) mod kit;
 mod mouse;
 mod network;
 mod notifications;
-mod path;
 mod plugin_review;
 mod plugins;
 mod problems;
@@ -394,8 +393,7 @@ pub enum Page {
     Tabs,
     Notifications,
     Shell,
-    Dotfiles,
-    /// PATH folders (and variables, #529).
+    /// PATH folders and variables (#529).
     Environment,
     History,
     Plugins,
@@ -451,7 +449,7 @@ impl Page {
     /// Sidebar order (Up/Down and Ctrl+PageUp/Down follow it): looks
     /// first, then everyday behaviour, the shell, saved commands, other
     /// machines, and maintenance at the bottom.
-    pub const ALL: [Page; 21] = [
+    pub const ALL: [Page; 20] = [
         Page::Appearance,
         Page::Prompt,
         Page::Keyboard,
@@ -459,7 +457,6 @@ impl Page {
         Page::Tabs,
         Page::Notifications,
         Page::Shell,
-        Page::Dotfiles,
         Page::Environment,
         Page::History,
         Page::Plugins,
@@ -479,7 +476,7 @@ impl Page {
         match self {
             Page::Appearance | Page::Prompt => Group::Look,
             Page::Keyboard | Page::Mouse | Page::Tabs | Page::Notifications => Group::Behavior,
-            Page::Shell | Page::Dotfiles | Page::Environment | Page::History | Page::Plugins => Group::Shell,
+            Page::Shell | Page::Environment | Page::History | Page::Plugins => Group::Shell,
             Page::Aliases | Page::Expansions | Page::Snippets | Page::Commands => Group::Commands,
             Page::Hosts | Page::Network | Page::Sync => Group::Connections,
             Page::Troubleshooting | Page::Backup | Page::About => Group::Maintenance,
@@ -495,7 +492,6 @@ impl Page {
             Page::Tabs => "Tabs & panes",
             Page::Notifications => "Notifications",
             Page::Shell => "Shell",
-            Page::Dotfiles => "Dotfiles",
             Page::Environment => "Environment",
             Page::History => "History",
             Page::Plugins => "Plugins",
@@ -512,16 +508,14 @@ impl Page {
         }
     }
 
-    /// Page title adapted to the connected host's OS.
-    pub fn title_for(self, windows: bool) -> &'static str {
-        match self {
-            Page::Dotfiles if windows => "Shell profile",
-            _ => self.title(),
-        }
+    /// Page title adapted to the connected host's OS (the same on every
+    /// OS since the Windows-only "Shell profile" page went into Shell, #529).
+    pub fn title_for(self, _windows: bool) -> &'static str {
+        self.title()
     }
 
     /// One line under the page title, adapted to the connected host's OS.
-    pub fn summary_for(self, windows: bool) -> &'static str {
+    pub fn summary_for(self, _windows: bool) -> &'static str {
         match self {
             Page::Appearance => "Theme, fonts, cursor, tabs and window",
             Page::Prompt => "How the prompt looks and what it shows",
@@ -530,8 +524,6 @@ impl Page {
             Page::Tabs => "Startup, tabs, split panes, after a reboot",
             Page::Notifications => "When agents and programs need you",
             Page::Shell => "Which shell, your existing setup, features",
-            Page::Dotfiles if windows => "What goatty uses from your PowerShell profile",
-            Page::Dotfiles => "What goatty uses from your .zshrc or .bashrc",
             Page::Environment => "PATH folders and variables",
             Page::History => "What the shell remembers",
             Page::Plugins => "Tools and extensions for the shell",
@@ -557,7 +549,6 @@ impl Page {
             Page::Tabs => Icon::Columns2,
             Page::Notifications => Icon::Bell,
             Page::Shell => Icon::Shell,
-            Page::Dotfiles => Icon::FileText,
             Page::Environment => Icon::Variable,
             Page::History => Icon::History,
             Page::Plugins => Icon::Puzzle,
@@ -589,8 +580,8 @@ impl Page {
             "ssh" => Some(Page::Hosts),
             "tailscale" | "tailnet" | "pair" | "pairing" => Some(Page::Network),
             "shared" | "shared config" => Some(Page::Sync),
-            "path" | "env" | "variables" => Some(Page::Environment),
-            "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell profile" | "shell profile" | "startup" => Some(Page::Dotfiles),
+            "path" | "env" | "variables" | "import" => Some(Page::Environment),
+            "dotfiles" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell profile" | "shell profile" | "startup" => Some(Page::Shell),
             "commands" | "custom" | "custom command" => Some(Page::Commands),
             "profile" | "profiles" | "files" | "backup" | "backup and reset" | "reset" | "generations" => Some(Page::Backup),
             "diagnostics" | "doctor" | "status" | "setup" | "problems" => Some(Page::Troubleshooting),
@@ -608,7 +599,8 @@ impl Page {
             Page::Keyboard => "shortcuts keys keybindings",
             Page::Mouse => "terminal links selection paste",
             Page::Tabs => "workspace startup restore reboot",
-            Page::Environment => "path variables",
+            Page::Shell => "dotfiles shell profile startup files zshrc bashrc",
+            Page::Environment => "path variables import",
             Page::Commands => "custom shortcuts palette",
             Page::Sync => "shared config hosts",
             Page::Troubleshooting => "diagnostics doctor status problems",
@@ -623,7 +615,6 @@ impl Page {
         matches!(
             self,
             Page::Shell
-                | Page::Dotfiles
                 | Page::Environment
                 | Page::Prompt
                 | Page::History
@@ -787,8 +778,10 @@ pub struct SettingsWindow {
     shortcut_note: Option<(String, String)>,
     plugins: plugins::PluginsPage,
     diag: troubleshooting::DiagPage,
-    path: path::PathPage,
-    dotfiles: dotfiles::DotfilesPage,
+    path: environment::PathPage,
+    /// What the import found in the user's startup files (Environment shows
+    /// it; Shell and Aliases read it).
+    dotfiles: environment::ImportState,
     everywhere: everywhere::EverywhereState,
     agent_hooks: agent_hooks::HooksState,
     aliases: aliases::AliasesPage,
@@ -1027,8 +1020,8 @@ impl SettingsWindow {
             shortcut_note: None,
             plugins: plugins::PluginsPage::default(),
             diag: troubleshooting::DiagPage::default(),
-            path: path::PathPage::new(cx),
-            dotfiles: dotfiles::DotfilesPage::new(cx),
+            path: environment::PathPage::new(cx),
+            dotfiles: environment::ImportState::new(cx),
             everywhere: everywhere::EverywhereState::new(cx),
             agent_hooks: agent_hooks::HooksState::default(),
             aliases: aliases::AliasesPage::new(cx),
@@ -1132,11 +1125,14 @@ impl SettingsWindow {
         match self.page {
             Page::Troubleshooting => self.load_diagnostics(cx),
             Page::Network => self.load_net(cx),
-            Page::Environment => self.load_path_report(cx),
-            Page::Dotfiles => self.load_dotfiles(false, cx),
+            Page::Environment => {
+                self.load_path_report(cx);
+                self.load_import(false, cx);
+            }
             Page::Shell => {
                 self.load_everywhere(cx);
                 self.load_editors(cx);
+                self.load_import(false, cx);
             }
             Page::Tabs => self.load_agent_hooks(cx),
             _ => {}
@@ -1166,7 +1162,7 @@ impl SettingsWindow {
                 self.load_plugins(false, cx);
                 // For the aliases the user's own shell defines.
                 if self.dotfiles.status.is_none() {
-                    self.load_dotfiles(false, cx);
+                    self.load_import(false, cx);
                 }
             }
             Page::Hosts => crate::hosts::refresh(cx),
@@ -1180,12 +1176,15 @@ impl SettingsWindow {
                 }
             }
             Page::Troubleshooting => self.load_diagnostics(cx),
-            Page::Environment => self.load_path_report(cx),
-            Page::Dotfiles => self.load_dotfiles(false, cx),
+            Page::Environment => {
+                self.load_path_report(cx);
+                self.load_import(false, cx);
+            }
             // What the host's .zshenv has now (the user may have edited it).
             Page::Shell => {
                 self.load_everywhere(cx);
                 self.load_editors(cx);
+                self.load_import(false, cx);
             }
             // What the coding agents' configs have now.
             Page::Tabs => self.load_agent_hooks(cx),
@@ -1749,7 +1748,7 @@ impl SettingsWindow {
                         view.host_error = None;
                         view.sync_prompt_inputs(cx);
                         view.path_host_changed(cx);
-                        view.dotfiles_host_changed(cx);
+                        view.import_host_changed(cx);
                         view.everywhere_host_changed(cx);
                         view.pick_scope(cx);
                     }

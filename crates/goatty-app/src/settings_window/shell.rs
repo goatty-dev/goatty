@@ -1,12 +1,20 @@
-//! The host's shell pages: Shell and History (Prompt is in `prompt.rs`).
+//! The host's shell pages: Shell and History (Prompt is in `prompt.rs`,
+//! PATH and variables in `environment.rs`).
+//!
+//! Shell is about the shell itself (#529): *Your shell* (the program,
+//! goatty's setup for it, the editor: this host only), *Your existing
+//! setup* (what goatty brings in from the user's own startup files, their
+//! aliases, and, folded, running those files in goatty's shell: this host
+//! only) and *Features* (shared).
 
-use goatty_config::HostSettings;
+use goatty_config::{HostSettings, ImportFrom};
 use goatty_shell::editors::{Editor, Known};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, px};
 
-use super::kit::{self, group, opt, row, section};
+use super::kit::{self, opt, row, section};
 use super::{Page, SettingsWindow, builtin_bool_default};
-use crate::ui::controls::{Tone, banner, toggle};
+use crate::toast::{self, Toast};
+use crate::ui::controls::{ButtonKind, Tone, banner, button_with, toggle};
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
 
@@ -147,208 +155,334 @@ impl SettingsWindow {
 
     pub(super) fn shell(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let windows = self.host_is_windows();
-        let shell_name = crate::shell_path::managed_shell_name(windows);
         self.host_page(ui, |h| {
-            let program = h.shell.program.clone();
-            let choice = if windows {
-                match program.as_deref() {
-                    None => "auto",
-                    Some("pwsh.exe" | "pwsh") => "pwsh.exe",
-                    Some("powershell.exe" | "powershell") => "powershell.exe",
-                    Some("cmd.exe" | "cmd") => "cmd.exe",
-                    Some(_) => "custom",
-                }
-            } else {
-                match program.as_deref() {
-                    None => "auto",
-                    Some("zsh") => "zsh",
-                    Some("bash") => "bash",
-                    Some("fish") => "fish",
-                    Some(_) => "custom",
-                }
-            };
-            // A path to the managed shell (/opt/homebrew/bin/zsh, C:\...\pwsh.exe) counts too.
-            let supported = crate::shell_path::is_managed_program(program.as_deref(), windows);
-            let z = &h.shell.zsh;
-            let ps = &h.shell.powershell;
-            let managed = h.shell.managed;
-            let hero = group(ui)
-                .child(
-                    row(ui, format!("goatty's managed {shell_name}"))
-                        .icon(Icon::Zap)
-                        .desc(if supported {
-                            if windows {
-                                "Plugins, prompt, history and shell integration in goatty's tabs. Off: plain PowerShell with your own profile"
-                            } else {
-                                "Plugins, prompt, history and shell integration in goatty's tabs. Off: plain zsh with your own config"
-                            }
-                        } else if windows {
-                            "Only for PowerShell: pick PowerShell or Automatic below to use it"
-                        } else {
-                            "Only for zsh: pick zsh or Automatic below to use it"
-                        })
-                        .disabled(!supported)
-                        .control(toggle("managed", managed && supported, ui, self.host(cx, |h| h.shell.managed = !h.shell.managed))),
-                )
-                .child(self.everywhere_row(ui, managed && supported, cx));
-            let this = cx.entity().downgrade();
-            let program_opts = if windows {
-                vec![
-                    opt("auto", "Automatic").desc("PowerShell 7 if installed, else Windows PowerShell"),
-                    opt("pwsh.exe", "PowerShell 7 (pwsh)"),
-                    opt("powershell.exe", "Windows PowerShell (5.1)"),
-                    opt("cmd.exe", "Command Prompt (cmd)"),
-                    opt("custom", "Other…").desc("A program you name"),
-                ]
-            } else {
-                vec![
-                    opt("auto", "Automatic").desc("zsh if it's installed, else your login shell"),
-                    opt("zsh", "zsh"),
-                    opt("bash", "bash"),
-                    opt("fish", "fish"),
-                    opt("custom", "Other…").desc("A program you name"),
-                ]
-            };
-            let off = !(managed && supported);
-            let program_section = section(ui, "Program")
-                .child(row(ui, "Shell").control(self.select(
-                    "program",
-                    "Shell",
-                    program_opts,
-                    &choice,
-                    cx,
-                    move |c: &str, _, cx| {
-                        let _ = this.update(cx, |v, cx| {
-                            v.edit_host(cx, |h| {
-                                h.shell.program = match c {
-                                    "auto" => None,
-                                    "custom" => {
-                                        let built_in: &[&str] = if windows {
-                                            &["pwsh.exe", "pwsh", "powershell.exe", "powershell", "cmd.exe", "cmd"]
-                                        } else {
-                                            &["zsh", "bash", "fish"]
-                                        };
-                                        let fallback = if windows { "cmd.exe" } else { "/bin/sh" };
-                                        h.shell
-                                            .program
-                                            .clone()
-                                            .filter(|p| !built_in.contains(&p.as_str()))
-                                            .or(Some(fallback.into()))
-                                    }
-                                    name => Some(name.into()),
-                                }
-                            })
-                        });
-                    },
-                )))
-                .when_some_child((choice == "custom").then_some(()), |_| {
-                    row(ui, "Program to run")
-                        .desc("A path or a name on PATH. Enter saves")
-                        .below(self.shell_path.clone())
-                        .into_any_element()
-                })
-                .children(self.editor_rows(ui, h, windows, off, shell_name, cx));
-            let imp = &h.shell.import;
-            let mut used = Vec::new();
-            if imp.enabled {
-                used.push(if windows { "importing what your profile sets up" } else { "importing what your shell sets up" });
-            }
-            if windows {
-                if ps.user_profile {
-                    used.push("your PowerShell $PROFILE");
-                }
-            } else {
-                if z.user_env {
-                    used.push("~/.zshenv and ~/.zprofile");
-                }
-                if z.user_rc {
-                    used.push("~/.zshrc");
-                }
-            }
-            let dotfiles = section(ui, if windows { "Your profile" } else { "Your dotfiles" }).child(
-                row(ui, Page::Dotfiles.title_for(windows))
-                    .icon(Icon::FileText)
-                    .desc(if off {
-                        format!("Only with goatty's managed {shell_name}")
-                    } else if used.is_empty() {
-                        if windows {
-                            "PATH folders and variables from your PowerShell profile · nothing used".to_string()
-                        } else {
-                            "PATH folders and variables from your .zshrc or .bashrc · nothing used".to_string()
-                        }
-                    } else {
-                        format!("Using {}", used.join(", "))
-                    })
-                    .on_click("shell-dotfiles", self.listener_go(cx, Page::Dotfiles)),
-            );
-            let on = BUILTIN_TOOLS.iter().filter(|id| h.plugin_enabled(id)).count();
-            let integration = section(ui, "Integration")
-                .child(
-                    row(ui, "Shell integration")
-                        .desc("Marks prompts and commands (OSC 133) and reports the directory (OSC 7)")
-                        .disabled(off)
-                        .control(toggle(
-                            "integration",
-                            if windows { ps.integration } else { z.integration },
-                            ui,
-                            self.host(cx, move |h| {
-                                if windows {
-                                    h.shell.powershell.integration = !h.shell.powershell.integration;
-                                } else {
-                                    h.shell.zsh.integration = !h.shell.zsh.integration;
-                                }
-                            }),
-                        )),
-                )
-                .child(
-                    row(ui, "Suggest a fix for mistyped commands")
-                        .desc("Asks before running a close match when a command isn't found")
-                        .disabled(off)
-                        .control(toggle(
-                            "correct-commands",
-                            h.shell.correct_commands,
-                            ui,
-                            self.host(cx, |h| h.shell.correct_commands = !h.shell.correct_commands),
-                        )),
-                )
-                .when_some_child((!windows).then_some(()), |_| {
-                    row(ui, "Highlight pasted text")
-                        .desc("Shows a paste in reverse video until you press the next key")
-                        .disabled(off)
-                        .control(toggle(
-                            "highlight-paste",
-                            z.highlight_paste,
-                            ui,
-                            self.host(cx, |h| h.shell.zsh.highlight_paste = !h.shell.zsh.highlight_paste),
-                        ))
-                        .into_any_element()
-                })
-                .child(
-                    row(ui, "Built-in plugins")
-                        .icon(Icon::Puzzle)
-                        .desc(format!(
-                            "Autosuggestions, syntax highlighting, fzf, fzf-tab and Starship · {on} of {} on",
-                            BUILTIN_TOOLS.len()
-                        ))
-                        .on_click("shell-plugins", self.listener_go(cx, Page::Plugins)),
-                )
-                .child(
-                    row(ui, "Environment")
-                        .icon(Icon::Variable)
-                        .desc(match h.shell.path.len() {
-                            0 => "Where the shell looks for programs, and where each folder comes from".to_string(),
-                            1 => "1 folder added by goatty · where each folder comes from".to_string(),
-                            n => format!("{n} folders added by goatty · where each folder comes from"),
-                        })
-                        .on_click("shell-path", self.listener_go(cx, Page::Environment)),
-                );
+            let supported = crate::shell_path::is_managed_program(h.shell.program.as_deref(), windows);
+            let off = !(h.shell.managed && supported);
             vec![
-                hero.into_any_element(),
-                program_section.into_any_element(),
-                dotfiles.into_any_element(),
-                integration.into_any_element(),
+                self.your_shell(ui, h, windows, supported, cx).into_any_element(),
+                self.existing_setup(ui, h, windows, off, cx).into_any_element(),
+                self.shell_features(ui, h, windows, off, cx).into_any_element(),
             ]
         })
+    }
+
+    /// Your shell (this host only): the program, goatty's setup for it,
+    /// using it in other terminals, and the editor.
+    fn your_shell(&self, ui: Ui, h: &HostSettings, windows: bool, supported: bool, cx: &Context<'_, Self>) -> kit::Section {
+        let shell_name = crate::shell_path::managed_shell_name(windows);
+        let program = h.shell.program.clone();
+        let choice = if windows {
+            match program.as_deref() {
+                None => "auto",
+                Some("pwsh.exe" | "pwsh") => "pwsh.exe",
+                Some("powershell.exe" | "powershell") => "powershell.exe",
+                Some("cmd.exe" | "cmd") => "cmd.exe",
+                Some(_) => "custom",
+            }
+        } else {
+            match program.as_deref() {
+                None => "auto",
+                Some("zsh") => "zsh",
+                Some("bash") => "bash",
+                Some("fish") => "fish",
+                Some(_) => "custom",
+            }
+        };
+        let managed = h.shell.managed;
+        let this = cx.entity().downgrade();
+        let program_opts = if windows {
+            vec![
+                opt("auto", "Automatic").desc("PowerShell 7 if installed, else Windows PowerShell"),
+                opt("pwsh.exe", "PowerShell 7 (pwsh)"),
+                opt("powershell.exe", "Windows PowerShell (5.1)"),
+                opt("cmd.exe", "Command Prompt (cmd)"),
+                opt("custom", "Other…").desc("A program you name"),
+            ]
+        } else {
+            vec![
+                opt("auto", "Automatic").desc("zsh if it's installed, else your login shell"),
+                opt("zsh", "zsh"),
+                opt("bash", "bash"),
+                opt("fish", "fish"),
+                opt("custom", "Other…").desc("A program you name"),
+            ]
+        };
+        let off = !(managed && supported);
+        section(ui, "Your shell")
+            .child(row(ui, "Shell").control(self.select("program", "Shell", program_opts, &choice, cx, move |c: &str, _, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    v.edit_host(cx, |h| {
+                        h.shell.program = match c {
+                            "auto" => None,
+                            "custom" => {
+                                let built_in: &[&str] = if windows {
+                                    &["pwsh.exe", "pwsh", "powershell.exe", "powershell", "cmd.exe", "cmd"]
+                                } else {
+                                    &["zsh", "bash", "fish"]
+                                };
+                                let fallback = if windows { "cmd.exe" } else { "/bin/sh" };
+                                h.shell.program.clone().filter(|p| !built_in.contains(&p.as_str())).or(Some(fallback.into()))
+                            }
+                            name => Some(name.into()),
+                        }
+                    })
+                });
+            })))
+            .when_some_child((choice == "custom").then_some(()), |_| {
+                row(ui, "Program to run").desc("A path or a name on PATH. Enter saves").below(self.shell_path.clone()).into_any_element()
+            })
+            .child(
+                row(ui, managed_label(windows))
+                    .icon(Icon::Zap)
+                    .desc(if supported {
+                        if windows {
+                            "Plugins, the prompt and history search. Off: your own PowerShell profile, unchanged"
+                        } else {
+                            "Plugins, the prompt and history search. Off: your own zsh config, unchanged"
+                        }
+                    } else if windows {
+                        "Only for PowerShell: pick PowerShell or Automatic above to use it"
+                    } else {
+                        "Only for zsh: pick zsh or Automatic above to use it"
+                    })
+                    .disabled(!supported)
+                    .control(toggle("managed", managed && supported, ui, self.host(cx, |h| h.shell.managed = !h.shell.managed))),
+            )
+            .child(self.everywhere_row(ui, managed && supported, cx))
+            .children(self.editor_rows(ui, h, windows, off, shell_name, cx))
+    }
+
+    /// Your existing setup (this host only; "Your PowerShell profile" on
+    /// Windows): what goatty brings in from the user's own startup files,
+    /// their aliases, and (advanced) running those files in goatty's shell.
+    fn existing_setup(&self, ui: Ui, h: &HostSettings, windows: bool, off: bool, cx: &Context<'_, Self>) -> kit::Section {
+        let shell_name = crate::shell_path::managed_shell_name(windows);
+        let imp = &h.shell.import;
+        let only = format!("Only with goatty's setup for {shell_name}: turn it on above");
+        let this = cx.entity().downgrade();
+        let files = |kind: &str| match kind {
+            "zsh" => "~/.zshenv, ~/.zprofile, ~/.zshrc",
+            _ => "~/.profile, ~/.bash_profile, ~/.bashrc",
+        };
+        let harvest = self.dotfiles.status.as_ref().and_then(|s| s.harvest.as_ref());
+        let see_desc = match harvest {
+            Some(hv) => {
+                let folders = hv.added_path().len();
+                let vars = super::environment::items(hv, h);
+                let n_off = vars.iter().filter(|i| !i.on).count() + usize::from(folders > 0 && !super::environment::path_imported(h));
+                let mut d = format!("{} and {}", count(folders, "PATH folder"), count(vars.len(), "variable"));
+                if n_off > 0 {
+                    d.push_str(&format!(" · {n_off} off"));
+                }
+                d
+            }
+            None => "Each PATH folder and variable, with its own switch".to_string(),
+        };
+        let aliases = harvest.map(|hv| {
+            let list = goatty_shell::import::offer_aliases(hv, h);
+            (list.iter().filter(|a| a.own).count(), list.len())
+        });
+        let aliases_desc = match aliases {
+            Some((_, 0)) => "Every alias your shell defines is in goatty already".to_string(),
+            Some((0, n)) => format!("{n} from frameworks and plugins you load; pick the ones you want"),
+            Some((own, _)) => format!("{own} of your own to copy into goatty's aliases, once"),
+            None => "Copy the ones your startup files define into goatty's aliases, once".to_string(),
+        };
+        let mut s = section(ui, if windows { "Your PowerShell profile" } else { "Your existing setup" })
+            .child(
+                row(ui, import_label(windows))
+                    .icon(Icon::Download)
+                    .desc(if off {
+                        only.clone()
+                    } else if windows {
+                        "The PATH folders and variables your profile sets, without running it in goatty's shell".to_string()
+                    } else {
+                        "The PATH folders and variables they set, without running them in goatty's shell".to_string()
+                    })
+                    .disabled(off)
+                    .control(toggle("import-on", imp.enabled, ui, self.host(cx, |h| h.shell.import.enabled = !h.shell.import.enabled))),
+            )
+            .when_some_child((!windows).then_some(()), |_| {
+                row(ui, "Startup files to read")
+                    .disabled(off)
+                    .control(self.select(
+                        "import-from",
+                        "Startup files to read",
+                        vec![
+                            opt(ImportFrom::Auto, "Automatic").desc("Your login shell's files: zsh's, or bash's when zsh has none"),
+                            opt(ImportFrom::Zsh, "zsh").desc(files("zsh")),
+                            opt(ImportFrom::Bash, "bash").desc(files("bash")),
+                        ],
+                        &imp.from,
+                        cx,
+                        move |from, _, cx| {
+                            let _ = this.update(cx, |v, cx| v.edit_host(cx, |h| h.shell.import.from = from));
+                        },
+                    ))
+                    .into_any_element()
+            })
+            .child(
+                row(ui, "See each folder and variable")
+                    .icon(Icon::Variable)
+                    .desc(see_desc)
+                    .on_click("shell-environment", self.listener_go(cx, Page::Environment)),
+            )
+            .child(
+                row(ui, "Copy your aliases")
+                    .icon(Icon::Tag)
+                    .desc(aliases_desc)
+                    .on_click("import-aliases-go", self.listener_go(cx, Page::Aliases)),
+            );
+        // Advanced: running the user's files in goatty's shell itself (the
+        // import covers what most people need). Unfolded while one is on,
+        // so nothing that's in use is hidden.
+        let z = &h.shell.zsh;
+        let in_use = if windows { h.shell.powershell.user_profile } else { z.user_env || z.user_rc };
+        let open = in_use || self.dotfiles.advanced || ADVANCED_ROWS.iter().any(|l| kit::is_focus_row(l));
+        if !in_use {
+            s = s.child(
+                row(ui, if open { "Hide advanced settings" } else { "Show advanced settings" })
+                    .desc(if windows {
+                        "Run your profile in goatty's shell: most setups only need the import"
+                    } else {
+                        "Run your startup files in goatty's shell: most setups only need the import"
+                    })
+                    .on_click(
+                        "shell-advanced",
+                        cx.listener(|v, _, _, cx| {
+                            v.dotfiles.advanced = !v.dotfiles.advanced;
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        if open {
+            if windows {
+                s = s.child(
+                    row(ui, "Also run your PowerShell $PROFILE")
+                        .desc(if off {
+                            only.clone()
+                        } else {
+                            "For functions and key bindings the import can't bring. Most profiles load their own prompt".to_string()
+                        })
+                        .disabled(off)
+                        .control(toggle(
+                            "user-profile",
+                            h.shell.powershell.user_profile,
+                            ui,
+                            self.host(cx, |h| h.shell.powershell.user_profile = !h.shell.powershell.user_profile),
+                        )),
+                );
+            } else {
+                s = s
+                    .child(
+                        row(ui, "Run ~/.zshenv and ~/.zprofile")
+                            .desc(if off { only.clone() } else { "Your environment: PATH, EDITOR, …".to_string() })
+                            .disabled(off)
+                            .control(toggle("user-env", z.user_env, ui, self.host(cx, |h| h.shell.zsh.user_env = !h.shell.zsh.user_env))),
+                    )
+                    .child(
+                        row(ui, "Also run ~/.zshrc")
+                            .desc(if off {
+                                only.clone()
+                            } else {
+                                "For functions and key bindings the import can't bring. Prompts and frameworks it loads are skipped"
+                                    .to_string()
+                            })
+                            .disabled(off)
+                            .control(toggle("user-rc", z.user_rc, ui, self.host(cx, |h| h.shell.zsh.user_rc = !h.shell.zsh.user_rc))),
+                    );
+            }
+        }
+        s.child(self.additions_row(ui, windows, cx))
+    }
+
+    /// Where the user's own additions for goatty's shell go, with a button
+    /// that opens the file when the host is this computer.
+    fn additions_row(&self, ui: Ui, windows: bool, cx: &Context<'_, Self>) -> AnyElement {
+        let desc = if windows {
+            r"Functions, key bindings and more for goatty's PowerShell go in %APPDATA%\goatty\profile.ps1"
+        } else {
+            "Functions, key bindings and more for goatty's zsh go in ~/.config/goatty/zshrc"
+        };
+        let local = self.link.as_ref().is_some_and(super::HostLink::is_local);
+        let mut r = row(ui, "Your own additions").icon(Icon::FileText).desc(if local {
+            desc.to_string()
+        } else {
+            format!("{desc} on {}", self.host_label())
+        });
+        if local {
+            r = r.control(button_with(
+                "shell-additions-open",
+                Some(Icon::ExternalLink),
+                "Open",
+                ButtonKind::Ghost,
+                ui,
+                self.act(cx, move |_, cx| open_additions(windows, cx)),
+            ));
+        }
+        r.into_any_element()
+    }
+
+    /// Features (shared): what goatty's shell does in each tab.
+    fn shell_features(&self, ui: Ui, h: &HostSettings, windows: bool, off: bool, cx: &Context<'_, Self>) -> kit::Section {
+        let shell_name = crate::shell_path::managed_shell_name(windows);
+        let z = &h.shell.zsh;
+        let ps = &h.shell.powershell;
+        let only = format!("Only with goatty's setup for {shell_name}");
+        let on = BUILTIN_TOOLS.iter().filter(|id| h.plugin_enabled(id)).count();
+        section(ui, "Features")
+            .child(
+                row(ui, "Shell integration")
+                    .desc(if off {
+                        only.clone()
+                    } else {
+                        "Needed to jump between prompts, see a command's output and open new tabs in the same folder".to_string()
+                    })
+                    .disabled(off)
+                    .control(toggle(
+                        "integration",
+                        if windows { ps.integration } else { z.integration },
+                        ui,
+                        self.host(cx, move |h| {
+                            if windows {
+                                h.shell.powershell.integration = !h.shell.powershell.integration;
+                            } else {
+                                h.shell.zsh.integration = !h.shell.zsh.integration;
+                            }
+                        }),
+                    )),
+            )
+            .child(
+                row(ui, "Suggest a fix for mistyped commands")
+                    .desc(if off { only.clone() } else { "Asks before running a close match when a command isn't found".to_string() })
+                    .disabled(off)
+                    .control(toggle(
+                        "correct-commands",
+                        h.shell.correct_commands,
+                        ui,
+                        self.host(cx, |h| h.shell.correct_commands = !h.shell.correct_commands),
+                    )),
+            )
+            .when_some_child((!windows).then_some(()), |_| {
+                row(ui, "Highlight pasted text")
+                    .desc(if off { only.clone() } else { "Shows a paste in reverse video until you press the next key".to_string() })
+                    .disabled(off)
+                    .control(toggle(
+                        "highlight-paste",
+                        z.highlight_paste,
+                        ui,
+                        self.host(cx, |h| h.shell.zsh.highlight_paste = !h.shell.zsh.highlight_paste),
+                    ))
+                    .into_any_element()
+            })
+            .child(
+                row(ui, "Built-in plugins")
+                    .icon(Icon::Puzzle)
+                    .desc(format!("Autosuggestions, syntax highlighting, fzf, fzf-tab and Starship · {on} of {} on", BUILTIN_TOOLS.len()))
+                    .on_click("shell-plugins", self.listener_go(cx, Page::Plugins)),
+            )
+            .footer("Shell integration marks prompts and commands (OSC 133) and reports the current folder (OSC 7).")
     }
 
     // ---- History -----------------------------------------------------------------
@@ -431,6 +565,45 @@ impl SettingsWindow {
         })
     }
 }
+
+/// The rows in Shell's folded advanced part: a search for one unfolds it.
+const ADVANCED_ROWS: [&str; 3] = ["Run ~/.zshenv and ~/.zprofile", "Also run ~/.zshrc", "Also run your PowerShell $PROFILE"];
+
+/// The switch for goatty's managed shell.
+pub(super) fn managed_label(windows: bool) -> &'static str {
+    if windows { "Use goatty's setup for PowerShell" } else { "Use goatty's setup for zsh" }
+}
+
+/// The import's main switch (`shell.import.enabled`).
+pub(super) fn import_label(windows: bool) -> &'static str {
+    if windows { "Bring in what your profile sets up" } else { "Bring in what your startup files set up" }
+}
+
+/// `1 PATH folder`, `3 variables`.
+fn count(n: usize, what: &str) -> String {
+    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
+}
+
+/// Open the user's additions file on this computer, made empty first when
+/// it isn't there (opening a missing file shows nothing).
+fn open_additions(windows: bool, cx: &mut gpui::App) {
+    let Some(dirs) = goatty_shell::Dirs::from_env() else {
+        toast::show(cx, Toast::error("Can't find goatty's config folder").body("No home directory is set.").key(ADDITIONS_KEY));
+        return;
+    };
+    let path = if windows { dirs.user_ps_profile() } else { dirs.user_zshrc() };
+    if !path.exists() {
+        let created = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, ""));
+        if let Err(e) = created {
+            toast::show(cx, Toast::error(format!("Couldn't create {}", path.display())).body(e.to_string()).key(ADDITIONS_KEY));
+            return;
+        }
+    }
+    cx.open_with_system(&path);
+    toast::show(cx, Toast::info("Opening your additions").body(path.display().to_string()).key(ADDITIONS_KEY));
+}
+
+const ADDITIONS_KEY: &str = "shell.additions";
 
 /// `100000` → `100 000`.
 fn group_digits(n: u32) -> SharedString {

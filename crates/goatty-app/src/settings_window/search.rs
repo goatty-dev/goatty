@@ -277,65 +277,83 @@ pub const INDEX: &[Entry] = &[
         .keys(&["tailnet.all_devices"]),
     e(Page::Commands, "Your commands", "Custom commands", "custom command shortcut lazygit split tab send keys palette run program")
         .keys(&["commands.custom"]),
-    e(Page::Shell, "", "goatty's managed zsh", "zsh managed dotfiles").keys(&["shell.managed"]).unix(),
-    e(Page::Shell, "", "goatty's managed PowerShell", "powershell pwsh managed profile").keys(&["shell.managed"]).windows(),
+    e(Page::Shell, "Your shell", "Use goatty's setup for zsh", "zsh managed goatty's managed zsh plugins prompt history dotfiles")
+        .keys(&["shell.managed"])
+        .unix(),
+    e(Page::Shell, "Your shell", "Use goatty's setup for PowerShell", "powershell pwsh managed goatty's managed powershell profile")
+        .keys(&["shell.managed"])
+        .windows(),
     e(
         Page::Shell,
-        "",
+        "Your shell",
         super::everywhere::LABEL,
         "every terminal everywhere vscode ide editor tmux ssh zshenv profile hook other terminals",
     ),
     e(Page::Expansions, "", "Expand as you type", "expansion abbreviation abbr space rewrite shortcut phrase").keys(&["shell.expansions"]),
     e(Page::Expansions, "My expansions", "My expansions", "expansion abbreviation abbr shortcut gc git cursor").keys(&["expansions"]),
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),
-    e(Page::Shell, "Program", "Shell", "program zsh bash fish powershell pwsh cmd login shell").keys(&["shell.program"]),
-    e(Page::Shell, "Program", "Editor", "editor visual nano micro vim nvim neovim helix emacs vscode code zed sublime notepad git commit")
-        .keys(&["shell.editor"]),
-    e(Page::Shell, "Your dotfiles", "Dotfiles", "zshrc bashrc dotfiles import oh-my-zsh existing config").unix(),
-    e(Page::Shell, "Your profile", "Shell profile", "profile powershell pwsh dotfiles import existing config").windows(),
+    e(Page::Shell, "Your shell", "Shell", "program zsh bash fish powershell pwsh cmd login shell").keys(&["shell.program"]),
     e(
-        Page::Dotfiles,
-        "Import from your shell",
-        "Use what your shell sets up",
-        "import zshrc bashrc profile powershell path editor existing oh-my-zsh installer nvm conda command not found",
+        Page::Shell,
+        "Your shell",
+        "Editor",
+        "editor visual nano micro vim nvim neovim helix emacs vscode code zed sublime notepad git commit",
     )
-    .keys(&["shell.import.enabled"]),
-    e(Page::Dotfiles, "Import from your shell", "Read from", "import zsh bash login shell").keys(&["shell.import.from"]).unix(),
-    e(Page::Dotfiles, "Your aliases", "Copy your aliases", "import aliases zshrc bashrc profile copy"),
-    e(Page::Dotfiles, "What your shell sets up", "What your shell sets up", "import check variables path skip")
-        .keys(&["shell.import.skip_vars"]),
-    e(Page::Dotfiles, "Run your files in goatty's shell", "Use ~/.zshenv and ~/.zprofile", "dotfiles environment path")
+    .keys(&["shell.editor"]),
+    e(
+        Page::Shell,
+        "Your existing setup",
+        "Bring in what your startup files set up",
+        "import dotfiles zshrc bashrc path editor existing oh-my-zsh installer nvm conda command not found",
+    )
+    .keys(&["shell.import.enabled"])
+    .unix(),
+    e(
+        Page::Shell,
+        "Your PowerShell profile",
+        "Bring in what your profile sets up",
+        "import profile powershell pwsh path editor existing installer command not found",
+    )
+    .keys(&["shell.import.enabled"])
+    .windows(),
+    e(Page::Shell, "Your existing setup", "Startup files to read", "import read from zsh bash login shell dotfiles")
+        .keys(&["shell.import.from"])
+        .unix(),
+    e(Page::Shell, "Your existing setup", "See each folder and variable", "import path variables environment dotfiles"),
+    e(Page::Shell, "Your existing setup", "Copy your aliases", "import aliases zshrc bashrc profile copy dotfiles"),
+    e(Page::Shell, "Your existing setup", "Run ~/.zshenv and ~/.zprofile", "dotfiles environment path zshenv zprofile advanced")
         .keys(&["shell.zsh.user_env"])
         .unix(),
-    e(Page::Dotfiles, "Run your files in goatty's shell", "Also run ~/.zshrc", "zshrc dotfiles functions key bindings oh-my-zsh")
+    e(Page::Shell, "Your existing setup", "Also run ~/.zshrc", "zshrc dotfiles functions key bindings oh-my-zsh advanced")
         .keys(&["shell.zsh.user_rc"])
         .unix(),
     e(
-        Page::Dotfiles,
-        "Run your profile in goatty's shell",
+        Page::Shell,
+        "Your PowerShell profile",
         "Also run your PowerShell $PROFILE",
-        "profile powershell pwsh startup functions key bindings",
+        "profile powershell pwsh startup functions key bindings advanced",
     )
     .keys(&["shell.powershell.user_profile"])
     .windows(),
-    e(Page::Shell, "Integration", "Environment", "path bin directory folder programs environment variables"),
+    e(Page::Shell, "Your existing setup", "Your own additions", "zshrc profile.ps1 config functions key bindings own additions edit file"),
     e(Page::Environment, "Your folders", "Add a folder", "path bin directory folder add edit export programs").keys(&["shell.path"]),
     e(
         Page::Environment,
-        "PATH in a new shell",
-        "PATH in a new shell",
+        "Full PATH in a new shell",
+        "Full PATH in a new shell",
         "path where which find check folder origin profile zprofile zshenv missing remove edit windows user system registry admin",
     ),
-    e(Page::Shell, "Integration", "Shell integration", "osc 133 osc 7 prompt marks directory")
+    e(Page::Environment, "Full PATH in a new shell", super::environment::PATH_IMPORT, "path import folders zshrc bashrc dotfiles startup")
+        .unix(),
+    e(Page::Environment, "Full PATH in a new shell", super::environment::PATH_IMPORT_WINDOWS, "path import folders profile powershell")
+        .windows(),
+    e(Page::Environment, "Variables", "Variables", "import environment variables export env skip editor fzf dotfiles")
+        .keys(&["shell.import.skip_vars"]),
+    e(Page::Shell, "Features", "Shell integration", "osc 133 osc 7 prompt marks directory")
         .keys(&["shell.zsh.integration", "shell.powershell.integration"]),
-    e(
-        Page::Shell,
-        "Integration",
-        "Suggest a fix for mistyped commands",
-        "spell spelling typo autocorrect correct sprompt command not found",
-    )
-    .keys(&["shell.correct_commands"]),
-    e(Page::Shell, "Integration", "Highlight pasted text", "paste selected marked reverse video zle_highlight bracketed")
+    e(Page::Shell, "Features", "Suggest a fix for mistyped commands", "spell spelling typo autocorrect correct sprompt command not found")
+        .keys(&["shell.correct_commands"]),
+    e(Page::Shell, "Features", "Highlight pasted text", "paste selected marked reverse video zle_highlight bracketed")
         .keys(&["shell.zsh.highlight_paste"])
         .unix(),
     e(Page::Prompt, "Look", "Look", "preset template goatty pills slanted bar starship pure minimal rainbow accent finished look p10k"),
@@ -639,6 +657,8 @@ mod tests {
         assert!(has_page("profile", Page::Backup));
         assert!(has_page("diagnostics", Page::Troubleshooting));
         assert!(has_page("path", Page::Environment));
+        assert!(has_page("dotfiles", Page::Shell));
+        assert!(has_page("import", Page::Environment));
         let labels = |q: &str| {
             search(q)
                 .into_iter()
@@ -672,22 +692,25 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert!(labels("managed", true).contains(&"goatty's managed PowerShell"));
-        assert!(!labels("managed", true).contains(&"goatty's managed zsh"));
-        assert!(labels("managed", false).contains(&"goatty's managed zsh"));
-        assert!(!labels("managed", false).contains(&"goatty's managed PowerShell"));
+        assert!(labels("managed", true).contains(&"Use goatty's setup for PowerShell"));
+        assert!(!labels("managed", true).contains(&"Use goatty's setup for zsh"));
+        assert!(labels("managed", false).contains(&"Use goatty's setup for zsh"));
+        assert!(!labels("managed", false).contains(&"Use goatty's setup for PowerShell"));
         assert!(labels("profile", true).contains(&"Also run your PowerShell $PROFILE"));
-        assert!(labels("shell profile", true).contains(&"Shell profile"));
+        assert!(labels("import", true).contains(&"Bring in what your profile sets up"));
+        assert!(labels("import", false).contains(&"Bring in what your startup files set up"));
         assert!(!labels("zprofile", true).contains(&"Use ~/.zshenv and ~/.zprofile"));
         assert!(!labels("zshrc", true).contains(&"Also run ~/.zshrc"));
-        assert_eq!(Page::Dotfiles.title_for(true), "Shell profile");
-        assert_eq!(Page::Dotfiles.title_for(false), "Dotfiles");
-        assert_eq!(Page::from_name("shell profile"), Some(Page::Dotfiles));
-        assert!(search_for("shell profile", true).iter().any(|h| matches!(h, Hit::Page(Page::Dotfiles))));
-        assert!(search_for("dotfiles", true).iter().any(|h| matches!(h, Hit::Page(Page::Dotfiles))));
-        assert_eq!(entry_for_platform(true, "shell.managed", true).map(|e| e.label), Some("goatty's managed PowerShell"));
-        assert_eq!(entry_for_platform(true, "shell.managed", false).map(|e| e.label), Some("goatty's managed zsh"));
-        assert_eq!(entry_for_page_for(Page::Shell, "shell.managed", true).map(|e| e.label), Some("goatty's managed PowerShell"));
-        assert_eq!(entry_for_key_for("shell.managed", true).map(|e| e.label), Some("goatty's managed PowerShell"));
+        // The Dotfiles page (Windows: "Shell profile") went into Shell and Environment (#529).
+        assert_eq!(Page::from_name("shell profile"), Some(Page::Shell));
+        assert_eq!(Page::from_name("dotfiles"), Some(Page::Shell));
+        assert!(search_for("shell profile", true).iter().any(|h| matches!(h, Hit::Page(Page::Shell))));
+        assert!(search_for("dotfiles", true).iter().any(|h| matches!(h, Hit::Page(Page::Shell))));
+        assert_eq!(entry_for_key_for("shell.import.skip_vars", false).map(|e| e.page), Some(Page::Environment));
+        assert_eq!(entry_for_key_for("shell.import.enabled", false).map(|e| e.page), Some(Page::Shell));
+        assert_eq!(entry_for_platform(true, "shell.managed", true).map(|e| e.label), Some("Use goatty's setup for PowerShell"));
+        assert_eq!(entry_for_platform(true, "shell.managed", false).map(|e| e.label), Some("Use goatty's setup for zsh"));
+        assert_eq!(entry_for_page_for(Page::Shell, "shell.managed", true).map(|e| e.label), Some("Use goatty's setup for PowerShell"));
+        assert_eq!(entry_for_key_for("shell.managed", true).map(|e| e.label), Some("Use goatty's setup for PowerShell"));
     }
 }

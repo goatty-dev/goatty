@@ -1225,7 +1225,7 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
 pub fn render(record: &Record, ctx: Option<&Context>) -> String {
     let mut out = String::from(
         "# goatty: what your own shell sets up, imported (shell.import).\n\
-         # Rewritten by goatty: change what's imported in goatty's settings (Shell → Dotfiles).\n",
+         # Rewritten by goatty: change what's imported in goatty's settings (Shell, Environment).\n",
     );
     let Some(h) = &record.harvest else {
         out.push_str("# Nothing imported yet.\n");
@@ -1264,7 +1264,7 @@ pub fn render_powershell(record: &Record, ctx: Option<&Context>) -> String {
     use goatty_plugin::powershell as ps;
     let mut out = String::from(
         "# goatty: what your own PowerShell profile sets up, imported (shell.import).\n\
-         # Rewritten by goatty: change what's imported in goatty's settings (Shell -> Shell profile).\n",
+         # Rewritten by goatty: change what's imported in goatty's settings (Shell, Environment).\n",
     );
     let Some(h) = &record.harvest else {
         out.push_str("# Nothing imported yet.\n");

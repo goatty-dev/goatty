@@ -40,6 +40,8 @@ impl SettingsWindow {
                 (
                     &d.shell.program,
                     d.shell.managed,
+                    (d.shell.import.enabled, d.shell.import.from),
+                    (d.shell.zsh.user_env, d.shell.zsh.user_rc, d.shell.powershell.user_profile),
                     d.shell.correct_commands,
                     &d.shell.editor,
                     d.shell.zsh.integration,
@@ -48,6 +50,8 @@ impl SettingsWindow {
                 ) != (
                     &h.shell.program,
                     h.shell.managed,
+                    (h.shell.import.enabled, h.shell.import.from),
+                    (h.shell.zsh.user_env, h.shell.zsh.user_rc, h.shell.powershell.user_profile),
                     h.shell.correct_commands,
                     &h.shell.editor,
                     h.shell.zsh.integration,
@@ -57,11 +61,7 @@ impl SettingsWindow {
             }
             // After a reboot, a host section on Tabs & panes.
             Page::Tabs => d.restore != h.restore,
-            Page::Dotfiles => {
-                (&d.shell.import, d.shell.zsh.user_env, d.shell.zsh.user_rc, d.shell.powershell.user_profile)
-                    != (&h.shell.import, h.shell.zsh.user_env, h.shell.zsh.user_rc, h.shell.powershell.user_profile)
-            }
-            Page::Environment => d.shell.path != h.shell.path,
+            Page::Environment => (&d.shell.path, &d.shell.import.skip_vars) != (&h.shell.path, &h.shell.import.skip_vars),
             Page::Prompt => d.prompt != h.prompt || plugin("starship"),
             Page::History => d.history != h.history || plugin("fzf") || plugin("fzf-tab"),
             Page::Aliases => {
@@ -460,6 +460,8 @@ impl SettingsWindow {
                             ),
                     ),
             )
+            // One "Check again" for the PATH report and the import (#529).
+            .when(self.page == Page::Environment && !searching, |d| d.child(div().flex_1()).child(self.environment_check(ui, cx)))
     }
 
     /// A sub-view's title and summary (a plugin, an install review), if one is open.
@@ -896,8 +898,7 @@ impl SettingsWindow {
                 Page::Tabs => self.tabs_page(ui, cx),
                 Page::Notifications => self.notifications_page(ui, cx),
                 Page::Shell => self.shell(ui, cx),
-                Page::Dotfiles => self.dotfiles_page(ui, window, cx),
-                Page::Environment => self.path_page(ui, window, cx),
+                Page::Environment => self.environment_page(ui, window, cx),
                 Page::History => self.history(ui, cx),
                 Page::Plugins => self.plugins_page(ui, window, cx),
                 Page::Aliases => self.aliases_page(ui, window, cx),

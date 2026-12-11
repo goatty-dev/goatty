@@ -115,9 +115,7 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
             (false, ..) => "not there",
             (true, true, ..) => "sourced",
             (true, false, true, _) => "not sourced (`goattyd shell import` brings what it sets up; GOATTY_ZSH_USER_RC=1 runs it)",
-            (true, false, false, true) => {
-                "not sourced (`goattyd shell import` brings what it sets up; Settings → Shell profile can source it)"
-            }
+            (true, false, false, true) => "not sourced (`goattyd shell import` brings what it sets up; Settings → Shell can source it)",
             (true, false, false, false) => "not sourced",
         };
         println!("  {:<10}  {}: {what}", if i == 0 { "your files" } else { "" }, f.path);

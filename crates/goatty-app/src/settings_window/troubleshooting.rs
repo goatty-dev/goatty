@@ -305,9 +305,9 @@ impl SettingsWindow {
                 FeatureState::Off => r.desc("Turned off in the settings").control(badge("Off", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_import() => r
                     .desc(if windows {
-                        "Nothing imported from your PowerShell profile: Shell profile says why"
+                        "Nothing imported from your PowerShell profile: Environment says why"
                     } else {
-                        "Nothing imported from your .zshrc or .bashrc: Dotfiles says why"
+                        "Nothing imported from your .zshrc or .bashrc: Environment says why"
                     })
                     .control(badge("Nothing yet", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_helper() => r
