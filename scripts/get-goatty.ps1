@@ -11,8 +11,9 @@
 #
 # It downloads the release's per-user MSI, checks it against the release's
 # SHA256SUMS and installs it with a progress window and no other prompts: into
-# %LOCALAPPDATA%\Programs\goatty, on PATH, in the Start Menu and on the
-# desktop (DESKTOPSHORTCUT, see goatty.wxs). Running it
+# %LOCALAPPDATA%\Programs\goatty, on PATH, in the Start Menu, on the
+# desktop (DESKTOPSHORTCUT, see goatty.wxs) and as the handler for goatty://
+# links. Running it
 # again upgrades. A file downloaded here has no mark of the web, so SmartScreen
 # doesn't stop the unsigned installer. The website's /install.ps1 redirects to
 # this file on main (goatty-website public/_redirects), so keep it working for

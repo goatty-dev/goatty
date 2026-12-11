@@ -62,5 +62,5 @@ Each goatty GUI process is its own process with its own windows, so link handoff
 ### Scheme registration
 
 - **Linux:** `packaging/linux/dev.goatty.goatty.desktop` (and `scripts/install.sh`) sets `Exec=goatty %U` and `MimeType=x-scheme-handler/goatty;`.
-- **macOS:** `CFBundleURLTypes` with the `goatty` scheme belongs in `Info.plist` once a macOS app bundle is packaged.
-- **Windows:** `HKCU\Software\Classes\goatty` (`URL Protocol`, `shell\open\command` = `"…\goatty.exe" open "%1"`) belongs in the installer once one exists.
+- **macOS:** `packaging/macos/Info.plist` lists the `goatty` scheme in `CFBundleURLTypes`.
+- **Windows:** the per-user MSI (`packaging/windows/goatty.wxs`, also what `scripts/get-goatty.ps1` installs) writes `HKCU\Software\Classes\goatty` (`URL Protocol`, `DefaultIcon`, `shell\open\command` = `"…\goatty.exe" open "%1"`) and removes it on uninstall. The portable `.zip` registers nothing: its users run `goatty open <URL>` themselves.
