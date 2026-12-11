@@ -445,6 +445,9 @@ impl SettingsWindow {
 
     /// A sub-view's title and summary (a plugin, an install review), if one is open.
     fn sub_view_title(&self) -> Option<(SharedString, SharedString)> {
+        if let Some(title) = self.theme_editor_title() {
+            return Some(title);
+        }
         if self.page == Page::Prompt {
             match self.prompt.sub {
                 prompt::Sub::Modules => return Some(("Prompt modules".into(), "What the prompt shows, and where".into())),
@@ -477,7 +480,9 @@ impl SettingsWindow {
     }
 
     pub(super) fn back(&mut self, cx: &mut Context<'_, Self>) {
-        if self.page == Page::Prompt {
+        if self.theme_editing() {
+            self.close_theme_editor(cx);
+        } else if self.page == Page::Prompt {
             self.close_prompt_modules(cx);
         } else if self.plugins.plan.is_some() && self.plugins.from_queue {
             // Back to the list: the review keeps waiting there.
@@ -750,8 +755,8 @@ impl SettingsWindow {
             } else if self.drawer {
                 self.drawer = false;
                 window.focus(&self.nav_focus, cx);
-            } else if self.create_theme_open {
-                self.close_create_theme_modal(cx);
+            } else if self.themes.renaming.is_some() {
+                self.close_rename_theme(cx);
             } else if self.aliases_modal_open() {
                 self.close_alias_form(true, cx);
             } else if self.snippets_modal_open() {
@@ -772,7 +777,11 @@ impl SettingsWindow {
             } else if self.search.read(cx).is_focused(window) {
                 // Empty search: Esc leaves it for the page (Tab goes on from there).
                 window.focus(&self.focus, cx);
-            } else if self.plugins.plan.is_some() || self.plugins.detail.is_some() || self.prompt.sub != prompt::Sub::Main {
+            } else if self.plugins.plan.is_some()
+                || self.plugins.detail.is_some()
+                || self.prompt.sub != prompt::Sub::Main
+                || self.theme_editing()
+            {
                 self.back(cx);
             } else {
                 // Nothing left to dismiss: Esc closes the window, like Ctrl+W.
@@ -824,7 +833,8 @@ impl SettingsWindow {
         let opened_snippet = self.take_pending_snippet(window, cx);
         focus::begin(cx, window, &self.scroll, &self.menu_scroll);
         let restore = self
-            .create_theme_restore
+            .themes
+            .restore
             .take()
             .or_else(|| self.aliases.restore.take())
             .or_else(|| self.snippets.restore.take())
@@ -902,7 +912,7 @@ impl SettingsWindow {
             self.diff_scroll.reset();
         }
         let modal = self
-            .create_theme_modal(ui, cx)
+            .rename_theme_modal(ui, cx)
             .or_else(|| self.alias_modal(ui, window, cx))
             .or_else(|| self.snippet_modal(ui, cx))
             .or_else(|| self.expansion_modal(ui, window, cx))

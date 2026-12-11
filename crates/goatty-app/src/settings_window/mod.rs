@@ -46,7 +46,7 @@ mod troubleshooting;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use goatty_config::{Color, ColorSlot, HostSettings, Loaded, store};
+use goatty_config::{ColorSlot, HostSettings, Loaded, store};
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, KeyBinding, SharedString, Subscription, Window, WindowBounds,
     WindowHandle, WindowOptions, actions, px, size,
@@ -58,7 +58,7 @@ pub use troubleshooting::progress_card;
 use crate::actions::{DismissNotifications, PressNotificationButton};
 use crate::settings::AppSettings;
 use crate::toast::{self, Toast, ToastLayer};
-use crate::ui::color_picker::{ColorPicker, ColorPickerEvent, ContrastRef};
+use crate::ui::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::ui::icons::Icon;
 use crate::ui::smooth_scroll::SmoothScroll;
 use crate::ui::text_input::{TextInput, TextInputEvent};
@@ -180,11 +180,12 @@ pub fn open_plugin_updates(cx: &mut App, link: HostLink) {
     }
 }
 
-/// Open Settings → Appearance and show the "Create custom theme" modal.
+/// Open Settings → Appearance with a copy of the theme in use open in the
+/// theme editor ("Create custom theme").
 pub fn open_create_custom_theme(cx: &mut App) {
     open_at(cx, Some(Page::Appearance));
     if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
-        let _ = handle.update(cx, |view, window, cx| view.open_create_theme_modal(window, cx));
+        let _ = handle.update(cx, |view, _, cx| view.new_theme_from_current(cx));
     }
 }
 
@@ -757,8 +758,6 @@ pub struct SettingsWindow {
     last_remote_opener: Option<String>,
     show_all_fonts: bool,
     show_all_ui_fonts: bool,
-    /// The color editor is open (Appearance).
-    colors_open: bool,
     /// Padding: one value for all sides, or each side.
     padding_linked: bool,
     /// A narrow window shows a rail; this opens the full sidebar over the page.
@@ -768,18 +767,11 @@ pub struct SettingsWindow {
     /// The color being edited in the theme editor.
     pub edit_slot: ColorSlot,
     picker: Entity<ColorPicker>,
-    /// A color change applied live but not yet written to settings.json:
-    /// `(theme_id, slot, color)`.
-    pending_color: Option<(String, ColorSlot, Color)>,
     color_save_gen: u64,
+    /// The theme editor's name field.
     theme_name: Entity<TextInput>,
-    /// Modal to create a new custom theme from the current colors.
-    create_theme_open: bool,
-    create_theme_name: Entity<TextInput>,
-    create_theme_error: Option<String>,
-    create_theme_modal_focus: FocusHandle,
-    create_theme_opener: Option<FocusHandle>,
-    create_theme_restore: Option<FocusHandle>,
+    /// The theme editor, the gallery's filter and the rename dialog.
+    themes: appearance::ThemesState,
     /// Shortcut being recorded: the next keystroke binds to this action.
     recording: Option<String>,
     /// What the last recorded shortcut replaced or takes from the shell:
@@ -849,9 +841,8 @@ impl SettingsWindow {
         let editor_command = cx.new(|cx| TextInput::new("code --wait", "", cx).label("Editor command"));
         let path_entry = cx.new(|cx| TextInput::new(path_entry_placeholder(initial_windows), "", cx).label("Folder to add to PATH"));
         let picker = cx.new(|cx| ColorPicker::new(cx.global::<AppSettings>().colors.get(ColorSlot::Background), cx));
-        let theme_name = cx.new(|cx| TextInput::new("Name for a new theme", "", cx).label("Theme name"));
-        let create_theme_name = cx.new(|cx| TextInput::new("My theme", "", cx).label("Theme name"));
-        let create_theme_modal_focus = cx.focus_handle();
+        let theme_name = cx.new(|cx| TextInput::new("My theme", "", cx).label("Theme name"));
+        let themes = appearance::ThemesState::new(cx);
         let opener = cx.global::<AppSettings>().file.value.links.file_opener.clone().unwrap_or_default();
         let file_opener = cx.new(|cx| TextInput::new("code --goto {path}:{line}:{column}", opener, cx).label("Command to open files"));
         let last_remote_opener = cx.global::<AppSettings>().file.value.links.remote_file_opener.clone();
@@ -909,18 +900,17 @@ impl SettingsWindow {
             }),
             // Closing the window right after a change must not lose it.
             cx.on_release(|this, cx| this.flush_color(cx)),
-            cx.subscribe(&theme_name, |this, _, ev: &TextInputEvent, cx| {
-                if let TextInputEvent::Submitted(_) = ev {
-                    this.save_theme_as(cx);
-                }
+            cx.subscribe(&theme_name, |this, _, ev: &TextInputEvent, cx| match ev {
+                TextInputEvent::Changed(name) => this.theme_name_changed(name, cx),
+                TextInputEvent::Submitted(_) => this.flush_color(cx),
             }),
-            cx.subscribe(&create_theme_name, |this, _, ev: &TextInputEvent, cx| match ev {
+            cx.subscribe(&themes.rename_name, |this, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Changed(_) => {
-                    if this.create_theme_error.take().is_some() {
+                    if this.themes.rename_error.take().is_some() {
                         cx.notify();
                     }
                 }
-                TextInputEvent::Submitted(_) => this.submit_create_theme(cx),
+                TextInputEvent::Submitted(_) => this.submit_rename_theme(cx),
             }),
             cx.subscribe(&file_opener, |_, _, ev: &TextInputEvent, cx| {
                 if let TextInputEvent::Submitted(text) = ev {
@@ -1004,7 +994,6 @@ impl SettingsWindow {
             last_remote_opener,
             show_all_fonts: false,
             show_all_ui_fonts: false,
-            colors_open: false,
             drawer: false,
             padding_linked: cx.global::<AppSettings>().file.value.terminal.padding.is_uniform(),
             theme_target: if cx.global::<AppSettings>().file.value.theme.follow_system {
@@ -1014,15 +1003,9 @@ impl SettingsWindow {
             },
             edit_slot: ColorSlot::Background,
             picker,
-            pending_color: None,
             color_save_gen: 0,
             theme_name,
-            create_theme_open: false,
-            create_theme_name,
-            create_theme_error: None,
-            create_theme_modal_focus,
-            create_theme_opener: None,
-            create_theme_restore: None,
+            themes,
             recording: None,
             shortcut_note: None,
             plugins: plugins::PluginsPage::default(),
@@ -1156,6 +1139,8 @@ impl SettingsWindow {
             self.everywhere.dialog = false;
             self.close_path_edit_modal(cx);
         }
+        // Also on Appearance itself: its sidebar item and search hits lead to the page.
+        self.close_theme_editor(cx);
         self.page = page;
         self.menu = None;
         self.drawer = false;
@@ -1248,44 +1233,6 @@ impl SettingsWindow {
         }
     }
 
-    // ---- Themes -----------------------------------------------------------------
-
-    /// Point the current gallery target at theme `id`.
-    pub fn choose_theme(&mut self, id: String, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let target = self.theme_target;
-        AppSettings::update(cx, |s| match target {
-            ThemeTarget::Fixed => s.theme.name = id,
-            ThemeTarget::Light => s.theme.light = id,
-            ThemeTarget::Dark => s.theme.dark = id,
-        });
-        self.select_slot(self.edit_slot, cx);
-    }
-
-    /// Edit `slot`: open its current color in the picker.
-    pub fn select_slot(&mut self, slot: ColorSlot, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        self.edit_slot = slot;
-        let color = cx.global::<AppSettings>().colors.get(slot);
-        let refs = contrast_refs(slot, &cx.global::<AppSettings>().colors);
-        self.picker.update(cx, |p, cx| {
-            p.open(color, cx);
-            p.set_contrast(refs, cx);
-        });
-        cx.notify();
-    }
-
-    /// The colors changed under the picker: follow them.
-    fn sync_picker(&mut self, cx: &mut Context<'_, Self>) {
-        let color = cx.global::<AppSettings>().colors.get(self.edit_slot);
-        let refs = contrast_refs(self.edit_slot, &cx.global::<AppSettings>().colors);
-        self.picker.update(cx, |p, cx| {
-            p.sync(color, cx);
-            p.set_contrast(refs, cx);
-        });
-        cx.notify();
-    }
-
     fn sync_remote_opener(&mut self, cx: &mut Context<'_, Self>) {
         let links = &cx.global::<AppSettings>().file.value.links;
         let off = matches!(links.remote_files, goatty_config::RemoteFileOpen::Fetch | goatty_config::RemoteFileOpen::Copy);
@@ -1301,259 +1248,6 @@ impl SettingsWindow {
             }
         });
         self.last_remote_opener = configured;
-    }
-
-    /// The picker moved to `color`: show it live, and save it once the changes stop.
-    fn color_changed(&mut self, color: Color, cx: &mut Context<'_, Self>) {
-        let slot = self.edit_slot;
-        let theme_id = active_theme_id(cx);
-        self.pending_color = Some((theme_id.clone(), slot, color));
-        AppSettings::preview(cx, |s| s.theme.set_override(&theme_id, slot, Some(color)));
-        self.color_save_gen += 1;
-        let generation = self.color_save_gen;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COLOR_SAVE_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.color_save_gen == generation {
-                    this.flush_color(cx);
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Write a live color change to settings.json.
-    fn flush_color(&mut self, cx: &mut App) {
-        if let Some((theme_id, slot, color)) = self.pending_color.take() {
-            AppSettings::update(cx, |s| s.theme.set_override(&theme_id, slot, Some(color)));
-        }
-    }
-
-    pub fn revert_color(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let slot = self.edit_slot;
-        let theme_id = active_theme_id(cx);
-        AppSettings::update(cx, |s| s.theme.set_override(&theme_id, slot, None));
-        self.select_slot(slot, cx);
-    }
-
-    pub fn reset_colors(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let theme_id = active_theme_id(cx);
-        AppSettings::update(cx, |s| s.theme.clear_overrides(&theme_id));
-        self.select_slot(self.edit_slot, cx);
-    }
-
-    /// Write `app.colors` as a new user theme named `name`, clear the source
-    /// theme's unsaved overrides, and switch the active theme slot to it.
-    fn save_current_colors_as_theme(&mut self, name: &str, cx: &mut Context<'_, Self>) -> std::io::Result<std::path::PathBuf> {
-        self.flush_color(cx);
-        let app = cx.global::<AppSettings>();
-        if app.env_overrides.contains(&"GOATTY_THEME") {
-            return Err(std::io::Error::other("GOATTY_THEME is set for this run; unset it to switch to a new custom theme"));
-        }
-        let (lib, colors) = (app.themes.clone(), app.colors);
-        let source_id = active_theme_id(cx);
-        let system_dark = app.system_dark;
-        let id = lib.unique_id(name);
-        let path = lib.save(&id, name, &colors)?;
-        AppSettings::reload_themes(cx);
-        let mut target = ThemeTarget::Fixed;
-        AppSettings::update(cx, |s| {
-            s.theme.clear_overrides(&source_id);
-            target =
-                if s.theme.follow_system { if system_dark { ThemeTarget::Dark } else { ThemeTarget::Light } } else { ThemeTarget::Fixed };
-            match target {
-                ThemeTarget::Fixed => s.theme.name = id.clone(),
-                ThemeTarget::Light => s.theme.light = id.clone(),
-                ThemeTarget::Dark => s.theme.dark = id.clone(),
-            }
-        });
-        self.theme_target = target;
-        self.select_slot(self.edit_slot, cx);
-        Ok(path)
-    }
-
-    /// Save the colors on screen as a new user theme and switch to it.
-    pub fn save_theme_as(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        if cx.global::<AppSettings>().env_overrides.contains(&"GOATTY_THEME") {
-            toast::show(
-                cx,
-                Toast::info("Active theme is set by GOATTY_THEME")
-                    .body("Unset GOATTY_THEME to switch to and edit a new custom theme.")
-                    .key("theme.save"),
-            );
-            return;
-        }
-        let name = self.theme_name.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            toast::show(cx, Toast::warning("Give the new theme a name first").key("theme.save"));
-            return;
-        }
-        match self.save_current_colors_as_theme(&name, cx) {
-            Ok(path) => {
-                self.theme_name.update(cx, |i, cx| i.set_text("", cx));
-                toast::show(
-                    cx,
-                    Toast::success(format!("Saved the theme \u{201c}{name}\u{201d}")).body(path.display().to_string()).key("theme.save"),
-                );
-            }
-            Err(e) => {
-                toast::show(cx, Toast::error("Couldn't save the theme").body(e.to_string()).key("theme.save"));
-            }
-        }
-    }
-
-    /// Open the dialog to create a new custom theme from the current colors.
-    pub fn open_create_theme_modal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        if cx.global::<AppSettings>().env_overrides.contains(&"GOATTY_THEME") {
-            toast::show_in(
-                window,
-                cx,
-                Toast::info("Active theme is set by GOATTY_THEME")
-                    .body("Unset GOATTY_THEME to create and edit a custom theme.")
-                    .key("theme.save"),
-            );
-            return;
-        }
-        self.create_theme_opener = window.focused(cx);
-        self.create_theme_error = None;
-        self.create_theme_name.update(cx, |i, cx| i.set_text("", cx));
-        self.create_theme_open = true;
-        window.focus(&self.create_theme_name.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    pub fn close_create_theme_modal(&mut self, cx: &mut Context<'_, Self>) {
-        self.create_theme_open = false;
-        self.create_theme_error = None;
-        self.create_theme_restore = self.create_theme_opener.take();
-        cx.notify();
-    }
-
-    pub fn submit_create_theme(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let name = self.create_theme_name.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            self.create_theme_error = Some("Give the new theme a name.".into());
-            cx.notify();
-            return;
-        }
-        match self.save_current_colors_as_theme(&name, cx) {
-            Ok(path) => {
-                self.colors_open = true;
-                self.create_theme_open = false;
-                self.create_theme_error = None;
-                self.create_theme_name.update(cx, |i, cx| i.set_text("", cx));
-                self.create_theme_restore = self.create_theme_opener.take();
-                toast::show(
-                    cx,
-                    Toast::success(format!("Created the theme \u{201c}{name}\u{201d}")).body(path.display().to_string()).key("theme.save"),
-                );
-                cx.notify();
-            }
-            Err(e) => {
-                self.create_theme_error = Some(e.to_string());
-                cx.notify();
-            }
-        }
-    }
-
-    /// Write the colors on screen into the active user theme.
-    pub fn update_theme(&mut self, id: String, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let app = cx.global::<AppSettings>();
-        let (lib, colors) = (app.themes.clone(), app.colors);
-        let Some(entry) = lib.get(&id).filter(|t| t.user) else { return };
-        match lib.save(&id, &entry.name, &colors) {
-            Ok(_) => {
-                AppSettings::reload_themes(cx);
-                AppSettings::update(cx, |s| s.theme.clear_overrides(&id));
-                toast::show(cx, Toast::success(format!("Updated the theme \u{201c}{}\u{201d}", entry.name)).key("theme.save"));
-            }
-            Err(e) => {
-                toast::show(cx, Toast::error("Couldn't save the theme").body(e.to_string()).key("theme.save"));
-            }
-        }
-    }
-
-    /// Delete a user theme; settings pointing at it fall back to the defaults.
-    pub fn delete_theme(&mut self, id: String, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let lib = cx.global::<AppSettings>().themes.clone();
-        match lib.delete(&id) {
-            Ok(_) => {
-                AppSettings::reload_themes(cx);
-                let d = goatty_config::ThemeSettings::default();
-                AppSettings::update(cx, |s| {
-                    s.theme.clear_overrides(&id);
-                    // A user theme may have replaced a built-in of the same id:
-                    // then the built-in is back and the setting can stay.
-                    if goatty_config::find_theme(&id).is_none() {
-                        if s.theme.name == id {
-                            s.theme.name = d.name.clone();
-                        }
-                        if s.theme.light == id {
-                            s.theme.light = d.light.clone();
-                        }
-                        if s.theme.dark == id {
-                            s.theme.dark = d.dark.clone();
-                        }
-                    }
-                });
-                self.select_slot(self.edit_slot, cx);
-                toast::show(cx, Toast::success(format!("Deleted the theme \u{201c}{id}\u{201d}")).key("theme.delete"));
-            }
-            Err(e) => {
-                toast::show(cx, Toast::error("Couldn't delete the theme").body(e.to_string()).key("theme.delete"));
-            }
-        }
-    }
-
-    /// Import color schemes (base16, iTerm2, Windows Terminal, goatty) as
-    /// user themes and switch to the first.
-    pub fn import_theme(&mut self, cx: &mut Context<'_, Self>) {
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import color schemes".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let _ = this.update(cx, |view, cx| {
-                let (mut imported, mut failed) = (Vec::new(), Vec::new());
-                let mut first = None;
-                for path in paths {
-                    match crate::commands::import_theme_file(&path) {
-                        Ok(saved) => {
-                            for (id, name, format) in saved {
-                                imported.push(format!("\u{201c}{name}\u{201d} ({format})"));
-                                first.get_or_insert(id);
-                            }
-                        }
-                        Err(e) => failed.push(format!("{}: {e}", path.display())),
-                    }
-                }
-                AppSettings::reload_themes(cx);
-                if let Some(id) = first {
-                    view.choose_theme(id, cx);
-                }
-                toast::show(cx, theme_import_toast(&imported, &failed));
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn open_themes_folder(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(dir) = goatty_config::themes::themes_dir() {
-            let _ = std::fs::create_dir_all(&dir);
-            cx.open_with_system(&dir);
-        }
     }
 
     /// The host settings being shown: the draft, else what the host has.
@@ -1588,8 +1282,8 @@ impl SettingsWindow {
     fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
         let trap = if self.menu.is_some() {
             Some(self.menu_focus.clone())
-        } else if self.create_theme_open {
-            Some(self.create_theme_modal_focus.clone())
+        } else if self.themes.renaming.is_some() {
+            Some(self.themes.modal_focus.clone())
         } else if self.aliases_modal_open() {
             Some(self.aliases.modal_focus.clone())
         } else if self.snippets_modal_open() {
@@ -1635,7 +1329,7 @@ impl SettingsWindow {
 
     /// A dialog is open: the page and sidebar behind it aren't reachable.
     fn dialog_open(&self) -> bool {
-        self.create_theme_open
+        self.themes.renaming.is_some()
             || self.aliases_modal_open()
             || self.snippets_modal_open()
             || self.expansions_modal_open()
@@ -2122,11 +1816,6 @@ impl SettingsWindow {
     }
 }
 
-fn active_theme_id(cx: &App) -> String {
-    let app = cx.global::<AppSettings>();
-    app.client.theme.active_id(app.system_dark).to_string()
-}
-
 fn shell_path_placeholder(windows: bool) -> &'static str {
     if windows { r"C:\Program Files\nu\bin\nu.exe" } else { "/usr/bin/nu" }
 }
@@ -2142,32 +1831,4 @@ fn dirs_home() -> std::path::PathBuf {
 /// Connection-or-local, for the window: set once by `app::run`.
 pub fn set_host_link(cx: &mut App, link: Option<HostLink>) {
     cx.set_global(HostLinkGlobal(link));
-}
-
-/// What the picker compares `slot`'s color with, from the theme's colors.
-fn contrast_refs(slot: ColorSlot, colors: &goatty_config::ThemeColors) -> Vec<ContrastRef> {
-    slot.contrast_checks()
-        .into_iter()
-        .map(|c| ContrastRef {
-            label: c.against.label().into(),
-            color: colors.get(c.against),
-            edited_is_text: c.edited_is_text,
-            min: c.min,
-        })
-        .collect()
-}
-
-/// The toast after importing color schemes: what was imported, what wasn't.
-fn theme_import_toast(imported: &[String], failed: &[String]) -> Toast {
-    let n = imported.len();
-    let themes = |n: usize| if n == 1 { "1 theme".to_string() } else { format!("{n} themes") };
-    let body = imported.iter().chain(failed).cloned().collect::<Vec<_>>().join("\n");
-    let t = match (n, failed.len()) {
-        (0, 0) => Toast::warning("No color schemes found in the chosen files"),
-        (_, 0) => Toast::success(format!("Imported {}", themes(n))),
-        (0, 1) => Toast::error("Couldn't import the color scheme"),
-        (0, f) => Toast::error(format!("Couldn't import {f} color schemes")),
-        (_, f) => Toast::warning(format!("Imported {}, {f} failed", themes(n))),
-    };
-    t.body(body).key("theme.import")
 }

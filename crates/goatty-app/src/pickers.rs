@@ -253,7 +253,8 @@ mod tests {
     #[test]
     fn themes_say_what_they_are() {
         let colors = |bg: u32| ThemeColors { background: Color(bg), ..ThemeSettings::default().colors() };
-        let entry = |id: &str, bg: u32, user: bool| ThemeEntry { id: id.into(), name: id.to_uppercase(), colors: colors(bg), user };
+        let entry =
+            |id: &str, bg: u32, user: bool| ThemeEntry { id: id.into(), name: id.to_uppercase(), colors: colors(bg), user, based_on: None };
         let items = theme_items(&[entry("a", 0x101010, false), entry("b", 0xfafafa, true)], "b");
         assert_eq!(items[0].detail.as_deref(), Some("dark"));
         assert_eq!((items[1].label.as_str(), items[1].detail.as_deref()), ("B", Some("light · yours · current")));

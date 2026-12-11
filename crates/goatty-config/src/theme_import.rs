@@ -376,8 +376,9 @@ base0F: "a3685a"
         assert_eq!((t.colors.ansi[1], t.colors.ansi[2]), (Color(0xc50f1f), Color(0x13a10e)));
         let mut colors = crate::find_theme("nord").unwrap().colors;
         colors.foreground = Color(0xff8000);
-        let json =
-            serde_json::to_string(&ThemeFile { name: "Mine".into(), colors }).unwrap().replace("\"#ff8000\"", "\"hsl(30 100% 50%)\"");
+        let json = serde_json::to_string(&ThemeFile { name: "Mine".into(), colors, based_on: None })
+            .unwrap()
+            .replace("\"#ff8000\"", "\"hsl(30 100% 50%)\"");
         assert_eq!(import(&json, "x").unwrap()[0].colors.foreground, Color(0xff8000));
         // Written back, it's hex again.
         assert!(serde_json::to_string(&import(&json, "x").unwrap()[0].colors).unwrap().contains("\"#ff8000\""));
@@ -387,7 +388,7 @@ base0F: "a3685a"
     fn goatty_round_trip_and_garbage() {
         let mut colors = crate::find_theme("nord").unwrap().colors;
         colors.accent = Some(Color(0xa3be8c));
-        let f = ThemeFile { name: "Mine".into(), colors };
+        let f = ThemeFile { name: "Mine".into(), colors, based_on: None };
         let json = serde_json::to_string(&f).unwrap();
         let t = &import(&json, "x").unwrap()[0];
         assert_eq!((t.name.as_str(), t.format, t.colors), ("Mine", Format::Goatty, f.colors));

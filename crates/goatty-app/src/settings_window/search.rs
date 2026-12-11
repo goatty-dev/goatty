@@ -126,14 +126,14 @@ pub fn entry_for_key(key: &str) -> Option<&'static Entry> {
 }
 
 pub const INDEX: &[Entry] = &[
-    e(Page::Appearance, "Theme", "Follow the system", "theme light dark mode color scheme").keys(&[
-        "theme.follow_system",
-        "theme.name",
-        "theme.light",
-        "theme.dark",
-    ]),
-    e(Page::Appearance, "Theme", "Customize colors", "palette color editor ansi background foreground cursor accent primary")
-        .keys(&["theme.overrides"]),
+    e(
+        Page::Appearance,
+        "Theme",
+        "Light and dark",
+        "theme follow the system mode color scheme gallery custom customize copy palette color editor ansi background foreground \
+         cursor accent primary add new import paste iterm windows terminal base16 export rename duplicate delete",
+    )
+    .keys(&["theme.follow_system", "theme.name", "theme.light", "theme.dark", "theme.overrides"]),
     e(Page::Appearance, "Text", "Font", "family typeface monospace nerd").keys(&["font.family", "font.fallbacks"]),
     e(Page::Appearance, "Text", "Interface font", "ui gui window tabs settings dialog proportional sans")
         .keys(&["font.ui_family", "font.ui_fallbacks"]),
@@ -473,9 +473,6 @@ impl SettingsWindow {
         match hit {
             Hit::Setting(e) => {
                 self.go(e.page, cx);
-                if e.section == "Theme" && e.label == "Customize colors" {
-                    self.colors_open = true;
-                }
                 self.highlight = Some((e.label.into(), Instant::now()));
             }
             Hit::Page(p) => self.go(*p, cx),
@@ -576,7 +573,8 @@ mod tests {
         };
         assert!(labels("opacity").contains(&"Background opacity"));
         assert!(labels("transparent").contains(&"Background opacity"));
-        assert!(labels("accent").contains(&"Customize colors"));
+        assert!(labels("accent").contains(&"Light and dark"));
+        assert!(labels("import theme").contains(&"Light and dark"));
         assert!(labels("cursor blink").contains(&"Blinking"));
         assert!(labels("starship").contains(&"Use my own starship.toml"));
         assert!(labels("gui font").contains(&"Interface font"));

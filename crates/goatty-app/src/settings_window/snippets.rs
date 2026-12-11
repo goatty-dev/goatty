@@ -178,7 +178,7 @@ impl SettingsWindow {
         if self.page != Page::Snippets
             || self.host_value().is_none()
             || self.snippets.form.is_some()
-            || self.create_theme_open
+            || self.themes.renaming.is_some()
             || self.aliases_modal_open()
             || self.prompt_modal_open()
             || self.shortcuts_modal_open()

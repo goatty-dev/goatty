@@ -260,7 +260,7 @@ mod tests {
         let n = notes(Page::Appearance, (&issues, &overrides), (&[], &none), false);
         assert_eq!(n["Size"].problems, [SharedString::from("400 is outside 6–48; using 48")]);
         assert_eq!(n["Padding"].problems, [SharedString::from("terminal.padding.top: 99 is outside 0–48; using 48")]);
-        assert_eq!(n["Follow the system"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_THEME"));
+        assert_eq!(n["Light and dark"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_THEME"));
         assert_eq!(n["Style"].problems, [SharedString::from("unknown variant")], "tabs.style is on Appearance");
         assert_eq!(n.len(), 4);
         assert!(!notes(Page::Tabs, (&issues, &overrides), (&[], &none), false).contains_key("Style"));
