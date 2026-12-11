@@ -140,6 +140,14 @@ mod imp {
         }
     }
 
+    /// The last OS error, prefixed with `what`, keeping its kind so callers
+    /// can tell e.g. a peer that already went away (`NotConnected`).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn os_error(what: &str) -> io::Error {
+        let err = io::Error::last_os_error();
+        io::Error::new(err.kind(), format!("{what}: {err}"))
+    }
+
     #[cfg(target_os = "linux")]
     fn peer_cred(stream: &UnixStream) -> Result<(libc::pid_t, libc::uid_t)> {
         let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
@@ -148,7 +156,7 @@ mod imp {
         // the fd stays open for the duration of the call.
         let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &raw mut len) };
         if rc != 0 {
-            bail!("SO_PEERCRED: {}", io::Error::last_os_error());
+            return Err(os_error("SO_PEERCRED").into());
         }
         Ok((cred.pid, cred.uid))
     }
@@ -162,12 +170,12 @@ mod imp {
         // the fd stays open for the duration of the call.
         let rc = unsafe { libc::getsockopt(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &raw mut len) };
         if rc != 0 {
-            bail!("LOCAL_PEERPID: {}", io::Error::last_os_error());
+            return Err(os_error("LOCAL_PEERPID").into());
         }
         let (mut uid, mut gid) = (0, 0);
         // SAFETY: `uid` and `gid` are valid for writes; the fd is open.
         if unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) } != 0 {
-            bail!("getpeereid: {}", io::Error::last_os_error());
+            return Err(os_error("getpeereid").into());
         }
         Ok((pid, uid))
     }
@@ -1087,6 +1095,11 @@ mod tests {
             for i in 0u8..2 {
                 let mut s = listener.accept().unwrap();
                 s.write_all(&[i + 1]).unwrap();
+                // Keep our end open until the client has read the peer pid:
+                // macOS's LOCAL_PEERPID fails with ENOTCONN once the peer
+                // has closed (Linux's SO_PEERCRED doesn't).
+                let mut ack = [0u8; 1];
+                s.read_exact(&mut ack).unwrap();
             }
         });
         for expected in 1u8..=2 {
@@ -1095,6 +1108,7 @@ mod tests {
             let mut buf = [0u8; 1];
             client.read_exact(&mut buf).unwrap();
             assert_eq!(buf[0], expected);
+            client.write_all(&[0]).unwrap();
         }
         server.join().unwrap();
     }

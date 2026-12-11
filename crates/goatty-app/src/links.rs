@@ -941,6 +941,11 @@ fn send_one(path: &Path, payload: &[u8]) -> SendAttempt {
         Err(e) => return SendAttempt::Unreachable(e.into()),
     };
     if let Err(e) = stream.peer_owner_pid(path) {
+        // macOS: LOCAL_PEERPID fails with ENOTCONN when the listener went
+        // away between our connect and the check, so the socket is stale.
+        if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotConnected) {
+            return SendAttempt::Stale;
+        }
         return SendAttempt::Unreachable(e);
     }
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
