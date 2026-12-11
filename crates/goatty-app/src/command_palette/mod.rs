@@ -69,10 +69,9 @@ const ROW_HEIGHT: f32 = 32.;
 const DETAIL_SHRINK: f32 = 1000.;
 const MAX_VISIBLE_ROWS: usize = 12;
 const WIDTH: f32 = 620.;
-/// Padding around the input and list; the palette's outer radius adds this
-/// plus its 1 px border to `radius::CONTROL` so the corners stay concentric.
+/// Padding around the input and list. The palette takes the `Popover`
+/// level's radius like every popover.
 const PALETTE_PAD: f32 = 8.;
-const PALETTE_RADIUS: f32 = radius::CONTROL + PALETTE_PAD + 1.;
 /// Shortcuts shown per command (some have one per keyboard layout).
 const MAX_SHORTCUTS: usize = 2;
 /// A query word that only matches a keyword ("preferences" → Open settings)
@@ -1585,11 +1584,18 @@ impl CommandPalette {
     }
 }
 
+/// The keys at the bottom of the palette, on a recessed band (like the
+/// snippet picker's and recent notifications').
+fn hint_band(ui: Ui, hint: String) -> impl IntoElement {
+    div().px_4().py_1p5().bg(ui.inset).text_xs().text_color(ui.muted).child(hint)
+}
+
 impl Render for CommandPalette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let ui = Ui::get(cx);
         let ui_font = cx.global::<AppSettings>().ui_font.clone();
         let rows = self.hits.len().min(MAX_VISIBLE_ROWS);
+        let has_hint = self.asking.is_some() || matches!(self.scope, Scope::Sessions(_));
         let list = if self.hits.is_empty() && self.asking.is_some() {
             div().into_any_element()
         } else if self.hits.is_empty() {
@@ -1626,15 +1632,14 @@ impl Render for CommandPalette {
             .flex()
             .flex_col()
             .gap_1()
-            .pb_1()
+            // The hint band closes the bottom edge itself.
+            .when(!has_hint, |d| d.pb_1())
             .font_family(ui_font)
             .text_sm()
             .text_color(ui.text)
-            .bg(ui.bg)
-            .border_1()
-            .border_color(ui.border)
-            .rounded(px(radius::of(PALETTE_RADIUS)))
-            .shadow_lg()
+            .bg(ui.popover)
+            .rounded(px(crate::ui::style::Elevation::Popover.radius()))
+            .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
             .overflow_hidden()
             .when_some(self.asking.as_ref(), |d, a| {
                 let mono = cx.global::<AppSettings>().client.font.family.clone().unwrap_or_else(|| "monospace".into());
@@ -1707,7 +1712,7 @@ impl Render for CommandPalette {
                 if !self.hits.is_empty() {
                     hint.push_str(if a.field().strict() { " · ↑↓: pick" } else { " · ↑↓: pick · Tab: fill in" });
                 }
-                d.child(div().px_4().pt_1().border_t_1().border_color(ui.border).text_xs().text_color(ui.muted).child(hint))
+                d.child(hint_band(ui, hint))
             })
             .when(self.asking.is_none() && matches!(self.scope, Scope::Sessions(_)), |d| {
                 let open_in = cx.global::<AppSettings>().client.ssh.open_in;
@@ -1720,7 +1725,7 @@ impl Render for CommandPalette {
                     name(open_in),
                     name(open_in.flip())
                 );
-                d.child(div().px_4().pt_1().border_t_1().border_color(ui.border).text_xs().text_color(ui.muted).child(hint))
+                d.child(hint_band(ui, hint))
             })
     }
 }

@@ -11,12 +11,16 @@ use super::{Handler, Level, Toast, ToastId};
 
 /// At most this many toasts are visible; a new one pushes the oldest out.
 pub const MAX_VISIBLE: usize = 4;
-/// How long a dismissed toast stays around for its exit animation.
-pub const EXIT: Duration = Duration::from_millis(320);
+/// How long a dismissed toast stays around for its exit animation (and a
+/// swiped one to fly out).
+pub const EXIT: Duration = Duration::from_millis(420);
 
 #[derive(Debug)]
 pub struct Entry {
     pub id: ToastId,
+    /// Stays the same while the toast is replaced in place (a new id, same
+    /// card): what the layer keys a card's motion by.
+    pub slot: u64,
     pub toast: Toast,
     /// How often this toast was shown in a row (same key, same content).
     pub count: u32,
@@ -111,7 +115,7 @@ impl Stack {
             e.start(toast, paused, now);
             return;
         }
-        let mut e = Entry { id, toast: toast.clone(), count: 1, seq, remaining: None, running_since: None, leaving_since: None };
+        let mut e = Entry { id, slot: seq, toast: toast.clone(), count: 1, seq, remaining: None, running_since: None, leaving_since: None };
         e.start(toast, paused, now);
         self.entries.push(e);
         self.evict(now);
@@ -223,6 +227,8 @@ mod tests {
         s.push(ToastId(3), Toast::info("Text size 16").key("zoom").duration(2 * S), t0 + S);
         assert_eq!(titles(&s), ["Text size 16", "other"]);
         assert_eq!(s.entries()[0].id, ToastId(3));
+        assert_eq!(s.entries()[0].slot, 1, "replaced in place: the same card");
+        assert_ne!(s.entries()[1].slot, 1);
         assert_eq!(s.entries()[0].count, 1);
         // The timer restarted.
         assert!(!s.advance(t0 + 2 * S));

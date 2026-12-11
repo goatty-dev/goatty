@@ -91,6 +91,9 @@ fn main() -> Result<()> {
     }
     // Finder on old macOS versions passes `-psn_<n>_<n>` to apps it starts.
     let cli = Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
+    if cli.ui_gallery {
+        ui::gallery::run();
+    }
     // Subcommands work without a window (and without a display).
     // `goatty open <URL>` and bare `goatty goatty://…` hand off to a running
     // GUI if one is reachable, or fall through to start the GUI normally.

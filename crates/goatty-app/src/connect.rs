@@ -44,8 +44,8 @@ use goatty_client::{Connection, Endpoint, RemoteProblem, SshTarget};
 use goatty_shell::HostService;
 use goatty_term::TermSize;
 use gpui::{
-    App, AsyncWindowContext, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, KeyDownEvent, Render, SharedString,
-    WeakEntity, Window, actions, div, prelude::*, px,
+    App, AsyncWindowContext, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Render, SharedString, WeakEntity,
+    Window, actions, div, prelude::*, px,
 };
 
 use crate::hosts::pool;
@@ -54,10 +54,10 @@ use crate::settings::AppSettings;
 use crate::shared_sync::InstallSync;
 use crate::toast::{self, Toast};
 use crate::ui::controls::{ButtonKind, button, toggle};
+use crate::ui::dialog::{self, Dialog};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
-use crate::ui::style::Ui;
-use crate::ui::style::radius;
+use crate::ui::style::{Tone, Ui, radius};
 use crate::workspace::saved::{self, Startup};
 
 pub const CONTEXT: &str = "ConnectView";
@@ -1165,18 +1165,28 @@ impl Render for ConnectView {
             Step::Ask(ask) => {
                 let extra = usize::from(self.offer_sync_on_install);
                 let last = ask.choices.len().saturating_sub(1);
-                let buttons = ask.choices.iter().enumerate().map(|(i, (choice, label))| {
-                    let kind = match choice {
-                        Choice::Restart => ButtonKind::Danger,
-                        _ if i == last => ButtonKind::Primary,
-                        _ => ButtonKind::Normal,
-                    };
-                    let (choice, view) = (*choice, cx.entity().downgrade());
-                    let btn = button(SharedString::from(format!("connect-{i}")), label.clone(), kind, ui, move |window, cx| {
-                        let _ = view.update(cx, |v, cx| v.choose(choice, window, cx));
-                    });
-                    self.stops.wrap(extra + i, btn, ui, ui.surface)
-                });
+                let buttons: Vec<_> = ask
+                    .choices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (choice, label))| {
+                        // Restarting is the main action; when it ends sessions
+                        // (the warning says so) it's filled red.
+                        let kind = match choice {
+                            Choice::Restart if ask.warning.is_some() => ButtonKind::Destructive,
+                            Choice::Restart => ButtonKind::Primary,
+                            // Dismissing is the quietest choice, as in every dialog.
+                            Choice::Cancel => ButtonKind::Ghost,
+                            _ if i == last => ButtonKind::Primary,
+                            _ => ButtonKind::Normal,
+                        };
+                        let (choice, view) = (*choice, cx.entity().downgrade());
+                        let btn = button(SharedString::from(format!("connect-{i}")), label.clone(), kind, ui, move |window, cx| {
+                            let _ = view.update(cx, |v, cx| v.choose(choice, window, cx));
+                        });
+                        self.stops.wrap(extra + i, btn, ui, ui.dialog)
+                    })
+                    .collect();
                 let sync_toggle = self.offer_sync_on_install.then(|| {
                     let host = self.host_label().to_string();
                     let on = self.sync_on_install;
@@ -1193,28 +1203,31 @@ impl Render for ConnectView {
                         .items_center()
                         .justify_between()
                         .gap_3()
-                        .pt_1()
-                        .child(div().text_sm().text_color(ui.text).child(SharedString::from(format!("Sync shell config to {host}"))))
-                        .child(self.stops.wrap(0, t, ui, ui.surface))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px(radius::of(radius::CONTROL)))
+                        .bg(ui.inset)
+                        .child(div().text_color(ui.text).child(SharedString::from(format!("Sync shell config to {host}"))))
+                        .child(self.stops.wrap(0, t, ui, ui.inset))
                 });
-                let icon = if ask.warning.is_some() { (Icon::TriangleAlert, ui.warning) } else { (Icon::Info, ui.accent) };
-                card.p_5()
-                    .border_1()
-                    .border_color(ui.border)
-                    .rounded(px(radius::of(8.)))
-                    .bg(ui.surface)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon.0.svg().size(px(18.)).text_color(icon.1))
-                            .child(div().text_base().font_weight(FontWeight::BOLD).child(SharedString::from(ask.title.clone()))),
-                    )
-                    .children(ask.body.iter().map(|p| div().text_color(ui.text).child(SharedString::from(p.clone()))))
-                    .when_some(ask.warning.clone(), |d, w| d.child(div().text_color(ui.warning).font_weight(FontWeight::SEMIBOLD).child(w)))
-                    .children(sync_toggle)
-                    .child(div().flex().justify_end().gap_2().pt_2().children(buttons))
+                let (tone, icon) = if ask.warning.is_some() { (Tone::Warning, Icon::TriangleAlert) } else { (Tone::Accent, Icon::Info) };
+                let mut paragraphs = ask.body.iter();
+                let lead = paragraphs.next().cloned().unwrap_or_default();
+                let rest: Vec<_> = paragraphs.map(|p| div().text_color(ui.text).child(SharedString::from(p.clone()))).collect();
+                let warning = ask.warning.clone().map(|w| dialog::callout(ui, Tone::Warning, Icon::TriangleAlert, w, None, true));
+                let has_body = !rest.is_empty() || warning.is_some() || sync_toggle.is_some();
+                let dialog = Dialog::new("connect-ask", ask.title.clone())
+                    .tone(tone)
+                    .icon(icon)
+                    .description(lead)
+                    .size(dialog::Size::Medium)
+                    .actions(buttons);
+                let dialog = if has_body {
+                    dialog.body(div().flex().flex_col().gap(px(12.)).children(rest).children(warning).children(sync_toggle))
+                } else {
+                    dialog
+                };
+                return outer.child(dialog.card(ui));
             }
         };
         outer.child(card)

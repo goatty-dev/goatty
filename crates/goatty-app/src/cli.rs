@@ -75,6 +75,12 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub smoke_test: bool,
 
+    /// Open a window showing goatty's dialogs, notifications, buttons and
+    /// tones over a terminal, in two dark and two light themes (Tab steps
+    /// through them), for checking the UI by eye (`ui::gallery`).
+    #[arg(long, hide = true)]
+    pub ui_gallery: bool,
+
     /// `goatty://` link(s) to open (shorthand for `goatty open <URL>`).
     #[arg(value_name = "URL")]
     pub urls: Vec<String>,

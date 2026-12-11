@@ -16,9 +16,10 @@
 //! ```
 //!
 //! Toasts never take focus: the terminal keeps the keyboard, and clicking a
-//! toast's button doesn't move focus either. They pause while the pointer
-//! is over one and while their window is in the background, so nothing
-//! disappears unread. From the keyboard, the bindable actions
+//! toast's button doesn't move focus either. Several stack into a deck that
+//! fans out under the pointer; a toast can be swiped away sideways. They
+//! pause while the pointer is over them and while their window is in the
+//! background, so nothing disappears unread. From the keyboard, the bindable actions
 //! `dismiss_notifications` and `press_notification_button` ([`dismiss_all`],
 //! [`press_primary`]) close them or press the newest one's main button.
 //! Screen readers announce each toast (the cards are live regions). Every
@@ -29,9 +30,11 @@
 //! - [`Toast`]: what to show (level, title, body, buttons, key, lifetime).
 //! - [`stack`]: one window's toasts without UI (ordering, replacing by key,
 //!   eviction, pausable timers), unit-tested with explicit clocks.
+//! - `deck`: where the cards go (the collapsed deck, the fanned-out column)
+//!   and when a swipe dismisses, unit-tested.
 //! - [`ToastLayer`]: the view a window's root renders on top of its content;
-//!   it registers itself here so [`show`] can find it. Terminal windows and
-//!   the settings window have one.
+//!   it registers itself here so [`show`] can find it, and draws and moves
+//!   the cards. Terminal windows and the settings window have one.
 //! - [`history`]: the last notifications, to read again; [`recent`] is the
 //!   overlay that lists them.
 //! - The functions below route a toast to a window: the one given, else the
@@ -41,6 +44,7 @@
 //!   land in a window that is about to close. Toasts shown before any layer
 //!   exists wait for the first one.
 
+mod deck;
 pub mod history;
 mod layer;
 pub mod recent;
@@ -53,7 +57,7 @@ use std::time::{Duration, SystemTime};
 use gpui::{AnyWindowHandle, App, Global, SharedString, WeakEntity, Window};
 
 use history::History;
-pub use layer::ToastLayer;
+pub use layer::{ToastLayer, preview};
 
 /// How a toast looks and how long it stays by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

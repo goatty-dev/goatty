@@ -649,47 +649,12 @@ pub fn chip(
     focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
 }
 
-/// A dialog over the window: a scrim and a centered card.
+/// A dialog over the window (`ui::dialog`): a scrim and a centered card
+/// with the title, `body` (scrolls when tall) and `footer` (a note and the
+/// buttons) in its action bar.
 pub fn modal(ui: Ui, id: &str, title: impl Into<SharedString>, body: impl IntoElement, footer: impl IntoElement) -> Stateful<Div> {
-    div().id(SharedString::from(id.to_string())).absolute().inset_0().bg(ui.scrim).occlude().flex().items_center().justify_center().child(
-        div()
-            .id(SharedString::from(format!("{id}-card")))
-            .w(px(520.))
-            .max_w(relative(0.9))
-            // A tall dialog (the snippet editor) scrolls its body in a short window.
-            .max_h(relative(0.94))
-            .flex()
-            .flex_col()
-            .rounded(px(radius::of(22.)))
-            .bg(ui.card)
-            .border_1()
-            .border_color(ui.divider)
-            .shadow_2xl()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px(px(24.))
-                    .pt(px(22.))
-                    .pb(px(6.))
-                    .text_size(px(19.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ui.text)
-                    .child(title.into()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-body")))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when_some(modal_scroll(), |d, scroll| d.smooth_scroll(&scroll))
-                    .px(px(24.))
-                    .py(px(12.))
-                    .child(body),
-            )
-            .child(div().flex().justify_end().gap(px(8.)).px(px(20.)).pt(px(8.)).pb(px(20.)).child(footer)),
-    )
+    let card = crate::ui::dialog::Dialog::new(id.to_string(), title).scroll(modal_scroll()).body(body).actions([footer]).card(ui);
+    crate::ui::dialog::overlay(ui, id.to_string(), card)
 }
 
 /// A visual choice: a preview over a label, ringed when selected (cursor
@@ -885,11 +850,9 @@ pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
         .p(px(5.))
         .gap(px(1.))
-        .rounded(px(radius::of(14.)))
+        .rounded(px(crate::ui::style::Elevation::Menu.radius()))
         .bg(ui.menu)
-        .border_1()
-        .border_color(ui.border)
-        .shadow_lg();
+        .shadow(crate::ui::style::Elevation::Menu.shadow(ui));
     // Keyboard focus scrolls the list, so it needs a handle to scroll.
     match focus::menu_scroll() {
         Some(scroll) => el.smooth_scroll(&scroll),

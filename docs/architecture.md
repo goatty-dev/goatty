@@ -77,8 +77,8 @@ Design and startup sequence: [`managed-zsh.md`](managed-zsh.md). The zsh behavio
 | `settings_window/` | the settings window. One file per page, shared widgets in `kit.rs`, and the index of every setting in `search.rs` |
 | `output_view/` | the output viewer over a pane (all output, or one command's), with its own search and layout |
 | `update/` | goatty's own updates (#438): the latest release (`release.rs`, read from its `SHA256SUMS`), how this goatty was installed and installing over it (`install.rs`), the checks, toasts and `goatty update` (`mod.rs`). See [`releasing.md`](releasing.md#updates) |
-| `toast/` | notifications: per-window stacks, a layer, a history of the last 50 |
-| `ui/` | widgets: controls, text input, color picker, context menu, icons, theme-derived colors, the prompt preview |
+| `toast/` | notifications: per-window stacks, the deck layout and swipe rules (`deck.rs`), a layer that draws and animates them, a history of the last 50 |
+| `ui/` | widgets: controls, text input, color picker, context menu, icons, dialogs (`dialog.rs`: every modal's card and overlay), theme-derived colors with tones and elevation (`style.rs`), the prompt preview. `gallery.rs` (`goatty --ui-gallery`, hidden) shows the real dialogs, toasts and tokens in four themes, and renders them headless to PNGs (`--features ui-snapshots`) |
 | `snippets/`, `plugin_commands.rs`, `custom_commands.rs`, `typing.rs` | snippets picker, plugin and user commands, and which pane goatty may type a command into |
 | `shell_setup.rs`, `shared_sync.rs`, `shell_sync.rs`, `shell_path.rs`, `welcome.rs`, `window_effects.rs`, `pickers.rs`, `close_confirm.rs`, `paste_confirm.rs`, `agent/`, `fonts.rs` | first-run setup and tool installs, the shared shell config (exchanges, membership and trust questions), the push sync for older goattyds, PATH commands, the welcome window, platform/compositor transparency and blur detection, pick-from-list commands, the two confirmation dialogs, coding agents, the bundled Nerd Font |
 

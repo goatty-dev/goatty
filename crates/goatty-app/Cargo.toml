@@ -50,6 +50,11 @@ x11rb.workspace = true
 windows.workspace = true
 windows-sys.workspace = true
 
+[features]
+# Headless screenshots of `goatty --ui-gallery` (`ui::gallery`'s ignored
+# `snapshots` test): cargo test -p goatty-app --features ui-snapshots ui_gallery -- --ignored
+ui-snapshots = ["gpui/test-support", "gpui_platform/test-support"]
+
 [dev-dependencies]
 flate2.workspace = true
 tar.workspace = true
