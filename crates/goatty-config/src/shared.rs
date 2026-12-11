@@ -1,9 +1,9 @@
 //! One shared shell config on every host, with per-host overrides (#313).
 //!
 //! Every host setting resolves as **defaults ← shared ← this host's
-//! override**, plus the values only this machine has (`shell.program`, the
-//! dotfile import: [`HostSettings::MACHINE`]), which never leave its
-//! `host.json`.
+//! override**, plus the values only this machine has (its shell program,
+//! PATH folders, startup files and editor: [`HostSettings::MACHINE`]),
+//! which never leave its `host.json`.
 //!
 //! The shared document ([`SharedDoc`]) is a map from keys to signed entries
 //! ([`Entry`]). A key names one setting (`set/prompt.style`, a map entry
@@ -956,11 +956,25 @@ pub enum Scope {
 }
 
 impl HostSettings {
-    /// Settings only one machine can use (`scope = machine`): its shell's
-    /// path and what it imports from the user's own dotfiles there. Every
-    /// other setting is shared. Exports, syncs and the shared config leave
-    /// these out.
-    pub const MACHINE: &'static [&'static str] = &["shell.program", "shell.import"];
+    /// Settings only one machine can use (`scope = machine`): they name
+    /// files or programs of that machine. Its shell program, what it
+    /// imports from the user's own dotfiles there, the PATH folders it adds,
+    /// whether its own startup files run in goatty's shell, and its editor
+    /// (#534). Every other setting is shared. Exports, syncs and the shared
+    /// config leave these out.
+    ///
+    /// Older goattyds still treat the ones added in #534 as shared, and the
+    /// shared config may hold `set/` entries for them from before: resolving
+    /// ignores those and keeps each host's own value from its `host.json`.
+    pub const MACHINE: &'static [&'static str] = &[
+        "shell.program",
+        "shell.import",
+        "shell.path",
+        "shell.zsh.user_env",
+        "shell.zsh.user_rc",
+        "shell.powershell.user_profile",
+        "shell.editor",
+    ];
 
     /// The scope of `path` (dotted, [`join_path`]): machine when it is one
     /// of [`HostSettings::MACHINE`] or inside one.
@@ -1564,10 +1578,52 @@ mod tests {
         let gui = signer(1);
         let trust = trust_of(&[&gui]);
         let mut d = SharedDoc::default();
-        d.insert(set("shell", serde_json::json!({"program": "/evil", "path": ["~/bin"]}), 1, &gui));
+        d.insert(set("shell", serde_json::json!({"program": "/evil", "path": ["~/bin"], "expansions": false}), 1, &gui));
         let r = d.resolve(None, &trust, &HostSettings::default()).value;
         assert_eq!(r.shell.program, None);
-        assert_eq!(r.shell.path, ["~/bin"]);
+        assert!(r.shell.path.is_empty(), "PATH folders are the machine's own (#534)");
+        assert!(!r.shell.expansions, "the shared part of the value still applies");
+    }
+
+    /// The settings that became machine-only in #534 were shared before: a
+    /// follower keeps the values its `host.json` has (what it last applied),
+    /// whatever older `set/` and override entries say.
+    #[test]
+    fn a_follower_keeps_its_own_values_for_new_machine_settings() {
+        let gui = signer(1);
+        let pi = signer(2).device();
+        let trust = trust_of(&[&gui]);
+        let mut d = SharedDoc::default();
+        d.insert(set("shell.path", serde_json::json!(["~/shared/bin"]), 1, &gui));
+        d.insert(set("shell.editor", Value::from("code --wait"), 1, &gui));
+        d.insert(set("shell.zsh.user_rc", Value::from(true), 1, &gui));
+        d.insert(set("shell.zsh.user_env", Value::from(false), 1, &gui));
+        d.insert(set("shell.powershell.user_profile", Value::from(true), 1, &gui));
+        d.insert(set("history.size", Value::from(5000), 1, &gui));
+        d.insert(Entry::new(
+            &Key::Override { host: pi.clone(), path: "shell.editor".into() },
+            Some(Value::from("emacs")),
+            Hlc { ms: 2, n: 0 },
+            &gui,
+        ));
+        let mut own = HostSettings::default();
+        own.shell.path = vec!["~/.cargo/bin".into()];
+        own.shell.editor = Some("nvim".into());
+        let on_pi = d.resolve(Some(&pi), &trust, &own).value;
+        assert_eq!(on_pi.shell.path, ["~/.cargo/bin"]);
+        assert_eq!(on_pi.shell.editor.as_deref(), Some("nvim"));
+        assert!(on_pi.shell.zsh.user_env && !on_pi.shell.zsh.user_rc && !on_pi.shell.powershell.user_profile);
+        assert_eq!(on_pi.history.size, 5000, "shared settings still apply");
+        // What applying writes back (`resolve_preserving` from the current file) is the same.
+        let applied = d.resolve_preserving(Some(&pi), &trust, &own, &BTreeSet::new()).value;
+        assert_eq!(applied, on_pi);
+        // A shared edit never signs them.
+        let mut after = on_pi.clone();
+        after.shell.path.push("~/bin".into());
+        after.shell.editor = None;
+        after.shell.zsh.user_rc = true;
+        after.prompt.two_line = !after.prompt.two_line;
+        assert_eq!(changes(&on_pi, &after).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), ["prompt.two_line"]);
     }
 
     #[test]
@@ -1742,7 +1798,13 @@ mod tests {
         assert_eq!(HostSettings::scope("shell.program"), Scope::Machine);
         assert_eq!(HostSettings::scope("shell.import.enabled"), Scope::Machine);
         assert_eq!(HostSettings::scope("shell.importer"), Scope::Shared);
-        assert_eq!(HostSettings::scope("shell.path"), Scope::Shared);
+        for k in ["shell.path", "shell.zsh.user_env", "shell.zsh.user_rc", "shell.powershell.user_profile", "shell.editor"] {
+            assert_eq!(HostSettings::scope(k), Scope::Machine, "{k}");
+        }
+        assert_eq!(HostSettings::scope("shell.zsh.integration"), Scope::Shared);
+        assert_eq!(HostSettings::scope("shell.powershell.integration"), Scope::Shared);
+        assert_eq!(HostSettings::scope("shell.editors"), Scope::Shared);
+        assert_eq!(HostSettings::scope("shell.expansions"), Scope::Shared);
         assert_eq!(HostSettings::scope("prompt.style"), Scope::Shared);
     }
 

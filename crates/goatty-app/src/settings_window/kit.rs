@@ -260,6 +260,9 @@ pub struct ScopeNote {
     pub action: Option<(SharedString, NoteAction)>,
     /// The row can't be edited in this scope.
     pub disable: bool,
+    /// Show `text` as a chip naming a host ("Only on devbox": a setting
+    /// about one machine, #534) instead of an info line.
+    pub chip: bool,
 }
 
 thread_local! {
@@ -389,18 +392,29 @@ impl RenderOnce for Row {
                     }
                     None => None,
                 };
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .text_size(px(text::SMALL))
-                        .text_color(ui.accent_text)
-                        .child(Icon::Info.svg().flex_shrink_0().size(px(13.)).text_color(ui.accent_text))
+                let line = div().flex().items_center().flex_wrap().gap(px(6.)).text_size(px(text::SMALL)).text_color(ui.accent_text);
+                let line = if s.chip {
+                    line.child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(5.))
+                            .h(px(20.))
+                            .px(px(7.))
+                            .rounded(px(radius::pill()))
+                            .bg(ui.field)
+                            .text_size(px(text::CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.muted)
+                            .child(Icon::Server.svg().size(px(11.)).text_color(ui.muted))
+                            .child(s.text),
+                    )
+                } else {
+                    line.child(Icon::Info.svg().flex_shrink_0().size(px(13.)).text_color(ui.accent_text))
                         .child(div().min_w_0().child(s.text))
-                        .children(action),
-                )
+                };
+                Some(line.children(action))
             }
             None => None,
         };
@@ -832,10 +846,14 @@ pub struct Opt<T> {
     pub desc: Option<SharedString>,
     /// Shown, but can't be picked (its description says why).
     pub disabled: bool,
+    /// Starts a group of choices under this heading in the menu.
+    pub group: Option<SharedString>,
+    /// A status dot before the label (a host's connection, say).
+    pub dot: Option<gpui::Hsla>,
 }
 
 pub fn opt<T>(value: T, label: impl Into<SharedString>) -> Opt<T> {
-    Opt { value, label: label.into(), desc: None, disabled: false }
+    Opt { value, label: label.into(), desc: None, disabled: false, group: None, dot: None }
 }
 
 impl<T> Opt<T> {
@@ -848,6 +866,22 @@ impl<T> Opt<T> {
         self.disabled = d;
         self
     }
+
+    pub fn group(mut self, heading: impl Into<SharedString>) -> Self {
+        self.group = Some(heading.into());
+        self
+    }
+
+    pub fn dot(mut self, color: gpui::Hsla) -> Self {
+        self.dot = Some(color);
+        self
+    }
+}
+
+/// An action under a dropdown's choices, set apart by a line ("Manage sync…").
+pub struct MenuFooter {
+    pub label: SharedString,
+    pub on_click: NoteAction,
 }
 
 /// The trigger of a dropdown: the current value and an up/down chevron.
@@ -915,14 +949,37 @@ pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// A choice in a menu: label, optional description, a check when selected.
 pub fn menu_item(ui: Ui, id: impl Into<ElementId>, label: SharedString, desc: Option<SharedString>, selected: bool) -> Stateful<Div> {
+    menu_item_dot(ui, id, label, desc, selected, None)
+}
+
+/// [`menu_item`] with a status dot before the label.
+fn menu_item_dot(
+    ui: Ui,
+    id: impl Into<ElementId>,
+    label: SharedString,
+    desc: Option<SharedString>,
+    selected: bool,
+    dot: Option<gpui::Hsla>,
+) -> Stateful<Div> {
     let id: ElementId = id.into();
-    let el = menu_item_mouse(ui, id.clone(), label, desc, selected);
+    let el = menu_item_base(ui, id.clone(), label, desc, selected, dot);
     focus::tab(el, &id, ui, Ring::Inner, Scroller::Menu)
 }
 
 /// [`menu_item`] for suggestions under a text field: out of the tab order,
 /// because focusing one would take focus from the field that shows them.
 pub fn menu_item_mouse(ui: Ui, id: impl Into<ElementId>, label: SharedString, desc: Option<SharedString>, selected: bool) -> Stateful<Div> {
+    menu_item_base(ui, id, label, desc, selected, None)
+}
+
+fn menu_item_base(
+    ui: Ui,
+    id: impl Into<ElementId>,
+    label: SharedString,
+    desc: Option<SharedString>,
+    selected: bool,
+    dot: Option<gpui::Hsla>,
+) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::MenuItem)
@@ -936,6 +993,7 @@ pub fn menu_item_mouse(ui: Ui, id: impl Into<ElementId>, label: SharedString, de
         .rounded(px(radius::of(9.)))
         .cursor_pointer()
         .hover(|s| s.bg(ui.field))
+        .when_some(dot, |d, c| d.child(div().flex_shrink_0().size(px(8.)).rounded(px(radius::pill())).bg(c)))
         .child(
             div()
                 .flex()
@@ -953,6 +1011,20 @@ pub fn menu_item_mouse(ui: Ui, id: impl Into<ElementId>, label: SharedString, de
                 .when_some(desc, |d, t| d.child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child(t))),
         )
         .child(div().w(px(16.)).flex_shrink_0().when(selected, |d| d.child(Icon::Check.svg().size(px(16.)).text_color(ui.accent_text))))
+}
+
+/// A heading over a group of choices in a menu (not a choice itself);
+/// `rule`: a line above it, when choices come before.
+fn menu_heading(ui: Ui, heading: SharedString, rule: bool) -> Div {
+    div()
+        .when(rule, |d| d.mt(px(4.)).border_t_1().border_color(ui.divider))
+        .px(px(10.))
+        .pt(px(8.))
+        .pb(px(2.))
+        .text_size(px(text::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ui.muted)
+        .child(heading)
 }
 
 /// Up and Down move between the choices of an open menu and stop at its ends.
@@ -1052,6 +1124,21 @@ impl SettingsWindow {
         cx: &Context<'_, Self>,
         f: impl Fn(T, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
+        self.select_with(id, name, options, selected, None, cx, f)
+    }
+
+    /// [`select`](Self::select) with an action under the choices.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select_with<T: Clone + PartialEq + 'static>(
+        &self,
+        id: &str,
+        name: &str,
+        options: Vec<Opt<T>>,
+        selected: &T,
+        footer: Option<MenuFooter>,
+        cx: &Context<'_, Self>,
+        f: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let ui = Ui::get(cx);
         let id: SharedString = id.to_owned().into();
         let open = self.menu.as_ref() == Some(&id);
@@ -1068,7 +1155,10 @@ impl SettingsWindow {
                 if focus_on == Some(i) {
                     focus::autofocus(item_id.clone().into());
                 }
-                let item = menu_item(ui, item_id, o.label, o.desc, on);
+                if let Some(heading) = o.group {
+                    list = list.child(menu_heading(ui, heading, i > 0));
+                }
+                let item = menu_item_dot(ui, item_id, o.label, o.desc, on, o.dot);
                 list = list.child(if o.disabled && !on {
                     item.opacity(0.5).cursor_default().hover(move |s| s.bg(ui.menu))
                 } else {
@@ -1077,6 +1167,16 @@ impl SettingsWindow {
                         let _ = this.update(cx, |v, cx| v.close_menu(window, cx));
                     })
                 });
+            }
+            if let Some(footer) = footer {
+                let this = cx.entity().downgrade();
+                let item =
+                    menu_item(ui, SharedString::from(format!("{id}-footer")), footer.label, None, false).on_click(move |_, window, cx| {
+                        // Closed first: the action may change the page.
+                        let _ = this.update(cx, |v, cx| v.close_menu(window, cx));
+                        (footer.on_click)(window, cx);
+                    });
+                list = list.child(div().mt(px(4.)).pt(px(4.)).border_t_1().border_color(ui.divider).child(item));
             }
         }
         let trigger = select_trigger(ui, id.clone(), name.to_owned(), current.clone(), div().child(current), open);

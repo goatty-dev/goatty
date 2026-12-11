@@ -289,6 +289,20 @@ impl Shared {
         }
     }
 
+    /// Whether goatty can reach `id` now (this computer always).
+    pub fn online(&self, id: &str) -> bool {
+        self.me.as_deref() == Some(id) || self.hosts.get(id).and_then(|k| k.link.as_ref()).is_some_and(HostLink::is_connected)
+    }
+
+    /// The hosts that follow this computer's shared config (empty when this
+    /// computer doesn't), as [`listed`](Self::listed) orders them.
+    pub fn members(&self) -> Vec<String> {
+        if !self.is_local_member() {
+            return Vec::new();
+        }
+        self.listed().into_iter().filter(|id| self.member(id) == Some(true)).collect()
+    }
+
     /// Every host to list: this computer first, then the others by name.
     pub fn listed(&self) -> Vec<String> {
         let mut ids: BTreeSet<String> = self.hosts.keys().cloned().collect();

@@ -1,7 +1,9 @@
-//! The Sync page: the shared shell config (#313, #382). Which hosts
-//! follow it, conflicts that need a choice, devices waiting to be
-//! trusted, and changes made on a host without a GUI. Which hosts a shell
-//! page edits is the scope picker in its header (`scope.rs`).
+//! The Sync page: the shared shell config (#313, #382, #534). Top to
+//! bottom: whether this computer syncs (one sentence, one action),
+//! conflicts that need a choice, the hosts and whether they follow, and
+//! what waits for you (devices to trust, changes made on a host without a
+//! GUI). Which hosts a shell page edits is the "Applies to" picker in its
+//! header (`scope.rs`).
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
@@ -28,8 +30,144 @@ pub struct SyncPage {
 
 impl SettingsWindow {
     pub(super) fn sync_page(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
-        // Search's "Shared shell config" lands here.
-        kit::focus_target(ui, "Shared shell config", div().child(self.shared_section(ui, cx))).into_any_element()
+        let state = crate::shared_sync::state(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .child(self.sync_status(ui, cx))
+            .children(state.and_then(|s| self.conflicts_section(ui, s, cx)))
+            // Search's "Hosts that sync" lands here.
+            .child(kit::focus_target(ui, HOSTS, div().child(self.shared_section(ui, cx))))
+            .children(state.and_then(|s| self.waiting_section(ui, s, cx)))
+            .into_any_element()
+    }
+
+    /// Whether this computer syncs, in one sentence, with one action.
+    fn sync_status(&self, ui: Ui, cx: &Context<'_, Self>) -> kit::Section {
+        use crate::shared_sync;
+        let state = shared_sync::state(cx);
+        let member = state.is_some_and(shared_sync::Shared::is_local_member);
+        let sync_now = |label: &'static str| {
+            button_with("shared-sync-now", Some(Icon::Refresh), label, ButtonKind::Normal, ui, |_, cx| shared_sync::sync_now(cx))
+        };
+        let r = if member {
+            let me = state.and_then(|s| s.me.clone());
+            let others = state.map_or(0, |s| s.members().into_iter().filter(|id| Some(id) != me.as_ref()).count());
+            let title = match others {
+                0 => "This computer syncs its shell setup; no other host follows yet".to_string(),
+                1 => "This computer syncs its shell setup with 1 host".to_string(),
+                n => format!("This computer syncs its shell setup with {n} hosts"),
+            };
+            row(ui, title).icon(Icon::ArrowLeftRight).desc(WHAT_SYNCS).control(sync_now("Sync now"))
+        } else {
+            row(ui, "Not syncing yet")
+                .icon(Icon::ArrowLeftRight)
+                .desc(WHAT_SYNCS)
+                .below(div().text_size(px(text::SMALL)).text_color(ui.muted).child(
+                    "To start, turn on This computer below, then each host you want the same setup on. Check hosts looks for \
+                     hosts that already share one.",
+                ))
+                .control(sync_now("Check hosts"))
+        };
+        kit::group(ui).child(r)
+    }
+
+    /// Conflicts that need a choice, when there are any.
+    fn conflicts_section(&self, ui: Ui, state: &crate::shared_sync::Shared, cx: &Context<'_, Self>) -> Option<kit::Section> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let rows = self.conflict_rows(ui, state, now, cx);
+        (!rows.is_empty()).then(|| section(ui, "Conflicts").children(rows))
+    }
+
+    /// Devices whose changes wait to be trusted, and changes made on a host
+    /// itself (without a GUI) to share or keep there. `None`: nothing waits.
+    fn waiting_section(&self, ui: Ui, state: &crate::shared_sync::Shared, cx: &Context<'_, Self>) -> Option<kit::Section> {
+        use crate::shared_sync;
+        if !state.is_local_member() {
+            return None;
+        }
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for id in state.listed() {
+            let local = state.doc.local_changes(&id, &state.trust);
+            if local.is_empty() {
+                continue;
+            }
+            let label = state.label(&id);
+            let paths: Vec<String> = local.iter().map(|p| goatty_config::shared::display_path(p)).collect();
+            let (h1, h2) = (id.clone(), id.clone());
+            rows.push(
+                row(ui, format!("Changed on {label} itself"))
+                    .icon(Icon::Server)
+                    .desc(paths.join(", "))
+                    .control(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(button_with(("shared-share", hash(&id)), None, "Share", ButtonKind::Normal, ui, move |_, cx| {
+                                shared_sync::adopt_local_changes(h1.clone(), true, cx)
+                            }))
+                            .child(button_with(
+                                ("shared-keep", hash(&id)),
+                                None,
+                                format!("Keep on {label} only"),
+                                ButtonKind::Normal,
+                                ui,
+                                move |_, cx| shared_sync::adopt_local_changes(h2.clone(), false, cx),
+                            )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        for u in state.untrusted_devices() {
+            let name = u.name.clone().unwrap_or_else(|| goatty_config::shared::short_id(&u.device).to_owned());
+            let (d1, d2) = (u.device.clone(), u.device.clone());
+            let ignored = state.ignored.contains(&u.device);
+            rows.push(
+                row(ui, format!("Changes from {name}"))
+                    .icon(Icon::TriangleAlert)
+                    .desc(format!(
+                        "{} change(s) signed by {} ({}) don't apply until you trust it{}",
+                        u.entries,
+                        name,
+                        goatty_config::shared::short_id(&u.device),
+                        if ignored { " · ignored: goatty doesn't ask about it" } else { "" }
+                    ))
+                    .control(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(button_with(
+                                ("shared-trust", hash(&u.device)),
+                                None,
+                                "Trust",
+                                ButtonKind::Primary,
+                                ui,
+                                self.act_window(cx, move |v, window, cx| {
+                                    focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+                                    shared_sync::trust_device(d1.clone(), true, cx)
+                                }),
+                            ))
+                            .children((!ignored).then(|| {
+                                let trust_id = ("shared-trust", hash(&u.device));
+                                button_with(
+                                    ("shared-ignore", hash(&u.device)),
+                                    None,
+                                    "Ignore",
+                                    ButtonKind::Normal,
+                                    ui,
+                                    self.act_window(cx, move |v, window, cx| {
+                                        focus::hand_over(&v.focus, focus::Handover::Control(trust_id.into()), window, cx);
+                                        shared_sync::ignore_device(d2.clone(), cx)
+                                    }),
+                                )
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        (!rows.is_empty())
+            .then(|| section(ui, "Waiting for you").desc("Changes that only count once you share or trust them").children(rows))
     }
 
     /// Start opting `host` into sync: inspects whether both sides differ and
@@ -78,7 +216,7 @@ impl SettingsWindow {
         self.sync.pending_direction = None;
     }
 
-    /// Flat conflict resolution rows inside `Shared shell config` (#382).
+    /// Conflict resolution rows for the Conflicts section (#382).
     fn conflict_rows(&self, ui: Ui, state: &crate::shared_sync::Shared, now: u64, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         use goatty_config::shared::Key;
 
@@ -363,27 +501,17 @@ impl SettingsWindow {
         Some(panel.into_any_element())
     }
 
-    /// The shared shell config (#313, #382): conflict resolution, every host
-    /// goatty met or the shared config names with honest standing badges and
-    /// inline opt-in choices, devices waiting to be trusted, and changes made
-    /// on a host without a GUI.
+    /// Every host goatty met or the shared config names (#313, #382), with
+    /// honest standing badges and inline opt-in choices.
     fn shared_section(&self, ui: Ui, cx: &Context<'_, Self>) -> kit::Section {
         use crate::shared_sync::{self, Standing};
-        let mut sec =
-            section(ui, "Shared shell config").desc("Opt-in shell config synced across hosts you choose, with per-host overrides").action(
-                button_with("shared-sync-now", Some(Icon::Refresh), "Sync now", ButtonKind::Normal, ui, |_, cx| shared_sync::sync_now(cx)),
-            );
+        let mut sec = section(ui, HOSTS).desc("Turn a host on to give it the same shell setup; changes reach it when it connects");
         let Some(state) = shared_sync::state(cx) else {
             return sec
-                .child(kit::empty(ui, Icon::Refresh, "Not synced yet", "Connect to a host or turn sync on to share your shell config."))
+                .child(kit::empty(ui, Icon::Refresh, "No hosts yet", "Connect to a host, or check hosts above, to list them here."))
                 .footer(SHARED_FOOTER);
         };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-
-        // Flat conflict resolution list at the top when concurrent edits exist (#382).
-        for el in self.conflict_rows(ui, state, now, cx) {
-            sec = sec.child(el);
-        }
 
         for id in state.listed() {
             let known = state.hosts.get(&id);
@@ -432,7 +560,6 @@ impl SettingsWindow {
                 }
             }
             let label = state.label(&id);
-            let local = if state.is_local_member() { state.doc.local_changes(&id, &state.trust) } else { Vec::new() };
             let tone = match standing {
                 Standing::Synced => Tone::Success,
                 Standing::Available | Standing::Waiting => Tone::Warning,
@@ -513,97 +640,22 @@ impl SettingsWindow {
 
             if let Some(panel) = self.direction_panel(ui, &id, cx) {
                 r = r.below(panel);
-            } else if !local.is_empty() {
-                let paths: Vec<String> = local.iter().map(|p| goatty_config::shared::display_path(p)).collect();
-                let (h1, h2) = (id.clone(), id.clone());
-                r = r.below(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(text::SMALL))
-                                .text_color(ui.muted)
-                                .child(SharedString::from(format!("Changed on {label} itself: {}", paths.join(", ")))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .child(button_with(("shared-share", hash(&id)), None, "Share", ButtonKind::Normal, ui, move |_, cx| {
-                                    shared_sync::adopt_local_changes(h1.clone(), true, cx)
-                                }))
-                                .child(button_with(
-                                    ("shared-keep", hash(&id)),
-                                    None,
-                                    format!("Keep on {label} only"),
-                                    ButtonKind::Normal,
-                                    ui,
-                                    move |_, cx| shared_sync::adopt_local_changes(h2.clone(), false, cx),
-                                )),
-                        ),
-                );
             }
             sec = sec.child(r);
-        }
-        // Devices whose changes wait to be trusted (only when this computer already follows a shared config).
-        if state.is_local_member() {
-            for u in state.untrusted_devices() {
-                let name = u.name.clone().unwrap_or_else(|| goatty_config::shared::short_id(&u.device).to_owned());
-                let (d1, d2) = (u.device.clone(), u.device.clone());
-                let ignored = state.ignored.contains(&u.device);
-                sec = sec.child(
-                    row(ui, format!("Changes from {name}"))
-                        .icon(Icon::TriangleAlert)
-                        .desc(format!(
-                            "{} change(s) signed by {} ({}) don't apply until you trust it{}",
-                            u.entries,
-                            name,
-                            goatty_config::shared::short_id(&u.device),
-                            if ignored { " · ignored: goatty doesn't ask about it" } else { "" }
-                        ))
-                        .control(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .child(button_with(
-                                    ("shared-trust", hash(&u.device)),
-                                    None,
-                                    "Trust",
-                                    ButtonKind::Primary,
-                                    ui,
-                                    self.act_window(cx, move |v, window, cx| {
-                                        focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
-                                        shared_sync::trust_device(d1.clone(), true, cx)
-                                    }),
-                                ))
-                                .children((!ignored).then(|| {
-                                    let trust_id = ("shared-trust", hash(&u.device));
-                                    button_with(
-                                        ("shared-ignore", hash(&u.device)),
-                                        None,
-                                        "Ignore",
-                                        ButtonKind::Normal,
-                                        ui,
-                                        self.act_window(cx, move |v, window, cx| {
-                                            focus::hand_over(&v.focus, focus::Handover::Control(trust_id.into()), window, cx);
-                                            shared_sync::ignore_device(d2.clone(), cx)
-                                        }),
-                                    )
-                                })),
-                        ),
-                );
-            }
         }
         sec.footer(SHARED_FOOTER)
     }
 }
 
-const SHARED_FOOTER: &str = "Hosts that follow get your prompt, aliases, plugins and their settings, and apply changes \
-     themselves; set a value for one host only from the scope picker on the Shell pages. Changes are signed by the goatty \
-     computer that made them, and a host only accepts them from devices you trust, so a server can't change this computer's \
-     shell.";
+/// The hosts section's title (and its search entry's label).
+pub(super) const HOSTS: &str = "Hosts that sync";
+
+const WHAT_SYNCS: &str = "Your prompt, aliases, plugins and history settings follow you; each machine keeps its own shell program, \
+     PATH and startup files";
+
+const SHARED_FOOTER: &str = "Hosts that follow apply changes themselves. To set a value for one host only, pick it under \
+     \"Applies to\" on a shell page. Changes are signed by the goatty computer that made them, and a host only accepts them \
+     from devices you trust, so a server can't change this computer's shell.";
 
 /// Short display text for one side of a causal conflict (#382).
 fn format_conflict_value(entry: &goatty_config::shared::Entry) -> String {

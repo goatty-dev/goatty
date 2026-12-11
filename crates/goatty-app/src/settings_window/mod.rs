@@ -1711,6 +1711,8 @@ impl SettingsWindow {
                             if let Some(v) = view.scoped_view(cx) {
                                 view.host = Some(v);
                             }
+                            // Machine values a failed write left behind (#534).
+                            view.restore_pending_machine();
                             view.generations = gens;
                             view.host_error = None;
                             view.sync_prompt_inputs(cx);

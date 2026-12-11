@@ -90,17 +90,33 @@ impl SettingsWindow {
         self.link.as_ref().map(|l| l.label()).unwrap_or_else(|| "no host".into())
     }
 
-    /// Where a host section on a page for this computer applies (see
-    /// `kit::Section::host`): the same text as a host page's header, the
-    /// scope picker's choice when there's a shared config (#313), else the
-    /// active tab's host. #534 makes it an inline "Applies to" picker.
+    /// Where a host page (in its header) or a host section on a page for
+    /// this computer (`kit::Section::host`) applies: the "Applies to"
+    /// picker when the page holds shared settings and the active tab's
+    /// host follows the shared config, else a pill naming that host ("On
+    /// devbox", or "On devbox · not synced" with a link to Sync) (#534).
     pub(super) fn host_chip(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
-        let label = match (&self.scope, crate::shared_sync::state(cx)) {
-            (Some(super::scope::Scope::All), Some(_)) => "All synced hosts".to_string(),
-            (Some(super::scope::Scope::Host(id)), Some(state)) => state.label(id),
-            _ => self.host_label(),
-        };
-        host_pill(ui, label).into_any_element()
+        if let Some(picker) = self.scope_picker(ui, cx) {
+            return picker;
+        }
+        let (label, to_sync) = self.host_pill_text(cx);
+        let pill = host_pill(ui, label);
+        if !to_sync {
+            return pill.into_any_element();
+        }
+        let id: gpui::ElementId = "host-pill-sync".into();
+        let link = div()
+            .id(id.clone())
+            .role(gpui::Role::Link)
+            .aria_label("Set up sync")
+            .text_size(px(text::LABEL))
+            .text_color(ui.accent_text)
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child("Set up sync")
+            .on_click(self.listener_go(cx, Page::Sync));
+        let link = focus::tab(link, &id, ui, Ring::Outer, focus::Scroller::Page);
+        div().flex().items_center().gap(px(8.)).child(pill).child(link).into_any_element()
     }
 
     /// Whether the connected host runs Windows (managed PowerShell instead of zsh).
@@ -428,18 +444,21 @@ impl SettingsWindow {
                     .gap(px(4.))
                     .min_w_0()
                     .child(div().text_size(px(text::TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(title))
-                    .child(div().flex().items_center().gap(px(8.)).text_size(px(text::LABEL)).text_color(ui.muted).child(summary).when(
-                        self.page.shows_host() && !searching,
-                        |d| {
-                            match self.page.is_host().then(|| self.scope_picker(cx)).flatten() {
-                                // The shared config: which hosts these pages edit (#313).
-                                Some(picker) => d.child(div().min_w(px(180.)).child(picker)),
-                                // Troubleshooting is always about the active tab's host.
-                                None if !self.page.is_host() => d.child(host_pill(ui, self.host_label())),
-                                None => d.child(self.host_chip(ui, cx)),
-                            }
-                        },
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(text::LABEL))
+                            .text_color(ui.muted)
+                            .child(summary)
+                            .when(
+                                self.page.shows_host() && !searching,
+                                // The picker (#313, #534), or the host the page is about.
+                                |d| d.child(self.host_chip(ui, cx)),
+                            ),
+                    ),
             )
     }
 

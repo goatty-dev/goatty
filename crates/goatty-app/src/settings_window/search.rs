@@ -251,9 +251,10 @@ pub const INDEX: &[Entry] = &[
         .keys(&["ssh.local_echo"]),
     e(
         Page::Sync,
-        "Shared shell config",
-        "Shared shell config",
-        "sync copy mirror plugins aliases prompt remote same everywhere follow member override trust device conflict hosts",
+        super::sync::HOSTS,
+        super::sync::HOSTS,
+        "shared shell config sync copy mirror plugins aliases prompt remote same everywhere follow member override trust device \
+         conflict hosts",
     ),
     e(Page::Hosts, "From ~/.ssh/config", "List these hosts too", "ssh config discover").keys(&["ssh.discover"]),
     e(

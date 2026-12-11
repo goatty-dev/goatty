@@ -2140,6 +2140,9 @@ impl SettingsWindow {
         if let Some(l) = &inst.manifest.license {
             by.push_str(&format!(" · {l}"));
         }
+        if let Some(reach) = self.plugin_reach(cx) {
+            by.push_str(&format!(" · Changes apply {reach}"));
+        }
 
         let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
         let active_state = self.plugins.update_state(&id);
