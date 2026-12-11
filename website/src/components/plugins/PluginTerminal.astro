@@ -1,36 +1,42 @@
 ---
 /**
- * A small goatty window showing what a plugin gives you: the commands you
- * type with it, and its command palette entries or snippets the way goatty
- * lists them. Drawn from the plugin's manifest, so it never goes stale.
+ * A small goatty window showing a plugin in use: the examples from its
+ * showcase.toml (prompt and command or keys, the `# does` comment, then
+ * what the terminal prints back), and its command palette entries or
+ * snippets the way goatty lists them. Everything comes from the registry,
+ * so it never goes stale. A plugin without a showcase shows its aliases or
+ * programs instead.
  */
 import Icon from "@/components/Icon.astro";
 import {
+  type Example,
   escapeHtml,
+  examplesOf,
+  keyParts,
+  macKeys,
   type Plugin,
-  type PromptLine,
-  promptLines,
 } from "@/lib/registry";
+import { outputHtml } from "@/lib/showcase";
 
 interface Props {
   plugin: Plugin;
-  /** Fewer lines, for the gallery's preview pane. */
+  /** The first two examples only, for the gallery's preview pane. */
   compact?: boolean;
 }
 
 const { plugin, compact = false } = Astro.props;
-const lines = promptLines(plugin, compact ? 3 : 5);
+const examples = examplesOf(plugin, compact ? 2 : undefined);
+
+const kbdHtml = (combo: string) =>
+  keyParts(combo)
+    .map((key) => `<kbd>${escapeHtml(key)}</kbd>`)
+    .join("");
 
 // Built as strings so the spacing between colored tokens is exact.
-function inputHtml(line: PromptLine): string {
-  if (/^(Ctrl|Alt|Cmd)\+/.test(line.input)) {
-    return line.input
-      .split("+")
-      .map((key) => `<kbd>${escapeHtml(key)}</kbd>`)
-      .join("");
-  }
-  const [command, ...rest] = line.input.split(" ");
-  const tone = line.fails ? "t-err" : "t-ok";
+function inputHtml(example: Example): string {
+  if (!example.type) return kbdHtml(example.keys ?? "");
+  const [command, ...rest] = example.type.split(" ");
+  const tone = example.fails ? "t-err" : "t-ok";
   const args = rest.length ? ` ${escapeHtml(rest.join(" "))}` : "";
   return `<span class="t-caret">❯</span> <span class="${tone}">${escapeHtml(command)}</span>${args}`;
 }
@@ -38,13 +44,13 @@ function inputHtml(line: PromptLine): string {
 // One picker at most: palette commands win over snippets, as they run on Enter.
 const picker = plugin.paletteCommands.length
   ? {
-      keys: ["Ctrl", "Shift", "P"],
+      keys: "Ctrl+Shift+P",
       title: "Command palette",
       items: plugin.paletteCommands,
     }
   : plugin.snippets.length
     ? {
-        keys: ["Ctrl", "Shift", "S"],
+        keys: "Ctrl+Shift+S",
         title: "Snippets",
         items: plugin.snippets,
       }
@@ -65,14 +71,26 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
   </div>
 
   <div class="pt-body">
-    {lines.length > 0 && (
+    {examples.length > 0 && (
       <div class="pt-lines">
-        {lines.map((line) => (
-          <>
-            <span class="pt-in" set:html={inputHtml(line)} />
-            <span class="pt-note">{line.note && `# ${line.note}`}</span>
-            {line.output && <span class="pt-out">{line.output}</span>}
-          </>
+        {examples.map((example) => (
+          <div class="pt-example">
+            <div class="pt-line">
+              <span
+                class="pt-in"
+                set:html={inputHtml(example)}
+                data-mac-keys={example.keys && macKeys(example.keys)}
+              />
+              {example.does && <span class="pt-note"># {example.does}</span>}
+            </div>
+            {example.output.length > 0 && (
+              <pre
+                class="pt-out"
+                tabindex="0"
+                set:html={outputHtml(example.output)}
+              />
+            )}
+          </div>
         ))}
       </div>
     )}
@@ -80,11 +98,11 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
     {picker && (
       <div class="pt-picker">
         <div class="pt-picker-head">
-          <span class="pt-picker-keys">
-            {picker.keys.map((key) => (
-              <kbd>{key}</kbd>
-            ))}
-          </span>
+          <span
+            class="pt-picker-keys"
+            data-mac-keys={macKeys(picker.keys)}
+            set:html={kbdHtml(picker.keys)}
+          />
           <span class="pt-picker-title">{picker.title}</span>
         </div>
         <ul class="pt-picker-list">
@@ -148,14 +166,27 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
 }
 
 .pt-lines {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 2.5ch;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pt-example {
+  min-width: 0;
+}
+
+/* The prompt, then the comment beside it, wrapping below when long */
+.pt-line {
+  display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
+  gap: 0 2.5ch;
 }
 
 .pt-in {
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--ink-primary);
 }
 
@@ -167,10 +198,21 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
   color: var(--term-ghost);
 }
 
+/* Real output is up to 80 columns wide: it scrolls rather than wraps */
 .pt-out {
-  grid-column: 1 / -1;
-  margin-top: -4px;
-  color: var(--term-yellow);
+  margin: 2px 0 0;
+  font: inherit;
+  /* The font's own height, so box drawing (trees, tables) joins up */
+  line-height: 1.32;
+  white-space: pre;
+  color: var(--ink-primary);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.pt-out:focus-visible {
+  outline-offset: 2px;
 }
 
 /* A picker the way goatty draws one: the shortcut, then the list */
@@ -230,4 +272,14 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
   gap: 18px;
   font-size: 0.8125rem;
 }
+
+.is-compact .pt-out {
+  font-size: 0.75rem;
+}
 </style>
+
+<script>
+import { showMacKeys } from "@/scripts/platform";
+
+showMacKeys();
+</script>

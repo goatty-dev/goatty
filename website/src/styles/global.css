@@ -1,6 +1,8 @@
 /*
- * JetBrains Mono Nerd Font, subset to ASCII plus the prompt icons, so the
- * terminal demo can draw Starship's glyphs the way a real setup would.
+ * JetBrains Mono Nerd Font, subset at build time (scripts/subset-fonts.ts)
+ * to the glyphs the site uses: ASCII, the hero's prompt icons and whatever
+ * the plugin showcases print, like eza's file icons. So terminal samples
+ * draw Nerd Font glyphs the way a real setup would.
  * Licensed under the SIL OFL 1.1 (public/fonts/JetBrainsMono-OFL.txt).
  */
 @font-face {
@@ -37,6 +39,7 @@
   --term-cyan: #6cc7e0;
   --term-purple: #b99cff;
   --term-yellow: #f2c66d;
+  --term-blue: #7aa6ff;
   --term-ghost: #555560;
 
   --radius-pill: 999px;
@@ -226,6 +229,73 @@ ol {
 .t-caret {
   color: var(--term-green);
   font-weight: 700;
+}
+
+/*
+ * Plugin showcase output: the 16 ANSI colors (src/lib/showcase.ts) on the
+ * terminal palette above, so examples match the terminals around them.
+ */
+.ansi-c0 {
+  color: var(--term-ghost);
+}
+
+.ansi-c1,
+.ansi-c9 {
+  color: var(--term-red);
+}
+
+.ansi-c2,
+.ansi-c10 {
+  color: var(--term-green);
+}
+
+.ansi-c3,
+.ansi-c11 {
+  color: var(--term-yellow);
+}
+
+.ansi-c4,
+.ansi-c12 {
+  color: var(--term-blue);
+}
+
+.ansi-c5,
+.ansi-c13 {
+  color: var(--term-purple);
+}
+
+.ansi-c6,
+.ansi-c14 {
+  color: var(--term-cyan);
+}
+
+.ansi-c7 {
+  color: var(--ink-secondary);
+}
+
+.ansi-c8 {
+  color: var(--ink-muted);
+}
+
+.ansi-c15 {
+  color: var(--ink-primary);
+}
+
+.ansi-b {
+  font-weight: 700;
+}
+
+.ansi-dim {
+  opacity: 0.6;
+}
+
+.ansi-i {
+  font-style: italic;
+}
+
+.ansi-u {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 kbd {

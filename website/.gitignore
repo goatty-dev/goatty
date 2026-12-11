@@ -22,3 +22,6 @@ npm-debug.log*
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Font subsets, built from the glyphs in use (scripts/subset-fonts.ts)
+public/fonts/*.subset.woff2

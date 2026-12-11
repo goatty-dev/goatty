@@ -1,25 +1,109 @@
 name: Deploy to Cloudflare Workers
 
+# A release tag deploys that tag. The plugin gallery is built from
+# goatty-registry, so registry changes also redeploy the site, without a
+# website release: a daily check, or right away when the registry's publish
+# step sends a `registry-published` repository_dispatch. Those runs rebuild
+# the newest release tag, and only when the registry's index.json sequence is
+# newer than the one the live site was built from (its /plugins.json), so
+# quiet days skip the deploy.
+
 on:
   push:
     tags:
       - "v*"
+  schedule:
+    - cron: "23 5 * * *"
+  repository_dispatch:
+    types:
+      - registry-published
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# One deploy at a time, whatever started it.
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy
   cancel-in-progress: false
 
+env:
+  SITE_URL: ${{ vars.SITE_URL || 'https://goatty.leon-goett.workers.dev' }}
+  REGISTRY_INDEX: https://raw.githubusercontent.com/goatty-dev/goatty-registry/main/index.json
+
 jobs:
+  plan:
+    name: Decide what to deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      deploy: ${{ steps.plan.outputs.deploy }}
+      ref: ${{ steps.plan.outputs.ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare the registry with the live site
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          # The sequence the registry just published, when it says so.
+          PUBLISHED: ${{ github.event.client_payload.sequence }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == "push" || "$EVENT" == "workflow_dispatch" ]]; then
+            echo "Deploying $GITHUB_REF_NAME ($EVENT)."
+            echo "deploy=true" >>"$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          sequence() { curl -fsS --retry 3 --max-time 20 "$1" | jq -r '.sequence // empty'; }
+
+          registry="$(sequence "$REGISTRY_INDEX")"
+          # raw.githubusercontent.com caches for a few minutes: wait for the
+          # sequence the registry announced, so the build reads that index.
+          if [[ "$PUBLISHED" =~ ^[0-9]+$ ]]; then
+            for _ in $(seq 1 20); do
+              (( registry >= PUBLISHED )) && break
+              sleep 30
+              registry="$(sequence "$REGISTRY_INDEX")"
+            done
+          fi
+          deployed="$(sequence "$SITE_URL/plugins.json" || true)"
+          echo "Registry sequence: $registry. Live site built from: ${deployed:-unknown}."
+
+          if [[ -n "$deployed" ]] && (( registry <= deployed )); then
+            echo "The site already shows this registry; nothing to deploy."
+            echo "deploy=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Rebuild the released site, not whatever main holds.
+          tag="$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n 1)"
+          [[ -n "$tag" ]] || { echo "::error::No v* release tag to rebuild"; exit 1; }
+          # A release from before /plugins.json would redeploy every day.
+          if ! git cat-file -e "$tag:src/pages/plugins.json.ts" 2>/dev/null; then
+            echo "::notice::$tag has no /plugins.json yet; registry updates deploy from the next release on."
+            echo "deploy=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Rebuilding $tag with registry sequence $registry."
+          echo "deploy=true" >>"$GITHUB_OUTPUT"
+          echo "ref=$(git rev-parse "$tag^{commit}")" >>"$GITHUB_OUTPUT"
+
   check:
     name: Check & Build
+    needs: plan
+    if: needs.plan.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -43,12 +127,14 @@ jobs:
 
   deploy:
     name: Deploy Worker
-    needs: check
+    needs: [plan, check]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2

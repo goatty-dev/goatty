@@ -13,3 +13,19 @@ export function detectPlatform(): Platform {
   if (/linux|x11|cros/.test(ua)) return "linux";
   return "other";
 }
+
+/**
+ * On macOS, show goatty's own shortcuts with Cmd, like goatty does there:
+ * every `[data-mac-keys="Cmd+Shift+P"]` element's <kbd>s get those keys.
+ */
+export function showMacKeys(root: ParentNode = document): void {
+  if (detectPlatform() !== "mac") return;
+  for (const el of root.querySelectorAll<HTMLElement>("[data-mac-keys]")) {
+    const kbds = el.querySelectorAll("kbd");
+    const keys = (el.dataset.macKeys ?? "").split("+");
+    if (kbds.length !== keys.length) continue;
+    kbds.forEach((kbd, i) => {
+      kbd.textContent = keys[i];
+    });
+  }
+}

@@ -82,7 +82,10 @@ for file in \
   docs/index.html \
   docs/getting-started/index.html \
   plugins/index.html \
-  plugins/eza/index.html; do
+  plugins.json \
+  plugins/eza/index.html \
+  fonts/JetBrainsMonoNerdFont-Regular.subset.woff2 \
+  fonts/JetBrainsMonoNerdFont-Bold.subset.woff2; do
   [[ -f "$DIST/$file" ]] || fail "missing dist/$file"
   echo "ok: dist/$file"
 done
@@ -90,6 +93,12 @@ done
 grep -q "<html" "$DIST/index.html" || fail "dist/index.html is not an HTML document"
 grep -q "Sitemap:" "$DIST/robots.txt" || fail "dist/robots.txt has no Sitemap directive"
 grep -q "sitemap-0.xml" "$DIST/sitemap-index.xml" || fail "dist/sitemap-index.xml has no page sitemap"
+grep -Eq '"sequence": [0-9]+' "$DIST/plugins.json" || fail "dist/plugins.json has no registry sequence"
+# The plugin pages show showcase output from the registry: eza's `ll` listing,
+# its colors rendered as spans.
+grep -Eq '<pre class="pt-out[^>]*>.*<span class="ansi-c[0-9]+' "$DIST/plugins/eza/index.html" ||
+  fail "dist/plugins/eza/index.html has no rendered showcase output"
+echo "ok: plugins/eza shows its showcase output"
 
 echo "==> Serving dist/ with wrangler on port $PORT"
 CI=true WRANGLER_SEND_METRICS=false \
@@ -118,6 +127,7 @@ expect_status /llms.txt 200
 expect_status /og.png 200
 expect_status /plugins 200
 expect_status /plugins/eza 200
+expect_status /plugins.json 200
 expect_status /does-not-exist 404
 expect_redirect /install.sh https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.sh
 expect_redirect /install.ps1 https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.ps1
@@ -133,5 +143,7 @@ expect_body /llms.txt "# goatty"
 expect_body /does-not-exist "noindex"
 expect_body /plugins "goatty://plugins/eza"
 expect_body /plugins/eza "goattyd plugin install eza"
+expect_body /plugins/eza 'class="pt-out'
+expect_body /plugins.json '"sequence"'
 
 echo "==> Smoke test passed"

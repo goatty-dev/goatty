@@ -9,6 +9,8 @@ import {
   GROUPS,
   getPlugins,
   inlineCode,
+  keyParts,
+  macKeys,
   OS_LABEL,
   type Plugin,
   REGISTRY_REPO,
@@ -30,6 +32,7 @@ const searchText = (p: Plugin) =>
     ...p.keywords,
     ...p.aliases.map((a) => a.name),
     ...p.bins,
+    ...p.examples.map((e) => e.type ?? e.keys ?? ""),
   ]
     .join(" ")
     .toLowerCase();
@@ -161,8 +164,11 @@ const jsonLd = {
                       <span class="pg-trig" aria-hidden="true">
                         {triggers(p).map((t) =>
                           t.kind === "keys" ? (
-                            <span class="pg-keys">
-                              {t.text.split("+").map((key) => (
+                            <span
+                              class="pg-keys"
+                              data-mac-keys={macKeys(t.text)}
+                            >
+                              {keyParts(t.text).map((key) => (
                                 <kbd>{key}</kbd>
                               ))}
                             </span>
@@ -261,7 +267,7 @@ const jsonLd = {
 </BaseLayout>
 
 <script>
-import { detectPlatform } from "@/scripts/platform";
+import { detectPlatform, showMacKeys } from "@/scripts/platform";
 
 const root = document.querySelector<HTMLElement>("[data-gallery]");
 if (root) initGallery(root);
@@ -400,6 +406,8 @@ function initGallery(root: HTMLElement): void {
     link?.focus();
     if (wide.matches) select(next.dataset.row ?? "");
   });
+
+  showMacKeys(root);
 
   // Windows doesn't hand goatty:// links from the browser to goatty yet.
   if (detectPlatform() === "windows") {
