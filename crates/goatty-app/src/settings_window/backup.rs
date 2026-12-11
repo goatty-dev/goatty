@@ -1,6 +1,7 @@
-//! The Profile page: where the settings live (copy the path, open the
-//! folder), problems reading them, export/import, shell configuration
-//! generations (what each changed, names, file diffs), and resetting.
+//! The Backup & reset page: export/import (a profile), earlier versions of
+//! the shell settings (generations: what each changed, names, file diffs),
+//! where the settings live (copy the path, open the folder), and
+//! resetting. Problems reading the settings are on Troubleshooting.
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use gpui::{
 };
 
 use super::host::GenRow;
-use super::kit::{self, card, row, section};
+use super::kit::{self, row, section};
 use super::{Page, SettingsWindow};
 use crate::settings::AppSettings;
 use crate::toast::{self, Toast};
@@ -109,7 +110,7 @@ impl SettingsWindow {
                                 "Review & install",
                                 ButtonKind::Normal,
                                 ui,
-                                self.act(cx, move |v, cx| v.review_plugin_from(pid.clone(), Page::Profile, cx)),
+                                self.act(cx, move |v, cx| v.review_plugin_from(pid.clone(), Page::Backup, cx)),
                             ))
                     }
                     Some(a) => {
@@ -477,49 +478,19 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    pub(super) fn profile(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+    pub(super) fn backup(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let app = cx.global::<AppSettings>();
         let label = self.host_label();
-        let status = match self.problems_section(ui, cx) {
-            Some(problems) => problems,
-            None => card(ui)
-                .flex_row()
-                .items_center()
-                .gap(px(14.))
-                .p(px(16.))
-                .child(
-                    div()
-                        .size(px(36.))
-                        .rounded(px(radius::pill()))
-                        .bg(ui.success.opacity(0.14))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::CircleCheck.svg().size(px(18.)).text_color(ui.success)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).child("Every setting was read as written"))
-                        .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child("No problems in the settings files")),
-                )
-                .into_any_element(),
-        };
-
         let client_path = app.path.as_ref().map(|p| p.display().to_string());
         let client_dir = app.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
         let local = self.link.as_ref().is_some_and(|l| l.is_local());
         let host_path = if local { goatty_config::host_file().map(|p| p.display().to_string()) } else { None };
-        let mut files = section(ui, "Files");
+        let mut files = section(ui, "Where the files are");
         files = match client_path {
-            Some(p) => {
-                files.child(self.file_row(ui, "client-file", "Appearance, shortcuts, workspace and hosts", p, client_dir.clone(), cx))
+            Some(p) => files.child(self.file_row(ui, "client-file", "Appearance, keyboard, tabs and hosts", p, client_dir.clone(), cx)),
+            None => {
+                files.child(row(ui, "Appearance, keyboard, tabs and hosts").icon(Icon::FileText).desc("Not saved: no home directory found"))
             }
-            None => files.child(
-                row(ui, "Appearance, shortcuts, workspace and hosts").icon(Icon::FileText).desc("Not saved: no home directory found"),
-            ),
         };
         let remote_host_desc = if self.host_is_windows() {
             r"%APPDATA%\goatty\host.json on that host; goatty edits it through goattyd"
@@ -530,11 +501,8 @@ impl SettingsWindow {
             Some(p) => files.child(self.file_row(ui, "host-file", "Shell, prompt, history, aliases and plugins", p, None, cx)),
             None => files.child(row(ui, format!("Shell settings on {label}")).icon(Icon::FileText).desc(remote_host_desc)),
         };
-        if !app.env_overrides.is_empty() {
-            files = files.footer(format!("Overridden for this run by {}.", app.env_overrides.join(", ")));
-        }
 
-        let share = section(ui, "Share")
+        let share = section(ui, "Export and import")
             .desc("Both kinds of settings in one file, without paths that only fit this machine")
             .child(row(ui, "Export a profile").icon(Icon::Upload).control(button(
                 "export",
@@ -551,8 +519,8 @@ impl SettingsWindow {
             );
 
         let active = self.host.as_ref().and_then(|h| h.generation).map(|g| format!(" Generation {g} is active.")).unwrap_or_default();
-        let mut gens = section(ui, "Shell configuration history").desc(format!(
-            "Each applied change on {label} builds a checked generation; rolling back brings its settings back too.{active}"
+        let mut gens = section(ui, "Earlier versions of your shell settings").desc(format!(
+            "Each change applied on {label} is kept as a checked version (a generation); going back brings its settings back too.{active}"
         ));
         let total = self.generations.len();
         let shown: Vec<_> = self.generations.iter().rev().take(if self.gens_expanded { total } else { RECENT_GENERATIONS }).collect();
@@ -575,7 +543,7 @@ impl SettingsWindow {
                     .child(button_with(
                         ("rollback", n as usize),
                         Some(Icon::RotateCcw),
-                        "Roll back",
+                        "Go back to this version",
                         ButtonKind::Ghost,
                         ui,
                         self.act(cx, move |v, cx| v.rollback(n, cx)),
@@ -608,8 +576,10 @@ impl SettingsWindow {
 
         let confirming = self.confirm_reset;
         let reset = section(ui, "Reset").child(
-            row(ui, "Reset appearance, shortcuts and workspace")
-                .desc("Back to goatty's defaults on this computer. The current file is kept in backups/")
+            row(ui, "Reset this computer's settings")
+                .desc(
+                    "Appearance, keys, tabs, your hosts list and the rest back to goatty's defaults. The current file is kept in backups/",
+                )
                 .control(button(
                     "reset-client",
                     if confirming { "Reset everything?" } else { "Reset…" },
@@ -628,11 +598,10 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .gap(px(28.))
-            .child(status)
-            .child(files)
             .child(share)
             .children(self.imported_plugins_section(ui, cx))
             .child(gens)
+            .child(files)
             .child(reset)
             .into_any_element()
     }

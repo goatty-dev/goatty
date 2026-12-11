@@ -191,7 +191,7 @@ impl Render for CloseConfirm {
                     .flex()
                     .flex_col()
                     .child(div().text_color(ui.text).child("Don't ask again"))
-                    .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child("Turn it back on in Settings → Workspace")),
+                    .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child("Turn it back on in Settings → Tabs & panes")),
             );
         let mut actions =
             vec![self.stops.wrap(1, button("close-cancel", "Cancel", ButtonKind::Ghost, ui, self.done(cx, CloseChoice::Cancel)), ui, bar)];

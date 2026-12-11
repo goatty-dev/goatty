@@ -292,7 +292,7 @@ impl Render for PasteConfirm {
             .tone(tone)
             .icon(icon)
             .body(div().flex().flex_col().gap(px(14.)).children(risks).child(preview_box))
-            .note("Settings → Terminal decides when goatty asks")
+            .note("Settings → Mouse & clipboard decides when goatty asks")
             .actions(actions)
             .size(Size::Large)
             .card(ui)

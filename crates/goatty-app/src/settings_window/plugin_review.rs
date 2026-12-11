@@ -244,6 +244,11 @@ impl SettingsWindow {
         } else {
             format!("By {} · from {}, not from a registry", plan.publisher, plan.source)
         };
+        // Matches the "Applies to" picker (#534).
+        let reach = self.plugin_reach(cx).map(|r| match &plan.replaces {
+            Some(_) => format!("Updates {r}"),
+            None => format!("Installs {r}"),
+        });
         let version = match &plan.replaces {
             Some(old) if *old != plan.version => format!("{old} → {}", plan.version),
             _ => plan.version.clone(),
@@ -297,7 +302,19 @@ impl SettingsWindow {
                                         )
                                     }),
                             )
-                            .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(source))),
+                            .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(source)))
+                            .when_some(reach, |d, r| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .text_size(px(text::SMALL))
+                                        .text_color(ui.muted)
+                                        .child(Icon::Server.svg().size(px(12.)).text_color(ui.muted))
+                                        .child(SharedString::from(r)),
+                                )
+                            }),
                     ),
             )
             .when(!plan.summary.trim().is_empty(), |d| {

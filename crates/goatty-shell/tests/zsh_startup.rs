@@ -1106,7 +1106,7 @@ fn icat_is_goattyds_unless_the_name_is_yours() {
     assert_eq!(what(&sb), sb.home.join("sysbin/icat").to_string_lossy(), "an installed icat stays");
 }
 
-/// The PATH page's marks: each folder is attributed to the startup step
+/// The Environment page's marks: each folder is attributed to the startup step
 /// that added it.
 #[test]
 fn path_marks_tell_where_folders_came_from() {
@@ -1236,7 +1236,7 @@ fn imported_setup_applies_in_the_managed_shell() {
     let import = status.iter().find(|f| f.name == "import").map(|f| f.state.clone());
     assert_eq!(import, Some(goatty_shell::doctor::State::Ok("~/.zprofile, ~/.zshrc".into())), "{status:?}");
 
-    // PATH page: imported folders are attributed to the .zshrc.
+    // Environment page: imported folders are attributed to the .zshrc.
     let marks = stdout(&sb.run(&launch, goatty_shell::path_report::COMMAND));
     let steps = goatty_shell::path_report::parse_marks(&marks).unwrap();
     let found = goatty_shell::path_report::attribute(&steps);

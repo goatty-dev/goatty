@@ -21,7 +21,7 @@
 //!      reconnects never re-ask.
 //! * **Causal conflicts** (#382): genuine concurrent edits to the same key
 //!   preserve each host's active value and surface one non-blocking toast
-//!   linking to the flat conflict list in Settings → Hosts.
+//!   linking to the flat conflict list in Settings → Sync.
 //!
 //! Older daemons keep the push sync (`shell_sync`). Edits made in the
 //! settings window go through [`publish`].
@@ -74,7 +74,7 @@ impl AvailableShared {
     }
 }
 
-/// What inline direction prompt Settings → Hosts should show before turning
+/// What inline direction prompt Settings → Sync should show before turning
 /// sync on for a host (#382).
 #[derive(Debug, Clone)]
 pub enum DirectionChoice {
@@ -287,6 +287,20 @@ impl Shared {
         } else {
             Standing::Offline
         }
+    }
+
+    /// Whether goatty can reach `id` now (this computer always).
+    pub fn online(&self, id: &str) -> bool {
+        self.me.as_deref() == Some(id) || self.hosts.get(id).and_then(|k| k.link.as_ref()).is_some_and(HostLink::is_connected)
+    }
+
+    /// The hosts that follow this computer's shared config (empty when this
+    /// computer doesn't), as [`listed`](Self::listed) orders them.
+    pub fn members(&self) -> Vec<String> {
+        if !self.is_local_member() {
+            return Vec::new();
+        }
+        self.listed().into_iter().filter(|id| self.member(id) == Some(true)).collect()
     }
 
     /// Every host to list: this computer first, then the others by name.
@@ -1275,7 +1289,7 @@ pub fn start_sync_between(remote_host_id: String, use_remote: bool, cx: &mut App
                         // Only `This computer` committed: say so, so the user knows to retry `label`.
                         let partial = |why: String| {
                             Toast::warning(format!("Only This computer joined the shared config; {label} didn't"))
-                                .body(format!("{why}\nRetry from Settings → Hosts once {label} is reachable."))
+                                .body(format!("{why}\nRetry from Settings → Sync once {label} is reachable."))
                         };
                         let t = match &r {
                             Err(e) => failed(format!("{e:#}")),
@@ -1318,7 +1332,7 @@ pub fn start_sync_between(remote_host_id: String, use_remote: bool, cx: &mut App
     .detach();
 }
 
-/// Explicitly opt `This computer` into a new shared config (from Settings → Hosts).
+/// Explicitly opt `This computer` into a new shared config (from Settings → Sync).
 pub fn enable_local_shared(cx: &mut App) {
     let local_link = state(cx).and_then(|s| s.me.as_ref().and_then(|me| s.hosts.get(me)).and_then(|k| k.link.clone()));
     let id = toast::show(cx, Toast::loading("Starting shared shell config…").key("shared.local"));
@@ -1422,7 +1436,7 @@ pub fn join(link: HostLink, status: &Status, keep: bool, cx: &mut App) {
     .detach();
 }
 
-/// Join a connected host by its device id (used from Settings → Hosts inline choice).
+/// Join a connected host by its device id (used from Settings → Sync inline choice).
 pub fn join_by_id(host_id: String, keep: bool, cx: &mut App) {
     let Some(s) = state(cx) else { return };
     if let Some(known) = s.hosts.get(&host_id)
@@ -1543,7 +1557,7 @@ fn ask_join_remote(link: HostLink, status: Status, o: Arc<Outcome>, cx: &mut App
 }
 
 /// Synced client connects to a remote host that already follows ANOTHER untrusted
-/// shared config: offer to trust & merge (conflicts surface cleanly in Hosts) or
+/// shared config: offer to trust & merge (conflicts surface cleanly in Sync) or
 /// keep separate.
 fn ask_merge_foreign_group(link: HostLink, status: Status, avail: AvailableShared, cx: &mut App) {
     let label = remote_label(&link);
@@ -1567,7 +1581,7 @@ fn ask_merge_foreign_group(link: HostLink, status: Status, avail: AvailableShare
 }
 
 /// Trust `signers` of a foreign shared group and join `link`'s host into our
-/// merged group (any differing keys surface as causal conflicts in Settings → Hosts).
+/// merged group (any differing keys surface as causal conflicts in Settings → Sync).
 pub fn trust_and_join_group(link: HostLink, status: &Status, signers: Vec<String>, cx: &mut App) {
     let (host, label) = (status.host.clone(), remote_label(&link));
     clear_declined(&host, &signers, cx);
@@ -1621,9 +1635,9 @@ pub fn trust_and_join_group(link: HostLink, status: &Status, signers: Vec<String
     .detach();
 }
 
-// ---- Settings → Hosts inline direction inspection --------------------------------------
+// ---- Settings → Sync inline direction inspection --------------------------------------
 
-/// Inspect whether turning sync ON for `host_id` from Settings → Hosts needs
+/// Inspect whether turning sync ON for `host_id` from Settings → Sync needs
 /// a direction choice (because both sides differ) or can proceed immediately (#382).
 ///
 /// Only decides; it never applies anything. On `Immediate` the caller starts
@@ -1715,7 +1729,7 @@ pub fn sync_host_now(host_id: String, cx: &mut App) {
 }
 
 /// Trust and merge the foreign shared config `host_id` follows into this
-/// computer's group (Settings → Hosts, when this computer already syncs).
+/// computer's group (Settings → Sync, when this computer already syncs).
 pub fn merge_foreign_by_id(host_id: String, cx: &mut App) {
     let Some(s) = state(cx) else { return };
     let Some(known) = s.hosts.get(&host_id) else { return };
@@ -1865,7 +1879,7 @@ fn prompt_conflicts(o: &Outcome, cx: &mut App) {
             .body(body)
             .key("shared.conflicts")
             .sticky()
-            .action("Review", |_, cx| settings_window::open_at(cx, Some(Page::Hosts))),
+            .action("Review", |_, cx| settings_window::open_at(cx, Some(Page::Sync))),
     );
 }
 
@@ -2091,11 +2105,11 @@ pub fn sync_now(cx: &mut App) {
                     let avail = state(cx).map(|s| s.available_shared().len()).unwrap_or(0);
                     if avail > 0 {
                         Toast::info("Shared shell config available")
-                            .body("Review and adopt it under Settings → Hosts.")
-                            .action("Open Hosts", |_, cx| settings_window::open_at(cx, Some(Page::Hosts)))
+                            .body("Review and adopt it under Settings → Sync.")
+                            .action("Open Sync", |_, cx| settings_window::open_at(cx, Some(Page::Sync)))
                     } else {
                         Toast::info("Shell config sync isn't enabled on this computer")
-                            .body("Turn it on for any host under Settings → Hosts.")
+                            .body("Turn it on for any host under Settings → Sync.")
                     }
                 } else {
                     Toast::success(format!("Shell config synced with {reached} host(s)")).body(if pushed == 0 {

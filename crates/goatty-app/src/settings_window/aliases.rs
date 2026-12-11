@@ -22,6 +22,7 @@
 use std::collections::HashSet;
 
 use goatty_config::{HostSettings, UserAlias, alias_name_problem, suffix_name_problem};
+use goatty_plugin::snippets::Expansion;
 use goatty_shell::aliases::{self, Group, Kind, PluginAliases, Row, Source};
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement, SharedString, Styled, Subscription,
@@ -29,6 +30,7 @@ use gpui::{
 };
 
 use super::kit::{self, card, chip, divider, field, modal, search_field, section};
+use super::works_as::{self, WorksAs};
 use super::{Page, SettingsWindow};
 use crate::ui::controls::{ButtonKind, Tone, badge, banner, button, button_with, icon_button, toggle};
 use crate::ui::focus::{self, Ring, Scroller};
@@ -70,6 +72,9 @@ pub struct AliasesPage {
     form: Option<(Kind, Option<String>)>,
     /// Why the last Save didn't go through.
     form_error: Option<String>,
+    /// The form came from the expansion dialog ("Works as"): saving moves
+    /// this expansion (by id) into the aliases.
+    moving: Option<String>,
     scope: Scope,
     /// Groups the user folded or unfolded ([`group_key`]): user groups
     /// start open, plugin groups folded.
@@ -113,6 +118,7 @@ impl AliasesPage {
             inputs,
             form: None,
             form_error: None,
+            moving: None,
             scope: Scope::All,
             toggled: HashSet::new(),
             import_picks: None,
@@ -274,6 +280,7 @@ impl SettingsWindow {
         window.focus(&first.focus_handle(cx), cx);
         self.aliases.form = Some((kind, editing));
         self.aliases.form_error = None;
+        self.aliases.moving = None;
         cx.notify();
     }
 
@@ -282,6 +289,7 @@ impl SettingsWindow {
     pub(super) fn close_alias_form(&mut self, to_opener: bool, cx: &mut Context<'_, Self>) {
         self.aliases.form = None;
         self.aliases.form_error = None;
+        self.aliases.moving = None;
         let opener = self.aliases.opener.take().filter(|_| to_opener);
         self.aliases.restore = Some(opener.unwrap_or_else(|| self.focus.clone()));
         cx.notify();
@@ -314,8 +322,15 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
-        let enabled = editing.as_ref().and_then(|e| kind.user(h).get(e)).is_none_or(|a| a.enabled);
+        let moving = self.aliases.moving.clone();
+        let enabled = match &moving {
+            Some(id) => goatty_shell::expansions::user_expansions(h).into_iter().find(|(i, _, _)| i == id).is_none_or(|(_, _, on)| on),
+            None => editing.as_ref().and_then(|e| kind.user(h).get(e)).is_none_or(|a| a.enabled),
+        };
         self.edit_host(cx, move |h| {
+            if let Some(id) = &moving {
+                h.expansions.remove(id);
+            }
             let map = kind.user_mut(h);
             if let Some(old) = &editing {
                 map.remove(old);
@@ -323,6 +338,50 @@ impl SettingsWindow {
             map.insert(name, UserAlias { command, group, description, enabled });
         });
         self.close_alias_form(false, cx);
+    }
+
+    /// "Works as: Expansion" in the dialog: the same name, command, group
+    /// and description in the expansion dialog. Saving there moves the
+    /// alias being edited; one that came from an expansion edits that again.
+    pub(super) fn alias_form_to_expansion(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some((Kind::Name, editing)) = self.aliases.form.clone() else { return };
+        let i = &self.aliases.inputs;
+        let text = |e: &Entity<TextInput>| e.read(cx).text().trim().to_owned();
+        let (name, command, group, description) = (text(&i.name), text(&i.command), text(&i.group), text(&i.description));
+        let moving = self.aliases.moving.clone();
+        let opener = self.aliases.opener.take();
+        self.aliases.form = None;
+        self.aliases.form_error = None;
+        self.aliases.moving = None;
+        // Back to the expansion it came from: keep what the alias dialog doesn't show.
+        let base = moving.as_ref().and_then(|id| {
+            let h = self.host_value()?;
+            goatty_shell::expansions::user_expansions(h).into_iter().find(|(i, _, _)| i == id).and_then(|(_, e, _)| e.ok())
+        });
+        let a = UserAlias { command, group, description, enabled: true };
+        let e = match base {
+            Some(b) => Expansion { say: name, to: works_as::escape(&a.command), group: a.group, description: a.description, ..b },
+            None => works_as::expansion_of(&name, &a),
+        };
+        self.open_expansion_form_moving(moving, editing, e, opener, window, cx);
+    }
+
+    /// Open the alias dialog from the expansion dialog's "Works as":
+    /// `editing` an alias it came from, else a new one that replaces
+    /// expansion `moving` when saved. Focus goes back to `opener` on Cancel.
+    pub(super) fn open_alias_form_moving(
+        &mut self,
+        editing: Option<String>,
+        moving: Option<String>,
+        fields: [&str; 4],
+        opener: Option<gpui::FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let moving = if editing.is_some() { None } else { moving };
+        self.open_alias_form(Kind::Name, editing, fields, window, cx);
+        self.aliases.moving = moving;
+        self.aliases.opener = opener;
     }
 
     fn delete_alias(&mut self, kind: Kind, name: String, cx: &mut Context<'_, Self>) {
@@ -358,7 +417,7 @@ impl SettingsWindow {
         let windows = self.host_is_windows();
         let shell_name = crate::shell_path::managed_shell_name(windows);
         let (notes, h) = self.host_status(ui);
-        let mut page = div().flex().flex_col().gap(px(20.)).children(notes);
+        let mut page = div().flex().flex_col().gap(px(20.)).children(notes).children(self.commands_intro(ui, Page::Aliases, cx));
         let Some(h) = h else { return page.into_any_element() };
         if !crate::shell_path::managed_shell(&h, windows) {
             page = page.child(banner(
@@ -763,9 +822,9 @@ impl SettingsWindow {
             .pb(px(20.))
             .child(kit::empty(
                 ui,
-                Icon::Link2,
+                Icon::Tag,
                 "No aliases of your own yet",
-                "An alias is a short name for a longer command. Start with one of these:",
+                "Type gst and Enter to run git status. Want to see the command before it runs? Make it an expansion. Or start with one of these:",
             ))
             .child(chips.px(px(20.)))
             .into_any_element()
@@ -894,6 +953,16 @@ impl SettingsWindow {
                             v.open_alias_form(kind, Some(edit_name.clone()), fields, window, cx);
                         }),
                     ))
+                    .when(kind == Kind::Name, |d| {
+                        let (name, header) = (name.clone(), header_id.clone());
+                        d.child(icon_button(
+                            id("works-as"),
+                            Icon::Replace,
+                            format!("Turn {shown} into an expansion"),
+                            ui,
+                            self.act_window(cx, move |v, window, cx| v.turn_alias_into_expansion(name.clone(), header.clone(), window, cx)),
+                        ))
+                    })
                     .child(icon_button(
                         id("delete"),
                         Icon::Trash,
@@ -984,7 +1053,9 @@ impl SettingsWindow {
             name = name.trim_start_matches('*').trim_start_matches('.').to_owned();
         }
         let command = i.command.read(cx).text().trim().to_owned();
+        let moving = self.aliases.moving.is_some();
         let title = match (&editing, kind) {
+            (None, Kind::Name) if moving => "Turn into an alias".to_owned(),
             (Some(n), _) => format!("Edit {}", kind.display(n)),
             (None, Kind::Name) => "New alias".to_owned(),
             (None, Kind::Suffix) => "New suffix alias".to_owned(),
@@ -1057,6 +1128,7 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .gap(px(16.))
+            .when(kind == Kind::Name, |d| d.child(self.works_as_field(ui, WorksAs::Alias, cx)))
             .child(
                 div()
                     .flex()
@@ -1109,6 +1181,7 @@ impl SettingsWindow {
                 "alias-save",
                 match (&editing, kind) {
                     (Some(_), _) => "Save",
+                    (None, _) if moving => "Save",
                     (None, Kind::Name) => "Add alias",
                     (None, Kind::Suffix) => "Add suffix alias",
                 },

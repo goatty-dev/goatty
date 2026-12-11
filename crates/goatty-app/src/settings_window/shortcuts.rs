@@ -1,6 +1,8 @@
-//! The Shortcuts page: every bindable action in a table, grouped or
-//! sorted, searchable by name or by keys (typed or pressed), with filters
-//! for changed and unbound actions.
+//! The shortcut table on the Keyboard page: every bindable action,
+//! grouped or sorted, searchable by name or by keys (typed or pressed),
+//! with filters for changed and unbound actions. Custom commands show
+//! here with their keys; the add/edit dialog (#242) and its form live
+//! here too, opened from the Custom commands page (`commands.rs`).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -12,8 +14,8 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 
-use super::SettingsWindow;
 use super::kit::{self, card, chip, divider, field, modal, opt, search_field};
+use super::{Page, SettingsWindow};
 use crate::command_palette::registry::{CommandRegistry, Source};
 use crate::custom_commands::{command_detail, format_key_steps, parse_key_steps, pretty_step};
 use crate::plugin_commands;
@@ -464,7 +466,7 @@ impl SettingsWindow {
     }
 
     /// Open the add/edit custom command dialog (`editing = None` creates a new one).
-    fn open_custom_command_form(&mut self, editing: Option<String>, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_custom_command_form(&mut self, editing: Option<String>, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.recording = None;
         self.shortcuts.listening = false;
         let app = &cx.global::<AppSettings>().file.value;
@@ -606,7 +608,7 @@ impl SettingsWindow {
         self.close_custom_command_form(false, cx);
     }
 
-    fn delete_custom_command(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+    pub(super) fn delete_custom_command(&mut self, id: &str, cx: &mut Context<'_, Self>) {
         if self.shortcuts.custom_form.as_ref().is_some_and(|f| f.editing.as_deref() == Some(id)) {
             self.close_custom_command_form(false, cx);
         }
@@ -824,38 +826,20 @@ impl SettingsWindow {
             .flex()
             .justify_end()
             .gap(px(2.))
-            .when_some(line.custom_id.clone(), |d, cid| {
-                let (row_elem, page_focus, del_action, this) = (row_elem.clone(), page_focus.clone(), name.clone(), this.clone());
-                let edit_id = cid.clone();
-                let del_id = cid.clone();
-                let del_btn_id = SharedString::from(format!("sc-del-{name}"));
-                let del_focus: gpui::ElementId = del_btn_id.clone().into();
-                d.child(
-                    icon_button(
-                        SharedString::from(format!("sc-edit-{name}")),
-                        Icon::Pencil,
-                        format!("Edit {}", line.label),
-                        ui,
-                        self.act_window(cx, move |v, window, cx| v.open_custom_command_form(Some(edit_id.clone()), window, cx)),
-                    )
-                    .opacity(0.)
-                    .group_hover(group_id.clone(), |s| s.opacity(1.))
-                    .in_focus(|s| s.opacity(1.)),
-                )
-                .child(
-                    icon_button(del_btn_id, Icon::Trash, format!("Delete {}", line.label), ui, move |window, cx| {
-                        if focus::is_focused(&del_focus, window) {
-                            let target = this
-                                .update(cx, |v, cx| v.shortcut_focus_target(&del_action, ShortcutEdit::DeleteCustom, cx))
-                                .unwrap_or_else(|_| row_elem.clone());
-                            focus::hand_over(&page_focus, focus::Handover::Control(target), window, cx);
-                        }
-                        let _ = this.update(cx, |v, cx| v.delete_custom_command(&del_id, cx));
-                    })
-                    .opacity(0.)
-                    .group_hover(group_id.clone(), |s| s.opacity(1.))
-                    .in_focus(|s| s.opacity(1.)),
-                )
+            // Custom commands are added, edited and deleted on their own
+            // page; the table only sets their keys.
+            .when(is_custom, |d| {
+                let label = label_text.clone();
+                d.child(icon_button(
+                    SharedString::from(format!("sc-commands-{name}")),
+                    Icon::ArrowRight,
+                    format!("Edit {} on Custom commands", line.label),
+                    ui,
+                    self.act(cx, move |v, cx| {
+                        v.go(Page::Commands, cx);
+                        v.highlight = Some((label.clone(), std::time::Instant::now()));
+                    }),
+                ))
             })
             .when(line.changed && !is_custom, |d| {
                 let (row_elem, page_focus, reset_name, this) = (row_elem.clone(), page_focus.clone(), name.clone(), this.clone());
@@ -1085,7 +1069,9 @@ impl SettingsWindow {
             .child(div().w(px(96.)))
     }
 
-    pub(super) fn shortcuts_page(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+    /// The shortcut table with its search, filters and Reset all (the
+    /// Keyboard page's main part).
+    pub(super) fn shortcut_table(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let app = cx.global::<AppSettings>();
         let all = lines_with_commands(&app.file.value.keybindings, &app.file.value.commands, cx.try_global::<CommandRegistry>());
         let st = &self.shortcuts;
@@ -1109,15 +1095,6 @@ impl SettingsWindow {
         .size(px(38.))
         .bg(ui.field)
         .when(st.listening, |d| d.bg(ui.accent).hover(|s| s.bg(ui.accent)));
-        let add_cmd = button_with(
-            "sc-add-custom",
-            Some(Icon::Plus),
-            "Add command",
-            ButtonKind::Primary,
-            ui,
-            self.act_window(cx, |v, window, cx| v.open_custom_command_form(None, window, cx)),
-        )
-        .h(px(38.));
         let set_filter = |f: Filter| {
             self.act(cx, move |v, cx| {
                 v.shortcuts.filter = f;
@@ -1153,8 +1130,7 @@ impl SettingsWindow {
                     } else {
                         search_field(ui, "sc-search", &st.query, window, cx).into_any_element()
                     }))
-                    .child(listen)
-                    .child(kit::focus_target(ui, "Custom commands", div().child(add_cmd))),
+                    .child(listen),
             )
             .child(
                 div()
@@ -1257,12 +1233,8 @@ impl SettingsWindow {
         if !app.key_errors.is_empty() {
             page = page.child(banner(ui, Tone::Warning, "Some shortcuts don't work", app.key_errors.clone()));
         }
-        let command_issues: Vec<String> = app.issues().into_iter().filter(|i| i.concerns("commands")).map(|i| i.to_string()).collect();
-        if !command_issues.is_empty() {
-            page = page.child(banner(ui, Tone::Warning, "Some custom commands couldn't be used", command_issues));
-        }
         page.child(table)
-            .child(kit::hint(ui, "Shortcuts work in terminal panes; keys no action uses go to the shell. Custom commands live in settings.json and run on whichever host the active tab is connected to.").px(px(4.)))
+            .child(kit::hint(ui, "Shortcuts work in terminal panes; keys no action uses go to the shell. Add and edit your own commands on Custom commands; their keys are set here.").px(px(4.)))
             .into_any_element()
     }
 
@@ -1511,7 +1483,6 @@ enum ShortcutEdit<'a> {
     Remove(&'a str),
     Reset,
     ClearPlacement,
-    DeleteCustom,
 }
 
 fn row_elem_id(name: &str) -> gpui::ElementId {
@@ -1597,12 +1568,6 @@ fn focus_target_after_edit(
         }
         ShortcutEdit::ClearPlacement => {
             after_cmds.open_in.remove(action);
-        }
-        ShortcutEdit::DeleteCustom => {
-            if let Some(id) = keys::parse_custom_action(action) {
-                after_cmds.custom.remove(id);
-            }
-            keys::reset_action(&mut after_keys, action);
         }
     }
     let post_all = lines_with_commands(&after_keys, &after_cmds, registry);

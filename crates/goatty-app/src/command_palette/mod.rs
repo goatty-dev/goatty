@@ -2104,8 +2104,8 @@ mod tests {
         assert_eq!(top("open settings"), "Settings: Open settings");
         assert_eq!(top("sett"), "Settings: Open settings");
         assert_eq!(top("settings shell"), "Settings: Shell");
-        assert_eq!(top("shortcuts"), "Settings: Keyboard shortcuts");
-        assert_eq!(top("keybind"), "Settings: Keyboard shortcuts");
+        assert_eq!(top("shortcuts"), "Settings: Keyboard: shortcuts and how keys behave");
+        assert_eq!(top("keybind"), "Settings: Keyboard: shortcuts and how keys behave");
         assert_eq!(top("reload"), "Shell: Reload running shells");
         assert_eq!(top("rel sh"), "Shell: Reload running shells");
         assert_eq!(top("zoom in"), "View: Bigger text");

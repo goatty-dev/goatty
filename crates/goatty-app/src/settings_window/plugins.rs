@@ -547,7 +547,21 @@ pub(super) fn size(bytes: u64) -> String {
     if bytes < 1_000_000 { format!("{} kB", bytes.div_ceil(1000)) } else { format!("{:.1} MB", bytes as f64 / 1e6) }
 }
 
+/// The label the Built in section is scrolled to and highlighted by.
+pub(super) const BUILTIN_SECTION: &str = "Built in";
+
 impl SettingsWindow {
+    /// Open Plugins at its Built in section (Shell's "Built-in plugins" row).
+    pub(super) fn show_builtin_plugins(&mut self, cx: &mut Context<'_, Self>) {
+        self.go(Page::Plugins, cx);
+        self.plugins.tab = Tab::Installed;
+        if let Some(f) = &self.plugins.filter {
+            f.update(cx, |i, cx| i.set_text("", cx));
+        }
+        self.highlight = Some((BUILTIN_SECTION.into(), std::time::Instant::now()));
+        cx.notify();
+    }
+
     // ---- Host calls ---------------------------------------------------------
 
     fn plugin_call<T: Send + 'static>(
@@ -1649,21 +1663,25 @@ impl SettingsWindow {
                     page = page.child(s.children(installed.into_iter().map(|i| self.plugin_row(ui, i, cx))));
                 }
                 if !builtin.is_empty() {
-                    page = page.child(
-                        section(ui, "Built in")
-                            .desc("Come with goatty: switch them off instead of uninstalling")
-                            .children(builtin.into_iter().map(|i| self.plugin_row(ui, i, cx))),
-                    );
+                    page = page.child(kit::focus_target(
+                        ui,
+                        BUILTIN_SECTION,
+                        div().child(
+                            section(ui, BUILTIN_SECTION)
+                                .desc("Come with goatty: switch them off instead of uninstalling")
+                                .children(builtin.into_iter().map(|i| self.plugin_row(ui, i, cx))),
+                        ),
+                    ));
                 }
                 if query.is_empty() {
+                    // The switch is on Notifications (a setting for this computer).
                     let on = cx.global::<AppSettings>().file.value.plugins.notify_updates;
                     page = page.child(
                         section(ui, "Notifications").child(
-                            row(ui, "Tell me about plugin updates")
-                                .desc("Checks the active tab's host every few hours; nothing installs without a click")
-                                .control(toggle("plugins-notify-updates", on, ui, |_, cx| {
-                                    AppSettings::update(cx, |s| s.plugins.notify_updates = !s.plugins.notify_updates);
-                                })),
+                            row(ui, "Update notifications")
+                                .icon(Icon::Bell)
+                                .desc(if on { "On: goatty tells you when there's a new version" } else { "Off" })
+                                .on_click("plugins-notify-updates", self.listener_go(cx, Page::Notifications)),
                         ),
                     );
                 }
@@ -2187,6 +2205,9 @@ impl SettingsWindow {
         if let Some(l) = &inst.manifest.license {
             by.push_str(&format!(" · {l}"));
         }
+        if let Some(reach) = self.plugin_reach(cx) {
+            by.push_str(&format!(" · Changes apply {reach}"));
+        }
 
         let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
         let active_state = self.plugins.update_state(&id);
@@ -2629,9 +2650,9 @@ mod tests {
     #[test]
     fn stale_review_completion_does_not_overwrite_newer_review_or_navigation() {
         let mut page = PluginsPage::default();
-        let req_a = page.begin_review(Some(Page::Profile));
+        let req_a = page.begin_review(Some(Page::Backup));
         page.clear_review();
-        let req_b = page.begin_review(Some(Page::Profile));
+        let req_b = page.begin_review(Some(Page::Backup));
 
         // Stale failure or completion for A must be ignored and keep B's plan_return.
         assert_eq!(page.fail_review(req_a), None);
@@ -2642,15 +2663,15 @@ mod tests {
         assert!(page.accept_review_plan(req_b, test_plan("b")));
         assert_eq!(page.plan.as_ref().map(|p| p.id.as_str()), Some("b"));
         assert_eq!(page.take_plan_return(req_a), None);
-        assert_eq!(page.take_plan_return(req_b), Some(Page::Profile));
+        assert_eq!(page.take_plan_return(req_b), Some(Page::Backup));
     }
 
     #[test]
     fn dismiss_plan_clears_plan_and_returns_origin_page() {
         let mut page = PluginsPage::default();
-        let req = page.begin_review(Some(Page::Profile));
+        let req = page.begin_review(Some(Page::Backup));
         assert!(page.accept_review_plan(req, test_plan("greet")));
-        assert_eq!(page.dismiss_plan(), Some(Some(Page::Profile)));
+        assert_eq!(page.dismiss_plan(), Some(Some(Page::Backup)));
         assert!(page.plan.is_none());
         assert_eq!(page.take_plan_return(req), None);
     }
@@ -2683,11 +2704,11 @@ mod tests {
     fn a_browse_install_review_leaves_the_update_queue_alone() {
         let mut page = PluginsPage::default();
         page.queue_reviews(vec![test_plan("upd")]);
-        let req = page.begin_review(Some(Page::Profile));
+        let req = page.begin_review(Some(Page::Backup));
         assert!(page.accept_review_plan(req, test_plan("new")));
         assert_eq!(page.review_position(), None);
         // Cancel goes back where it came from, not into the queued update.
-        assert_eq!(page.dismiss_plan(), Some(Some(Page::Profile)));
+        assert_eq!(page.dismiss_plan(), Some(Some(Page::Backup)));
         assert!(page.plan.is_none());
         assert_eq!(page.review_queue.len(), 1);
         // Leaving a Browse review doesn't queue it either.

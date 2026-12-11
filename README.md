@@ -143,7 +143,7 @@ The distribution packages above install into `/usr` instead, with a launcher, an
 
 One `goatty.app` runs on Apple silicon and Intel Macs. Use the one-line installer above, which also links `goatty` and `goattyd` into `~/.local/bin`, or open `goatty-<version>-universal-macos.dmg` from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) and drag goatty to Applications.
 
-On a Mac the shortcuts use <kbd>Cmd</kbd> (<kbd>Cmd</kbd>+<kbd>C</kbd>, <kbd>Cmd</kbd>+<kbd>V</kbd>, <kbd>Cmd</kbd>+<kbd>T</kbd>, <kbd>Cmd</kbd>+<kbd>,</kbd> …), so <kbd>Ctrl</kbd> and <kbd>Option</kbd> keep reaching the terminal. <kbd>Option</kbd> types characters unless you turn on *Settings → Terminal → Use Option as Meta*. Building it yourself: [docs/macos.md](docs/macos.md).
+On a Mac the shortcuts use <kbd>Cmd</kbd> (<kbd>Cmd</kbd>+<kbd>C</kbd>, <kbd>Cmd</kbd>+<kbd>V</kbd>, <kbd>Cmd</kbd>+<kbd>T</kbd>, <kbd>Cmd</kbd>+<kbd>,</kbd> …), so <kbd>Ctrl</kbd> and <kbd>Option</kbd> keep reaching the terminal. <kbd>Option</kbd> types characters unless you turn on *Settings → Keyboard → Use Option as Meta*. Building it yourself: [docs/macos.md](docs/macos.md).
 
 </details>
 
@@ -306,7 +306,7 @@ Claude Code, Codex, OpenCode and Antigravity report their state to goatty withou
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | Switch workspace |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous workspace |
 
-Change any of them in *Settings → Shortcuts*.
+Change any of them in *Settings → Keyboard*.
 
 </details>
 

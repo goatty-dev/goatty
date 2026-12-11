@@ -1,7 +1,7 @@
 //! User-defined custom commands from `settings.json` (`commands.custom`, #242).
 //!
 //! Custom commands live in client settings alongside `keybindings`, appear in
-//! the Command Palette and Settings → Shortcuts, and work on whichever host
+//! the Command Palette and Settings → Custom commands, and work on whichever host
 //! the active tab is connected to (local or remote `goattyd`, or `--local`):
 //!
 //! * **Run a program/command**: in a split (`split_right`, `split_down`,
@@ -66,7 +66,7 @@ fn build_command(id: &str, cmd: &UserCommand) -> Command {
     out
 }
 
-/// Short muted description for the palette and Settings → Shortcuts.
+/// Short muted description for the palette and Settings → Custom commands.
 pub fn command_detail(cmd: &UserCommand) -> String {
     let mut parts = Vec::new();
     if cmd.is_send_keys() {

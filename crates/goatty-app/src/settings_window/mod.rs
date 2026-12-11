@@ -1,6 +1,6 @@
 //! The settings window: every setting in the GUI (Stage 4).
 //!
-//! Client settings (appearance, shortcuts, workspace) apply live and are
+//! Client settings (appearance, keyboard, tabs…) apply live and are
 //! saved right away. Host settings (shell, prompt, history) belong to the
 //! connected goattyd's host: edits are staged as a draft, can be previewed
 //! as a diff of the generated shell configuration, and are applied as a new
@@ -16,20 +16,22 @@ mod about;
 mod agent_hooks;
 mod aliases;
 mod appearance;
+mod backup;
 mod chrome;
-mod diagnostics;
-mod dotfiles;
+mod commands;
+mod environment;
 mod everywhere;
 mod expansions;
 mod host;
 mod hosts;
+mod keyboard;
 pub(crate) mod kit;
+mod mouse;
 mod network;
-mod path;
+mod notifications;
 mod plugin_review;
 mod plugins;
 mod problems;
-mod profile;
 mod prompt;
 mod scope;
 mod search;
@@ -37,24 +39,27 @@ mod shell;
 mod shortcuts;
 mod showcase;
 pub mod snippets;
-mod terminal;
+mod sync;
+mod tabs;
+mod troubleshooting;
+mod works_as;
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use goatty_config::{Color, ColorSlot, HostSettings, Loaded, store};
+use goatty_config::{ColorSlot, HostSettings, Loaded, store};
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, KeyBinding, SharedString, Subscription, Window, WindowBounds,
     WindowHandle, WindowOptions, actions, px, size,
 };
 
-pub use diagnostics::progress_card;
 pub use host::{GenRow, HostLink, HostLinkGlobal};
+pub use troubleshooting::progress_card;
 
 use crate::actions::{DismissNotifications, PressNotificationButton};
 use crate::settings::AppSettings;
 use crate::toast::{self, Toast, ToastLayer};
-use crate::ui::color_picker::{ColorPicker, ColorPickerEvent, ContrastRef};
+use crate::ui::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::ui::icons::Icon;
 use crate::ui::smooth_scroll::SmoothScroll;
 use crate::ui::text_input::{TextInput, TextInputEvent};
@@ -125,13 +130,13 @@ fn current_host_is_windows(cx: &App) -> bool {
     cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.as_ref()).map_or(cfg!(windows), HostLink::is_windows)
 }
 
-/// Open the settings window where the client setting `path` is edited,
-/// highlighting its row; the Profile page (which lists every problem) when
-/// no row edits it. For "Show" on a problem toast.
+/// Open the settings window where the setting `path` is edited (a host
+/// setting when `is_host`), highlighting its row; Troubleshooting (which
+/// lists every problem) when no row edits it. For "Show" on a problem toast.
 pub fn open_issue(cx: &mut App, is_host: bool, path: &str) {
     let windows = current_host_is_windows(cx);
     let entry = search::entry_for_platform(is_host, path, windows);
-    open_at(cx, Some(entry.map_or(Page::Profile, |e| e.page)));
+    open_at(cx, Some(entry.map_or(Page::Troubleshooting, |e| e.page)));
     if let Some(e) = entry
         && let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0)
     {
@@ -176,11 +181,12 @@ pub fn open_plugin_updates(cx: &mut App, link: HostLink) {
     }
 }
 
-/// Open Settings → Appearance and show the "Create custom theme" modal.
+/// Open Settings → Appearance with a copy of the theme in use open in the
+/// theme editor ("Create custom theme").
 pub fn open_create_custom_theme(cx: &mut App) {
     open_at(cx, Some(Page::Appearance));
     if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
-        let _ = handle.update(cx, |view, window, cx| view.open_create_theme_modal(window, cx));
+        let _ = handle.update(cx, |view, _, cx| view.new_theme_from_current(cx));
     }
 }
 
@@ -247,8 +253,11 @@ pub fn open_link_settings(cx: &mut App, page: Option<crate::links::PageTarget>, 
             }
         }
         (Some(PageTarget::Known(p)), Some(key)) => {
-            let entry = search::entry_for_page_for(p, &key, current_host_is_windows(cx));
-            open_at(cx, Some(p));
+            let windows = current_host_is_windows(cx);
+            // A setting that moved off the named page (Shortcuts' custom
+            // commands, #532) lands where it is now.
+            let entry = search::entry_for_page_for(p, &key, windows).or_else(|| search::entry_for_key_for(&key, windows));
+            open_at(cx, Some(entry.map_or(p, |e| e.page)));
             if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
                 let _ = handle.update(cx, |view, window, cx| match entry {
                     Some(e) => view.open_hit(&search::Hit::Setting(e), cx),
@@ -375,144 +384,213 @@ pub fn open_at(cx: &mut App, page: Option<Page>) {
     }
 }
 
+/// A page of the settings window. Pages are grouped by topic ([`Group`]),
+/// not by where a setting is stored: whether a page edits this computer or
+/// a host shows in its header, or in a host section's heading
+/// (`kit::Section::host`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Appearance,
-    Terminal,
-    Workspace,
-    Shortcuts,
-    Hosts,
-    Network,
-    Shell,
-    Dotfiles,
-    Path,
     Prompt,
+    Keyboard,
+    /// Mouse & clipboard.
+    Mouse,
+    /// Tabs & panes.
+    Tabs,
+    Notifications,
+    Shell,
+    /// PATH folders and variables (#529).
+    Environment,
     History,
+    Plugins,
     Aliases,
     Expansions,
     Snippets,
-    Plugins,
-    Diagnostics,
-    Profile,
+    /// Custom commands.
+    Commands,
+    Hosts,
+    Network,
+    /// The shared shell config (#313).
+    Sync,
+    Troubleshooting,
+    /// Backup & reset.
+    Backup,
     About,
 }
 
+/// The sidebar's groups, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Look,
+    Behavior,
+    Shell,
+    Commands,
+    Connections,
+    /// Troubleshooting, Backup & reset and About, under a divider.
+    Maintenance,
+}
+
+impl Group {
+    pub const ALL: [Group; 6] = [Group::Look, Group::Behavior, Group::Shell, Group::Commands, Group::Connections, Group::Maintenance];
+
+    /// The caption over the group in the sidebar (`None`: a divider only).
+    pub fn title(self) -> Option<&'static str> {
+        match self {
+            Group::Look => Some("Look"),
+            Group::Behavior => Some("Behavior"),
+            Group::Shell => Some("Shell"),
+            Group::Commands => Some("Commands"),
+            Group::Connections => Some("Connections"),
+            Group::Maintenance => None,
+        }
+    }
+
+    /// The group's pages, in sidebar order.
+    pub fn pages(self) -> impl Iterator<Item = Page> {
+        Page::ALL.into_iter().filter(move |p| p.group() == self)
+    }
+}
+
 impl Page {
-    /// Sidebar order: this computer's pages, the host's shell pages, then
-    /// the files and About.
-    pub const ALL: [Page; 18] = [
+    /// Sidebar order (Up/Down and Ctrl+PageUp/Down follow it): looks
+    /// first, then everyday behaviour, the shell, saved commands, other
+    /// machines, and maintenance at the bottom.
+    pub const ALL: [Page; 20] = [
         Page::Appearance,
-        Page::Terminal,
-        Page::Workspace,
-        Page::Shortcuts,
-        Page::Hosts,
-        Page::Network,
-        Page::Shell,
-        Page::Dotfiles,
-        Page::Path,
         Page::Prompt,
+        Page::Keyboard,
+        Page::Mouse,
+        Page::Tabs,
+        Page::Notifications,
+        Page::Shell,
+        Page::Environment,
         Page::History,
+        Page::Plugins,
         Page::Aliases,
         Page::Expansions,
         Page::Snippets,
-        Page::Plugins,
-        Page::Diagnostics,
-        Page::Profile,
+        Page::Commands,
+        Page::Hosts,
+        Page::Network,
+        Page::Sync,
+        Page::Troubleshooting,
+        Page::Backup,
         Page::About,
     ];
+
+    pub fn group(self) -> Group {
+        match self {
+            Page::Appearance | Page::Prompt => Group::Look,
+            Page::Keyboard | Page::Mouse | Page::Tabs | Page::Notifications => Group::Behavior,
+            Page::Shell | Page::Environment | Page::History | Page::Plugins => Group::Shell,
+            Page::Aliases | Page::Expansions | Page::Snippets | Page::Commands => Group::Commands,
+            Page::Hosts | Page::Network | Page::Sync => Group::Connections,
+            Page::Troubleshooting | Page::Backup | Page::About => Group::Maintenance,
+        }
+    }
 
     pub fn title(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
-            Page::Terminal => "Terminal",
-            Page::Workspace => "Workspace",
-            Page::Shortcuts => "Shortcuts",
-            Page::Hosts => "Hosts",
-            Page::Network => "Network",
-            Page::Shell => "Shell",
-            Page::Dotfiles => "Dotfiles",
-            Page::Path => "PATH",
             Page::Prompt => "Prompt",
+            Page::Keyboard => "Keyboard",
+            Page::Mouse => "Mouse & clipboard",
+            Page::Tabs => "Tabs & panes",
+            Page::Notifications => "Notifications",
+            Page::Shell => "Shell",
+            Page::Environment => "Environment",
             Page::History => "History",
+            Page::Plugins => "Plugins",
             Page::Aliases => "Aliases",
             Page::Expansions => "Expansions",
             Page::Snippets => "Snippets",
-            Page::Plugins => "Plugins",
-            Page::Diagnostics => "Diagnostics",
-            Page::Profile => "Profile",
+            Page::Commands => "Custom commands",
+            Page::Hosts => "Hosts",
+            Page::Network => "Network",
+            Page::Sync => "Sync",
+            Page::Troubleshooting => "Troubleshooting",
+            Page::Backup => "Backup & reset",
             Page::About => "About",
         }
     }
 
-    /// Page title adapted to the connected host's OS.
-    pub fn title_for(self, windows: bool) -> &'static str {
-        match self {
-            Page::Dotfiles if windows => "Shell profile",
-            _ => self.title(),
-        }
+    /// Page title adapted to the connected host's OS (the same on every
+    /// OS since the Windows-only "Shell profile" page went into Shell, #529).
+    pub fn title_for(self, _windows: bool) -> &'static str {
+        self.title()
     }
 
     /// One line under the page title, adapted to the connected host's OS.
-    pub fn summary_for(self, windows: bool) -> &'static str {
+    pub fn summary_for(self, _windows: bool) -> &'static str {
         match self {
-            Page::Appearance => "Theme, font, cursor and window",
-            Page::Terminal => "Links, selection, pasting and keys",
-            Page::Workspace => "Startup, tabs and split panes",
-            Page::Shortcuts => "Keys for terminal windows",
-            Page::Hosts => "Machines to open sessions on over SSH",
-            Page::Network => "Open your other computers from here, without SSH",
-            Page::Shell => "The shell goatty starts",
-            Page::Dotfiles if windows => "What goatty uses from your PowerShell profile",
-            Page::Dotfiles => "What goatty uses from your .zshrc or .bashrc",
-            Page::Path => "Where the shell looks for programs",
-            Page::Prompt => "What the prompt shows",
+            Page::Appearance => "Theme, fonts, cursor, tabs and window",
+            Page::Prompt => "How the prompt looks and what it shows",
+            Page::Keyboard => "Shortcuts and how keys behave",
+            Page::Mouse => "Selecting, copying, pasting and links",
+            Page::Tabs => "Startup, tabs, split panes, after a reboot",
+            Page::Notifications => "When agents and programs need you",
+            Page::Shell => "Which shell, your existing setup, features",
+            Page::Environment => "PATH folders and variables",
             Page::History => "What the shell remembers",
-            Page::Aliases => "Short names for longer commands",
-            Page::Expansions => "Shortcuts and phrases that expand as you type",
-            Page::Snippets => "Commands with blanks to fill in",
             Page::Plugins => "Tools and extensions for the shell",
-            Page::Diagnostics => "What the shell loads, and how fast it starts",
-            Page::Profile => "Settings files, sharing and generations",
-            Page::About => "Version, links and credits",
+            Page::Aliases => "Short names that run longer commands",
+            Page::Expansions => "Words that turn into commands as you type",
+            Page::Snippets => "Commands with blanks to fill in",
+            Page::Commands => "Your commands in the palette and on keys",
+            Page::Hosts => "Servers you open over SSH",
+            Page::Network => "Your computers over Tailscale, without SSH",
+            Page::Sync => "The same shell setup on every machine",
+            Page::Troubleshooting => "Shell status, startup time and problems",
+            Page::Backup => "Export, import, earlier versions, reset",
+            Page::About => "Version and updates",
         }
     }
 
     pub fn icon(self) -> Icon {
         match self {
             Page::Appearance => Icon::Palette,
-            Page::Terminal => Icon::SquareTerminal,
-            Page::Workspace => Icon::AppWindow,
-            Page::Shortcuts => Icon::Keyboard,
+            Page::Prompt => Icon::Terminal,
+            Page::Keyboard => Icon::Keyboard,
+            Page::Mouse => Icon::MousePointer,
+            Page::Tabs => Icon::Columns2,
+            Page::Notifications => Icon::Bell,
+            Page::Shell => Icon::Shell,
+            Page::Environment => Icon::Variable,
+            Page::History => Icon::History,
+            Page::Plugins => Icon::Puzzle,
+            Page::Aliases => Icon::Tag,
+            Page::Expansions => Icon::Replace,
+            Page::Snippets => Icon::Braces,
+            Page::Commands => Icon::Play,
             Page::Hosts => Icon::Server,
             Page::Network => Icon::Globe,
-            Page::Shell => Icon::Shell,
-            Page::Dotfiles => Icon::FileText,
-            Page::Path => Icon::FolderOpen,
-            Page::Prompt => Icon::TextCursorInput,
-            Page::History => Icon::History,
-            Page::Aliases => Icon::Link2,
-            Page::Expansions => Icon::Zap,
-            Page::Snippets => Icon::Code,
-            Page::Plugins => Icon::Puzzle,
-            Page::Diagnostics => Icon::Activity,
-            Page::Profile => Icon::UserRound,
+            Page::Sync => Icon::ArrowLeftRight,
+            Page::Troubleshooting => Icon::Stethoscope,
+            Page::Backup => Icon::Archive,
             Page::About => Icon::Info,
         }
     }
 
+    /// The page a name in a `goatty://settings/<page>` link, `goatty
+    /// --settings=<page>` or a palette command means: its title, a slug
+    /// of it, an old page name (links made before the pages were
+    /// renamed keep landing), or a word for what's on it.
     pub fn from_name(name: &str) -> Option<Self> {
-        let name = name.trim().to_lowercase();
+        let name = name.trim().to_lowercase().replace(['-', '_'], " ");
         let alias = match name.as_str() {
-            "keys" | "keybindings" | "keyboard" => Some(Page::Shortcuts),
+            "keys" | "keybindings" | "shortcuts" => Some(Page::Keyboard),
             "theme" | "themes" | "colors" | "font" => Some(Page::Appearance),
-            "tabs" | "panes" => Some(Page::Workspace),
+            "terminal" | "mouse" | "clipboard" | "mouse and clipboard" | "links" | "paste" | "pasting" | "selection" => Some(Page::Mouse),
+            "workspace" | "tabs" | "panes" | "tabs and panes" | "restore" | "reboot" => Some(Page::Tabs),
+            "notify" | "notification" => Some(Page::Notifications),
             "ssh" => Some(Page::Hosts),
             "tailscale" | "tailnet" | "pair" | "pairing" => Some(Page::Network),
-            "path" | "env" | "environment" => Some(Page::Path),
-            "import" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell_profile" | "shell profile" | "shell-profile" | "shell_profile"
-            | "startup" => Some(Page::Dotfiles),
-            "profiles" | "files" => Some(Page::Profile),
-            "doctor" | "status" | "setup" => Some(Page::Diagnostics),
+            "shared" | "shared config" => Some(Page::Sync),
+            "path" | "env" | "variables" | "import" => Some(Page::Environment),
+            "dotfiles" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell profile" | "shell profile" | "startup" => Some(Page::Shell),
+            "commands" | "custom" | "custom command" => Some(Page::Commands),
+            "profile" | "profiles" | "files" | "backup" | "backup and reset" | "reset" | "generations" => Some(Page::Backup),
+            "diagnostics" | "doctor" | "status" | "setup" | "problems" => Some(Page::Troubleshooting),
             "snippet" | "cheatsheet" => Some(Page::Snippets),
             "expansion" | "abbreviations" | "abbr" => Some(Page::Expansions),
             _ => None,
@@ -520,21 +598,50 @@ impl Page {
         alias.or_else(|| Self::ALL.into_iter().find(|p| p.title().eq_ignore_ascii_case(&name)))
     }
 
-    /// Edits the connected host's settings (staged, then applied).
-    pub fn is_host(self) -> bool {
+    /// Other words a page is found by in search: its old names (pages were
+    /// renamed in #528) and what people call it.
+    pub fn keywords(self) -> &'static str {
+        match self {
+            Page::Keyboard => "shortcuts keys keybindings",
+            Page::Mouse => "terminal links selection paste",
+            Page::Tabs => "workspace startup restore reboot",
+            Page::Shell => "dotfiles shell profile startup files zshrc bashrc",
+            Page::Environment => "path variables import",
+            Page::Commands => "custom shortcuts palette",
+            Page::Sync => "shared config hosts",
+            Page::Troubleshooting => "diagnostics doctor status problems",
+            Page::Backup => "profile export import generations",
+            _ => "",
+        }
+    }
+
+    /// Edits the connected host's settings (staged, then applied): its
+    /// header shows the host, or the scope picker (#313).
+    pub const fn is_host(self) -> bool {
         matches!(
             self,
             Page::Shell
-                | Page::Dotfiles
-                | Page::Path
+                | Page::Environment
                 | Page::Prompt
                 | Page::History
                 | Page::Aliases
                 | Page::Expansions
                 | Page::Snippets
                 | Page::Plugins
-                | Page::Diagnostics
         )
+    }
+
+    /// Has host settings on it: a host page, or a page for this computer
+    /// with a host section (`kit::Section::host`, like Tabs & panes' After
+    /// a reboot). Its host rows follow the scope like a host page's.
+    pub fn edits_host(self) -> bool {
+        self.is_host() || matches!(self, Page::Tabs)
+    }
+
+    /// Its header names the active tab's host (a host page, or a page
+    /// about that host that edits nothing there).
+    pub fn shows_host(self) -> bool {
+        self.is_host() || matches!(self, Page::Troubleshooting)
     }
 }
 
@@ -634,21 +741,19 @@ pub struct SettingsWindow {
     font_filter: Entity<TextInput>,
     ui_font_filter: Entity<TextInput>,
     shell_path: Entity<TextInput>,
-    /// The Shell page's "Programs to start again" (restore.programs).
+    /// The Tabs & panes page's "Programs to start again" (restore.programs).
     restore_programs: Entity<TextInput>,
     /// The Shell page's command line for "Other…" editors (shell.editor).
     editor_command: Entity<TextInput>,
     /// The editors the host has, for the Shell page's Editor dropdown.
     editors: shell::EditorsState,
-    /// The PATH page's "Add a folder" field (shell.path).
+    /// Environment's "Add a folder" field (shell.path).
     path_entry: Entity<TextInput>,
     file_opener: Entity<TextInput>,
     remote_file_opener: Entity<TextInput>,
     last_remote_opener: Option<String>,
     show_all_fonts: bool,
     show_all_ui_fonts: bool,
-    /// The color editor is open (Appearance).
-    colors_open: bool,
     /// Padding: one value for all sides, or each side.
     padding_linked: bool,
     /// A narrow window shows a rail; this opens the full sidebar over the page.
@@ -658,27 +763,22 @@ pub struct SettingsWindow {
     /// The color being edited in the theme editor.
     pub edit_slot: ColorSlot,
     picker: Entity<ColorPicker>,
-    /// A color change applied live but not yet written to settings.json:
-    /// `(theme_id, slot, color)`.
-    pending_color: Option<(String, ColorSlot, Color)>,
     color_save_gen: u64,
+    /// The theme editor's name field.
     theme_name: Entity<TextInput>,
-    /// Modal to create a new custom theme from the current colors.
-    create_theme_open: bool,
-    create_theme_name: Entity<TextInput>,
-    create_theme_error: Option<String>,
-    create_theme_modal_focus: FocusHandle,
-    create_theme_opener: Option<FocusHandle>,
-    create_theme_restore: Option<FocusHandle>,
+    /// The theme editor, the gallery's filter and the rename dialog.
+    themes: appearance::ThemesState,
     /// Shortcut being recorded: the next keystroke binds to this action.
     recording: Option<String>,
     /// What the last recorded shortcut replaced or takes from the shell:
     /// (action it was recorded for, message).
     shortcut_note: Option<(String, String)>,
     plugins: plugins::PluginsPage,
-    diag: diagnostics::DiagPage,
-    path: path::PathPage,
-    dotfiles: dotfiles::DotfilesPage,
+    diag: troubleshooting::DiagPage,
+    path: environment::PathPage,
+    /// What the import found in the user's startup files (Environment shows
+    /// it; Shell and Aliases read it).
+    dotfiles: environment::ImportState,
     everywhere: everywhere::EverywhereState,
     agent_hooks: agent_hooks::HooksState,
     aliases: aliases::AliasesPage,
@@ -686,23 +786,24 @@ pub struct SettingsWindow {
     expansions: expansions::ExpansionsPage,
     prompt: prompt::PromptPage,
     hosts: hosts::HostsPage,
+    sync: sync::SyncPage,
     net: network::NetPage,
     shortcuts: shortcuts::ShortcutsPage,
     /// Rows that just got focus from a search result, briefly highlighted.
     highlight: Option<(SharedString, Instant)>,
     /// What was just copied (a path, "about"), to say so for a moment.
     copied: Option<(SharedString, Instant)>,
-    /// Profile: non-builtin plugins present in the last imported profile.
+    /// Backup & reset: non-builtin plugins present in the last imported profile.
     imported_plugins: Vec<String>,
-    /// Profile: "Reset…" was clicked once.
+    /// Backup & reset: "Reset…" was clicked once.
     confirm_reset: bool,
-    /// Profile: every generation, not only the recent ones.
+    /// Backup & reset: every generation, not only the recent ones.
     gens_expanded: bool,
-    /// Profile: the generation whose details are open.
+    /// Backup & reset: the generation whose details are open.
     gen_open: Option<u32>,
-    /// Profile: the open generation's name, being edited.
+    /// Backup & reset: the open generation's name, being edited.
     gen_name: Entity<TextInput>,
-    /// Profile: a generation's file changes (`None`: loading).
+    /// Backup & reset: a generation's file changes (`None`: loading).
     gen_diff: Option<(u32, Option<GenDiff>)>,
     toasts: Entity<ToastLayer>,
     /// Focus the search field on the first frame (once its width is known:
@@ -738,9 +839,8 @@ impl SettingsWindow {
         let editor_command = cx.new(|cx| TextInput::new("code --wait", "", cx).label("Editor command"));
         let path_entry = cx.new(|cx| TextInput::new(path_entry_placeholder(initial_windows), "", cx).label("Folder to add to PATH"));
         let picker = cx.new(|cx| ColorPicker::new(cx.global::<AppSettings>().colors.get(ColorSlot::Background), cx));
-        let theme_name = cx.new(|cx| TextInput::new("Name for a new theme", "", cx).label("Theme name"));
-        let create_theme_name = cx.new(|cx| TextInput::new("My theme", "", cx).label("Theme name"));
-        let create_theme_modal_focus = cx.focus_handle();
+        let theme_name = cx.new(|cx| TextInput::new("My theme", "", cx).label("Theme name"));
+        let themes = appearance::ThemesState::new(cx);
         let opener = cx.global::<AppSettings>().file.value.links.file_opener.clone().unwrap_or_default();
         let file_opener = cx.new(|cx| TextInput::new("code --goto {path}:{line}:{column}", opener, cx).label("Command to open files"));
         let last_remote_opener = cx.global::<AppSettings>().file.value.links.remote_file_opener.clone();
@@ -798,18 +898,17 @@ impl SettingsWindow {
             }),
             // Closing the window right after a change must not lose it.
             cx.on_release(|this, cx| this.flush_color(cx)),
-            cx.subscribe(&theme_name, |this, _, ev: &TextInputEvent, cx| {
-                if let TextInputEvent::Submitted(_) = ev {
-                    this.save_theme_as(cx);
-                }
+            cx.subscribe(&theme_name, |this, _, ev: &TextInputEvent, cx| match ev {
+                TextInputEvent::Changed(name) => this.theme_name_changed(name, cx),
+                TextInputEvent::Submitted(_) => this.flush_color(cx),
             }),
-            cx.subscribe(&create_theme_name, |this, _, ev: &TextInputEvent, cx| match ev {
+            cx.subscribe(&themes.rename_name, |this, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Changed(_) => {
-                    if this.create_theme_error.take().is_some() {
+                    if this.themes.rename_error.take().is_some() {
                         cx.notify();
                     }
                 }
-                TextInputEvent::Submitted(_) => this.submit_create_theme(cx),
+                TextInputEvent::Submitted(_) => this.submit_rename_theme(cx),
             }),
             cx.subscribe(&file_opener, |_, _, ev: &TextInputEvent, cx| {
                 if let TextInputEvent::Submitted(text) = ev {
@@ -845,7 +944,7 @@ impl SettingsWindow {
             }),
             cx.subscribe(&restore_programs, |this, _, ev: &TextInputEvent, cx| {
                 if let TextInputEvent::Submitted(text) = ev {
-                    let programs = shell::parse_programs(text);
+                    let programs = tabs::parse_programs(text);
                     this.edit_host(cx, |h| h.restore.programs = programs);
                 }
             }),
@@ -893,7 +992,6 @@ impl SettingsWindow {
             last_remote_opener,
             show_all_fonts: false,
             show_all_ui_fonts: false,
-            colors_open: false,
             drawer: false,
             padding_linked: cx.global::<AppSettings>().file.value.terminal.padding.is_uniform(),
             theme_target: if cx.global::<AppSettings>().file.value.theme.follow_system {
@@ -903,21 +1001,15 @@ impl SettingsWindow {
             },
             edit_slot: ColorSlot::Background,
             picker,
-            pending_color: None,
             color_save_gen: 0,
             theme_name,
-            create_theme_open: false,
-            create_theme_name,
-            create_theme_error: None,
-            create_theme_modal_focus,
-            create_theme_opener: None,
-            create_theme_restore: None,
+            themes,
             recording: None,
             shortcut_note: None,
             plugins: plugins::PluginsPage::default(),
-            diag: diagnostics::DiagPage::default(),
-            path: path::PathPage::new(cx),
-            dotfiles: dotfiles::DotfilesPage::new(cx),
+            diag: troubleshooting::DiagPage::default(),
+            path: environment::PathPage::new(cx),
+            dotfiles: environment::ImportState::new(cx),
             everywhere: everywhere::EverywhereState::new(cx),
             agent_hooks: agent_hooks::HooksState::default(),
             aliases: aliases::AliasesPage::new(cx),
@@ -925,6 +1017,7 @@ impl SettingsWindow {
             expansions: expansions::ExpansionsPage::new(cx),
             prompt: prompt::PromptPage::new(cx),
             hosts: hosts::HostsPage::new(cx),
+            sync: sync::SyncPage::default(),
             net,
             shortcuts: shortcuts::ShortcutsPage::new(cx),
             highlight: None,
@@ -949,7 +1042,7 @@ impl SettingsWindow {
                 }));
                 subs.push(cx.observe_global::<crate::command_palette::CommandRegistry>(|this, cx| {
                     let canceled = this.sync_recording(cx);
-                    if this.page == Page::Shortcuts || canceled {
+                    if this.page == Page::Keyboard || canceled {
                         cx.notify();
                     }
                 }));
@@ -1008,7 +1101,7 @@ impl SettingsWindow {
         self.gen_diff = None;
         self.plugins = plugins::PluginsPage::default();
         self.plugins.pending_link = pending_link;
-        self.diag = diagnostics::DiagPage::default();
+        self.diag = troubleshooting::DiagPage::default();
         self.net.reset();
         self.path.reset();
         self.dotfiles.reset();
@@ -1018,15 +1111,18 @@ impl SettingsWindow {
         self.load_host(cx);
         self.load_plugins(false, cx);
         match self.page {
-            Page::Diagnostics => self.load_diagnostics(cx),
+            Page::Troubleshooting => self.load_diagnostics(cx),
             Page::Network => self.load_net(cx),
-            Page::Path => self.load_path_report(cx),
-            Page::Dotfiles => self.load_dotfiles(false, cx),
+            Page::Environment => {
+                self.load_path_report(cx);
+                self.load_import(false, cx);
+            }
             Page::Shell => {
                 self.load_everywhere(cx);
-                self.load_agent_hooks(cx);
                 self.load_editors(cx);
+                self.load_import(false, cx);
             }
+            Page::Tabs => self.load_agent_hooks(cx),
             _ => {}
         }
         cx.notify();
@@ -1044,6 +1140,8 @@ impl SettingsWindow {
             self.everywhere.dialog = false;
             self.close_path_edit_modal(cx);
         }
+        // Also on Appearance itself: its sidebar item and search hits lead to the page.
+        self.close_theme_editor(cx);
         self.page = page;
         self.menu = None;
         self.drawer = false;
@@ -1054,7 +1152,7 @@ impl SettingsWindow {
                 self.load_plugins(false, cx);
                 // For the aliases the user's own shell defines.
                 if self.dotfiles.status.is_none() {
-                    self.load_dotfiles(false, cx);
+                    self.load_import(false, cx);
                 }
             }
             Page::Hosts => crate::hosts::refresh(cx),
@@ -1067,15 +1165,19 @@ impl SettingsWindow {
                     crate::snippets::ensure(link, cx);
                 }
             }
-            Page::Diagnostics => self.load_diagnostics(cx),
-            Page::Path => self.load_path_report(cx),
-            Page::Dotfiles => self.load_dotfiles(false, cx),
-            // What the host's .zshenv and agent configs have now (the user may have edited them).
+            Page::Troubleshooting => self.load_diagnostics(cx),
+            Page::Environment => {
+                self.load_path_report(cx);
+                self.load_import(false, cx);
+            }
+            // What the host's .zshenv has now (the user may have edited it).
             Page::Shell => {
                 self.load_everywhere(cx);
-                self.load_agent_hooks(cx);
                 self.load_editors(cx);
+                self.load_import(false, cx);
             }
+            // What the coding agents' configs have now.
+            Page::Tabs => self.load_agent_hooks(cx),
             _ => {}
         }
         cx.notify();
@@ -1135,44 +1237,6 @@ impl SettingsWindow {
         }
     }
 
-    // ---- Themes -----------------------------------------------------------------
-
-    /// Point the current gallery target at theme `id`.
-    pub fn choose_theme(&mut self, id: String, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let target = self.theme_target;
-        AppSettings::update(cx, |s| match target {
-            ThemeTarget::Fixed => s.theme.name = id,
-            ThemeTarget::Light => s.theme.light = id,
-            ThemeTarget::Dark => s.theme.dark = id,
-        });
-        self.select_slot(self.edit_slot, cx);
-    }
-
-    /// Edit `slot`: open its current color in the picker.
-    pub fn select_slot(&mut self, slot: ColorSlot, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        self.edit_slot = slot;
-        let color = cx.global::<AppSettings>().colors.get(slot);
-        let refs = contrast_refs(slot, &cx.global::<AppSettings>().colors);
-        self.picker.update(cx, |p, cx| {
-            p.open(color, cx);
-            p.set_contrast(refs, cx);
-        });
-        cx.notify();
-    }
-
-    /// The colors changed under the picker: follow them.
-    fn sync_picker(&mut self, cx: &mut Context<'_, Self>) {
-        let color = cx.global::<AppSettings>().colors.get(self.edit_slot);
-        let refs = contrast_refs(self.edit_slot, &cx.global::<AppSettings>().colors);
-        self.picker.update(cx, |p, cx| {
-            p.sync(color, cx);
-            p.set_contrast(refs, cx);
-        });
-        cx.notify();
-    }
-
     fn sync_remote_opener(&mut self, cx: &mut Context<'_, Self>) {
         let links = &cx.global::<AppSettings>().file.value.links;
         let off = matches!(links.remote_files, goatty_config::RemoteFileOpen::Fetch | goatty_config::RemoteFileOpen::Copy);
@@ -1188,259 +1252,6 @@ impl SettingsWindow {
             }
         });
         self.last_remote_opener = configured;
-    }
-
-    /// The picker moved to `color`: show it live, and save it once the changes stop.
-    fn color_changed(&mut self, color: Color, cx: &mut Context<'_, Self>) {
-        let slot = self.edit_slot;
-        let theme_id = active_theme_id(cx);
-        self.pending_color = Some((theme_id.clone(), slot, color));
-        AppSettings::preview(cx, |s| s.theme.set_override(&theme_id, slot, Some(color)));
-        self.color_save_gen += 1;
-        let generation = self.color_save_gen;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COLOR_SAVE_DELAY).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.color_save_gen == generation {
-                    this.flush_color(cx);
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Write a live color change to settings.json.
-    fn flush_color(&mut self, cx: &mut App) {
-        if let Some((theme_id, slot, color)) = self.pending_color.take() {
-            AppSettings::update(cx, |s| s.theme.set_override(&theme_id, slot, Some(color)));
-        }
-    }
-
-    pub fn revert_color(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let slot = self.edit_slot;
-        let theme_id = active_theme_id(cx);
-        AppSettings::update(cx, |s| s.theme.set_override(&theme_id, slot, None));
-        self.select_slot(slot, cx);
-    }
-
-    pub fn reset_colors(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let theme_id = active_theme_id(cx);
-        AppSettings::update(cx, |s| s.theme.clear_overrides(&theme_id));
-        self.select_slot(self.edit_slot, cx);
-    }
-
-    /// Write `app.colors` as a new user theme named `name`, clear the source
-    /// theme's unsaved overrides, and switch the active theme slot to it.
-    fn save_current_colors_as_theme(&mut self, name: &str, cx: &mut Context<'_, Self>) -> std::io::Result<std::path::PathBuf> {
-        self.flush_color(cx);
-        let app = cx.global::<AppSettings>();
-        if app.env_overrides.contains(&"GOATTY_THEME") {
-            return Err(std::io::Error::other("GOATTY_THEME is set for this run; unset it to switch to a new custom theme"));
-        }
-        let (lib, colors) = (app.themes.clone(), app.colors);
-        let source_id = active_theme_id(cx);
-        let system_dark = app.system_dark;
-        let id = lib.unique_id(name);
-        let path = lib.save(&id, name, &colors)?;
-        AppSettings::reload_themes(cx);
-        let mut target = ThemeTarget::Fixed;
-        AppSettings::update(cx, |s| {
-            s.theme.clear_overrides(&source_id);
-            target =
-                if s.theme.follow_system { if system_dark { ThemeTarget::Dark } else { ThemeTarget::Light } } else { ThemeTarget::Fixed };
-            match target {
-                ThemeTarget::Fixed => s.theme.name = id.clone(),
-                ThemeTarget::Light => s.theme.light = id.clone(),
-                ThemeTarget::Dark => s.theme.dark = id.clone(),
-            }
-        });
-        self.theme_target = target;
-        self.select_slot(self.edit_slot, cx);
-        Ok(path)
-    }
-
-    /// Save the colors on screen as a new user theme and switch to it.
-    pub fn save_theme_as(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        if cx.global::<AppSettings>().env_overrides.contains(&"GOATTY_THEME") {
-            toast::show(
-                cx,
-                Toast::info("Active theme is set by GOATTY_THEME")
-                    .body("Unset GOATTY_THEME to switch to and edit a new custom theme.")
-                    .key("theme.save"),
-            );
-            return;
-        }
-        let name = self.theme_name.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            toast::show(cx, Toast::warning("Give the new theme a name first").key("theme.save"));
-            return;
-        }
-        match self.save_current_colors_as_theme(&name, cx) {
-            Ok(path) => {
-                self.theme_name.update(cx, |i, cx| i.set_text("", cx));
-                toast::show(
-                    cx,
-                    Toast::success(format!("Saved the theme \u{201c}{name}\u{201d}")).body(path.display().to_string()).key("theme.save"),
-                );
-            }
-            Err(e) => {
-                toast::show(cx, Toast::error("Couldn't save the theme").body(e.to_string()).key("theme.save"));
-            }
-        }
-    }
-
-    /// Open the dialog to create a new custom theme from the current colors.
-    pub fn open_create_theme_modal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        if cx.global::<AppSettings>().env_overrides.contains(&"GOATTY_THEME") {
-            toast::show_in(
-                window,
-                cx,
-                Toast::info("Active theme is set by GOATTY_THEME")
-                    .body("Unset GOATTY_THEME to create and edit a custom theme.")
-                    .key("theme.save"),
-            );
-            return;
-        }
-        self.create_theme_opener = window.focused(cx);
-        self.create_theme_error = None;
-        self.create_theme_name.update(cx, |i, cx| i.set_text("", cx));
-        self.create_theme_open = true;
-        window.focus(&self.create_theme_name.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    pub fn close_create_theme_modal(&mut self, cx: &mut Context<'_, Self>) {
-        self.create_theme_open = false;
-        self.create_theme_error = None;
-        self.create_theme_restore = self.create_theme_opener.take();
-        cx.notify();
-    }
-
-    pub fn submit_create_theme(&mut self, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let name = self.create_theme_name.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            self.create_theme_error = Some("Give the new theme a name.".into());
-            cx.notify();
-            return;
-        }
-        match self.save_current_colors_as_theme(&name, cx) {
-            Ok(path) => {
-                self.colors_open = true;
-                self.create_theme_open = false;
-                self.create_theme_error = None;
-                self.create_theme_name.update(cx, |i, cx| i.set_text("", cx));
-                self.create_theme_restore = self.create_theme_opener.take();
-                toast::show(
-                    cx,
-                    Toast::success(format!("Created the theme \u{201c}{name}\u{201d}")).body(path.display().to_string()).key("theme.save"),
-                );
-                cx.notify();
-            }
-            Err(e) => {
-                self.create_theme_error = Some(e.to_string());
-                cx.notify();
-            }
-        }
-    }
-
-    /// Write the colors on screen into the active user theme.
-    pub fn update_theme(&mut self, id: String, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let app = cx.global::<AppSettings>();
-        let (lib, colors) = (app.themes.clone(), app.colors);
-        let Some(entry) = lib.get(&id).filter(|t| t.user) else { return };
-        match lib.save(&id, &entry.name, &colors) {
-            Ok(_) => {
-                AppSettings::reload_themes(cx);
-                AppSettings::update(cx, |s| s.theme.clear_overrides(&id));
-                toast::show(cx, Toast::success(format!("Updated the theme \u{201c}{}\u{201d}", entry.name)).key("theme.save"));
-            }
-            Err(e) => {
-                toast::show(cx, Toast::error("Couldn't save the theme").body(e.to_string()).key("theme.save"));
-            }
-        }
-    }
-
-    /// Delete a user theme; settings pointing at it fall back to the defaults.
-    pub fn delete_theme(&mut self, id: String, cx: &mut Context<'_, Self>) {
-        self.flush_color(cx);
-        let lib = cx.global::<AppSettings>().themes.clone();
-        match lib.delete(&id) {
-            Ok(_) => {
-                AppSettings::reload_themes(cx);
-                let d = goatty_config::ThemeSettings::default();
-                AppSettings::update(cx, |s| {
-                    s.theme.clear_overrides(&id);
-                    // A user theme may have replaced a built-in of the same id:
-                    // then the built-in is back and the setting can stay.
-                    if goatty_config::find_theme(&id).is_none() {
-                        if s.theme.name == id {
-                            s.theme.name = d.name.clone();
-                        }
-                        if s.theme.light == id {
-                            s.theme.light = d.light.clone();
-                        }
-                        if s.theme.dark == id {
-                            s.theme.dark = d.dark.clone();
-                        }
-                    }
-                });
-                self.select_slot(self.edit_slot, cx);
-                toast::show(cx, Toast::success(format!("Deleted the theme \u{201c}{id}\u{201d}")).key("theme.delete"));
-            }
-            Err(e) => {
-                toast::show(cx, Toast::error("Couldn't delete the theme").body(e.to_string()).key("theme.delete"));
-            }
-        }
-    }
-
-    /// Import color schemes (base16, iTerm2, Windows Terminal, goatty) as
-    /// user themes and switch to the first.
-    pub fn import_theme(&mut self, cx: &mut Context<'_, Self>) {
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import color schemes".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let _ = this.update(cx, |view, cx| {
-                let (mut imported, mut failed) = (Vec::new(), Vec::new());
-                let mut first = None;
-                for path in paths {
-                    match crate::commands::import_theme_file(&path) {
-                        Ok(saved) => {
-                            for (id, name, format) in saved {
-                                imported.push(format!("\u{201c}{name}\u{201d} ({format})"));
-                                first.get_or_insert(id);
-                            }
-                        }
-                        Err(e) => failed.push(format!("{}: {e}", path.display())),
-                    }
-                }
-                AppSettings::reload_themes(cx);
-                if let Some(id) = first {
-                    view.choose_theme(id, cx);
-                }
-                toast::show(cx, theme_import_toast(&imported, &failed));
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn open_themes_folder(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(dir) = goatty_config::themes::themes_dir() {
-            let _ = std::fs::create_dir_all(&dir);
-            cx.open_with_system(&dir);
-        }
     }
 
     /// The host settings being shown: the draft, else what the host has.
@@ -1475,8 +1286,8 @@ impl SettingsWindow {
     fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
         let trap = if self.menu.is_some() {
             Some(self.menu_focus.clone())
-        } else if self.create_theme_open {
-            Some(self.create_theme_modal_focus.clone())
+        } else if self.themes.renaming.is_some() {
+            Some(self.themes.modal_focus.clone())
         } else if self.aliases_modal_open() {
             Some(self.aliases.modal_focus.clone())
         } else if self.snippets_modal_open() {
@@ -1522,7 +1333,7 @@ impl SettingsWindow {
 
     /// A dialog is open: the page and sidebar behind it aren't reachable.
     fn dialog_open(&self) -> bool {
-        self.create_theme_open
+        self.themes.renaming.is_some()
             || self.aliases_modal_open()
             || self.snippets_modal_open()
             || self.expansions_modal_open()
@@ -1598,6 +1409,8 @@ impl SettingsWindow {
                             if let Some(v) = view.scoped_view(cx) {
                                 view.host = Some(v);
                             }
+                            // Machine values a failed write left behind (#534).
+                            view.restore_pending_machine();
                             view.generations = gens;
                             view.host_error = None;
                             view.sync_prompt_inputs(cx);
@@ -1634,7 +1447,7 @@ impl SettingsWindow {
                         view.host_error = None;
                         view.sync_prompt_inputs(cx);
                         view.path_host_changed(cx);
-                        view.dotfiles_host_changed(cx);
+                        view.import_host_changed(cx);
                         view.everywhere_host_changed(cx);
                         view.pick_scope(cx);
                     }
@@ -2009,11 +1822,6 @@ impl SettingsWindow {
     }
 }
 
-fn active_theme_id(cx: &App) -> String {
-    let app = cx.global::<AppSettings>();
-    app.client.theme.active_id(app.system_dark).to_string()
-}
-
 fn shell_path_placeholder(windows: bool) -> &'static str {
     if windows { r"C:\Program Files\nu\bin\nu.exe" } else { "/usr/bin/nu" }
 }
@@ -2029,32 +1837,4 @@ fn dirs_home() -> std::path::PathBuf {
 /// Connection-or-local, for the window: set once by `app::run`.
 pub fn set_host_link(cx: &mut App, link: Option<HostLink>) {
     cx.set_global(HostLinkGlobal(link));
-}
-
-/// What the picker compares `slot`'s color with, from the theme's colors.
-fn contrast_refs(slot: ColorSlot, colors: &goatty_config::ThemeColors) -> Vec<ContrastRef> {
-    slot.contrast_checks()
-        .into_iter()
-        .map(|c| ContrastRef {
-            label: c.against.label().into(),
-            color: colors.get(c.against),
-            edited_is_text: c.edited_is_text,
-            min: c.min,
-        })
-        .collect()
-}
-
-/// The toast after importing color schemes: what was imported, what wasn't.
-fn theme_import_toast(imported: &[String], failed: &[String]) -> Toast {
-    let n = imported.len();
-    let themes = |n: usize| if n == 1 { "1 theme".to_string() } else { format!("{n} themes") };
-    let body = imported.iter().chain(failed).cloned().collect::<Vec<_>>().join("\n");
-    let t = match (n, failed.len()) {
-        (0, 0) => Toast::warning("No color schemes found in the chosen files"),
-        (_, 0) => Toast::success(format!("Imported {}", themes(n))),
-        (0, 1) => Toast::error("Couldn't import the color scheme"),
-        (0, f) => Toast::error(format!("Couldn't import {f} color schemes")),
-        (_, f) => Toast::warning(format!("Imported {}, {f} failed", themes(n))),
-    };
-    t.body(body).key("theme.import")
 }

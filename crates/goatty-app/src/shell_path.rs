@@ -171,7 +171,8 @@ fn change(link: HostLink, change: Change, cx: &mut App) {
                 crate::plugin_commands::refresh(cx);
                 crate::snippets::refresh(cx);
             }
-            let settings = |t: Toast| t.action("PATH settings", |_, cx| settings_window::open_at(cx, Some(Page::Path))).key(KEY);
+            let settings =
+                |t: Toast| t.action("Environment settings", |_, cx| settings_window::open_at(cx, Some(Page::Environment))).key(KEY);
             let t = match (result, &change) {
                 (Ok(Done::Changed { active: false }), Change::Add(dir)) => {
                     let body = format!(

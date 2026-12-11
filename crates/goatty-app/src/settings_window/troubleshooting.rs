@@ -1,5 +1,6 @@
-//! The Diagnostics page (#40): what the connected host's shell really
-//! loads. goatty starts a managed shell the way a session would and asks
+//! The Troubleshooting page (#40): a summary on top, problems in the
+//! settings files (`problems.rs`), and what the connected host's shell
+//! really loads. goatty starts a managed shell the way a session would and asks
 //! it (`goatty_shell::setup::Status`, the same report as `goattyd shell
 //! status`): each feature and where it came from, the startup time, what
 //! the startup printed to stderr, the user's own startup files. Missing
@@ -82,7 +83,7 @@ impl SettingsWindow {
         .detach();
     }
 
-    pub(super) fn diagnostics(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+    pub(super) fn troubleshooting(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let mut page = div().flex().flex_col().gap(px(28.));
         let recheck = button_with(
             "diag-recheck",
@@ -92,21 +93,22 @@ impl SettingsWindow {
             ui,
             self.act(cx, |v, cx| v.load_diagnostics(cx)),
         );
+        // Search's "Problems in the settings" lands here.
+        let problems = kit::focus_target(ui, "Problems in the settings", div().child(self.problems_section(ui, cx)));
         let Some(s) = &self.diag.status else {
-            return match &self.diag.error {
-                Some(e) => page
-                    .child(banner(ui, Tone::Danger, "Couldn't check the shell", vec![e.clone()]))
-                    .child(div().flex().child(recheck))
-                    .into_any_element(),
-                None => card(ui)
-                    .child(kit::empty(
-                        ui,
-                        Icon::Loader,
-                        "Starting a shell to check it…",
-                        "goatty starts your shell the way a new tab does and asks what it loaded.",
-                    ))
-                    .into_any_element(),
+            // The settings files' problems don't wait for the shell.
+            page = match &self.diag.error {
+                Some(e) => {
+                    page.child(banner(ui, Tone::Danger, "Couldn't check the shell", vec![e.clone()])).child(div().flex().child(recheck))
+                }
+                None => page.child(card(ui).child(kit::empty(
+                    ui,
+                    Icon::Loader,
+                    "Starting a shell to check it…",
+                    "goatty starts your shell the way a new tab does and asks what it loaded.",
+                ))),
             };
+            return page.child(problems).children(self.overrides_section(ui, None, cx)).into_any_element();
         };
         if let Some(e) = &self.diag.error {
             page = page.child(banner(ui, Tone::Danger, "Couldn't check the shell again", vec![e.clone()]));
@@ -115,6 +117,7 @@ impl SettingsWindow {
         if let Some(p) = &self.diag.progress {
             page = page.child(progress_card(ui, p));
         }
+        page = page.child(problems);
         page = page.child(self.diag_shell(ui, s, recheck, cx));
         if let Some(st) = &s.startup {
             page = page.child(self.diag_features(ui, s, st, cx));
@@ -127,30 +130,25 @@ impl SettingsWindow {
                 );
             }
         }
-        let problems = cx.global::<crate::settings::AppSettings>().issues().len() + self.host_issues().len();
-        if problems > 0 || !s.env_overrides.is_empty() {
-            let mut sec = section(ui, "Settings");
-            if problems > 0 {
-                sec = sec.child(
-                    row(
-                        ui,
-                        if problems == 1 {
-                            "1 setting couldn't be used".to_string()
-                        } else {
-                            format!("{problems} settings couldn't be used")
-                        },
-                    )
-                    .icon(Icon::TriangleAlert)
-                    .desc("Each one, and a button to copy them all, on the Profile page")
-                    .on_click("diag-problems", self.listener_go(cx, Page::Profile)),
-                );
-            }
-            if !s.env_overrides.is_empty() {
-                sec = sec.child(row(ui, "Overridden by goattyd's environment").icon(Icon::Info).desc(s.env_overrides.join(", ")));
-            }
-            page = page.child(sec);
+        page.children(self.overrides_section(ui, Some(s), cx)).into_any_element()
+    }
+
+    /// `GOATTY_*` variables replacing settings: this computer's (for this
+    /// run) and goattyd's on the host.
+    fn overrides_section(&self, ui: Ui, s: Option<&Status>, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let client = &cx.global::<crate::settings::AppSettings>().env_overrides;
+        let host = s.map_or(&[][..], |s| s.env_overrides.as_slice());
+        if client.is_empty() && host.is_empty() {
+            return None;
         }
-        page.into_any_element()
+        let mut sec = section(ui, "Overrides").desc("Environment variables that replace settings");
+        if !client.is_empty() {
+            sec = sec.child(row(ui, "Overridden for this run").icon(Icon::Info).desc(client.join(", ")));
+        }
+        if !host.is_empty() {
+            sec = sec.child(row(ui, "Overridden by goattyd's environment").icon(Icon::Info).desc(host.join(", ")));
+        }
+        Some(sec.into_any_element())
     }
 
     /// One banner saying how things are, with the fix when there is one.
@@ -179,7 +177,16 @@ impl SettingsWindow {
         let missing = st.features.iter().filter(|f| f.state == FeatureState::Missing && f.is_tool()).count();
         let outdated = st.features.iter().filter(|f| s.tool(&f.id).is_some_and(|t| t.outdated().is_some())).count();
         let installing = self.diag.progress.as_ref().is_some_and(|p| !p.finished);
-        let (tone, title) = if !st.stderr.is_empty() {
+        let settings = self.problem_count(cx);
+        let shell = usize::from(!st.stderr.is_empty()) + missing + outdated;
+        let (tone, title) = if settings > 0 && shell > 0 {
+            (Tone::Warning, format!("{} problems", settings + shell))
+        } else if settings > 0 {
+            (
+                Tone::Warning,
+                if settings == 1 { "1 setting couldn't be used".to_string() } else { format!("{settings} settings couldn't be used") },
+            )
+        } else if !st.stderr.is_empty() {
             (Tone::Warning, "The shell printed errors while starting".to_string())
         } else if missing > 0 {
             (Tone::Warning, if missing == 1 { "1 tool isn't installed".to_string() } else { format!("{missing} tools aren't installed") })
@@ -298,9 +305,9 @@ impl SettingsWindow {
                 FeatureState::Off => r.desc("Turned off in the settings").control(badge("Off", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_import() => r
                     .desc(if windows {
-                        "Nothing imported from your PowerShell profile: Shell profile says why"
+                        "Nothing imported from your PowerShell profile: Environment says why"
                     } else {
-                        "Nothing imported from your .zshrc or .bashrc: Dotfiles says why"
+                        "Nothing imported from your .zshrc or .bashrc: Environment says why"
                     })
                     .control(badge("Nothing yet", Tone::Neutral, ui)),
                 FeatureState::Missing if f.is_helper() => r

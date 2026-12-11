@@ -1218,14 +1218,11 @@ mod tests {
     fn parses_all_documented_links() {
         assert_eq!(parse("goatty://settings"), Ok(Link::Settings { page: None, setting: None }));
         assert_eq!(parse("goatty://settings/"), Ok(Link::Settings { page: None, setting: None }));
-        assert_eq!(
-            parse("goatty://settings/terminal"),
-            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Terminal)), setting: None })
-        );
+        assert_eq!(parse("goatty://settings/terminal"), Ok(Link::Settings { page: Some(PageTarget::Known(Page::Mouse)), setting: None }));
         assert_eq!(parse("goatty://settings/ssh"), Ok(Link::Settings { page: Some(PageTarget::Known(Page::Hosts)), setting: None }));
         assert_eq!(
             parse("goatty://settings/terminal?setting=links.open_on"),
-            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Terminal)), setting: Some("links.open_on".into()) })
+            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Mouse)), setting: Some("links.open_on".into()) })
         );
         assert_eq!(parse("goatty://settings?setting=font.size"), Ok(Link::Settings { page: None, setting: Some("font.size".into()) }));
         assert_eq!(parse("goatty://plugins"), Ok(Link::PluginsBrowse));
@@ -1241,6 +1238,49 @@ mod tests {
         );
     }
 
+    /// Links and `--settings=` names from before the pages were renamed
+    /// (#528) keep landing, and the new names work.
+    #[test]
+    fn old_and_new_page_names() {
+        let page = |name: &str| match parse(&format!("goatty://settings/{name}")) {
+            Ok(Link::Settings { page: Some(PageTarget::Known(p)), .. }) => Some(p),
+            _ => None,
+        };
+        for (name, p) in [
+            ("workspace", Page::Tabs),
+            ("terminal", Page::Mouse),
+            ("shortcuts", Page::Keyboard),
+            ("path", Page::Environment),
+            ("dotfiles", Page::Shell),
+            ("import", Page::Environment),
+            ("shell-profile", Page::Shell),
+            ("profile", Page::Backup),
+            ("diagnostics", Page::Troubleshooting),
+            ("tabs", Page::Tabs),
+            ("panes", Page::Tabs),
+            ("tabs-and-panes", Page::Tabs),
+            ("mouse", Page::Mouse),
+            ("clipboard", Page::Mouse),
+            ("keyboard", Page::Keyboard),
+            ("notifications", Page::Notifications),
+            ("environment", Page::Environment),
+            ("env", Page::Environment),
+            ("variables", Page::Environment),
+            ("commands", Page::Commands),
+            ("custom-commands", Page::Commands),
+            ("sync", Page::Sync),
+            ("backup", Page::Backup),
+            ("troubleshooting", Page::Troubleshooting),
+        ] {
+            assert_eq!(page(name), Some(p), "{name}");
+            assert_eq!(Page::from_name(name), Some(p), "{name}");
+        }
+        // Every page is found by its own title.
+        for p in Page::ALL {
+            assert_eq!(Page::from_name(p.title()), Some(p), "{}", p.title());
+        }
+    }
+
     #[test]
     fn case_insensitivity_and_aliases() {
         // Scheme must be lowercase.
@@ -1254,7 +1294,7 @@ mod tests {
         );
         assert_eq!(
             parse("goatty://Settings/Keybindings"),
-            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Shortcuts)), setting: None })
+            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Keyboard)), setting: None })
         );
         assert_eq!(parse("goatty://Settings/Tailnet"), Ok(Link::Settings { page: Some(PageTarget::Known(Page::Network)), setting: None }));
         assert_eq!(
@@ -1264,7 +1304,7 @@ mod tests {
         // Percent-encoded characters work.
         assert_eq!(
             parse("goatty://settings/terminal?setting=links%2Eopen_on"),
-            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Terminal)), setting: Some("links.open_on".into()) })
+            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Mouse)), setting: Some("links.open_on".into()) })
         );
     }
 
@@ -1279,7 +1319,7 @@ mod tests {
         );
         assert_eq!(
             parse("goatty://settings/terminal?setting=future.key"),
-            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Terminal)), setting: Some("future.key".into()) })
+            Ok(Link::Settings { page: Some(PageTarget::Known(Page::Mouse)), setting: Some("future.key".into()) })
         );
         assert_eq!(
             parse("goatty://plugins/does-not-exist"),
@@ -1360,7 +1400,7 @@ mod tests {
         write_active_in(dir.path(), 1002).unwrap();
         assert_eq!(send_to_running_in(dir.path(), "goatty://settings/terminal", 9999).unwrap(), SendOutcome::Delivered);
         assert!(rx2.recv_timeout(Duration::from_secs(2)).is_ok());
-        assert_eq!(inbox2.drain(), vec![Link::Settings { page: Some(PageTarget::Known(Page::Terminal)), setting: None }]);
+        assert_eq!(inbox2.drain(), vec![Link::Settings { page: Some(PageTarget::Known(Page::Mouse)), setting: None }]);
         assert!(inbox1.drain().is_empty());
 
         // Switch focus to 1001: delivery goes to 1001.

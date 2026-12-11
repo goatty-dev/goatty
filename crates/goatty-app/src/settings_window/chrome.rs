@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::kit::{self, search_field};
-use super::{Page, SettingsWindow, prompt};
+use super::{Group, Page, SettingsWindow, prompt};
 use crate::settings::AppSettings;
 use crate::ui::brand;
 use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap, spinner};
@@ -29,7 +29,7 @@ const HIGHLIGHT: Duration = Duration::from_millis(1800);
 impl SettingsWindow {
     /// Whether the draft changes something `page` shows (its sidebar dot).
     fn page_changed(&self, page: Page) -> bool {
-        if page == Page::Path && self.path.has_staged() {
+        if page == Page::Environment && self.path.has_staged() {
             return true;
         }
         let (Some(d), Some(h)) = (&self.draft, &self.host) else { return false };
@@ -40,28 +40,28 @@ impl SettingsWindow {
                 (
                     &d.shell.program,
                     d.shell.managed,
+                    (d.shell.import.enabled, d.shell.import.from),
+                    (d.shell.zsh.user_env, d.shell.zsh.user_rc, d.shell.powershell.user_profile),
                     d.shell.correct_commands,
                     &d.shell.editor,
                     d.shell.zsh.integration,
                     d.shell.zsh.highlight_paste,
                     d.shell.powershell.integration,
-                    &d.restore,
                 ) != (
                     &h.shell.program,
                     h.shell.managed,
+                    (h.shell.import.enabled, h.shell.import.from),
+                    (h.shell.zsh.user_env, h.shell.zsh.user_rc, h.shell.powershell.user_profile),
                     h.shell.correct_commands,
                     &h.shell.editor,
                     h.shell.zsh.integration,
                     h.shell.zsh.highlight_paste,
                     h.shell.powershell.integration,
-                    &h.restore,
                 )
             }
-            Page::Dotfiles => {
-                (&d.shell.import, d.shell.zsh.user_env, d.shell.zsh.user_rc, d.shell.powershell.user_profile)
-                    != (&h.shell.import, h.shell.zsh.user_env, h.shell.zsh.user_rc, h.shell.powershell.user_profile)
-            }
-            Page::Path => d.shell.path != h.shell.path,
+            // After a reboot, a host section on Tabs & panes.
+            Page::Tabs => d.restore != h.restore,
+            Page::Environment => (&d.shell.path, &d.shell.import.skip_vars) != (&h.shell.path, &h.shell.import.skip_vars),
             Page::Prompt => d.prompt != h.prompt || plugin("starship"),
             Page::History => d.history != h.history || plugin("fzf") || plugin("fzf-tab"),
             Page::Aliases => {
@@ -88,6 +88,35 @@ impl SettingsWindow {
     /// The host the shell pages edit, for labels.
     pub(super) fn host_label(&self) -> String {
         self.link.as_ref().map(|l| l.label()).unwrap_or_else(|| "no host".into())
+    }
+
+    /// Where a host page (in its header) or a host section on a page for
+    /// this computer (`kit::Section::host`) applies: the "Applies to"
+    /// picker when the page holds shared settings and the active tab's
+    /// host follows the shared config, else a pill naming that host ("On
+    /// devbox", or "On devbox · not synced" with a link to Sync) (#534).
+    pub(super) fn host_chip(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+        if let Some(picker) = self.scope_picker(ui, cx) {
+            return picker;
+        }
+        let (label, to_sync) = self.host_pill_text(cx);
+        let pill = host_pill(ui, label);
+        if !to_sync {
+            return pill.into_any_element();
+        }
+        let id: gpui::ElementId = "host-pill-sync".into();
+        let link = div()
+            .id(id.clone())
+            .role(gpui::Role::Link)
+            .aria_label("Set up sync")
+            .text_size(px(text::LABEL))
+            .text_color(ui.accent_text)
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child("Set up sync")
+            .on_click(self.listener_go(cx, Page::Sync));
+        let link = focus::tab(link, &id, ui, Ring::Outer, focus::Scroller::Page);
+        div().flex().items_center().gap(px(8.)).child(pill).child(link).into_any_element()
     }
 
     /// Whether the connected host runs Windows (managed PowerShell instead of zsh).
@@ -268,7 +297,13 @@ impl SettingsWindow {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .children(Page::ALL.into_iter().filter(|p| !matches!(p, Page::Profile | Page::About)).map(item)),
+                            // A divider between the groups.
+                            .children(Group::ALL.into_iter().filter(|g| *g != Group::Maintenance).enumerate().flat_map(|(i, g)| {
+                                (i > 0)
+                                    .then(|| div().flex_shrink_0().mx(px(20.)).my(px(4.)).h(px(1.)).bg(ui.divider).into_any_element())
+                                    .into_iter()
+                                    .chain(g.pages().map(|p| item(p).into_any_element()))
+                            })),
                     )
                     .child(
                         div()
@@ -279,8 +314,7 @@ impl SettingsWindow {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(item(Page::Profile))
-                            .child(item(Page::About)),
+                            .children(Group::Maintenance.pages().map(item)),
                     ),
             )
     }
@@ -294,12 +328,7 @@ impl SettingsWindow {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let keyboard = handle.is_focused(window) && window.last_input_was_keyboard();
-        let (client, host, bottom): (Vec<Page>, Vec<Page>, Vec<Page>) = (
-            Page::ALL.into_iter().filter(|p| !p.is_host() && !matches!(p, Page::Profile | Page::About)).collect(),
-            Page::ALL.into_iter().filter(|p| p.is_host()).collect(),
-            vec![Page::Profile, Page::About],
-        );
-        let caption = |t: String| {
+        let caption = |t: &'static str| {
             div()
                 .flex_shrink_0()
                 .px(px(12.))
@@ -309,7 +338,7 @@ impl SettingsWindow {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ui.faint)
                 .truncate()
-                .child(SharedString::from(t))
+                .child(t)
         };
         let in_drawer = handle == &self.drawer_focus;
         let sidebar = div()
@@ -370,10 +399,12 @@ impl SettingsWindow {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(caption("This computer".into()))
-                            .children(client.into_iter().map(|p| self.nav_item(ui, p, keyboard, cx)))
-                            .child(caption(format!("Shell on {}", self.host_label())))
-                            .children(host.into_iter().map(|p| self.nav_item(ui, p, keyboard, cx))),
+                            .children(Group::ALL.into_iter().filter(|g| *g != Group::Maintenance).flat_map(|g| {
+                                g.title()
+                                    .map(|t| caption(t).into_any_element())
+                                    .into_iter()
+                                    .chain(g.pages().map(|p| self.nav_item(ui, p, keyboard, cx).into_any_element()))
+                            })),
                     )
                     .child(
                         div()
@@ -384,7 +415,7 @@ impl SettingsWindow {
                             .py(px(10.))
                             .border_t_1()
                             .border_color(ui.divider)
-                            .children(bottom.into_iter().map(|p| self.nav_item(ui, p, keyboard, cx))),
+                            .children(Group::Maintenance.pages().map(|p| self.nav_item(ui, p, keyboard, cx))),
                     ),
             )
     }
@@ -413,43 +444,35 @@ impl SettingsWindow {
                     .gap(px(4.))
                     .min_w_0()
                     .child(div().text_size(px(text::TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(title))
-                    .child(div().flex().items_center().gap(px(8.)).text_size(px(text::LABEL)).text_color(ui.muted).child(summary).when(
-                        self.page.is_host() && !searching,
-                        |d| {
-                            match self.scope_picker(cx) {
-                                // The shared config: which hosts these pages edit (#313).
-                                Some(picker) => d.child(div().min_w(px(180.)).child(picker)),
-                                None => d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .h(px(22.))
-                                        .px(px(8.))
-                                        .rounded(px(radius::pill()))
-                                        .bg(ui.card)
-                                        .border_1()
-                                        .border_color(ui.divider)
-                                        .text_size(px(text::CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ui.text)
-                                        .child(Icon::Server.svg().size(px(12.)).text_color(ui.muted))
-                                        .child(SharedString::from(self.host_label())),
-                                ),
-                            }
-                        },
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(text::LABEL))
+                            .text_color(ui.muted)
+                            .child(summary)
+                            .when(
+                                self.page.shows_host() && !searching,
+                                // The picker (#313, #534), or the host the page is about.
+                                |d| d.child(self.host_chip(ui, cx)),
+                            ),
+                    ),
             )
+            // One "Check again" for the PATH report and the import (#529).
+            .when(self.page == Page::Environment && !searching, |d| d.child(div().flex_1()).child(self.environment_check(ui, cx)))
     }
 
     /// A sub-view's title and summary (a plugin, an install review), if one is open.
     fn sub_view_title(&self) -> Option<(SharedString, SharedString)> {
-        if self.page == Page::Prompt {
-            match self.prompt.sub {
-                prompt::Sub::Modules => return Some(("Prompt modules".into(), "What the prompt shows, and where".into())),
-                prompt::Sub::Arrange => return Some(("Arrange modules".into(), "Their order on the left and on the right".into())),
-                prompt::Sub::Main => {}
-            }
+        if let Some(title) = self.theme_editor_title() {
+            return Some(title);
+        }
+        if self.page == Page::Prompt
+            && let Some((title, summary)) = self.prompt.sub.title()
+        {
+            return Some((title.into(), summary.into()));
         }
         if self.page != Page::Plugins {
             return None;
@@ -476,7 +499,9 @@ impl SettingsWindow {
     }
 
     pub(super) fn back(&mut self, cx: &mut Context<'_, Self>) {
-        if self.page == Page::Prompt {
+        if self.theme_editing() {
+            self.close_theme_editor(cx);
+        } else if self.page == Page::Prompt {
             self.close_prompt_modules(cx);
         } else if self.plugins.plan.is_some() && self.plugins.from_queue {
             // Back to the list: the review keeps waiting there.
@@ -743,8 +768,8 @@ impl SettingsWindow {
             } else if self.drawer {
                 self.drawer = false;
                 window.focus(&self.nav_focus, cx);
-            } else if self.create_theme_open {
-                self.close_create_theme_modal(cx);
+            } else if self.themes.renaming.is_some() {
+                self.close_rename_theme(cx);
             } else if self.aliases_modal_open() {
                 self.close_alias_form(true, cx);
             } else if self.snippets_modal_open() {
@@ -765,7 +790,11 @@ impl SettingsWindow {
             } else if self.search.read(cx).is_focused(window) {
                 // Empty search: Esc leaves it for the page (Tab goes on from there).
                 window.focus(&self.focus, cx);
-            } else if self.plugins.plan.is_some() || self.plugins.detail.is_some() || self.prompt.sub != prompt::Sub::Main {
+            } else if self.plugins.plan.is_some()
+                || self.plugins.detail.is_some()
+                || self.prompt.sub != prompt::Sub::Main
+                || self.theme_editing()
+            {
                 self.back(cx);
             } else {
                 // Nothing left to dismiss: Esc closes the window, like Ctrl+W.
@@ -817,7 +846,8 @@ impl SettingsWindow {
         let opened_snippet = self.take_pending_snippet(window, cx);
         focus::begin(cx, window, &self.scroll, &self.menu_scroll);
         let restore = self
-            .create_theme_restore
+            .themes
+            .restore
             .take()
             .or_else(|| self.aliases.restore.take())
             .or_else(|| self.snippets.restore.take())
@@ -864,22 +894,24 @@ impl SettingsWindow {
         } else {
             match self.page {
                 Page::Appearance => self.appearance(ui, window, cx),
-                Page::Terminal => self.terminal(ui, cx),
-                Page::Workspace => self.workspace(ui, cx),
-                Page::Shortcuts => self.shortcuts_page(ui, window, cx),
-                Page::Hosts => self.hosts_page(ui, cx),
-                Page::Network => self.network_page(ui, cx),
-                Page::Shell => self.shell(ui, cx),
-                Page::Dotfiles => self.dotfiles_page(ui, window, cx),
-                Page::Path => self.path_page(ui, window, cx),
                 Page::Prompt => self.prompt(ui, !pin_prompt, window, cx),
+                Page::Keyboard => self.keyboard_page(ui, window, cx),
+                Page::Mouse => self.mouse_page(ui, cx),
+                Page::Tabs => self.tabs_page(ui, cx),
+                Page::Notifications => self.notifications_page(ui, cx),
+                Page::Shell => self.shell(ui, cx),
+                Page::Environment => self.environment_page(ui, window, cx),
                 Page::History => self.history(ui, cx),
+                Page::Plugins => self.plugins_page(ui, window, cx),
                 Page::Aliases => self.aliases_page(ui, window, cx),
                 Page::Expansions => self.expansions_page(ui, window, cx),
                 Page::Snippets => self.snippets_page(ui, window, cx),
-                Page::Plugins => self.plugins_page(ui, window, cx),
-                Page::Diagnostics => self.diagnostics(ui, cx),
-                Page::Profile => self.profile(ui, cx),
+                Page::Commands => self.commands_page(ui, cx),
+                Page::Hosts => self.hosts_page(ui, cx),
+                Page::Network => self.network_page(ui, cx),
+                Page::Sync => self.sync_page(ui, cx),
+                Page::Troubleshooting => self.troubleshooting(ui, cx),
+                Page::Backup => self.backup(ui, cx),
                 Page::About => self.about(ui, cx),
             }
         };
@@ -892,7 +924,7 @@ impl SettingsWindow {
             self.diff_scroll.reset();
         }
         let modal = self
-            .create_theme_modal(ui, cx)
+            .rename_theme_modal(ui, cx)
             .or_else(|| self.alias_modal(ui, window, cx))
             .or_else(|| self.snippet_modal(ui, cx))
             .or_else(|| self.expansion_modal(ui, window, cx))
@@ -1024,4 +1056,25 @@ impl SettingsWindow {
         }
         root.into_any_element()
     }
+}
+
+/// A pill naming a host (or the hosts a scope covers) in a page header or
+/// a host section's heading.
+pub(super) fn host_pill(ui: Ui, label: String) -> gpui::Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(5.))
+        .h(px(22.))
+        .px(px(8.))
+        .rounded(px(radius::pill()))
+        .bg(ui.card)
+        .border_1()
+        .border_color(ui.divider)
+        .text_size(px(text::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ui.text)
+        .child(Icon::Server.svg().size(px(12.)).text_color(ui.muted))
+        .child(SharedString::from(label))
 }

@@ -1,5 +1,5 @@
 //! Shell setup and diagnostics as JSON documents, for the GUI's first-run
-//! setup and its Diagnostics page. They travel inside one protocol message
+//! setup and its Troubleshooting page. They travel inside one protocol message
 //! pair (`ClientMsg::Shell` / `ServerMsg::Shell`, v9) like plugin
 //! operations do, so adding fields or operations doesn't need another
 //! protocol bump. `goattyd shell status` prints the same [`Status`].

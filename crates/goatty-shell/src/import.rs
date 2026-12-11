@@ -1225,7 +1225,7 @@ fn run(source: &Source, ctx: &Context, out: &Path, err: &Path, timeout: Duration
 pub fn render(record: &Record, ctx: Option<&Context>) -> String {
     let mut out = String::from(
         "# goatty: what your own shell sets up, imported (shell.import).\n\
-         # Rewritten by goatty: change what's imported in goatty's settings (Shell → Dotfiles).\n",
+         # Rewritten by goatty: change what's imported in goatty's settings (Shell, Environment).\n",
     );
     let Some(h) = &record.harvest else {
         out.push_str("# Nothing imported yet.\n");
@@ -1264,7 +1264,7 @@ pub fn render_powershell(record: &Record, ctx: Option<&Context>) -> String {
     use goatty_plugin::powershell as ps;
     let mut out = String::from(
         "# goatty: what your own PowerShell profile sets up, imported (shell.import).\n\
-         # Rewritten by goatty: change what's imported in goatty's settings (Shell -> Shell profile).\n",
+         # Rewritten by goatty: change what's imported in goatty's settings (Shell, Environment).\n",
     );
     let Some(h) = &record.harvest else {
         out.push_str("# Nothing imported yet.\n");
@@ -1511,7 +1511,7 @@ pub fn path_origin_file(dirs: &Dirs) -> Option<(PathBuf, bool)> {
 }
 
 /// Where a PATH folder imported from the user's shell came from, for the
-/// PATH page: their `.zshrc`, `.bashrc`, or PowerShell profile.
+/// Environment page: their `.zshrc`, `.bashrc`, or PowerShell profile.
 pub fn path_origin(dirs: &Dirs) -> String {
     let file = path_origin_file(dirs).map(|(p, _)| tilde(&p));
     format!("{} (imported)", file.unwrap_or_else(|| "your shell's startup files".into()))

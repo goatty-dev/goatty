@@ -2,7 +2,7 @@
 //! built-in tools with progress, and offering that when a tab connects to
 //! a host that's missing them. The work happens on the host
 //! (`goatty_shell::setup`, through its goattyd or in-process with
-//! `--local`); the welcome window and the Diagnostics page use the same
+//! `--local`); the welcome window and the Troubleshooting page use the same
 //! pieces.
 //!
 //! The offer is a sticky toast, once per host per run, unless the user
@@ -235,8 +235,8 @@ pub fn dismiss(link: HostLink, cx: &mut App) {
         cx.update(|cx| {
             let t = match result {
                 Ok(_) => Toast::info("goatty won't ask again")
-                    .body("Install or update tools any time from Settings → Diagnostics, or with goatty-setup in a shell.")
-                    .action("Diagnostics", |_, cx| settings_window::open_at(cx, Some(Page::Diagnostics))),
+                    .body("Install or update tools any time from Settings → Troubleshooting, or with goatty-setup in a shell.")
+                    .action("Troubleshooting", |_, cx| settings_window::open_at(cx, Some(Page::Troubleshooting))),
                 Err(e) => Toast::error("Couldn't save that").body(format!("{e:#}")),
             };
             toast::show(cx, t.key(toast_key(&link)));
@@ -270,7 +270,7 @@ fn finish_install_toast(link: HostLink, tools: &[Tool], only_updates: bool, p: &
         .body(failures.join("\n"))
         .action("Retry", move |_, cx| start_install(link.clone(), retry.clone(), cx))
     };
-    t.key(key).action("Diagnostics", |_, cx| settings_window::open_at(cx, Some(Page::Diagnostics)))
+    t.key(key).action("Troubleshooting", |_, cx| settings_window::open_at(cx, Some(Page::Troubleshooting)))
 }
 
 struct ManagedInstall {

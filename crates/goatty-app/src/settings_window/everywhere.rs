@@ -20,7 +20,7 @@ use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, radius, text};
 
 /// The row's label (also its search entry and the dialog's title).
-pub const LABEL: &str = "Use goatty's shell in every terminal";
+pub const LABEL: &str = "Use goatty's setup in every terminal";
 
 pub struct EverywhereState {
     pub status: Option<Status>,
@@ -179,11 +179,11 @@ pub fn profile_note(windows: bool, user_rc: bool, import: bool) -> (&'static str
         ),
         (false, true) => (
             "Your ~/.zshrc stops running there",
-            "As in goatty's tabs. The PATH folders and variables it sets up still come along. Put functions and key bindings in ~/.config/goatty/zshrc, or run ~/.zshrc guarded under Settings → Dotfiles.",
+            "As in goatty's tabs. The PATH folders and variables it sets up still come along. Put functions and key bindings in ~/.config/goatty/zshrc, or run ~/.zshrc guarded under Settings → Shell.",
         ),
         (false, false) => (
             "Your ~/.zshrc stops running there",
-            "As in goatty's tabs. Settings → Dotfiles can bring the PATH folders and variables it sets up, or run it guarded; your own additions go in ~/.config/goatty/zshrc.",
+            "As in goatty's tabs. Settings → Shell can bring the PATH folders and variables it sets up, or run it guarded; your own additions go in ~/.config/goatty/zshrc.",
         ),
     }
 }

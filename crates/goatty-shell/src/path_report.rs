@@ -1,5 +1,5 @@
 //! What's on PATH in goatty's shell and where each folder came from (#90),
-//! for the GUI's PATH page.
+//! for the GUI's Environment page.
 //!
 //! goatty's startup files note `$PATH` after each step (`_goatty_path_marks`:
 //! the system's zshenv, the user's `.zshenv`, …, what was imported from the

@@ -108,7 +108,7 @@ impl CommandOpenIn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct UserCommand {
-    /// Name shown in the Command Palette and Settings → Shortcuts.
+    /// Name shown in the Command Palette and Settings → Custom commands.
     pub title: String,
     /// Program/command to run (e.g. `lazygit` or `btop`). Mutually exclusive
     /// with [`Self::send_keys`].

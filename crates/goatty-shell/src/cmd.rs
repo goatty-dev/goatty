@@ -91,7 +91,7 @@ fn ago(secs: u64) -> String {
 }
 
 /// `goattyd shell status`: configuration, what a real shell loads, startup
-/// time. The same [`setup::Status`] the GUI's Diagnostics page shows.
+/// time. The same [`setup::Status`] the GUI's Troubleshooting page shows.
 pub fn status(svc: &crate::HostService) -> Result<()> {
     let s = setup::status(svc)?;
     println!("goatty shell");
@@ -115,9 +115,7 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
             (false, ..) => "not there",
             (true, true, ..) => "sourced",
             (true, false, true, _) => "not sourced (`goattyd shell import` brings what it sets up; GOATTY_ZSH_USER_RC=1 runs it)",
-            (true, false, false, true) => {
-                "not sourced (`goattyd shell import` brings what it sets up; Settings → Shell profile can source it)"
-            }
+            (true, false, false, true) => "not sourced (`goattyd shell import` brings what it sets up; Settings → Shell can source it)",
             (true, false, false, false) => "not sourced",
         };
         println!("  {:<10}  {}: {what}", if i == 0 { "your files" } else { "" }, f.path);
@@ -750,7 +748,7 @@ fn apply_edit(
         println!("{key} = {value} (in the shared config; {n} change(s))");
         if !svc.shared_doc()?.2.contains(&me) {
             println!(
-                "This host isn't trusted to change the shared config yet: it applies once a goatty computer you use trusts it (Settings → Hosts)."
+                "This host isn't trusted to change the shared config yet: it applies once a goatty computer you use trusts it (Settings → Sync)."
             );
         }
         return Ok(());
@@ -830,7 +828,7 @@ pub fn sync_status(svc: &crate::HostService, json: bool) -> Result<()> {
         println!("review      {}: {}", r.id, r.reason);
     }
     if st.conflicts > 0 {
-        println!("conflicts   {} unresolved setting conflict(s) (review under Settings → Hosts)", st.conflicts);
+        println!("conflicts   {} unresolved setting conflict(s) (review under Settings → Sync)", st.conflicts);
     }
     if let Some(a) = &st.last_apply {
         println!("last apply  {} ({})", if a.ok { "ok" } else { "failed" }, a.lines.join("; "));

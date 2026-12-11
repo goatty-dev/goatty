@@ -23,7 +23,7 @@ use crate::settings::AppSettings;
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
 use crate::ui::smooth_scroll::{SmoothScroll, SmoothScrollExt};
-use crate::ui::style::{Ui, radius, text};
+use crate::ui::style::{Tone, Ui, radius, text};
 use crate::ui::text_input::TextInput;
 
 type Callback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -42,6 +42,8 @@ pub struct Section {
     title: Option<SharedString>,
     desc: Option<SharedString>,
     action: Option<AnyElement>,
+    /// Where a host section applies, next to its title.
+    host: Option<AnyElement>,
     rows: Vec<AnyElement>,
     footer: Option<SharedString>,
     /// Children go straight under the heading, without a card.
@@ -49,12 +51,12 @@ pub struct Section {
 }
 
 pub fn section(ui: Ui, title: impl Into<SharedString>) -> Section {
-    Section { ui, title: Some(title.into()), desc: None, action: None, rows: Vec::new(), footer: None, plain: false }
+    Section { ui, title: Some(title.into()), desc: None, action: None, host: None, rows: Vec::new(), footer: None, plain: false }
 }
 
 /// A card of rows without a heading.
 pub fn group(ui: Ui) -> Section {
-    Section { ui, title: None, desc: None, action: None, rows: Vec::new(), footer: None, plain: false }
+    Section { ui, title: None, desc: None, action: None, host: None, rows: Vec::new(), footer: None, plain: false }
 }
 
 impl Section {
@@ -66,6 +68,14 @@ impl Section {
     /// A control on the heading's right (a small button, a filter).
     pub fn action(mut self, a: impl IntoElement) -> Self {
         self.action = Some(a.into_any_element());
+        self
+    }
+
+    /// Make this a host section on a page for this computer: its rows edit
+    /// host settings, and `chip` (from `SettingsWindow::host_chip`, the
+    /// same text as a host page's header) says where, next to the title.
+    pub fn host(mut self, chip: impl IntoElement) -> Self {
+        self.host = Some(chip.into_any_element());
         self
     }
 
@@ -115,7 +125,13 @@ impl RenderOnce for Section {
                         .gap(px(2.))
                         .min_w_0()
                         .when_some(self.title, |d, t| {
-                            d.child(div().text_size(px(text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(t))
+                            let title = div().text_size(px(text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(t);
+                            match self.host {
+                                Some(chip) => {
+                                    d.child(div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.)).child(title).child(chip))
+                                }
+                                None => d.child(title),
+                            }
                         })
                         .when_some(self.desc, |d, t| d.child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(t))),
                 )
@@ -244,6 +260,9 @@ pub struct ScopeNote {
     pub action: Option<(SharedString, NoteAction)>,
     /// The row can't be edited in this scope.
     pub disable: bool,
+    /// Show `text` as a chip naming a host ("Only on devbox": a setting
+    /// about one machine, #534) instead of an info line.
+    pub chip: bool,
 }
 
 thread_local! {
@@ -373,18 +392,29 @@ impl RenderOnce for Row {
                     }
                     None => None,
                 };
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .text_size(px(text::SMALL))
-                        .text_color(ui.accent_text)
-                        .child(Icon::Info.svg().flex_shrink_0().size(px(13.)).text_color(ui.accent_text))
+                let line = div().flex().items_center().flex_wrap().gap(px(6.)).text_size(px(text::SMALL)).text_color(ui.accent_text);
+                let line = if s.chip {
+                    line.child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(5.))
+                            .h(px(20.))
+                            .px(px(7.))
+                            .rounded(px(radius::pill()))
+                            .bg(ui.field)
+                            .text_size(px(text::CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui.muted)
+                            .child(Icon::Server.svg().size(px(11.)).text_color(ui.muted))
+                            .child(s.text),
+                    )
+                } else {
+                    line.child(Icon::Info.svg().flex_shrink_0().size(px(13.)).text_color(ui.accent_text))
                         .child(div().min_w_0().child(s.text))
-                        .children(action),
-                )
+                };
+                Some(line.children(action))
             }
             None => None,
         };
@@ -781,10 +811,14 @@ pub struct Opt<T> {
     pub desc: Option<SharedString>,
     /// Shown, but can't be picked (its description says why).
     pub disabled: bool,
+    /// Starts a group of choices under this heading in the menu.
+    pub group: Option<SharedString>,
+    /// A status dot before the label (a host's connection, say).
+    pub dot: Option<gpui::Hsla>,
 }
 
 pub fn opt<T>(value: T, label: impl Into<SharedString>) -> Opt<T> {
-    Opt { value, label: label.into(), desc: None, disabled: false }
+    Opt { value, label: label.into(), desc: None, disabled: false, group: None, dot: None }
 }
 
 impl<T> Opt<T> {
@@ -797,6 +831,22 @@ impl<T> Opt<T> {
         self.disabled = d;
         self
     }
+
+    pub fn group(mut self, heading: impl Into<SharedString>) -> Self {
+        self.group = Some(heading.into());
+        self
+    }
+
+    pub fn dot(mut self, color: gpui::Hsla) -> Self {
+        self.dot = Some(color);
+        self
+    }
+}
+
+/// An action under a dropdown's choices, set apart by a line ("Manage sync…").
+pub struct MenuFooter {
+    pub label: SharedString,
+    pub on_click: NoteAction,
 }
 
 /// The trigger of a dropdown: the current value and an up/down chevron.
@@ -862,14 +912,53 @@ pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// A choice in a menu: label, optional description, a check when selected.
 pub fn menu_item(ui: Ui, id: impl Into<ElementId>, label: SharedString, desc: Option<SharedString>, selected: bool) -> Stateful<Div> {
+    menu_item_dot(ui, id, label, desc, selected, None)
+}
+
+/// [`menu_item`] with a status dot before the label.
+fn menu_item_dot(
+    ui: Ui,
+    id: impl Into<ElementId>,
+    label: SharedString,
+    desc: Option<SharedString>,
+    selected: bool,
+    dot: Option<gpui::Hsla>,
+) -> Stateful<Div> {
     let id: ElementId = id.into();
-    let el = menu_item_mouse(ui, id.clone(), label, desc, selected);
+    let el = menu_item_base(ui, id.clone(), label, desc, selected, dot.map(Lead::Dot));
     focus::tab(el, &id, ui, Ring::Inner, Scroller::Menu)
+}
+
+/// An action in a menu (not a choice): an icon and a short label.
+/// `danger`: it deletes something.
+pub fn menu_action(ui: Ui, id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>, danger: bool) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let el = menu_item_base(ui, id.clone(), label.into(), None, false, Some(Lead::Icon(icon, danger)));
+    focus::tab(el, &id, ui, Ring::Inner, Scroller::Menu)
+}
+
+/// What a menu item shows before its label.
+enum Lead {
+    Dot(gpui::Hsla),
+    Icon(Icon, bool),
 }
 
 /// [`menu_item`] for suggestions under a text field: out of the tab order,
 /// because focusing one would take focus from the field that shows them.
 pub fn menu_item_mouse(ui: Ui, id: impl Into<ElementId>, label: SharedString, desc: Option<SharedString>, selected: bool) -> Stateful<Div> {
+    menu_item_base(ui, id, label, desc, selected, None)
+}
+
+fn menu_item_base(
+    ui: Ui,
+    id: impl Into<ElementId>,
+    label: SharedString,
+    desc: Option<SharedString>,
+    selected: bool,
+    lead: Option<Lead>,
+) -> Stateful<Div> {
+    let danger = matches!(lead, Some(Lead::Icon(_, true)));
+    let action = matches!(lead, Some(Lead::Icon(..)));
     div()
         .id(id)
         .role(Role::MenuItem)
@@ -882,7 +971,14 @@ pub fn menu_item_mouse(ui: Ui, id: impl Into<ElementId>, label: SharedString, de
         .py(px(8.))
         .rounded(px(radius::of(9.)))
         .cursor_pointer()
-        .hover(|s| s.bg(ui.field))
+        // Like the right-click menus: `field` is too close to the menu's surface to see.
+        .hover(|s| s.bg(ui.accent_soft))
+        .when_some(lead, |d, lead| match lead {
+            Lead::Dot(c) => d.child(div().flex_shrink_0().size(px(8.)).rounded(px(radius::pill())).bg(c)),
+            Lead::Icon(icon, danger) => {
+                d.child(icon.svg().flex_shrink_0().size(px(16.)).text_color(if danger { ui.tone(Tone::Danger).icon } else { ui.muted }))
+            }
+        })
         .child(
             div()
                 .flex()
@@ -894,12 +990,37 @@ pub fn menu_item_mouse(ui: Ui, id: impl Into<ElementId>, label: SharedString, de
                     div()
                         .text_size(px(text::LABEL))
                         .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                        .text_color(if selected { ui.accent_text } else { ui.text })
+                        .text_color(if selected {
+                            ui.accent_text
+                        } else if danger {
+                            ui.tone(Tone::Danger).text
+                        } else {
+                            ui.text
+                        })
                         .child(label),
                 )
                 .when_some(desc, |d, t| d.child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child(t))),
         )
-        .child(div().w(px(16.)).flex_shrink_0().when(selected, |d| d.child(Icon::Check.svg().size(px(16.)).text_color(ui.accent_text))))
+        // Actions have no check to leave room for.
+        .when(!action, |d| {
+            d.child(
+                div().w(px(16.)).flex_shrink_0().when(selected, |d| d.child(Icon::Check.svg().size(px(16.)).text_color(ui.accent_text))),
+            )
+        })
+}
+
+/// A heading over a group of choices in a menu (not a choice itself);
+/// `rule`: a line above it, when choices come before.
+fn menu_heading(ui: Ui, heading: SharedString, rule: bool) -> Div {
+    div()
+        .when(rule, |d| d.mt(px(4.)).border_t_1().border_color(ui.divider))
+        .px(px(10.))
+        .pt(px(8.))
+        .pb(px(2.))
+        .text_size(px(text::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ui.muted)
+        .child(heading)
 }
 
 /// Up and Down move between the choices of an open menu and stop at its ends.
@@ -999,6 +1120,21 @@ impl SettingsWindow {
         cx: &Context<'_, Self>,
         f: impl Fn(T, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
+        self.select_with(id, name, options, selected, None, cx, f)
+    }
+
+    /// [`select`](Self::select) with an action under the choices.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select_with<T: Clone + PartialEq + 'static>(
+        &self,
+        id: &str,
+        name: &str,
+        options: Vec<Opt<T>>,
+        selected: &T,
+        footer: Option<MenuFooter>,
+        cx: &Context<'_, Self>,
+        f: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let ui = Ui::get(cx);
         let id: SharedString = id.to_owned().into();
         let open = self.menu.as_ref() == Some(&id);
@@ -1015,7 +1151,10 @@ impl SettingsWindow {
                 if focus_on == Some(i) {
                     focus::autofocus(item_id.clone().into());
                 }
-                let item = menu_item(ui, item_id, o.label, o.desc, on);
+                if let Some(heading) = o.group {
+                    list = list.child(menu_heading(ui, heading, i > 0));
+                }
+                let item = menu_item_dot(ui, item_id, o.label, o.desc, on, o.dot);
                 list = list.child(if o.disabled && !on {
                     item.opacity(0.5).cursor_default().hover(move |s| s.bg(ui.menu))
                 } else {
@@ -1024,6 +1163,16 @@ impl SettingsWindow {
                         let _ = this.update(cx, |v, cx| v.close_menu(window, cx));
                     })
                 });
+            }
+            if let Some(footer) = footer {
+                let this = cx.entity().downgrade();
+                let item =
+                    menu_item(ui, SharedString::from(format!("{id}-footer")), footer.label, None, false).on_click(move |_, window, cx| {
+                        // Closed first: the action may change the page.
+                        let _ = this.update(cx, |v, cx| v.close_menu(window, cx));
+                        (footer.on_click)(window, cx);
+                    });
+                list = list.child(div().mt(px(4.)).pt(px(4.)).border_t_1().border_color(ui.divider).child(item));
             }
         }
         let trigger = select_trigger(ui, id.clone(), name.to_owned(), current.clone(), div().child(current), open);

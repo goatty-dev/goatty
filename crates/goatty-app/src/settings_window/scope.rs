@@ -1,9 +1,16 @@
-//! Which hosts the shell pages edit (#313): the scope picker in the page
-//! header. **All synced hosts** edits the shared config; a host shows the
-//! values it actually uses, and changing one there makes an override for
-//! that host only. Hosts that don't follow the shared config are edited on
-//! their own, as before. Machine-only settings (`HostSettings::MACHINE`)
-//! are edited per host.
+//! Which hosts the shell pages edit (#313, #534): the "Applies to" picker
+//! in the page header (or a host section's heading). **All synced hosts**
+//! edits the shared config; a member host shows the values it actually
+//! uses, and changing one there makes an override for that host only. The
+//! picker only offers those: hosts that don't follow the shared config are
+//! edited on their own, through a tab on them, and when the active tab's
+//! host doesn't follow, the header shows a plain pill instead.
+//!
+//! Settings about one machine (`HostSettings::MACHINE`: its shell program,
+//! PATH folders, startup files, editor) always edit the active tab's host,
+//! whatever the picker says, and their rows carry an "Only on <host>" chip
+//! where the picker is shown. Pages with only such settings (Environment)
+//! show the pill.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,11 +19,12 @@ use goatty_config::shared::{self as model, Scope as SettingScope};
 use goatty_config::{HostSettings, Loaded, store};
 use gpui::{AnyElement, App, Context, SharedString};
 
-use super::kit::{NoteAction, RowNote, ScopeNote, opt};
+use super::kit::{MenuFooter, NoteAction, RowNote, ScopeNote, opt};
 use super::search::INDEX;
-use super::{HostView, Outcome, Page, SettingsWindow};
-use crate::shared_sync::{self, HostProblem};
+use super::{HostLink, HostView, Outcome, Page, SettingsWindow};
+use crate::shared_sync::{self, HostProblem, Standing};
 use crate::toast::{self, Toast};
+use crate::ui::style::{Ui, text};
 
 /// What the shell pages edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +36,85 @@ pub enum Scope {
 }
 
 const ALL: &str = "all";
+
+/// Whether `page` holds settings the shared config carries, so the picker
+/// means something there. Environment only has settings about one machine
+/// (PATH folders); Troubleshooting is about one host's status.
+pub(super) fn holds_shared(page: Page) -> bool {
+    page.edits_host() && page != Page::Environment
+}
+
+/// How a host the picker offers is doing, for its dot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// Connected and up to date.
+    Online,
+    /// Connected, but behind or its last apply failed.
+    Waiting,
+    /// Not connected: its overrides wait until it connects.
+    Offline,
+}
+
+/// A host goatty knows of, as the picker sees it.
+#[derive(Debug, Clone)]
+pub(super) struct Candidate {
+    pub id: String,
+    pub label: String,
+    /// Follows this computer's shared config.
+    pub member: bool,
+    pub reach: Reach,
+}
+
+/// A host the picker offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Target {
+    pub id: String,
+    pub label: String,
+    pub this_tab: bool,
+    pub reach: Reach,
+}
+
+/// The hosts the picker offers: the active tab's host first, then the
+/// other members in `hosts`' order. Hosts that don't follow aren't
+/// targets. `None`: no picker, because the active tab's host doesn't
+/// follow (or isn't known yet).
+pub(super) fn picker_targets(link: Option<&str>, hosts: &[Candidate]) -> Option<Vec<Target>> {
+    let link = link?;
+    let first = hosts.iter().find(|h| h.id == link && h.member)?;
+    let target = |h: &Candidate| Target { id: h.id.clone(), label: h.label.clone(), this_tab: h.id == link, reach: h.reach };
+    Some(std::iter::once(target(first)).chain(hosts.iter().filter(|h| h.member && h.id != link).map(target)).collect())
+}
+
+/// The picker's choices for `targets`: All synced hosts, then each host
+/// under "Only one host" with a status dot.
+fn picker_options(targets: &[Target], ui: Ui) -> Vec<super::kit::Opt<String>> {
+    let mut out = vec![opt(ALL.to_owned(), format!("All synced hosts ({})", targets.len())).desc("Changes reach every host that syncs")];
+    for (i, t) in targets.iter().enumerate() {
+        let (label, desc, dot) = target_text(t);
+        let o = opt(t.id.clone(), label).desc(desc).dot(match dot {
+            Reach::Online => ui.success,
+            Reach::Waiting => ui.warning,
+            Reach::Offline => ui.faint,
+        });
+        out.push(if i == 0 { o.group("Only one host") } else { o });
+    }
+    out
+}
+
+/// A target's label and description in the picker.
+fn target_text(t: &Target) -> (String, String, Reach) {
+    let label = match (t.this_tab, t.reach) {
+        (true, _) => format!("{} · this tab", t.label),
+        (false, Reach::Offline) => format!("{} · offline", t.label),
+        (false, _) => t.label.clone(),
+    };
+    let desc = match t.reach {
+        Reach::Offline => "Its overrides wait until it connects".to_string(),
+        Reach::Waiting => format!("Waiting to sync · a change here becomes an override for {}", t.label),
+        Reach::Online => format!("A change here becomes an override for {}", t.label),
+    };
+    (label, desc, t.reach)
+}
 
 impl SettingsWindow {
     /// The active tab's host in the shared config, once an exchange met it.
@@ -77,13 +164,14 @@ impl SettingsWindow {
         if self.leave_unavailable_scope(cx) {
             return;
         }
-        if self.page.is_host() {
+        if self.page.edits_host() {
             self.reload_scope(cx);
         }
     }
 
-    /// Leave `All synced hosts` once `This computer` no longer follows the
-    /// shared config (the picker doesn't offer it then). Only when nothing
+    /// Leave a scope the picker no longer offers: `All synced hosts` once
+    /// `This computer` stops following the shared config, another host once
+    /// it stops following. Only when nothing
     /// blocks a scope change: a draft is never retargeted. Called again when
     /// the blocking state clears (discard, an apply finishing).
     pub(super) fn leave_unavailable_scope(&mut self, cx: &mut Context<'_, Self>) -> bool {
@@ -95,6 +183,15 @@ impl SettingsWindow {
             && let Some(link_id) = self.link_host_id(cx)
         {
             self.scope = Some(Scope::Host(link_id));
+            self.reload_scope(cx);
+            return true;
+        }
+        // A host that stopped following isn't a target any more (#534).
+        if let (Some(Scope::Host(id)), Some(state), Some(link_id)) = (&self.scope, shared_sync::state(cx), self.link_host_id(cx))
+            && *id != link_id
+            && state.member(id) != Some(true)
+        {
+            self.scope = Some(if self.link_follows(cx) { Scope::All } else { Scope::Host(link_id) });
             self.reload_scope(cx);
             return true;
         }
@@ -143,16 +240,14 @@ impl SettingsWindow {
     }
 
     /// The settings of a scope that isn't the active tab's host: resolved
-    /// from the shared config (machine-only values from the active tab's
-    /// host, which those pages don't edit).
+    /// from the shared config, with the machine values of the active tab's
+    /// host, which machine rows edit in every scope (#534).
     pub(super) fn scoped_view(&self, cx: &App) -> Option<HostView> {
         let machine = self.link_settings.clone().unwrap_or_default();
         let value = match self.scope.as_ref()? {
             Scope::All => shared_sync::resolve(None, &machine, cx)?,
             // Only a host that follows has its settings in the shared config.
-            Scope::Host(id) if shared_sync::state(cx)?.member(id) == Some(true) => {
-                shared_sync::resolve(Some(id), &HostSettings::default(), cx)?
-            }
+            Scope::Host(id) if shared_sync::state(cx)?.member(id) == Some(true) => shared_sync::resolve(Some(id), &machine, cx)?,
             Scope::Host(_) => return None,
         };
         Some(HostView {
@@ -163,37 +258,89 @@ impl SettingsWindow {
         })
     }
 
-    /// The scope picker for the page header (`None`: no shared config here).
-    pub(super) fn scope_picker(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    /// Whether the active tab's host follows the shared config this
+    /// computer follows: only then do the shell pages have a choice of
+    /// hosts.
+    pub(super) fn link_follows(&self, cx: &App) -> bool {
+        let (Some(state), Some(id)) = (shared_sync::state(cx), self.link_host_id(cx)) else { return false };
+        state.is_local_member() && state.member(&id) == Some(true)
+    }
+
+    /// The "Applies to" picker for the page header or a host section's
+    /// heading (`None`: show the host pill instead). Only on pages that hold
+    /// shared settings, and only when the active tab's host follows.
+    pub(super) fn scope_picker(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled, div, px};
+
+        if !holds_shared(self.page) {
+            return None;
+        }
         let current = match self.scope.as_ref()? {
             Scope::All => ALL.to_owned(),
             Scope::Host(id) => id.clone(),
         };
         let state = shared_sync::state(cx)?;
-        let local_member = state.is_local_member();
-        let listed = state.listed();
-        // When This computer hasn't opted into a shared config and there are
-        // no other hosts to switch to, show the plain host pill instead of an
-        // empty "All synced hosts" picker (#382).
-        if !local_member && listed.len() <= 1 {
+        let link_id = self.link_host_id(cx);
+        let hosts: Vec<Candidate> = state
+            .listed()
+            .into_iter()
+            .map(|id| {
+                let reach = match (state.online(&id), state.standing(&id)) {
+                    (false, _) => Reach::Offline,
+                    (true, Standing::Synced) => Reach::Online,
+                    (true, _) => Reach::Waiting,
+                };
+                Candidate { label: state.label(&id), member: state.is_local_member() && state.member(&id) == Some(true), reach, id }
+            })
+            .collect();
+        let targets = picker_targets(link_id.as_deref(), &hosts)?;
+        let this = cx.entity().downgrade();
+        let footer = MenuFooter {
+            label: "Manage sync…".into(),
+            on_click: Rc::new(move |_, cx| {
+                let _ = this.update(cx, |v, cx| v.go(Page::Sync, cx));
+            }),
+        };
+        let this = cx.entity().downgrade();
+        let picker = self.select_with("settings-scope", "Applies to", picker_options(&targets, ui), &current, Some(footer), cx, {
+            move |v: String, _, cx| {
+                let scope = if v == ALL { Scope::All } else { Scope::Host(v) };
+                let _ = this.update(cx, |view, cx| view.set_scope(scope, cx));
+            }
+        });
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().text_size(px(text::LABEL)).text_color(ui.muted).child("Applies to"))
+                .child(picker)
+                .into_any_element(),
+        )
+    }
+
+    /// The pill's text when there's no picker: "On devbox", and on a page
+    /// with shared settings whose host doesn't follow the shared config,
+    /// "On devbox · not synced" (`true`: link to Sync).
+    pub(super) fn host_pill_text(&self, cx: &App) -> (String, bool) {
+        if self.link.is_none() {
+            return ("No host connected".into(), false);
+        }
+        let on = format!("On {}", self.host_label());
+        if holds_shared(self.page) && !self.link_follows(cx) { (format!("{on} · not synced"), true) } else { (on, false) }
+    }
+
+    /// Where a plugin install, removal or settings change reaches, for its
+    /// review and its page: "on all synced hosts" or "only on devbox",
+    /// matching the picker (`None`: no shared config in play).
+    pub(super) fn plugin_reach(&self, cx: &App) -> Option<String> {
+        if !self.link_follows(cx) {
             return None;
         }
-        let mut options = Vec::new();
-        if local_member {
-            options.push(opt(ALL.to_owned(), "All synced hosts").desc("The shared config: every host that follows it"));
+        match &self.scope {
+            Some(Scope::All) => Some("on all synced hosts".into()),
+            _ => Some(format!("only on {}", self.host_label())),
         }
-        for id in listed {
-            let desc = match state.member(&id) {
-                Some(true) => format!("Follows the shared config · {}", state.standing(&id).label()),
-                _ => format!("Keeps its own settings · {}", state.standing(&id).label()),
-            };
-            options.push(opt(id.clone(), state.label(&id)).desc(desc));
-        }
-        let this = cx.entity().downgrade();
-        Some(self.select("settings-scope", "Settings for", options, &current, cx, move |v: String, _, cx| {
-            let scope = if v == ALL { Scope::All } else { Scope::Host(v) };
-            let _ = this.update(cx, |view, cx| view.set_scope(scope, cx));
-        }))
     }
 
     /// Non-intrusive banner at the top of Shell pages when an unadopted shared
@@ -212,17 +359,17 @@ impl SettingsWindow {
             let avail = state.available_shared().into_iter().next()?;
             let signers = avail.signer_names();
             let desc = if signers.is_empty() || signers == avail.label {
-                format!("{} has a shared shell config. Adopt it or keep this computer separate in Hosts.", avail.label)
+                format!("{} has a shared shell config. Adopt it or keep this computer separate in Sync.", avail.label)
             } else {
-                format!("{} follows a shared shell config (from {signers}). Adopt it or keep separate in Hosts.", avail.label)
+                format!("{} follows a shared shell config (from {signers}). Adopt it or keep separate in Sync.", avail.label)
             };
             let review = button_with(
                 "shell-banner-review-shared",
-                Some(Icon::Server),
-                "Review in Hosts",
+                Some(Icon::ArrowLeftRight),
+                "Review in Sync",
                 ButtonKind::Primary,
                 ui,
-                self.act(cx, |v, cx| v.go(Page::Hosts, cx)),
+                self.act(cx, |v, cx| v.go(Page::Sync, cx)),
             );
             return Some(
                 banner(ui, Tone::Accent, format!("Shared shell config available from {}", avail.label), vec![desc])
@@ -242,10 +389,10 @@ impl SettingsWindow {
             let review = button_with(
                 "shell-banner-review-conflicts",
                 Some(Icon::TriangleAlert),
-                "Review in Hosts",
+                "Review in Sync",
                 ButtonKind::Primary,
                 ui,
-                self.act(cx, |v, cx| v.go(Page::Hosts, cx)),
+                self.act(cx, |v, cx| v.go(Page::Sync, cx)),
             );
             return Some(banner(ui, Tone::Warning, title, vec![desc]).items_center().child(review).into_any_element());
         }
@@ -253,22 +400,20 @@ impl SettingsWindow {
     }
 
     /// What the scope adds to each row of `page`: who overrides it, or that
-    /// this host overrides it (with "Use shared value"), or that it is
-    /// machine-only.
+    /// this host overrides it (with "Use shared value"), or, for a setting
+    /// about one machine, which host it changes. Never disables a row: the
+    /// picker only chooses where shared settings go (#534).
     pub(super) fn scope_notes(&self, page: Page, notes: &mut HashMap<SharedString, RowNote>, cx: &Context<'_, Self>) {
         let Some(scope) = self.scope.clone() else { return };
         let Some(state) = shared_sync::state(cx) else { return };
-        let link_id = self.link_host_id(cx);
+        // Machine rows say where they go when the header offers other hosts.
+        let picker = holds_shared(page) && self.link_follows(cx);
+        let here: SharedString = format!("Only on {}", self.host_label()).into();
         let windows = self.host_is_windows();
-        for e in INDEX.iter().filter(|e| e.page == page && e.matches_platform(windows) && !e.keys.is_empty()) {
+        for e in INDEX.iter().filter(|e| e.page == page && e.host && e.matches_platform(windows) && !e.keys.is_empty()) {
             let machine = e.keys.iter().all(|k| HostSettings::scope(k) == SettingScope::Machine);
             let note = match &scope {
-                Scope::All if machine => Some(ScopeNote {
-                    text: "This host only: pick a host above to change it there".into(),
-                    accent: false,
-                    action: None,
-                    disable: true,
-                }),
+                _ if machine => picker.then(|| ScopeNote { text: here.clone(), accent: false, action: None, disable: false, chip: true }),
                 Scope::All => {
                     let hosts = shared_sync::overridden_on(e.keys, cx);
                     (!hosts.is_empty()).then(|| {
@@ -283,17 +428,8 @@ impl SettingsWindow {
                             accent: false,
                             action: Some((format!("Show {}", names[0]).into(), go)),
                             disable: false,
+                            chip: false,
                         }
-                    })
-                }
-                Scope::Host(id) if machine => {
-                    // Only the active tab's host's own file is reachable from here.
-                    let reachable = link_id.as_deref() == Some(id.as_str());
-                    Some(ScopeNote {
-                        text: if reachable { "This host only".into() } else { "This host only: open a tab there to change it".into() },
-                        accent: false,
-                        action: None,
-                        disable: !reachable,
                     })
                 }
                 Scope::Host(id) if state.member(id) == Some(true) && shared_sync::overrides_any(id, e.keys, cx) => {
@@ -311,6 +447,7 @@ impl SettingsWindow {
                         accent: true,
                         action: Some(("Use shared value".into(), reset)),
                         disable: false,
+                        chip: false,
                     })
                 }
                 Scope::Host(_) => None,
@@ -360,7 +497,7 @@ impl SettingsWindow {
         if scope == Scope::All && !state.is_local_member() {
             return refuse(
                 self,
-                "This computer no longer follows the shared config, so these changes can't be shared. Discard them, or turn sync back on under Hosts.".into(),
+                "This computer no longer follows the shared config, so these changes can't be shared. Discard them, or turn sync back on in Sync.".into(),
                 cx,
             );
         }
@@ -375,10 +512,11 @@ impl SettingsWindow {
                 cx,
             );
         }
-        let (entries, machine_json, done) = match &scope {
+        // Settings about one machine go to the active tab's host's own file, in every scope (#534).
+        let machine = machine_part(&base, &draft, self.link.is_some());
+        let (entries, done) = match &scope {
             Scope::All => (
                 shared_sync::shared_edit(&base, &draft, cx),
-                None,
                 Done::new("Shared with all synced hosts", "Hosts that aren't connected get it when they next connect."),
             ),
             Scope::Host(id) => {
@@ -397,19 +535,22 @@ impl SettingsWindow {
                     cx.notify();
                     return true;
                 }
-                // Machine-only values go to that host's own file (when it's this tab's).
-                let patch = machine_patch(&base, &draft);
-                let machine = !patch.is_empty() && link_id.as_deref() == Some(id.as_str());
                 (
                     shared_sync::override_edit(id, &base, &draft, cx),
-                    machine.then_some(patch),
                     Done::new(format!("Set on {label} only"), "Other hosts keep the shared values."),
                 )
             }
         };
-        match entries {
-            Ok(entries) => self.publish_entries(entries, done, machine_json, cx),
-            Err(e) => {
+        match (entries, machine, self.link.clone()) {
+            // Only this machine's own settings changed: nothing to share.
+            (Ok(entries), Some(patch), Some(link)) if entries.is_empty() => {
+                self.draft = None;
+                self.outcome = None;
+                let saved = Done::new(format!("Saved on {}", self.host_label()), "").toast();
+                self.write_machine(patch, link, Some(saved), cx);
+            }
+            (Ok(entries), machine, _) => self.publish_entries(entries, done, machine, cx),
+            (Err(e), ..) => {
                 self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false })
             }
         }
@@ -478,61 +619,7 @@ impl SettingsWindow {
                     view.draft = None;
                 }
                 if let (true, Some((patch, link))) = (ok, machine) {
-                    view.busy = true;
-                    view.applying = true;
-                    let retry = (link.clone(), patch.clone());
-                    let success = success.take();
-                    cx.spawn(async move |this, cx| {
-                        // Only the machine values changed here, onto what the host has now.
-                        let r = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let current = store::parse::<HostSettings>(&link.get()?.json);
-                                let mut flat = model::flatten(&model::sparse(&current.value));
-                                for (p, v) in patch {
-                                    match v {
-                                        Some(v) => flat.insert(p, v),
-                                        None => flat.remove(&p),
-                                    };
-                                }
-                                let next = store::parse::<HostSettings>(&model::unflatten(&flat).to_string()).value;
-                                link.set(store::to_json(&next, &current.unknown), true)
-                            })
-                            .await;
-                        let _ = this.update(cx, |view, cx| {
-                            view.busy = false;
-                            view.applying = false;
-                            if r.is_err() {
-                                view.pending_machine = Some(retry);
-                                // Edits wait until the draft is back from the reload.
-                                view.applying = true;
-                            }
-                            if !view.leave_unavailable_scope(cx) {
-                                view.reload_scope(cx);
-                            }
-                            if r.is_ok()
-                                && let Some(t) = success
-                            {
-                                toast::show(cx, t);
-                            }
-                            if let Err(e) = r {
-                                let line = format!(
-                                    "This host's own settings weren't applied: {e:#}. They come back into the draft once the host's settings load."
-                                );
-                                match view.outcome.as_mut() {
-                                    Some(o) => {
-                                        o.ok = false;
-                                        o.lines.push(line);
-                                    }
-                                    None => {
-                                        view.outcome =
-                                            Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false, warn: false })
-                                    }
-                                }
-                            }
-                        });
-                    })
-                    .detach();
+                    view.write_machine(patch, link, success.take(), cx);
                 } else if !view.leave_unavailable_scope(cx) {
                     view.reload_scope(cx);
                 }
@@ -547,8 +634,98 @@ impl SettingsWindow {
     }
 }
 
+impl SettingsWindow {
+    /// Write the machine values a draft changed onto what the active tab's
+    /// host has now, then show the scope again (`success`: the toast once
+    /// they're in). On failure they come back into the draft once the
+    /// host's settings load.
+    fn write_machine(&mut self, patch: MachinePatch, link: HostLink, success: Option<Toast>, cx: &mut Context<'_, Self>) {
+        self.busy = true;
+        self.applying = true;
+        let retry = (link.clone(), patch.clone());
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let current = store::parse::<HostSettings>(&link.get()?.json);
+                    let next = with_patch(&current.value, patch);
+                    link.set(store::to_json(&next, &current.unknown), true)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.busy = false;
+                view.applying = false;
+                if r.is_err() {
+                    view.pending_machine = Some(retry);
+                    // Edits wait until the draft is back from the reload.
+                    view.applying = true;
+                }
+                if !view.leave_unavailable_scope(cx) {
+                    // The host's own file changed: load it again (a shared scope
+                    // takes its machine values from there).
+                    view.load_host(cx);
+                }
+                if r.is_ok()
+                    && let Some(t) = success
+                {
+                    toast::show(cx, t);
+                }
+                if let Err(e) = r {
+                    let line = format!(
+                        "This host's own settings weren't applied: {e:#}. They come back into the draft once the host's settings load."
+                    );
+                    match view.outcome.as_mut() {
+                        Some(o) => {
+                            o.ok = false;
+                            o.lines.push(line);
+                        }
+                        None => view.outcome = Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false, warn: false }),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A shared scope's view loaded again after a failed machine write:
+    /// the machine values that didn't make it come back into the draft.
+    pub(super) fn restore_pending_machine(&mut self) {
+        let Some((for_link, patch)) = self.pending_machine.take() else { return };
+        if self.link.as_ref().is_some_and(|l| l.same(&for_link))
+            && self.draft.is_none()
+            && let Some(h) = &self.host
+        {
+            let draft = with_patch(&h.loaded.value, patch);
+            self.draft = (draft != h.loaded.value).then_some(draft);
+        }
+        if !self.busy {
+            self.applying = false;
+        }
+    }
+}
+
 /// Machine-only values a draft changed: path → new value (`None`: back to its default).
 pub(super) type MachinePatch = Vec<(String, Option<serde_json::Value>)>;
+
+/// `settings` with `patch` applied.
+fn with_patch(settings: &HostSettings, patch: MachinePatch) -> HostSettings {
+    let mut flat = model::flatten(&model::sparse(settings));
+    for (p, v) in patch {
+        match v {
+            Some(v) => flat.insert(p, v),
+            None => flat.remove(&p),
+        };
+    }
+    store::parse::<HostSettings>(&model::unflatten(&flat).to_string()).value
+}
+
+/// The machine part of a draft, for the active tab's host (`None`: none
+/// changed, or no host to write it to).
+fn machine_part(base: &HostSettings, draft: &HostSettings, has_link: bool) -> Option<MachinePatch> {
+    let patch = machine_patch(base, draft);
+    (has_link && !patch.is_empty()).then_some(patch)
+}
 
 fn machine_patch(a: &HostSettings, b: &HostSettings) -> MachinePatch {
     let only = |h: &HostSettings| -> std::collections::BTreeMap<String, serde_json::Value> {
@@ -609,7 +786,7 @@ impl Done {
     }
 }
 
-/// Most lines shown for one host; the rest are on the Hosts page.
+/// Most lines shown for one host; the rest are on the Sync page.
 const PROBLEMS_PER_HOST: usize = 2;
 
 /// The result card for a shared change some hosts couldn't apply: a title
@@ -623,9 +800,85 @@ fn problem_lines(problems: &[HostProblem]) -> Vec<String> {
     for p in problems {
         lines.extend(p.problems.iter().take(PROBLEMS_PER_HOST).map(|l| format!("{}: {l}", p.host)));
         if p.problems.len() > PROBLEMS_PER_HOST {
-            lines.push(format!("{}: {} more under Hosts", p.host, p.problems.len() - PROBLEMS_PER_HOST));
+            lines.push(format!("{}: {} more on the Sync page", p.host, p.problems.len() - PROBLEMS_PER_HOST));
         }
     }
     lines.push("The change stays in the shared config; they try again on their next sync.".into());
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(id: &str, member: bool, reach: Reach) -> Candidate {
+        Candidate { id: id.into(), label: id.into(), member, reach }
+    }
+
+    #[test]
+    fn the_picker_offers_the_tab_host_first_then_other_members_only() {
+        let hosts = [
+            host("me", true, Reach::Online),
+            host("pi", false, Reach::Online),
+            host("devbox", true, Reach::Online),
+            host("laptop", true, Reach::Offline),
+            host("nas", false, Reach::Offline),
+        ];
+        let got = picker_targets(Some("devbox"), &hosts).expect("devbox follows");
+        let ids: Vec<&str> = got.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["devbox", "me", "laptop"], "non-members aren't offered");
+        assert!(got[0].this_tab && !got[1].this_tab);
+        assert_eq!(target_text(&got[0]).0, "devbox · this tab");
+        assert_eq!(target_text(&got[2]), ("laptop · offline".into(), "Its overrides wait until it connects".into(), Reach::Offline));
+        let waiting = Target { id: "x".into(), label: "x".into(), this_tab: false, reach: Reach::Waiting };
+        assert!(target_text(&waiting).1.starts_with("Waiting to sync"));
+    }
+
+    #[test]
+    fn no_picker_when_the_tab_host_does_not_follow() {
+        let hosts = [host("me", true, Reach::Online), host("pi", false, Reach::Online)];
+        assert_eq!(picker_targets(Some("pi"), &hosts), None);
+        assert_eq!(picker_targets(Some("unknown"), &hosts), None);
+        assert_eq!(picker_targets(None, &hosts), None);
+    }
+
+    #[test]
+    fn pages_with_only_machine_settings_have_no_picker() {
+        assert!(!holds_shared(Page::Environment));
+        assert!(!holds_shared(Page::Troubleshooting));
+        assert!(!holds_shared(Page::Appearance));
+        for p in [Page::Shell, Page::Prompt, Page::History, Page::Aliases, Page::Plugins, Page::Tabs] {
+            assert!(holds_shared(p), "{p:?}");
+        }
+    }
+
+    /// Applying under All synced hosts: the shared part becomes signed
+    /// entries, the machine part goes to the active tab's host's own file.
+    #[test]
+    fn a_shared_apply_writes_the_machine_part_to_the_tab_host() {
+        let base = HostSettings::default();
+        let mut draft = base.clone();
+        draft.shell.path = vec!["~/bin".into()];
+        draft.shell.editor = Some("nvim".into());
+        draft.shell.zsh.user_rc = true;
+        draft.history.size = 123;
+        let patch = machine_part(&base, &draft, true).expect("machine values changed");
+        let paths: Vec<&str> = patch.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["shell.editor", "shell.path", "shell.zsh.user_rc"]);
+        let shared: Vec<String> = model::changes(&base, &draft).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(shared, ["history.size"]);
+        // Written onto what the host has now, keeping its other values.
+        // A valid value (`history.size` is clamped to 100–…): the patch is parsed like a file.
+        let mut on_host = HostSettings::default();
+        on_host.history.size = 700;
+        let written = with_patch(&on_host, patch);
+        assert_eq!((written.shell.path.as_slice(), written.shell.editor.as_deref()), (["~/bin".to_string()].as_slice(), Some("nvim")));
+        assert!(written.shell.zsh.user_rc, "the switch is in");
+        assert_eq!(written.history.size, 700, "the host's other values stay");
+        // Back to a default removes it.
+        let reset = machine_patch(&draft, &base);
+        assert!(reset.iter().all(|(_, v)| v.is_none()) && reset.len() == 3);
+        assert_eq!(machine_part(&base, &draft, false), None, "no host to write to");
+        assert_eq!(machine_part(&base, &base, true), None);
+    }
 }

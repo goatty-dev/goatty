@@ -73,6 +73,8 @@ struct Pool {
     /// The controls built since [`begin`]: a focused one that isn't here any
     /// more is gone, and so is the focus (see [`rescue`]).
     built: HashSet<ElementId>,
+    /// The window's last input was a key when [`begin`] ran: focus is shown.
+    keyboard: bool,
 }
 
 struct Pending {
@@ -106,6 +108,7 @@ pub fn begin(cx: &mut App, window: &Window, page: &SmoothScroll, menu: &SmoothSc
         p.starved = false;
         p.grown = false;
         p.built.clear();
+        p.keyboard = window.last_input_was_keyboard();
         p.page = Some(page.clone());
         p.menu = Some(menu.clone());
         // The user moved focus on their own: stop waiting.
@@ -270,15 +273,23 @@ where
 }
 
 /// `el` (an action that fades in on hover, with the element id `id`) shows
-/// while focus is on it or inside it, so the controls in it stay in the tab
-/// order and are seen when reached. Hide it with `opacity(0.)`, never
+/// while keyboard focus is on it or inside it, so the controls in it stay in
+/// the tab order and are seen when reached. Hide it with `opacity(0.)`, never
 /// `invisible()`: a hidden element has no tab stops.
+///
+/// Focus that came from the mouse doesn't count: a menu opened from a "⋯"
+/// in `el` gives focus back to it when it closes (a pick, Esc, a click
+/// outside), and `el` would then stay shown after the pointer left.
 pub fn show_when_focused<E>(el: E, id: &ElementId) -> E
 where
     E: InteractiveElement + Styled,
 {
+    let keyboard = POOL.with_borrow(|p| p.keyboard);
     match take(id) {
-        Some(handle) => el.track_focus(&handle.tab_stop(false)).in_focus(|s| s.opacity(1.)),
+        Some(handle) => {
+            let el = el.track_focus(&handle.tab_stop(false));
+            if keyboard { el.in_focus(|s| s.opacity(1.)) } else { el }
+        }
         None => el,
     }
 }

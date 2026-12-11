@@ -932,7 +932,7 @@ goatty-copy() {
       return 1
     fi
   fi
-  # In goatty's panes a toast says so (Settings → Terminal → Clipboard).
+  # In goatty's panes a toast says so (Settings → Mouse & clipboard → Copying).
   (( ${_goatty_inside:-0} )) || [[ ! -t 2 ]] ||
     builtin print -ru2 -- "copy: sent $shown to your terminal's clipboard (if it supports OSC 52)"
   return 0

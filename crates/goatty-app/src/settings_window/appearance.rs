@@ -1,23 +1,33 @@
-//! The Appearance page: a live preview, the theme gallery and color editor,
-//! text, cursor and window settings.
+//! The Appearance page: a live preview, the theme gallery (built-in themes
+//! and the user's own), text, cursor, how tabs look, and window settings;
+//! and the theme editor sub-page. Built-in themes never change: editing one
+//! makes a copy, and the editor writes into that theme's file.
 
+use std::rc::Rc;
+
+use goatty_config::colorspace::contrast_ratio;
+use goatty_config::themes::ThemeFile;
 use goatty_config::{
-    ClientSettings, ColorSlot, CursorShape, FontSettings, Renderer, TerminalSettings, ThemeColors, ThemeEntry, TitleBar, WindowSettings,
+    ClientSettings, Color, ColorSlot, CursorShape, FontSettings, Renderer, TabBarShow, TabSettings, TabStyle, TerminalSettings,
+    ThemeColors, ThemeEntry, TitleBar, WindowSettings,
 };
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window, div,
-    prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString,
+    Styled, Window, div, prelude::*, px, rgb,
 };
 
-use super::kit::{self, Opt, chip, field, menu, menu_item, modal, opt, row, search_field, section, select_trigger};
-use super::{SettingsWindow, ThemeTarget, client};
+use super::kit::{self, Opt, chip, choice_card, field, menu, menu_item, modal, opt, row, search_field, section, select_trigger};
+use super::{Page, SettingsWindow, ThemeTarget, client};
 use crate::settings::AppSettings;
+use crate::toast::{self, Toast};
+use crate::ui::color_picker::ContrastRef;
 use crate::ui::controls::{
     ButtonKind, Tone, badge, banner, button, button_with, icon_button, icon_button_tinted, segmented, slider, stepper, toggle,
 };
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
 use crate::ui::previews;
+use crate::ui::prompt_preview::{Moment, Preview};
 use crate::ui::style::{Ui, radius, text};
 use crate::ui::text_input::TextInput;
 use crate::window_effects::{BlurSupport, OpacitySupport, SetupHelp, WindowEffects};
@@ -42,41 +52,158 @@ type Span = (&'static str, Hsla);
 
 impl SettingsWindow {
     pub(super) fn appearance(&self, ui: Ui, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        if let Some(e) = &self.themes.edit {
+            return self.theme_editor(ui, e, cx);
+        }
+        let colors = cx.global::<AppSettings>().colors;
         div()
             .flex()
             .flex_col()
             .gap(px(28.))
-            .child(self.terminal_preview(ui, cx))
+            .child(self.terminal_preview(ui, &colors, cx))
             .child(self.theme_section(ui, cx))
             .child(self.text_section(ui, window, cx))
             .child(self.cursor_section(ui, cx))
+            .child(self.tabs_look_section(ui, cx))
             .child(self.window_section(ui, cx))
             .into_any_element()
     }
 
+    // ---- Tabs ------------------------------------------------------------------------
+
+    /// How tabs look: the style cards, the tab bar, the vertical sidebar.
+    /// How they behave is on Tabs & panes.
+    fn tabs_look_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let s = &cx.global::<AppSettings>().file.value;
+        let vertical = s.tabs.style == TabStyle::Vertical;
+        let (width, min_w, max_w) = (s.tabs.sidebar_width, TabSettings::MIN_SIDEBAR_WIDTH, TabSettings::MAX_SIDEBAR_WIDTH);
+        section(ui, "Tabs")
+            .child(row(ui, "Style").below(self.tab_style_cards(ui, cx)))
+            .child(row(ui, "Show the tab bar").control(segmented(
+                "tabs-show",
+                &[(TabBarShow::Always, "Always"), (TabBarShow::Multiple, "With 2+ tabs")],
+                &s.tabs.show,
+                ui,
+                |v, _, cx| AppSettings::update(cx, |s| s.tabs.show = v),
+            )))
+            .child(
+                row(ui, "Sidebar width")
+                    .desc(if vertical { "Or drag the sidebar's edge" } else { "Only with vertical tabs" })
+                    .disabled(!vertical)
+                    .control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(slider("tabs-sidebar-width", (width - min_w) / (max_w - min_w), ui, move |t, done, _, cx| {
+                                let v = (min_w + t * (max_w - min_w)).round().clamp(min_w, max_w);
+                                if done {
+                                    AppSettings::update(cx, |s| s.tabs.sidebar_width = v);
+                                } else if cx.global::<AppSettings>().file.value.tabs.sidebar_width != v {
+                                    AppSettings::preview(cx, |s| s.tabs.sidebar_width = v);
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .w(px(48.))
+                                    .text_size(px(text::LABEL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(SharedString::from(format!("{width:.0} px"))),
+                            ),
+                    ),
+            )
+            .child(
+                row(ui, "Fold the sidebar to icons")
+                    .desc(if vertical {
+                        format!("{} folds and unfolds it", crate::ui::context_menu::shortcut_or("toggle_tab_sidebar", "A shortcut", cx))
+                    } else {
+                        "Only with vertical tabs".to_string()
+                    })
+                    .disabled(!vertical)
+                    .control(toggle(
+                        "tabs-sidebar-collapsed",
+                        s.tabs.sidebar_collapsed,
+                        ui,
+                        client(|s| s.tabs.sidebar_collapsed = !s.tabs.sidebar_collapsed),
+                    )),
+            )
+            .child(row(ui, "Program icons").desc("nvim, git, docker… and coding agents' logos in each tab").control(toggle(
+                "tabs-icons",
+                s.tabs.icons,
+                ui,
+                client(|s| s.tabs.icons = !s.tabs.icons),
+            )))
+    }
+
+    fn tab_style_cards(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let s = &cx.global::<AppSettings>().file.value;
+        let t = cx.global::<AppSettings>().colors;
+        let mono = super::kit::mono(cx);
+        let shell_label = if cfg!(windows) { "pwsh" } else { "zsh" };
+        let modern = crate::ui::previews::tab_style_preview(TabStyle::Modern, ui, t, mono.clone(), shell_label);
+        let compact = crate::ui::previews::tab_style_preview(TabStyle::Compact, ui, t, mono.clone(), shell_label);
+        let vertical = crate::ui::previews::tab_style_preview(TabStyle::Vertical, ui, t, mono, shell_label);
+        div()
+            .flex()
+            .gap(px(10.))
+            .child(
+                choice_card(ui, "tabs-modern", "Modern", s.tabs.style == TabStyle::Modern, modern)
+                    .on_click(|_, _, cx| AppSettings::update(cx, |s| s.tabs.style = TabStyle::Modern)),
+            )
+            .child(
+                choice_card(ui, "tabs-compact", "Compact", s.tabs.style == TabStyle::Compact, compact)
+                    .on_click(|_, _, cx| AppSettings::update(cx, |s| s.tabs.style = TabStyle::Compact)),
+            )
+            .child(
+                choice_card(ui, "tabs-vertical", "Vertical", s.tabs.style == TabStyle::Vertical, vertical)
+                    .on_click(|_, _, cx| AppSettings::update(cx, |s| s.tabs.style = TabStyle::Vertical)),
+            )
+    }
+
     // ---- Preview -----------------------------------------------------------------
 
-    /// A small terminal drawn with the current theme, font, cursor and padding.
-    fn terminal_preview(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+    /// A small terminal drawn with `t`'s colors and the current font, cursor
+    /// and padding. Its prompt is the active host's, as the Prompt page draws
+    /// it (a sample one until the host's settings are loaded).
+    fn terminal_preview(&self, ui: Ui, t: &ThemeColors, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = cx.global::<AppSettings>();
         let s = &app.client;
-        let t = &app.colors;
         let a = |i: usize| c(t.ansi[i]);
         let (fg, bg) = (c(t.foreground), c(t.background));
-        let font: SharedString = s.font.family.clone().unwrap_or_else(|| "monospace".into()).into();
+        let family = s.font.family.clone().unwrap_or_else(|| "monospace".into());
         let size = s.font.size.min(18.0);
         let line_h = (size * s.font.line_height).round();
         let pad = s.terminal.padding;
-        let prompt = |cmd: &'static str| -> Vec<Span> { vec![("~/goatty ", a(4)), ("main ", a(5)), ("❯ ", a(2)), (cmd, fg)] };
-        let lines: Vec<Vec<Span>> = vec![
-            prompt("ls"),
-            vec![("crates/  ", a(12)), ("docs/  ", a(12)), ("Cargo.toml  ", fg), ("README.md", fg)],
-            prompt("git status --short"),
-            vec![(" M ", a(3)), ("crates/goatty-app/src/main.rs", fg)],
-            vec![("?? ", a(1)), ("notes.txt", fg)],
-        ];
         let line = |spans: Vec<Span>| {
-            div().flex().h(px(line_h)).items_center().children(spans.into_iter().map(|(t, col)| div().text_color(col).child(t)))
+            div()
+                .flex()
+                .h(px(line_h))
+                .items_center()
+                .children(spans.into_iter().map(|(t, col)| div().text_color(col).child(t)))
+                .into_any_element()
+        };
+        let host_prompt = self.host_value().map(|h| {
+            let mut p = h.prompt.clone();
+            p.sync_to_theme(t);
+            (p, h.plugin_enabled("starship"))
+        });
+        let prompt = |input: AnyElement| -> Vec<AnyElement> {
+            match &host_prompt {
+                Some((p, starship)) => Preview { p, theme: t, starship: *starship, line_height: line_h }
+                    .prompt(Moment::Fresh, input)
+                    .into_iter()
+                    .map(IntoElement::into_any_element)
+                    .collect(),
+                None => vec![
+                    div()
+                        .flex()
+                        .h(px(line_h))
+                        .items_center()
+                        .children([("~/goatty ", a(4)), ("main ", a(5)), ("❯ ", a(2))].map(|(t, col)| div().text_color(col).child(t)))
+                        .child(input)
+                        .into_any_element(),
+                ],
+            }
         };
         // The last line: a prompt with the cursor after it, in the configured shape.
         let cursor = c(t.cursor);
@@ -86,18 +213,22 @@ impl SettingsWindow {
             CursorShape::Bar => div().w(px(2.)).h(px(size * 1.25)).bg(cursor),
             CursorShape::Underline => div().w(px(glyph_w)).h(px(size * 1.25)).flex().items_end().child(div().w_full().h(px(2.)).bg(cursor)),
         };
-        let last = div()
-            .flex()
-            .h(px(line_h))
-            .items_center()
-            .children(prompt("").into_iter().map(|(t, col)| div().text_color(col).child(t)))
-            .child(cursor_el);
-        let selection = div()
-            .flex()
-            .h(px(line_h))
-            .items_center()
-            .child(div().text_color(fg).child("Selected: "))
-            .child(div().px(px(2.)).bg(c(t.selection_background)).text_color(c(t.selection_foreground)).child("this text"));
+        let typed = |cmd: &'static str| div().text_color(fg).child(cmd).into_any_element();
+        let mut lines = prompt(typed("ls"));
+        lines.push(line(vec![("crates/  ", a(12)), ("docs/  ", a(12)), ("Cargo.toml  ", fg), ("README.md", fg)]));
+        lines.extend(prompt(typed("git status --short")));
+        lines.push(line(vec![(" M ", a(3)), ("crates/goatty-app/src/main.rs", fg)]));
+        lines.push(line(vec![("?? ", a(1)), ("notes.txt", fg)]));
+        lines.push(
+            div()
+                .flex()
+                .h(px(line_h))
+                .items_center()
+                .child(div().text_color(fg).child("Selected: "))
+                .child(div().px(px(2.)).bg(c(t.selection_background)).text_color(c(t.selection_foreground)).child("this text"))
+                .into_any_element(),
+        );
+        lines.extend(prompt(cursor_el.into_any_element()));
         let opacity = WindowEffects::current(cx).effective_opacity(&s.terminal);
         div()
             .rounded(px(radius::of(radius::CARD)))
@@ -115,213 +246,468 @@ impl SettingsWindow {
                     .pr(px(pad.right + 14.))
                     .pb(px(pad.bottom + 10.))
                     .pl(px(pad.left + 14.))
-                    .font_family(font)
+                    .font(crate::fonts::terminal(&family))
                     .text_size(px(size))
-                    .children(lines.into_iter().map(line))
-                    .child(selection)
-                    .child(last),
+                    .text_color(fg)
+                    .children(lines),
             )
     }
 
     // ---- Theme -------------------------------------------------------------------
 
-    fn theme_card(&self, ui: Ui, t: ThemeEntry, selected: bool, tags: Vec<&'static str>, cx: &Context<'_, Self>) -> impl IntoElement {
-        let id = t.id.clone();
-        let eid: gpui::ElementId = SharedString::from(format!("theme-{}", t.id)).into();
-        previews::theme_card(ui, eid, t, selected, tags, kit::mono(cx), cx.listener(move |v, _, _, cx| v.choose_theme(id.clone(), cx)))
+    /// Which theme setting a click in the gallery changes: the theme, or the
+    /// highlighted light/dark slot when following the system.
+    pub(super) fn gallery_target(&self, cx: &App) -> ThemeTarget {
+        let app = cx.global::<AppSettings>();
+        match (app.file.value.theme.follow_system, self.theme_target) {
+            (false, _) => ThemeTarget::Fixed,
+            (true, ThemeTarget::Fixed) => {
+                if app.system_dark {
+                    ThemeTarget::Dark
+                } else {
+                    ThemeTarget::Light
+                }
+            }
+            (true, target) => target,
+        }
     }
 
     fn theme_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = cx.global::<AppSettings>();
-        let t = app.file.value.theme.clone();
-        let target = if t.follow_system {
-            if self.theme_target == ThemeTarget::Fixed { ThemeTarget::Dark } else { self.theme_target }
-        } else {
-            ThemeTarget::Fixed
+        let t = &app.file.value.theme;
+        let mode = row(ui, "Light and dark")
+            .desc(if t.follow_system {
+                format!(
+                    "The desktop is {} now · a click in the gallery sets the highlighted one",
+                    if app.system_dark { "dark" } else { "light" }
+                )
+            } else {
+                "Keep one theme, or switch with the desktop".to_string()
+            })
+            .control(segmented("theme-mode", &[(false, "One theme"), (true, "Follow the system")], &t.follow_system, ui, {
+                let this = cx.entity().downgrade();
+                move |follow, _, cx| {
+                    let _ = this.update(cx, |v, cx| v.set_follow_system(follow, cx));
+                }
+            }))
+            .when(t.follow_system, |r| r.below(self.theme_slots(ui, cx)));
+        section(ui, "Theme")
+            .action(self.add_theme_menu(ui, cx))
+            .child(mode)
+            .when_some_child(self.overrides_banner(ui, cx), |b| b)
+            .when_some_child(self.prompt_fit_note(ui, cx), |n| n)
+            .child(self.theme_gallery(ui, cx))
+    }
+
+    /// Following the system: the light and the dark theme; the highlighted
+    /// one is what a click in the gallery sets.
+    fn theme_slots(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let app = cx.global::<AppSettings>();
+        let t = &app.file.value.theme;
+        let target = self.gallery_target(cx);
+        let slot = |which: ThemeTarget, id: &str, icon: Icon, label: &'static str, now: bool| {
+            let entry = app.themes.get(id);
+            let name = entry.as_ref().map(|e| e.name.clone()).unwrap_or_else(|| format!("{id} (missing)"));
+            let colors = entry.map_or(app.colors, |e| e.colors);
+            let selected = target == which;
+            let eid: gpui::ElementId = SharedString::from(format!("theme-slot-{label}")).into();
+            let el = div()
+                .id(eid.clone())
+                .role(gpui::Role::RadioButton)
+                .aria_label(SharedString::from(format!("{label} theme: {name}")))
+                .aria_selected(selected)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .p(px(10.))
+                .rounded(px(radius::of(14.)))
+                .border_2()
+                .border_color(if selected { ui.accent } else { ui.divider })
+                .when(selected, |d| d.bg(ui.accent_soft))
+                .cursor_pointer()
+                .hover(move |s| s.border_color(if selected { ui.accent } else { ui.border }))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(36.))
+                        .rounded(px(radius::of(10.)))
+                        .border_1()
+                        .border_color(ui.divider)
+                        .bg(c(colors.background))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon.svg().size(px(16.)).text_color(c(colors.foreground))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(text::CAPTION))
+                                .text_color(if selected { ui.accent_text } else { ui.muted })
+                                .child(SharedString::from(if now { format!("{label} · in use now") } else { label.to_string() })),
+                        )
+                        .child(div().truncate().text_size(px(text::LABEL)).font_weight(FontWeight::MEDIUM).child(SharedString::from(name))),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.theme_target = which;
+                    cx.notify();
+                }));
+            focus::tab(el, &eid, ui, Ring::Outer, Scroller::Page)
         };
-        let selected_id = match target {
+        div().flex().gap(px(10.)).child(slot(ThemeTarget::Light, &t.light, Icon::Sun, "Light", !app.system_dark)).child(slot(
+            ThemeTarget::Dark,
+            &t.dark,
+            Icon::Moon,
+            "Dark",
+            app.system_dark,
+        ))
+    }
+
+    /// Built-in themes and the user's own, with a filter once there are many.
+    fn theme_gallery(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let app = cx.global::<AppSettings>();
+        let t = &app.file.value.theme;
+        let selected_id = match self.gallery_target(cx) {
             ThemeTarget::Fixed => t.name.clone(),
             ThemeTarget::Light => t.light.clone(),
             ThemeTarget::Dark => t.dark.clone(),
         };
-        let lib = app.themes.clone();
-        let name = |id: &str| lib.get(id).map(|e| e.name).unwrap_or_else(|| format!("{id} (missing)"));
-        let cards: Vec<_> = lib
-            .all()
-            .into_iter()
-            .map(|e| {
-                let mut tags = Vec::new();
-                if t.follow_system && e.id == t.light {
+        let all = app.themes.all();
+        let filtering = all.len() > FILTER_FROM;
+        let filter = if filtering { self.themes.filter } else { ThemeFilter::All };
+        let card = |e: &ThemeEntry| {
+            let mut tags = Vec::new();
+            if t.follow_system {
+                if e.id == t.light {
                     tags.push("light");
                 }
-                if t.follow_system && e.id == t.dark {
+                if e.id == t.dark {
                     tags.push("dark");
                 }
-                if e.user {
-                    tags.push("mine");
-                }
-                let sel = e.id == selected_id;
-                let mut entry = e;
-                if let Some(o) = t.overrides_for(&entry.id) {
-                    entry.colors = o.apply(entry.colors);
-                }
-                self.theme_card(ui, entry, sel, tags, cx).into_any_element()
-            })
-            .collect();
-        let follow = row(ui, "Follow the system")
-            .desc(if t.follow_system {
-                format!(
-                    "Light: {} · dark: {} · the desktop is {} now",
-                    name(&t.light),
-                    name(&t.dark),
-                    if app.system_dark { "dark" } else { "light" }
-                )
-            } else {
-                "Switch between a light and a dark theme with the desktop".to_string()
-            })
-            .control(toggle(
-                "theme-follow",
-                t.follow_system,
-                ui,
-                self.act(cx, |v, cx| {
-                    let follow = !cx.global::<AppSettings>().file.value.theme.follow_system;
-                    AppSettings::update(cx, |s| s.theme.follow_system = follow);
-                    v.theme_target = if !follow {
-                        ThemeTarget::Fixed
-                    } else if cx.global::<AppSettings>().system_dark {
-                        ThemeTarget::Dark
-                    } else {
-                        ThemeTarget::Light
-                    };
-                    v.select_slot(v.edit_slot, cx);
-                }),
-            ));
-        let gallery = div()
+            } else if e.id == t.name {
+                tags.push("in use");
+            }
+            let mut entry = e.clone();
+            if let Some(o) = t.overrides_for(&entry.id) {
+                entry.colors = o.apply(entry.colors);
+            }
+            self.theme_card(ui, entry, e.id == selected_id, tags, cx)
+        };
+        let (mine, builtin): (Vec<ThemeEntry>, Vec<ThemeEntry>) = all.iter().cloned().partition(|e| e.user);
+        let shown = |list: &[ThemeEntry]| list.iter().filter(|e| filter.keeps(e)).map(card).collect::<Vec<_>>();
+        let (builtin_cards, mine_cards) = (shown(&builtin), shown(&mine));
+        let grid = |cards: Vec<AnyElement>| div().grid().grid_cols(5).gap(px(10.)).children(cards).into_any_element();
+        let heading = |label: &'static str, n: usize| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(6.))
+                .text_size(px(text::SMALL))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(ui.muted).child(label))
+                .child(div().text_color(ui.faint).child(n.to_string()))
+        };
+        let none_match = |what: &str| kit::hint(ui, format!("No {} {what}", filter.label().to_lowercase())).into_any_element();
+        let chips = filtering.then(|| {
+            div().flex().flex_wrap().gap(px(8.)).children([ThemeFilter::All, ThemeFilter::Dark, ThemeFilter::Light].map(|f| {
+                let n = all.iter().filter(|e| f.keeps(e)).count();
+                chip(ui, SharedString::from(format!("theme-filter-{}", f.label())), f.label(), Some(n), filter == f, {
+                    let this = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = this.update(cx, |v, cx| {
+                            v.themes.filter = f;
+                            cx.notify();
+                        });
+                    }
+                })
+            }))
+        });
+        let mine_body = if mine.is_empty() {
+            kit::empty(ui, Icon::Palette, "No themes of your own yet", "Customize a built-in theme or import one")
+                .py(px(16.))
+                .into_any_element()
+        } else if mine_cards.is_empty() {
+            none_match("themes of yours")
+        } else {
+            grid(mine_cards)
+        };
+        div()
             .flex()
             .flex_col()
             .gap(px(12.))
             .p(px(16.))
-            .when(t.follow_system, |d| {
-                d.child(div().flex().items_center().justify_between().child(kit::hint(ui, "Pick the theme for")).child(segmented(
-                    "theme-target",
-                    &[(ThemeTarget::Light, "Light mode"), (ThemeTarget::Dark, "Dark mode")],
-                    &target,
-                    ui,
-                    {
-                        let this = cx.entity().downgrade();
-                        move |tg, _, cx| {
-                            let _ = this.update(cx, |v, cx| {
-                                v.theme_target = tg;
-                                cx.notify();
-                            });
-                        }
-                    },
-                )))
-            })
-            .child(div().grid().grid_cols(5).gap(px(10.)).children(cards));
-        section(ui, "Theme")
-            .action(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .child(button_with(
-                        "create-custom-theme",
-                        Some(Icon::Plus),
-                        "Create custom theme",
-                        ButtonKind::Normal,
-                        ui,
-                        self.act_window(cx, |v, window, cx| v.open_create_theme_modal(window, cx)),
-                    ))
-                    .child(button_with(
-                        "import-theme",
-                        Some(Icon::Download),
-                        "Import…",
-                        ButtonKind::Ghost,
-                        ui,
-                        self.act(cx, |v, cx| v.import_theme(cx)),
-                    ))
-                    .child(icon_button(
-                        "themes-folder",
-                        Icon::FolderOpen,
-                        "Open the themes folder",
-                        ui,
-                        self.act(cx, |v, cx| v.open_themes_folder(cx)),
-                    )),
-            )
-            .child(follow)
-            .child(gallery)
-            .child(self.colors_row(ui, cx))
-            .when_some_child(self.colors_open.then_some(()), |_| self.color_editor(ui, cx).into_any_element())
+            .children(chips)
+            .child(heading("Built in", builtin.len()))
+            .child(if builtin_cards.is_empty() { none_match("built-in themes") } else { grid(builtin_cards) })
+            .child(div().pt(px(8.)).child(heading("My themes", mine.len())))
+            .child(mine_body)
     }
 
-    fn colors_row(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+    /// A gallery card, with its "⋯" menu (also on right-click).
+    fn theme_card(&self, ui: Ui, e: ThemeEntry, selected: bool, tags: Vec<&'static str>, cx: &Context<'_, Self>) -> AnyElement {
+        let id = e.id.clone();
+        let eid: gpui::ElementId = SharedString::from(format!("theme-{id}")).into();
+        let group = SharedString::from(format!("theme-card-{id}"));
+        let menu_id = SharedString::from(format!("theme-menu-{id}"));
+        let more_id: gpui::ElementId = SharedString::from(format!("theme-more-{id}")).into();
+        let actions_id: gpui::ElementId = SharedString::from(format!("theme-actions-{id}")).into();
+        let open = self.menu.as_ref() == Some(&menu_id);
+        let choose = {
+            let id = id.clone();
+            cx.listener(move |v, _, _, cx| v.choose_theme(id.clone(), cx))
+        };
+        let card = previews::theme_card(ui, eid, e.clone(), selected, tags, kit::mono(cx), choose);
+        let trigger =
+            icon_button(more_id.clone(), Icon::Ellipsis, format!("More for {}", e.name), ui, |_, _| {}).bg(ui.card).aria_expanded(open);
+        let more = self.dropdown(menu_id.clone(), trigger, self.theme_menu(ui, &e, cx), cx);
+        let actions = focus::show_when_focused(
+            div().absolute().top(px(5.)).right(px(5.)).opacity(if open { 1. } else { 0. }).group_hover(group.clone(), |s| s.opacity(1.)),
+            &actions_id,
+        )
+        // The card under it must not take the click.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(more);
+        div()
+            .relative()
+            .group(group)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, _, _, cx| {
+                    let trigger = focus::handle(&more_id, cx);
+                    v.menu_scroll.reset();
+                    v.menu_opener = Some(trigger);
+                    v.menu = Some(menu_id.clone());
+                    cx.notify();
+                }),
+            )
+            .child(card)
+            .child(actions)
+            .into_any_element()
+    }
+
+    /// What can be done with a theme: edit (or customize a copy of a
+    /// built-in), duplicate, rename, export, show, delete.
+    fn theme_menu(&self, ui: Ui, e: &ThemeEntry, cx: &Context<'_, Self>) -> impl IntoElement {
+        let menu_id = format!("theme-menu-{}", e.id);
+        let mut list = kit::menu(ui, SharedString::from(format!("{menu_id}-list")));
+        if self.menu.as_deref() != Some(menu_id.as_str()) {
+            return list;
+        }
+        type Run = Rc<dyn Fn(&mut SettingsWindow, &mut Window, &mut Context<'_, SettingsWindow>)>;
+        let id = e.id.clone();
+        let with_id = |f: fn(&mut SettingsWindow, &str, &mut Window, &mut Context<'_, SettingsWindow>)| -> Run {
+            let id = id.clone();
+            Rc::new(move |v, window, cx| f(v, &id, window, cx))
+        };
+        let mut items: Vec<(&str, Icon, &str, Run)> = Vec::new();
+        if e.user {
+            items.push(("edit", Icon::Pencil, "Edit", with_id(|v, id, _, cx| v.open_theme_editor(id, cx))));
+        } else {
+            // A built-in theme stays as it is; the copy is the user's.
+            items.push(("customize", Icon::Pencil, "Customize a copy", with_id(|v, id, _, cx| v.customize_theme(id, cx))));
+        }
+        items.push(("duplicate", Icon::Copy, "Duplicate", with_id(|v, id, _, cx| v.duplicate_theme(id, cx))));
+        if e.user {
+            items.push(("rename", Icon::TextCursorInput, "Rename…", with_id(|v, id, window, cx| v.open_rename_theme(id, window, cx))));
+        }
+        items.push(("export", Icon::Download, "Export…", with_id(|v, id, _, cx| v.export_theme(id, cx))));
+        if e.user {
+            items.push(("show", Icon::FolderOpen, "Show in folder", with_id(|v, id, _, cx| v.show_theme_file(id, cx))));
+            items.push(("delete", Icon::Trash, "Delete", with_id(|v, id, window, cx| v.delete_theme(id, window, cx))));
+        }
+        let autofocus = self.menu_autofocus.replace(false);
+        for (i, (key, icon, label, run)) in items.into_iter().enumerate() {
+            let item_id = SharedString::from(format!("{menu_id}-{key}"));
+            if autofocus && i == 0 {
+                focus::autofocus(item_id.clone().into());
+            }
+            let this = cx.entity().downgrade();
+            list = list.child(kit::menu_action(ui, item_id, icon, label, key == "delete").on_click(move |_, window, cx| {
+                let run = run.clone();
+                let _ = this.update(cx, |v, cx| {
+                    v.close_menu(window, cx);
+                    run(v, window, cx);
+                });
+            }));
+        }
+        list
+    }
+
+    /// "Add theme ▾": a new theme, an import from a file or the clipboard, the folder.
+    fn add_theme_menu(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+        let id: SharedString = "theme-add".into();
+        let open = self.menu.as_ref() == Some(&id);
+        let mut list = kit::menu(ui, "theme-add-menu");
+        if open {
+            type Run = fn(&mut SettingsWindow, &mut Context<'_, SettingsWindow>);
+            // Import and Paste take iTerm2, Windows Terminal, base16 and goatty themes.
+            let items: [(&str, Icon, &str, Run); 4] = [
+                ("new", Icon::Palette, "New from current colors", |v, cx| v.new_theme_from_current(cx)),
+                ("file", Icon::Upload, "Import file…", |v, cx| v.import_theme(cx)),
+                ("paste", Icon::ClipboardPaste, "Paste from clipboard", |v, cx| v.paste_theme(cx)),
+                ("folder", Icon::FolderOpen, "Open themes folder", |v, cx| v.open_themes_folder(cx)),
+            ];
+            let autofocus = self.menu_autofocus.replace(false);
+            for (i, (key, icon, label, run)) in items.into_iter().enumerate() {
+                let item_id = SharedString::from(format!("theme-add-{key}"));
+                if autofocus && i == 0 {
+                    focus::autofocus(item_id.clone().into());
+                }
+                let this = cx.entity().downgrade();
+                list = list.child(kit::menu_action(ui, item_id, icon, label, false).on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |v, cx| {
+                        v.close_menu(window, cx);
+                        run(v, cx);
+                    });
+                }));
+            }
+        }
+        let trigger = button_with(id.clone(), Some(Icon::Plus), "Add theme", ButtonKind::Normal, ui, |_, _| {})
+            .aria_expanded(open)
+            .child(Icon::ChevronDown.svg().size(px(14.)).text_color(ui.muted));
+        self.dropdown(id, trigger, list, cx)
+    }
+
+    /// Colors changed in `settings.json` for the theme in use (older
+    /// versions of goatty, `goatty settings set`): keep them as a theme of
+    /// the user's own, or drop them.
+    fn overrides_banner(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let app = cx.global::<AppSettings>();
-        let active_id = app.client.theme.active_id(app.system_dark);
-        let changed = app
-            .file
-            .value
-            .theme
-            .overrides_for(active_id)
-            .map_or(0, |o| ColorSlot::all().into_iter().filter(|&s| o.get(s).is_some()).count());
-        let active = app.themes.get(active_id).map(|a| a.name).unwrap_or_default();
-        let open = self.colors_open;
-        let el =
+        let id = app.client.theme.active_id(app.system_dark);
+        let n = app.file.value.theme.overrides_for(id).map(|o| ColorSlot::all().into_iter().filter(|&s| o.get(s).is_some()).count())?;
+        let entry = app.themes.get(id);
+        let name = entry.as_ref().map_or_else(|| id.to_string(), |e| e.name.clone());
+        let mine = entry.is_some_and(|e| e.user);
+        let title = if n == 1 { format!("1 color changed from {name}") } else { format!("{n} colors changed from {name}") };
+        Some(
             div()
-                .id("colors-toggle")
-                .role(gpui::Role::Button)
-                .aria_label("Customize colors")
-                .aria_expanded(open)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .px(px(16.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .text_size(px(text::SMALL))
+                        .text_color(ui.muted)
+                        .child(Icon::Info.svg().size(px(14.)).text_color(ui.muted))
+                        .child(SharedString::from(title)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(button(
+                            "theme-overrides-save",
+                            if mine { format!("Save into {name}") } else { "Save as my theme".to_string() },
+                            ButtonKind::Normal,
+                            ui,
+                            self.act(cx, |v, cx| v.save_overrides_as_theme(cx)),
+                        ))
+                        .child(button(
+                            "theme-overrides-remove",
+                            "Remove changes",
+                            ButtonKind::Ghost,
+                            ui,
+                            self.act(cx, |v, cx| v.remove_overrides(cx)),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The prompt's colors are hard to read in the theme in use: say so,
+    /// with a button that fits them to it (nothing until the host's
+    /// settings are loaded).
+    fn prompt_fit_note(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let h = self.host_value()?;
+        let own_config = h.plugin_bool("starship", "prefer_user_config", super::builtin_bool_default("starship", "prefer_user_config"));
+        if !h.plugin_enabled("starship") || own_config || !h.prompt.style.has_segments() {
+            return None;
+        }
+        let theme = cx.global::<AppSettings>().colors;
+        let mut p = h.prompt.clone();
+        p.sync_to_theme(&theme);
+        if p.contrast_problems(&theme).is_empty() {
+            return None;
+        }
+        Some(
+            div()
                 .flex()
                 .items_center()
-                .gap(px(16.))
-                .min_h(px(58.))
+                .justify_between()
+                .gap(px(10.))
                 .px(px(16.))
-                .cursor_pointer()
-                .hover(|s| s.bg(ui.surface_hover))
-                .when(!open, |d| d.rounded_b(px(radius::of(radius::CARD))))
-                .child(div().flex().flex_col().gap(px(2.)).flex_1().child(div().text_size(px(text::BODY)).child("Customize colors")).child(
-                    div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(match changed {
-                        0 => format!("Change single colors of {active}"),
-                        1 => format!("1 color changed from {active}"),
-                        n => format!("{n} colors changed from {active}"),
-                    })),
+                .py(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .text_size(px(text::SMALL))
+                        .text_color(ui.muted)
+                        .child(Icon::TriangleAlert.svg().size(px(14.)).text_color(ui.warning))
+                        .child("The prompt's colors are hard to read in this theme"),
+                )
+                .child(button(
+                    "theme-prompt-match",
+                    "Match",
+                    ButtonKind::Normal,
+                    ui,
+                    self.act(cx, move |v, cx| v.edit_host(cx, |h| h.prompt.fit_to_theme(&theme))),
                 ))
-                .when(changed > 0, |d| d.child(badge(format!("{changed} changed"), Tone::Warning, ui)))
-                .child(div().flex().gap(px(2.)).children(
-                    ColorSlot::all().into_iter().take(6).map(|s| {
-                        div().size(px(14.)).rounded(px(radius::pill())).border_1().border_color(ui.border).bg(c(app.colors.get(s)))
-                    }),
-                ))
-                .child((if open { Icon::ChevronDown } else { Icon::ChevronRight }).svg().size(px(16.)).text_color(ui.faint))
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.colors_open = !v.colors_open;
-                    cx.notify();
-                }));
-        focus::tab(el, &"colors-toggle".into(), ui, Ring::Inner, Scroller::Page)
+                .into_any_element(),
+        )
     }
 
-    /// Swatches, the picker and the theme actions.
-    fn color_editor(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
-        let app = cx.global::<AppSettings>();
-        let t = &app.file.value.theme;
-        let active_id = app.client.theme.active_id(app.system_dark);
-        let overrides = t.overrides_for(active_id).cloned().unwrap_or_default();
+    // ---- Theme editor ---------------------------------------------------------------
+
+    /// The editor sub-page is open.
+    pub(super) fn theme_editing(&self) -> bool {
+        self.page == Page::Appearance && self.themes.edit.is_some()
+    }
+
+    /// The header while the editor is open.
+    pub(super) fn theme_editor_title(&self) -> Option<(SharedString, SharedString)> {
+        if self.page != Page::Appearance {
+            return None;
+        }
+        let e = self.themes.edit.as_ref()?;
+        Some((format!("Edit theme · {}", e.name).into(), "Changes are saved into the theme as you go".into()))
+    }
+
+    /// The editor sub-page: a preview, the name, the colors and the picker.
+    fn theme_editor(&self, ui: Ui, e: &ThemeEdit, cx: &Context<'_, Self>) -> AnyElement {
+        let colors = e.colors;
         let edit = self.edit_slot;
-        let active = app.themes.get(active_id);
-        let colors: ThemeColors = app.colors;
+        let hard = hard_to_read(&colors);
+        let source = e.based_on.as_deref().and_then(|id| cx.global::<AppSettings>().themes.get(id)).filter(|s| s.id != e.id);
         let swatch = |slot: ColorSlot, big: bool| {
-            let color = colors.get(slot);
-            let changed = overrides.get(slot).is_some();
             let on = slot == edit;
             let eid: gpui::ElementId = SharedString::from(format!("swatch-{}", slot.label())).into();
             let el = div()
                 .id(eid.clone())
                 .role(gpui::Role::Button)
                 .aria_label(SharedString::from(format!("Edit the {} color", slot.label())))
+                .aria_selected(on)
                 .flex()
                 .flex_col()
                 .gap(px(4.))
                 .items_center()
+                .min_w_0()
                 .cursor_pointer()
                 .child(
                     div()
@@ -331,8 +717,8 @@ impl SettingsWindow {
                         .rounded(px(radius::of(8.)))
                         .border_2()
                         .border_color(if on { ui.accent } else { ui.divider })
-                        .bg(c(color))
-                        .when(changed, |d| {
+                        .bg(c(colors.get(slot)))
+                        .when(hard.contains(&slot), |d| {
                             d.child(
                                 div()
                                     .absolute()
@@ -349,6 +735,7 @@ impl SettingsWindow {
                 .when(big, |d| {
                     d.child(
                         div()
+                            .truncate()
                             .text_size(px(text::CAPTION))
                             .text_color(if on { ui.accent_text } else { ui.muted })
                             .child(SharedString::from(slot.label())),
@@ -359,111 +746,96 @@ impl SettingsWindow {
             focus::tab(el, &eid, ui, Ring::Outer, Scroller::Page)
         };
         let slots = ColorSlot::all();
-        let caption = |t: &'static str| div().w(px(52.)).flex_shrink_0().text_size(px(text::CAPTION)).text_color(ui.muted).child(t);
+        let group = |label: &'static str, cols: u16, items: &[ColorSlot], big: bool| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().text_size(px(text::SMALL)).font_weight(FontWeight::SEMIBOLD).text_color(ui.muted).child(label))
+                .child(div().grid().grid_cols(cols).gap(px(8.)).children(items.iter().map(|&s| swatch(s, big))))
+        };
         let swatches = div()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .child(div().grid().grid_cols(6).gap(px(8.)).children(slots[..6].iter().map(|&s| swatch(s, true))))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(caption("Normal"))
-                    .child(div().flex_1().grid().grid_cols(8).gap(px(6.)).children(slots[6..14].iter().map(|&s| swatch(s, false)))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(caption("Bright"))
-                    .child(div().flex_1().grid().grid_cols(8).gap(px(6.)).children(slots[14..].iter().map(|&s| swatch(s, false)))),
-            );
-
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(8.));
-        if overrides.get(edit).is_some() {
+            .gap(px(16.))
+            .child(group("Basics", 6, &slots[..6], true))
+            .child(group("Normal colors", 8, &slots[6..14], false))
+            .child(group("Bright colors", 8, &slots[14..], false));
+        let contrast = (!hard.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(Icon::TriangleAlert.svg().size(px(14.)).text_color(ui.warning))
+                .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(if hard.len() == 1 {
+                    "1 color is hard to read:".to_string()
+                } else {
+                    format!("{} colors are hard to read:", hard.len())
+                })))
+                .children(hard.iter().map(|&slot| {
+                    chip(ui, SharedString::from(format!("hard-{}", slot.label())), capitalize(&slot.label()), None, slot == edit, {
+                        let this = cx.entity().downgrade();
+                        move |_, cx| {
+                            let _ = this.update(cx, |v, cx| v.select_slot(slot, cx));
+                        }
+                    })
+                }))
+        });
+        let changed = (e.name.as_str(), e.colors) != (e.original.0.as_str(), e.original.1);
+        let mut actions = div().flex().gap(px(4.));
+        if changed {
             actions = actions.child(button_with(
-                "revert-color",
+                "theme-undo",
                 Some(Icon::RotateCcw),
-                format!("Revert {}", edit.label().to_lowercase()),
+                "Undo changes",
                 ButtonKind::Ghost,
                 ui,
-                self.act(cx, |v, cx| v.revert_color(cx)),
+                self.act(cx, |v, cx| v.undo_theme_edits(cx)),
             ));
         }
-        if !overrides.is_empty() {
-            actions =
-                actions.child(button("reset-colors", "Reset all colors", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.reset_colors(cx))));
-            if let Some(a) = active.clone().filter(|a| a.user) {
-                let id = a.id.clone();
-                actions = actions.child(button(
-                    "update-theme",
-                    SharedString::from(format!("Save into {}", a.name)),
-                    ButtonKind::Primary,
-                    ui,
-                    self.act(cx, move |v, cx| v.update_theme(id.clone(), cx)),
-                ));
-            }
-        }
-        actions = actions.child(div().flex_1());
-        if let Some(a) = active.filter(|a| a.user) {
-            let id = a.id.clone();
-            actions = actions.child(button_with(
-                "delete-theme",
-                Some(Icon::Trash),
-                SharedString::from(format!("Delete {}", a.name)),
-                ButtonKind::Danger,
+        if let Some(s) = source.filter(|s| s.colors != colors) {
+            actions = actions.child(button(
+                "theme-reset",
+                format!("Reset to {}", s.name),
+                ButtonKind::Ghost,
                 ui,
-                self.act(cx, move |v, cx| v.delete_theme(id.clone(), cx)),
+                self.act(cx, |v, cx| v.reset_theme_to_source(cx)),
             ));
         }
-        let save = div().flex().items_center().gap(px(8.)).child(div().flex_1().child(self.theme_name.clone())).child(button_with(
-            "save-theme",
-            Some(Icon::Plus),
-            "Save as theme",
-            ButtonKind::Normal,
-            ui,
-            self.act(cx, |v, cx| v.save_theme_as(cx)),
-        ));
         div()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .px(px(16.))
-            .pt(px(4.))
-            .pb(px(16.))
-            .child(swatches)
-            .child(self.picker.clone())
-            .child(actions)
-            .child(save)
+            .gap(px(28.))
+            .child(self.terminal_preview(ui, &colors, cx))
+            .child(section(ui, "Theme").child(row(ui, "Name").control(div().w(px(260.)).min_w(px(140.)).child(self.theme_name.clone()))))
+            .child(
+                section(ui, "Colors")
+                    .action(actions)
+                    .child(div().flex().flex_col().gap(px(16.)).p(px(16.)).children(contrast).child(swatches).child(self.picker.clone()))
+                    .footer("Changes are saved into the theme's file as you go. Built-in themes don't change: customize a copy instead."),
+            )
+            .into_any_element()
     }
 
-    pub(super) fn create_theme_modal(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        if !self.create_theme_open {
-            return None;
-        }
-        let app = cx.global::<AppSettings>();
-        let active_id = app.client.theme.active_id(app.system_dark);
-        let active_name = app.themes.get(active_id).map(|t| t.name).unwrap_or_else(|| active_id.to_string());
+    pub(super) fn rename_theme_modal(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        self.themes.renaming.as_ref()?;
         let body = div()
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(kit::hint(ui, format!("Starts from the current colors of {active_name} and opens them for editing.")))
-            .child(field(ui, "Theme name", self.create_theme_name.clone()))
-            .children(self.create_theme_error.clone().map(|e| banner(ui, Tone::Danger, e, Vec::new())));
+            .child(field(ui, "Name", self.themes.rename_name.clone()))
+            .children(self.themes.rename_error.clone().map(|e| banner(ui, Tone::Danger, e, Vec::new())));
         let footer = div()
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(button("create-theme-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_create_theme_modal(cx))))
-            .child(button("create-theme-submit", "Create theme", ButtonKind::Primary, ui, self.act(cx, |v, cx| v.submit_create_theme(cx))));
+            .child(button("rename-theme-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_rename_theme(cx))))
+            .child(button("rename-theme-submit", "Rename", ButtonKind::Primary, ui, self.act(cx, |v, cx| v.submit_rename_theme(cx))));
         Some(
-            modal(ui, "create-theme-modal", "Create custom theme", body, footer)
-                .track_focus(&self.create_theme_modal_focus)
-                .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| v.close_create_theme_modal(cx)))
+            modal(ui, "rename-theme-modal", "Rename theme", body, footer)
+                .track_focus(&self.themes.modal_focus)
+                .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| v.close_rename_theme(cx)))
                 .into_any_element(),
         )
     }
@@ -1009,6 +1381,606 @@ impl SettingsWindow {
     }
 }
 
+// ---- Themes: state and actions ----------------------------------------------------
+
+/// More themes than this: the gallery gets All / Dark / Light chips.
+const FILTER_FROM: usize = 12;
+
+/// Which themes the gallery shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeFilter {
+    All,
+    Dark,
+    Light,
+}
+
+impl ThemeFilter {
+    fn label(self) -> &'static str {
+        match self {
+            ThemeFilter::All => "All",
+            ThemeFilter::Dark => "Dark",
+            ThemeFilter::Light => "Light",
+        }
+    }
+
+    fn keeps(self, e: &ThemeEntry) -> bool {
+        match self {
+            ThemeFilter::All => true,
+            ThemeFilter::Dark => e.colors.is_dark(),
+            ThemeFilter::Light => !e.colors.is_dark(),
+        }
+    }
+}
+
+/// The theme open in the editor sub-page: one of the user's own, written
+/// into its file as it changes.
+pub struct ThemeEdit {
+    pub id: String,
+    pub name: String,
+    pub colors: ThemeColors,
+    pub based_on: Option<String>,
+    /// The name and colors when the editor opened ("Undo changes").
+    original: (String, ThemeColors),
+    /// Shown, not written to the file yet.
+    dirty: bool,
+}
+
+impl ThemeEdit {
+    fn entry(&self) -> ThemeEntry {
+        ThemeEntry { id: self.id.clone(), name: self.name.clone(), colors: self.colors, user: true, based_on: self.based_on.clone() }
+    }
+}
+
+/// The theme editor, the gallery's filter and the rename dialog.
+pub struct ThemesState {
+    pub edit: Option<ThemeEdit>,
+    pub filter: ThemeFilter,
+    /// The theme being renamed: the rename dialog is open.
+    pub renaming: Option<String>,
+    pub rename_name: Entity<TextInput>,
+    pub rename_error: Option<String>,
+    pub modal_focus: FocusHandle,
+    opener: Option<FocusHandle>,
+    /// Where focus goes once the dialog is gone.
+    pub restore: Option<FocusHandle>,
+}
+
+impl ThemesState {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            edit: None,
+            filter: ThemeFilter::All,
+            renaming: None,
+            rename_name: cx.new(|cx| TextInput::new("My theme", "", cx).label("Theme name")),
+            rename_error: None,
+            modal_focus: cx.focus_handle(),
+            opener: None,
+            restore: None,
+        }
+    }
+}
+
+/// The colors whose text (or cursor) is too faint on what it's drawn on,
+/// by the picker's contrast check ([`ColorSlot::contrast_checks`]).
+fn hard_to_read(colors: &ThemeColors) -> Vec<ColorSlot> {
+    ColorSlot::all()
+        .into_iter()
+        .filter(|&slot| {
+            slot.contrast_checks().iter().any(|check| {
+                check.edited_is_text && check.min.is_some_and(|min| contrast_ratio(colors.get(slot), colors.get(check.against)) < min)
+            })
+        })
+        .collect()
+}
+
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// What the picker compares `slot`'s color with, from the theme's colors.
+fn contrast_refs(slot: ColorSlot, colors: &ThemeColors) -> Vec<ContrastRef> {
+    slot.contrast_checks()
+        .into_iter()
+        .map(|c| ContrastRef {
+            label: c.against.label().into(),
+            color: colors.get(c.against),
+            edited_is_text: c.edited_is_text,
+            min: c.min,
+        })
+        .collect()
+}
+
+/// The toast after an import: what came in (the first one is now in use),
+/// what didn't.
+fn import_toast(saved: &[(String, String, &'static str)], failed: &[String]) -> Toast {
+    let names: Vec<String> = saved.iter().map(|(_, name, format)| format!("\u{201c}{name}\u{201d} ({format})")).collect();
+    let body = names.iter().chain(failed).cloned().collect::<Vec<_>>().join("\n");
+    let t = match (saved, failed.len()) {
+        ([], 0) => Toast::warning("No color schemes found in the chosen files"),
+        ([(_, name, format)], 0) => return Toast::success(format!("Imported \u{201c}{name}\u{201d} ({format})")).key("theme.import"),
+        (_, 0) => Toast::success(format!("Imported {} themes", saved.len())),
+        ([], 1) => Toast::error("Couldn't import the color scheme"),
+        ([], f) => Toast::error(format!("Couldn't import {f} color schemes")),
+        (_, f) => Toast::warning(format!(
+            "Imported {}, {f} failed",
+            if saved.len() == 1 { "1 theme".into() } else { format!("{} themes", saved.len()) }
+        )),
+    };
+    t.body(body).key("theme.import")
+}
+
+impl SettingsWindow {
+    /// The colors the picker edits: the open theme's, else the ones in use.
+    fn edited_colors(&self, cx: &App) -> ThemeColors {
+        self.themes.edit.as_ref().map_or(cx.global::<AppSettings>().colors, |e| e.colors)
+    }
+
+    fn active_theme_id(cx: &App) -> String {
+        let app = cx.global::<AppSettings>();
+        app.client.theme.active_id(app.system_dark).to_string()
+    }
+
+    /// Point the gallery's target (the theme, or the highlighted light/dark
+    /// slot) at theme `id`.
+    pub fn choose_theme(&mut self, id: String, cx: &mut Context<'_, Self>) {
+        self.flush_color(cx);
+        let target = self.gallery_target(cx);
+        AppSettings::update(cx, |s| match target {
+            ThemeTarget::Fixed => s.theme.name = id,
+            ThemeTarget::Light => s.theme.light = id,
+            ThemeTarget::Dark => s.theme.dark = id,
+        });
+        cx.notify();
+    }
+
+    fn set_follow_system(&mut self, follow: bool, cx: &mut Context<'_, Self>) {
+        AppSettings::update(cx, |s| s.theme.follow_system = follow);
+        self.theme_target = match (follow, cx.global::<AppSettings>().system_dark) {
+            (false, _) => ThemeTarget::Fixed,
+            (true, true) => ThemeTarget::Dark,
+            (true, false) => ThemeTarget::Light,
+        };
+        cx.notify();
+    }
+
+    /// Theme `id` is the one in use, or one of the two when following the system.
+    fn theme_in_use(id: &str, cx: &App) -> bool {
+        let t = &cx.global::<AppSettings>().file.value.theme;
+        if t.follow_system { t.light == id || t.dark == id } else { t.name == id }
+    }
+
+    /// Edit `slot`: open its current color in the picker.
+    pub fn select_slot(&mut self, slot: ColorSlot, cx: &mut Context<'_, Self>) {
+        self.edit_slot = slot;
+        let colors = self.edited_colors(cx);
+        let refs = contrast_refs(slot, &colors);
+        self.picker.update(cx, |p, cx| {
+            p.open(colors.get(slot), cx);
+            p.set_contrast(refs, cx);
+        });
+        cx.notify();
+    }
+
+    /// The colors changed under the picker: follow them.
+    pub(super) fn sync_picker(&mut self, cx: &mut Context<'_, Self>) {
+        let colors = self.edited_colors(cx);
+        let refs = contrast_refs(self.edit_slot, &colors);
+        let color = colors.get(self.edit_slot);
+        self.picker.update(cx, |p, cx| {
+            p.sync(color, cx);
+            p.set_contrast(refs, cx);
+        });
+        cx.notify();
+    }
+
+    /// The picker moved to `color`: show it live, and save it once the changes stop.
+    pub(super) fn color_changed(&mut self, color: Color, cx: &mut Context<'_, Self>) {
+        let slot = self.edit_slot;
+        let Some(e) = self.themes.edit.as_mut() else { return };
+        e.colors.set(slot, color);
+        self.show_edit(cx);
+    }
+
+    /// The editor's name field changed.
+    pub(super) fn theme_name_changed(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        let name = name.trim();
+        let Some(e) = self.themes.edit.as_mut() else { return };
+        if name.is_empty() || e.name == name {
+            return;
+        }
+        e.name = name.to_string();
+        self.show_edit(cx);
+    }
+
+    /// Show the open theme as edited, and write its file once the changes stop.
+    fn show_edit(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(e) = self.themes.edit.as_mut() else { return };
+        e.dirty = true;
+        AppSettings::preview_user_theme(cx, e.entry());
+        self.color_save_gen += 1;
+        let generation = self.color_save_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(super::COLOR_SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.color_save_gen == generation {
+                    this.flush_color(cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Write the open theme's file if it changed since the last write.
+    pub(super) fn flush_color(&mut self, cx: &mut App) {
+        let Some(e) = self.themes.edit.as_mut().filter(|e| e.dirty) else { return };
+        e.dirty = false;
+        let (id, file) = (e.id.clone(), e.entry().file());
+        if let Err(err) = AppSettings::save_user_theme(cx, &id, &file) {
+            toast::show(cx, Toast::error("Couldn't save the theme").body(err.to_string()).key("theme.save"));
+        }
+    }
+
+    /// Open the user theme `id` in the editor sub-page, and use it.
+    pub fn open_theme_editor(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        self.flush_color(cx);
+        let app = cx.global::<AppSettings>();
+        let Some(mut entry) = app.themes.get(id).filter(|e| e.user) else { return };
+        // Colors changed in settings.json (older versions) become part of the file.
+        if let Some(o) = app.file.value.theme.overrides_for(id).cloned() {
+            entry.colors = o.apply(entry.colors);
+            if let Err(e) = AppSettings::save_user_theme(cx, id, &entry.file()) {
+                toast::show(cx, Toast::error("Couldn't save the theme").body(e.to_string()).key("theme.save"));
+                return;
+            }
+            AppSettings::update(cx, |s| s.theme.clear_overrides(id));
+        }
+        if !Self::theme_in_use(id, cx) {
+            self.choose_theme(id.to_string(), cx);
+        }
+        self.theme_name.update(cx, |i, cx| i.set_text(entry.name.clone(), cx));
+        self.themes.edit = Some(ThemeEdit {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            colors: entry.colors,
+            based_on: entry.based_on.clone(),
+            original: (entry.name.clone(), entry.colors),
+            dirty: false,
+        });
+        self.menu = None;
+        self.scroll.reset();
+        self.select_slot(ColorSlot::Background, cx);
+    }
+
+    /// Back from the editor to Appearance.
+    pub(super) fn close_theme_editor(&mut self, cx: &mut Context<'_, Self>) {
+        if self.themes.edit.is_none() {
+            return;
+        }
+        self.flush_color(cx);
+        self.themes.edit = None;
+        self.scroll.reset();
+        cx.notify();
+    }
+
+    /// "Undo changes": the name and colors the editor opened with.
+    fn undo_theme_edits(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(e) = self.themes.edit.as_mut() else { return };
+        (e.name, e.colors) = e.original.clone();
+        let name = e.name.clone();
+        self.theme_name.update(cx, |i, cx| i.set_text(name, cx));
+        self.show_edit(cx);
+        self.flush_color(cx);
+        self.select_slot(self.edit_slot, cx);
+    }
+
+    /// "Reset to Nord": the colors of the theme this one was copied from.
+    fn reset_theme_to_source(&mut self, cx: &mut Context<'_, Self>) {
+        let lib = cx.global::<AppSettings>().themes.clone();
+        let Some(e) = self.themes.edit.as_mut() else { return };
+        let Some(source) = e.based_on.as_deref().and_then(|id| lib.get(id)) else { return };
+        e.colors = source.colors;
+        self.show_edit(cx);
+        self.flush_color(cx);
+        self.select_slot(self.edit_slot, cx);
+    }
+
+    /// Save theme `id` as a new theme of the user's own, "Nord (custom)" for
+    /// `tag` "custom". `take_overrides`: with the colors settings.json
+    /// changes for it, which then go. Returns the new theme's id.
+    fn copy_theme(&mut self, id: &str, tag: &str, take_overrides: bool, cx: &mut Context<'_, Self>) -> Option<String> {
+        self.flush_color(cx);
+        let app = cx.global::<AppSettings>();
+        let lib = app.themes.clone();
+        let mut source = lib.get(id)?;
+        let overrides = app.file.value.theme.overrides_for(id).cloned().filter(|_| take_overrides);
+        if let Some(o) = &overrides {
+            source.colors = o.apply(source.colors);
+        }
+        let name = lib.copy_name(&source.name, tag);
+        let new_id = lib.unique_id(&name);
+        let based_on = if source.user { source.based_on.clone() } else { Some(source.id.clone()) };
+        match AppSettings::save_user_theme(cx, &new_id, &ThemeFile { name, colors: source.colors, based_on }) {
+            Ok(_) => {
+                if overrides.is_some() {
+                    AppSettings::update(cx, |s| s.theme.clear_overrides(id));
+                }
+                Some(new_id)
+            }
+            Err(e) => {
+                toast::show(cx, Toast::error("Couldn't save the theme").body(e.to_string()).key("theme.save"));
+                None
+            }
+        }
+    }
+
+    /// "Customize a copy": a copy of theme `id`, in use and open in the editor.
+    pub fn customize_theme(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let Some(new_id) = self.copy_theme(id, "custom", true, cx) else { return };
+        if cx.global::<AppSettings>().env_overrides.contains(&"GOATTY_THEME") {
+            toast::show(
+                cx,
+                Toast::info("GOATTY_THEME sets the theme for this run")
+                    .body("Your copy is saved and selected; it shows once GOATTY_THEME is unset.")
+                    .key("theme.save"),
+            );
+        }
+        self.open_theme_editor(&new_id, cx);
+    }
+
+    /// A copy of the theme in use, open in the editor ("Create custom theme").
+    pub fn new_theme_from_current(&mut self, cx: &mut Context<'_, Self>) {
+        let id = Self::active_theme_id(cx);
+        self.customize_theme(&id, cx);
+    }
+
+    fn duplicate_theme(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let Some(new_id) = self.copy_theme(id, "copy", false, cx) else { return };
+        let name = cx.global::<AppSettings>().themes.get(&new_id).map(|e| e.name).unwrap_or(new_id);
+        toast::show(cx, Toast::success(format!("Duplicated as \u{201c}{name}\u{201d}")).key("theme.save"));
+    }
+
+    fn open_rename_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(entry) = cx.global::<AppSettings>().themes.get(id).filter(|e| e.user) else { return };
+        self.themes.opener = window.focused(cx);
+        self.themes.rename_error = None;
+        self.themes.renaming = Some(entry.id);
+        self.themes.rename_name.update(cx, |i, cx| {
+            i.set_text(entry.name, cx);
+            i.select_all_text(cx);
+        });
+        window.focus(&self.themes.rename_name.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_rename_theme(&mut self, cx: &mut Context<'_, Self>) {
+        self.themes.renaming = None;
+        self.themes.rename_error = None;
+        self.themes.restore = self.themes.opener.take();
+        cx.notify();
+    }
+
+    pub(super) fn submit_rename_theme(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(id) = self.themes.renaming.clone() else { return };
+        let name = self.themes.rename_name.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            self.themes.rename_error = Some("Give the theme a name.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(e) = self.themes.edit.as_mut().filter(|e| e.id == id) {
+            e.name = name.clone();
+            self.theme_name.update(cx, |i, cx| i.set_text(name.clone(), cx));
+            self.show_edit(cx);
+            self.flush_color(cx);
+        } else {
+            let Some(mut entry) = cx.global::<AppSettings>().themes.get(&id).filter(|e| e.user) else { return };
+            entry.name = name.clone();
+            if let Err(e) = AppSettings::save_user_theme(cx, &id, &entry.file()) {
+                self.themes.rename_error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        }
+        self.close_rename_theme(cx);
+        toast::show(cx, Toast::success(format!("Renamed to \u{201c}{name}\u{201d}")).key("theme.save"));
+    }
+
+    /// Save theme `id` as a goatty theme file where the user picks.
+    fn export_theme(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        self.flush_color(cx);
+        let Some(entry) = cx.global::<AppSettings>().themes.get(id) else { return };
+        let text = ThemeFile { based_on: None, ..entry.file() }.to_text();
+        let rx = cx.prompt_for_new_path(&super::dirs_home(), Some(&format!("{}.json", entry.id)));
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let result = std::fs::write(&path, text);
+            cx.update(|cx| {
+                let t = match result {
+                    Ok(()) => Toast::success(format!("Exported \u{201c}{}\u{201d}", entry.name)).body(path.display().to_string()),
+                    Err(e) => Toast::error(format!("Couldn't write {}", path.display())).body(e.to_string()),
+                };
+                toast::show(cx, t.key("theme.export"));
+            });
+        })
+        .detach();
+    }
+
+    /// Show theme `id`'s file in the file manager.
+    fn show_theme_file(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        match cx.global::<AppSettings>().themes.path_of(id) {
+            Some(path) if path.exists() => cx.reveal_path(&path),
+            _ => self.open_themes_folder(cx),
+        }
+    }
+
+    /// Delete the user theme `id`, with an Undo. Settings that pointed at it
+    /// fall back to the defaults.
+    fn delete_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.flush_color(cx);
+        let app = cx.global::<AppSettings>();
+        let lib = app.themes.clone();
+        let Some(entry) = lib.get(id).filter(|e| e.user) else { return };
+        let before = app.file.value.theme.clone();
+        if let Err(e) = lib.delete(id) {
+            toast::show(cx, Toast::error("Couldn't delete the theme").body(e.to_string()).key("theme.delete"));
+            return;
+        }
+        // Its card goes: focus stays in the section.
+        focus::hand_over(&self.focus, focus::Handover::Control("theme-add".into()), window, cx);
+        if self.themes.edit.as_ref().is_some_and(|e| e.id == id) {
+            self.themes.edit = None;
+            self.scroll.reset();
+        }
+        AppSettings::reload_themes(cx);
+        let d = goatty_config::ThemeSettings::default();
+        AppSettings::update(cx, |s| {
+            s.theme.clear_overrides(id);
+            // A user theme may have replaced a built-in of the same id:
+            // then the built-in is back and the setting can stay.
+            if goatty_config::find_theme(id).is_none() {
+                if s.theme.name == id {
+                    s.theme.name = d.name.clone();
+                }
+                if s.theme.light == id {
+                    s.theme.light = d.light.clone();
+                }
+                if s.theme.dark == id {
+                    s.theme.dark = d.dark.clone();
+                }
+            }
+        });
+        let (id, file) = (id.to_string(), entry.file());
+        let undo = move |_: &mut Window, cx: &mut App| {
+            if let Err(e) = AppSettings::save_user_theme(cx, &id, &file) {
+                toast::show(cx, Toast::error("Couldn't bring the theme back").body(e.to_string()).key("theme.delete"));
+                return;
+            }
+            AppSettings::update(cx, |s| {
+                for (now, was) in
+                    [(&mut s.theme.name, &before.name), (&mut s.theme.light, &before.light), (&mut s.theme.dark, &before.dark)]
+                {
+                    if *was == id {
+                        *now = id.clone();
+                    }
+                }
+                if let Some(o) = before.overrides.get(&id) {
+                    s.theme.overrides.insert(id.clone(), o.clone());
+                }
+            });
+            toast::show(cx, Toast::success(format!("\u{201c}{}\u{201d} is back", file.name)).key("theme.delete"));
+        };
+        toast::show(cx, Toast::success(format!("Deleted \u{201c}{}\u{201d}", entry.name)).key("theme.delete").action("Undo", undo));
+        cx.notify();
+    }
+
+    /// Import color schemes from files (iTerm2, Windows Terminal, base16,
+    /// goatty) as user themes, and use the first.
+    pub fn import_theme(&mut self, cx: &mut Context<'_, Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import color schemes".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let _ = this.update(cx, |view, cx| {
+                let (mut saved, mut failed) = (Vec::new(), Vec::new());
+                for path in paths {
+                    match crate::commands::import_theme_file(&path) {
+                        Ok(s) => saved.extend(s),
+                        Err(e) => failed.push(format!("{}: {e}", path.display())),
+                    }
+                }
+                view.finish_import(saved, failed, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Import the color scheme on the clipboard.
+    fn paste_theme(&mut self, cx: &mut Context<'_, Self>) {
+        const FORMATS: &str = "Copy an iTerm2, Windows Terminal, base16 or goatty color scheme, then try again.";
+        let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+        if text.trim().is_empty() {
+            toast::show(cx, Toast::warning("The clipboard has no text").body(FORMATS).key("theme.import"));
+            return;
+        }
+        let Some(dir) = goatty_config::themes::themes_dir() else {
+            toast::show(cx, Toast::error("Couldn't import the color scheme").body("No $HOME: nowhere to store themes").key("theme.import"));
+            return;
+        };
+        match crate::commands::import_theme_text(&dir, &text, "Pasted theme") {
+            Ok(saved) => self.finish_import(saved, Vec::new(), cx),
+            Err(e) => {
+                toast::show(cx, Toast::error("The clipboard holds no color scheme").body(format!("{e}\n{FORMATS}")).key("theme.import"));
+            }
+        }
+    }
+
+    /// After an import: the first new theme is in use; Undo goes back to
+    /// the theme before (the files stay).
+    fn finish_import(&mut self, saved: Vec<(String, String, &'static str)>, failed: Vec<String>, cx: &mut Context<'_, Self>) {
+        AppSettings::reload_themes(cx);
+        let before = cx.global::<AppSettings>().file.value.theme.clone();
+        let mut t = import_toast(&saved, &failed);
+        if let Some((id, ..)) = saved.first() {
+            self.choose_theme(id.clone(), cx);
+            t = t.action("Undo", move |_, cx| {
+                AppSettings::update(cx, |s| {
+                    s.theme.name = before.name.clone();
+                    s.theme.light = before.light.clone();
+                    s.theme.dark = before.dark.clone();
+                });
+            });
+        }
+        toast::show(cx, t);
+        cx.notify();
+    }
+
+    pub fn open_themes_folder(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(dir) = goatty_config::themes::themes_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            cx.open_with_system(&dir);
+        }
+    }
+
+    /// The banner's "Save as my theme": the theme in use with its changed
+    /// colors becomes a theme of the user's own (or, for one of theirs, goes
+    /// into its file), and the changes in settings.json go.
+    fn save_overrides_as_theme(&mut self, cx: &mut Context<'_, Self>) {
+        let id = Self::active_theme_id(cx);
+        let app = cx.global::<AppSettings>();
+        let Some(entry) = app.themes.get(&id) else { return };
+        if entry.user {
+            let Some(o) = app.file.value.theme.overrides_for(&id).cloned() else { return };
+            let file = ThemeFile { colors: o.apply(entry.colors), ..entry.file() };
+            match AppSettings::save_user_theme(cx, &id, &file) {
+                Ok(_) => {
+                    AppSettings::update(cx, |s| s.theme.clear_overrides(&id));
+                    toast::show(cx, Toast::success(format!("Saved the changes into \u{201c}{}\u{201d}", entry.name)).key("theme.save"));
+                }
+                Err(e) => {
+                    toast::show(cx, Toast::error("Couldn't save the theme").body(e.to_string()).key("theme.save"));
+                }
+            }
+            return;
+        }
+        let Some(new_id) = self.copy_theme(&id, "custom", true, cx) else { return };
+        self.choose_theme(new_id.clone(), cx);
+        let name = cx.global::<AppSettings>().themes.get(&new_id).map(|e| e.name).unwrap_or(new_id);
+        toast::show(cx, Toast::success(format!("Saved as \u{201c}{name}\u{201d}")).body("It's in My themes and in use.").key("theme.save"));
+    }
+
+    /// The banner's "Remove changes".
+    fn remove_overrides(&mut self, cx: &mut Context<'_, Self>) {
+        let id = Self::active_theme_id(cx);
+        AppSettings::update(cx, |s| s.theme.clear_overrides(&id));
+    }
+}
+
 /// For `select`s on other pages that list fixed choices.
 pub(super) fn opts<T: Clone>(items: &[(T, &'static str, &'static str)]) -> Vec<Opt<T>> {
     items.iter().map(|(v, l, d)| if d.is_empty() { opt(v.clone(), *l) } else { opt(v.clone(), *l).desc(*d) }).collect()
@@ -1017,6 +1989,17 @@ pub(super) fn opts<T: Clone>(items: &[(T, &'static str, &'static str)]) -> Vec<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hard_to_read_names_each_faint_color_once() {
+        let mut t = goatty_config::find_theme(goatty_config::DEFAULT_THEME).unwrap().colors;
+        assert!(super::hard_to_read(&t).is_empty(), "{:?}", super::hard_to_read(&t));
+        t.foreground = t.background;
+        t.ansi[1] = t.background;
+        // Text on the background is one problem (not also "background"); black is never one.
+        t.ansi[0] = t.background;
+        assert_eq!(super::hard_to_read(&t), [ColorSlot::Foreground, ColorSlot::Ansi(1)]);
+    }
 
     #[test]
     fn roundness_snaps_to_five_percent() {
