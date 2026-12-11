@@ -1,0 +1,863 @@
+---
+import Icon from "@/components/Icon.astro";
+import PluginTerminal from "@/components/plugins/PluginTerminal.astro";
+import SiteFooter from "@/components/SiteFooter.astro";
+import SiteNav from "@/components/SiteNav.astro";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import {
+  ALL_OS,
+  GROUPS,
+  getPlugins,
+  inlineCode,
+  OS_LABEL,
+  type Plugin,
+  REGISTRY_REPO,
+  triggers,
+} from "@/lib/registry";
+
+const plugins = await getPlugins();
+const CONTRIBUTING_URL = `${REGISTRY_REPO}/blob/main/CONTRIBUTING.md`;
+const groups = GROUPS.map((group) => ({
+  ...group,
+  items: plugins.filter((p) => p.group === group.id),
+})).filter((group) => group.items.length > 0);
+
+const searchText = (p: Plugin) =>
+  [
+    p.id,
+    p.name,
+    p.summary,
+    ...p.keywords,
+    ...p.aliases.map((a) => a.name),
+    ...p.bins,
+  ]
+    .join(" ")
+    .toLowerCase();
+
+const onlyOn = (p: Plugin) =>
+  p.os.length < ALL_OS.length
+    ? `${p.os.map((o) => OS_LABEL[o]).join(" and ")} only`
+    : "";
+
+const installsLine = (p: Plugin) =>
+  p.installs.length
+    ? `Installs ${p.installs.join(", ")}`
+    : p.usesYours.length
+      ? `Uses the ${p.usesYours.join(" and ")} you already have`
+      : "Nothing to download";
+
+const description =
+  "Browse goatty's plugins: eza, bat, zoxide, lazygit, Atuin and more, each set up in one click with options in plain words and no root needed.";
+
+const siteUrl = new URL("/", Astro.site).href;
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "CollectionPage",
+  name: "goatty plugins",
+  description,
+  url: new URL("/plugins", Astro.site).href,
+  isPartOf: { "@id": `${siteUrl}#website` },
+  mainEntity: {
+    "@type": "ItemList",
+    itemListElement: plugins.map((p, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: p.name,
+      url: new URL(`/plugins/${p.id}`, Astro.site).href,
+    })),
+  },
+};
+---
+
+<BaseLayout title="Plugins — goatty" description={description} jsonLd={jsonLd}>
+  <SiteNav current="plugins" />
+
+  <main id="main">
+    <section class="pg-hero">
+      <div class="container pg-hero-grid">
+        <h1>The tools you'd set up anyway, one click away.</h1>
+        <div class="pg-hero-side">
+          <p>
+            Each plugin installs a reviewed build of a tool and sets it up with
+            options in plain words. No root, no dotfiles. Pick one here and
+            goatty shows you exactly what it will do before anything installs.
+          </p>
+          <div class="pg-hero-actions">
+            <a href="/#install" class="btn btn-primary">
+              <Icon name="download" size={17} />
+              <span>Get goatty</span>
+            </a>
+            <a href="goatty://plugins" class="btn btn-secondary">
+              <Icon name="open-in-window" size={17} />
+              <span>Browse in goatty</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pg-browse container" data-gallery>
+      <div class="pg-toolbar">
+        <label class="pg-search">
+          <Icon name="search" size={17} />
+          <span class="sr-only">Search plugins</span>
+          <input
+            type="search"
+            placeholder="Search plugins, commands or tools"
+            autocomplete="off"
+            spellcheck="false"
+            data-search
+          />
+          <kbd class="pg-search-key" aria-hidden="true">/</kbd>
+        </label>
+
+        <fieldset class="pg-os" data-os-filter>
+          <legend class="sr-only">Works on</legend>
+          <button type="button" aria-pressed="true" data-os="">
+            Any system
+          </button>
+          {ALL_OS.map((os) => (
+            <button type="button" aria-pressed="false" data-os={os}>
+              {OS_LABEL[os]}
+            </button>
+          ))}
+        </fieldset>
+
+        <p class="pg-count" aria-live="polite" data-count>
+          {plugins.length} plugins
+        </p>
+      </div>
+
+      <div class="pg-layout">
+        <div class="pg-list">
+          {groups.map((group) => (
+            <section
+              class="pg-group"
+              data-group
+              aria-labelledby={`g-${group.id}`}
+            >
+              <h2 id={`g-${group.id}`}>{group.label}</h2>
+              <ul class="pg-rows">
+                {group.items.map((p) => (
+                  <li
+                    class="pg-row"
+                    data-row={p.id}
+                    data-os={p.os.join(" ")}
+                    data-search={searchText(p)}
+                  >
+                    <a
+                      href={`/plugins/${p.id}`}
+                      class="pg-link"
+                      data-select={p.id}
+                    >
+                      <span class="pg-name">{p.name}</span>
+                      <span class="pg-text">
+                        <span
+                          class="pg-summary"
+                          set:html={inlineCode(p.summary)}
+                        />
+                        {onlyOn(p) && <span class="pg-only">{onlyOn(p)}</span>}
+                      </span>
+                      <span class="pg-trig" aria-hidden="true">
+                        {triggers(p).map((t) =>
+                          t.kind === "keys" ? (
+                            <span class="pg-keys">
+                              {t.text.split("+").map((key) => (
+                                <kbd>{key}</kbd>
+                              ))}
+                            </span>
+                          ) : (
+                            <code>{t.text}</code>
+                          ),
+                        )}
+                      </span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+
+          <div class="pg-empty" data-empty hidden>
+            <p class="pg-empty-title">No plugin matches that yet.</p>
+            <p>
+              Try a tool's name or a command, like <code>ls</code>{" or "}
+              <code>git</code>. Missing a tool you use?{" "}
+              <a
+                href={CONTRIBUTING_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Suggest it in the plugin registry
+              </a>
+            </p>
+          </div>
+        </div>
+
+        <aside class="pg-pane" aria-label="Selected plugin" data-pane>
+          {plugins.map((p, i) => (
+            <div class="pg-detail" data-detail={p.id} hidden={i !== 0}>
+              <PluginTerminal plugin={p} compact />
+
+              <div class="pg-detail-copy">
+                <h3 tabindex="-1" data-detail-heading>
+                  {p.name}
+                </h3>
+                <p class="pg-detail-summary" set:html={inlineCode(p.summary)} />
+                <ul class="pg-facts">
+                  <li>{installsLine(p)}</li>
+                  <li>{p.os.map((o) => OS_LABEL[o]).join(", ")}</li>
+                  {p.settings.length > 0 && (
+                    <li>
+                      {p.settings.length}{" "}
+                      {p.settings.length === 1 ? "setting" : "settings"} in
+                      goatty
+                    </li>
+                  )}
+                </ul>
+              </div>
+
+              <div class="pg-detail-actions">
+                <a href={p.goattyLink} class="btn btn-primary btn-small">
+                  <Icon name="open-in-window" size={15} />
+                  <span>Open in goatty</span>
+                </a>
+                <a
+                  href={`/plugins/${p.id}`}
+                  class="btn btn-secondary btn-small"
+                >
+                  <span>All details</span>
+                </a>
+              </div>
+              <p class="pg-hint" data-link-hint>
+                Opens the install review in goatty. Nothing installs until you
+                confirm.
+              </p>
+              <p class="pg-hint" data-link-hint-windows hidden>
+                On Windows, run <code>goatty open {p.goattyLink}</code> in a
+                terminal to open the review.
+              </p>
+            </div>
+          ))}
+        </aside>
+      </div>
+
+      <div class="pg-foot">
+        <p>
+          Every plugin is reviewed before it's published, and goatty checks each
+          download against a pinned checksum.
+        </p>
+        <p class="pg-foot-links">
+          <a href="/docs/customize/plugins">How plugins work</a>
+          <a href={REGISTRY_REPO} target="_blank" rel="noopener noreferrer">
+            Plugin registry on GitHub
+          </a>
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <SiteFooter />
+</BaseLayout>
+
+<script>
+import { detectPlatform } from "@/scripts/platform";
+
+const root = document.querySelector<HTMLElement>("[data-gallery]");
+if (root) initGallery(root);
+
+function initGallery(root: HTMLElement): void {
+  const search = root.querySelector<HTMLInputElement>("[data-search]");
+  const count = root.querySelector<HTMLElement>("[data-count]");
+  const empty = root.querySelector<HTMLElement>("[data-empty]");
+  const pane = root.querySelector<HTMLElement>("[data-pane]");
+  const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-row]"));
+  const groups = Array.from(root.querySelectorAll<HTMLElement>("[data-group]"));
+  const details = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-detail]"),
+  );
+  const osButtons = Array.from(
+    root.querySelectorAll<HTMLButtonElement>("[data-os-filter] button"),
+  );
+  if (!search || !count || !empty) return;
+
+  // The preview pane only exists side by side with the list.
+  const wide = window.matchMedia("(min-width: 1040px)");
+  let selected = "";
+  let os = "";
+
+  const select = (id: string, { scroll = false } = {}) => {
+    if (!details.some((d) => d.dataset.detail === id)) return;
+    selected = id;
+    for (const row of rows) {
+      const active = row.dataset.row === id;
+      row.classList.toggle("is-selected", active);
+      row
+        .querySelector("a")
+        ?.setAttribute("aria-current", active ? "true" : "false");
+      if (active && scroll) {
+        row.scrollIntoView({ block: "center", behavior: "instant" });
+      }
+    }
+    for (const detail of details) detail.hidden = detail.dataset.detail !== id;
+  };
+
+  const visibleRows = () => rows.filter((row) => !row.hidden);
+
+  const applyFilters = () => {
+    const words = search.value
+      .toLowerCase()
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    for (const row of rows) {
+      const text = row.dataset.search ?? "";
+      const matchesOs = !os || (row.dataset.os ?? "").split(" ").includes(os);
+      row.hidden = !matchesOs || !words.every((w) => text.includes(w));
+    }
+    for (const group of groups) {
+      group.hidden = !group.querySelector("[data-row]:not([hidden])");
+    }
+    const shown = visibleRows();
+    empty.hidden = shown.length > 0;
+    if (pane) pane.hidden = shown.length === 0;
+    count.textContent =
+      shown.length === rows.length
+        ? `${rows.length} plugins`
+        : `${shown.length} of ${rows.length}`;
+    if (shown.length && !shown.some((row) => row.dataset.row === selected)) {
+      select(shown[0].dataset.row ?? "");
+    }
+  };
+
+  search.addEventListener("input", applyFilters);
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && search.value) {
+      search.value = "";
+      applyFilters();
+    }
+  });
+
+  for (const button of osButtons) {
+    button.addEventListener("click", () => {
+      os = button.dataset.os ?? "";
+      for (const other of osButtons) {
+        other.setAttribute("aria-pressed", String(other === button));
+      }
+      applyFilters();
+    });
+  }
+
+  // "/" jumps to search, like in most docs and code hosts.
+  document.addEventListener("keydown", (event) => {
+    const target = event.target as HTMLElement | null;
+    const typing =
+      target?.closest("input, textarea, select, [contenteditable]") !== null;
+    if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      search.focus();
+    }
+  });
+
+  // Wide screens: a row shows its plugin in the pane instead of leaving the
+  // page. Modified clicks and narrow screens follow the link as usual.
+  for (const link of root.querySelectorAll<HTMLAnchorElement>(
+    "[data-select]",
+  )) {
+    link.addEventListener("click", (event) => {
+      if (!wide.matches) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      event.preventDefault();
+      const id = link.dataset.select ?? "";
+      select(id);
+      history.replaceState(null, "", `#${id}`);
+      // From the keyboard, carry focus into the pane so its actions are next.
+      if (event.detail === 0) {
+        root
+          .querySelector<HTMLElement>(
+            `[data-detail="${id}"] [data-detail-heading]`,
+          )
+          ?.focus();
+      }
+    });
+  }
+
+  // Arrow keys move through the visible rows.
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const current = (event.target as HTMLElement).closest<HTMLElement>(
+      "[data-row]",
+    );
+    if (!current) return;
+    const shown = visibleRows();
+    const next =
+      shown[shown.indexOf(current) + (event.key === "ArrowDown" ? 1 : -1)];
+    if (!next) return;
+    event.preventDefault();
+    const link = next.querySelector<HTMLAnchorElement>("a");
+    link?.focus();
+    if (wide.matches) select(next.dataset.row ?? "");
+  });
+
+  // Windows doesn't hand goatty:// links from the browser to goatty yet.
+  if (detectPlatform() === "windows") {
+    for (const el of root.querySelectorAll<HTMLElement>("[data-link-hint]")) {
+      el.hidden = true;
+    }
+    for (const el of root.querySelectorAll<HTMLElement>(
+      "[data-link-hint-windows]",
+    )) {
+      el.hidden = false;
+    }
+  }
+
+  const fromHash = decodeURIComponent(location.hash.slice(1));
+  select(fromHash || (rows[0]?.dataset.row ?? ""), { scroll: !!fromHash });
+}
+</script>
+
+<style>
+/* Hero: the same split heading as the landing page's sections */
+.pg-hero {
+  padding-block: clamp(56px, 7vw, 96px) clamp(40px, 5vw, 64px);
+}
+
+.pg-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 28px 64px;
+  align-items: end;
+}
+
+h1 {
+  font-size: clamp(2.5rem, 5.6vw, 4.5rem);
+  font-weight: 600;
+  letter-spacing: -0.05em;
+  line-height: 0.98;
+  text-wrap: balance;
+  margin-left: -0.04em;
+}
+
+.pg-hero-side {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.pg-hero-side p {
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  max-width: 46ch;
+}
+
+.pg-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* Toolbar */
+.pg-browse {
+  padding-bottom: clamp(72px, 9vw, 120px);
+}
+
+.pg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding-bottom: 28px;
+}
+
+.pg-search {
+  flex: 1 1 320px;
+  max-width: 460px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding-inline: 18px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--ink-muted);
+  cursor: text;
+  transition: border-color 140ms ease;
+}
+
+.pg-search:focus-within {
+  border-color: var(--accent-orange);
+}
+
+.pg-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+}
+
+.pg-search input::placeholder {
+  color: var(--ink-muted);
+}
+
+.pg-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.pg-search:focus-within .pg-search-key {
+  visibility: hidden;
+}
+
+.pg-os {
+  display: inline-flex;
+  margin: 0;
+  min-width: 0;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+}
+
+.pg-os button {
+  appearance: none;
+  height: 38px;
+  padding-inline: 14px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.pg-os button:hover {
+  color: var(--ink-primary);
+}
+
+.pg-os button[aria-pressed="true"] {
+  background-color: #24242c;
+  color: var(--ink-primary);
+}
+
+.pg-count {
+  margin-left: auto;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* List and pane */
+.pg-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 400px);
+  gap: 56px;
+  align-items: start;
+}
+
+.pg-group + .pg-group {
+  margin-top: 44px;
+}
+
+.pg-group h2 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-muted);
+  padding-bottom: 12px;
+}
+
+.pg-rows {
+  list-style: none;
+  padding: 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pg-row {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.pg-row[hidden],
+.pg-group[hidden] {
+  display: none;
+}
+
+.pg-link {
+  display: grid;
+  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) auto;
+  gap: 6px 28px;
+  align-items: baseline;
+  padding: 18px 16px;
+  margin-inline: -16px;
+  border-radius: 10px;
+  transition: background-color 120ms ease;
+}
+
+.pg-link:hover {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.pg-row.is-selected .pg-link {
+  background-color: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 2px 0 0 var(--accent-orange);
+}
+
+.pg-link:focus-visible {
+  outline-offset: -2px;
+}
+
+.pg-name {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
+.pg-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pg-summary {
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.pg-summary :global(code),
+.pg-detail-summary :global(code) {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  color: var(--ink-primary);
+}
+
+.pg-only {
+  font-size: 0.8125rem;
+  color: var(--ink-muted);
+}
+
+.pg-trig {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.pg-trig code {
+  font-family: var(--font-term);
+  font-size: 0.8125rem;
+  color: var(--term-green);
+}
+
+.pg-trig code + code::before {
+  content: "";
+  margin-left: 2px;
+}
+
+.pg-keys {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.pg-keys kbd {
+  height: 20px;
+  font-size: 0.6875rem;
+}
+
+.pg-empty {
+  padding-block: 40px;
+  border-top: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--ink-muted);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.pg-empty p {
+  max-width: 56ch;
+}
+
+.pg-empty-title {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-bottom: 6px;
+}
+
+.pg-empty code {
+  font-family: var(--font-mono);
+  color: var(--ink-primary);
+}
+
+.pg-empty a,
+.pg-foot a {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-orange);
+  text-underline-offset: 4px;
+}
+
+.pg-empty a:hover,
+.pg-foot a:hover {
+  color: var(--accent-orange);
+}
+
+/* The pane follows the list as it scrolls */
+.pg-pane {
+  position: sticky;
+  top: 96px;
+  padding-top: 36px;
+}
+
+.pg-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.pg-detail[hidden] {
+  display: none;
+}
+
+.pg-detail-copy h3 {
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+  margin-bottom: 8px;
+  outline: none;
+}
+
+.pg-detail-summary {
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.pg-facts {
+  list-style: none;
+  padding: 0;
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+}
+
+.pg-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pg-hint {
+  margin-top: -12px;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.pg-hint[hidden] {
+  display: none;
+}
+
+.pg-hint code {
+  font-family: var(--font-mono);
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.pg-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px 32px;
+  margin-top: 48px;
+  font-size: 0.9375rem;
+  color: var(--ink-muted);
+}
+
+.pg-foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+@media (max-width: 1039px) {
+  .pg-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pg-pane {
+    display: none;
+  }
+
+  .pg-row.is-selected .pg-link {
+    background-color: transparent;
+    box-shadow: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .pg-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 680px) {
+  .pg-search {
+    max-width: none;
+  }
+
+  .pg-os {
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  .pg-os button {
+    flex: 1 0 auto;
+  }
+
+  .pg-count {
+    margin-left: 0;
+  }
+
+  .pg-link {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 16px;
+  }
+
+  .pg-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .pg-search-key {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-search,
+  .pg-os button,
+  .pg-link {
+    transition: none;
+  }
+}
+</style>

@@ -1,0 +1,606 @@
+---
+import type { GetStaticPaths } from "astro";
+import Icon from "@/components/Icon.astro";
+import PluginTerminal from "@/components/plugins/PluginTerminal.astro";
+import SiteFooter from "@/components/SiteFooter.astro";
+import SiteNav from "@/components/SiteNav.astro";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import {
+  ALL_OS,
+  GROUPS,
+  getPlugins,
+  inlineCode,
+  OS_LABEL,
+  type Plugin,
+} from "@/lib/registry";
+
+export const getStaticPaths = (async () => {
+  const plugins = await getPlugins();
+  return plugins.map((plugin) => ({
+    params: { id: plugin.id },
+    props: { plugin },
+  }));
+}) satisfies GetStaticPaths;
+
+interface Props {
+  plugin: Plugin;
+}
+
+const { plugin } = Astro.props;
+const all = await getPlugins();
+const byId = new Map(all.map((p) => [p.id, p]));
+const group = GROUPS.find((g) => g.id === plugin.group);
+const related = all.filter(
+  (p) => p.group === plugin.group && p.id !== plugin.id,
+);
+
+const installCommand = `goattyd plugin install ${plugin.id}`;
+const settingsShown = plugin.settings.slice(0, 12);
+const settingsMore = plugin.settings.length - settingsShown.length;
+const homepageHost = plugin.homepage
+  ? new URL(plugin.homepage).hostname.replace(/^www\./, "")
+  : "";
+
+const installs = plugin.installs.length
+  ? `${plugin.installs.join(", ")}, downloaded from the official release and checked against a pinned checksum.`
+  : plugin.usesYours.length
+    ? `Nothing to download. It uses the ${plugin.usesYours.join(" and ")} you already have.`
+    : "Nothing to download.";
+const withPlugins = plugin.withPlugins
+  .map((id) => byId.get(id))
+  .filter((p): p is Plugin => p !== undefined);
+
+const pageTitle = `${plugin.name} plugin for goatty`;
+const fullDescription = `${plugin.summary}. ${plugin.description}`;
+const metaDescription =
+  fullDescription.length <= 200
+    ? fullDescription
+    : `${fullDescription.slice(0, fullDescription.lastIndexOf(" ", 197))}…`;
+---
+
+<BaseLayout
+  title={`${pageTitle} — ${plugin.summary}`}
+  description={metaDescription}
+>
+  <SiteNav current="plugins" />
+
+  <main id="main" class="container pd" data-plugin-page>
+    <a href={`/plugins#${plugin.id}`} class="pd-back">
+      <Icon name="arrow-left" size={16} />
+      <span>All plugins</span>
+    </a>
+
+    <header class="pd-head">
+      <div class="pd-title">
+        <h1>{plugin.name}</h1>
+        <p class="pd-lead" set:html={inlineCode(plugin.summary)} />
+      </div>
+
+      <div class="pd-get">
+        <div class="pd-actions">
+          <a href={plugin.goattyLink} class="btn btn-primary">
+            <Icon name="open-in-window" size={17} />
+            <span>Open in goatty</span>
+          </a>
+          {plugin.homepage && (
+            <a
+              href={plugin.homepage}
+              class="btn btn-secondary"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>{homepageHost}</span>
+              <Icon name="arrow-up-right" size={15} />
+            </a>
+          )}
+        </div>
+        <p class="pd-hint" data-link-hint>
+          Opens the install review in goatty. Nothing installs until you
+          confirm. Or from a terminal:
+        </p>
+        <p class="pd-hint" data-link-hint-windows hidden>
+          On Windows, browser links don't reach goatty yet. Install it from a
+          terminal instead:
+        </p>
+        <div class="pd-cmd">
+          <code data-cmd>{installCommand}</code>
+          <button
+            type="button"
+            class="pd-copy"
+            data-copy
+            aria-label="Copy install command"
+          >
+            <Icon name="copy" size={15} />
+            <span data-copy-label>Copy</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="pd-body">
+      <div class="pd-visual">
+        <PluginTerminal plugin={plugin} />
+      </div>
+
+      <dl class="pd-rows">
+        {plugin.description && (
+          <div class="pd-row">
+            <dt>About</dt>
+            <dd class="pd-prose" set:html={inlineCode(plugin.description)} />
+          </div>
+        )}
+
+        {plugin.aliases.length > 0 && (
+          <div class="pd-row">
+            <dt>Commands it adds</dt>
+            <dd>
+              <ul class="pd-aliases">
+                {plugin.aliases.slice(0, 12).map((alias) => (
+                  <li>
+                    <code>{alias.name}</code>
+                    <span>{alias.description}</span>
+                  </li>
+                ))}
+              </ul>
+              {plugin.aliases.length > 12 && (
+                <p class="pd-more">and {plugin.aliases.length - 12} more</p>
+              )}
+            </dd>
+          </div>
+        )}
+
+        {plugin.paletteCommands.length > 0 && (
+          <div class="pd-row">
+            <dt>In the command palette</dt>
+            <dd>
+              <ul class="pd-list">
+                {plugin.paletteCommands.map((title) => (
+                  <li>{title}</li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        )}
+
+        {plugin.snippets.length > 0 && (
+          <div class="pd-row">
+            <dt>Snippets</dt>
+            <dd>
+              <ul class="pd-list">
+                {plugin.snippets.map((title) => (
+                  <li>{title}</li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        )}
+
+        {settingsShown.length > 0 && (
+          <div class="pd-row">
+            <dt>Settings you can change</dt>
+            <dd>
+              <ul class="pd-list pd-list-cols">
+                {settingsShown.map((label) => (
+                  <li>{label}</li>
+                ))}
+              </ul>
+              {settingsMore > 0 && (
+                <p class="pd-more">and {settingsMore} more</p>
+              )}
+            </dd>
+          </div>
+        )}
+
+        <div class="pd-row">
+          <dt>Works on</dt>
+          <dd class="pd-os">
+            {ALL_OS.map((os) => (
+              <span
+                class:list={[
+                  "pd-os-item",
+                  { "is-off": !plugin.os.includes(os) },
+                ]}
+              >
+                <Icon name={os === "macos" ? "apple" : os} size={16} />
+                {OS_LABEL[os]}
+                {!plugin.os.includes(os) && (
+                  <span class="sr-only">(not supported)</span>
+                )}
+              </span>
+            ))}
+          </dd>
+        </div>
+
+        <div class="pd-row">
+          <dt>Installs</dt>
+          <dd>
+            {installs}
+            {withPlugins.length > 0 && (
+              <>
+                {" "}
+                Comes with the{" "}
+                {withPlugins.map((p, i) => (
+                  <>
+                    {i > 0 && " and "}
+                    <a href={`/plugins/${p.id}`}>{p.name}</a>
+                  </>
+                ))}{" "}
+                plugin.
+              </>
+            )}
+          </dd>
+        </div>
+      </dl>
+    </div>
+
+    {related.length > 0 && group && (
+      <section class="pd-related" aria-labelledby="related-title">
+        <h2 id="related-title">More in {group.label.toLowerCase()}</h2>
+        <ul>
+          {related.map((p) => (
+            <li>
+              <a href={`/plugins/${p.id}`} class="pd-related-link">
+                <span class="pd-related-name">{p.name}</span>
+                <span
+                  class="pd-related-summary"
+                  set:html={inlineCode(p.summary)}
+                />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
+  </main>
+
+  <SiteFooter />
+</BaseLayout>
+
+<script>
+import { detectPlatform } from "@/scripts/platform";
+
+const page = document.querySelector<HTMLElement>("[data-plugin-page]");
+if (page) {
+  const copy = page.querySelector<HTMLButtonElement>("[data-copy]");
+  const label = page.querySelector<HTMLElement>("[data-copy-label]");
+  const cmd = page.querySelector<HTMLElement>("[data-cmd]");
+  let reset = 0;
+  copy?.addEventListener("click", async () => {
+    if (!label || !cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd.textContent ?? "");
+      label.textContent = "Copied";
+    } catch {
+      label.textContent = "Select and copy";
+    }
+    window.clearTimeout(reset);
+    reset = window.setTimeout(() => {
+      label.textContent = "Copy";
+    }, 1600);
+  });
+
+  // Windows doesn't hand goatty:// links from the browser to goatty yet.
+  if (detectPlatform() === "windows") {
+    page
+      .querySelector<HTMLElement>("[data-link-hint]")
+      ?.setAttribute("hidden", "");
+    page
+      .querySelector<HTMLElement>("[data-link-hint-windows]")
+      ?.removeAttribute("hidden");
+  }
+}
+</script>
+
+<style>
+.pd {
+  padding-block: clamp(40px, 5vw, 64px) clamp(72px, 9vw, 120px);
+}
+
+.pd-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9375rem;
+  color: var(--ink-muted);
+  transition: color 140ms ease;
+}
+
+.pd-back:hover {
+  color: var(--ink-primary);
+}
+
+.pd-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 28px 64px;
+  align-items: end;
+  margin-top: clamp(28px, 4vw, 44px);
+  padding-bottom: clamp(36px, 5vw, 56px);
+}
+
+h1 {
+  font-size: clamp(3rem, 8vw, 6rem);
+  font-weight: 600;
+  letter-spacing: -0.055em;
+  line-height: 0.95;
+  margin-left: -0.05em;
+  overflow-wrap: anywhere;
+}
+
+.pd-lead {
+  margin-top: 20px;
+  font-size: 1.1875rem;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+  max-width: 44ch;
+  text-wrap: pretty;
+}
+
+.pd-lead :global(code),
+.pd-prose :global(code),
+.pd-related-summary :global(code) {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  color: var(--ink-primary);
+}
+
+.pd-get {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.pd-hint {
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--ink-muted);
+  max-width: 48ch;
+}
+
+.pd-hint[hidden] {
+  display: none;
+}
+
+.pd-cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 460px;
+  padding: 5px 5px 5px 18px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+}
+
+.pd-cmd code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  color: var(--ink-primary);
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.pd-copy {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  height: 34px;
+  padding-inline: 12px 14px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background-color: rgba(255, 255, 255, 0.07);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.pd-copy:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Terminal beside the facts */
+.pd-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 40px 64px;
+  align-items: start;
+}
+
+.pd-visual {
+  position: sticky;
+  top: 96px;
+}
+
+.pd-rows {
+  margin: 0;
+}
+
+.pd-row {
+  display: grid;
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  gap: 8px 32px;
+  padding-block: 22px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.pd-row:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.pd-row dt {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+}
+
+.pd-row dd {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  min-width: 0;
+}
+
+.pd-row dd a {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-orange);
+  text-underline-offset: 4px;
+}
+
+.pd-prose {
+  max-width: 60ch;
+}
+
+.pd-aliases {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 20px;
+  align-items: baseline;
+}
+
+.pd-aliases li {
+  display: contents;
+}
+
+.pd-aliases code {
+  font-family: var(--font-term);
+  font-size: 0.875rem;
+  color: var(--term-green);
+}
+
+.pd-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pd-list-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 24px;
+}
+
+.pd-more {
+  margin-top: 8px;
+  color: var(--ink-muted);
+}
+
+.pd-os {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+.pd-os-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-primary);
+}
+
+.pd-os-item.is-off {
+  color: var(--term-ghost);
+  text-decoration: line-through;
+  text-decoration-color: var(--term-ghost);
+}
+
+/* Related: the gallery's rows, smaller */
+.pd-related {
+  margin-top: clamp(64px, 8vw, 104px);
+}
+
+.pd-related h2 {
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  margin-bottom: 20px;
+}
+
+.pd-related ul {
+  list-style: none;
+  padding: 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pd-related li {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.pd-related-link {
+  display: grid;
+  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr);
+  gap: 4px 28px;
+  align-items: baseline;
+  padding: 16px;
+  margin-inline: -16px;
+  border-radius: 10px;
+  transition: background-color 120ms ease;
+}
+
+.pd-related-link:hover {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.pd-related-name {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.pd-related-summary {
+  font-size: 0.9375rem;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 900px) {
+  .pd-head,
+  .pd-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pd-visual {
+    position: static;
+  }
+}
+
+@media (max-width: 560px) {
+  .pd-row,
+  .pd-related-link {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pd-list-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pd-back,
+  .pd-copy,
+  .pd-related-link {
+    transition: none;
+  }
+}
+</style>

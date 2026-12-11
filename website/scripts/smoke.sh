@@ -80,7 +80,9 @@ for file in \
   llms-full.txt \
   og.png \
   docs/index.html \
-  docs/getting-started/index.html; do
+  docs/getting-started/index.html \
+  plugins/index.html \
+  plugins/eza/index.html; do
   [[ -f "$DIST/$file" ]] || fail "missing dist/$file"
   echo "ok: dist/$file"
 done
@@ -114,6 +116,8 @@ expect_status /robots.txt 200
 expect_status /sitemap-index.xml 200
 expect_status /llms.txt 200
 expect_status /og.png 200
+expect_status /plugins 200
+expect_status /plugins/eza 200
 expect_status /does-not-exist 404
 expect_redirect /install.sh https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.sh
 expect_redirect /install.ps1 https://raw.githubusercontent.com/goatty-dev/goatty/main/scripts/get-goatty.ps1
@@ -127,5 +131,7 @@ expect_body / "application/ld+json"
 expect_body / "og:image"
 expect_body /llms.txt "# goatty"
 expect_body /does-not-exist "noindex"
+expect_body /plugins "goatty://plugins/eza"
+expect_body /plugins/eza "goattyd plugin install eza"
 
 echo "==> Smoke test passed"

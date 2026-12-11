@@ -199,6 +199,7 @@ export default defineConfig({
             { label: "Settings & profiles", slug: "docs/customize/settings" },
             { label: "Sync across hosts", slug: "docs/customize/sync" },
             { label: "Plugins", slug: "docs/customize/plugins" },
+            { label: "Plugin gallery", link: "/plugins" },
           ],
         },
         {
