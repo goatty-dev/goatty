@@ -1026,3 +1026,32 @@ fn missing_system_binary_recovers_into_managed_copy_and_falls_back_to_lock() {
     let err = no_regs.find("demo", Some("1.0.0")).unwrap_err();
     assert!(format!("{err:#}").contains("changed after it was installed"), "{err:#}");
 }
+
+/// A registry's showcase reaches the catalog, verified, and the install
+/// plan stays the same (#537).
+#[test]
+fn catalog_carries_the_showcase() {
+    let w = world();
+    let settings = HostSettings::default();
+    let p = w.plugins();
+    let before = p.catalog(true, &settings);
+    let demo = before.available.iter().find(|a| a.id == "demo").unwrap();
+    assert_eq!((demo.group.as_deref(), demo.showcase.as_ref()), (None, None));
+    let plan_before = p.plan(&p.find("demo", None).unwrap(), &settings).unwrap();
+
+    let reg = w.tmp.path().join("registry");
+    let text = "group = \"files\"\n\n[[example]]\ntype = \"d --loud\"\ndoes = \"a demo\"\noutput = \"<green>ok</green>\"\n";
+    std::fs::write(reg.join("plugins/demo").join(goatty_plugin::showcase::FILE), text).unwrap();
+    super::registry::tests::publish(&reg, &ed25519_dalek::SigningKey::from_bytes(&[42; 32]));
+
+    let cat = p.catalog(true, &settings);
+    let demo = cat.available.iter().find(|a| a.id == "demo").unwrap();
+    assert_eq!(demo.group.as_deref(), Some("files"));
+    let s = demo.showcase.as_ref().expect("the showcase came along");
+    assert_eq!(s.trigger(), Some("d"));
+    assert_eq!(s.examples[0].output_lines()[0][0].style.color, Some(2));
+    // Read again from the stored copy (no refresh).
+    assert_eq!(p.catalog(false, &settings).available.iter().find(|a| a.id == "demo").unwrap().showcase.as_ref(), Some(s));
+    let plan = p.plan(&p.find("demo", None).unwrap(), &settings).unwrap();
+    assert_eq!(plan.digest, plan_before.digest, "a showcase never changes the plan");
+}
