@@ -507,8 +507,19 @@ pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
                 }
                 ClientMsg::ListWorkspaces { req } => {
                     live.watching.store(true, Ordering::Relaxed);
-                    let (list, seq) = daemon.with_workspaces(|w, alive| (w.list(alive), w.version()));
+                    let (list, seq, changed) = daemon.with_workspaces(|w, alive| {
+                        let before = w.version();
+                        let list = w.list(alive);
+                        (list, w.version(), w.version() != before)
+                    });
                     reply(ServerMsg::Workspaces { req, seq, list });
+                    // Listing drops the workspaces whose sessions all ended. A
+                    // session that ended a moment ago may not have reached
+                    // `session_ended` yet, and once its workspace is gone that
+                    // finds nothing to announce: tell the other windows here.
+                    if changed {
+                        daemon.announce(Changes { list: true, layout: None });
+                    }
                 }
                 ClientMsg::JoinWorkspace { req, view, id } => {
                     live.watching.store(true, Ordering::Relaxed);
