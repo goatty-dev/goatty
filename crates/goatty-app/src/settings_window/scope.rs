@@ -868,11 +868,13 @@ mod tests {
         let shared: Vec<String> = model::changes(&base, &draft).into_iter().map(|(p, _)| p).collect();
         assert_eq!(shared, ["history.size"]);
         // Written onto what the host has now, keeping its other values.
+        // A valid value (`history.size` is clamped to 100–…): the patch is parsed like a file.
         let mut on_host = HostSettings::default();
-        on_host.history.size = 7;
+        on_host.history.size = 700;
         let written = with_patch(&on_host, patch);
         assert_eq!((written.shell.path.as_slice(), written.shell.editor.as_deref()), (["~/bin".to_string()].as_slice(), Some("nvim")));
-        assert!(written.shell.zsh.user_rc && written.history.size == 7);
+        assert!(written.shell.zsh.user_rc, "the switch is in");
+        assert_eq!(written.history.size, 700, "the host's other values stay");
         // Back to a default removes it.
         let reset = machine_patch(&draft, &base);
         assert!(reset.iter().all(|(_, v)| v.is_none()) && reset.len() == 3);
