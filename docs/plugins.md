@@ -343,7 +343,8 @@ A registry is a Git repository:
 ```
 registry.toml               name, trusted public keys (Ed25519, hex), yanked "id@version"s
 plugins/<id>/<version>/     plugin directories; published versions are never edited
-index.json                  every plugin version with the sha256 of each of its files, a sequence number, an expiry
+plugins/<id>/showcase.toml  optional: how galleries show the plugin (see Showcase), not versioned
+index.json                  every plugin version with the sha256 of each of its files (and of each showcase), a sequence number, an expiry
 index.json.sig              {"key", "signature"} over the exact bytes of index.json
 ```
 
@@ -359,6 +360,41 @@ The chain of trust:
 Signing happens offline: the maintainer runs `scripts/publish.sh <secret key>` (validate, re-download every asset, `index build`, `index sign`, `index verify`) and commits the index. `index build` renews an unchanged index once less than 30 days of its 90 are left (a new `sequence` and `expires`, so the older one can't be replayed), and `index check` fails until it's re-signed, so the maintainer re-publishes at least every two months. The registry's CI verifies the signature against the pinned key, validates every plugin and checks every download, but never holds the key. Contributors' pull requests only add plugin directories. Key rotation: add the new key to `registry.toml` and `OFFICIAL_KEYS`, release, sign with the new key, later drop the old one.
 
 `registries.json` (`$XDG_CONFIG_HOME/goatty/`) holds added registries; `"builtin": false` turns the official one off (an organization that only allows its own registry, or tests).
+
+## Showcase
+
+`plugins/<id>/showcase.toml` (#537) says how the galleries (the website's `/plugins`, Settings → Plugins → Browse) show a plugin: which section it's in and a few examples of using it. It sits next to the version directories, not inside one, for two reasons: `Manifest` refuses unknown fields, so a new `plugin.toml` table would make every older goatty refuse those versions; and published versions are never edited, so fixing an example would otherwise mean a new plugin version and an update notice for nothing. A showcase is presentation only: it never changes what gets installed and never appears in the install plan. It's still reviewed and signed: the index pins its sha256 (`Entry::showcase`) and copies its `group` (`Entry::group`), both left out for plugins without one, so their index entries stay byte-identical.
+
+```toml
+group = "files"                  # files, git, languages, data, shell, system
+
+[[example]]                      # 1–4, shown in order; the first is the one a gallery row uses
+type = "ll"                      # what you type (one line, ≤ 60 columns); its first word is the row's trigger
+does = "long listing with each file's git status"   # optional, ≤ 80 characters, shown as a # comment
+output = """
+<blue><b>d</b></blue><yellow>r</yellow>…  <blue><b> src</b></blue>
+"""                              # optional, ≤ 8 lines of ≤ 80 columns
+
+[[example]]
+keys = "Ctrl+R"                  # instead of type: a key combination, as Settings → Shortcuts writes it
+does = "search your whole history"
+
+[[example]]
+type = "gti status"
+fails = true                     # shows the command as unknown (red), like syntax highlighting
+output = "<red>zsh: command not found: gti</red>"
+```
+
+Output uses the 16 ANSI color names as tags (`<red>`, `<bright-blue>`, …), plus `<b> <dim> <i> <u>` and `&lt; &gt; &amp;`, so each gallery maps them to its theme (the app: the user's terminal theme and font). Tags must nest and close. Text is printable Unicode, Nerd Font glyphs included; tabs, control characters and raw escape codes are rejected. Groups and labels are `goatty_plugin::showcase::GROUPS`; a plugin without a showcase, or with a group a gallery doesn't know, is listed under "More tools", last. Adding a group needs a `goatty-plugin` release.
+
+Strict and lenient: `showcase::check` (registry CI, `index build`) rejects unknown fields, groups and tags; readers use `showcase::parse` and `markup_lenient`, so a newer format, group or tag shows as best it can instead of failing.
+
+- `index build` validates every showcase with the rest of the registry and pins it; a showcase change raises `sequence`.
+- `verify_snapshot` refuses a showcase that doesn't match its sha256. A file the index doesn't pin is ignored, and a missing one (a snapshot an older goatty stored) means no showcase. Refreshing copies it with the plugin files.
+- goattyd sends it in the catalog: `Available::{group, showcase}` (`#[serde(default)]`, so newer and older apps and goattyds work together).
+- The app groups Browse into sections by `group` and shows the first example's trigger on each card. The install review and the plugin's page show the examples as a small terminal sample in the user's theme and terminal font, separate from the plan.
+
+Tools (`goatty-plugin showcase …`): `check FILE…` (CI; `validate plugins/<id>/<version>` checks the sibling showcase too), `preview FILE` (prints the examples with real colors), and `capture [--type TEXT] [--does TEXT] -- COMMAND…`, which runs the command on an 80-column terminal (English locale, colors forced), turns its colors into markup (256 and true colors become the nearest of the 16), trims it to the limits, warns about your user name, home directory or host name in it, and prints a ready-to-paste `[[example]]`. Real output is the rule: [the registry's CONTRIBUTING](https://github.com/goatty-dev/goatty-registry/blob/main/CONTRIBUTING.md#showcase) has the details and REVIEW.md the review rules.
 
 ## On a host
 
@@ -419,7 +455,7 @@ set ID KEY VALUE | unset ID KEY   checked against the plugin's schema
 registry list|refresh|add NAME URL --key HEX|remove NAME
 ```
 
-**Authors** (`goatty-plugin`, `cargo install --git https://github.com/goatty-dev/goatty --locked goatty-plugin`): `new ID`, `validate [DIR]`, `render [DIR] --set k=v`, `hash URL|FILE…` (sha256, size, executables in the archive), `check-downloads [DIR…]`; maintainers: `index build|sign --key|verify [--trust HEX]|check`, `keygen FILE`.
+**Authors** (`goatty-plugin`, `cargo install --git https://github.com/goatty-dev/goatty --locked goatty-plugin`): `new ID`, `validate [DIR]`, `render [DIR] --set k=v`, `hash URL|FILE…` (sha256, size, executables in the archive), `check-downloads [DIR…]`, `showcase check|preview|capture` (see Showcase); maintainers: `index build|sign --key|verify [--trust HEX]|check`, `keygen FILE`.
 
 ## Protocol (v5)
 

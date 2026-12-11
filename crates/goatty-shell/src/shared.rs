@@ -1425,6 +1425,8 @@ mod tests {
             permissions: Vec::new(),
             incompatible: incompatible.map(str::to_owned),
             installed: None,
+            group: None,
+            showcase: None,
         };
         let pin = PluginPin { version: "1.0.0".into(), registry: "official".into(), keys: Vec::new(), builtin: true };
         let cat = plugin_api::Catalog { available: vec![available("1.0.0", Some("supports linux only"))], ..Default::default() };

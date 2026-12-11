@@ -16,7 +16,8 @@
 //! * [`fetch`]: HTTPS downloads through curl/wget,
 //! * [`archive`]: unpacking package downloads (tar.gz/xz/zst, zip),
 //! * [`api`]: plugin operations as JSON (protocol, GUI),
-//! * [`changes`]: what an update changes, for a review that shows only that.
+//! * [`changes`]: what an update changes, for a review that shows only that,
+//! * [`showcase`]: how galleries show a plugin (`showcase.toml`).
 //!
 //! The `goatty-plugin` binary wraps these for plugin authors (`new`,
 //! `validate`, `render`, `hash`) and registry maintainers (`index build`,
@@ -34,6 +35,7 @@ pub mod manifest;
 pub mod permissions;
 pub mod powershell;
 pub mod schema;
+pub mod showcase;
 pub mod sign;
 pub mod snippets;
 pub mod template;

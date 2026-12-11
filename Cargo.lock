@@ -2191,6 +2191,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "lzma-rust2",
+ "portable-pty",
  "regex",
  "semver",
  "serde",
@@ -2200,6 +2201,7 @@ dependencies = [
  "tar",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "unicode-width",
  "zip",
  "zstd",
 ]
