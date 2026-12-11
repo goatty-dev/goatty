@@ -75,6 +75,11 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub smoke_test: bool,
 
+    /// Open a window showing every elevation level and tone in two dark and
+    /// two light themes, for checking the UI tokens by eye (`ui::gallery`).
+    #[arg(long, hide = true)]
+    pub ui_gallery: bool,
+
     /// `goatty://` link(s) to open (shorthand for `goatty open <URL>`).
     #[arg(value_name = "URL")]
     pub urls: Vec<String>,

@@ -5,7 +5,9 @@
 //! Collapsed, the toasts are a deck: the newest in front at full width, up
 //! to two older ones peeking out above it, each a step narrower, showing
 //! only their edge. Expanded (the pointer is over them, or one is being
-//! dragged), they fan out into a column, newest at the bottom.
+//! dragged), they fan out into a column, newest at the bottom, as far up
+//! as the window has room: older cards that don't fit wait, hidden, behind
+//! the topmost one that does.
 
 /// How far each card behind the front one peeks out above it.
 pub const PEEK: f32 = 11.;
@@ -37,17 +39,29 @@ pub struct Place {
 
 /// Where each visible card goes. `heights` are their natural heights
 /// (`None` until measured), oldest first; the last is the newest, in front.
-pub fn places(heights: &[Option<f32>], expanded: bool) -> Vec<Place> {
+/// `room` is how tall the expanded column may get (the window's height
+/// less margins); the front card always shows.
+pub fn places(heights: &[Option<f32>], expanded: bool, room: f32) -> Vec<Place> {
     let n = heights.len();
     let front = heights.last().copied().flatten();
     let mut above = 0.;
+    // Where the topmost card that fits sits: the rest wait behind it.
+    let mut last_fit = 0.;
     let mut out = vec![Place { y: 0., inset: 0., height: None, shown: 1., reveal: 1. }; n];
     for (i, &h) in heights.iter().enumerate().rev() {
         let depth = n - 1 - i;
         out[i] = if expanded {
-            let p = Place { y: above, inset: 0., height: h, shown: 1., reveal: 1. };
-            above += h.unwrap_or(UNMEASURED) + GAP;
-            p
+            let top = above + h.unwrap_or(UNMEASURED);
+            if depth > 0 && top > room {
+                // No room: hidden, and nothing past it gets room either.
+                above = f32::INFINITY;
+                Place { y: last_fit, inset: 0., height: h, shown: 0., reveal: 0. }
+            } else {
+                let p = Place { y: above, inset: 0., height: h, shown: 1., reveal: 1. };
+                last_fit = above;
+                above = top + GAP;
+                p
+            }
         } else {
             let step = depth.min(DEPTH - 1) as f32;
             Place {
@@ -85,7 +99,7 @@ mod tests {
 
     #[test]
     fn collapsed_is_a_deck_with_the_newest_in_front() {
-        let p = places(&[Some(80.), Some(60.), Some(100.), Some(70.)], false);
+        let p = places(&[Some(80.), Some(60.), Some(100.), Some(70.)], false, 1000.);
         // Front: natural height, everything shows.
         assert_eq!(p[3], Place { y: 0., inset: 0., height: Some(70.), shown: 1., reveal: 1. });
         // Behind: the front's height, a step up and narrower, content hidden.
@@ -98,7 +112,7 @@ mod tests {
 
     #[test]
     fn expanded_is_a_column() {
-        let p = places(&[Some(80.), None, Some(70.)], true);
+        let p = places(&[Some(80.), None, Some(70.)], true, 1000.);
         assert_eq!(p[2].y, 0.);
         assert_eq!(p[1].y, 70. + GAP);
         assert_eq!(p[0].y, 70. + GAP + UNMEASURED + GAP);
@@ -108,10 +122,28 @@ mod tests {
 
     #[test]
     fn unmeasured_front_leaves_heights_alone() {
-        let p = places(&[Some(80.), None], false);
+        let p = places(&[Some(80.), None], false, 1000.);
         assert_eq!(p[1].height, None);
         assert_eq!(p[0].height, Some(80.), "until the front is measured, a card keeps its own");
-        assert!(places(&[], false).is_empty());
+        assert!(places(&[], false, 1000.).is_empty());
+    }
+
+    #[test]
+    fn expanded_column_stays_in_the_window() {
+        // Four 120 px cards in 300 px: the front two fit, the others wait
+        // hidden behind the second.
+        let p = places(&[Some(120.); 4], true, 300.);
+        assert_eq!((p[3].y, p[3].shown), (0., 1.));
+        assert_eq!((p[2].y, p[2].shown), (120. + GAP, 1.));
+        for old in &p[..2] {
+            assert_eq!((old.y, old.shown, old.reveal), (120. + GAP, 0., 0.));
+        }
+        // The front card shows even in a window shorter than it.
+        assert_eq!(places(&[Some(120.), Some(400.)], true, 300.)[1].shown, 1.);
+        // A card that doesn't fit hides the ones above it too, even if they would.
+        let p = places(&[Some(10.), Some(200.), Some(120.)], true, 300.);
+        assert_eq!(p[1].shown, 0.);
+        assert_eq!(p[0].shown, 0.);
     }
 
     #[test]

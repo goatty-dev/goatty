@@ -9,8 +9,11 @@
 //! Looks: a card floats at [`Elevation::Toast`] (no outline), tinted on its
 //! leading side by the toast's tone, with the tone's icon in a soft badge.
 //! Several toasts form a deck ([`deck`]): the newest in front, two older
-//! ones peeking out above it. With the pointer over the deck it fans out
-//! into a column, and every timer waits.
+//! ones peeking out above it. With the pointer over the deck every timer
+//! waits at once, and after a short rest ([`EXPAND_AFTER`], so a pointer
+//! passing through the corner doesn't throw cards over the output) it fans
+//! out into a column, no taller than the window. It folds back as soon as
+//! the pointer leaves.
 //!
 //! Motion: every card has springs for where it sits (height above the
 //! corner, inset, height), whether it shows, how much of its content shows,
@@ -20,6 +23,9 @@
 //! release velocity to the fling. New cards rise in from below; leaving
 //! ones fade and drift right, or fly out the way they were swiped. With
 //! `reduce_motion` cards jump to their places.
+//!
+//! The close button shows faintly on every card (fully under the pointer or
+//! while the deck is fanned out), so it can be found without hovering.
 //!
 //! Swiping: press a card (not its buttons) and pull it sideways. Far enough
 //! or fast enough and it's dismissed; otherwise it springs back. Pulling
@@ -54,8 +60,15 @@ const WIDTH: f32 = 372.;
 const MARGIN: f32 = 16.;
 /// A taller body scrolls.
 const MAX_BODY_HEIGHT: f32 = 120.;
-/// How far a new card rises into place.
-const ENTER_RISE: f32 = 26.;
+/// How far a new card rises into place: less than the layer's margin, so
+/// it isn't clipped by the window's edge on the way.
+const ENTER_RISE: f32 = 12.;
+/// Hover this long before the deck fans out.
+const EXPAND_AFTER: Duration = Duration::from_millis(200);
+/// Room kept above the fanned-out deck (the tab bar).
+const TOP_ROOM: f32 = 56.;
+/// The close button's opacity until the pointer is on the card.
+const CLOSE_REST: f32 = 0.4;
 /// How far a card that times out drifts right while it fades.
 const EXIT_DRIFT: f32 = 36.;
 /// Pulling a card left moves it this much of the way (it's dismissed to
@@ -148,6 +161,10 @@ pub struct ToastLayer {
     hover_layer: bool,
     /// The card under the pointer.
     hover_card: Option<u64>,
+    /// The pointer rested on the toasts long enough: they fan out.
+    expanded: bool,
+    /// Waits [`EXPAND_AFTER`] before setting `expanded`.
+    expand_timer: Option<Task<()>>,
     drag: Option<Drag>,
     window_active: bool,
     timer: Option<Task<()>>,
@@ -183,6 +200,8 @@ impl ToastLayer {
             stack: Stack::default(),
             hover_layer: false,
             hover_card: None,
+            expanded: false,
+            expand_timer: None,
             drag: None,
             window_active: window.is_window_active(),
             timer: None,
@@ -254,7 +273,32 @@ impl ToastLayer {
             _ => {}
         }
         if self.hovered() != before {
+            self.sync_expand(cx);
             self.sync_pause(cx);
+        }
+    }
+
+    /// Fan out after the pointer rested on the toasts, fold back at once
+    /// when it leaves.
+    fn sync_expand(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.hovered() {
+            self.expanded = false;
+            self.expand_timer = None;
+        } else if !self.expanded && self.expand_timer.is_none() {
+            if cx.reduce_motion() {
+                self.expanded = true;
+                return;
+            }
+            self.expand_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(EXPAND_AFTER).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.expand_timer = None;
+                    if this.hovered() {
+                        this.expanded = true;
+                        cx.notify();
+                    }
+                });
+            }));
         }
     }
 
@@ -275,6 +319,9 @@ impl ToastLayer {
         if self.stack.is_empty() {
             self.hover_layer = false;
             self.drag = None;
+        }
+        if !self.hovered() && (self.expanded || self.expand_timer.is_some()) {
+            self.sync_expand(cx);
         }
         self.stack.set_paused(self.hovered() || self.drag.is_some() || !self.window_active, now);
         self.timer = self.stack.next_wake().map(|at| {
@@ -343,16 +390,16 @@ impl ToastLayer {
     // ---- motion -------------------------------------------------------------
 
     /// Step every card's springs to `now`; whether anything still moves.
-    fn animate(&mut self, width: f32, reduce_motion: bool) -> bool {
+    fn animate(&mut self, width: f32, room: f32, reduce_motion: bool) -> bool {
         let now = Instant::now();
         // At most a few frames' worth: after a pause (nothing moved), start
         // from where things are rather than jumping.
         let dt = self.last_frame.map_or(0., |t| now.duration_since(t).as_secs_f32().min(0.05));
-        let expanded = self.hovered() || self.drag.is_some_and(|d| d.active);
+        let expanded = self.expanded || self.drag.is_some_and(|d| d.active);
         let heights = self.heights.borrow();
         let visible: Vec<usize> = (0..self.stack.entries().len()).filter(|&i| !self.stack.entries()[i].leaving()).collect();
         let natural: Vec<Option<f32>> = visible.iter().map(|&i| heights.get(&self.stack.entries()[i].slot).copied()).collect();
-        let places = deck::places(&natural, expanded);
+        let places = deck::places(&natural, expanded, room);
         let dragged = self.drag.filter(|d| d.active).map(|d| d.slot);
         let mut moving = false;
         for (ix, e) in self.stack.entries().iter().enumerate() {
@@ -421,12 +468,12 @@ impl ToastLayer {
         let icon = div()
             .flex_none()
             .size(px(32.))
-            .rounded(px(radius::of(10.)))
+            .rounded(px(radius::of(radius::BADGE)))
             .bg(tone.container)
             .flex()
             .items_center()
             .justify_center()
-            .child(level_icon(toast.level).show(|s| s.size(px(16.)).text_color(tone.text)));
+            .child(level_icon(toast.level).show(|s| s.size(px(16.)).text_color(tone.icon)));
 
         let title = div()
             .flex()
@@ -496,7 +543,7 @@ impl ToastLayer {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .when(!sticky, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+                .when(!sticky && !self.expanded, |d| d.opacity(CLOSE_REST).group_hover(group.clone(), |s| s.opacity(1.)))
                 .hover(|s| s.bg(ui.field_hover))
                 .child(Icon::Close.svg().size(px(12.)).text_color(ui.muted))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -589,7 +636,7 @@ impl ToastLayer {
             .flex_col()
             .overflow_hidden()
             .occlude()
-            .rounded(px(radius::of(radius::TOAST)))
+            .rounded(px(Elevation::Toast.radius()))
             .bg(bg)
             .shadow(Elevation::Toast.shadow(ui))
             .opacity(shown * pulled)
@@ -635,8 +682,9 @@ pub(super) fn level_tone(level: Level) -> Tone {
     }
 }
 
+/// The level's color for an icon.
 pub(super) fn level_color(level: Level, ui: Ui) -> Hsla {
-    level_tone(level).color(ui)
+    ui.tone(level_tone(level)).icon
 }
 
 impl Render for ToastLayer {
@@ -648,9 +696,11 @@ impl Render for ToastLayer {
         }
         let ui = Ui::get(cx);
         let ui_font = cx.global::<AppSettings>().ui_font.clone();
-        let viewport = window.viewport_size().width;
-        let width = (f32::from(viewport) - 2. * MARGIN).clamp(0., WIDTH);
-        if self.animate(width, cx.reduce_motion()) {
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) - 2. * MARGIN).clamp(0., WIDTH);
+        // The fanned-out deck stays inside the window.
+        let room = (f32::from(viewport.height) - 2. * MARGIN - TOP_ROOM).max(0.);
+        if self.animate(width, room, cx.reduce_motion()) {
             window.request_animation_frame();
         }
         // Tall enough for every card where it is now (the cards are placed
@@ -665,7 +715,8 @@ impl Render for ToastLayer {
                 let h = m.height.map(|s| s.pos).or_else(|| heights.get(&e.slot).copied()).unwrap_or(deck::UNMEASURED);
                 Some(m.y.pos + h)
             })
-            .fold(0f32, f32::max);
+            .fold(0f32, f32::max)
+            .min(room.max(deck::UNMEASURED));
         drop(heights);
         let layer = cx.entity_id();
         let cards: Vec<AnyElement> = (0..self.stack.entries().len()).map(|ix| self.render_card(ix, ui, layer, cx)).collect();

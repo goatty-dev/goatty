@@ -364,6 +364,9 @@ pub struct Workspace {
     recent: Option<(Entity<RecentNotifications>, Subscription)>,
     paste: Option<(Entity<PasteConfirm>, PaneId, Subscription)>,
     close: Option<(Entity<CloseConfirm>, CloseTarget, Subscription)>,
+    /// A dialog that was just answered, playing its exit (`dialog::leaving`)
+    /// until the task drops it.
+    leaving_dialog: Option<(gpui::AnyView, &'static str, Task<()>)>,
     welcome: Option<(Entity<crate::welcome::Welcome>, Subscription)>,
     welcome_first_run: bool,
     toasts: Entity<ToastLayer>,
@@ -600,6 +603,7 @@ impl Workspace {
             snippets: None,
             recent: None,
             paste: None,
+            leaving_dialog: None,
             close: None,
             welcome: None,
             welcome_first_run: false,
@@ -3461,7 +3465,8 @@ impl Workspace {
         let dialog = cx.new(|cx| CloseConfirm::new(closing, busy, can_detach, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &CloseConfirmEvent, window, cx| {
             let CloseConfirmEvent::Done(choice) = *ev;
-            let Some((_, target, _)) = this.close.take() else { return };
+            let Some((dialog, target, _)) = this.close.take() else { return };
+            this.dialog_leaves(dialog.into(), "close-confirm-overlay", cx);
             match choice {
                 CloseChoice::Close => this.force_close(target, window, cx),
                 CloseChoice::Detach => this.detach_target(target, window, cx),
@@ -3474,13 +3479,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Keep an answered dialog on screen for its exit motion.
+    fn dialog_leaves(&mut self, view: gpui::AnyView, id: &'static str, cx: &mut Context<'_, Self>) {
+        if cx.reduce_motion() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::ui::dialog::EXIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.leaving_dialog = None;
+                cx.notify();
+            });
+        });
+        self.leaving_dialog = Some((view, id, task));
+    }
+
     fn confirm_paste(&mut self, pane: PaneId, request: PasteRequest, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.close_palette(window, cx);
         self.close_recent(window, cx);
         let dialog = cx.new(|cx| PasteConfirm::new(request, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &PasteConfirmEvent, window, cx| {
             let PasteConfirmEvent::Done(text) = ev;
-            let Some((_, pane, _)) = this.paste.take() else { return };
+            let Some((dialog, pane, _)) = this.paste.take() else { return };
+            this.dialog_leaves(dialog.into(), "paste-confirm-overlay", cx);
             if let Some((_, p)) = this.find_pane(pane) {
                 let view = p.view.clone();
                 view.focus_handle(cx).focus(window, cx);
@@ -4770,6 +4791,7 @@ impl Render for Workspace {
             .when_some(self.close.as_ref(), |d, (dialog, _, _)| {
                 d.child(crate::ui::dialog::overlay(ui, "close-confirm-overlay", dialog.clone()))
             })
+            .when_some(self.leaving_dialog.as_ref(), |d, (view, id, _)| d.child(crate::ui::dialog::leaving(ui, *id, view.clone())))
             .into_any_element();
         chrome::window_frame(self, root, window, cx)
     }

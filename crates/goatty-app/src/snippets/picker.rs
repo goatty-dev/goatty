@@ -406,7 +406,7 @@ impl SnippetPicker {
             .flex()
             .flex_col()
             .gap_1p5()
-            .bg(ui.dialog_footer)
+            .bg(ui.inset)
             .child(crate::command_palette::preview_line(&segs, ui, mono))
             .child(
                 div()
@@ -580,7 +580,7 @@ impl Render for SnippetPicker {
             .text_size(px(text::BODY))
             .text_color(ui.text)
             .bg(ui.popover)
-            .rounded(px(radius::of(radius::CARD)))
+            .rounded(px(crate::ui::style::Elevation::Popover.radius()))
             .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
             .overflow_hidden()
             .child(
@@ -613,7 +613,7 @@ impl Render for SnippetPicker {
                 div()
                     .px_4()
                     .py_1p5()
-                    .bg(ui.dialog_footer)
+                    .bg(ui.inset)
                     .flex()
                     .items_center()
                     .gap_3()

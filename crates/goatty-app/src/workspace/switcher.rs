@@ -296,7 +296,7 @@ impl Render for Switcher {
             .flex()
             .flex_col()
             .bg(ui.menu)
-            .rounded(px(radius::of(radius::CONTROL)))
+            .rounded(px(crate::ui::style::Elevation::Menu.radius()))
             .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .text_size(px(text::LABEL))

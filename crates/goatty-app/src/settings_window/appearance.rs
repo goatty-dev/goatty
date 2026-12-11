@@ -554,7 +554,7 @@ impl SettingsWindow {
             .flex_col()
             .w(px(320.))
             .p(px(5.))
-            .rounded(px(radius::of(14.)))
+            .rounded(px(crate::ui::style::Elevation::Menu.radius()))
             .bg(ui.menu)
             .shadow(crate::ui::style::Elevation::Menu.shadow(ui));
         if open {

@@ -547,7 +547,7 @@ impl SettingsWindow {
                 .flex_col()
                 .gap(px(10.))
                 .p(px(6.))
-                .rounded(px(radius::of(20.)))
+                .rounded(px(crate::ui::style::Elevation::Popover.radius()))
                 .bg(ui.popover)
                 .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
                 .child(banner(ui, tone, title, lines));

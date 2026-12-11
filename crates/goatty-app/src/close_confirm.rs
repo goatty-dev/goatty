@@ -11,16 +11,12 @@ use gpui::{App, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDo
 
 use crate::settings::AppSettings;
 use crate::ui::controls::{ButtonKind, button, toggle};
-use crate::ui::dialog::Dialog;
+use crate::ui::dialog::{Dialog, Size};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
-use crate::ui::style::{Tone, Ui};
+use crate::ui::style::{Tone, Ui, text};
 
 pub const CONTEXT: &str = "CloseConfirm";
-
-const WIDTH: f32 = 460.;
-/// Room for the third button.
-const WIDE: f32 = 540.;
 
 actions!(close_confirm, [Cancel, Detach, FocusNext, FocusPrev]);
 
@@ -183,13 +179,20 @@ impl Render for CloseConfirm {
 
         let close_idx = self.stops.len().saturating_sub(1);
         // What's behind the buttons, for the gap in their focus rings.
-        let bar = ui.dialog_footer;
+        let bar = ui.action_bar;
         let note = div()
             .flex()
             .items_center()
             .gap(px(10.))
             .child(self.stops.wrap(0, toggle("close-dont-ask", self.dont_ask, ui, flip).aria_label("Don't ask again"), ui, bar))
-            .child("Don't ask again");
+            // Where to turn it back on, so ticking it isn't a one-way door.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_color(ui.text).child("Don't ask again"))
+                    .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child("Turn it back on in Settings → Workspace")),
+            );
         let mut actions =
             vec![self.stops.wrap(1, button("close-cancel", "Cancel", ButtonKind::Normal, ui, self.done(cx, CloseChoice::Cancel)), ui, bar)];
         if self.can_detach {
@@ -213,7 +216,8 @@ impl Render for CloseConfirm {
             .description(body)
             .note(note)
             .actions(actions)
-            .width(if self.can_detach { WIDE } else { WIDTH })
+            // A third button needs the room.
+            .size(if self.can_detach { Size::Medium } else { Size::Small })
             .card(ui)
             .key_context(CONTEXT)
             .track_focus(&self.focus)

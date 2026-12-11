@@ -12,10 +12,21 @@
 //!
 //! The card floats at [`Elevation::Dialog`] (no outline: a contact edge,
 //! a key and an ambient shadow). A toned dialog also gets a faint wash of
-//! its tone across the header. [`overlay`] puts a card over the window: a
-//! scrim that fades in and the card rising into place on a spring
-//! (`reduce_motion` turns both off). Clicks on the scrim reach the overlay's
-//! own handlers; the caller decides whether they close the dialog.
+//! its tone across the header, unless its body already carries a callout
+//! in that tone ([`Dialog::wash`]). Widths come from [`Size`].
+//! [`overlay`] puts a card over the window: a scrim that fades in and the
+//! card rising into place on a spring. [`leaving`] plays it backwards for
+//! the moment after the dialog closed (the caller keeps the card for
+//! [`EXIT`]). Clicks on the scrim reach the overlay's own handlers; the
+//! caller decides whether they close the dialog.
+//!
+//! Tone and buttons say different things: the tone says what kind of
+//! question it is (a warning: something may be lost), the main button
+//! says what it does. A dialog whose main action ends something (closing a
+//! busy pane, a restart that ends sessions) makes it
+//! `ButtonKind::Destructive`; a safe main action is `Primary` even under a
+//! warning (paste-confirm's cleaned paste), and a destructive action that
+//! isn't the main one is `Danger` (paste-confirm's "Paste as is").
 
 use std::time::Duration;
 
@@ -28,13 +39,39 @@ use super::icons::Icon;
 use super::smooth_scroll::{SmoothScroll, SmoothScrollExt};
 use super::style::{Elevation, Tone, Ui, radius, text};
 
-/// Default width.
-pub const WIDTH: f32 = 480.;
+/// A dialog's width: pick by what it holds, never a literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Size {
+    /// A question and two or three short buttons.
+    Small,
+    /// The default: a few paragraphs, a form, three buttons.
+    #[default]
+    Medium,
+    /// A preview (code, a paste) that needs the room.
+    Large,
+}
+
+impl Size {
+    pub fn width(self) -> f32 {
+        match self {
+            Size::Small => 420.,
+            Size::Medium => 520.,
+            Size::Large => 640.,
+        }
+    }
+}
+
 /// Room kept between a dialog and the window's edges.
 const MARGIN: f32 = 16.;
+/// The left and right padding of every zone, the action bar included, so
+/// the note lines up with the text above and the last button with its edge.
 const PAD_X: f32 = 24.;
 /// How far the card rises when it opens.
 const RISE: f32 = 18.;
+/// How far it drops while it leaves.
+const DROP: f32 = 8.;
+/// How long [`leaving`] plays: keep the card this long after it closed.
+pub const EXIT: Duration = Duration::from_millis(150);
 /// Quick, with a whisper of overshoot.
 const SPRING: SpringConfig = SpringConfig::new(520., 40., 1.);
 
@@ -50,7 +87,8 @@ pub struct Dialog {
     body: Option<AnyElement>,
     note: Option<AnyElement>,
     actions: Vec<AnyElement>,
-    width: f32,
+    size: Size,
+    wash: bool,
     scroll: Option<SmoothScroll>,
 }
 
@@ -65,7 +103,8 @@ impl Dialog {
             body: None,
             note: None,
             actions: Vec::new(),
-            width: WIDTH,
+            size: Size::default(),
+            wash: true,
             scroll: None,
         }
     }
@@ -107,8 +146,16 @@ impl Dialog {
         self
     }
 
-    pub fn width(mut self, width: f32) -> Self {
-        self.width = width;
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Whether a toned header gets the tone's wash (on by default). Turn it
+    /// off when the body has a callout in the same tone, so the dialog
+    /// doesn't say "warning" three times.
+    pub fn wash(mut self, wash: bool) -> Self {
+        self.wash = wash;
         self
     }
 
@@ -122,9 +169,9 @@ impl Dialog {
     /// reaching the scrim.
     pub fn card(self, ui: Ui) -> Stateful<Div> {
         let tone = ui.tone(self.tone);
-        let r = radius::of(radius::DIALOG);
+        let r = Elevation::Dialog.radius();
         let surface = Elevation::Dialog.surface(ui);
-        let bg = if self.tone == Tone::Neutral {
+        let bg = if self.tone == Tone::Neutral || !self.wash {
             surface.into()
         } else {
             linear_gradient(180., linear_color_stop(surface.blend(tone.wash), 0.), linear_color_stop(surface, 0.42))
@@ -138,12 +185,12 @@ impl Dialog {
             .pt(px(PAD_X))
             .pb(px(if self.body.is_some() { 8. } else { 20. }))
             .when_some(self.icon, |d, icon| {
-                let (bg, fg) = if self.tone == Tone::Neutral { (ui.field, ui.text) } else { (tone.container, tone.text) };
+                let (bg, fg) = if self.tone == Tone::Neutral { (ui.field, ui.text) } else { (tone.container, tone.icon) };
                 d.child(
                     div()
                         .flex_none()
                         .size(px(40.))
-                        .rounded(px(radius::of(12.)))
+                        .rounded(px(radius::of(radius::BADGE)))
                         .bg(bg)
                         .flex()
                         .items_center()
@@ -191,10 +238,10 @@ impl Dialog {
                 .items_center()
                 .justify_end()
                 .gap(px(8.))
-                .px(px(20.))
+                .px(px(PAD_X))
                 .py(px(14.))
                 .rounded_b(px(r))
-                .bg(ui.dialog_footer)
+                .bg(ui.action_bar)
                 .when_some(self.note, |d, note| {
                     // Takes the room the buttons leave and wraps above them when there's none.
                     d.child(div().flex_1().min_w(px(160.)).mr(px(8.)).text_size(px(text::SMALL)).text_color(ui.muted).child(note))
@@ -204,7 +251,7 @@ impl Dialog {
         div()
             .id(SharedString::from(format!("{}-card", self.id)))
             .occlude()
-            .w(px(self.width))
+            .w(px(self.size.width()))
             .max_w_full()
             .min_h_0()
             .flex()
@@ -246,5 +293,31 @@ pub fn overlay(ui: Ui, id: impl Into<SharedString>, card: impl IntoElement) -> S
             SharedString::from(format!("{id}-rise")),
             SpringAnimation::new(SPRING).to(1f32).from(0.).with_epsilon(0.002),
             |d, v| d.opacity(v.clamp(0., 1.)).top(px((1. - v) * RISE)),
+        ))
+}
+
+/// `card` on its way out, for [`EXIT`] after the dialog closed: the scrim
+/// fades and the card drops a little while it fades. It doesn't take
+/// clicks: the window is already the user's again.
+pub fn leaving(ui: Ui, id: impl Into<SharedString>, card: impl IntoElement) -> Div {
+    let id: SharedString = id.into();
+    let fade = Animation::new(EXIT).with_easing(ease_out_quint());
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .p(px(MARGIN))
+        .child(div().absolute().inset_0().bg(ui.scrim).with_animation(
+            SharedString::from(format!("{id}-scrim-out")),
+            fade.clone(),
+            |d, t| d.opacity(1. - t),
+        ))
+        .child(div().relative().w_full().flex().flex_col().items_center().max_h_full().min_h_0().child(card).with_animation(
+            SharedString::from(format!("{id}-drop")),
+            fade,
+            |d, t| d.opacity(1. - t).top(px(t * DROP)),
         ))
 }

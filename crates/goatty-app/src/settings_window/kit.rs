@@ -653,8 +653,7 @@ pub fn chip(
 /// with the title, `body` (scrolls when tall) and `footer` (a note and the
 /// buttons) in its action bar.
 pub fn modal(ui: Ui, id: &str, title: impl Into<SharedString>, body: impl IntoElement, footer: impl IntoElement) -> Stateful<Div> {
-    let card =
-        crate::ui::dialog::Dialog::new(id.to_string(), title).width(540.).scroll(modal_scroll()).body(body).actions([footer]).card(ui);
+    let card = crate::ui::dialog::Dialog::new(id.to_string(), title).scroll(modal_scroll()).body(body).actions([footer]).card(ui);
     crate::ui::dialog::overlay(ui, id.to_string(), card)
 }
 
@@ -851,7 +850,7 @@ pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
         .p(px(5.))
         .gap(px(1.))
-        .rounded(px(radius::of(14.)))
+        .rounded(px(crate::ui::style::Elevation::Menu.radius()))
         .bg(ui.menu)
         .shadow(crate::ui::style::Elevation::Menu.shadow(ui));
     // Keyboard focus scrolls the list, so it needs a handle to scroll.

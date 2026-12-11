@@ -17,14 +17,13 @@ use gpui::{
 use crate::settings::AppSettings;
 use crate::terminal::PasteRequest;
 use crate::ui::controls::{ButtonKind, button};
-use crate::ui::dialog::Dialog;
+use crate::ui::dialog::{Dialog, Size};
 use crate::ui::focus::Stops;
 use crate::ui::icons::Icon;
 use crate::ui::style::{Tone, Ui, radius, text};
 
 pub const CONTEXT: &str = "PasteConfirm";
 
-const WIDTH: f32 = 640.;
 const PREVIEW_LINES: usize = 12;
 const PREVIEW_COLS: usize = 160;
 
@@ -217,7 +216,7 @@ impl Render for PasteConfirm {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::TriangleAlert.svg().size(px(13.)).text_color(if severe { tone.text } else { ui.muted })),
+                        .child(Icon::TriangleAlert.svg().size(px(13.)).text_color(if severe { tone.icon } else { ui.muted })),
                 )
                 .child(
                     div()
@@ -237,7 +236,7 @@ impl Render for PasteConfirm {
             .px(px(14.))
             .py(px(12.))
             .rounded(px(radius::of(radius::CONTROL)))
-            .bg(ui.dialog_footer)
+            .bg(ui.inset)
             .font_family(mono)
             .text_size(px(text::SMALL))
             .overflow_hidden()
@@ -260,7 +259,7 @@ impl Render for PasteConfirm {
             });
 
         // What's behind the buttons, for the gap in their focus rings.
-        let bar = ui.dialog_footer;
+        let bar = ui.action_bar;
         let mut idx = 0usize;
         let mut next_btn = |btn| {
             let i = idx;
@@ -292,7 +291,7 @@ impl Render for PasteConfirm {
             .body(div().flex().flex_col().gap(px(14.)).children(risks).child(preview_box))
             .note("Settings → Terminal decides when goatty asks")
             .actions(actions)
-            .width(WIDTH)
+            .size(Size::Large)
             .card(ui)
             .key_context(CONTEXT)
             .track_focus(&self.focus)

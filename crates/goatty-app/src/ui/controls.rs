@@ -565,7 +565,7 @@ impl Render for Tooltip {
             .max_w(px(320.))
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(radius::of(8.)))
+            .rounded(px(super::style::Elevation::Menu.radius()))
             .bg(ui.menu)
             .shadow(super::style::Elevation::Menu.shadow(ui))
             .text_size(px(text::SMALL))
