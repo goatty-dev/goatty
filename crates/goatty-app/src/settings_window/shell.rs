@@ -480,7 +480,7 @@ impl SettingsWindow {
                 row(ui, "Built-in plugins")
                     .icon(Icon::Puzzle)
                     .desc(format!("Autosuggestions, syntax highlighting, fzf, fzf-tab and Starship · {on} of {} on", BUILTIN_TOOLS.len()))
-                    .on_click("shell-plugins", self.listener_go(cx, Page::Plugins)),
+                    .on_click("shell-plugins", cx.listener(|v, _, _, cx| v.show_builtin_plugins(cx))),
             )
             .footer("Shell integration marks prompts and commands (OSC 133) and reports the current folder (OSC 7).")
     }
@@ -554,12 +554,6 @@ impl SettingsWindow {
                             ui,
                             self.toggle_plugin_bool(cx, "fzf-tab", "previews"),
                         )),
-                )
-                .child(
-                    row(ui, "Atuin")
-                        .icon(Icon::Puzzle)
-                        .desc("History in a database with each command's directory and exit status, synced between machines if you like: a plugin")
-                        .on_click("history-plugins", self.listener_go(cx, Page::Plugins)),
                 );
             vec![kept.into_any_element(), search.into_any_element()]
         })

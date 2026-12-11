@@ -547,7 +547,21 @@ pub(super) fn size(bytes: u64) -> String {
     if bytes < 1_000_000 { format!("{} kB", bytes.div_ceil(1000)) } else { format!("{:.1} MB", bytes as f64 / 1e6) }
 }
 
+/// The label the Built in section is scrolled to and highlighted by.
+pub(super) const BUILTIN_SECTION: &str = "Built in";
+
 impl SettingsWindow {
+    /// Open Plugins at its Built in section (Shell's "Built-in plugins" row).
+    pub(super) fn show_builtin_plugins(&mut self, cx: &mut Context<'_, Self>) {
+        self.go(Page::Plugins, cx);
+        self.plugins.tab = Tab::Installed;
+        if let Some(f) = &self.plugins.filter {
+            f.update(cx, |i, cx| i.set_text("", cx));
+        }
+        self.highlight = Some((BUILTIN_SECTION.into(), std::time::Instant::now()));
+        cx.notify();
+    }
+
     // ---- Host calls ---------------------------------------------------------
 
     fn plugin_call<T: Send + 'static>(
@@ -1649,11 +1663,15 @@ impl SettingsWindow {
                     page = page.child(s.children(installed.into_iter().map(|i| self.plugin_row(ui, i, cx))));
                 }
                 if !builtin.is_empty() {
-                    page = page.child(
-                        section(ui, "Built in")
-                            .desc("Come with goatty: switch them off instead of uninstalling")
-                            .children(builtin.into_iter().map(|i| self.plugin_row(ui, i, cx))),
-                    );
+                    page = page.child(kit::focus_target(
+                        ui,
+                        BUILTIN_SECTION,
+                        div().child(
+                            section(ui, BUILTIN_SECTION)
+                                .desc("Come with goatty: switch them off instead of uninstalling")
+                                .children(builtin.into_iter().map(|i| self.plugin_row(ui, i, cx))),
+                        ),
+                    ));
                 }
                 if query.is_empty() {
                     // The switch is on Notifications (a setting for this computer).

@@ -32,8 +32,9 @@ use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, radius, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
-/// Offered while the user has none of their own: (you type, expands to,
-/// where, group). Together they show a command shortcut, the cursor, a
+/// Offered while the user has none of their own, and, once they added one
+/// of them, the rest until each is added: (you type, expands to, where,
+/// group). Together they show a command shortcut, the cursor, a
 /// placeholder and a pipe helper.
 const SUGGESTIONS: &[(&str, &str, Position, &str)] = &[
     ("git a", "git add -A && git commit -m \"{cursor}\"", Position::Command, "Git"),
@@ -87,6 +88,9 @@ pub struct ExpansionsPage {
     /// start open, plugin groups folded.
     toggled: HashSet<String>,
     form: Option<Box<Form>>,
+    /// A suggestion was picked in this window: the ones not added yet stay
+    /// on offer after the first one is.
+    trying_suggestions: bool,
     /// The dialog's frame: Tab stays inside it.
     pub(super) modal_focus: gpui::FocusHandle,
     /// What had focus when the dialog opened.
@@ -110,6 +114,7 @@ impl ExpansionsPage {
             scope: Scope::All,
             toggled: HashSet::new(),
             form: None,
+            trying_suggestions: false,
             modal_focus: cx.focus_handle(),
             opener: None,
             restore: None,
@@ -586,8 +591,10 @@ impl SettingsWindow {
         let mut shown = 0;
         if scope != Scope::Plugins {
             let mut s = section(ui, "My expansions").plain();
-            if mine.is_empty() && query.is_empty() {
-                s = s.child(self.expansion_suggestions(ui, cx));
+            let added: HashSet<&str> = mine.iter().flat_map(|g| &g.rows).map(|r| r.expansion.say.as_str()).collect();
+            let left: Vec<usize> = (0..SUGGESTIONS.len()).filter(|&i| !added.contains(SUGGESTIONS[i].0)).collect();
+            if query.is_empty() && !left.is_empty() && (mine.is_empty() || self.expansions.trying_suggestions) {
+                s = s.child(self.expansion_suggestions(ui, &left, mine.is_empty(), cx));
             }
             for g in &mine {
                 let rows: Vec<&Row> = g.rows.iter().filter(|r| matches(&query, g, r)).collect();
@@ -717,11 +724,13 @@ impl SettingsWindow {
         top.into_any_element()
     }
 
-    /// Quick starts while the user has no expansions.
-    fn expansion_suggestions(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+    /// Quick starts: the [`SUGGESTIONS`] at `left` (not added yet). `empty`:
+    /// the user has no expansions, so this is the page's empty state.
+    fn expansion_suggestions(&self, ui: Ui, left: &[usize], empty: bool, cx: &Context<'_, Self>) -> AnyElement {
         let mono = kit::mono(cx);
         let mut chips = div().flex().flex_wrap().justify_center().gap(px(8.));
-        for (i, &(say, to, position, group)) in SUGGESTIONS.iter().enumerate() {
+        for &i in left {
+            let (say, to, position, group) = SUGGESTIONS[i];
             let eid: gpui::ElementId = SharedString::from(format!("expansion-suggest-{i}")).into();
             let chip = div()
                 .id(eid.clone())
@@ -744,6 +753,7 @@ impl SettingsWindow {
                 .child(div().text_color(ui.muted).child(code(to, ui, false)))
                 .on_click({
                     let f = self.act_window(cx, move |v, window, cx| {
+                        v.expansions.trying_suggestions = true;
                         let mut e = Expansion { position, group: group.to_owned(), ..Expansion::new(say, to) };
                         for n in e.placeholders() {
                             let kind = ExpansionKind::guess(&n);
@@ -756,6 +766,16 @@ impl SettingsWindow {
                     move |_, window, cx| f(window, cx)
                 });
             chips = chips.child(focus::tab(chip, &eid, ui, Ring::Outer, Scroller::Page));
+        }
+        if !empty {
+            return card(ui)
+                .p(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child("Recommended"))
+                .child(chips.justify_start())
+                .into_any_element();
         }
         card(ui)
             .pb(px(20.))

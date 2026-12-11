@@ -1060,7 +1060,7 @@ impl SettingsWindow {
 
 /// A pill naming a host (or the hosts a scope covers) in a page header or
 /// a host section's heading.
-fn host_pill(ui: Ui, label: String) -> gpui::Div {
+pub(super) fn host_pill(ui: Ui, label: String) -> gpui::Div {
     div()
         .flex()
         .flex_shrink_0()

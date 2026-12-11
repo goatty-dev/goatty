@@ -505,39 +505,30 @@ impl SettingsWindow {
             let id = id.clone();
             Rc::new(move |v, window, cx| f(v, &id, window, cx))
         };
-        let mut items: Vec<(&str, String, Option<String>, Run)> = Vec::new();
+        let mut items: Vec<(&str, Icon, &str, Run)> = Vec::new();
         if e.user {
-            items.push(("edit", "Edit".into(), None, with_id(|v, id, _, cx| v.open_theme_editor(id, cx))));
+            items.push(("edit", Icon::Pencil, "Edit", with_id(|v, id, _, cx| v.open_theme_editor(id, cx))));
         } else {
-            items.push((
-                "customize",
-                "Customize a copy".into(),
-                Some(format!("Edit your own copy; {} stays as it is", e.name)),
-                with_id(|v, id, _, cx| v.customize_theme(id, cx)),
-            ));
+            // A built-in theme stays as it is; the copy is the user's.
+            items.push(("customize", Icon::Pencil, "Customize a copy", with_id(|v, id, _, cx| v.customize_theme(id, cx))));
         }
-        items.push(("duplicate", "Duplicate".into(), None, with_id(|v, id, _, cx| v.duplicate_theme(id, cx))));
+        items.push(("duplicate", Icon::Copy, "Duplicate", with_id(|v, id, _, cx| v.duplicate_theme(id, cx))));
         if e.user {
-            items.push(("rename", "Rename…".into(), None, with_id(|v, id, window, cx| v.open_rename_theme(id, window, cx))));
+            items.push(("rename", Icon::TextCursorInput, "Rename…", with_id(|v, id, window, cx| v.open_rename_theme(id, window, cx))));
         }
-        items.push((
-            "export",
-            "Export…".into(),
-            Some("Save it as a goatty theme file".into()),
-            with_id(|v, id, _, cx| v.export_theme(id, cx)),
-        ));
+        items.push(("export", Icon::Download, "Export…", with_id(|v, id, _, cx| v.export_theme(id, cx))));
         if e.user {
-            items.push(("show", "Show in folder".into(), None, with_id(|v, id, _, cx| v.show_theme_file(id, cx))));
-            items.push(("delete", "Delete".into(), None, with_id(|v, id, window, cx| v.delete_theme(id, window, cx))));
+            items.push(("show", Icon::FolderOpen, "Show in folder", with_id(|v, id, _, cx| v.show_theme_file(id, cx))));
+            items.push(("delete", Icon::Trash, "Delete", with_id(|v, id, window, cx| v.delete_theme(id, window, cx))));
         }
         let autofocus = self.menu_autofocus.replace(false);
-        for (i, (key, label, desc, run)) in items.into_iter().enumerate() {
+        for (i, (key, icon, label, run)) in items.into_iter().enumerate() {
             let item_id = SharedString::from(format!("{menu_id}-{key}"));
             if autofocus && i == 0 {
                 focus::autofocus(item_id.clone().into());
             }
             let this = cx.entity().downgrade();
-            list = list.child(menu_item(ui, item_id, label.into(), desc.map(Into::into), false).on_click(move |_, window, cx| {
+            list = list.child(kit::menu_action(ui, item_id, icon, label, key == "delete").on_click(move |_, window, cx| {
                 let run = run.clone();
                 let _ = this.update(cx, |v, cx| {
                     v.close_menu(window, cx);
@@ -552,32 +543,24 @@ impl SettingsWindow {
     fn add_theme_menu(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let id: SharedString = "theme-add".into();
         let open = self.menu.as_ref() == Some(&id);
-        let app = cx.global::<AppSettings>();
-        let active = app.themes.get(app.client.theme.active_id(app.system_dark)).map(|e| e.name).unwrap_or_default();
         let mut list = kit::menu(ui, "theme-add-menu");
         if open {
             type Run = fn(&mut SettingsWindow, &mut Context<'_, SettingsWindow>);
-            let items: [(&str, String, String, Run); 4] = [
-                ("new", "New theme from the current colors".into(), format!("A copy of {active} to edit"), |v, cx| {
-                    v.new_theme_from_current(cx)
-                }),
-                (
-                    "file",
-                    "Import from a file…".into(),
-                    "iTerm2 .itermcolors, Windows Terminal, base16 YAML/JSON, goatty .json".into(),
-                    |v, cx| v.import_theme(cx),
-                ),
-                ("paste", "Paste a color scheme".into(), "From the clipboard, in any of those formats".into(), |v, cx| v.paste_theme(cx)),
-                ("folder", "Open the themes folder".into(), "Where your theme files are".into(), |v, cx| v.open_themes_folder(cx)),
+            // Import and Paste take iTerm2, Windows Terminal, base16 and goatty themes.
+            let items: [(&str, Icon, &str, Run); 4] = [
+                ("new", Icon::Palette, "New from current colors", |v, cx| v.new_theme_from_current(cx)),
+                ("file", Icon::Upload, "Import file…", |v, cx| v.import_theme(cx)),
+                ("paste", Icon::ClipboardPaste, "Paste from clipboard", |v, cx| v.paste_theme(cx)),
+                ("folder", Icon::FolderOpen, "Open themes folder", |v, cx| v.open_themes_folder(cx)),
             ];
             let autofocus = self.menu_autofocus.replace(false);
-            for (i, (key, label, desc, run)) in items.into_iter().enumerate() {
+            for (i, (key, icon, label, run)) in items.into_iter().enumerate() {
                 let item_id = SharedString::from(format!("theme-add-{key}"));
                 if autofocus && i == 0 {
                     focus::autofocus(item_id.clone().into());
                 }
                 let this = cx.entity().downgrade();
-                list = list.child(menu_item(ui, item_id, label.into(), Some(desc.into()), false).on_click(move |_, window, cx| {
+                list = list.child(kit::menu_action(ui, item_id, icon, label, false).on_click(move |_, window, cx| {
                     let _ = this.update(cx, |v, cx| {
                         v.close_menu(window, cx);
                         run(v, cx);

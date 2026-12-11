@@ -1,6 +1,7 @@
-//! Coding agents' session hooks on Tabs & panes (#344, "After a
-//! reboot"): one row per agent set up on the host, with what installing
-//! changes (the agent's config file) and a button. Only the button writes
+//! Coding agents' session hooks on Tabs & panes (#344, the "Coding agent
+//! hooks" section under After a reboot): one row per agent set up on the
+//! host, with what installing changes (the agent's config file) and a
+//! button. They are files of that machine, never synced. Only the button writes
 //! the file (`goatty_shell::agent_hooks`, a copy is kept); a hook makes the
 //! tab resume exactly that agent's conversation after a reboot.
 
@@ -103,7 +104,7 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// The rows under "After a restart": one per agent set up on the host.
+    /// The rows under "Coding agent hooks": one per agent set up on the host.
     pub(super) fn agent_hook_rows(&self, ui: Ui, on: bool, cx: &Context<'_, Self>) -> Vec<Row> {
         let h = &self.agent_hooks;
         let Some(status) = &h.status else {

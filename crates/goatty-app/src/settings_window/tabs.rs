@@ -73,8 +73,6 @@ impl SettingsWindow {
             )))
             .footer("Double-click a tab to rename it, middle-click to close it, right-click for more, drag to move it.");
         let max = PaneSettings::MAX_DIM;
-        let (f_min, f_max) = (PaneSettings::MIN_FLOATING_SIZE, PaneSettings::MAX_FLOATING_SIZE);
-        let (fw, fh) = (s.panes.floating_width, s.panes.floating_height);
         let panes = section(ui, "Panes")
             .child(
                 row(ui, "Fade inactive panes").desc("How much the panes you're not typing in fade").control(
@@ -96,54 +94,6 @@ impl SettingsWindow {
                                 .text_size(px(text::LABEL))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(SharedString::from(format!("{:.0} %", dim * 100.0))),
-                        ),
-                ),
-            )
-            .child(
-                row(ui, "Floating pane width").desc("Or drag a floating pane's edges — your last size is remembered").control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(slider("panes-floating-width", (fw - f_min) / (f_max - f_min), ui, move |t, done, _, cx| {
-                            let v = ((f_min + t * (f_max - f_min)) * 100.0).round() / 100.0;
-                            let v = v.clamp(f_min, f_max);
-                            if done {
-                                AppSettings::update(cx, |s| s.panes.floating_width = v);
-                            } else if cx.global::<AppSettings>().file.value.panes.floating_width != v {
-                                AppSettings::preview(cx, |s| s.panes.floating_width = v);
-                            }
-                        }))
-                        .child(
-                            div()
-                                .w(px(40.))
-                                .text_size(px(text::LABEL))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(SharedString::from(format!("{:.0} %", fw * 100.0))),
-                        ),
-                ),
-            )
-            .child(
-                row(ui, "Floating pane height").desc("Height of new floating panes as a share of the window").control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(slider("panes-floating-height", (fh - f_min) / (f_max - f_min), ui, move |t, done, _, cx| {
-                            let v = ((f_min + t * (f_max - f_min)) * 100.0).round() / 100.0;
-                            let v = v.clamp(f_min, f_max);
-                            if done {
-                                AppSettings::update(cx, |s| s.panes.floating_height = v);
-                            } else if cx.global::<AppSettings>().file.value.panes.floating_height != v {
-                                AppSettings::preview(cx, |s| s.panes.floating_height = v);
-                            }
-                        }))
-                        .child(
-                            div()
-                                .w(px(40.))
-                                .text_size(px(text::LABEL))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(SharedString::from(format!("{:.0} %", fh * 100.0))),
                         ),
                 ),
             )
@@ -172,11 +122,19 @@ impl SettingsWindow {
                     .icon(Icon::Keyboard)
                     .on_click("panes-shortcuts", self.listener_go(cx, Page::Keyboard)),
             );
-        div().flex().flex_col().gap(px(28.)).child(startup).child(tabs).child(panes).child(self.restore_section(ui, cx)).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .child(startup)
+            .child(tabs)
+            .child(panes)
+            .child(self.restore_section(ui, cx))
+            .children(self.agent_hooks_section(ui, cx))
+            .into_any_element()
     }
 
-    /// After a reboot: reopening tabs, resuming coding agents and their
-    /// hooks. Host settings, on the active tab's host (or the scope, #313).
+    /// After a reboot: reopening tabs and resuming coding agents. Host settings, on the active tab's host (or the scope, #313).
     fn restore_section(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let sec = section(ui, "After a reboot").host(self.host_chip(ui, cx));
         let Some(h) = self.host_value() else {
@@ -221,9 +179,24 @@ impl SettingsWindow {
                 .disabled(!back)
                 .below(self.restore_programs.clone()),
         )
-        .children(self.agent_hook_rows(ui, back && r.agents, cx))
         .footer("A restart of goattyd keeps the shells and what runs in them; this is for when they ended.")
         .into_any_element()
+    }
+
+    /// The coding agents' session hooks. Unlike the settings above, they're
+    /// files of one machine (each agent's own config there), never synced:
+    /// the heading names the active tab's host, whatever the picker says.
+    fn agent_hooks_section(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let h = self.host_value()?;
+        let on = h.restore.sessions && h.restore.agents;
+        Some(
+            section(ui, "Coding agent hooks")
+                .host(super::chrome::host_pill(ui, format!("Only on {}", self.host_label())))
+                .desc("Lets a resumed tab pick exactly its conversation")
+                .children(self.agent_hook_rows(ui, on, cx))
+                .footer("A hook goes into the agent's own config on this host and isn't synced: install it on each host where you use the agent.")
+                .into_any_element(),
+        )
     }
 }
 

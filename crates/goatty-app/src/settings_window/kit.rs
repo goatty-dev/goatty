@@ -23,7 +23,7 @@ use crate::settings::AppSettings;
 use crate::ui::focus::{self, Ring, Scroller};
 use crate::ui::icons::Icon;
 use crate::ui::smooth_scroll::{SmoothScroll, SmoothScrollExt};
-use crate::ui::style::{Ui, radius, text};
+use crate::ui::style::{Tone, Ui, radius, text};
 use crate::ui::text_input::TextInput;
 
 type Callback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -925,8 +925,22 @@ fn menu_item_dot(
     dot: Option<gpui::Hsla>,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
-    let el = menu_item_base(ui, id.clone(), label, desc, selected, dot);
+    let el = menu_item_base(ui, id.clone(), label, desc, selected, dot.map(Lead::Dot));
     focus::tab(el, &id, ui, Ring::Inner, Scroller::Menu)
+}
+
+/// An action in a menu (not a choice): an icon and a short label.
+/// `danger`: it deletes something.
+pub fn menu_action(ui: Ui, id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>, danger: bool) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let el = menu_item_base(ui, id.clone(), label.into(), None, false, Some(Lead::Icon(icon, danger)));
+    focus::tab(el, &id, ui, Ring::Inner, Scroller::Menu)
+}
+
+/// What a menu item shows before its label.
+enum Lead {
+    Dot(gpui::Hsla),
+    Icon(Icon, bool),
 }
 
 /// [`menu_item`] for suggestions under a text field: out of the tab order,
@@ -941,8 +955,10 @@ fn menu_item_base(
     label: SharedString,
     desc: Option<SharedString>,
     selected: bool,
-    dot: Option<gpui::Hsla>,
+    lead: Option<Lead>,
 ) -> Stateful<Div> {
+    let danger = matches!(lead, Some(Lead::Icon(_, true)));
+    let action = matches!(lead, Some(Lead::Icon(..)));
     div()
         .id(id)
         .role(Role::MenuItem)
@@ -955,8 +971,14 @@ fn menu_item_base(
         .py(px(8.))
         .rounded(px(radius::of(9.)))
         .cursor_pointer()
-        .hover(|s| s.bg(ui.field))
-        .when_some(dot, |d, c| d.child(div().flex_shrink_0().size(px(8.)).rounded(px(radius::pill())).bg(c)))
+        // Like the right-click menus: `field` is too close to the menu's surface to see.
+        .hover(|s| s.bg(ui.accent_soft))
+        .when_some(lead, |d, lead| match lead {
+            Lead::Dot(c) => d.child(div().flex_shrink_0().size(px(8.)).rounded(px(radius::pill())).bg(c)),
+            Lead::Icon(icon, danger) => {
+                d.child(icon.svg().flex_shrink_0().size(px(16.)).text_color(if danger { ui.tone(Tone::Danger).icon } else { ui.muted }))
+            }
+        })
         .child(
             div()
                 .flex()
@@ -968,12 +990,23 @@ fn menu_item_base(
                     div()
                         .text_size(px(text::LABEL))
                         .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                        .text_color(if selected { ui.accent_text } else { ui.text })
+                        .text_color(if selected {
+                            ui.accent_text
+                        } else if danger {
+                            ui.tone(Tone::Danger).text
+                        } else {
+                            ui.text
+                        })
                         .child(label),
                 )
                 .when_some(desc, |d, t| d.child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child(t))),
         )
-        .child(div().w(px(16.)).flex_shrink_0().when(selected, |d| d.child(Icon::Check.svg().size(px(16.)).text_color(ui.accent_text))))
+        // Actions have no check to leave room for.
+        .when(!action, |d| {
+            d.child(
+                div().w(px(16.)).flex_shrink_0().when(selected, |d| d.child(Icon::Check.svg().size(px(16.)).text_color(ui.accent_text))),
+            )
+        })
 }
 
 /// A heading over a group of choices in a menu (not a choice itself);

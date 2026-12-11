@@ -217,10 +217,6 @@ pub const INDEX: &[Entry] = &[
     e(Page::Tabs, "Tabs", "Mark tabs with activity", "activity output command finished done notify background osc 133 workspace")
         .keys(&["tabs.mark_activity"]),
     e(Page::Tabs, "Panes", "Fade inactive panes", "dim split focus workspace").keys(&["panes.dim_inactive"]),
-    e(Page::Tabs, "Panes", "Floating pane width", "floating popup overlay size width resize zellij workspace")
-        .keys(&["panes.floating_width"]),
-    e(Page::Tabs, "Panes", "Floating pane height", "floating popup overlay size height resize zellij workspace")
-        .keys(&["panes.floating_height"]),
     e(Page::Tabs, "Panes", "Ask before closing a running program", "confirm close quit workspace").keys(&["panes.confirm_close"]),
     e(Page::Tabs, "After a reboot", "Reopen tabs", "restore resurrect reboot restart crash sessions come back shell")
         .keys(&["restore.sessions"])
@@ -236,11 +232,11 @@ pub const INDEX: &[Entry] = &[
     e(Page::Tabs, "After a reboot", "Programs to start again", "restore restart lazygit htop programs reboot shell")
         .keys(&["restore.programs"])
         .host(),
-    e(Page::Tabs, "After a reboot", "Claude Code hook", "agent hook resume session conversation reboot restart claude"),
-    e(Page::Tabs, "After a reboot", "Codex hook", "agent hook resume session conversation reboot restart codex openai"),
-    e(Page::Tabs, "After a reboot", "Copilot CLI hook", "agent hook resume session conversation reboot restart copilot github"),
-    e(Page::Tabs, "After a reboot", "Antigravity hook", "agent hook resume session conversation reboot restart agy gemini google"),
-    e(Page::Tabs, "After a reboot", "OpenCode hook", "agent hook resume session conversation reboot restart opencode"),
+    e(Page::Tabs, "Coding agent hooks", "Claude Code hook", "agent hook resume session conversation reboot restart claude"),
+    e(Page::Tabs, "Coding agent hooks", "Codex hook", "agent hook resume session conversation reboot restart codex openai"),
+    e(Page::Tabs, "Coding agent hooks", "Copilot CLI hook", "agent hook resume session conversation reboot restart copilot github"),
+    e(Page::Tabs, "Coding agent hooks", "Antigravity hook", "agent hook resume session conversation reboot restart agy gemini google"),
+    e(Page::Tabs, "Coding agent hooks", "OpenCode hook", "agent hook resume session conversation reboot restart opencode"),
     e(Page::Notifications, "In goatty", "Notifications in goatty", "notify toast alert agent claude codex in-app message workspace")
         .keys(&["notifications.in_app"]),
     e(Page::Notifications, "On the desktop", "Desktop notifications", "notify system os notification center alert agent workspace")
@@ -464,7 +460,6 @@ pub const INDEX: &[Entry] = &[
     e(Page::History, "Search", "Fuzzy history search", "ctrl+r fzf history search ctrl+t alt+c files").keys(&["plugins.fzf.enabled"]),
     e(Page::History, "Search", "Fuzzy Tab completion", "fzf-tab completion menu tab").keys(&["plugins.fzf-tab.enabled"]),
     e(Page::History, "Search", "Previews in Tab completion", "fzf-tab preview eza bat").keys(&["plugins.fzf-tab.settings.previews"]),
-    e(Page::History, "Search", "Atuin", "atuin history database sync plugin"),
     e(
         Page::Troubleshooting,
         "Settings files",
