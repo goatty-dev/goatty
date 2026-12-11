@@ -138,6 +138,15 @@ impl SettingsWindow {
                         ],
                     ));
                 }
+                // How it's used: the registry's showcase, apart from what the plan does.
+                if let Some(s) = self.showcase_of(&plan.id) {
+                    page = page.child(
+                        section(ui, "Examples")
+                            .plain()
+                            .child(super::showcase::sample(ui, s, usize::MAX, cx))
+                            .footer("From the registry's showcase. What installing does is below."),
+                    );
+                }
                 page = page.child(Self::at_a_glance(ui, plan));
                 if !plan.warnings.is_empty() {
                     page = page.child(banner(ui, Tone::Warning, "Read this first", plan.warnings.clone()));

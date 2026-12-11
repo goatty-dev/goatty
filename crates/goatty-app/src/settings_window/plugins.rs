@@ -1680,8 +1680,28 @@ impl SettingsWindow {
                     };
                     page = page.child(card(ui).child(kit::empty(ui, Icon::Puzzle, title, why)));
                 } else {
-                    page = page
-                        .child(div().grid().grid_cols(2).gap(px(12.)).children(list.into_iter().map(|a| self.available_card(ui, a, cx))));
+                    // Sections by the showcase's group, in the galleries' order; "More tools" last.
+                    let mut groups: Vec<(usize, Vec<&api::Available>)> = Vec::new();
+                    for a in list {
+                        let rank = goatty_plugin::showcase::group_rank(a.group.as_deref());
+                        match groups.iter_mut().find(|(r, _)| *r == rank) {
+                            Some((_, v)) => v.push(a),
+                            None => groups.push((rank, vec![a])),
+                        }
+                    }
+                    groups.sort_by_key(|(r, _)| *r);
+                    let single = groups.len() == 1;
+                    for (_, items) in groups {
+                        let label = goatty_plugin::showcase::group_label(items[0].group.as_deref());
+                        let grid =
+                            div().grid().grid_cols(2).gap(px(12.)).children(items.into_iter().map(|a| self.available_card(ui, a, cx)));
+                        // One section without groups (no showcases yet) needs no heading.
+                        page = page.child(if single && label == goatty_plugin::showcase::OTHER {
+                            grid.into_any_element()
+                        } else {
+                            section(ui, label).plain().child(grid).into_any_element()
+                        });
+                    }
                 }
             }
         }
@@ -2067,32 +2087,59 @@ impl SettingsWindow {
             .children(item(Permission::Network, Icon::Globe, ui.muted))
     }
 
+    /// The registry's showcase of plugin `id`, from the catalog.
+    pub(super) fn showcase_of(&self, id: &str) -> Option<&goatty_plugin::showcase::Showcase> {
+        self.plugins.catalog.as_ref()?.available.iter().find(|a| a.id == id)?.showcase.as_ref()
+    }
+
     fn available_card(&self, ui: Ui, a: &api::Available, cx: &Context<'_, Self>) -> AnyElement {
         let (id, version) = (a.id.clone(), a.version.clone());
+        let trigger = a.showcase.as_ref().and_then(|s| super::showcase::trigger(s, cx));
         card(ui)
             .p(px(16.))
             .gap(px(10.))
             .child(
-                div().flex().items_center().gap(px(12.)).child(Self::plugin_avatar(ui, a.category, false, 38.)).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(text::BODY))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(SharedString::from(a.name.clone())),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(text::CAPTION))
-                                .text_color(ui.muted)
-                                .truncate()
-                                .child(SharedString::from(format!("{} · {}", a.publisher, a.version))),
-                        ),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(Self::plugin_avatar(ui, a.category, false, 38.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(text::BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(SharedString::from(a.name.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(text::CAPTION))
+                                    .text_color(ui.muted)
+                                    .truncate()
+                                    .child(SharedString::from(format!("{} · {}", a.publisher, a.version))),
+                            ),
+                    )
+                    // What you type or press to use it, like the website's gallery rows.
+                    .children(trigger.map(|t| {
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(120.))
+                            .truncate()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(radius::of(radius::SMALL)))
+                            .bg(ui.field)
+                            .font_family(kit::mono(cx))
+                            .text_size(px(text::CAPTION))
+                            .text_color(ui.muted)
+                            .child(SharedString::from(t))
+                    })),
             )
             .child(
                 div().h(px(40.)).text_size(px(text::SMALL)).text_color(ui.muted).line_clamp(2).child(SharedString::from(a.summary.clone())),
@@ -2304,6 +2351,9 @@ impl SettingsWindow {
             .child(actions);
 
         let mut page = div().flex().flex_col().gap(px(28.)).child(hero);
+        if let Some(s) = self.showcase_of(&inst.id) {
+            page = page.child(section(ui, "Examples").plain().child(super::showcase::sample(ui, s, usize::MAX, cx)));
+        }
 
         // Settings, in the manifest's groups; advanced ones behind an expander.
         let settings: Vec<&Setting> = inst.manifest.settings.iter().collect();
@@ -2839,6 +2889,8 @@ mod tests {
             permissions: Vec::new(),
             incompatible: None,
             installed: Some("1.0.0".into()),
+            group: None,
+            showcase: None,
         });
         cat.available.push(api::Available {
             id: "zoxide".into(),
@@ -2853,6 +2905,8 @@ mod tests {
             permissions: Vec::new(),
             incompatible: None,
             installed: None,
+            group: None,
+            showcase: None,
         });
 
         // Already installed → detail page.

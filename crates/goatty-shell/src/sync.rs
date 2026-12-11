@@ -684,6 +684,8 @@ mod tests {
             permissions: vec![],
             incompatible: Some("needs goatty 9".into()),
             installed: None,
+            group: None,
+            showcase: None,
         };
         h.catalog.available = vec![newest("2.0.0")];
         assert_eq!(plan(&l, &h).plugins.len(), 1, "2.0.0's needs say nothing about 1.0.0");

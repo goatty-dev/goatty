@@ -1,4 +1,5 @@
 //! `goatty-plugin`: tools for plugin authors and registry maintainers.
+//! `showcase check|preview|capture` work on `plugins/<id>/showcase.toml`.
 //! Installing plugins is `goattyd plugin …` (or the settings window).
 
 use std::collections::BTreeMap;
@@ -7,7 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use goatty_plugin::{bundle, index, manifest, permissions, powershell, schema, sign, snippets, zsh};
+use goatty_plugin::{bundle, index, manifest, permissions, powershell, schema, showcase, sign, snippets, zsh};
 
 #[derive(Parser)]
 #[command(name = "goatty-plugin", version, about = "Build, check and publish goatty plugins")]
@@ -42,6 +43,9 @@ enum Cmd {
     /// Registry maintenance.
     #[command(subcommand)]
     Index(IndexCmd),
+    /// How galleries show a plugin: plugins/<id>/showcase.toml.
+    #[command(subcommand)]
+    Showcase(ShowcaseCmd),
     /// Create a signing key (secret, mode 0600) and print its public key.
     Keygen { file: PathBuf },
 }
@@ -65,6 +69,36 @@ enum IndexCmd {
     },
     /// Exit status 1 when index.json doesn't match the plugin directories.
     Check { dir: Option<PathBuf> },
+}
+
+#[derive(Subcommand)]
+enum ShowcaseCmd {
+    /// Check showcase.toml files; exit status 1 on problems.
+    Check {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Print the examples with their colors, the way galleries show them.
+    Preview { file: PathBuf },
+    /// Run a command on a terminal and print its colored output as a
+    /// ready-to-paste [[example]], trimmed to the limits.
+    Capture {
+        /// What the example shows as typed (default: the command).
+        #[arg(long = "type", value_name = "TEXT")]
+        typed: Option<String>,
+        /// What it does, in a few plain words.
+        #[arg(long)]
+        does: Option<String>,
+        /// Terminal width the command sees.
+        #[arg(long, default_value_t = 80)]
+        columns: u16,
+        /// Stop the command after this many seconds (an interactive program never ends).
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+        /// The command and its arguments.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -96,6 +130,19 @@ fn run(cli: Cli) -> Result<bool> {
             println!("add the public key to registry.toml's keys, and to the clients that should trust this registry.");
             Ok(true)
         }
+        Cmd::Showcase(cmd) => match cmd {
+            ShowcaseCmd::Check { files } => {
+                let mut ok = true;
+                for f in &files {
+                    ok &= check_showcase(f);
+                }
+                Ok(ok)
+            }
+            ShowcaseCmd::Preview { file } => preview(&file),
+            ShowcaseCmd::Capture { typed, does, columns, timeout, command } => {
+                capture(&command, typed, does, columns, timeout).map(|()| true)
+            }
+        },
         Cmd::Index(cmd) => match cmd {
             IndexCmd::Build { dir } => {
                 let dir = dir_or_cwd(dir);
@@ -147,6 +194,171 @@ fn run(cli: Cli) -> Result<bool> {
     }
 }
 
+/// Check one showcase file, printing its problems.
+fn check_showcase(file: &Path) -> bool {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("{}: {e}", file.display());
+            return false;
+        }
+    };
+    match showcase::check(&text) {
+        Ok(s) => {
+            let n = s.examples.len();
+            println!("{}: valid ({}, {n} example{})", file.display(), showcase::group_label(Some(&s.group)), if n == 1 { "" } else { "s" });
+            true
+        }
+        Err(problems) => {
+            for p in problems {
+                println!("{}: {p}", file.display());
+            }
+            false
+        }
+    }
+}
+
+/// Print the examples with ANSI colors: prompt and command (or keys), the
+/// `# does` comment, then the output.
+fn preview(file: &Path) -> Result<bool> {
+    let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+    let (s, problems) = match showcase::check(&text) {
+        Ok(s) => (s, Vec::new()),
+        Err(p) => (showcase::parse(&text).map_err(anyhow::Error::msg)?, p),
+    };
+    let dim = "\x1b[2m";
+    let reset = "\x1b[0m";
+    println!("{dim}── {} ──{reset}", showcase::group_label(Some(&s.group)));
+    for e in &s.examples {
+        println!();
+        let mut line = String::from("\x1b[32m❯\x1b[0m ");
+        match (&e.typed, &e.keys) {
+            (Some(t), _) if e.fails => line.push_str(&format!("\x1b[31m{t}{reset}")),
+            (Some(t), _) => line.push_str(t),
+            (None, Some(k)) => line.push_str(&format!("{dim}press{reset} \x1b[1m{k}{reset}")),
+            (None, None) => {}
+        }
+        if let Some(d) = &e.does {
+            line.push_str(&format!("  {dim}# {d}{reset}"));
+        }
+        println!("{line}");
+        if e.output.is_some() {
+            println!("{}", showcase::to_ansi(&e.output_lines()));
+        }
+    }
+    for p in &problems {
+        eprintln!("problem: {p}");
+    }
+    Ok(problems.is_empty())
+}
+
+/// Run `command` on a terminal `columns` wide, then print its output as an
+/// `[[example]]`.
+fn capture(command: &[String], typed: Option<String>, does: Option<String>, columns: u16, timeout: u64) -> Result<()> {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read;
+
+    let (program, args) = command.split_first().context("no command")?;
+    let pair = native_pty_system().openpty(PtySize { rows: 50, cols: columns, pixel_width: 0, pixel_height: 0 }).context("openpty")?;
+    let mut b = CommandBuilder::new(program);
+    b.args(args);
+    b.cwd(std::env::current_dir()?);
+    b.env("TERM", "xterm-256color");
+    b.env("COLORTERM", "truecolor");
+    b.env("COLUMNS", columns.to_string());
+    b.env("CLICOLOR", "1");
+    b.env_remove("NO_COLOR");
+    // English dates and messages, whatever this machine uses: galleries are in English.
+    b.env("LC_ALL", if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" });
+    let mut child = pair.slave.spawn_command(b).with_context(|| format!("run {program}"))?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 8192];
+        // Linux reports EIO once the program has exited: the end.
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        let _ = tx.send(out);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    let mut timed_out = false;
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // The reader ends when the terminal closes.
+    drop(pair.master);
+    let bytes = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+    if timed_out {
+        eprintln!("note: stopped {program} after {timeout} s (an interactive program shows nothing useful here)");
+    }
+
+    let (lines, trimmed) = showcase::trim(showcase::from_ansi(&bytes));
+    if trimmed.lines > 0 {
+        eprintln!("note: kept the first {} lines; {} more were cut", showcase::MAX_OUTPUT_LINES, trimmed.lines);
+    }
+    if trimmed.cut > 0 {
+        eprintln!("note: {} line(s) cut at {} columns", trimmed.cut, showcase::MAX_OUTPUT_COLUMNS);
+    }
+    let output = showcase::to_markup(&lines);
+    for (what, value) in personal_data() {
+        if output.contains(&value) {
+            eprintln!("warning: the output contains your {what} ({value}); replace it before you commit (REVIEW.md: no personal data)");
+        }
+    }
+    let typed = typed.unwrap_or_else(|| command.iter().map(|a| shell_word(a)).collect::<Vec<_>>().join(" "));
+    let example = showcase::Example { typed: Some(typed), does, output: (!lines.is_empty()).then_some(output), ..Default::default() };
+    print!("{}", showcase::example_toml(&example));
+    let problems = showcase::validate(&showcase::Showcase { group: showcase::GROUPS[0].0.into(), examples: vec![example] });
+    for p in problems {
+        eprintln!("problem: {p}");
+    }
+    Ok(())
+}
+
+/// Things about this machine that don't belong in a showcase.
+fn personal_data() -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (what, var) in [("home directory", "HOME"), ("user name", "USER"), ("user name", "USERNAME")] {
+        if let Ok(v) = std::env::var(var)
+            && v.len() >= 3
+        {
+            out.push((what, v));
+        }
+    }
+    let host = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("COMPUTERNAME").ok());
+    if let Some(h) = host.map(|h| h.trim().to_owned()).filter(|h| h.len() >= 3) {
+        out.push(("host name", h));
+    }
+    out
+}
+
+/// `a` as one shell word, quoted only when it needs to be.
+fn shell_word(a: &str) -> String {
+    if !a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || "-_./=:,+@%^".contains(c)) {
+        a.to_owned()
+    } else {
+        format!("'{}'", a.replace('\'', "'\\''"))
+    }
+}
+
 /// "expires in N days" (or "expired N days ago", "never expires").
 fn expiry(idx: &index::Index) -> String {
     let Some(expires) = idx.expires else { return "never expires".into() };
@@ -167,6 +379,13 @@ fn validate(dir: &Path) -> Result<bool> {
             return Ok(false);
         }
     };
+    // plugins/<id>/<version>/: the plugin's showcase sits next to it.
+    let sibling = std::fs::canonicalize(dir).ok().and_then(|d| d.parent().map(|p| p.join(showcase::FILE)));
+    if let Some(file) = sibling.filter(|f| f.is_file())
+        && !check_showcase(&file)
+    {
+        return Ok(false);
+    }
     let files = bundle::list_files(dir)?;
     println!("{} {} ({}): valid", m.name, m.version, m.id);
     println!("  files       {}", files.keys().cloned().collect::<Vec<_>>().join(", "));

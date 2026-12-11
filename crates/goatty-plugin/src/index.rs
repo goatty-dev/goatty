@@ -3,6 +3,7 @@
 //! ```text
 //! registry.toml                  name, description, trusted public keys, yanked versions
 //! plugins/<id>/<version>/        a plugin directory (plugin.toml + its files)
+//! plugins/<id>/showcase.toml     optional: how galleries show it (not versioned)
 //! index.json                     generated: every plugin version with its files' sha256
 //! index.json.sig                 Ed25519 signature over index.json (made offline)
 //! ```
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::manifest::{self, Category, Manifest};
 use crate::permissions::{self, Permission};
+use crate::showcase;
 use crate::sign::{self, Detached};
 
 pub const FORMAT: u32 = 1;
@@ -77,6 +79,13 @@ pub struct Entry {
     pub keywords: Vec<String>,
     #[serde(default)]
     pub homepage: Option<String>,
+    /// The gallery group from its `showcase.toml`. Absent without one, so
+    /// the index stays the same for plugins that have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// sha256 of `plugins/<id>/showcase.toml`, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub showcase: Option<String>,
     pub versions: BTreeMap<String, Version>,
 }
 
@@ -200,6 +209,34 @@ fn plugin_dirs(dir: &Path) -> Result<Vec<(String, String, std::path::PathBuf)>> 
     Ok(out)
 }
 
+/// Plugin ids with a `plugins/<id>/showcase.toml`.
+fn showcase_ids(dir: &Path) -> Result<Vec<String>> {
+    let root = dir.join("plugins");
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<String> = std::fs::read_dir(&root)?
+        .flatten()
+        .filter(|e| e.path().join(showcase::FILE).is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|id| !id.starts_with('.'))
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// The showcase of plugin `id` in a verified registry directory: read
+/// only when the index pins it and the file matches, parsed leniently
+/// (a newer format still reads). `None` otherwise.
+pub fn read_showcase(dir: &Path, id: &str, entry: &Entry) -> Option<showcase::Showcase> {
+    let sha = entry.showcase.as_ref()?;
+    let bytes = std::fs::read(dir.join("plugins").join(id).join(showcase::FILE)).ok()?;
+    if crate::bundle::sha256_hex(&bytes) != *sha {
+        return None;
+    }
+    showcase::parse(std::str::from_utf8(&bytes).ok()?).ok()
+}
+
 /// The index entry for one plugin version.
 pub fn version_entry(m: &Manifest, files: BTreeMap<String, String>, yanked: bool) -> Version {
     let mut targets: Vec<String> = m.packages.iter().flat_map(|p| p.assets.iter().map(|a| a.target.clone())).collect();
@@ -256,6 +293,8 @@ fn build_at(dir: &Path, now: u64) -> Result<Index> {
             category: m.category,
             keywords: m.keywords.clone(),
             homepage: m.homepage.clone(),
+            group: None,
+            showcase: None,
             versions: BTreeMap::new(),
         });
         entry.versions.insert(version.clone(), version_entry(&m, files, yanked));
@@ -268,6 +307,28 @@ fn build_at(dir: &Path, now: u64) -> Result<Index> {
             entry.category = m.category;
             entry.keywords = m.keywords.clone();
             entry.homepage = m.homepage.clone();
+        }
+    }
+    for id in showcase_ids(dir)? {
+        let rel = format!("plugins/{id}/{}", showcase::FILE);
+        let Some(entry) = plugins.get_mut(&id) else {
+            problems.push(format!("{rel}: there is no plugins/{id}/<version>/ for it"));
+            continue;
+        };
+        let bytes = std::fs::read(dir.join(&rel)).with_context(|| format!("read {rel}"))?;
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(t) => t,
+            Err(_) => {
+                problems.push(format!("{rel}: not UTF-8"));
+                continue;
+            }
+        };
+        match showcase::check(text) {
+            Ok(s) => {
+                entry.group = Some(s.group);
+                entry.showcase = Some(crate::bundle::sha256_hex(&bytes));
+            }
+            Err(p) => problems.extend(p.into_iter().map(|p| format!("{rel}: {p}"))),
         }
     }
     if !problems.is_empty() {
@@ -327,6 +388,15 @@ pub fn verify_snapshot(dir: &Path, trusted: &[String], min_sequence: u64) -> Res
                     bail!("{id}@{v}: {rel} doesn't match the signed index");
                 }
             }
+        }
+        // Presentation only: a copy stored before goatty kept showcases
+        // may lack the file, which just means no showcase. A changed one
+        // is refused like any other file.
+        if let Some(sha) = &e.showcase
+            && let Ok(data) = std::fs::read(dir.join("plugins").join(id).join(showcase::FILE))
+            && crate::bundle::sha256_hex(&data) != *sha
+        {
+            bail!("{id}: {} doesn't match the signed index", showcase::FILE);
         }
     }
     Ok(index)
@@ -472,6 +542,82 @@ pub(crate) mod tests {
         assert_eq!(eza.incompatible("0.1.0", "aarch64-macos"), None);
         assert_eq!(eza.incompatible("0.1.0", "x86_64-macos"), None);
         assert!(!eza.has_build_for("aarch64-macos"));
+    }
+
+    const SHOWCASE: &str = "group = \"files\"\n\n[[example]]\ntype = \"ll\"\ndoes = \"long listing\"\noutput = \"<blue>src</blue>\"\n";
+
+    #[test]
+    fn showcases_are_pinned_and_verified() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (public, key) = make_registry(dir);
+        let trusted = vec![public];
+        let before = std::fs::read(dir.join(INDEX)).unwrap();
+        assert!(!String::from_utf8_lossy(&before).contains("showcase"), "no showcase: no new keys");
+
+        // A file the signed index doesn't pin is ignored.
+        let file = dir.join("plugins/eza").join(showcase::FILE);
+        std::fs::write(&file, SHOWCASE).unwrap();
+        let index = verify_snapshot(dir, &trusted, 0).unwrap();
+        assert_eq!(read_showcase(dir, "eza", &index.plugins["eza"]), None);
+
+        // Built: pinned, the group copied, the sequence up.
+        let built = build(dir).unwrap();
+        assert_eq!(built.sequence, 2);
+        let e = &built.plugins["eza"];
+        assert_eq!(e.group.as_deref(), Some("files"));
+        assert_eq!(e.showcase.as_deref(), Some(crate::bundle::sha256_hex(SHOWCASE.as_bytes()).as_str()));
+        std::fs::write(dir.join(INDEX), built.to_bytes()).unwrap();
+        sign_dir(dir, &key).unwrap();
+        let index = verify_snapshot(dir, &trusted, 0).unwrap();
+        assert_eq!(read_showcase(dir, "eza", &index.plugins["eza"]).unwrap().trigger(), Some("ll"));
+
+        // Changed after signing: refused. Missing (a copy stored by an older goatty): no showcase.
+        std::fs::write(&file, SHOWCASE.replace("long listing", "the best ls ever")).unwrap();
+        assert!(verify_snapshot(dir, &trusted, 0).unwrap_err().to_string().contains("showcase.toml doesn't match"));
+        assert_eq!(read_showcase(dir, "eza", &index.plugins["eza"]), None);
+        std::fs::remove_file(&file).unwrap();
+        verify_snapshot(dir, &trusted, 0).unwrap();
+        assert_eq!(read_showcase(dir, "eza", &index.plugins["eza"]), None);
+
+        // Problems are reported with the registry's other problems.
+        std::fs::write(&file, "group = \"games\"\n[[example]]\ntype = \"ll\"\n").unwrap();
+        std::fs::create_dir_all(dir.join("plugins/ghost")).unwrap();
+        std::fs::write(dir.join("plugins/ghost").join(showcase::FILE), SHOWCASE).unwrap();
+        let err = build(dir).unwrap_err().to_string();
+        assert!(err.contains("plugins/eza/showcase.toml: group \"games\""), "{err}");
+        assert!(err.contains("plugins/ghost/showcase.toml: there is no plugins/ghost/<version>/"), "{err}");
+    }
+
+    #[test]
+    fn readers_accept_new_entry_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        make_registry(dir);
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(INDEX)).unwrap()).unwrap();
+        let e = &mut json["plugins"]["eza"];
+        e["group"] = "files".into();
+        e["showcase"] = "ab".repeat(32).into();
+        e["something_later"] = serde_json::json!({ "x": 1 });
+        let index: Index = serde_json::from_value(json).unwrap();
+        assert_eq!(index.plugins["eza"].group.as_deref(), Some("files"));
+
+        /// The entry as goatty read it before showcases.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct OldEntry {
+            name: String,
+            summary: String,
+            publisher: String,
+            category: Category,
+            #[serde(default)]
+            keywords: Vec<String>,
+            #[serde(default)]
+            homepage: Option<String>,
+            versions: BTreeMap<String, Version>,
+        }
+        let old: OldEntry = serde_json::from_value(serde_json::to_value(&index.plugins["eza"]).unwrap()).unwrap();
+        assert_eq!(old.name, index.plugins["eza"].name);
     }
 
     #[test]
