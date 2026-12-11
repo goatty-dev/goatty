@@ -42,6 +42,7 @@ pub mod snippets;
 mod sync;
 mod tabs;
 mod troubleshooting;
+mod works_as;
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -251,8 +252,11 @@ pub fn open_link_settings(cx: &mut App, page: Option<crate::links::PageTarget>, 
             }
         }
         (Some(PageTarget::Known(p)), Some(key)) => {
-            let entry = search::entry_for_page_for(p, &key, current_host_is_windows(cx));
-            open_at(cx, Some(p));
+            let windows = current_host_is_windows(cx);
+            // A setting that moved off the named page (Shortcuts' custom
+            // commands, #532) lands where it is now.
+            let entry = search::entry_for_page_for(p, &key, windows).or_else(|| search::entry_for_key_for(&key, windows));
+            open_at(cx, Some(entry.map_or(p, |e| e.page)));
             if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
                 let _ = handle.update(cx, |view, window, cx| match entry {
                     Some(e) => view.open_hit(&search::Hit::Setting(e), cx),
@@ -535,8 +539,8 @@ impl Page {
             Page::Environment => "PATH folders and variables",
             Page::History => "What the shell remembers",
             Page::Plugins => "Tools and extensions for the shell",
-            Page::Aliases => "Short names for longer commands",
-            Page::Expansions => "Words that expand as you type",
+            Page::Aliases => "Short names that run longer commands",
+            Page::Expansions => "Words that turn into commands as you type",
             Page::Snippets => "Commands with blanks to fill in",
             Page::Commands => "Your commands in the palette and on keys",
             Page::Hosts => "Servers you open over SSH",
