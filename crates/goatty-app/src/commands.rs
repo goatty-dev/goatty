@@ -547,6 +547,14 @@ pub fn import_theme_file(path: &Path) -> Result<Vec<(String, String, &'static st
     import_theme_file_named(path, None)
 }
 
+/// Import every scheme in `text` (pasted from the clipboard) as a user
+/// theme in `dir`; schemes without a name are called `fallback`. Returns
+/// (id, name, format).
+pub fn import_theme_text(dir: &Path, text: &str, fallback: &str) -> Result<Vec<(String, String, &'static str)>> {
+    let schemes = theme_import::import(text, fallback).map_err(anyhow::Error::msg)?;
+    save_imported(dir, schemes, None)
+}
+
 fn import_theme_file_named(path: &Path, name: Option<&str>) -> Result<Vec<(String, String, &'static str)>> {
     let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "imported".into());
@@ -554,10 +562,15 @@ fn import_theme_file_named(path: &Path, name: Option<&str>) -> Result<Vec<(Strin
     if name.is_some() && schemes.len() > 1 {
         bail!("{} holds {} schemes; --name works with one", path.display(), schemes.len());
     }
+    let dir = goatty_config::themes::themes_dir().context("no $HOME: nowhere to store themes")?;
+    save_imported(&dir, schemes, name)
+}
+
+fn save_imported(dir: &Path, schemes: Vec<theme_import::Imported>, name: Option<&str>) -> Result<Vec<(String, String, &'static str)>> {
     let mut out = Vec::new();
     for s in schemes {
         // Reload so names saved a moment ago count as taken.
-        let lib = ThemeLibrary::load_default();
+        let lib = ThemeLibrary::load(dir);
         let name = name.map(str::to_owned).unwrap_or(s.name);
         let id = lib.unique_id(&name);
         lib.save(&id, &name, &s.colors)?;
@@ -604,8 +617,7 @@ pub fn theme(cmd: ThemeCmd) -> Result<()> {
         }
         ThemeCmd::Export { id, file } => {
             let e = lib.get(&id).with_context(|| format!("no theme {id:?} (see `goatty theme list`)"))?;
-            let mut text = serde_json::to_string_pretty(&ThemeFile { name: e.name, colors: e.colors })?;
-            text.push('\n');
+            let text = ThemeFile { based_on: None, ..e.file() }.to_text();
             match file {
                 Some(f) => std::fs::write(&f, text).with_context(|| format!("write {}", f.display()))?,
                 None => print!("{text}"),
@@ -1204,5 +1216,31 @@ shell-code = "uses greet"
             parse_host_settings_for_export(r#"{"version": 999, "future_key": true, "history": {"size": 2500}}"#, true, "goattyd on box")
                 .unwrap();
         assert_eq!(with_unknown.history.size, 2500);
+    }
+
+    #[test]
+    fn pasted_color_schemes_become_themes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("themes");
+        // A base16 scheme as copied from a website, without a name.
+        let mut base16 = String::new();
+        for (i, hex) in ["1d1f21", "282a2e", "373b41", "969896", "b4b7b4", "c5c8c6", "e0e0e0", "ffffff"]
+            .into_iter()
+            .chain(["cc6666", "de935f", "f0c674", "b5bd68", "8abeb7", "81a2be", "b294bb", "a3685a"])
+            .enumerate()
+        {
+            base16.push_str(&format!("base{i:02X}: \"{hex}\"\n"));
+        }
+        let saved = super::import_theme_text(&dir, &base16, "Pasted theme").unwrap();
+        assert_eq!(saved, [("pasted-theme".to_string(), "Pasted theme".to_string(), "base16 scheme")]);
+        // The same paste again gets its own id, and the first file stays.
+        let again = super::import_theme_text(&dir, &base16, "Pasted theme").unwrap();
+        assert_eq!(again[0].0, "pasted-theme-2");
+        let lib = goatty_config::ThemeLibrary::load(&dir);
+        assert_eq!(lib.user.len(), 2);
+        assert_eq!(lib.get("pasted-theme").unwrap().colors.background, goatty_config::Color(0x1d1f21));
+        // Not a color scheme: an error, and nothing written.
+        assert!(super::import_theme_text(&dir, "just some text", "Pasted theme").is_err());
+        assert_eq!(goatty_config::ThemeLibrary::load(&dir).user.len(), 2);
     }
 }

@@ -218,6 +218,28 @@ impl AppSettings {
         cx.set_global(s);
     }
 
+    /// Show `entry`, a user theme being edited, in place of what its file
+    /// says, without writing the file: the theme editor while a color moves.
+    /// [`save_user_theme`](Self::save_user_theme) writes it.
+    pub fn preview_user_theme(cx: &mut App, entry: goatty_config::ThemeEntry) {
+        let mut s = cx.global::<Self>().clone();
+        let mut lib = (*s.themes).clone();
+        match lib.user.iter_mut().find(|u| u.id == entry.id) {
+            Some(u) => *u = entry,
+            None => lib.user.push(entry),
+        }
+        s.themes = Arc::new(lib);
+        s.recompute();
+        cx.set_global(s);
+    }
+
+    /// Write the user theme `id` (`themes/<id>.json`) and show it.
+    pub fn save_user_theme(cx: &mut App, id: &str, file: &goatty_config::themes::ThemeFile) -> std::io::Result<PathBuf> {
+        let path = cx.global::<Self>().themes.save_file(id, file)?;
+        Self::reload_themes(cx);
+        Ok(path)
+    }
+
     /// Replace the stored settings and apply them everywhere.
     fn replace(cx: &mut App, file: Loaded<ClientSettings>, save_error: Option<String>, commit_colors: bool) {
         let mut s = cx.global::<Self>().clone();

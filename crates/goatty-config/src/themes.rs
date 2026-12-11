@@ -8,7 +8,9 @@
 //! ```
 //!
 //! A user theme with a built-in's id replaces that built-in. The settings
-//! window's theme editor and `goatty theme import` write these files.
+//! window's theme editor and `goatty theme import` write these files. A
+//! copy of a built-in made in the editor names it in `based_on` (for "Reset
+//! to …").
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +24,18 @@ use crate::theme::{DEFAULT_THEME, THEMES, ThemeColors, ThemeSettings, find_theme
 pub struct ThemeFile {
     pub name: String,
     pub colors: ThemeColors,
+    /// The theme this one was copied from (the editor's "Reset to …").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<String>,
+}
+
+impl ThemeFile {
+    /// The file's text: pretty JSON with a final newline.
+    pub fn to_text(&self) -> String {
+        let mut text = serde_json::to_string_pretty(self).expect("json");
+        text.push('\n');
+        text
+    }
 }
 
 /// A theme available to pick.
@@ -32,6 +46,15 @@ pub struct ThemeEntry {
     pub colors: ThemeColors,
     /// From `themes/` (editable, deletable).
     pub user: bool,
+    /// A user theme copied from another theme (its id).
+    pub based_on: Option<String>,
+}
+
+impl ThemeEntry {
+    /// This theme as a file (`name`, `colors`, `based_on`).
+    pub fn file(&self) -> ThemeFile {
+        ThemeFile { name: self.name.clone(), colors: self.colors, based_on: self.based_on.clone() }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -88,7 +111,7 @@ impl ThemeLibrary {
                 .map_err(|e| e.to_string())
                 .and_then(|t| serde_json::from_str::<ThemeFile>(&t).map_err(|e| e.to_string()));
             match parsed {
-                Ok(f) => lib.user.push(ThemeEntry { id, name: f.name, colors: f.colors, user: true }),
+                Ok(f) => lib.user.push(ThemeEntry { id, name: f.name, colors: f.colors, user: true, based_on: f.based_on }),
                 Err(e) => lib.issues.push(Issue::new(format!("themes/{id}.json"), format!("not a goatty theme ({e}); skipped"))),
             }
         }
@@ -126,6 +149,7 @@ impl ThemeLibrary {
                     name: t.name.into(),
                     colors: t.colors,
                     user: false,
+                    based_on: None,
                 })
             })
             .collect();
@@ -134,11 +158,9 @@ impl ThemeLibrary {
     }
 
     pub fn get(&self, id: &str) -> Option<ThemeEntry> {
-        self.user
-            .iter()
-            .find(|u| u.id == id)
-            .cloned()
-            .or_else(|| find_theme(id).map(|t| ThemeEntry { id: t.id.into(), name: t.name.into(), colors: t.colors, user: false }))
+        self.user.iter().find(|u| u.id == id).cloned().or_else(|| {
+            find_theme(id).map(|t| ThemeEntry { id: t.id.into(), name: t.name.into(), colors: t.colors, user: false, based_on: None })
+        })
     }
 
     /// The colors to use: the active theme (by appearance when following
@@ -189,14 +211,35 @@ impl ThemeLibrary {
         (2..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).expect("unbounded")
     }
 
+    /// A name for a copy of `name` that no theme has yet: "Nord (custom)",
+    /// then "Nord (custom 2)", … for `tag` "custom". Names compare
+    /// ignoring case.
+    pub fn copy_name(&self, name: &str, tag: &str) -> String {
+        let names: Vec<String> = self.all().into_iter().map(|t| t.name.to_lowercase()).collect();
+        let taken = |n: &str| names.contains(&n.to_lowercase());
+        let first = format!("{name} ({tag})");
+        if !taken(&first) {
+            return first;
+        }
+        (2..).map(|n| format!("{name} ({tag} {n})")).find(|n| !taken(n)).expect("unbounded")
+    }
+
     /// Write `themes/<id>.json` (replacing it if present). Returns its path.
     pub fn save(&self, id: &str, name: &str, colors: &ThemeColors) -> std::io::Result<PathBuf> {
+        self.save_file(id, &ThemeFile { name: name.into(), colors: *colors, based_on: None })
+    }
+
+    /// Write `file` as `themes/<id>.json` (replacing it if present). Returns its path.
+    pub fn save_file(&self, id: &str, file: &ThemeFile) -> std::io::Result<PathBuf> {
         let dir = self.dir.as_ref().ok_or_else(|| std::io::Error::other("no $HOME: nowhere to store themes"))?;
         let path = dir.join(format!("{}.json", slugify(id)));
-        let mut text = serde_json::to_string_pretty(&ThemeFile { name: name.into(), colors: *colors }).expect("json");
-        text.push('\n');
-        store::write_text(&path, &text)?;
+        store::write_text(&path, &file.to_text())?;
         Ok(path)
+    }
+
+    /// Where `themes/<id>.json` is (whether or not it exists).
+    pub fn path_of(&self, id: &str) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(format!("{}.json", slugify(id))))
     }
 
     /// Remove a user theme. Returns whether it existed.
@@ -287,6 +330,30 @@ mod tests {
 
         assert!(lib.delete("my-nord").unwrap());
         assert!(!lib.delete("my-nord").unwrap());
+    }
+
+    #[test]
+    fn copies_get_a_free_name_and_remember_their_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("themes");
+        let lib = ThemeLibrary::load(&dir);
+        assert_eq!(lib.copy_name("Nord", "custom"), "Nord (custom)");
+        let nord = lib.get("nord").unwrap();
+        let name = lib.copy_name(&nord.name, "custom");
+        let file = ThemeFile { name: name.clone(), colors: nord.colors, based_on: Some("nord".into()) };
+        lib.save_file(&lib.unique_id(&name), &file).unwrap();
+
+        let lib = ThemeLibrary::load(&dir);
+        let copy = lib.get("nord-custom").unwrap();
+        assert_eq!((copy.name.as_str(), copy.based_on.as_deref(), copy.user), ("Nord (custom)", Some("nord"), true));
+        assert_eq!(lib.copy_name("Nord", "custom"), "Nord (custom 2)");
+        assert_eq!(lib.copy_name("nord", "custom"), "nord (custom 2)", "names compare ignoring case");
+        assert_eq!(lib.unique_id(&lib.copy_name("Nord", "custom")), "nord-custom-2");
+
+        // Files from before `based_on` (and imports) load without it.
+        lib.save("plain", "Plain", &nord.colors).unwrap();
+        assert!(!std::fs::read_to_string(dir.join("plain.json")).unwrap().contains("based_on"));
+        assert_eq!(ThemeLibrary::load(&dir).get("plain").unwrap().based_on, None);
     }
 
     #[test]

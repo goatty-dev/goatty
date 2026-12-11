@@ -127,6 +127,9 @@ icons! {
     Tag => "tag.svg",
     Variable => "variable.svg",
     Zap => "zap.svg",
+    Ellipsis => "ellipsis.svg",
+    Sun => "sun.svg",
+    Moon => "moon.svg",
 }
 
 impl Icon {
