@@ -27,6 +27,53 @@ pub struct HostSnapshot {
     pub generation: Option<u32>,
 }
 
+/// Where a CLI host-setting edit goes on a host that follows the shared config (#313).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditScope {
+    /// This host only: its override when following the shared config (default).
+    #[default]
+    Host,
+    /// Every host: a shared entry signed by this host.
+    Shared,
+}
+
+/// Outcome of [`HostService::edit_scoped`].
+#[derive(Debug, Clone)]
+pub enum ScopedOutcome {
+    /// Saved to this host (and captured as an override if following the shared config).
+    Host { outcome: ApplyOutcome, captured: usize },
+    /// Published to the shared config.
+    Shared { entries: usize, trusted: bool },
+}
+
+impl ScopedOutcome {
+    /// Print a concise summary for CLI commands.
+    pub fn print(&self) {
+        match self {
+            ScopedOutcome::Host { outcome, captured } => {
+                match outcome.generation {
+                    Some(g) if !outcome.diff.is_empty() => {
+                        println!("Applied (generation {g}). Reload running shells: `goattyd shell reload`.");
+                    }
+                    _ => println!("Saved."),
+                }
+                for i in &outcome.issues {
+                    println!("\u{26a0} {i}");
+                }
+                if *captured > 0 {
+                    println!("Kept as this host's override (pass --shared to apply on every synced host).");
+                }
+            }
+            ScopedOutcome::Shared { entries, trusted } => {
+                println!("Saved in the shared config ({entries} change(s)).");
+                if !trusted {
+                    println!("This host isn't trusted yet: it applies once a trusted goatty approves it (Settings → Sync).");
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ApplyOutcome {
     pub issues: Vec<String>,
@@ -202,6 +249,33 @@ impl HostService {
         let mut value = host.file.value.clone();
         f(&mut value);
         self.set(&store::to_json(&value, &host.file.unknown), true)
+    }
+
+    /// Change host settings with `f`, targeting either this host (recording
+    /// overrides when following the shared config) or the shared config directly.
+    pub fn edit_scoped(&self, scope: EditScope, f: impl Fn(&mut HostSettings)) -> Result<ScopedOutcome> {
+        use goatty_config::shared::{self, Signer};
+        let host = self.settings();
+        let before = host.file.value.clone();
+        if scope == EditScope::Shared {
+            let (doc, _, trust) = self.shared_doc()?;
+            let me = self.device()?.device();
+            if doc.member(&me, &trust) != Some(true) {
+                anyhow::bail!("this host doesn't follow the shared config (choose that from goatty when you connect); leave out --shared");
+            }
+            let shared_before = doc.resolve(None, &trust, &before).value;
+            let mut shared_after = shared_before.clone();
+            f(&mut shared_after);
+            let entries =
+                self.publish(|doc, trust, hlc, device| shared::shared_entries_in(doc, trust, &shared_before, &shared_after, hlc, device))?;
+            let trusted = self.shared_doc()?.2.contains(&me);
+            return Ok(ScopedOutcome::Shared { entries, trusted });
+        }
+        let mut after = before.clone();
+        f(&mut after);
+        let outcome = self.set(&store::to_json(&after, &host.file.unknown), true)?;
+        let captured = self.capture(&before, &after).unwrap_or(0);
+        Ok(ScopedOutcome::Host { outcome, captured })
     }
 
     /// Answer a plugin request (the protocol's `Plugin` message, the GUI).

@@ -10,19 +10,7 @@ use goatty_plugin::snippets::{self, Expansion, ExpansionInput, ExpansionKind, Po
 
 use crate::expansions::{PluginExpansions, Source, table};
 use crate::plugins::Active;
-use crate::service::{ApplyOutcome, HostService};
-
-fn print_outcome(o: &ApplyOutcome) {
-    match o.generation {
-        Some(g) if !o.diff.is_empty() => {
-            println!("Applied (generation {g}). Running shells: `goattyd shell reload`, or `goatty-reload` in this one.")
-        }
-        _ => println!("Saved; the shell configuration didn't change."),
-    }
-    for i in &o.issues {
-        println!("\u{26a0} {i}");
-    }
-}
+use crate::service::{EditScope, HostService};
 
 fn active(svc: &HostService) -> Result<Vec<Active>> {
     let dirs = svc.launcher.dirs().context("$HOME is not set")?;
@@ -108,7 +96,7 @@ pub fn expansion_of(a: &Add) -> Expansion {
 }
 
 /// `goattyd expansion add SAY TO [--command|--anywhere] [--number N]… [--group G] …`.
-pub fn add(svc: &HostService, a: Add) -> Result<()> {
+pub fn add(svc: &HostService, a: Add, scope: EditScope) -> Result<()> {
     let e = expansion_of(&a);
     snippets::compile(&e)?;
     if let Some(why) = snippets::advice(&e) {
@@ -132,31 +120,33 @@ pub fn add(svc: &HostService, a: Add) -> Result<()> {
         o.insert("enabled".into(), false.into());
     }
     println!("{}  →  {}   ({}, id {id})", e.say, e.to, e.position.label().to_lowercase());
-    print_outcome(&svc.edit(move |h| {
-        h.expansions.insert(id, value);
-    })?);
+    svc.edit_scoped(scope, |h| {
+        h.expansions.insert(id.clone(), value.clone());
+    })?
+    .print();
     Ok(())
 }
 
 /// `goattyd expansion remove ID…` (the user's).
-pub fn remove(svc: &HostService, ids: &[String]) -> Result<()> {
+pub fn remove(svc: &HostService, ids: &[String], scope: EditScope) -> Result<()> {
     let settings = svc.settings().value;
     if let Some(missing) = ids.iter().find(|n| !settings.expansions.contains_key(*n)) {
         bail!("you have no expansion {missing:?} (a plugin's can only be switched off: `goattyd expansion disable --plugin ID KEY`)");
     }
     let ids = ids.to_vec();
-    print_outcome(&svc.edit(move |h| {
+    svc.edit_scoped(scope, |h| {
         for id in &ids {
             h.expansions.remove(id);
         }
-    })?);
+    })?
+    .print();
     Ok(())
 }
 
 /// `goattyd expansion enable|disable [KEY…] [--plugin ID]`: a bare key is
 /// yours when you have one with that id, else every plugin expansion with
 /// that key (its id, or its words).
-pub fn set_enabled(svc: &HostService, keys: &[String], plugin: Option<&str>, enabled: bool) -> Result<()> {
+pub fn set_enabled(svc: &HostService, keys: &[String], plugin: Option<&str>, enabled: bool, scope: EditScope) -> Result<()> {
     let settings = svc.settings().value;
     let active = active(svc)?;
     let mut user: Vec<String> = Vec::new();
@@ -190,7 +180,7 @@ pub fn set_enabled(svc: &HostService, keys: &[String], plugin: Option<&str>, ena
             theirs.extend(from.into_iter().map(|a| (a.manifest.id.clone(), k.clone())));
         }
     }
-    print_outcome(&svc.edit(move |h| {
+    svc.edit_scoped(scope, |h| {
         for id in &user {
             if let Some(o) = h.expansions.get_mut(id).and_then(|v| v.as_object_mut()) {
                 if enabled {
@@ -200,15 +190,16 @@ pub fn set_enabled(svc: &HostService, keys: &[String], plugin: Option<&str>, ena
                 }
             }
         }
-        for (id, k) in theirs {
-            let off = &mut h.plugins.entry(id).or_default().disabled_expansions;
+        for (id, k) in &theirs {
+            let off = &mut h.plugins.entry(id.clone()).or_default().disabled_expansions;
             if enabled {
-                off.remove(&k);
+                off.remove(k);
             } else {
-                off.insert(k);
+                off.insert(k.clone());
             }
         }
-    })?);
+    })?
+    .print();
     Ok(())
 }
 

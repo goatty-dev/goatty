@@ -145,19 +145,20 @@ fn label_for(id: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// What the user's snippets are, from the draft: (id, parsed or why not).
-fn user_snippets(h: &HostSettings) -> Vec<(String, Result<Snippet, String>)> {
+/// What the user's snippets are, from the draft: (id, parsed or why not, enabled).
+fn user_snippets(h: &HostSettings) -> Vec<(String, Result<Snippet, String>, bool)> {
     h.snippets
         .iter()
         .map(|(id, v)| {
-            let s = Snippet::from_user(id, v).and_then(|s| {
+            let (parsed, enabled) = Snippet::from_user_with_enabled(id, v);
+            let s = parsed.and_then(|s| {
                 let problems = snippets::check_snippet(&s, "", Owner::User);
                 match problems.first() {
                     None => Ok(s),
                     Some(p) => Err(p.to_string().trim_start_matches('.').to_string()),
                 }
             });
-            (id.clone(), s)
+            (id.clone(), s, enabled)
         })
         .collect()
 }
@@ -391,7 +392,9 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
-        let value = s.to_user();
+        let was_enabled =
+            editing.as_deref().and_then(|id| h.snippets.get(id)).map(|v| Snippet::from_user_with_enabled("", v).1).unwrap_or(true);
+        let value = s.to_user_with_enabled(was_enabled);
         let id = s.id.clone();
         self.edit_host(cx, move |h| {
             h.snippets.insert(id, value);
@@ -499,8 +502,8 @@ impl SettingsWindow {
 
         if scope != Scope::Plugins {
             let mut s = section(ui, "My snippets").plain();
-            let rows: Vec<&(String, Result<Snippet, String>)> =
-                mine.iter().filter(|(id, r)| query.is_empty() || id.contains(&query) || r.as_ref().is_ok_and(matches)).collect();
+            let rows: Vec<&(String, Result<Snippet, String>, bool)> =
+                mine.iter().filter(|(id, r, _)| query.is_empty() || id.contains(&query) || r.as_ref().is_ok_and(matches)).collect();
             if mine.is_empty() && query.is_empty() {
                 s = s.child(card(ui).pb(px(20.)).child(kit::empty(
                     ui,
@@ -513,11 +516,11 @@ impl SettingsWindow {
                 )));
             } else if !rows.is_empty() {
                 let mut c = card(ui);
-                for (k, (id, r)) in rows.iter().enumerate() {
+                for (k, (id, r, enabled)) in rows.iter().enumerate() {
                     if k > 0 {
                         c = c.child(divider(ui));
                     }
-                    c = c.child(self.snippet_row(ui, &mono, id, r.as_ref().ok(), r.as_ref().err(), None, cx));
+                    c = c.child(self.snippet_row(ui, &mono, id, r.as_ref().ok(), r.as_ref().err(), *enabled, None, cx));
                 }
                 shown += rows.len();
                 s = s.child(c);
@@ -576,6 +579,7 @@ impl SettingsWindow {
         id: &str,
         s: Option<&Snippet>,
         error: Option<&String>,
+        enabled: bool,
         plugin: Option<&goatty_plugin::api::HostSnippet>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
@@ -584,6 +588,25 @@ impl SettingsWindow {
         let title = s.map_or_else(|| id.to_string(), |s| s.title.clone());
         let line = s.map(|s| s.line.clone()).unwrap_or_default();
         let actions_id: gpui::ElementId = eid("actions").into();
+        let switch = plugin.is_none().then(|| {
+            let toggle_id = id.to_string();
+            let next = !enabled;
+            toggle(
+                eid("on"),
+                enabled,
+                ui,
+                self.host(cx, move |h| {
+                    if let Some(o) = h.snippets.get_mut(&toggle_id).and_then(|v| v.as_object_mut()) {
+                        if next {
+                            o.remove("enabled");
+                        } else {
+                            o.insert("enabled".into(), false.into());
+                        }
+                    }
+                }),
+            )
+            .aria_label(SharedString::from(format!("Snippet {title}")))
+        });
         let actions = match plugin {
             None => {
                 let (edit_id, del_id) = (id.to_string(), id.to_string());
@@ -629,6 +652,38 @@ impl SettingsWindow {
             }
         };
         let missing = plugin.map(|p| p.missing.clone()).unwrap_or_default();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .flex_1()
+            .min_w_0()
+            .when(!enabled && plugin.is_none(), |d| d.opacity(0.55))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).truncate().child(SharedString::from(title)))
+                    .children(
+                        s.map(|s| s.tags.iter().take(3).map(|t| badge(t.clone(), Tone::Neutral, ui)).collect::<Vec<_>>())
+                            .unwrap_or_default(),
+                    ),
+            )
+            .child(
+                div().text_size(px(text::LABEL)).font_family(mono.clone()).text_color(ui.muted).truncate().child(SharedString::from(line)),
+            )
+            .when_some(error, |d, e| {
+                d.child(div().text_size(px(text::SMALL)).text_color(ui.danger).child(SharedString::from(format!("Left out: {e}"))))
+            })
+            .when(!missing.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(text::SMALL))
+                        .text_color(ui.warning)
+                        .child(SharedString::from(format!("Needs {}", missing.join(", ")))),
+                )
+            });
         div()
             .id(gid.clone())
             .group(gid.clone())
@@ -639,46 +694,8 @@ impl SettingsWindow {
             .px(px(16.))
             .py(px(8.))
             .hover(|s| s.bg(ui.surface_hover))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).truncate().child(SharedString::from(title)),
-                            )
-                            .children(
-                                s.map(|s| s.tags.iter().take(3).map(|t| badge(t.clone(), Tone::Neutral, ui)).collect::<Vec<_>>())
-                                    .unwrap_or_default(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(text::LABEL))
-                            .font_family(mono.clone())
-                            .text_color(ui.muted)
-                            .truncate()
-                            .child(SharedString::from(line)),
-                    )
-                    .when_some(error, |d, e| {
-                        d.child(div().text_size(px(text::SMALL)).text_color(ui.danger).child(SharedString::from(format!("Left out: {e}"))))
-                    })
-                    .when(!missing.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(text::SMALL))
-                                .text_color(ui.warning)
-                                .child(SharedString::from(format!("Needs {}", missing.join(", ")))),
-                        )
-                    }),
-            )
+            .children(switch)
+            .child(body)
             .children(s.map(|s| {
                 let safety = s.safety();
                 let tone = match safety {
@@ -738,7 +755,7 @@ impl SettingsWindow {
                 if i > 0 {
                     c = c.child(divider(ui));
                 }
-                c = c.child(self.snippet_row(ui, mono, &hs.snippet.id, Some(&hs.snippet), None, Some(hs), cx));
+                c = c.child(self.snippet_row(ui, mono, &hs.snippet.id, Some(&hs.snippet), None, true, Some(hs), cx));
             }
         }
         c.into_any_element()

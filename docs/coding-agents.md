@@ -87,3 +87,11 @@ Checked against the binaries on a development machine (Nov 2026: Claude Code 2.1
 - Desktop notifications carry the tag `goatty-pane:<window>:<pane>`; clicking one activates that window, tab and pane. At most one per pane every 3 s.
 - A program notification (OSC 9 / 777) within 5 s after the same pane's agent notified is the same news and is dropped. ConEmu's numbered OSC 9 subcommands (`9;1;…`) aren't notifications.
 - On Linux, GPUI posts through `org.freedesktop.Notifications` and can't retract a notification once shown; it ages out of the shade.
+
+## Agent skill & CLI integration
+
+goatty ships a bundled `SKILL.md` (`crates/goatty-shell/skill/SKILL.md`, managed by `goatty_shell::agent_skills`) so coding agents know how to configure goatty safely through `goatty` and `goattyd` without hand-editing `host.json`:
+
+- **Install/manage the skill**: `goattyd agent-skill status`, `goattyd agent-skill install [AGENTS...] [--dir DIR] [--yes] [--force]`, `goattyd agent-skill remove`, `goattyd agent-skill print`. Supports `~/.agents/skills` (shared standard), Claude Code, Codex, Copilot CLI, Antigravity, OpenCode, Cursor, Gemini CLI, Pi, and custom/project directories. When run interactively without targets, it detects installed agents and asks where to install.
+- **Launch visible panes**: `goatty run [--tab | --split right|down|left|up | --float] [--title TITLE] [--cwd DIR] [--keep-open] [--no-focus] [-- CMD...]` opens a tab, split, or floating pane in the running GUI window (using `GOATTY_SESSION_ID` to target the invoking tab/window over the owner-verified `app-<pid>.sock`, never via `goatty://` URLs) and prints the created daemon session id.
+- **Client CLI**: `goatty command list|add|rm` and `goatty keybind list|set|unset|unbind` manage custom palette commands and keybindings in `settings.json` (picked up live by running windows).

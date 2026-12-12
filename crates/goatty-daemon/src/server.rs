@@ -171,6 +171,7 @@ impl Daemon {
         }
         let initial_cwd = cmd.cwd.clone();
         let id = id.unwrap_or_else(|| self.next_session.fetch_add(1, Ordering::Relaxed) + 1);
+        cmd.env.push((goatty_config::SESSION_ID_VAR.into(), id.to_string()));
         // A coding agent's session hook reports here (#344).
         if let Some(report) = self.resurrect.report_file(id) {
             cmd.env.push((goatty_config::AGENT_REPORT_VAR.into(), report.to_string_lossy().into_owned()));

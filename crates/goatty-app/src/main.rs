@@ -108,6 +108,45 @@ fn main() -> Result<()> {
         }
         let remote = !cli.remote.is_empty();
         match cmd {
+            cli::Command::Run(_) => {
+                if remote {
+                    anyhow::bail!("--ssh, --via, --tailnet, and --wsl don't apply to `run` (it targets the running goatty window)");
+                }
+                let Some(cli::Command::Run(args)) = cli.cmd else { unreachable!() };
+                let placement = if args.float {
+                    links::PanePlacement::Floating
+                } else if let Some(dir) = args.split {
+                    match dir {
+                        cli::SplitDir::Right => links::PanePlacement::SplitRight,
+                        cli::SplitDir::Down => links::PanePlacement::SplitDown,
+                        cli::SplitDir::Left => links::PanePlacement::SplitLeft,
+                        cli::SplitDir::Up => links::PanePlacement::SplitUp,
+                    }
+                } else {
+                    links::PanePlacement::Tab
+                };
+                let cwd = match args.cwd {
+                    Some(dir) => {
+                        let abs = if dir.is_absolute() { dir } else { std::env::current_dir().map(|c| c.join(&dir)).unwrap_or(dir) };
+                        Some(abs.to_string_lossy().into_owned())
+                    }
+                    None => std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()),
+                };
+                let req = links::PaneLaunch {
+                    placement,
+                    argv: args.command,
+                    cwd,
+                    title: args.title,
+                    keep_open: args.keep_open,
+                    no_focus: args.no_focus,
+                    source_session: goatty_config::current_session_id(),
+                };
+                let sid = links::send_run_pane(req)?;
+                if let Some(id) = sid {
+                    println!("{id}");
+                }
+                return Ok(());
+            }
             cli::Command::Open { url } => {
                 if remote {
                     anyhow::bail!("--ssh, --via, and --tailnet don't apply to `open`");
@@ -116,6 +155,20 @@ fn main() -> Result<()> {
                     anyhow::bail!("pass one URL to `goatty open <URL>`");
                 }
                 pending_urls.push(url.clone());
+            }
+            cli::Command::CustomCmd(_) => {
+                if remote {
+                    anyhow::bail!("--ssh, --via, --tailnet, and --wsl don't apply to `command`");
+                }
+                let Some(cli::Command::CustomCmd(c)) = cli.cmd else { unreachable!() };
+                return commands::custom_command(c);
+            }
+            cli::Command::Keybind(_) => {
+                if remote {
+                    anyhow::bail!("--ssh, --via, --tailnet, and --wsl don't apply to `keybind`");
+                }
+                let Some(cli::Command::Keybind(c)) = cli.cmd else { unreachable!() };
+                return commands::keybind(c);
             }
             cli::Command::Settings(c) => {
                 if remote && !matches!(c, cli::SettingsCmd::Export { .. } | cli::SettingsCmd::Import { .. }) {

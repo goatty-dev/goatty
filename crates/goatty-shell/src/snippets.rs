@@ -41,21 +41,34 @@ fn origin_of(a: &Active) -> Origin {
     Origin { owner: a.manifest.id.clone(), name: a.manifest.name.clone() }
 }
 
-/// The user's snippets from `host.json`, checked; the broken ones are left
-/// out and reported.
+/// Every user snippet from `host.json`: `(id, parsed or error, enabled)`.
+pub fn user_snippets_all(settings: &HostSettings) -> Vec<(String, Result<Snippet, String>, bool)> {
+    settings
+        .snippets
+        .iter()
+        .map(|(id, v)| {
+            let (parsed, enabled) = Snippet::from_user_with_enabled(id, v);
+            let checked = parsed.and_then(|s| {
+                let problems = snippets::check_snippet(&s, &format!("snippets.{id}"), Owner::User);
+                if let Some(p) = problems.first() { Err(p.to_string()) } else { Ok(s) }
+            });
+            (id.clone(), checked, enabled)
+        })
+        .collect()
+}
+
+/// The user's enabled snippets from `host.json`, checked; the broken ones are
+/// left out and reported, and disabled ones are skipped (still shown in
+/// Settings → Snippets and `goattyd snippet list`).
 pub fn user_snippets(settings: &HostSettings) -> (Vec<Snippet>, Vec<String>) {
     let mut out = Vec::new();
     let mut issues = Vec::new();
-    for (id, v) in &settings.snippets {
-        match Snippet::from_user(id, v) {
-            Err(e) => issues.push(format!("snippets.{id}: {e}; left out")),
-            Ok(s) => {
-                let problems = snippets::check_snippet(&s, &format!("snippets.{id}"), Owner::User);
-                if problems.is_empty() {
-                    out.push(s);
-                } else {
-                    issues.extend(problems.iter().map(|p| format!("{p}; left out")));
-                }
+    for (id, res, enabled) in user_snippets_all(settings) {
+        match res {
+            Err(e) => issues.push(format!("{e}; left out")),
+            Ok(s) if enabled => out.push(s),
+            Ok(_) => {
+                let _ = id;
             }
         }
     }

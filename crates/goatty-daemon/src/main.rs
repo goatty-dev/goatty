@@ -89,6 +89,10 @@ enum Cmd {
     /// Show images in the terminal (PNG, JPEG, GIF, WebP, BMP, TIFF, …): `icat` in goatty's shell.
     /// Uses the kitty graphics protocol, so it works in goatty, kitty, WezTerm and Ghostty.
     Icat(IcatArgs),
+    /// Install or manage the bundled Goatty skill (SKILL.md) for coding agents
+    /// (Claude Code, Codex, Copilot CLI, Antigravity, OpenCode, Cursor, Gemini CLI, Pi, ~/.agents).
+    #[command(subcommand, visible_alias = "agent-skills")]
+    AgentSkill(AgentSkillCmd),
     /// Session hooks in coding agents' configs, so a tab resumes the agent's
     /// conversation after a reboot (Claude Code, Codex, Copilot, Antigravity, OpenCode).
     #[command(subcommand)]
@@ -111,6 +115,51 @@ enum Cmd {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+}
+
+#[derive(Subcommand)]
+enum AgentSkillCmd {
+    /// Show which coding agents are detected here and whether the goatty skill is installed.
+    Status,
+    /// Install the goatty SKILL.md for coding agents (asks which agents if omitted).
+    Install {
+        /// Agent ids (`agents`, `claude`, `codex`, `copilot`, `agy`, `opencode`, `cursor`, `gemini`, `pi`, or `all`).
+        agents: Vec<String>,
+        /// Install into a custom or project skills directory (`<DIR>/goatty/SKILL.md`).
+        #[arg(long, value_name = "DIR", conflicts_with = "agents")]
+        dir: Option<std::path::PathBuf>,
+        /// Don't ask; install into all detected agents (or `~/.agents/skills` if none detected).
+        #[arg(short, long)]
+        yes: bool,
+        /// Overwrite an existing custom (non-goatty) `goatty/SKILL.md`.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Remove goatty's installed SKILL.md from the given agents (or every installed one).
+    #[command(visible_alias = "rm")]
+    Remove {
+        agents: Vec<String>,
+        /// Remove from a custom or project skills directory (`<DIR>/goatty/SKILL.md`).
+        #[arg(long, value_name = "DIR", conflicts_with = "agents")]
+        dir: Option<std::path::PathBuf>,
+    },
+    /// Print the bundled SKILL.md to stdout.
+    Print,
+}
+
+impl AgentSkillCmd {
+    fn run(self) -> Result<()> {
+        use goatty_shell::cmd;
+        match self {
+            AgentSkillCmd::Status => cmd::agent_skill_status(),
+            AgentSkillCmd::Install { agents, dir, yes, force } => cmd::agent_skill_install(&agents, dir.as_deref(), yes, force),
+            AgentSkillCmd::Remove { agents, dir } => cmd::agent_skill_remove(&agents, dir.as_deref()),
+            AgentSkillCmd::Print => {
+                cmd::agent_skill_print();
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -182,118 +231,162 @@ enum ServiceCmd {
     Status,
 }
 
+#[derive(clap::Args, Clone, Copy, Default)]
+struct ScopeFlags {
+    /// Save in the shared config (applies to every synced host).
+    #[arg(long, conflicts_with = "host")]
+    shared: bool,
+    /// Save only on this host (default; recorded as an override if synced).
+    #[arg(long)]
+    host: bool,
+}
+
+impl ScopeFlags {
+    fn scope(self) -> goatty_shell::cmd::EditScope {
+        edit_scope(self.shared)
+    }
+}
+
 #[derive(Subcommand)]
 enum SnippetCmd {
-    /// Your snippets, then each plugin's, and the expansions.
+    /// List your snippets (and plugins' snippets).
     List,
-    /// One snippet: its line, blanks and where it comes from.
+    /// Show one snippet's command, inputs and source.
     Show {
         id: String,
-        /// The plugin's snippet with that id (default: the first found, yours first).
+        /// Show a plugin's snippet with that id (default: yours first).
         #[arg(short, long)]
         plugin: Option<String>,
     },
-    /// Add a snippet: `goattyd snippet add "Find big files" 'du -ah {dir} | sort -rh | head -n {count}'`.
-    /// Every {name} becomes a blank goatty asks for.
+    /// Add a snippet: `goattyd snippet add "Cut video" 'ffmpeg -i {in} -ss {start} -to {end} -c copy {out}'`.
+    /// Each `{name}` becomes a text blank; use `import -` for typed inputs, choices, defaults or sources.
     Add {
         title: String,
         line: String,
         #[arg(short, long)]
         description: Option<String>,
-        /// A topic to filter by (repeatable).
+        /// Topic tag for filtering (repeatable).
         #[arg(short, long = "tag")]
         tags: Vec<String>,
+        /// Add it switched off (visible in Settings, hidden from picker).
+        #[arg(long)]
+        disabled: bool,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Remove snippets or expansions of yours.
+    /// Enable your snippets by id.
+    Enable {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
+    },
+    /// Disable your snippets without deleting them.
+    Disable {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
+    },
+    /// Remove your snippets (or expansions) by id.
     #[command(visible_alias = "rm")]
     Remove {
         #[arg(required = true)]
         ids: Vec<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Write your snippets and expansions as TOML (to stdout without FILE).
+    /// Export your snippets and expansions as TOML (stdout if FILE omitted).
     Export { file: Option<std::path::PathBuf> },
-    /// Add the snippets and expansions of a TOML file to yours.
+    /// Import snippets/expansions from TOML FILE (`-` reads stdin). Supports typed inputs, choices, flags & sources.
     Import {
         file: std::path::PathBuf,
-        /// Replace the ones you have with the same id.
+        /// Replace existing entries with the same id.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
 }
 
 #[derive(Subcommand)]
 enum ExpansionCmd {
-    /// Your expansions by group, then each plugin's, with where they expand.
+    /// List your expansions by group, then each plugin's.
     List,
-    /// Add an expansion: `goattyd expansion add gc 'git commit -m "{cursor}"'`. A {name} in SAY is
-    /// one word you type, used again in TO; {cursor} in TO is where the cursor goes.
+    /// Add an expansion: `goattyd expansion add gc 'git commit -m "{cursor}"'`.
     Add {
         say: String,
         to: String,
-        /// Only where a command starts (default for words like `gc`).
+        /// Expand only at the start of a command (default for plain words like `gc`).
         #[arg(long, conflicts_with = "anywhere")]
         command: bool,
-        /// Anywhere on the line (default for `| top`, `2null`, `--flags`).
+        /// Expand anywhere on the line (default for `| top`, `2null`, `--flags`).
         #[arg(long)]
         anywhere: bool,
-        /// A placeholder that takes a whole number (repeatable; default: by its name, like {n}).
+        /// Placeholder taking a whole number (repeatable).
         #[arg(long = "number", value_name = "NAME")]
         numbers: Vec<String>,
-        /// A placeholder that takes any word (repeatable).
+        /// Placeholder taking any word (repeatable).
         #[arg(long = "word", value_name = "NAME")]
         words: Vec<String>,
-        /// List it under this heading.
+        /// Group heading in Settings.
         #[arg(short, long)]
         group: Option<String>,
         #[arg(short, long)]
         description: Option<String>,
-        /// Its id in host.json (default: from the words).
+        /// Explicit id in host.json (default: derived from SAY).
         #[arg(long)]
         id: Option<String>,
         /// Add it switched off.
         #[arg(long)]
         disabled: bool,
-        /// Replace an expansion of yours with that id.
+        /// Replace an existing expansion with that id.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Remove expansions of yours, by id.
+    /// Remove your expansions by id.
     #[command(visible_alias = "rm")]
     Remove {
         #[arg(required = true)]
         ids: Vec<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Switch expansions on: yours by id, or plugins' by key (their id or words).
+    /// Enable expansions (yours by id, or plugins' with --plugin ID).
     Enable {
         keys: Vec<String>,
-        /// That plugin's expansions (all of them without keys).
+        /// That plugin's expansions (all of them if keys omitted).
         #[arg(short, long)]
         plugin: Option<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Switch expansions off without removing them (plugins' too).
+    /// Disable expansions without removing them (yours or plugins').
     Disable {
         keys: Vec<String>,
         #[arg(short, long)]
         plugin: Option<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
 }
 
 #[derive(Subcommand)]
 enum AliasCmd {
-    /// Your aliases by group, then each plugin's, with what they run; then the suffix aliases.
+    /// List your aliases and suffix aliases, then each plugin's.
     List,
-    /// Add an alias: `goattyd alias add gs git status`. Quote a command with options, pipes or
-    /// quotes (`'git log --oneline'`), or put it after `--`. A suffix alias runs a file by typing
-    /// its name: `goattyd alias add --suffix md bat --paging=always`.
+    /// Add an alias (`goattyd alias add gs git status`) or suffix alias (`--suffix md bat`).
     Add {
         #[command(flatten)]
         kind: SuffixFlag,
-        /// The alias's name (with --suffix: the file extension, without the dot).
+        /// Alias name (with --suffix: file extension without the dot).
         name: String,
-        /// What typing NAME runs (with --suffix: the file name is added after it).
+        /// Command to run (quote pipes/options or place after `--`).
         #[arg(required = true)]
         command: Vec<String>,
-        /// List it under this heading.
+        /// Group heading in Settings.
         #[arg(short, long)]
         group: Option<String>,
         #[arg(short, long)]
@@ -301,11 +394,13 @@ enum AliasCmd {
         /// Add it switched off.
         #[arg(long)]
         disabled: bool,
-        /// Replace an alias of yours with that name.
+        /// Replace an existing alias with that name.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Change one of your aliases.
+    /// Edit one of your aliases.
     Edit {
         #[command(flatten)]
         kind: SuffixFlag,
@@ -316,32 +411,38 @@ enum AliasCmd {
         /// Rename it.
         #[arg(short = 'n', long = "name", value_name = "NEW")]
         rename: Option<String>,
-        /// Move it to another group ("" = none).
+        /// Move to another group ("" clears it).
         #[arg(short, long)]
         group: Option<String>,
         #[arg(short, long)]
         description: Option<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Remove aliases of yours.
+    /// Remove your aliases.
     #[command(visible_alias = "rm")]
     Remove {
         #[command(flatten)]
         kind: SuffixFlag,
         #[arg(required = true)]
         names: Vec<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Switch aliases on: yours or plugins' by name, a group of yours, or a plugin's.
+    /// Enable aliases (by name, --group, or --plugin).
     Enable {
         #[command(flatten)]
         kind: SuffixFlag,
         names: Vec<String>,
         #[arg(short, long, conflicts_with = "plugin")]
         group: Option<String>,
-        /// That plugin's aliases (all of them without names).
+        /// That plugin's aliases (all if names omitted).
         #[arg(short, long)]
         plugin: Option<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
-    /// Switch aliases off without removing them (plugin aliases too).
+    /// Disable aliases without removing them (yours or plugins').
     Disable {
         #[command(flatten)]
         kind: SuffixFlag,
@@ -350,6 +451,8 @@ enum AliasCmd {
         group: Option<String>,
         #[arg(short, long)]
         plugin: Option<String>,
+        #[command(flatten)]
+        scope: ScopeFlags,
     },
 }
 
@@ -615,6 +718,7 @@ fn main() -> Result<()> {
             | Cmd::Snippet(_)
             | Cmd::Expansion(_)
             | Cmd::Net(_)
+            | Cmd::AgentSkill(_)
             | Cmd::AgentHooks(_)
             | Cmd::AgentHook { .. }
             | Cmd::ApplySystemPath { .. }
@@ -670,6 +774,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Icat(args) => args.run(),
+        Cmd::AgentSkill(cmd) => cmd.run(),
         Cmd::AgentHooks(cmd) => cmd.run(),
         Cmd::AgentHook { agent } => {
             let report = goatty_config::agent_report_file();
@@ -775,7 +880,7 @@ fn main() -> Result<()> {
             let svc = goatty_shell::HostService::from_env(std::env::current_exe().ok());
             match cmd {
                 AliasCmd::List => cmd::list(&svc),
-                AliasCmd::Add { kind, name, command, group, description, disabled, force } => cmd::add(
+                AliasCmd::Add { kind, name, command, group, description, disabled, force, scope } => cmd::add(
                     &svc,
                     kind.kind(),
                     &name,
@@ -784,16 +889,17 @@ fn main() -> Result<()> {
                     description.as_deref(),
                     !disabled,
                     force,
+                    scope.scope(),
                 ),
-                AliasCmd::Edit { kind, name, command, rename, group, description } => {
-                    cmd::edit(&svc, kind.kind(), &name, cmd::Edit { rename, command, group, description })
+                AliasCmd::Edit { kind, name, command, rename, group, description, scope } => {
+                    cmd::edit(&svc, kind.kind(), &name, cmd::Edit { rename, command, group, description }, scope.scope())
                 }
-                AliasCmd::Remove { kind, names } => cmd::remove(&svc, kind.kind(), &names),
-                AliasCmd::Enable { kind, names, group, plugin } => {
-                    cmd::set_enabled(&svc, kind.kind(), cmd::Selection { names, group, plugin }, true)
+                AliasCmd::Remove { kind, names, scope } => cmd::remove(&svc, kind.kind(), &names, scope.scope()),
+                AliasCmd::Enable { kind, names, group, plugin, scope } => {
+                    cmd::set_enabled(&svc, kind.kind(), cmd::Selection { names, group, plugin }, true, scope.scope())
                 }
-                AliasCmd::Disable { kind, names, group, plugin } => {
-                    cmd::set_enabled(&svc, kind.kind(), cmd::Selection { names, group, plugin }, false)
+                AliasCmd::Disable { kind, names, group, plugin, scope } => {
+                    cmd::set_enabled(&svc, kind.kind(), cmd::Selection { names, group, plugin }, false, scope.scope())
                 }
             }
         }
@@ -803,10 +909,14 @@ fn main() -> Result<()> {
             match cmd {
                 SnippetCmd::List => cmd::list(&svc),
                 SnippetCmd::Show { id, plugin } => cmd::show(&svc, &id, plugin.as_deref()),
-                SnippetCmd::Add { title, line, description, tags } => cmd::add(&svc, &title, &line, description.as_deref(), &tags),
-                SnippetCmd::Remove { ids } => cmd::remove(&svc, &ids),
+                SnippetCmd::Add { title, line, description, tags, disabled, scope } => {
+                    cmd::add(&svc, &title, &line, description.as_deref(), &tags, disabled, scope.scope())
+                }
+                SnippetCmd::Enable { ids, scope } => cmd::set_enabled(&svc, &ids, true, scope.scope()),
+                SnippetCmd::Disable { ids, scope } => cmd::set_enabled(&svc, &ids, false, scope.scope()),
+                SnippetCmd::Remove { ids, scope } => cmd::remove(&svc, &ids, scope.scope()),
                 SnippetCmd::Export { file } => cmd::export(&svc, file.as_deref()),
-                SnippetCmd::Import { file, force } => cmd::import(&svc, &file, force),
+                SnippetCmd::Import { file, force, scope } => cmd::import(&svc, &file, force, scope.scope()),
             }
         }
         Cmd::Expansion(cmd) => {
@@ -814,7 +924,7 @@ fn main() -> Result<()> {
             let svc = goatty_shell::HostService::from_env(std::env::current_exe().ok());
             match cmd {
                 ExpansionCmd::List => cmd::list(&svc),
-                ExpansionCmd::Add { say, to, command, anywhere, numbers, words, group, description, id, disabled, force } => {
+                ExpansionCmd::Add { say, to, command, anywhere, numbers, words, group, description, id, disabled, force, scope } => {
                     use goatty_plugin::snippets::Position;
                     let position = if command {
                         Some(Position::Command)
@@ -823,11 +933,11 @@ fn main() -> Result<()> {
                     } else {
                         None
                     };
-                    cmd::add(&svc, cmd::Add { say, to, position, numbers, words, group, description, id, disabled, force })
+                    cmd::add(&svc, cmd::Add { say, to, position, numbers, words, group, description, id, disabled, force }, scope.scope())
                 }
-                ExpansionCmd::Remove { ids } => cmd::remove(&svc, &ids),
-                ExpansionCmd::Enable { keys, plugin } => cmd::set_enabled(&svc, &keys, plugin.as_deref(), true),
-                ExpansionCmd::Disable { keys, plugin } => cmd::set_enabled(&svc, &keys, plugin.as_deref(), false),
+                ExpansionCmd::Remove { ids, scope } => cmd::remove(&svc, &ids, scope.scope()),
+                ExpansionCmd::Enable { keys, plugin, scope } => cmd::set_enabled(&svc, &keys, plugin.as_deref(), true, scope.scope()),
+                ExpansionCmd::Disable { keys, plugin, scope } => cmd::set_enabled(&svc, &keys, plugin.as_deref(), false, scope.scope()),
             }
         }
         Cmd::Shell(cmd) => {

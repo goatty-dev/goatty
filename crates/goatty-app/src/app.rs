@@ -144,11 +144,17 @@ pub fn run(
                 let standby_exit = drain_inbox.take_standby_exit();
                 let incoming_links = drain_inbox.drain();
                 let incoming_windows = drain_inbox.drain_windows();
-                if !standby_exit && incoming_links.is_empty() && incoming_windows.is_empty() {
+                let incoming_panes = drain_inbox.drain_panes();
+                if !standby_exit && incoming_links.is_empty() && incoming_windows.is_empty() && incoming_panes.is_empty() {
                     continue;
                 }
                 cx.update(|cx| {
-                    if standby_exit && cx.windows().is_empty() && incoming_windows.is_empty() && incoming_links.is_empty() {
+                    if standby_exit
+                        && cx.windows().is_empty()
+                        && incoming_windows.is_empty()
+                        && incoming_links.is_empty()
+                        && incoming_panes.is_empty()
+                    {
                         cx.quit();
                         return;
                     }
@@ -185,6 +191,55 @@ pub fn run(
                         let pre = PrestartedWindow::start(&initial);
                         open_terminal_window_with(cx, initial, pre, win_links, false, true);
                         cx.activate(true);
+                    }
+                    for pending in incoming_panes {
+                        let source_sid = pending.req.source_session;
+                        let no_focus = pending.req.no_focus;
+                        let mut target = None;
+                        if let Some(sid) = source_sid {
+                            for handle in cx.windows() {
+                                let has = handle
+                                    .update(cx, |root, _, cx| {
+                                        root.downcast::<Workspace>().is_ok_and(|ws| ws.read(cx).has_daemon_session(sid, cx))
+                                    })
+                                    .unwrap_or(false);
+                                if has {
+                                    target = Some(handle);
+                                    break;
+                                }
+                            }
+                        }
+                        if target.is_none() {
+                            target = cx
+                                .active_window()
+                                .filter(|h| h.update(cx, |root, _, _| root.downcast::<Workspace>().is_ok()).unwrap_or(false));
+                        }
+                        if target.is_none() {
+                            target = cx
+                                .windows()
+                                .into_iter()
+                                .find(|h| h.update(cx, |root, _, _| root.downcast::<Workspace>().is_ok()).unwrap_or(false));
+                        }
+                        if let Some(handle) = target {
+                            let mut pending = Some(pending);
+                            let dispatched = handle.update(cx, |root, window, cx| {
+                                let Ok(ws) = root.downcast::<Workspace>() else { return false };
+                                if !no_focus {
+                                    window.activate_window();
+                                }
+                                if let Some(p) = pending.take() {
+                                    ws.update(cx, |ws, cx| ws.run_from_cli(p.req, p.reply, window, cx));
+                                }
+                                true
+                            });
+                            if !matches!(dispatched, Ok(true))
+                                && let Some(p) = pending
+                            {
+                                let _ = p.reply.send(Err("no open goatty terminal window found".into()));
+                            }
+                        } else {
+                            let _ = pending.reply.send(Err("no open goatty terminal window found".into()));
+                        }
                     }
                     for link in incoming_links {
                         links::apply(cx, link);

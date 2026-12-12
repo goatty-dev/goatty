@@ -13,7 +13,7 @@ use goatty_plugin::Manifest;
 
 use super::{Group, Kind, PluginAliases, Source, suffix_table, table};
 use crate::plugins::lock::{self, Lock};
-use crate::service::{ApplyOutcome, HostService};
+use crate::service::{EditScope, HostService};
 
 /// Installed plugins' manifests with their enabled state (unreadable ones
 /// are skipped with a warning: `goattyd plugin list` reports them).
@@ -36,18 +36,6 @@ fn installed(svc: &HostService, settings: &HostSettings) -> Vec<(Manifest, bool)
             }
         })
         .collect()
-}
-
-fn print_outcome(o: &ApplyOutcome) {
-    match o.generation {
-        Some(g) if !o.diff.is_empty() => {
-            println!("Applied (generation {g}). Running shells: `goattyd shell reload`, or `goatty-reload` in this one.")
-        }
-        _ => println!("Saved; the shell configuration didn't change."),
-    }
-    for i in &o.issues {
-        println!("\u{26a0} {i}");
-    }
 }
 
 /// `goattyd alias list`: the user's aliases by group, then each plugin's,
@@ -134,7 +122,7 @@ pub fn command_from(words: &[String]) -> String {
     words.join(" ").trim().to_owned()
 }
 
-/// `goattyd alias add [--suffix] NAME COMMAND… [--group G] [--description D] [--disabled] [--force]`.
+/// `goattyd alias add [--suffix] NAME COMMAND… [--group G] [--description D] [--disabled] [--force] [--shared|--host]`.
 #[allow(clippy::too_many_arguments)]
 pub fn add(
     svc: &HostService,
@@ -145,6 +133,7 @@ pub fn add(
     description: Option<&str>,
     enabled: bool,
     force: bool,
+    scope: EditScope,
 ) -> Result<()> {
     let noun = kind.noun();
     let f = flag(kind);
@@ -190,9 +179,10 @@ pub fn add(
         enabled,
     };
     let name = name.to_owned();
-    print_outcome(&svc.edit(move |h| {
-        kind.user_mut(h).insert(name, alias);
-    })?);
+    svc.edit_scoped(scope, |h| {
+        kind.user_mut(h).insert(name.clone(), alias.clone());
+    })?
+    .print();
     Ok(())
 }
 
@@ -205,8 +195,8 @@ pub struct Edit {
     pub description: Option<String>,
 }
 
-/// `goattyd alias edit [--suffix] NAME [--name NEW] [--command C] [--group G] [--description D]`.
-pub fn edit(svc: &HostService, kind: Kind, name: &str, e: Edit) -> Result<()> {
+/// `goattyd alias edit [--suffix] NAME [--name NEW] [--command C] [--group G] [--description D] [--shared|--host]`.
+pub fn edit(svc: &HostService, kind: Kind, name: &str, e: Edit, scope: EditScope) -> Result<()> {
     let settings = svc.settings().value;
     let (noun, f) = (kind.noun(), flag(kind));
     let Some(mut alias) = kind.user(&settings).get(name).cloned() else {
@@ -245,16 +235,17 @@ pub fn edit(svc: &HostService, kind: Kind, name: &str, e: Edit) -> Result<()> {
         bail!("{} already exists; remove it first or pick another name", kind.display(&new_name));
     }
     let old = name.to_owned();
-    print_outcome(&svc.edit(move |h| {
+    svc.edit_scoped(scope, |h| {
         let map = kind.user_mut(h);
         map.remove(&old);
-        map.insert(new_name, alias);
-    })?);
+        map.insert(new_name.clone(), alias.clone());
+    })?
+    .print();
     Ok(())
 }
 
-/// `goattyd alias remove [--suffix] NAME…` (the user's aliases).
-pub fn remove(svc: &HostService, kind: Kind, names: &[String]) -> Result<()> {
+/// `goattyd alias remove [--suffix] NAME… [--shared|--host]` (the user's aliases).
+pub fn remove(svc: &HostService, kind: Kind, names: &[String], scope: EditScope) -> Result<()> {
     let settings = svc.settings().value;
     if let Some(missing) = names.iter().find(|n| !kind.user(&settings).contains_key(*n)) {
         bail!(
@@ -264,12 +255,13 @@ pub fn remove(svc: &HostService, kind: Kind, names: &[String]) -> Result<()> {
         );
     }
     let names = names.to_vec();
-    print_outcome(&svc.edit(move |h| {
+    svc.edit_scoped(scope, |h| {
         let map = kind.user_mut(h);
         for n in &names {
             map.remove(n);
         }
-    })?);
+    })?
+    .print();
     Ok(())
 }
 
@@ -283,10 +275,10 @@ pub struct Selection {
     pub plugin: Option<String>,
 }
 
-/// `goattyd alias enable|disable [--suffix] [NAME…] [--group G] [--plugin ID]`.
+/// `goattyd alias enable|disable [--suffix] [NAME…] [--group G] [--plugin ID] [--shared|--host]`.
 /// A bare name means your alias when you have one, else every plugin alias
 /// with that name.
-pub fn set_enabled(svc: &HostService, kind: Kind, sel: Selection, enabled: bool) -> Result<()> {
+pub fn set_enabled(svc: &HostService, kind: Kind, sel: Selection, enabled: bool, scope: EditScope) -> Result<()> {
     let settings = svc.settings().value;
     let plugins = installed(svc, &settings);
     let mine = kind.user(&settings);
@@ -331,20 +323,21 @@ pub fn set_enabled(svc: &HostService, kind: Kind, sel: Selection, enabled: bool)
             plugin.extend(from.into_iter().map(|m| (m.id.clone(), n.clone())));
         }
     }
-    print_outcome(&svc.edit(move |h| {
+    svc.edit_scoped(scope, |h| {
         for n in &user {
             if let Some(a) = kind.user_mut(h).get_mut(n) {
                 a.enabled = enabled;
             }
         }
-        for (id, n) in plugin {
-            let off = kind.disabled_mut(h.plugins.entry(id).or_default());
+        for (id, n) in &plugin {
+            let off = kind.disabled_mut(h.plugins.entry(id.clone()).or_default());
             if enabled {
-                off.remove(&n);
+                off.remove(n);
             } else {
-                off.insert(n);
+                off.insert(n.clone());
             }
         }
-    })?);
+    })?
+    .print();
     Ok(())
 }

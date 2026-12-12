@@ -108,6 +108,16 @@ pub fn agent_report_file() -> Option<PathBuf> {
     std::env::var_os(AGENT_REPORT_VAR).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
+/// Set by goattyd in every session to its numeric session id, so tools like
+/// `goatty run` know which tab/pane they were invoked from.
+pub const SESSION_ID_VAR: &str = "GOATTY_SESSION_ID";
+
+/// [`SESSION_ID_VAR`] in this process's environment, if running inside a
+/// goattyd session.
+pub fn current_session_id() -> Option<u64> {
+    std::env::var(SESSION_ID_VAR).ok()?.trim().parse().ok()
+}
+
 pub fn config_dir() -> Option<PathBuf> {
     config_dir_from(|k| std::env::var(k).ok())
 }
