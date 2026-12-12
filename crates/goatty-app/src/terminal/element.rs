@@ -20,15 +20,16 @@ use std::time::Instant;
 
 use goatty_term::{CellFlags, CursorKind, Frame, ImageLayer, LinkSpan, Rgb, TermSize};
 use gpui::{
-    App, Bounds, ContentMask, Corners, Element, ElementId, ElementInputHandler, Entity, FocusHandle, Font, FontStyle, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, RenderImage, ShapedLine, SharedString, Size, StrikethroughStyle,
-    Style, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
+    App, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, ElementInputHandler, Entity, FocusHandle, Font, FontStyle,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, RenderImage, ShapedLine,
+    SharedString, Size, StrikethroughStyle, Style, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
 use unicode_width::UnicodeWidthStr;
 
 use super::box_drawing::{self, CellGrid, DpRect, PathDraw};
 use super::glyphs::{Glyph, GlyphCache};
 use super::images::ImageTextures;
+use super::scrollbar::Scrollbar;
 use super::stats::Stats;
 use super::view::TerminalView;
 use crate::session::Session;
@@ -52,6 +53,8 @@ pub struct Geom {
     pub visible: Option<Bounds<Pixels>>,
     /// The whole pane, padding included.
     pub pane: Size<Pixels>,
+    /// The scrollbar, while the view is scrolled up (#552).
+    pub scrollbar: Option<Scrollbar>,
 }
 
 impl Geom {
@@ -155,6 +158,10 @@ pub struct TerminalElement {
     pub corners: Corners<Pixels>,
     /// Optional inactive-pane fade painted inside the pane's rounded/cutout mask.
     pub dim_overlay: Option<Hsla>,
+    /// The scrollbar is under the pointer (drawn wider).
+    pub scrollbar_hover: bool,
+    /// Its thumb is being dragged: drawn wider, and kept at the bottom.
+    pub scrollbar_held: bool,
 }
 
 struct GlyphDraw {
@@ -206,6 +213,8 @@ pub struct Layout {
     /// which may be smaller or larger than the pane. Painting is clipped to
     /// the pane and the space around the grid is shaded.
     letterbox: Option<Bounds<Pixels>>,
+    /// The scrollbar's thumb and color, and where it shows an arrow.
+    scrollbar: Option<(Bounds<Pixels>, Hsla, Hitbox)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -332,7 +341,20 @@ impl Element for TerminalElement {
             Bounds::new(origin, size(cell_w * frame.cols as f32, line_height * frame.rows as f32))
         });
         let visible = letterbox.map(|grid| grid.intersect(&bounds));
-        let geom = Geom { origin, cell: size(cell_w, line_height), cols: frame.cols, rows: frame.rows, caret, visible, pane: bounds.size };
+        let scrolled = frame.display_offset > 0 || self.scrollbar_held;
+        // Lines the daemon has above the mirror's count too (only asked while it shows).
+        let history = frame.history + if scrolled { self.session.terminal.unfetched_history() } else { 0 };
+        let scrollbar = Scrollbar::layout(bounds, frame.rows, history, frame.display_offset, self.scrollbar_held);
+        let geom = Geom {
+            origin,
+            cell: size(cell_w, line_height),
+            cols: frame.cols,
+            rows: frame.rows,
+            caret,
+            visible,
+            pane: bounds.size,
+            scrollbar,
+        };
         // The view lays out the scrolled-up pill from the pane's size, before
         // this paint: draw again when it changed under the pill.
         let resized = self.geom.get().pane != bounds.size;
@@ -340,6 +362,11 @@ impl Element for TerminalElement {
         if resized && frame.display_offset > 0 {
             window.refresh();
         }
+        let scrollbar = scrollbar.map(|bar| {
+            let active = self.scrollbar_hover || self.scrollbar_held;
+            let color = hsla(self.session.terminal.palette().foreground).opacity(if active { 0.55 } else { 0.3 });
+            (bar.thumb(active), color, window.insert_hitbox(bar.hit(), HitboxBehavior::Normal))
+        });
 
         let scale = window.scale_factor();
         let grid = CellGrid::new(origin, cell_w, line_height, self.font_size, scale);
@@ -622,6 +649,7 @@ impl Element for TerminalElement {
             line_height,
             started,
             letterbox,
+            scrollbar,
         }
     }
 
@@ -659,6 +687,7 @@ impl Element for TerminalElement {
                     if let Some(grid) = layout.letterbox {
                         paint_letterbox(bounds, grid, window);
                     }
+                    paint_scrollbar(layout, window);
                     if let Some(dim) = self.dim_overlay {
                         window.paint_quad(gpui::quad(
                             bounds,
@@ -678,6 +707,7 @@ impl Element for TerminalElement {
             if let Some(grid) = layout.letterbox {
                 paint_letterbox(bounds, grid, window);
             }
+            paint_scrollbar(layout, window);
             if let Some(dim) = self.dim_overlay {
                 window.paint_quad(gpui::quad(
                     bounds,
@@ -696,6 +726,14 @@ impl Element for TerminalElement {
         st.prepaint_us += pre;
         st.paint_us += paint;
         st.max_frame_us = st.max_frame_us.max(pre + paint);
+    }
+}
+
+/// The scrollbar's thumb, a pill over the pane's right edge.
+fn paint_scrollbar(layout: &Layout, window: &mut Window) {
+    if let Some((thumb, color, hitbox)) = &layout.scrollbar {
+        window.paint_quad(fill(*thumb, *color).corner_radii(thumb.size.width / 2.));
+        window.set_cursor_style(CursorStyle::Arrow, hitbox);
     }
 }
 
@@ -918,6 +956,7 @@ mod tests {
             caret: (0, 0),
             visible: None,
             pane: Size::default(),
+            scrollbar: None,
         };
         assert_eq!(g.edge_scroll(px(10.0)), 0);
         assert_eq!(g.edge_scroll(px(209.0)), 0);
@@ -935,7 +974,7 @@ mod tests {
         let (cell, rows) = (size(px(8.0), px(20.0)), 60);
         let origin = point(px(0.0), px(-300.0));
         let visible = Some(Bounds::new(point(px(0.0), px(0.0)), size(px(320.0), px(480.0))));
-        let g = Geom { origin, cell, cols: 40, rows, caret: (0, 44), visible, pane: Size::default() };
+        let g = Geom { origin, cell, cols: 40, rows, caret: (0, 44), visible, pane: Size::default(), scrollbar: None };
         assert_eq!(g.edge_scroll(px(479.0)), 0);
         assert_eq!(g.edge_scroll(px(481.0)), -1);
         assert_eq!(g.edge_scroll(px(-1.0)), 1);
@@ -954,6 +993,7 @@ mod tests {
             caret: (5, 2),
             visible: None,
             pane: Size::default(),
+            scrollbar: None,
         };
         assert_eq!(g.preedit_origin(3), point(px(50.0), px(40.0)));
         let g = Geom { caret: (78, 2), ..g };
@@ -973,6 +1013,7 @@ mod tests {
             caret: (48, 2),
             visible,
             pane: Size::default(),
+            scrollbar: None,
         };
         assert_eq!(g.preedit_origin(4), point(px(360.0), px(40.0)), "columns 46..50 end at the right edge");
         assert_eq!(g.preedit_origin(200), point(px(0.0), px(40.0)), "never left of the first shown column");

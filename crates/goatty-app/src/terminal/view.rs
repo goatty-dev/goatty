@@ -320,6 +320,11 @@ pub struct TerminalView {
     /// while there are predictions.
     expiring: bool,
     scroll_accum: f32,
+    /// The pointer is over the scrollbar (#552).
+    scrollbar_hover: bool,
+    /// The scrollbar's thumb is held this far from its top, and was last
+    /// dragged to this height (window coordinates).
+    scrollbar_drag: Option<(Pixels, Pixels)>,
     /// A jump to the previous prompt waits for older lines from the daemon.
     prompt_jump_pending: bool,
     /// The scrolled-up pill as last drawn (#553), and since when it shows.
@@ -522,6 +527,8 @@ impl TerminalView {
             autoscroll: None,
             expiring: false,
             scroll_accum: 0.0,
+            scrollbar_hover: false,
+            scrollbar_drag: None,
             prompt_jump_pending: false,
             pill: None,
             pill_leaving: None,
@@ -797,7 +804,11 @@ impl TerminalView {
         if self.hover.is_some() || ((cwd_changed || clear_stats || process_changed) && self.mouse_cell.is_some()) {
             self.refresh_hover(cx);
         }
-        // Older lines may have come in (each fetch wakes the view).
+        // Older lines may have come in (each fetch wakes the view): a thumb
+        // dragged past the lines held gets there now.
+        if let Some((_, y)) = self.scrollbar_drag {
+            self.drag_scrollbar(y, cx);
+        }
         if self.prompt_jump_pending {
             self.jump_to_prompt(PromptJump::Previous, None, cx);
         }
@@ -2179,6 +2190,7 @@ impl TerminalView {
         if !*hovered {
             self.mouse_cell = None;
             self.pending_open = None;
+            self.scrollbar_hover = false;
             if self.refresh_hover(cx) {
                 cx.notify();
             }
@@ -2491,6 +2503,14 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         window.focus(&self.focus, cx);
+        if ev.button == GMouseButton::Left
+            && let Some(bar) = self.geom.get().scrollbar.filter(|bar| bar.contains(ev.position))
+        {
+            // The scrollbar's: no selection, nothing for the program.
+            self.scrollbar_drag = Some((bar.grab(ev.position.y), ev.position.y));
+            self.drag_scrollbar(ev.position.y, cx);
+            return;
+        }
         if !self.geom.get().in_grid(ev.position) {
             // The letterbox around a session another client sizes (#12): no
             // cell is there. A right click still opens the pane's menu.
@@ -2556,6 +2576,10 @@ impl TerminalView {
     }
 
     fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if ev.button == GMouseButton::Left && self.scrollbar_drag.is_some() {
+            self.end_scrollbar_drag(Some(ev.position), cx);
+            return;
+        }
         let (col, row, _) = self.geom.get().cell_at(ev.position);
         if ev.button == GMouseButton::Right {
             if std::mem::take(&mut self.right_to_program) {
@@ -2615,9 +2639,22 @@ impl TerminalView {
         {
             self.pending_open = None;
         }
-        if self.selecting {
-            // The window-wide listener (see `render`) extends the selection,
-            // also when the drag leaves the pane.
+        if self.selecting || self.scrollbar_drag.is_some() {
+            // The window-wide listener (see `render`) extends the selection
+            // or drags the thumb, also when the drag leaves the pane.
+            return;
+        }
+        let on_bar = geom.scrollbar.is_some_and(|bar| bar.contains(ev.position));
+        if on_bar != self.scrollbar_hover {
+            self.scrollbar_hover = on_bar;
+            cx.notify();
+        }
+        if on_bar {
+            // Over the scrollbar: no link under it, no motion for the program.
+            self.mouse_cell = None;
+            if self.refresh_hover(cx) {
+                cx.notify();
+            }
             return;
         }
         if self.refresh_hover(cx) {
@@ -2678,6 +2715,31 @@ impl TerminalView {
         self.session.terminal.selection_update(col, row, right);
         cx.notify();
         true
+    }
+
+    /// The scrollbar's thumb was dragged (or its track pressed) at height `y`:
+    /// show that part of the history. Past the lines the mirror holds the
+    /// view stops at its oldest one, which fetches more; `on_wake` comes
+    /// back here when they arrive.
+    fn drag_scrollbar(&mut self, y: Pixels, cx: &mut Context<'_, Self>) {
+        let Some((grab, last)) = self.scrollbar_drag.as_mut() else { return };
+        *last = y;
+        let grab = *grab;
+        if let Some(bar) = self.geom.get().scrollbar {
+            self.prompt_jump_pending = false;
+            self.session.terminal.scroll_to_offset(bar.offset_at(y, grab));
+            if self.hover.is_some() {
+                self.refresh_hover(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The thumb was let go, at `at` if the pane saw the release.
+    fn end_scrollbar_drag(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<'_, Self>) {
+        self.scrollbar_drag = None;
+        self.scrollbar_hover = at.is_some_and(|p| self.geom.get().scrollbar.is_some_and(|bar| bar.contains(p)));
+        cx.notify();
     }
 
     /// The selecting drag ended: copy what it selected, if anything.
@@ -3013,7 +3075,14 @@ impl Render for TerminalView {
             .size_full()
             .relative()
             .when(!has_cutouts, |d| d.bg(bg).when(corners != Corners::default(), |d| rounded(d, corners)))
-            .cursor(if link_spans.is_empty() { CursorStyle::IBeam } else { CursorStyle::PointingHand })
+            // Over the scrollbar the element sets an arrow; a drag keeps it.
+            .cursor(if self.scrollbar_drag.is_some() {
+                CursorStyle::Arrow
+            } else if link_spans.is_empty() {
+                CursorStyle::IBeam
+            } else {
+                CursorStyle::PointingHand
+            })
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::copy))
@@ -3080,6 +3149,8 @@ impl Render for TerminalView {
                 panes_bounds,
                 corners,
                 dim_overlay,
+                scrollbar_hover: self.scrollbar_hover,
+                scrollbar_held: self.scrollbar_drag.is_some(),
             })
             .child({
                 // Files dragged over the pane: outline it where they'll go.
@@ -3106,6 +3177,28 @@ impl Render for TerminalView {
                                 } else {
                                     // Released where we didn't see it (outside the window).
                                     let _ = view.end_selection(cx);
+                                }
+                            });
+                        });
+                    },
+                ))
+            })
+            .when(self.scrollbar_drag.is_some(), |d| {
+                // The thumb follows the drag across the whole window, like a selection.
+                let view = cx.entity().downgrade();
+                d.child(canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            let _ = view.update(cx, |view, cx| {
+                                if ev.pressed_button == Some(GMouseButton::Left) {
+                                    view.drag_scrollbar(ev.position.y, cx);
+                                } else {
+                                    // Released where we didn't see it (outside the window).
+                                    view.end_scrollbar_drag(None, cx);
                                 }
                             });
                         });

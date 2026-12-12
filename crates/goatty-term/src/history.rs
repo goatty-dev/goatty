@@ -255,16 +255,31 @@ impl Terminal {
     /// that [`wanted_history`](Self::wanted_history) would fetch once the
     /// view is near that row. Call it with the terminal locked (`t`).
     pub(crate) fn older_history_missing(&self, t: &Term) -> bool {
+        self.older_missing(t) > 0
+    }
+
+    /// How many lines older than this mirror's oldest row the daemon still
+    /// has and [`wanted_history`](Self::wanted_history) would fetch (no more
+    /// than the scrollback has room for). With [`Terminal::history_size`]
+    /// it's the history a scrollbar shows. 0 for a terminal that isn't a
+    /// daemon's mirror, on the alternate screen, and after a reflow until
+    /// the daemon says where its rows are.
+    pub fn unfetched_history(&self) -> usize {
+        let t = self.inner.term.lock();
+        self.older_missing(&t) as usize
+    }
+
+    fn older_missing(&self, t: &Term) -> u64 {
         if TermMode::from_rio(t.mode()).contains(TermMode::ALT_SCREEN) {
-            return false;
+            return 0;
         }
         let mut map = self.inner.lines.lock();
         if map.resized.is_some() || map.anchors.is_empty() {
-            return false;
+            return 0;
         }
         let evicted = own_rows(t).0;
         map.normalize(evicted);
-        older_room(t, &map, evicted).is_some()
+        older_room(t, &map, evicted).map_or(0, |room| (map.anchors[0].1 - map.oldest).min(room))
     }
 
     /// Put rows from the daemon (`rows`: [`HistoryRows`] fetched for host
@@ -428,6 +443,29 @@ mod tests {
         assert_eq!(fill(&a, &b) + 1, 3);
         assert_eq!(lines(&b), lines(&a));
         assert_eq!(b.history_size(), a.history_size());
+    }
+
+    #[test]
+    fn unfetched_history_counts_what_the_daemon_still_has() {
+        let size = TermSize::new(30, 5);
+        let a = term(size, true);
+        a.feed(&numbered(0..3000));
+        a.feed(b"$ ");
+        let b = term(size, false);
+        assert_eq!(b.unfetched_history(), 0, "nothing known before the daemon's top line");
+        b.feed(&a.reattach_snapshot_with_history(100));
+        b.set_top_line(a.top_line().unwrap(), TopLineCause::Attach);
+        let total = a.history_size();
+        assert_eq!(b.history_size() + b.unfetched_history(), total);
+        // A fetch moves lines from one count to the other.
+        b.scroll(95);
+        let w = b.wanted_history(10).expect("older lines");
+        assert!(b.insert_history(w.before, &a.history_rows(w.before, w.count as usize)));
+        assert_eq!(b.history_size() + b.unfetched_history(), total);
+        fill(&a, &b);
+        assert_eq!(b.unfetched_history(), 0);
+        // A local terminal has nothing to fetch.
+        assert_eq!(a.unfetched_history(), 0);
     }
 
     #[test]

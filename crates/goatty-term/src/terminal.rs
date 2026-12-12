@@ -442,6 +442,16 @@ impl Terminal {
         self.inner.term.lock().scroll_display(Scroll::Delta(delta_lines));
     }
 
+    /// Show the view `offset` lines up from the bottom (clamped to the
+    /// history), as a scrollbar drag sets it.
+    pub fn scroll_to_offset(&self, offset: usize) {
+        let mut t = self.inner.term.lock();
+        let delta = offset.min(t.history_size()) as i64 - t.display_offset() as i64;
+        if delta != 0 {
+            t.scroll_display(Scroll::Delta(delta as i32));
+        }
+    }
+
     pub fn scroll_to_bottom(&self) {
         let mut t = self.inner.term.lock();
         if t.display_offset() != 0 {
