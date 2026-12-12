@@ -10,12 +10,12 @@ $global:_goatty_exp_re = @()
 $global:_goatty_exp_to = @()
 $global:_goatty_exp_say = @()
 $global:_goatty_exp_nospace = @()
-$global:_goatty_exp_last = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)
-$global:_goatty_exp_last2 = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)
+$global:_goatty_exp_last = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)
+$global:_goatty_exp_last2 = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)
 $global:_goatty_exp_active = $false
 
-$_goatty_exp_data = Join-Path $_goatty_dir 'expansions.ps1'
-if (-not (Test-Path -LiteralPath $_goatty_exp_data)) { return }
+$_goatty_exp_data = [System.IO.Path]::Combine($_goatty_dir, 'expansions.ps1')
+if (-not [System.IO.File]::Exists($_goatty_exp_data)) { return }
 . $_goatty_exp_data
 
 # Backspace right after an expansion: the line and cursor before and after it.
@@ -57,7 +57,7 @@ function global:_goatty_exp_apply {
     $m2 = [regex]::Match($before, '(\S+)$')
     $w2 = if ($m2.Success) { $m2.Groups[1].Value } else { '' }
 
-    $ids = New-Object System.Collections.Generic.List[int]
+    $ids = [System.Collections.Generic.List[int]]::new()
     if ($global:_goatty_exp_last.ContainsKey($w1)) {
         foreach ($idx in $global:_goatty_exp_last[$w1]) { $ids.Add([int]$idx) }
     }

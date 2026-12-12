@@ -513,7 +513,7 @@ pub fn render_table_powershell(rules: &[Compiled]) -> String {
         for (i, r) in rules.iter().enumerate().filter(|(_, r)| r.trailing == trailing) {
             by.entry(r.last.as_str()).or_default().push(i.to_string());
         }
-        out.push_str(&format!("$global:{name} = New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)\n"));
+        out.push_str(&format!("$global:{name} = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)\n"));
         for (k, v) in by {
             out.push_str(&format!("$global:{name}[{}] = @({})\n", crate::powershell::quote(k), v.join(", ")));
         }

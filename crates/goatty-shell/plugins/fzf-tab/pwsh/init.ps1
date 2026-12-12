@@ -6,23 +6,27 @@ $_goatty_ft_previews = ($goatty_settings['previews'] -eq 'true')
 $_goatty_ft_bat = $null
 $_goatty_ft_eza = $null
 if ($_goatty_ft_previews) {
-    $ezaCmd = Get-Command -Name 'eza' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($ezaCmd -and $ezaCmd.Source) {
-        $_goatty_ft_eza = $ezaCmd.Source
-        $global:_goatty_state['helper:eza'] = "ok`t$($ezaCmd.Source)"
+    if ($global:_goatty_fzf_cfg -and $global:_goatty_fzf_cfg.previews) {
+        $_goatty_ft_eza = $global:_goatty_fzf_cfg.eza
+        $_goatty_ft_bat = $global:_goatty_fzf_cfg.bat
     } else {
-        $global:_goatty_state['helper:eza'] = 'missing'
-    }
-    foreach ($c in @('bat', 'batcat')) {
-        $batCmd = Get-Command -Name $c -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($batCmd -and $batCmd.Source) {
-            $_goatty_ft_bat = $batCmd.Source
-            $global:_goatty_state['helper:bat'] = "ok`t$($batCmd.Source)"
-            break
+        $_goatty_ft_eza = _goatty_which 'eza'
+        if ($_goatty_ft_eza) {
+            $global:_goatty_state['helper:eza'] = "ok`t$_goatty_ft_eza"
+        } else {
+            $global:_goatty_state['helper:eza'] = 'missing'
         }
-    }
-    if (-not $_goatty_ft_bat) {
-        $global:_goatty_state['helper:bat'] = 'missing'
+        foreach ($c in @('bat', 'batcat')) {
+            $batSrc = _goatty_which $c
+            if ($batSrc) {
+                $_goatty_ft_bat = $batSrc
+                $global:_goatty_state['helper:bat'] = "ok`t$batSrc"
+                break
+            }
+        }
+        if (-not $_goatty_ft_bat) {
+            $global:_goatty_state['helper:bat'] = 'missing'
+        }
     }
 }
 
@@ -37,6 +41,7 @@ if ($global:_goatty_psreadline) {
         param($key, $arg)
         # The syntax-highlighting plugin recolors command names after a completion.
         try {
+            if (-not $global:_goatty_completions_loaded) { _goatty_ensure_completions }
             if (-not (_goatty_fzf_path)) {
                 [Microsoft.PowerShell.PSConsoleReadLine]::MenuComplete()
                 return
@@ -105,4 +110,4 @@ if ($global:_goatty_psreadline) {
 }
 
 $global:_goatty_state['fzf-tab'] = "ok`tCommandCompletion + fzf"
-Remove-Variable -Name _goatty_ft_previews, _goatty_ft_bat, _goatty_ft_eza -ErrorAction SilentlyContinue
+foreach ($_v in @('_goatty_ft_previews', '_goatty_ft_bat', '_goatty_ft_eza')) { $ExecutionContext.SessionState.PSVariable.Remove($_v) }

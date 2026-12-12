@@ -23,6 +23,8 @@ pub const INIT: &str = include_str!("../pwsh/init.ps1");
 pub const ENTRY: &str = include_str!("../pwsh/entry.ps1");
 pub const INTEGRATION: &str = include_str!("../pwsh/integration.ps1");
 pub const EXPAND: &str = include_str!("../pwsh/expand.ps1");
+pub const CORRECT: &str = include_str!("../pwsh/correct.ps1");
+pub const COMMANDS: &str = include_str!("../pwsh/commands.ps1");
 
 /// Whether the hook in the user's PowerShell `$PROFILE` (`entry.ps1`,
 /// `crate::everywhere`) should load goatty's managed PowerShell.
@@ -41,21 +43,54 @@ pub struct PowerShellConfig<'a> {
     pub plugins: &'a [Active],
 }
 
+/// True if a generated `.ps1` file contains at least one executable line
+/// (not just comments and blank lines). Used to skip dot-sourcing empty slot
+/// or alias files at startup.
+fn has_ps_code(text: &str) -> bool {
+    text.lines().any(|l| {
+        let t = l.trim();
+        !t.is_empty() && !t.starts_with('#')
+    })
+}
+
 /// Every file of the managed PowerShell configuration directory (`current/pwsh/`).
 pub fn render(cfg: &PowerShellConfig<'_>) -> Vec<GeneratedFile> {
+    let aliases = crate::aliases::render_powershell(cfg.settings);
+    let plugin_files = render_plugins(cfg);
+    let slot_has = |name: &str| plugin_files.iter().find(|f| f.name == name).is_some_and(|f| has_ps_code(&f.contents));
+    let flags = SlotFlags {
+        early: slot_has("plugins-early.ps1"),
+        le: slot_has("plugins-line-editor.ps1"),
+        pr: slot_has("plugins-prompt.ps1"),
+        pl: slot_has("plugins.ps1"),
+        last: slot_has("plugins-last.ps1"),
+        aliases: has_ps_code(&aliases),
+    };
     let mut files = vec![
-        GeneratedFile::new("settings.ps1", render_settings(cfg)),
+        GeneratedFile::new("settings.ps1", render_settings(cfg, flags)),
         GeneratedFile::new("init.ps1", INIT),
         GeneratedFile::new("entry.ps1", ENTRY),
         GeneratedFile::new("integration.ps1", INTEGRATION),
         GeneratedFile::new("expand.ps1", EXPAND),
+        GeneratedFile::new("correct.ps1", CORRECT),
+        GeneratedFile::new("commands.ps1", COMMANDS),
         GeneratedFile::new("expansions.ps1", crate::expansions::render_powershell(cfg.settings, cfg.plugins).0),
         GeneratedFile::new("starship.toml", crate::starship::render(cfg.settings)),
         GeneratedFile::new("starship-plain.toml", crate::starship::render(&plain_prompt(cfg.settings))),
-        GeneratedFile::new("aliases.ps1", crate::aliases::render_powershell(cfg.settings)),
+        GeneratedFile::new("aliases.ps1", aliases),
     ];
-    files.extend(render_plugins(cfg));
+    files.extend(plugin_files);
     files
+}
+
+#[derive(Clone, Copy, Default)]
+struct SlotFlags {
+    early: bool,
+    le: bool,
+    pr: bool,
+    pl: bool,
+    last: bool,
+    aliases: bool,
 }
 
 fn plain_prompt(settings: &HostSettings) -> HostSettings {
@@ -100,7 +135,7 @@ fn render_plugins(cfg: &PowerShellConfig<'_>) -> Vec<GeneratedFile> {
             continue;
         }
         let ctx = ps::Ctx {
-            dir: format!("(Join-Path $_goatty_dir {})", ps::quote(&format!("plugins/{id}"))),
+            dir: format!("[System.IO.Path]::Combine($_goatty_dir, {})", ps::quote(&format!("plugins/{id}"))),
             home: home.as_deref(),
             label: a.label.clone(),
             feature: a.feature(),
@@ -135,7 +170,7 @@ fn ps_bool(b: bool) -> &'static str {
     if b { "$true" } else { "$false" }
 }
 
-fn render_settings(cfg: &PowerShellConfig<'_>) -> String {
+fn render_settings(cfg: &PowerShellConfig<'_>, slots: SlotFlags) -> String {
     let d = cfg.dirs;
     let s = cfg.settings;
     let mut out = String::from(
@@ -210,6 +245,14 @@ fn render_settings(cfg: &PowerShellConfig<'_>) -> String {
         })
         .collect();
     out.push_str(&format!("$global:_goatty_pins = @{{ {} }}\n", pins.join("; ")));
+
+    // Skip dot-sourcing empty generated slot / alias files at startup.
+    flag(&mut out, "_goatty_has_early", slots.early);
+    flag(&mut out, "_goatty_has_le", slots.le);
+    flag(&mut out, "_goatty_has_pr", slots.pr);
+    flag(&mut out, "_goatty_has_pl", slots.pl);
+    flag(&mut out, "_goatty_has_last", slots.last);
+    flag(&mut out, "_goatty_has_aliases", slots.aliases);
     out
 }
 
@@ -227,12 +270,10 @@ mod tests {
         s.history.ignore_duplicates = false;
         s.history.share_between_sessions = true;
         s.shell.path = vec!["~/my bin".into(), "C:\\it's".into()];
-        let out = render_settings(&PowerShellConfig {
-            settings: &s,
-            dirs: &dirs,
-            daemon_exe: Some(Path::new("C:\\bin\\goattyd.exe")),
-            plugins: &[],
-        });
+        let out = render_settings(
+            &PowerShellConfig { settings: &s, dirs: &dirs, daemon_exe: Some(Path::new("C:\\bin\\goattyd.exe")), plugins: &[] },
+            SlotFlags::default(),
+        );
         assert!(out.contains("$global:_goatty_hook_active = $true"), "{out}");
         assert!(out.contains("$global:_goatty_user_profile = $true"), "{out}");
         assert!(out.contains("$global:_goatty_import_enabled = $true"), "{out}");
@@ -245,25 +286,26 @@ mod tests {
         assert!(out.contains("$global:_goatty_features = @('integration', 'expansions')"), "{out}");
 
         // Default leaves shared history and command correction off.
-        let default_out =
-            render_settings(&PowerShellConfig { settings: &HostSettings::default(), dirs: &dirs, daemon_exe: None, plugins: &[] });
+        let default_out = render_settings(
+            &PowerShellConfig { settings: &HostSettings::default(), dirs: &dirs, daemon_exe: None, plugins: &[] },
+            SlotFlags::default(),
+        );
         assert!(default_out.contains("$global:_goatty_hist_share = $false"), "{default_out}");
         assert!(default_out.contains("$global:_goatty_features = @('integration', 'expansions')"), "{default_out}");
 
         // Enabling shell.correct_commands adds 'correct' to _goatty_features (#482).
         s.shell.correct_commands = true;
-        let with_correct = render_settings(&PowerShellConfig {
-            settings: &s,
-            dirs: &dirs,
-            daemon_exe: Some(Path::new("C:\\bin\\goattyd.exe")),
-            plugins: &[],
-        });
+        let with_correct = render_settings(
+            &PowerShellConfig { settings: &s, dirs: &dirs, daemon_exe: Some(Path::new("C:\\bin\\goattyd.exe")), plugins: &[] },
+            SlotFlags::default(),
+        );
         assert!(with_correct.contains("$global:_goatty_features = @('integration', 'expansions', 'correct')"), "{with_correct}");
         assert!(default_out.contains("$global:_goatty_editor = ''"), "{default_out}");
 
         // shell.editor (#479).
         s.shell.editor = Some("notepad++ -multiInst".into());
-        let with_editor = render_settings(&PowerShellConfig { settings: &s, dirs: &dirs, daemon_exe: None, plugins: &[] });
+        let with_editor =
+            render_settings(&PowerShellConfig { settings: &s, dirs: &dirs, daemon_exe: None, plugins: &[] }, SlotFlags::default());
         assert!(with_editor.contains("$global:_goatty_editor = 'notepad++ -multiInst'"), "{with_editor}");
     }
 

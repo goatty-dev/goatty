@@ -55,6 +55,154 @@ pub(crate) struct DirectXRenderer {
     skip_draws: bool,
 }
 
+/// Thread-safe wrapper around `IDCompositionDevice`.
+///
+/// `IDCompositionDevice` is a free-threaded DirectComposition COM interface,
+/// and GPUI only initializes and uses it on the UI thread (while the parent
+/// `SharedDirectXState` is passed across threads via `DirectXDevices`).
+struct SendCompDevice(IDCompositionDevice);
+
+// SAFETY: `IDCompositionDevice` is free-threaded per DirectComposition docs
+// and is only accessed from the UI thread after being stored in `OnceLock`.
+unsafe impl Send for SendCompDevice {}
+// SAFETY: See `Send` impl above; `OnceLock` serializes initialization and
+// `IDCompositionDevice::clone` only calls atomic COM `AddRef`.
+unsafe impl Sync for SendCompDevice {}
+
+/// Immutable D3D11 shaders, blend/depth/rasterizer/sampler states, and shared
+/// DirectComposition device created once per `ID3D11Device` and reused across
+/// every window so warm reopens and new windows skip shader/state creation.
+pub(crate) struct SharedDirectXState {
+    shadow_vs: ID3D11VertexShader,
+    shadow_ps: ID3D11PixelShader,
+    quad_vs: ID3D11VertexShader,
+    quad_ps: ID3D11PixelShader,
+    opaque_quad_vs: ID3D11VertexShader,
+    opaque_quad_ps: ID3D11PixelShader,
+    path_tile_vs: ID3D11VertexShader,
+    path_tile_ps: ID3D11PixelShader,
+    underline_vs: ID3D11VertexShader,
+    underline_ps: ID3D11PixelShader,
+    mono_sprite_vs: ID3D11VertexShader,
+    mono_sprite_ps: ID3D11PixelShader,
+    subpixel_sprite_vs: ID3D11VertexShader,
+    subpixel_sprite_ps: ID3D11PixelShader,
+    poly_sprite_vs: ID3D11VertexShader,
+    poly_sprite_ps: ID3D11PixelShader,
+    alpha_blend: ID3D11BlendState,
+    subpixel_blend: ID3D11BlendState,
+    opaque_blend: ID3D11BlendState,
+    depth_read_only: ID3D11DepthStencilState,
+    depth_write: ID3D11DepthStencilState,
+    sampler: ID3D11SamplerState,
+    rasterizer_state: ID3D11RasterizerState,
+    comp_device: OnceLock<SendCompDevice>,
+}
+
+impl SharedDirectXState {
+    pub(crate) fn new(device: &ID3D11Device) -> Result<Self> {
+        let load = |module: ShaderModule| -> Result<(ID3D11VertexShader, ID3D11PixelShader)> {
+            let vs = {
+                let raw = RawShaderBytes::new(module, ShaderTarget::Vertex)?;
+                create_vertex_shader(device, raw.as_bytes())?
+            };
+            let ps = {
+                let raw = RawShaderBytes::new(module, ShaderTarget::Fragment)?;
+                create_fragment_shader(device, raw.as_bytes())?
+            };
+            Ok((vs, ps))
+        };
+        let (shadow_vs, shadow_ps) = load(ShaderModule::Shadow)?;
+        let (quad_vs, quad_ps) = load(ShaderModule::Quad)?;
+        let (opaque_quad_vs, opaque_quad_ps) = load(ShaderModule::OpaqueQuad)?;
+        let (path_tile_vs, path_tile_ps) = load(ShaderModule::PathTile)?;
+        let (underline_vs, underline_ps) = load(ShaderModule::Underline)?;
+        let (mono_sprite_vs, mono_sprite_ps) = load(ShaderModule::MonochromeSprite)?;
+        let (subpixel_sprite_vs, subpixel_sprite_ps) = load(ShaderModule::SubpixelSprite)?;
+        let (poly_sprite_vs, poly_sprite_ps) = load(ShaderModule::PolychromeSprite)?;
+
+        let alpha_blend = create_blend_state(device)?;
+        let subpixel_blend = create_blend_state_for_subpixel_rendering(device)?;
+        let opaque_blend = create_opaque_blend_state(device)?;
+        let depth_read_only = create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ZERO)?;
+        let depth_write = create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ALL)?;
+
+        let sampler = unsafe {
+            let desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_WRAP,
+                AddressV: D3D11_TEXTURE_ADDRESS_WRAP,
+                AddressW: D3D11_TEXTURE_ADDRESS_WRAP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
+                BorderColor: [0.0; 4],
+                MinLOD: 0.0,
+                MaxLOD: D3D11_FLOAT32_MAX,
+            };
+            let mut output = None;
+            device.CreateSamplerState(&desc, Some(&mut output))?;
+            output.context("Creating sampler state")?
+        };
+
+        let rasterizer_state = {
+            let desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                FrontCounterClockwise: false.into(),
+                DepthBias: 0,
+                DepthBiasClamp: 0.0,
+                SlopeScaledDepthBias: 0.0,
+                DepthClipEnable: true.into(),
+                ScissorEnable: false.into(),
+                MultisampleEnable: true.into(),
+                AntialiasedLineEnable: false.into(),
+            };
+            unsafe {
+                let mut state = None;
+                device.CreateRasterizerState(&desc, Some(&mut state))?;
+                state.context("Creating rasterizer state")?
+            }
+        };
+
+        Ok(Self {
+            shadow_vs,
+            shadow_ps,
+            quad_vs,
+            quad_ps,
+            opaque_quad_vs,
+            opaque_quad_ps,
+            path_tile_vs,
+            path_tile_ps,
+            underline_vs,
+            underline_ps,
+            mono_sprite_vs,
+            mono_sprite_ps,
+            subpixel_sprite_vs,
+            subpixel_sprite_ps,
+            poly_sprite_vs,
+            poly_sprite_ps,
+            alpha_blend,
+            subpixel_blend,
+            opaque_blend,
+            depth_read_only,
+            depth_write,
+            sampler,
+            rasterizer_state,
+            comp_device: OnceLock::new(),
+        })
+    }
+
+    fn comp_device(&self, dxgi_device: &IDXGIDevice) -> Result<IDCompositionDevice> {
+        if let Some(existing) = self.comp_device.get() {
+            return Ok(existing.0.clone());
+        }
+        let created = get_comp_device(dxgi_device)?;
+        let _ = self.comp_device.set(SendCompDevice(created.clone()));
+        Ok(created)
+    }
+}
+
 /// Direct3D objects
 #[derive(Clone)]
 pub(crate) struct DirectXRendererDevices {
@@ -65,6 +213,7 @@ pub(crate) struct DirectXRendererDevices {
     device_context1: Option<ID3D11DeviceContext1>,
     dxgi_device: Option<IDXGIDevice>,
     annotation: Option<ID3DUserDefinedAnnotation>,
+    shared: Arc<SharedDirectXState>,
 }
 
 struct DirectXResources {
@@ -129,6 +278,7 @@ impl DirectXRendererDevices {
             dxgi_factory,
             device,
             device_context,
+            shared,
         } = directx_devices;
         let dxgi_device = if disable_direct_composition {
             None
@@ -146,6 +296,7 @@ impl DirectXRendererDevices {
             device_context1,
             dxgi_device,
             annotation,
+            shared: shared.clone(),
         })
     }
 }
@@ -154,28 +305,33 @@ impl DirectXRenderer {
     pub(crate) fn new(
         hwnd: HWND,
         directx_devices: &DirectXDevices,
+        initial_size: (u32, u32),
         disable_direct_composition: bool,
     ) -> Result<Self> {
         if disable_direct_composition {
             log::info!("Direct Composition is disabled.");
         }
 
+        let width = initial_size.0.max(1);
+        let height = initial_size.1.max(1);
+
         let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
             .context("Creating DirectX devices")?;
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
 
-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
+        let resources = DirectXResources::new(&devices, width, height, hwnd, disable_direct_composition)
             .context("Creating DirectX resources")?;
-        let globals = DirectXGlobalElements::new(&devices.device)
+        let globals = DirectXGlobalElements::new(&devices.device, &devices.shared)
             .context("Creating DirectX global elements")?;
-        let pipelines = DirectXRenderPipelines::new(&devices.device)
+        let pipelines = DirectXRenderPipelines::new(&devices.device, &devices.shared)
             .context("Creating DirectX render pipelines")?;
 
         let direct_composition = if disable_direct_composition {
             None
         } else {
-            let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
-                .context("Creating DirectComposition")?;
+            let composition =
+                DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), &devices.shared, hwnd)
+                    .context("Creating DirectComposition")?;
             composition
                 .set_swap_chain(&resources.swap_chain)
                 .context("Setting swap chain for DirectComposition")?;
@@ -191,8 +347,8 @@ impl DirectXRenderer {
             pipelines,
             direct_composition,
             font_info: Self::get_font_info(),
-            width: 1,
-            height: 1,
+            width,
+            height,
             skip_draws: false,
         })
     }
@@ -315,16 +471,16 @@ impl DirectXRenderer {
             disable_direct_composition,
         )
         .context("Creating DirectX resources")?;
-        let globals = DirectXGlobalElements::new(&devices.device)
+        let globals = DirectXGlobalElements::new(&devices.device, &devices.shared)
             .context("Creating DirectXGlobalElements")?;
-        let pipelines = DirectXRenderPipelines::new(&devices.device)
+        let pipelines = DirectXRenderPipelines::new(&devices.device, &devices.shared)
             .context("Creating DirectXRenderPipelines")?;
 
         let direct_composition = if disable_direct_composition {
             None
         } else {
             let composition =
-                DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
+                DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), &devices.shared, self.hwnd)?;
             composition.set_swap_chain(&resources.swap_chain)?;
             Some(composition)
         };
@@ -925,7 +1081,7 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &swap_chain, width, height)?;
-        set_rasterizer_state(&devices.device, &devices.device_context)?;
+        unsafe { devices.device_context.RSSetState(&devices.shared.rasterizer_state) };
 
         Ok(Self {
             swap_chain,
@@ -961,59 +1117,73 @@ impl DirectXResources {
 }
 
 impl DirectXRenderPipelines {
-    pub fn new(device: &ID3D11Device) -> Result<Self> {
-        let shadow_pipeline = PipelineState::new(
+    pub fn new(device: &ID3D11Device, shared: &SharedDirectXState) -> Result<Self> {
+        let shadow_pipeline = PipelineState::from_shared(
             device,
             "shadow_pipeline",
-            ShaderModule::Shadow,
+            shared.shadow_vs.clone(),
+            shared.shadow_ps.clone(),
             4,
-            create_blend_state(device)?,
+            shared.alpha_blend.clone(),
+            shared.depth_read_only.clone(),
         )?;
-        let quad_pipeline = PipelineState::new(
+        let quad_pipeline = PipelineState::from_shared(
             device,
             "quad_pipeline",
-            ShaderModule::Quad,
+            shared.quad_vs.clone(),
+            shared.quad_ps.clone(),
             64,
-            create_blend_state(device)?,
+            shared.alpha_blend.clone(),
+            shared.depth_read_only.clone(),
         )?;
-        let path_tile_pipeline = PipelineState::new(
+        let path_tile_pipeline = PipelineState::from_shared(
             device,
             "path_tile_pipeline",
-            ShaderModule::PathTile,
+            shared.path_tile_vs.clone(),
+            shared.path_tile_ps.clone(),
             64,
-            create_blend_state(device)?,
+            shared.alpha_blend.clone(),
+            shared.depth_read_only.clone(),
         )?;
         let path_curves = StructuredBuffer::new(device, "path_curves", 256)?;
         let path_paints = StructuredBuffer::new(device, "path_paints", 64)?;
-        let underline_pipeline = PipelineState::new(
+        let underline_pipeline = PipelineState::from_shared(
             device,
             "underline_pipeline",
-            ShaderModule::Underline,
+            shared.underline_vs.clone(),
+            shared.underline_ps.clone(),
             4,
-            create_blend_state(device)?,
+            shared.alpha_blend.clone(),
+            shared.depth_read_only.clone(),
         )?;
-        let mono_sprites = PipelineState::new(
+        let mono_sprites = PipelineState::from_shared(
             device,
             "monochrome_sprite_pipeline",
-            ShaderModule::MonochromeSprite,
+            shared.mono_sprite_vs.clone(),
+            shared.mono_sprite_ps.clone(),
             512,
-            create_blend_state(device)?,
+            shared.alpha_blend.clone(),
+            shared.depth_read_only.clone(),
         )?;
-        let subpixel_sprites = PipelineState::new(
+        let subpixel_sprites = PipelineState::from_shared(
             device,
             "subpixel_sprite_pipeline",
-            ShaderModule::SubpixelSprite,
+            shared.subpixel_sprite_vs.clone(),
+            shared.subpixel_sprite_ps.clone(),
             512,
-            create_blend_state_for_subpixel_rendering(device)?,
+            shared.subpixel_blend.clone(),
+            shared.depth_read_only.clone(),
         )?;
-        let poly_sprites = PipelineState::new(
+        let poly_sprites = PipelineState::from_shared(
             device,
             "polychrome_sprite_pipeline",
-            ShaderModule::PolychromeSprite,
+            shared.poly_sprite_vs.clone(),
+            shared.poly_sprite_ps.clone(),
             16,
-            create_blend_state(device)?,
+            shared.alpha_blend.clone(),
+            shared.depth_read_only.clone(),
         )?;
-        let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
+        let opaque_quad_pipeline = OpaqueQuadPipeline::from_shared(shared);
 
         Ok(Self {
             shadow_pipeline,
@@ -1031,8 +1201,12 @@ impl DirectXRenderPipelines {
 }
 
 impl DirectComposition {
-    pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
-        let comp_device = get_comp_device(dxgi_device)?;
+    pub fn new(
+        dxgi_device: &IDXGIDevice,
+        shared: &SharedDirectXState,
+        hwnd: HWND,
+    ) -> Result<Self> {
+        let comp_device = shared.comp_device(dxgi_device)?;
         let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
@@ -1054,32 +1228,14 @@ impl DirectComposition {
 }
 
 impl DirectXGlobalElements {
-    pub fn new(device: &ID3D11Device) -> Result<Self> {
+    pub fn new(device: &ID3D11Device, shared: &SharedDirectXState) -> Result<Self> {
         let global_params_buffer = create_constant_buffer::<GlobalParams>(device)?;
         let batch_params_buffer = create_constant_buffer::<BatchParams>(device)?;
-
-        let sampler = unsafe {
-            let desc = D3D11_SAMPLER_DESC {
-                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-                AddressU: D3D11_TEXTURE_ADDRESS_WRAP,
-                AddressV: D3D11_TEXTURE_ADDRESS_WRAP,
-                AddressW: D3D11_TEXTURE_ADDRESS_WRAP,
-                MipLODBias: 0.0,
-                MaxAnisotropy: 1,
-                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
-                BorderColor: [0.0; 4],
-                MinLOD: 0.0,
-                MaxLOD: D3D11_FLOAT32_MAX,
-            };
-            let mut output = None;
-            device.CreateSamplerState(&desc, Some(&mut output))?;
-            output
-        };
 
         Ok(Self {
             global_params_buffer,
             batch_params_buffer,
-            sampler,
+            sampler: Some(shared.sampler.clone()),
         })
     }
 }
@@ -1171,28 +1327,21 @@ struct PipelineState<T> {
 }
 
 impl<T> PipelineState<T> {
-    fn new(
+    fn from_shared(
         device: &ID3D11Device,
         label: &'static str,
-        shader_module: ShaderModule,
+        vertex: ID3D11VertexShader,
+        fragment: ID3D11PixelShader,
         buffer_size: usize,
         blend_state: ID3D11BlendState,
+        depth_stencil_state: ID3D11DepthStencilState,
     ) -> Result<Self> {
-        let vertex = {
-            let raw_shader = RawShaderBytes::new(shader_module, ShaderTarget::Vertex)?;
-            create_vertex_shader(device, raw_shader.as_bytes())?
-        };
-        let fragment = {
-            let raw_shader = RawShaderBytes::new(shader_module, ShaderTarget::Fragment)?;
-            create_fragment_shader(device, raw_shader.as_bytes())?
-        };
-
         Ok(PipelineState {
             vertex,
             fragment,
             instances: StructuredBuffer::new(device, label, buffer_size)?,
             blend_state,
-            depth_stencil_state: create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ZERO)?,
+            depth_stencil_state,
         })
     }
 
@@ -1278,21 +1427,13 @@ struct OpaqueQuadPipeline {
 }
 
 impl OpaqueQuadPipeline {
-    fn new(device: &ID3D11Device) -> Result<Self> {
-        let vertex = {
-            let raw_shader = RawShaderBytes::new(ShaderModule::OpaqueQuad, ShaderTarget::Vertex)?;
-            create_vertex_shader(device, raw_shader.as_bytes())?
-        };
-        let fragment = {
-            let raw_shader = RawShaderBytes::new(ShaderModule::OpaqueQuad, ShaderTarget::Fragment)?;
-            create_fragment_shader(device, raw_shader.as_bytes())?
-        };
-        Ok(OpaqueQuadPipeline {
-            vertex,
-            fragment,
-            blend_state: create_opaque_blend_state(device)?,
-            depth_stencil_state: create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ALL)?,
-        })
+    fn from_shared(shared: &SharedDirectXState) -> Self {
+        OpaqueQuadPipeline {
+            vertex: shared.opaque_quad_vs.clone(),
+            fragment: shared.opaque_quad_ps.clone(),
+            blend_state: shared.opaque_blend.clone(),
+            depth_stencil_state: shared.depth_write.clone(),
+        }
     }
 
     /// Draws every quad, last first. The vertex shader drops all but opaque
@@ -1477,29 +1618,6 @@ fn create_depth_stencil_texture_and_view(
     let mut view = None;
     unsafe { device.CreateDepthStencilView(&texture, None, Some(&mut view))? };
     Ok((texture, view))
-}
-
-#[inline]
-fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Result<()> {
-    let desc = D3D11_RASTERIZER_DESC {
-        FillMode: D3D11_FILL_SOLID,
-        CullMode: D3D11_CULL_NONE,
-        FrontCounterClockwise: false.into(),
-        DepthBias: 0,
-        DepthBiasClamp: 0.0,
-        SlopeScaledDepthBias: 0.0,
-        DepthClipEnable: true.into(),
-        ScissorEnable: false.into(),
-        MultisampleEnable: true.into(),
-        AntialiasedLineEnable: false.into(),
-    };
-    let rasterizer_state = unsafe {
-        let mut state = None;
-        device.CreateRasterizerState(&desc, Some(&mut state))?;
-        state.unwrap()
-    };
-    unsafe { device_context.RSSetState(&rasterizer_state) };
-    Ok(())
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc

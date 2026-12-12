@@ -17,10 +17,11 @@ if ($_goatty_psrl -and ($_goatty_psrl.Version -ge [Version]'2.2.0')) {
             $global:_goatty_state['autosuggestions'] = "ok`tPSReadLine $($_goatty_psrl.Version) (predictions unavailable)"
         }
     }
-    Remove-Variable -Name _goatty_pred_src, _goatty_esc -ErrorAction SilentlyContinue
+    $ExecutionContext.SessionState.PSVariable.Remove('_goatty_pred_src')
+    $ExecutionContext.SessionState.PSVariable.Remove('_goatty_esc')
 } elseif ($_goatty_psrl) {
     $global:_goatty_state['autosuggestions'] = "ok`tneeds PSReadLine 2.2+ (found $($_goatty_psrl.Version); install PowerShell 7)"
 } else {
     $global:_goatty_state['autosuggestions'] = 'missing'
 }
-Remove-Variable -Name _goatty_psrl -ErrorAction SilentlyContinue
+$ExecutionContext.SessionState.PSVariable.Remove('_goatty_psrl')

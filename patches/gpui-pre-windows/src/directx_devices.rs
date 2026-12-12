@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, OnceLock};
+
 use anyhow::{Context, Result};
 use gpui_util::ResultExt;
 use itertools::Itertools;
@@ -21,6 +23,8 @@ use windows::Win32::{
 };
 use windows::core::Interface;
 
+use crate::SharedDirectXState;
+
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     (0..5)
         .map(|i| {
@@ -41,9 +45,49 @@ pub(crate) struct DirectXDevices {
     pub(crate) dxgi_factory: IDXGIFactory6,
     pub(crate) device: ID3D11Device,
     pub(crate) device_context: ID3D11DeviceContext,
+    pub(crate) shared: Arc<SharedDirectXState>,
+}
+
+static PREWARM_SLOT: OnceLock<Mutex<Option<std::thread::JoinHandle<Result<DirectXDevices>>>>> =
+    OnceLock::new();
+
+/// Start initializing Direct3D 11, DXGI, and shared immutable pipeline shaders
+/// on a background thread before `WindowsPlatform` opens its first window,
+/// overlapping GPU driver initialization with settings, fonts, and daemon
+/// preconnection.
+pub fn start_prewarm() {
+    let slot = PREWARM_SLOT.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_some() {
+        return;
+    }
+    if let Ok(handle) = std::thread::Builder::new()
+        .name("directx-prewarm".to_owned())
+        .spawn(DirectXDevices::new)
+    {
+        *guard = Some(handle);
+    }
 }
 
 impl DirectXDevices {
+    pub(crate) fn take_or_new() -> Result<Self> {
+        if let Some(slot) = PREWARM_SLOT.get() {
+            let handle = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(handle) = handle {
+                match handle.join() {
+                    Ok(Ok(devices)) => return Ok(devices),
+                    Ok(Err(err)) => {
+                        log::warn!("DirectX background prewarm failed; retrying synchronously: {err:#}");
+                    }
+                    Err(_) => {
+                        log::warn!("DirectX background prewarm thread panicked; retrying synchronously");
+                    }
+                }
+            }
+        }
+        Self::new()
+    }
+
     pub(crate) fn new() -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
@@ -63,11 +107,16 @@ impl DirectXDevices {
             _ => unreachable!(),
         }
 
+        let shared = Arc::new(
+            SharedDirectXState::new(&device).context("Creating shared DirectX shader state")?,
+        );
+
         Ok(Self {
             adapter,
             dxgi_factory,
             device,
             device_context,
+            shared,
         })
     }
 }

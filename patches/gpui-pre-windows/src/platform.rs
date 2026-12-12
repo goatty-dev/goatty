@@ -410,7 +410,7 @@ impl WindowsPlatform {
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
     fn attach_gpu(&self) -> Result<()> {
-        let devices = DirectXDevices::new().context("Creating DirectX devices")?;
+        let devices = DirectXDevices::take_or_new().context("Creating DirectX devices")?;
         *self.inner.state.directx_devices.borrow_mut() = Some(devices);
         self.begin_vsync_thread();
         Ok(())
@@ -691,7 +691,16 @@ impl Platform for WindowsPlatform {
             .detach();
     }
 
-    fn activate(&self, _ignoring_other_apps: bool) {}
+    fn activate(&self, _ignoring_other_apps: bool) {
+        if let Some(hwnd) = self.raw_window_handles.read().last().map(|w| w.as_raw()) {
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
+                }
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
 
     fn hide(&self) {}
 

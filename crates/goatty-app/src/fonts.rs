@@ -33,11 +33,9 @@ const UI_FACES: &[&[u8]] = &[
 /// Nerd Font over the bundled one).
 pub fn register(cx: &App) -> Vec<String> {
     let system = cx.text_system().all_font_names();
-    if let Err(e) = cx.text_system().add_fonts(FACES.iter().map(|f| Cow::Borrowed(*f)).collect()) {
-        log::error!("couldn't load the bundled {}: {e:#}", FontSettings::BUNDLED);
-    }
-    if let Err(e) = cx.text_system().add_fonts(UI_FACES.iter().map(|f| Cow::Borrowed(*f)).collect()) {
-        log::error!("couldn't load the bundled {}: {e:#}", FontSettings::BUNDLED_UI);
+    let bundled: Vec<Cow<'static, [u8]>> = FACES.iter().chain(UI_FACES.iter()).map(|f| Cow::Borrowed(*f)).collect();
+    if let Err(e) = cx.text_system().add_fonts(bundled) {
+        log::error!("couldn't load the bundled fonts ({}, {}): {e:#}", FontSettings::BUNDLED, FontSettings::BUNDLED_UI);
     }
     system
 }

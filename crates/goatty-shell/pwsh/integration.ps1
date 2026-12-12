@@ -14,7 +14,7 @@ function global:_goatty_report_cwd {
     $p = $loc.ProviderPath.Replace('\', '/')
     if (-not $p.StartsWith('/')) { $p = "/$p" }
     # Percent-encode bytes outside the URL-safe path set.
-    $sb = New-Object System.Text.StringBuilder
+    $sb = [System.Text.StringBuilder]::new()
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($p)
     foreach ($b in $bytes) {
         $ch = [char]$b
@@ -32,7 +32,7 @@ function global:_goatty_report_cwd {
 
 function global:_goatty_check_reload {
     $sentinel = $global:_goatty_reload_sentinel
-    if ([string]::IsNullOrEmpty($sentinel) -or -not (Test-Path -LiteralPath $sentinel)) { return }
+    if ([string]::IsNullOrEmpty($sentinel) -or -not [System.IO.File]::Exists($sentinel)) { return }
     try {
         $val = [System.IO.File]::ReadAllText($sentinel).Trim()
         if ($val -ne $global:_goatty_reload_seen) {
@@ -110,7 +110,7 @@ function global:prompt {
 $global:_goatty_zle_bound = $false
 if ($global:_goatty_inside -and $global:_goatty_psreadline) {
     function global:_goatty_percent_encode([string]$text) {
-        $sb = New-Object System.Text.StringBuilder
+        $sb = [System.Text.StringBuilder]::new()
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
         foreach ($b in $bytes) {
             $ch = [char]$b
@@ -152,7 +152,7 @@ if ($global:_goatty_inside -and $global:_goatty_psreadline) {
             [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
             $editor = if (-not [string]::IsNullOrEmpty($env:VISUAL)) { $env:VISUAL } elseif (-not [string]::IsNullOrEmpty($env:EDITOR)) { $env:EDITOR } else { 'notepad.exe' }
             $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "goatty-edit-$PID.ps1")
-            $utf8 = New-Object System.Text.UTF8Encoding($false)
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
             [System.IO.File]::WriteAllText($tmp, [string]$line, $utf8)
             $esc = [char]27; $bel = [char]7
             [Console]::Write("$esc]7337;zle=0$bel")

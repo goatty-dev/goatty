@@ -8,20 +8,20 @@
 
 # Force UTF-8 console I/O so Nerd Font symbols, Starship, and fzf work cleanly even on PS 5.1.
 try {
-    $_goatty_utf8 = New-Object System.Text.UTF8Encoding($false)
-    [Console]::InputEncoding = $_goatty_utf8
-    [Console]::OutputEncoding = $_goatty_utf8
-    $OutputEncoding = $_goatty_utf8
+    $_goatty_utf8 = [System.Text.UTF8Encoding]::new($false)
+    if ([Console]::InputEncoding.CodePage -ne 65001) { [Console]::InputEncoding = $_goatty_utf8 }
+    if ([Console]::OutputEncoding.CodePage -ne 65001) { [Console]::OutputEncoding = $_goatty_utf8 }
+    if ($null -eq $OutputEncoding -or $OutputEncoding.CodePage -ne 65001) { $OutputEncoding = $_goatty_utf8 }
 } catch {}
 
 # Track PATH at each startup stage for Settings -> PATH (`path_report.rs`).
-$global:_goatty_path_marks = New-Object System.Collections.Generic.List[string]
+$global:_goatty_path_marks = [System.Collections.Generic.List[string]]::new()
 $global:_goatty_path_marks.Add("inherited`t$env:PATH")
 
 # Load generated settings and paths.
-$_goatty_here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$_goatty_settings_file = Join-Path $_goatty_here 'settings.ps1'
-if (-not (Test-Path -LiteralPath $_goatty_settings_file)) {
+$_goatty_here = [System.IO.Path]::GetDirectoryName($MyInvocation.MyCommand.Path)
+$_goatty_settings_file = [System.IO.Path]::Combine($_goatty_here, 'settings.ps1')
+if (-not [System.IO.File]::Exists($_goatty_settings_file)) {
     return
 }
 . $_goatty_settings_file
@@ -36,6 +36,9 @@ $global:_goatty_psreadline = $false
 # Suffix aliases (#480): extension (no dot) -> script block, filled by plugins.ps1 and
 # aliases.ps1; the CommandNotFoundAction below runs it for a bare file name that exists.
 $global:_goatty_suffix = @{}
+$global:_goatty_aliases = $null
+$global:_goatty_which_path = $null
+$global:_goatty_which_map = $null
 
 function global:_goatty_ok([string]$name, [string]$detail) {
     $global:_goatty_state[$name] = "ok`t$detail"
@@ -45,54 +48,124 @@ function global:_goatty_on([string]$name) {
     return ($global:_goatty_features -contains $name)
 }
 
-# Quote one argument for a Windows command line (CommandLineToArgvW rules).
-function global:_goatty_win_arg([string]$s) {
-    if ($s.Length -gt 0 -and $s -notmatch '[\s"]') { return $s }
-    $s = [regex]::Replace($s, '(\\*)"', '$1$1\"')
-    $s = [regex]::Replace($s, '(\\+)$', '$1$1')
-    return '"' + $s + '"'
+# Fast cached executable lookup on PATH (O(1) when pre-resolved by goatty's
+# Rust launcher via GOATTY_RESOLVED_CMDS, or after first probe per PATH).
+# Pure .NET: never calls Get-Command, so missing tools never scan PSModulePath
+# or auto-import Microsoft.PowerShell.Utility/Management.
+$global:_goatty_which_dirs = $null
+$global:_goatty_which_exts = $null
+function global:_goatty_which([string]$name) {
+    if ([string]::IsNullOrEmpty($name)) { return $null }
+    if ($name.IndexOfAny([char[]]@('\', '/')) -ge 0) {
+        if ([System.IO.File]::Exists($name)) { return $name }
+        return $null
+    }
+    $curPath = [string]$env:PATH
+    if ($null -eq $global:_goatty_which_map -or ($global:_goatty_which_path -cne $curPath)) {
+        $global:_goatty_which_map = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $global:_goatty_which_path = $curPath
+        $global:_goatty_which_dirs = $null
+    }
+    $cached = $null
+    if ($global:_goatty_which_map.TryGetValue($name, [ref]$cached)) {
+        if ($cached.Length -gt 0) { return $cached }
+        return $null
+    }
+    if ($null -eq $global:_goatty_which_dirs) {
+        $dirs = [System.Collections.Generic.List[string]]::new()
+        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        if (-not [string]::IsNullOrEmpty($curPath)) {
+            foreach ($raw in $curPath.Split(';')) {
+                $d = $raw.Trim().Trim('"').TrimEnd('\', '/')
+                if ($d.Length -gt 0 -and $seen.Add($d) -and [System.IO.Directory]::Exists($d)) {
+                    $dirs.Add($d)
+                }
+            }
+        }
+        $global:_goatty_which_dirs = $dirs.ToArray()
+        $rawExt = if ([string]::IsNullOrEmpty($env:PATHEXT)) { '.COM;.EXE;.BAT;.CMD' } else { $env:PATHEXT }
+        $exts = [System.Collections.Generic.List[string]]::new()
+        foreach ($e in $rawExt.Split(';')) {
+            $t = $e.Trim()
+            if ($t.Length -gt 0) { $exts.Add($t) }
+        }
+        $global:_goatty_which_exts = $exts.ToArray()
+    }
+    $hasExt = [System.IO.Path]::HasExtension($name)
+    $src = ''
+    foreach ($d in $global:_goatty_which_dirs) {
+        if ($hasExt) {
+            $cand = "$d\$name"
+            if ([System.IO.File]::Exists($cand)) { $src = $cand; break }
+        }
+        foreach ($e in $global:_goatty_which_exts) {
+            $cand = "$d\$name$e"
+            if ([System.IO.File]::Exists($cand)) { $src = $cand; break }
+        }
+        if ($src.Length -gt 0) { break }
+    }
+    $global:_goatty_which_map[$name] = $src
+    if ($src.Length -gt 0) { return $src }
+    return $null
 }
 
-# fzf's path, looked up once (and again while it's missing).
-$global:_goatty_fzf_exe = $null
-function global:_goatty_fzf_path {
-    if (-not $global:_goatty_fzf_exe) {
-        $c = Get-Command -Name 'fzf' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($c -and $c.Source) { $global:_goatty_fzf_exe = $c.Source }
+function global:_goatty_ensure_aliases {
+    if ($null -eq $global:_goatty_aliases) {
+        $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        try {
+            foreach ($a in $ExecutionContext.SessionState.InvokeProvider.ChildItem.Get('Alias:', $false)) {
+                [void]$set.Add($a.Name)
+            }
+        } catch {}
+        $global:_goatty_aliases = $set
     }
-    return $global:_goatty_fzf_exe
 }
 
-# Run fzf from a PSReadLine key handler and return the lines it prints.
-# Handlers run through ScriptBlock.Invoke, where `& fzf` gets a redirected
-# stderr; fzf on Windows then can't draw inline (--height) and takes the
-# whole screen, hiding the command line. Starting it as a process pipes only
-# stdin and stdout and leaves stderr on the console. Without -InputLines fzf
-# lists files itself (--walker).
-function global:_goatty_fzf_invoke {
-    param([string[]]$Arguments, [string[]]$InputLines)
-    $exe = _goatty_fzf_path
-    if (-not $exe) { return @() }
-    $utf8 = New-Object System.Text.UTF8Encoding $false
-    $psi = New-Object System.Diagnostics.ProcessStartInfo $exe
-    $psi.Arguments = (@($Arguments | ForEach-Object { _goatty_win_arg $_ }) -join ' ')
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.RedirectStandardInput = ($null -ne $InputLines)
-    $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
-    $p = [System.Diagnostics.Process]::Start($psi)
-    if ($null -ne $InputLines) {
-        $bytes = $utf8.GetBytes(($InputLines -join "`n") + "`n")
-        # fzf may exit (Esc) before it has read everything.
-        try { $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length) } catch {}
-        try { $p.StandardInput.Close() } catch {}
+# Fast command existence/source check for plugins and `icat`/`goattyd`: checks
+# existing aliases, loaded functions, and loaded cmdlets first (matching
+# PowerShell's command precedence in O(1)), then PATH executables via
+# `_goatty_which` (never triggers PSModulePath auto-discovery or Utility/Management).
+function global:_goatty_cmd_src([string]$name) {
+    if ([string]::IsNullOrEmpty($name)) { return $null }
+    _goatty_ensure_aliases
+    if ($global:_goatty_aliases.Contains($name)) { return $name }
+    if ($ExecutionContext.SessionState.InvokeProvider.Item.Exists("Function:$name")) { return $name }
+    foreach ($m in (Get-Module)) {
+        if ($m.ExportedCmdlets.ContainsKey($name)) { return $m.Name }
     }
-    $out = $p.StandardOutput.ReadToEnd()
-    $p.WaitForExit()
-    $p.Dispose()
-    return @($out -split "`r?`n" | Where-Object { $_ -ne '' })
+    return (_goatty_which $name)
 }
+
+# Remove a built-in PowerShell alias safely if it exists (#389), skipping
+# non-existent names in O(1) via the startup alias snapshot.
+function global:_goatty_rm_alias([string]$name) {
+    if ([string]::IsNullOrEmpty($name)) { return }
+    _goatty_ensure_aliases
+    if ($global:_goatty_aliases.Contains($name)) {
+        $p = "Alias:$name"
+        try {
+            $items = $ExecutionContext.SessionState.InvokeProvider.Item.Get($p)
+            if ($items.Count -gt 0 -and $items[0] -is [System.Management.Automation.AliasInfo]) {
+                $ExecutionContext.SessionState.InvokeProvider.Item.Remove($p, $false)
+            }
+        } catch {}
+        [void]$global:_goatty_aliases.Remove($name)
+    }
+}
+
+# On-demand commands and fzf process helpers live in commands.ps1 so shell
+# startup doesn't parse diagnostic/setup/fzf-invoke code on every new tab.
+$global:_goatty_commands_loaded = $false
+function global:_goatty_load_commands {
+    if (-not $global:_goatty_commands_loaded) {
+        $global:_goatty_commands_loaded = $true
+        $_gc = [System.IO.Path]::Combine($global:_goatty_dir, 'commands.ps1')
+        if ([System.IO.File]::Exists($_gc)) { . $_gc }
+    }
+}
+function global:_goatty_win_arg([string]$s) { _goatty_load_commands; _goatty_win_arg $s }
+function global:_goatty_fzf_path { _goatty_load_commands; _goatty_fzf_path }
+function global:_goatty_fzf_invoke { param([string[]]$Arguments, [string[]]$InputLines) _goatty_load_commands; _goatty_fzf_invoke -Arguments $Arguments -InputLines $InputLines }
 
 # Cache a tool's PowerShell init output under $_goatty_cache\init\<name>-<hash>.ps1,
 # keyed on PowerShell version, resolved executable path/size/mtime, extra key, and args.
@@ -102,22 +175,22 @@ function global:_goatty_cached_init {
         [string]$Name,
         [string]$Extra,
         [string]$Command,
-        [string[]]$Arguments
+        [string[]]$Arguments,
+        [scriptblock]$Transform
     )
     if ([string]::IsNullOrEmpty($Name) -or $Name.IndexOfAny([char[]]@('/', '\')) -ge 0 -or $Name.StartsWith('.')) {
         return $null
     }
-    $cmdInfo = Get-Command -Name $Command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $cmdInfo -or -not $cmdInfo.Source) {
+    $bin = _goatty_which $Command
+    if (-not $bin) {
         return $null
     }
-    $bin = $cmdInfo.Source
-    $fi = Get-Item -LiteralPath $bin -ErrorAction SilentlyContinue
-    if (-not $fi) {
+    $fi = [System.IO.FileInfo]::new($bin)
+    if (-not $fi.Exists) {
         return $null
     }
     $psVer = $PSVersionTable.PSVersion.ToString()
-    $key = "# goatty-cache-key: v2|$psVer|$bin|$($fi.Length):$($fi.LastWriteTimeUtc.Ticks)|$Extra|$($Arguments -join ' ')"
+    $key = "# goatty-cache-key: v4|$psVer|$bin|$($fi.Length):$($fi.LastWriteTimeUtc.Ticks)|$Extra|$($Arguments -join ' ')"
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($key))
@@ -125,24 +198,28 @@ function global:_goatty_cached_init {
         $sha.Dispose()
     }
     $tag = ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant()).Substring(0, 16)
-    $cacheDir = Join-Path $_goatty_cache 'init'
-    $cacheFile = Join-Path $cacheDir "$Name-$tag.ps1"
+    $cacheDir = [System.IO.Path]::Combine($_goatty_cache, 'init')
+    $cacheFile = [System.IO.Path]::Combine($cacheDir, "$Name-$tag.ps1")
 
-    if (Test-Path -LiteralPath $cacheFile) {
+    if ([System.IO.File]::Exists($cacheFile)) {
         try {
             $fs = [System.IO.File]::OpenRead($cacheFile)
             try {
-                $bom = New-Object byte[] 3
+                $bom = [byte[]]::new(3)
                 $nRead = $fs.Read($bom, 0, 3)
-                $hasBom = ($nRead -eq 3 -and $bom[0] -eq 0xEF -and $bom[1] -eq 0xBB -and $bom[2] -eq 0xBF)
+                if ($nRead -eq 3 -and $bom[0] -eq 0xEF -and $bom[1] -eq 0xBB -and $bom[2] -eq 0xBF) {
+                    $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $false, 1024, $true)
+                    try {
+                        $firstLine = $sr.ReadLine()
+                        if ($firstLine -eq $key) {
+                            return $cacheFile
+                        }
+                    } finally {
+                        $sr.Dispose()
+                    }
+                }
             } finally {
                 $fs.Dispose()
-            }
-            if ($hasBom) {
-                $firstLine = [System.IO.File]::ReadLines($cacheFile) | Select-Object -First 1
-                if ($firstLine -eq $key) {
-                    return $cacheFile
-                }
             }
         } catch {}
     }
@@ -156,22 +233,36 @@ function global:_goatty_cached_init {
         if ([string]::IsNullOrWhiteSpace($code)) {
             return $null
         }
+        if ($null -ne $Transform) {
+            $transformed = & $Transform $code $bin
+            if (-not [string]::IsNullOrWhiteSpace($transformed)) {
+                $code = $transformed
+            }
+        }
     } catch {
         return $null
     }
 
     try {
-        if (-not (Test-Path -LiteralPath $cacheDir)) {
-            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+        if (-not [System.IO.Directory]::Exists($cacheDir)) {
+            [void][System.IO.Directory]::CreateDirectory($cacheDir)
         }
-        $tmpFile = Join-Path $cacheDir ".tmp-$Name-$tag-$PID.ps1"
-        $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+        $tmpFile = [System.IO.Path]::Combine($cacheDir, ".tmp-$Name-$tag-$PID.ps1")
+        $utf8Bom = [System.Text.UTF8Encoding]::new($true)
         [System.IO.File]::WriteAllText($tmpFile, "$key`n$code`n", $utf8Bom)
-        Move-Item -LiteralPath $tmpFile -Destination $cacheFile -Force
+        if ([System.IO.File]::Exists($cacheFile)) {
+            [System.IO.File]::Delete($cacheFile)
+        }
+        [System.IO.File]::Move($tmpFile, $cacheFile)
         # Prune stale cache entries for the same tool name.
-        Get-ChildItem -LiteralPath $cacheDir -Filter "$Name-*.ps1" -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_.FullName -ne $cacheFile -and ((Get-Date) - $_.LastWriteTime).TotalSeconds -gt 60) {
-                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        $cutoff = [System.DateTime]::UtcNow.AddSeconds(-60)
+        foreach ($old in [System.IO.Directory]::EnumerateFiles($cacheDir, "$Name-*.ps1")) {
+            if ($old -ine $cacheFile) {
+                try {
+                    if ([System.IO.File]::GetLastWriteTimeUtc($old) -lt $cutoff) {
+                        [System.IO.File]::Delete($old)
+                    }
+                } catch {}
             }
         }
         return $cacheFile
@@ -189,32 +280,30 @@ function global:_goatty_append_path([string]$dir) {
     if ($dir -eq '~') {
         $dir = $HOME
     } elseif ($dir.StartsWith('~/') -or $dir.StartsWith('~\')) {
-        $dir = Join-Path $HOME $dir.Substring(2)
+        $dir = [System.IO.Path]::Combine($HOME, $dir.Substring(2))
     }
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return }
+    if (-not [System.IO.Directory]::Exists($dir)) { return }
     $norm = $dir.TrimEnd('\', '/')
-    $parts = @()
-    if ($env:PATH) { $parts = $env:PATH.Split(';') }
-    foreach ($p in $parts) {
-        if ($p.TrimEnd('\', '/') -ieq $norm) { return }
-    }
-    if ([string]::IsNullOrEmpty($env:PATH)) {
-        $env:PATH = $dir
-    } else {
+    if ($env:PATH) {
+        foreach ($p in $env:PATH.Split(';')) {
+            if ($p.TrimEnd('\', '/') -ieq $norm) { return }
+        }
         $env:PATH = "$env:PATH;$dir"
+    } else {
+        $env:PATH = $dir
     }
 }
 
 # --- Imported environment & PATH (shell.import) -----------------------------
 if ($_goatty_import_enabled) {
-    if (-not [string]::IsNullOrEmpty($_goatty_import_file) -and (Test-Path -LiteralPath $_goatty_import_file -PathType Leaf)) {
+    if (-not [string]::IsNullOrEmpty($_goatty_import_file) -and [System.IO.File]::Exists($_goatty_import_file)) {
         try {
             . $_goatty_import_file
             $_goatty_imp_count = 0
             if ($global:_goatty_imported_vars) {
                 foreach ($_kv in $global:_goatty_imported_vars.GetEnumerator()) {
                     if ($global:_goatty_import_skip_vars -notcontains $_kv.Key) {
-                        Set-Item -LiteralPath ("Env:" + $_kv.Key) -Value $_kv.Value -ErrorAction SilentlyContinue
+                        [System.Environment]::SetEnvironmentVariable($_kv.Key, [string]$_kv.Value)
                         $_goatty_imp_count++
                     }
                 }
@@ -268,33 +357,91 @@ if (-not [string]::IsNullOrEmpty($_goatty_bin)) {
 }
 $global:_goatty_path_marks.Add("tools`t$env:PATH")
 
+# Consume pre-resolved startup command table from goatty's Rust launcher if PATH matches.
+# Note: pwsh.exe automatically prepends `$PSHOME;` to `$env:PATH` on startup, so accept
+# either an exact match or `$PSHOME;<expected>`.
+$_goatty_raw_cmds = $env:GOATTY_RESOLVED_CMDS
+if (-not [string]::IsNullOrEmpty($_goatty_raw_cmds)) {
+    [System.Environment]::SetEnvironmentVariable('GOATTY_RESOLVED_CMDS', $null)
+    $_goatty_cmd_lines = $_goatty_raw_cmds.Split("`n")
+    $_goatty_cur_p = [string]$env:PATH
+    if ($_goatty_cmd_lines.Length -ge 1 -and (($_goatty_cmd_lines[0] -ceq $_goatty_cur_p) -or ($_goatty_cur_p -ceq "$PSHOME;$($_goatty_cmd_lines[0])"))) {
+        $_goatty_dict = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        for ($_ci = 1; $_ci -lt $_goatty_cmd_lines.Length; $_ci++) {
+            $_cl = $_goatty_cmd_lines[$_ci]
+            $_eq = $_cl.IndexOf('=')
+            if ($_eq -gt 0) {
+                $_goatty_dict[$_cl.Substring(0, $_eq)] = $_cl.Substring($_eq + 1)
+            }
+        }
+        $global:_goatty_which_map = $_goatty_dict
+        $global:_goatty_which_path = $_goatty_cur_p
+    }
+}
+
 # Ensure `goattyd` works even if its directory isn't on PATH.
-if (-not (Get-Command -Name 'goattyd' -ErrorAction SilentlyContinue) -and -not [string]::IsNullOrEmpty($_goatty_daemon)) {
+if (-not (_goatty_cmd_src 'goattyd') -and -not [string]::IsNullOrEmpty($_goatty_daemon)) {
     function global:goattyd { & $global:_goatty_daemon @args }
 }
 
 # `icat FILE...` shows images in the terminal (kitty graphics protocol, no
 # kitty tools needed), as in goatty's zsh. Unless that name is already yours.
-if (-not (Get-Command -Name 'icat' -ErrorAction SilentlyContinue) -and (Get-Command -Name 'goattyd' -ErrorAction SilentlyContinue)) {
+if (-not (_goatty_cmd_src 'icat') -and (_goatty_cmd_src 'goattyd')) {
     function global:icat { goattyd icat @args }
 }
 
-# --- Completions ------------------------------------------------------------
-if (-not [string]::IsNullOrEmpty($_goatty_completions) -and (Test-Path -LiteralPath $_goatty_completions -PathType Container)) {
-    Get-ChildItem -LiteralPath $_goatty_completions -Filter '*.ps1' -File -ErrorAction SilentlyContinue | ForEach-Object {
-        try { . $_.FullName } catch {}
+# --- Completions (deferred until first Tab or idle prompt) ------------------
+$global:_goatty_completions_loaded = $false
+function global:_goatty_ensure_completions {
+    if ($global:_goatty_completions_loaded) { return }
+    $global:_goatty_completions_loaded = $true
+    if (-not [string]::IsNullOrEmpty($global:_goatty_completions) -and [System.IO.Directory]::Exists($global:_goatty_completions)) {
+        foreach ($f in [System.IO.Directory]::EnumerateFiles($global:_goatty_completions, '*.ps1')) {
+            try { . $f } catch {}
+        }
     }
 }
 
 # --- Plugins: environment & generated files ---------------------------------
-$_goatty_early = Join-Path $_goatty_dir 'plugins-early.ps1'
-if (Test-Path -LiteralPath $_goatty_early) { . $_goatty_early }
+if ($null -eq $global:_goatty_has_early -or $global:_goatty_has_early) {
+    $_goatty_early = [System.IO.Path]::Combine($_goatty_dir, 'plugins-early.ps1')
+    if ([System.IO.File]::Exists($_goatty_early)) { . $_goatty_early }
+}
 $global:_goatty_path_marks.Add("plugins`t$env:PATH")
 
 # --- PSReadLine base setup (history + keys + fallback completion) -----------
 try {
     if (-not (Get-Module -Name PSReadLine)) {
-        Import-Module -Name PSReadLine -ErrorAction SilentlyContinue
+        # Resolve PSReadLine.psd1 directly along PSModulePath in pure .NET to
+        # bypass PowerShell's full module-discovery walk (~100 ms faster).
+        $_psrl_psd1 = $null
+        foreach ($_mp in ([string]$env:PSModulePath).Split(';')) {
+            if ([string]::IsNullOrWhiteSpace($_mp)) { continue }
+            $_pdir = [System.IO.Path]::Combine($_mp.Trim(), 'PSReadLine')
+            if (-not [System.IO.Directory]::Exists($_pdir)) { continue }
+            $_direct = [System.IO.Path]::Combine($_pdir, 'PSReadLine.psd1')
+            if ([System.IO.File]::Exists($_direct)) { $_psrl_psd1 = $_direct; break }
+            $_bestVer = $null
+            $_bestPath = $null
+            foreach ($_sub in [System.IO.Directory]::EnumerateDirectories($_pdir)) {
+                $_cand = [System.IO.Path]::Combine($_sub, 'PSReadLine.psd1')
+                if ([System.IO.File]::Exists($_cand)) {
+                    $_v = $null
+                    $_leaf = [System.IO.Path]::GetFileName($_sub)
+                    if ([System.Version]::TryParse($_leaf, [ref]$_v)) {
+                        if ($null -eq $_bestVer -or $_v -gt $_bestVer) { $_bestVer = $_v; $_bestPath = $_cand }
+                    } elseif ($null -eq $_bestPath) {
+                        $_bestPath = $_cand
+                    }
+                }
+            }
+            if ($_bestPath) { $_psrl_psd1 = $_bestPath; break }
+        }
+        if ($_psrl_psd1) {
+            Import-Module -Name $_psrl_psd1 -ErrorAction SilentlyContinue
+        } else {
+            Import-Module -Name PSReadLine -ErrorAction SilentlyContinue
+        }
     }
     if (Get-Module -Name PSReadLine) {
         $global:_goatty_psreadline = $true
@@ -315,7 +462,12 @@ try {
         # Prefix history search on Up/Down and familiar editing keys.
         Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward -ErrorAction SilentlyContinue
         Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward -ErrorAction SilentlyContinue
-        Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete -ErrorAction SilentlyContinue
+        Set-PSReadLineKeyHandler -Key Tab -ScriptBlock {
+            param($key, $arg)
+            _goatty_ensure_completions
+            Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete -ErrorAction SilentlyContinue
+            [Microsoft.PowerShell.PSConsoleReadLine]::MenuComplete($key, $arg)
+        } -ErrorAction SilentlyContinue
         Set-PSReadLineKeyHandler -Key Ctrl+Backspace -Function BackwardKillWord -ErrorAction SilentlyContinue
         Set-PSReadLineKeyHandler -Key Ctrl+Delete -Function KillWord -ErrorAction SilentlyContinue
         # Ctrl+D on an empty line exits, as in zsh and bash (#447); otherwise it
@@ -333,9 +485,9 @@ try {
 # appended by other shells. When history.share_between_sessions is on, check
 # the file length at each prompt and import only newly appended entries into
 # memory under HistorySaveStyle SaveNothing so they aren't written back.
-if (-not (Test-Path 'Variable:global:_goatty_hist_share_path')) { $global:_goatty_hist_share_path = $null }
-if (-not (Test-Path 'Variable:global:_goatty_hist_share_pos')) { $global:_goatty_hist_share_pos = [long]0 }
-if (-not (Test-Path 'Variable:global:_goatty_hist_last_id')) { $global:_goatty_hist_last_id = [long]0 }
+if ($null -eq $ExecutionContext.SessionState.PSVariable.Get('global:_goatty_hist_share_path')) { $global:_goatty_hist_share_path = $null }
+if ($null -eq $ExecutionContext.SessionState.PSVariable.Get('global:_goatty_hist_share_pos')) { $global:_goatty_hist_share_pos = [long]0 }
+if ($null -eq $ExecutionContext.SessionState.PSVariable.Get('global:_goatty_hist_last_id')) { $global:_goatty_hist_last_id = [long]0 }
 
 function global:_goatty_hist_sync_init {
     if (-not $global:_goatty_psreadline -or -not $global:_goatty_hist_share) {
@@ -351,7 +503,7 @@ function global:_goatty_hist_sync_init {
         $path = $opt.HistorySavePath
         $pathChanged = ($global:_goatty_hist_share_path -ne $path)
         $global:_goatty_hist_share_path = $path
-        $fi = New-Object System.IO.FileInfo $path
+        $fi = [System.IO.FileInfo]::new($path)
         if ($pathChanged -or (-not $fi.Exists) -or ($fi.Length -lt $global:_goatty_hist_share_pos)) {
             $global:_goatty_hist_share_pos = if ($fi.Exists) { $fi.Length } else { [long]0 }
         }
@@ -366,7 +518,7 @@ function global:_goatty_hist_sync {
     if ([string]::IsNullOrEmpty($path)) { return }
     try {
         # Cheap check: one FileInfo.Length stat per prompt.
-        $fi = New-Object System.IO.FileInfo $path
+        $fi = [System.IO.FileInfo]::new($path)
         if (-not $fi.Exists) { return }
         $len = $fi.Length
         if ($len -eq $global:_goatty_hist_share_pos) { return }
@@ -384,23 +536,23 @@ function global:_goatty_hist_sync {
             $ownCmd = ([string]$last.CommandLine).Replace("`r`n", "`n")
         }
 
-        $entries = New-Object System.Collections.Generic.List[string]
+        $entries = [System.Collections.Generic.List[string]]::new()
         $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
-        $fs = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        $fs = [System.IO.FileStream]::new($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
         try {
             if ($global:_goatty_hist_share_pos -gt $fs.Length) {
                 $global:_goatty_hist_share_pos = $fs.Length
                 return
             }
             [void]$fs.Seek($global:_goatty_hist_share_pos, [System.IO.SeekOrigin]::Begin)
-            $utf8 = New-Object System.Text.UTF8Encoding($false)
-            $sr = New-Object System.IO.StreamReader($fs, $utf8, $true, 4096, $true)
+            $utf8 = [System.Text.UTF8Encoding]::new($false)
+            $sr = [System.IO.StreamReader]::new($fs, $utf8, $true, 4096, $true)
             try {
                 # Reconstruct PSReadLine multi-line entries (lines ending with `` ` `` continue).
                 $sb = $null
                 while ($null -ne ($line = $sr.ReadLine())) {
                     if ($line.EndsWith('`')) {
-                        if ($null -eq $sb) { $sb = New-Object System.Text.StringBuilder }
+                        if ($null -eq $sb) { $sb = [System.Text.StringBuilder]::new() }
                         [void]$sb.Append($line, 0, $line.Length - 1)
                         [void]$sb.Append("`n")
                     } else {
@@ -424,7 +576,7 @@ function global:_goatty_hist_sync {
             $fs.Dispose()
         }
 
-        $toAdd = New-Object System.Collections.Generic.List[string]
+        $toAdd = [System.Collections.Generic.List[string]]::new()
         $skippedOwn = $false
         foreach ($entry in $entries) {
             if ((-not $skippedOwn) -and ($null -ne $ownCmd) -and ($entry -ceq $ownCmd)) {
@@ -508,8 +660,9 @@ function global:_goatty_enter_handler {
 }
 
 # --- Expansions (shell.expansions) ------------------------------------------
-if ((_goatty_on 'expansions') -and (Test-Path -LiteralPath (Join-Path $_goatty_dir 'expand.ps1'))) {
-    . (Join-Path $_goatty_dir 'expand.ps1')
+$_goatty_exp_path = [System.IO.Path]::Combine($_goatty_dir, 'expand.ps1')
+if ((_goatty_on 'expansions') -and [System.IO.File]::Exists($_goatty_exp_path)) {
+    . $_goatty_exp_path
     $expCount = 0
     if ($null -ne $global:_goatty_exp_re) { $expCount = $global:_goatty_exp_re.Count }
     _goatty_ok 'expansions' "$expCount rules"
@@ -518,20 +671,23 @@ if ((_goatty_on 'expansions') -and (Test-Path -LiteralPath (Join-Path $_goatty_d
 }
 
 # --- Optional user $PROFILE (shell.powershell.user_profile) -----------------
-if (-not $global:_goatty_hooked -and $_goatty_user_profile -and -not [string]::IsNullOrEmpty($PROFILE) -and (Test-Path -LiteralPath $PROFILE -PathType Leaf)) {
+if (-not $global:_goatty_hooked -and $_goatty_user_profile -and -not [string]::IsNullOrEmpty($PROFILE) -and [System.IO.File]::Exists($PROFILE)) {
     try {
         $resolvedProfile = (Resolve-Path -LiteralPath $PROFILE).Path
         $resolvedDir = (Resolve-Path -LiteralPath $_goatty_dir).Path
         if (-not $resolvedProfile.StartsWith($resolvedDir, [System.StringComparison]::OrdinalIgnoreCase)) {
             . $resolvedProfile
+            $global:_goatty_aliases = $null
         }
     } catch {}
     $global:_goatty_path_marks.Add("profile`t$env:PATH")
 }
 
 # --- Plugins: line editor tools (fzf -> fzf-tab -> autosuggestions) ---------
-$_goatty_le = Join-Path $_goatty_dir 'plugins-line-editor.ps1'
-if (Test-Path -LiteralPath $_goatty_le) { . $_goatty_le }
+if ($null -eq $global:_goatty_has_le -or $global:_goatty_has_le) {
+    $_goatty_le = [System.IO.Path]::Combine($_goatty_dir, 'plugins-line-editor.ps1')
+    if ([System.IO.File]::Exists($_goatty_le)) { . $_goatty_le }
+}
 
 # --- Prompt -----------------------------------------------------------------
 # Other terminals get the prompt without Nerd Font icons unless they draw
@@ -547,8 +703,10 @@ if ((-not $global:_goatty_inside) -and $global:_goatty_prompt_plain -eq 1) {
     $global:_goatty_transient_ok = $_goatty_transient_ok_plain
     $global:_goatty_transient_err = $_goatty_transient_err_plain
 }
-$_goatty_pr = Join-Path $_goatty_dir 'plugins-prompt.ps1'
-if (Test-Path -LiteralPath $_goatty_pr) { . $_goatty_pr }
+if ($null -eq $global:_goatty_has_pr -or $global:_goatty_has_pr) {
+    $_goatty_pr = [System.IO.Path]::Combine($_goatty_dir, 'plugins-prompt.ps1')
+    if ([System.IO.File]::Exists($_goatty_pr)) { . $_goatty_pr }
+}
 
 # Fallback prompt when no prompt plugin loaded.
 if (-not $global:_goatty_prompt) {
@@ -577,16 +735,21 @@ if (-not $global:_goatty_prompt) {
 }
 
 # --- Plugins: normal slot & user aliases ------------------------------------
-$_goatty_pl = Join-Path $_goatty_dir 'plugins.ps1'
-if (Test-Path -LiteralPath $_goatty_pl) { . $_goatty_pl }
+if ($null -eq $global:_goatty_has_pl -or $global:_goatty_has_pl) {
+    $_goatty_pl = [System.IO.Path]::Combine($_goatty_dir, 'plugins.ps1')
+    if ([System.IO.File]::Exists($_goatty_pl)) { . $_goatty_pl }
+}
 
-$_goatty_al = Join-Path $_goatty_dir 'aliases.ps1'
-if (Test-Path -LiteralPath $_goatty_al) { . $_goatty_al }
+if ($null -eq $global:_goatty_has_aliases -or $global:_goatty_has_aliases) {
+    $_goatty_al = [System.IO.Path]::Combine($_goatty_dir, 'aliases.ps1')
+    if ([System.IO.File]::Exists($_goatty_al)) { . $_goatty_al }
+}
 
 # --- Shell integration: OSC 133, OSC 7, OSC 7337, reload sentinel -----------
-if ((_goatty_on 'integration') -and (Test-Path -LiteralPath (Join-Path $_goatty_dir 'integration.ps1'))) {
-    . (Join-Path $_goatty_dir 'integration.ps1')
-    _goatty_ok 'integration' (Join-Path $_goatty_dir 'integration.ps1')
+$_goatty_int_path = [System.IO.Path]::Combine($_goatty_dir, 'integration.ps1')
+if ((_goatty_on 'integration') -and [System.IO.File]::Exists($_goatty_int_path)) {
+    . $_goatty_int_path
+    _goatty_ok 'integration' $_goatty_int_path
 } else {
     $global:_goatty_state['integration'] = 'off'
     # When integration is off, still wrap `prompt` lightly if transient prompt
@@ -619,14 +782,16 @@ if ((_goatty_on 'integration') -and (Test-Path -LiteralPath (Join-Path $_goatty_
 }
 
 # --- User's goatty-only additions (%APPDATA%\goatty\profile.ps1) ------------
-if (-not [string]::IsNullOrEmpty($_goatty_user_additions) -and (Test-Path -LiteralPath $_goatty_user_additions -PathType Leaf)) {
+if (-not [string]::IsNullOrEmpty($_goatty_user_additions) -and [System.IO.File]::Exists($_goatty_user_additions)) {
     . $_goatty_user_additions
 }
 $global:_goatty_path_marks.Add("additions`t$env:PATH")
 
 # --- Plugins: last slot (syntax highlighting) -------------------------------
-$_goatty_last = Join-Path $_goatty_dir 'plugins-last.ps1'
-if (Test-Path -LiteralPath $_goatty_last) { . $_goatty_last }
+if ($null -eq $global:_goatty_has_last -or $global:_goatty_has_last) {
+    $_goatty_last = [System.IO.Path]::Combine($_goatty_dir, 'plugins-last.ps1')
+    if ([System.IO.File]::Exists($_goatty_last)) { . $_goatty_last }
+}
 
 # Bind Enter once after expansions, prompt, integration, and plugins have all
 # loaded so nothing clobbers the shared handler.
@@ -647,182 +812,12 @@ _goatty_hist_sync_init
 # PowerShell has neither. One CommandNotFoundAction hook does both: a typed
 # bare file name (`README.md`) that exists and whose extension has a suffix
 # alias runs that alias with the file's full path (real commands never get
-# here, so they win); otherwise, with shell.correct_commands, it caches
-# command names per PATH / loaded-module change, finds the closest match by
-# Damerau-Levenshtein distance, and asks before running it.
-if (-not (Test-Path 'Variable:global:_goatty_cnf_delegate')) { $global:_goatty_cnf_delegate = $null }
-if (-not (Test-Path 'Variable:global:_goatty_prev_cnf')) { $global:_goatty_prev_cnf = $null }
-if (-not (Test-Path 'Variable:global:_goatty_correct_path')) { $global:_goatty_correct_path = $null }
-if (-not (Test-Path 'Variable:global:_goatty_correct_mod_count')) { $global:_goatty_correct_mod_count = -1 }
-if (-not (Test-Path 'Variable:global:_goatty_correct_base_cmds')) { $global:_goatty_correct_base_cmds = @() }
-if (-not (Test-Path 'Variable:global:_goatty_correct_busy')) { $global:_goatty_correct_busy = $false }
-if (-not (Test-Path 'Variable:global:_goatty_correct_last_miss')) { $global:_goatty_correct_last_miss = $null }
-
-function global:_goatty_correct_distance {
-    param([string]$a, [string]$b, [int]$limit)
-    $la = $a.Length
-    $lb = $b.Length
-    if ([Math]::Abs($la - $lb) -gt $limit) { return ($limit + 1) }
-    if ($la -eq 0) { return $lb }
-    if ($lb -eq 0) { return $la }
-    $prev2 = New-Object 'int[]' ($lb + 1)
-    $prev1 = New-Object 'int[]' ($lb + 1)
-    $curr = New-Object 'int[]' ($lb + 1)
-    for ($j = 0; $j -le $lb; $j++) { $prev1[$j] = $j }
-    for ($i = 1; $i -le $la; $i++) {
-        $curr[0] = $i
-        $rowMin = $i
-        $ca = $a[$i - 1]
-        for ($j = 1; $j -le $lb; $j++) {
-            $cb = $b[$j - 1]
-            $cost = if ($ca -eq $cb) { 0 } else { 1 }
-            $del = $prev1[$j] + 1
-            $ins = $curr[$j - 1] + 1
-            $sub = $prev1[$j - 1] + $cost
-            $v = if ($del -lt $ins) { $del } else { $ins }
-            if ($sub -lt $v) { $v = $sub }
-            if ($i -gt 1 -and $j -gt 1 -and $ca -eq $b[$j - 2] -and $a[$i - 2] -eq $cb) {
-                $trans = $prev2[$j - 2] + 1
-                if ($trans -lt $v) { $v = $trans }
-            }
-            $curr[$j] = $v
-            if ($v -lt $rowMin) { $rowMin = $v }
-        }
-        if ($rowMin -gt $limit) { return ($limit + 1) }
-        $tmp = $prev2
-        $prev2 = $prev1
-        $prev1 = $curr
-        $curr = $tmp
-    }
-    return $prev1[$lb]
-}
-
-function global:_goatty_correct_commands {
-    $curPath = [string]$env:PATH
-    $modCount = @(Get-Module -ErrorAction SilentlyContinue).Count
-    if ($global:_goatty_correct_path -ne $curPath -or $global:_goatty_correct_mod_count -ne $modCount) {
-        $exts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        $rawExt = if ([string]::IsNullOrEmpty($env:PATHEXT)) { '.COM;.EXE;.BAT;.CMD;.PS1' } else { $env:PATHEXT }
-        foreach ($e in $rawExt.Split(';')) {
-            $t = $e.Trim()
-            if ($t.Length -gt 0) { [void]$exts.Add($t) }
-        }
-        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        $list = New-Object System.Collections.Generic.List[string]
-
-        # Cmdlets from loaded modules only (-ListImported avoids PS 5.1 scanning every module on PSModulePath).
-        foreach ($c in (Get-Command -CommandType Cmdlet -ListImported -ErrorAction SilentlyContinue)) {
-            $n = $c.Name
-            if ([string]::IsNullOrEmpty($n) -or $n.StartsWith('_') -or $n.Length -lt 2) { continue }
-            if ($n.IndexOfAny([char[]]@(':', '\', '/')) -lt 0 -and $seen.Add($n)) {
-                $list.Add($n)
-            }
-        }
-
-        # Scan PATH directories directly with .NET instead of `Get-Command -CommandType Application`,
-        # which instantiates thousands of ApplicationInfo objects and can take 10-20s on large PATHs.
-        $seenDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        if (-not [string]::IsNullOrEmpty($curPath)) {
-            foreach ($rawDir in $curPath.Split(';')) {
-                $dir = $rawDir.Trim().Trim('"')
-                if ([string]::IsNullOrEmpty($dir)) { continue }
-                $norm = $dir.TrimEnd('\', '/')
-                if (-not $seenDirs.Add($norm)) { continue }
-                if (-not [System.IO.Directory]::Exists($dir)) { continue }
-                try {
-                    foreach ($f in [System.IO.Directory]::EnumerateFiles($dir)) {
-                        $ext = [System.IO.Path]::GetExtension($f)
-                        if ($ext.Length -eq 0 -or (-not $exts.Contains($ext))) { continue }
-                        $n = [System.IO.Path]::GetFileNameWithoutExtension($f)
-                        if ($n.Length -ge 2 -and (-not $n.StartsWith('_')) -and $n.IndexOfAny([char[]]@(':', '\', '/')) -lt 0 -and $seen.Add($n)) {
-                            $list.Add($n)
-                        }
-                    }
-                } catch {}
-            }
-        }
-
-        $global:_goatty_correct_base_cmds = $list.ToArray()
-        $global:_goatty_correct_path = $curPath
-        $global:_goatty_correct_mod_count = $modCount
-    }
-
-    $allSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $all = New-Object System.Collections.Generic.List[string]
-    foreach ($c in (Get-ChildItem -Path Alias:,Function: -ErrorAction SilentlyContinue)) {
-        $n = $c.Name
-        if ([string]::IsNullOrEmpty($n) -or $n.StartsWith('_') -or $n.Length -lt 2) { continue }
-        if ($n.IndexOfAny([char[]]@(':', '\', '/')) -ge 0) { continue }
-        if ($allSeen.Add($n)) { $all.Add($n) }
-    }
-    foreach ($n in $global:_goatty_correct_base_cmds) {
-        if ($allSeen.Add($n)) { $all.Add($n) }
-    }
-    return $all.ToArray()
-}
-
-function global:_goatty_correct_find {
-    param([string]$CommandName)
-    if ([string]::IsNullOrEmpty($CommandName)) { return $null }
-    if ($CommandName.Length -lt 2) { return $null }
-    if ($CommandName.StartsWith('_') -or $CommandName.StartsWith('.') -or $CommandName.StartsWith('$')) { return $null }
-    if ($CommandName.IndexOfAny([char[]]@('\', '/', ':')) -ge 0) { return $null }
-
-    $needle = $CommandName.ToLowerInvariant()
-    $nLen = $needle.Length
-    $maxDist = if ($nLen -le 4) { 1 } elseif ($nLen -le 8) { 2 } else { 3 }
-    $n0 = $needle[0]
-    $n1 = $needle[1]
-    $nLast = $needle[$nLen - 1]
-    $nPrev = if ($nLen -ge 4) { $needle[$nLen - 2] } else { $nLast }
-
-    $bestName = $null
-    $bestDist = $maxDist + 1
-    $bestSameFirst = $false
-    $bestLenDiff = [int]::MaxValue
-
-    foreach ($cand in @(_goatty_correct_commands)) {
-        $cLen = $cand.Length
-        $lenDiff = [Math]::Abs($nLen - $cLen)
-        $limit = if ($bestDist -le $maxDist) { $bestDist } else { $maxDist }
-        if ($lenDiff -gt $limit) { continue }
-        $cLower = $cand.ToLowerInvariant()
-        if ($cLower -eq $needle) { continue }
-        if ($limit -eq 1 -and $n0 -ne $cLower[0] -and $n1 -ne $cLower[1] -and $n0 -ne $cLower[1] -and $n1 -ne $cLower[0]) {
-            continue
-        }
-        if ($limit -eq 2 -and $nLen -ge 3 -and $cLower.IndexOf($n0) -lt 0 -and $cLower.IndexOf($n1) -lt 0 -and $cLower.IndexOf($nLast) -lt 0) {
-            continue
-        }
-        if ($limit -eq 3 -and $nLen -ge 4 -and $cLower.IndexOf($n0) -lt 0 -and $cLower.IndexOf($n1) -lt 0 -and $cLower.IndexOf($nPrev) -lt 0 -and $cLower.IndexOf($nLast) -lt 0) {
-            continue
-        }
-        $d = _goatty_correct_distance $needle $cLower $limit
-        if ($d -gt $limit) { continue }
-        $sameFirst = ($needle[0] -eq $cLower[0])
-        $better = $false
-        if ($d -lt $bestDist) {
-            $better = $true
-        } elseif ($d -eq $bestDist) {
-            if ($sameFirst -and (-not $bestSameFirst)) {
-                $better = $true
-            } elseif ($sameFirst -eq $bestSameFirst) {
-                if ($lenDiff -lt $bestLenDiff) {
-                    $better = $true
-                } elseif ($lenDiff -eq $bestLenDiff -and ($null -eq $bestName -or [string]::CompareOrdinal($cLower, $bestName.ToLowerInvariant()) -lt 0)) {
-                    $better = $true
-                }
-            }
-        }
-        if ($better) {
-            $bestName = $cand
-            $bestDist = $d
-            $bestSameFirst = $sameFirst
-            $bestLenDiff = $lenDiff
-        }
-    }
-    return $bestName
-}
+# here, so they win); otherwise, with shell.correct_commands, it lazily loads
+# `correct.ps1`, caches command names per PATH / loaded-module change, finds
+# the closest match by Damerau-Levenshtein distance, and asks before running it.
+if ($null -eq $ExecutionContext.SessionState.PSVariable.Get('global:_goatty_cnf_delegate')) { $global:_goatty_cnf_delegate = $null }
+if ($null -eq $ExecutionContext.SessionState.PSVariable.Get('global:_goatty_prev_cnf')) { $global:_goatty_prev_cnf = $null }
+if ($null -eq $ExecutionContext.SessionState.PSVariable.Get('global:_goatty_correct_loaded')) { $global:_goatty_correct_loaded = $false }
 
 function global:_goatty_suffix_alias {
     param(
@@ -859,6 +854,11 @@ function global:_goatty_command_not_found {
         if (_goatty_suffix_alias $CommandName $EventArgs) { return }
     } catch {}
     if (-not $global:_goatty_correct) { return }
+    if (-not $global:_goatty_correct_loaded) {
+        $_cp = [System.IO.Path]::Combine($global:_goatty_dir, 'correct.ps1')
+        if ([System.IO.File]::Exists($_cp)) { . $_cp }
+        $global:_goatty_correct_loaded = $true
+    }
     if ($global:_goatty_correct_busy) { return }
     if ($EventArgs.CommandOrigin -ne [System.Management.Automation.CommandOrigin]::Runspace) { return }
     if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { return }
@@ -909,6 +909,11 @@ if (-not $_goatty_is_ours_cnf) {
     $global:_goatty_prev_cnf = $_goatty_cur_cnf
 }
 $global:_goatty_correct = [bool](_goatty_on 'correct')
+if ($global:_goatty_correct -and (-not $global:_goatty_correct_loaded)) {
+    $_cp = [System.IO.Path]::Combine($global:_goatty_dir, 'correct.ps1')
+    if ([System.IO.File]::Exists($_cp)) { . $_cp }
+    $global:_goatty_correct_loaded = $true
+}
 if ($global:_goatty_correct -or $global:_goatty_suffix.Count -gt 0) {
     $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
         param([string]$CommandName, [System.Management.Automation.CommandLookupEventArgs]$EventArgs)
@@ -924,122 +929,30 @@ if ($global:_goatty_correct -or $global:_goatty_suffix.Count -gt 0) {
 
 # Record reload sentinel timestamp at startup so prompt detects `goattyd shell reload`.
 $global:_goatty_reload_seen = ''
-if (-not [string]::IsNullOrEmpty($_goatty_reload_sentinel) -and (Test-Path -LiteralPath $_goatty_reload_sentinel)) {
+if (-not [string]::IsNullOrEmpty($_goatty_reload_sentinel) -and [System.IO.File]::Exists($_goatty_reload_sentinel)) {
     try { $global:_goatty_reload_seen = [System.IO.File]::ReadAllText($_goatty_reload_sentinel).Trim() } catch {}
 }
 
-# --- Commands: goatty-status, goatty-setup, goatty-reload -------------------
-function global:goatty-status {
-    $keys = @($global:_goatty_state.Keys) | Sort-Object
-    foreach ($k in $keys) {
-        Write-Output "$k`t$($global:_goatty_state[$k])"
-    }
-}
-
-function global:_goatty_outdated_tools {
-    $out = New-Object System.Collections.Generic.List[string]
-    if (-not $global:_goatty_pins) { return $out }
-    foreach ($k in ($global:_goatty_pins.Keys | Sort-Object)) {
-        $v = $global:_goatty_state[$k]
-        if (-not $v -or -not $v.StartsWith("ok`t")) { continue }
-        $detail = $v.Substring(3)
-        $binDir = $global:_goatty_bin.TrimEnd('\', '/')
-        if (-not $detail.StartsWith($binDir, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-        $ownerFile = Join-Path $binDir ('.' + [System.IO.Path]::GetFileName($detail) + '.goatty')
-        if (-not (Test-Path -LiteralPath $ownerFile)) { continue }
-        $lines = [System.IO.File]::ReadAllLines($ownerFile)
-        if ($lines.Length -ge 2 -and $lines[1].Trim() -ne $global:_goatty_pins[$k]) {
-            $out.Add($k)
-        }
-    }
-    return $out
-}
-
-function global:goatty-reload {
-    $_gr_entry = Join-Path $global:_goatty_dir 'init.ps1'
-    if (-not (Test-Path -LiteralPath $_gr_entry)) {
-        return
-    }
-    # Snapshot visible functions and local variables before dot-sourcing so any
-    # non-global functions, aliases, or variables defined by the user's $PROFILE,
-    # profile.ps1, or plugin init scripts are promoted to global scope instead of
-    # disappearing when goatty-reload returns.
-    $_gr_pre_fns = New-Object System.Collections.Hashtable([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($_gr_f in (Get-ChildItem -Path 'Function:' -ErrorAction SilentlyContinue)) {
-        $_gr_pre_fns[$_gr_f.Name] = $_gr_f.ScriptBlock
-    }
-    $_gr_skip_vars = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($_gr_v in (Get-Variable -Scope Local -ErrorAction SilentlyContinue)) {
-        [void]$_gr_skip_vars.Add($_gr_v.Name)
-    }
-    foreach ($_gr_auto in @('?', '^', '$', '_', 'LASTEXITCODE', 'Matches', 'foreach', 'switch', 'input', 'args', 'this', 'MyInvocation', 'PSBoundParameters', 'PSCmdlet', 'PSScriptRoot', 'PSCommandPath', 'Error', 'null', 'true', 'false', 'PWD', 'HOME', 'PID', 'Host', 'PROFILE', 'PSVersionTable', 'ExecutionContext')) {
-        [void]$_gr_skip_vars.Add($_gr_auto)
-    }
-
-    . $_gr_entry
-
-    foreach ($_gr_f in (Get-ChildItem -Path 'Function:' -ErrorAction SilentlyContinue)) {
-        if ((-not $_gr_pre_fns.ContainsKey($_gr_f.Name)) -or (-not [object]::ReferenceEquals($_gr_pre_fns[$_gr_f.Name], $_gr_f.ScriptBlock))) {
-            Set-Item -LiteralPath ("Function:global:" + $_gr_f.Name) -Value $_gr_f.ScriptBlock -Force -ErrorAction SilentlyContinue
-        }
-    }
-    foreach ($_gr_a in (Get-Alias -Scope Local -ErrorAction SilentlyContinue)) {
-        Set-Alias -Name $_gr_a.Name -Value $_gr_a.Definition -Scope Global -Force -ErrorAction SilentlyContinue
-    }
-    foreach ($_gr_v in (Get-Variable -Scope Local -ErrorAction SilentlyContinue)) {
-        if ($_gr_skip_vars.Contains($_gr_v.Name) -or $_gr_v.Name.StartsWith('_goatty_') -or $_gr_v.Name.StartsWith('_gr_')) {
-            continue
-        }
-        if (($_gr_v.Options -band [System.Management.Automation.ScopedItemOptions]::Constant) -ne 0) {
-            continue
-        }
-        Set-Variable -Name $_gr_v.Name -Value $_gr_v.Value -Scope Global -Force -ErrorAction SilentlyContinue
-    }
-}
-
-function global:goatty-setup {
-    $daemon = if ([string]::IsNullOrEmpty($global:_goatty_daemon)) { 'goattyd' } else { $global:_goatty_daemon }
-    if ($args.Count -ge 1 -and $args[0] -eq '--dismiss') {
-        & $daemon shell dismiss
-        return
-    }
-    if ($args.Count -eq 0) {
-        $todo = New-Object System.Collections.Generic.List[string]
-        foreach ($d in $global:_goatty_setup_defaults) {
-            if ($global:_goatty_state[$d] -eq 'missing' -and -not $todo.Contains($d)) {
-                $todo.Add($d)
-            }
-        }
-        foreach ($o in (_goatty_outdated_tools)) {
-            if (-not $todo.Contains($o)) { $todo.Add($o) }
-        }
-        if ($todo.Count -eq 0) {
-            & $daemon shell install
-            if ($LASTEXITCODE -eq 0) { goatty-reload }
-            return
-        }
-        & $daemon shell install -- @todo
-        if ($LASTEXITCODE -eq 0) { goatty-reload }
-        return
-    }
-    & $daemon shell install -- @args
-    if ($LASTEXITCODE -eq 0) { goatty-reload }
-}
+# --- Commands: goatty-status, goatty-setup, goatty-reload (lazy stubs) ------
+function global:goatty-status { _goatty_load_commands; goatty-status @args }
+function global:_goatty_outdated_tools { _goatty_load_commands; _goatty_outdated_tools }
+function global:goatty-reload { _goatty_load_commands; goatty-reload @args }
+function global:goatty-setup { _goatty_load_commands; goatty-setup @args }
 
 # --- Missing/outdated-tools hint & PowerShell 5.1 hint ----------------------
 try {
     $isInteractive = (-not [Console]::IsOutputRedirected)
-    if ($isInteractive -and [string]::IsNullOrEmpty($env:GOATTY_GUI_SETUP) -and (-not (Test-Path -LiteralPath $_goatty_hint_marker))) {
+    if ($isInteractive -and [string]::IsNullOrEmpty($env:GOATTY_GUI_SETUP) -and (-not [System.IO.File]::Exists($_goatty_hint_marker))) {
         $esc = [char]27
-        $missing = New-Object System.Collections.Generic.List[string]
-        if (-not (Test-Path -LiteralPath $_goatty_offer_marker)) {
+        $missing = [System.Collections.Generic.List[string]]::new()
+        if (-not [System.IO.File]::Exists($_goatty_offer_marker)) {
             foreach ($d in $_goatty_setup_defaults) {
                 if ($global:_goatty_state[$d] -eq 'missing') { $missing.Add($d) }
             }
         }
         $outdated = _goatty_outdated_tools
         if ($missing.Count -gt 0 -or $outdated.Count -gt 0) {
-            $parts = New-Object System.Collections.Generic.List[string]
+            $parts = [System.Collections.Generic.List[string]]::new()
             if ($missing.Count -gt 0) { $parts.Add("not installed: $($missing -join ', ')") }
             if ($outdated.Count -gt 0) { $parts.Add("outdated: $($outdated -join ', ')") }
             $action = if ($missing.Count -gt 0 -and $outdated.Count -gt 0) { 'install/update' } elseif ($outdated.Count -gt 0) { 'update' } else { 'install' }
@@ -1051,4 +964,4 @@ try {
     }
 } catch {}
 
-Remove-Item -Path 'Env:GOATTY_GUI_SETUP' -ErrorAction SilentlyContinue
+[System.Environment]::SetEnvironmentVariable('GOATTY_GUI_SETUP', $null)
