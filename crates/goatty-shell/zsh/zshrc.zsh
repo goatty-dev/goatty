@@ -1017,6 +1017,16 @@ fi
 builtin autoload -Uz add-zsh-hook
 add-zsh-hook precmd _goatty_reload_requested
 
+# A request sent while this shell was still starting was lost: the trap
+# above didn't exist yet, and SIGURG is ignored by default. That happens
+# when a host's first tab starts while goatty brings the shared config
+# along. If a new generation was activated since this shell began reading
+# its files, reload at the first prompt.
+if [[ -n ${_goatty_started_from-} && ${_goatty_dir:A} != $_goatty_started_from ]]; then
+  _goatty_reload_pending=1
+fi
+builtin unset _goatty_started_from
+
 # --- Missing/outdated-tools hint --------------------------------------------
 # Missing tools stay quiet once dismissed, once goatty's window offered the
 # install, and in sessions of a goatty window that offers it itself

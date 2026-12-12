@@ -95,15 +95,26 @@ impl HostLink {
         }
     }
 
-    /// "this computer" or `user@host`.
+    /// "this computer", `user@host`, or a WSL distribution as "Ubuntu
+    /// (WSL)": its hostname is this computer's, so `user@host` would read
+    /// like this computer.
     pub fn label(&self) -> String {
         match self {
-            HostLink::Daemon(c) if !c.endpoint().is_local() => {
-                let h = c.host();
-                format!("{}@{}", h.user, h.hostname)
-            }
-            _ => "this computer".into(),
+            HostLink::Daemon(c) => match c.endpoint() {
+                goatty_client::Endpoint::Local => "this computer".into(),
+                goatty_client::Endpoint::Wsl(t) => crate::wsl::label(&t.host),
+                _ => {
+                    let h = c.host();
+                    format!("{}@{}", h.user, h.hostname)
+                }
+            },
+            HostLink::Local(_) => "this computer".into(),
         }
+    }
+
+    /// A WSL distribution of this computer.
+    pub fn is_wsl(&self) -> bool {
+        matches!(self, HostLink::Daemon(c) if matches!(c.endpoint(), goatty_client::Endpoint::Wsl(_)))
     }
 
     pub fn get(&self) -> Result<Snapshot> {

@@ -693,7 +693,13 @@ fn record(o: &Outcome, seq: u64, cx: &mut App) {
     for (i, link) in o.links.iter().enumerate() {
         let error = o.x.errors.iter().find(|(j, _)| *j == i).map(|(_, e)| e.clone());
         let Some(status) = o.x.statuses[i].clone() else { continue };
-        let label = if link.is_local() { "This computer".into() } else { remote_label(link) };
+        let label = if link.is_local() {
+            "This computer".into()
+        } else if link.is_wsl() {
+            link.label()
+        } else {
+            remote_label(link)
+        };
         state
             .hosts
             .insert(status.host.clone(), Known { label, link: Some(link.clone()), status: Some(status), synced_unix: Some(now), error });

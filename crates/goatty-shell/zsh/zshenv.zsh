@@ -49,12 +49,19 @@ _goatty_user_file() {
   [[ ${dir:A} != ${_goatty_dir:A} && -r $REPLY ]]
 }
 
+# The generation this shell starts from (`current` resolved), before
+# anything else is read: .zshrc compares it once its reload trap is in
+# place, so a reload asked for meanwhile isn't lost (SIGURG is ignored until
+# then).
+[[ -o interactive ]] && typeset -g _goatty_started_from=${ZDOTDIR:A}
+
 if ! builtin source -- "$ZDOTDIR/settings.zsh" || (( ${+_goatty_hooked} && ! ${_goatty_hook_active:-1} )); then
   # Without settings, behave like plain zsh: zsh reads the rest of the
   # user's startup files from their own ZDOTDIR. The same through the hook
   # while goatty's managed zsh is off (the line stays and does nothing).
   _goatty_zdotdir_user
   builtin unfunction _goatty_zdotdir_user _goatty_zdotdir_capture _goatty_user_file
+  builtin unset _goatty_started_from
   # Not goatty's shell: a later source of the user's .zshenv may hand over.
   (( ${+_goatty_hooked} )) && builtin unset _goatty_dir
   builtin return

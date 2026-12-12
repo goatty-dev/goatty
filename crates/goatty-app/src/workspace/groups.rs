@@ -144,7 +144,12 @@ impl Workspace {
         match (&tab.host, &tab.connecting) {
             (Some(Spawner::Daemon(conn)), _) => {
                 let h = conn.host();
-                let detail = (!h.hostname.is_empty()).then(|| format!("{}@{}", h.user, h.hostname));
+                // A distribution's hostname is this computer's: say what it is instead.
+                let detail = if matches!(conn.endpoint(), goatty_client::Endpoint::Wsl(_)) {
+                    Some("WSL".to_string())
+                } else {
+                    (!h.hostname.is_empty()).then(|| format!("{}@{}", h.user, h.hostname))
+                };
                 (conn.endpoint().label().to_string(), detail, false)
             }
             (Some(Spawner::Plain { host, .. }), _) => (host.clone(), Some("Plain SSH".into()), false),

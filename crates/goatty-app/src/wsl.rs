@@ -77,6 +77,11 @@ pub fn plain_argv(distro: &str) -> Vec<String> {
     vec![goatty_client::wsl::program(), "-d".into(), distro.into(), "--cd".into(), "~".into()]
 }
 
+/// How a distribution is named where hosts are listed: "Ubuntu (WSL)".
+pub fn label(distro: &str) -> String {
+    format!("{distro} (WSL)")
+}
+
 /// The id prefix of a distribution's palette command ([`HostRef::from_command_id`]).
 pub const ID_PREFIX: &str = "wsl.host:";
 

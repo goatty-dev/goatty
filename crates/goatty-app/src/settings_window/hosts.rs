@@ -38,7 +38,8 @@ impl HostsPage {
     pub fn new(cx: &mut Context<'_, SettingsWindow>) -> Self {
         let host = cx.new(|cx| TextInput::new("user@host, or a name from ~/.ssh/config", "", cx).label("Host"));
         let name = cx.new(|cx| TextInput::new("Optional", "", cx).label("Name"));
-        let mut subs = vec![cx.observe_global::<HostList>(|_, cx| cx.notify())];
+        let mut subs =
+            vec![cx.observe_global::<HostList>(|_, cx| cx.notify()), cx.observe_global::<crate::wsl::WslList>(|_, cx| cx.notify())];
         for input in [&host, &name] {
             subs.push(cx.subscribe(input, |view, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Changed(_) => {
@@ -323,6 +324,84 @@ impl SettingsWindow {
         div().flex().flex_col().child(row).children(editor).into_any_element()
     }
 
+    /// A WSL distribution of this computer: a host of its own, with its own
+    /// goattyd and shell settings, reached without a tab (#452).
+    fn wsl_row(&self, ui: Ui, d: &goatty_client::wsl::Distro, cx: &Context<'_, Self>) -> AnyElement {
+        // Tab groups are named (and colored) by the distribution.
+        let entry = HostEntry { host: d.name.clone(), label: d.name.clone(), detail: None, plain: false, discovered: true };
+        let gid = SharedString::from(format!("wsl-row-{}", hash(&d.name)));
+        let mut detail = vec![if d.version == 1 { "WSL 1".to_string() } else { "WSL 2".to_string() }];
+        if d.default {
+            detail.insert(0, "default".into());
+        }
+        match hosts::live_detail(&hosts::HostRef::Wsl(d.name.clone())) {
+            Some(live) => detail.push(live),
+            None if self.link.as_ref().is_some_and(|l| l.is_wsl() && l.label() == crate::wsl::label(&d.name)) => {
+                detail.push("configured here".into())
+            }
+            None => {}
+        }
+        let configure = {
+            let name = d.name.clone();
+            button_with(
+                ("wsl-configure", hash(&d.name)),
+                Some(Icon::Sliders),
+                "Configure",
+                ButtonKind::Normal,
+                ui,
+                self.act(cx, move |v, cx| v.configure_wsl(&name, cx)),
+            )
+            .aria_label(SharedString::from(format!("Configure the shell in {}", d.name)))
+        };
+        let open = {
+            let name = d.name.clone();
+            button_with(("wsl-open", hash(&d.name)), Some(Icon::Terminal), "Open", ButtonKind::Normal, ui, move |_, cx| {
+                crate::wsl::connect(cx, &name)
+            })
+            .aria_label(SharedString::from(format!("Open a tab in {}", d.name)))
+        };
+        let row = div()
+            .id(gid.clone())
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .min_h(px(60.))
+            .px(px(16.))
+            .py(px(10.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(36.))
+                    .rounded(px(radius::of(10.)))
+                    .bg(ui.field)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::Linux.svg().size(px(17.)).text_color(ui.muted)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(text::BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(SharedString::from(d.name.clone())),
+                    )
+                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).truncate().child(SharedString::from(detail.join(" · ")))),
+            )
+            .child(self.host_color_button(ui, &entry, cx))
+            .child(configure)
+            .child(open);
+        let editor = (self.hosts.editing.as_deref() == Some(d.name.as_str())).then(|| self.host_color_editor(ui, &d.name, cx));
+        div().flex().flex_col().child(row).children(editor).into_any_element()
+    }
+
     fn host_list(&self, ui: Ui, entries: &[&HostEntry], cx: &Context<'_, Self>) -> gpui::Div {
         let mut c = card(ui);
         for (i, e) in entries.iter().enumerate() {
@@ -432,7 +511,21 @@ impl SettingsWindow {
                 config.children(found.iter().map(|e| self.host_row(ui, e, cx)))
             };
         }
-        div().flex().flex_col().gap(px(28.)).child(yours).child(config).child(connecting).into_any_element()
+        let distros = crate::wsl::current(cx);
+        let wsl = (!distros.is_empty()).then(|| {
+            let mut list = card(ui);
+            for (i, d) in distros.iter().enumerate() {
+                if i > 0 {
+                    list = list.child(divider(ui));
+                }
+                list = list.child(self.wsl_row(ui, d, cx));
+            }
+            section(ui, "WSL distributions").child(list).footer(
+                "Each distribution is a host with its own goattyd and shell settings. Configure edits them without a tab there; \
+                 goatty starts goattyd in the distribution, and updates it with goatty.",
+            )
+        });
+        div().flex().flex_col().gap(px(28.)).child(yours).children(wsl).child(config).child(connecting).into_any_element()
     }
 }
 

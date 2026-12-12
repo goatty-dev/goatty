@@ -535,6 +535,14 @@ struct PtyShell {
 
 impl PtyShell {
     fn start(sb: &Sandbox, launch: &Launch) -> Self {
+        let mut sh = Self::spawn(sb, launch);
+        sh.wait_for_prompts(1);
+        sh.wait_for_idle();
+        sh
+    }
+
+    /// The shell, still starting.
+    fn spawn(sb: &Sandbox, launch: &Launch) -> Self {
         let mut env = sb.base_env();
         env.extend(launch.env.iter().cloned());
         let mut cmd = ShellCommand::new(launch.program.clone(), launch.args.clone(), env);
@@ -550,10 +558,7 @@ impl PtyShell {
                 }
             }
         });
-        let mut sh = Self { pty, input, rx, out: Vec::new() };
-        sh.wait_for_prompts(1);
-        sh.wait_for_idle();
-        sh
+        Self { pty, input, rx, out: Vec::new() }
     }
 
     fn prompts(&self) -> usize {
@@ -1170,6 +1175,51 @@ fn reloads_when_signaled_while_the_prompt_draws() {
     sh.wait_for_idle();
     sh.run("print -r -- X=${x:-unset} P=$$");
     assert!(sh.text().contains(&format!("X=unset P={pid}")), "{}", sh.text());
+    sh.input.write(b"exit\r").unwrap();
+}
+
+/// A new generation activated while a shell is still starting (a host's
+/// first tab, while goatty brings the shared config along) sends its reload
+/// request before the shell traps SIGURG, so the signal is lost. The shell
+/// notices the change itself and reloads at its first prompt.
+#[test]
+fn reloads_when_the_configuration_changed_while_starting() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    std::fs::create_dir_all(&sb.dirs.config).unwrap();
+    // The additions run before the reload trap exists: hold startup there
+    // until the test says go, and say which generation this shell read.
+    std::fs::write(
+        sb.dirs.user_zshrc(),
+        "print -r -- \"from-gen=${_goatty_dir:A:h:t}\"\n: >| $HOME/starting\nwhile [[ ! -e $HOME/go ]]; do /bin/sleep 0.02; done\n",
+    )
+    .unwrap();
+    let launch = sb.launch_with(no_highlighting(), None);
+    let first = goatty_shell::generation::current(&sb.dirs).unwrap();
+    let svc = goatty_shell::HostService::new(Launcher::new(Some(sb.dirs.clone()), None), None);
+    let mut sh = PtyShell::spawn(&sb, &launch);
+    svc.track_shell(sh.pty.pid().unwrap());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sb.home.join("starting").exists() {
+        assert!(Instant::now() < deadline, "the shell never reached its additions:\n{}", sh.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    sh.wait_for(format!("from-gen={first}").as_bytes());
+    // A new configuration while it starts, and the request that gets lost.
+    let mut changed = no_highlighting();
+    changed.aliases.insert("gen-two".into(), serde_json::from_value(serde_json::json!({ "command": "true" })).unwrap());
+    sb.launch_with(changed, None);
+    let second = goatty_shell::generation::current(&sb.dirs).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(svc.reload_shells().unwrap(), 1);
+    sb.file("go", "");
+
+    sh.wait_for(format!("from-gen={second}").as_bytes());
+    sh.wait_for_prompts(1);
+    sh.wait_for_idle();
+    sh.run("alias gen-two");
+    assert!(sh.text().contains("gen-two=true"), "{}", sh.text());
     sh.input.write(b"exit\r").unwrap();
 }
 
