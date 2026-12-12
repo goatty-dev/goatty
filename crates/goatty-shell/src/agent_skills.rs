@@ -255,7 +255,8 @@ pub fn install_in(skills_dir: &Path, force: bool) -> Result<(PathBuf, State)> {
     let dir = file.parent().context("skill file has no parent dir")?;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let tmp = dir.join(".SKILL.md.tmp");
-    std::fs::write(&tmp, SKILL_MD).with_context(|| format!("write {}", tmp.display()))?;
+    let content = SKILL_MD.replace("\r\n", "\n");
+    std::fs::write(&tmp, content).with_context(|| format!("write {}", tmp.display()))?;
     std::fs::rename(&tmp, &file).with_context(|| format!("replace {}", file.display()))?;
     Ok((file, before))
 }
@@ -297,10 +298,11 @@ mod tests {
 
     #[test]
     fn bundled_skill_has_frontmatter_and_marker() {
-        assert!(SKILL_MD.starts_with("---\nname: goatty\n"));
-        assert!(SKILL_MD.contains(MANAGED_MARKER));
-        assert!(SKILL_MD.contains("goatty run"));
-        assert!(SKILL_MD.contains("goattyd snippet import -"));
+        let normalized = SKILL_MD.replace("\r\n", "\n");
+        assert!(normalized.starts_with("---\nname: goatty\n"));
+        assert!(normalized.contains(MANAGED_MARKER));
+        assert!(normalized.contains("goatty run"));
+        assert!(normalized.contains("goattyd snippet import -"));
     }
 
     #[test]
