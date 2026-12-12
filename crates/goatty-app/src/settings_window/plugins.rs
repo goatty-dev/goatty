@@ -129,6 +129,10 @@ pub struct PluginsPage {
     pub show_advanced: bool,
     /// The installed plugin whose page is open.
     pub detail: Option<String>,
+    /// The Browse plugin whose details page is open (e.g. incompatible with this host).
+    pub browse_detail: Option<String>,
+    /// Plugin id whose install/update plan is currently being fetched.
+    loading_plan: Option<String>,
     pub tab: Tab,
     /// A `goatty://plugins/<id>` link waiting for the catalog to finish loading.
     pub(super) pending_link: Option<PluginLink>,
@@ -169,6 +173,7 @@ impl PluginsPage {
         self.plan = None;
         self.plan_review = None;
         self.plan_return = from.map(|page| (id, page));
+        self.browse_detail = None;
         self.show_code = false;
         self.show_full_plan = false;
         id
@@ -179,6 +184,7 @@ impl PluginsPage {
             return false;
         }
         self.active_review = None;
+        self.loading_plan = None;
         self.plan = Some(plan);
         self.plan_review = Some(id);
         true
@@ -190,6 +196,7 @@ impl PluginsPage {
             return None;
         }
         self.active_review = None;
+        self.loading_plan = None;
         Some(self.take_plan_return(id))
     }
 
@@ -317,6 +324,7 @@ impl PluginsPage {
         self.plan_return = None;
         self.plan_review = None;
         self.active_review = None;
+        self.loading_plan = None;
     }
 }
 
@@ -808,18 +816,21 @@ impl SettingsWindow {
                 self.plugins.clear_review();
                 self.plugins.tab = Tab::Installed;
                 self.plugins.detail = Some(id);
+                self.plugins.browse_detail = None;
                 self.plugins.confirm_uninstall = None;
                 self.plugins.show_advanced = false;
                 self.scroll.reset();
             }
             PluginLinkResolution::Review { id, version, registry, fallback_detail } => {
                 self.plugins.detail = None;
+                self.plugins.browse_detail = None;
                 self.plugins.tab = Tab::Browse;
                 self.start_link_review(id, version, registry, fallback_detail, cx);
             }
             PluginLinkResolution::UnknownRegistry(reg) => {
                 self.plugins.clear_review();
                 self.plugins.detail = None;
+                self.plugins.browse_detail = None;
                 self.plugins.tab = Tab::Browse;
                 show(
                     Toast::warning(format!("Unknown plugin registry \u{201c}{reg}\u{201d}"))
@@ -832,6 +843,7 @@ impl SettingsWindow {
             PluginLinkResolution::UnknownPlugin => {
                 self.plugins.clear_review();
                 self.plugins.detail = None;
+                self.plugins.browse_detail = None;
                 self.plugins.tab = Tab::Browse;
                 show(Toast::info(crate::links::UNKNOWN_TOAST).key("links.unknown"), window, cx);
             }
@@ -854,6 +866,7 @@ impl SettingsWindow {
         // `from_queue` before starting the link's own review.
         self.plugins.clear_review();
         let req_id = self.plugins.begin_review(None);
+        self.plugins.loading_plan = Some(id.clone());
         let asked_version = version.is_some();
         self.plugin_call(
             api::Request::Plan { id, version },
@@ -925,6 +938,7 @@ impl SettingsWindow {
 
     fn start_review(&mut self, id: String, version: Option<String>, from: Option<Page>, cx: &mut Context<'_, Self>) {
         let req_id = self.plugins.begin_review(from);
+        self.plugins.loading_plan = Some(id.clone());
         self.plugin_call(
             api::Request::Plan { id, version },
             |r| match r {
@@ -1180,6 +1194,7 @@ impl SettingsWindow {
         let on_list = self.page == Page::Plugins
             && self.plugins.tab == Tab::Installed
             && self.plugins.detail.is_none()
+            && self.plugins.browse_detail.is_none()
             && self.plugins.plan.is_none()
             && self.plugins.active_review.is_none();
         if on_list {
@@ -1470,6 +1485,22 @@ impl SettingsWindow {
                 .child(detail)
                 .into_any_element();
         }
+        if let Some(avail) = self
+            .plugins
+            .browse_detail
+            .as_ref()
+            .and_then(|id| self.plugins.catalog.as_ref()?.available.iter().find(|a| &a.id == id && a.installed.is_none()))
+        {
+            let detail = self.available_detail(ui, avail, cx);
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(20.))
+                .children(self.plugins.follow.as_ref().map(|f| self.install_progress(ui, f, cx)))
+                .children(self.batch_progress(ui, cx))
+                .child(detail)
+                .into_any_element();
+        }
         let mut page = div().flex().flex_col().gap(px(20.));
         if let Some(e) = &self.plugins.error {
             page = page.child(banner(ui, Tone::Danger, "Couldn't talk to the host", vec![e.clone()]));
@@ -1527,6 +1558,7 @@ impl SettingsWindow {
                         move |t, _, cx| {
                             let _ = this.update(cx, |v, cx| {
                                 v.plugins.tab = t;
+                                v.plugins.browse_detail = None;
                                 cx.notify();
                             });
                         }
@@ -2082,11 +2114,11 @@ impl SettingsWindow {
         focus::tab(row, &row_id, ui, Ring::Inner, Scroller::Page).into_any_element()
     }
 
-    fn perm_icons(ui: Ui, perms: &[Permission]) -> impl IntoElement {
+    fn perm_icons(ui: Ui, id: &str, perms: &[Permission]) -> impl IntoElement {
         let item = |p: Permission, icon: Icon, tone: gpui::Hsla| {
             perms.contains(&p).then(|| {
                 div()
-                    .id(SharedString::from(format!("perm-{}", p.key())))
+                    .id(SharedString::from(format!("perm-{id}-{}", p.key())))
                     .size(px(24.))
                     .rounded(px(radius::pill()))
                     .bg(tone.opacity(0.12))
@@ -2113,9 +2145,52 @@ impl SettingsWindow {
     fn available_card(&self, ui: Ui, a: &api::Available, cx: &Context<'_, Self>) -> AnyElement {
         let (id, version) = (a.id.clone(), a.version.clone());
         let trigger = a.showcase.as_ref().and_then(|s| super::showcase::trigger(s, cx));
-        card(ui)
+        let card_id: gpui::ElementId = SharedString::from(format!("available-{id}")).into();
+        let group: SharedString = format!("available-card-{id}").into();
+        let active = self.plugins.update_state(&a.id);
+        let loading = self.plugins.loading_plan.as_deref() == Some(a.id.as_str());
+        let incompatible = a.incompatible.is_some();
+        let aria =
+            if incompatible { format!("{}, not for this host: {}", a.name, a.summary) } else { format!("{}: {}", a.name, a.summary) };
+        let trailing = match active {
+            Some(UpdateState::Installing) => badge("Installing…", Tone::Accent, ui).into_any_element(),
+            Some(UpdateState::Queued | UpdateState::Checking) => badge("Queued", Tone::Neutral, ui).into_any_element(),
+            _ if loading => div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(text::CAPTION))
+                .text_color(ui.muted)
+                .child(Icon::Loader.svg().size(px(13.)).text_color(ui.muted))
+                .child("Loading…")
+                .into_any_element(),
+            _ if incompatible => div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(badge("Not for this host", Tone::Neutral, ui))
+                .child(Icon::ChevronRight.svg().size(px(15.)).text_color(ui.faint).group_hover(group.clone(), |s| s.text_color(ui.muted)))
+                .into_any_element(),
+            _ => div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(text::CAPTION))
+                .text_color(ui.muted)
+                .group_hover(group.clone(), |s| s.text_color(ui.text))
+                .child("Details")
+                .child(Icon::ChevronRight.svg().size(px(15.)).text_color(ui.faint).group_hover(group.clone(), |s| s.text_color(ui.text)))
+                .into_any_element(),
+        };
+        let el = card(ui)
+            .id(card_id.clone())
+            .group(group)
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(aria))
             .p(px(16.))
             .gap(px(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ui.surface_hover).border_color(ui.border))
             .child(
                 div()
                     .flex()
@@ -2163,24 +2238,92 @@ impl SettingsWindow {
                 div().h(px(40.)).text_size(px(text::SMALL)).text_color(ui.muted).line_clamp(2).child(SharedString::from(a.summary.clone())),
             )
             .child(
-                div().flex().items_center().justify_between().child(Self::perm_icons(ui, &a.permissions)).child(match &a.incompatible {
-                    Some(why) => div()
-                        .id(SharedString::from(format!("incompat-{id}")))
-                        .child(badge("Not for this host", Tone::Neutral, ui))
-                        .tooltip(tooltip(why.clone()))
-                        .into_any_element(),
-                    None => button_with(
-                        SharedString::from(format!("review-{id}")),
-                        Some(Icon::Download),
-                        "Install",
-                        ButtonKind::Normal,
-                        ui,
-                        self.act(cx, move |v, cx| v.review_plugin(id.clone(), Some(version.clone()), cx)),
-                    )
-                    .into_any_element(),
-                }),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(Self::perm_icons(ui, &a.id, &a.permissions))
+                    .child(trailing),
             )
-            .into_any_element()
+            .on_click(cx.listener(move |v, _, window, cx| {
+                if incompatible {
+                    v.plugins.browse_detail = Some(id.clone());
+                    v.scroll.reset();
+                    focus::hand_over(&v.focus, focus::Handover::FirstOnPage, window, cx);
+                    cx.notify();
+                } else if v.plugins.loading_plan.as_deref() != Some(id.as_str()) {
+                    v.review_plugin(id.clone(), Some(version.clone()), cx);
+                }
+            }));
+        focus::tab(el, &card_id, ui, Ring::Inner, Scroller::Page).into_any_element()
+    }
+
+    /// Details of a Browse plugin that can't be planned/installed on this host.
+    fn available_detail(&self, ui: Ui, a: &api::Available, cx: &Context<'_, Self>) -> AnyElement {
+        let source = format!("By {} · from the {} registry", a.publisher, a.registry);
+        let hero = card(ui)
+            .p(px(20.))
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(Self::plugin_avatar(ui, a.category, false, 52.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(text::HEADING))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(SharedString::from(a.name.clone())),
+                                    )
+                                    .child(badge(a.version.clone(), Tone::Neutral, ui))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("avail-verified-{}", a.id)))
+                                            .child(Icon::ShieldCheck.svg().size(px(16.)).text_color(ui.success))
+                                            .tooltip(tooltip("Signed by its registry")),
+                                    ),
+                            )
+                            .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(source))),
+                    )
+                    .when_some(a.homepage.clone(), |d, home| {
+                        d.child(button_with(
+                            SharedString::from(format!("avail-home-{}", a.id)),
+                            Some(Icon::ExternalLink),
+                            "Website",
+                            ButtonKind::Ghost,
+                            ui,
+                            move |_, cx| crate::links::open_external_url(&home, cx),
+                        ))
+                    }),
+            )
+            .when(!a.summary.trim().is_empty(), |d| d.child(div().text_size(px(text::BODY)).child(SharedString::from(a.summary.clone()))))
+            .when_some(a.incompatible.clone(), |d, why| d.child(banner(ui, Tone::Warning, "Not available for this host", vec![why])));
+
+        let mut page = div().flex().flex_col().gap(px(28.)).child(hero);
+        if let Some(s) = &a.showcase {
+            page = page.child(section(ui, "Examples").plain().child(super::showcase::sample(ui, s, usize::MAX, cx)));
+        }
+        if !a.permissions.is_empty() {
+            page = page.child(
+                section(ui, "Permissions").children(a.permissions.iter().map(|p| row(ui, p.title()).icon(perm_icon(*p)).desc(p.meaning()))),
+            );
+        }
+        page.into_any_element()
     }
 
     // ---- A plugin's page ----------------------------------------------------
@@ -2976,5 +3119,26 @@ mod tests {
             resolve_plugin_link(&cat, &PluginLink { id: "does-not-exist".into(), version: None, registry: None }),
             PluginLinkResolution::UnknownPlugin
         );
+    }
+
+    #[test]
+    fn review_lifecycle_clears_browse_detail_and_loading_plan() {
+        let mut page = PluginsPage { browse_detail: Some("incompat".into()), ..Default::default() };
+        let req = page.begin_review(None);
+        page.loading_plan = Some("eza".into());
+        assert_eq!(page.browse_detail, None);
+
+        assert!(page.accept_review_plan(req, test_plan("eza")));
+        assert_eq!(page.loading_plan, None);
+
+        let req2 = page.begin_review(None);
+        page.loading_plan = Some("bat".into());
+        assert_eq!(page.fail_review(req2), Some(None));
+        assert_eq!(page.loading_plan, None);
+
+        let _req3 = page.begin_review(None);
+        page.loading_plan = Some("fd".into());
+        page.clear_review();
+        assert_eq!(page.loading_plan, None);
     }
 }

@@ -240,9 +240,15 @@ impl SettingsWindow {
         let source = if plan.builtin {
             "Comes with goatty: this installs the tool it needs into goatty's own directory".to_string()
         } else if plan.verified {
-            format!("By {} · from the {} registry, signature checked", plan.publisher, plan.source)
+            match &plan.license {
+                Some(l) => format!("By {} · {l} · from the {} registry, signature checked", plan.publisher, plan.source),
+                None => format!("By {} · from the {} registry, signature checked", plan.publisher, plan.source),
+            }
         } else {
-            format!("By {} · from {}, not from a registry", plan.publisher, plan.source)
+            match &plan.license {
+                Some(l) => format!("By {} · {l} · from {}, not from a registry", plan.publisher, plan.source),
+                None => format!("By {} · from {}, not from a registry", plan.publisher, plan.source),
+            }
         };
         // Matches the "Applies to" picker (#534).
         let reach = self.plugin_reach(cx).map(|r| match &plan.replaces {
@@ -279,6 +285,7 @@ impl SettingsWindow {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
+                            .flex_1()
                             .min_w_0()
                             .child(
                                 div()
@@ -315,7 +322,17 @@ impl SettingsWindow {
                                         .child(SharedString::from(r)),
                                 )
                             }),
-                    ),
+                    )
+                    .when_some(plan.homepage.clone(), |d, home| {
+                        d.child(button_with(
+                            SharedString::from(format!("plan-home-{}", plan.id)),
+                            Some(Icon::ExternalLink),
+                            "Website",
+                            ButtonKind::Ghost,
+                            ui,
+                            move |_, cx| crate::links::open_external_url(&home, cx),
+                        ))
+                    }),
             )
             .when(!plan.summary.trim().is_empty(), |d| {
                 d.child(div().text_size(px(text::BODY)).child(SharedString::from(plan.summary.clone())))
