@@ -407,6 +407,11 @@ impl Terminal {
         self.inner.term.lock().title.clone()
     }
 
+    /// How many rows the view is scrolled up from the bottom (0 at the bottom).
+    pub fn display_offset(&self) -> usize {
+        self.inner.term.lock().display_offset()
+    }
+
     pub fn scroll(&self, delta_lines: i32) {
         self.inner.term.lock().scroll_display(Scroll::Delta(delta_lines));
     }
