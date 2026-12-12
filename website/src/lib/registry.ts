@@ -1,11 +1,20 @@
 /**
  * Build-time view of the official plugin registry, for the plugin gallery.
  *
- * At build time this reads goatty-registry's signed `index.json`, picks each
- * plugin's newest published version, and reads its `plugin.toml`. Every
- * manifest is checked against the sha256 the index pins for it, so the site
- * shows exactly what goatty would offer. Only what helps someone decide
- * lives on: what the plugin is, what you type, and what you can change.
+ * Everything the gallery shows comes from goatty-registry; nothing here is
+ * kept per plugin. At build time this reads the registry's signed
+ * `index.json`, then for each plugin:
+ *
+ * - `plugins/<id>/<version>/plugin.toml` of its newest published version:
+ *   name, summary, description, aliases, palette commands, snippets,
+ *   settings and what it installs.
+ * - `plugins/<id>/showcase.toml`, when the index pins one: its gallery group
+ *   (copied into the index entry) and 1–4 examples of what you type or press
+ *   and what the terminal prints back (format: goatty-plugin's showcase.rs).
+ *
+ * Every file is checked against the sha256 the index pins for it, so the
+ * site shows exactly what goatty would offer. A plugin without a showcase
+ * is listed under "More tools", with its aliases or programs as examples.
  *
  * Set GOATTY_REGISTRY_DIR to a local checkout to build offline; otherwise the
  * registry's `main` branch is read from GitHub. A failed read fails the build
@@ -15,6 +24,9 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse } from "smol-toml";
+import { escapeHtml, type Line, parseMarkup } from "./showcase";
+
+export { escapeHtml } from "./showcase";
 
 export const REGISTRY_REPO = "https://github.com/goatty-dev/goatty-registry";
 const RAW_BASE =
@@ -60,69 +72,37 @@ export interface Plugin {
   snippets: string[];
   /** Setting labels, everyday ones first. */
   settings: string[];
+  /** Examples from the plugin's showcase.toml; empty without one. */
+  examples: Example[];
   manifestUrl: string;
   goattyLink: string;
 }
 
 /*
- * The registry files every plugin under one category, so the gallery groups
- * them itself. A plugin missing here still shows up, under "More tools".
+ * The gallery's sections, matching goatty-plugin's `showcase::GROUPS` (ids,
+ * labels and order), so the website and goatty's Settings → Plugins → Browse
+ * agree. A plugin's group comes from its `showcase.toml` via the index; one
+ * without a showcase, or with a group this list doesn't know, is listed under
+ * "More tools", last.
  */
 export const GROUPS = [
-  {
-    id: "files",
-    label: "Files & search",
-    plugins: [
-      "eza",
-      "bat",
-      "fd",
-      "ripgrep",
-      "yazi",
-      "open-by-type",
-      "dust",
-      "micro",
-    ],
-  },
-  {
-    id: "git",
-    label: "Git & projects",
-    plugins: ["git", "gh", "lazygit", "delta", "just", "direnv"],
-  },
-  { id: "languages", label: "Languages", plugins: ["uv", "fnm"] },
-  {
-    id: "data",
-    label: "Data, APIs & cloud",
-    plugins: ["jq", "yq", "jless", "xh", "rclone"],
-  },
-  {
-    id: "shell",
-    label: "Shell helpers",
-    plugins: [
-      "zoxide",
-      "atuin",
-      "tldr",
-      "pay-respects",
-      "zsh-you-should-use",
-      "exit-vim",
-      "coreutils",
-    ],
-  },
-  {
-    id: "system",
-    label: "System & network",
-    plugins: ["btop", "htop", "procs", "fastfetch", "docker", "tailscale"],
-  },
-  { id: "more", label: "More tools", plugins: [] },
+  { id: "files", label: "Files & search" },
+  { id: "git", label: "Git & projects" },
+  { id: "languages", label: "Languages" },
+  { id: "data", label: "Data, APIs & cloud" },
+  { id: "shell", label: "Shell helpers" },
+  { id: "system", label: "System & network" },
+  { id: "more", label: "More tools" },
 ] as const;
 
 export type GroupId = (typeof GROUPS)[number]["id"];
 
-function groupOf(id: string): GroupId {
-  for (const group of GROUPS) {
-    if ((group.plugins as readonly string[]).includes(id)) return group.id;
-  }
-  return "more";
+function groupOf(id: string | undefined): GroupId {
+  const group = GROUPS.find((g) => g.id === id && g.id !== "more");
+  return group?.id ?? "more";
 }
+
+const groupRank = (id: GroupId) => GROUPS.findIndex((g) => g.id === id);
 
 interface IndexVersion {
   files: Record<string, string>;
@@ -130,16 +110,54 @@ interface IndexVersion {
   os?: string[];
 }
 
-interface IndexFile {
-  plugins: Record<
-    string,
-    {
-      name: string;
-      keywords?: string[];
-      versions: Record<string, IndexVersion>;
-    }
-  >;
+interface IndexEntry {
+  name: string;
+  keywords?: string[];
+  /** The gallery group from the plugin's showcase.toml. */
+  group?: string;
+  /** sha256 of `plugins/<id>/showcase.toml`, when it has one. */
+  showcase?: string;
+  versions: Record<string, IndexVersion>;
 }
+
+interface IndexFile {
+  /** Goes up with every published change, showcases included. */
+  sequence: number;
+  plugins: Record<string, IndexEntry>;
+}
+
+/**
+ * One example from a showcase: what you type or press, what it does, and
+ * what the terminal prints back.
+ */
+export interface Example {
+  /** What you type at the prompt, e.g. "ll" or "z dots". */
+  type?: string;
+  /** A key combination instead, e.g. "Ctrl+R". */
+  keys?: string;
+  /** What it does, shown as a `# comment`. */
+  does?: string;
+  /** What the terminal prints back; empty for none. */
+  output: Line[];
+  /** Show the typed command as an unknown one. */
+  fails: boolean;
+}
+
+// showcase.toml as goatty-plugin writes it, minus `group`, which the index
+// carries. Read leniently, like goatty's galleries: unknown fields are
+// ignored, an example without type or keys is skipped.
+interface ShowcaseFile {
+  example?: {
+    type?: unknown;
+    keys?: unknown;
+    does?: unknown;
+    output?: unknown;
+    fails?: unknown;
+  }[];
+}
+
+/** goatty-plugin allows 1–4 examples. */
+const MAX_EXAMPLES = 4;
 
 // Only the manifest fields the gallery reads.
 interface Manifest {
@@ -179,6 +197,18 @@ async function readRegistryFile(path: string): Promise<string> {
   });
 }
 
+/** Read a registry file and check it against the sha256 the index pins. */
+async function readPinned(path: string, expected: string): Promise<string> {
+  const text = await readRegistryFile(path);
+  const actual = createHash("sha256").update(text).digest("hex");
+  if (actual !== expected) {
+    throw new Error(
+      `${path} does not match the sha256 in the registry index (${actual} != ${expected})`,
+    );
+  }
+  return text;
+}
+
 function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map(Number);
   const pb = b.split(".").map(Number);
@@ -195,9 +225,31 @@ const isOs = (value: string): value is Os =>
 /** Collapse a TOML multi-line string into one paragraph. */
 const tidy = (text: string) => text.replace(/\s+/g, " ").trim();
 
+const str = (value: unknown) =>
+  typeof value === "string" && value.trim() ? value : undefined;
+
+async function loadExamples(id: string, sha: string): Promise<Example[]> {
+  const path = `plugins/${id}/showcase.toml`;
+  const showcase = parse(await readPinned(path, sha)) as ShowcaseFile;
+  const examples = Array.isArray(showcase.example) ? showcase.example : [];
+  return examples
+    .map((e) => {
+      const type = str(e.type)?.trim();
+      return {
+        type,
+        keys: type ? undefined : str(e.keys)?.trim(),
+        does: str(e.does)?.trim(),
+        output: typeof e.output === "string" ? parseMarkup(e.output) : [],
+        fails: e.fails === true && type !== undefined,
+      };
+    })
+    .filter((e) => e.type || e.keys)
+    .slice(0, MAX_EXAMPLES);
+}
+
 async function loadPlugin(
   id: string,
-  entry: IndexFile["plugins"][string],
+  entry: IndexEntry,
 ): Promise<Plugin | null> {
   const versions = Object.keys(entry.versions)
     .filter((v) => !entry.versions[v].yanked)
@@ -206,14 +258,10 @@ async function loadPlugin(
   if (!version) return null;
 
   const path = `plugins/${id}/${version}/plugin.toml`;
-  const text = await readRegistryFile(path);
-  const expected = entry.versions[version].files["plugin.toml"];
-  const actual = createHash("sha256").update(text).digest("hex");
-  if (actual !== expected) {
-    throw new Error(
-      `${path} does not match the sha256 in the registry index (${actual} != ${expected})`,
-    );
-  }
+  const [text, examples] = await Promise.all([
+    readPinned(path, entry.versions[version].files["plugin.toml"]),
+    entry.showcase ? loadExamples(id, entry.showcase) : [],
+  ]);
 
   const m = parse(text) as unknown as Manifest;
   const os = (m.compat?.os ?? [...ALL_OS]).filter(isOs);
@@ -228,7 +276,7 @@ async function loadPlugin(
     homepage: m.homepage ?? "",
     keywords: m.keywords ?? entry.keywords ?? [],
     version,
-    group: groupOf(id),
+    group: groupOf(entry.group),
     os: ALL_OS.filter((o) => os.includes(o)),
     installs: packages.map((p) => (p.version ? `${p.id} ${p.version}` : p.id)),
     bins: packages
@@ -247,15 +295,23 @@ async function loadPlugin(
       ...settings.filter((s) => !s.advanced),
       ...settings.filter((s) => s.advanced),
     ].map((s) => s.label),
+    examples,
     manifestUrl: `${REGISTRY_REPO}/blob/main/${path}`,
     goattyLink: `goatty://plugins/${id}`,
   };
 }
 
-let cached: Promise<Plugin[]> | undefined;
+export interface Registry {
+  /** The index's sequence: goes up with every published registry change. */
+  sequence: number;
+  /** Every plugin, in gallery order. */
+  plugins: Plugin[];
+}
 
-/** Every plugin in the official registry, in gallery order. */
-export function getPlugins(): Promise<Plugin[]> {
+let cached: Promise<Registry> | undefined;
+
+/** The official registry as the gallery shows it. */
+export function getRegistry(): Promise<Registry> {
   cached ??= (async () => {
     const index = JSON.parse(await readRegistryFile("index.json")) as IndexFile;
     const loaded = await Promise.all(
@@ -265,27 +321,19 @@ export function getPlugins(): Promise<Plugin[]> {
     if (plugins.length === 0) {
       throw new Error("The plugin registry index lists no plugins");
     }
-    const order = (p: Plugin) => {
-      const group = GROUPS.findIndex((g) => g.id === p.group);
-      const within = (GROUPS[group].plugins as readonly string[]).indexOf(p.id);
-      return group * 1000 + (within === -1 ? 999 : within);
-    };
-    return plugins.sort(
-      (a, b) => order(a) - order(b) || a.name.localeCompare(b.name),
+    plugins.sort(
+      (a, b) =>
+        groupRank(a.group) - groupRank(b.group) ||
+        a.name.localeCompare(b.name, "en"),
     );
+    return { sequence: index.sequence, plugins };
   })();
   return cached;
 }
 
-export interface PromptLine {
-  /** What you type, e.g. "ll" or "z dots". */
-  input: string;
-  /** What it does, shown as a comment. */
-  note?: string;
-  /** What the terminal prints back, on the next line. */
-  output?: string;
-  /** Show the input as a failing command. */
-  fails?: boolean;
+/** Every plugin in the official registry, in gallery order. */
+export async function getPlugins(): Promise<Plugin[]> {
+  return (await getRegistry()).plugins;
 }
 
 export interface Trigger {
@@ -294,78 +342,42 @@ export interface Trigger {
   kind: "cmd" | "keys";
 }
 
-/*
- * Some plugins are best shown by an example rather than by the aliases or
- * programs in their manifest: zoxide's `z` comes from `zoxide init`, Atuin
- * takes over Ctrl+R. Everything else is derived from the manifest.
+/**
+ * What a terminal sample shows: the showcase's examples, or for a plugin
+ * without one, its aliases (with their descriptions) or else its programs.
  */
-const EXAMPLES: Record<string, PromptLine[]> = {
-  zoxide: [
-    { input: "z dots", note: "jumps to ~/code/dotfiles" },
-    { input: "zi", note: "pick from your matches" },
-  ],
-  atuin: [{ input: "Ctrl+R", note: "search history full-screen" }],
-  "pay-respects": [
-    { input: "gti status", output: "zsh: command not found: gti", fails: true },
-    { input: "f", note: "suggests git status, Enter runs it" },
-  ],
-  "open-by-type": [
-    { input: "notes.md", note: "opens in bat" },
-    { input: "photo.jpg", note: "opens in your image viewer" },
-  ],
-  tldr: [
-    { input: "tldr tar", note: "short examples instead of a man page" },
-    { input: "Alt+T", note: "puts tldr in front of what you typed" },
-  ],
-  fd: [{ input: "fd readme", note: "finds README files below here" }],
-  docker: [
-    { input: "dps", note: "list running containers" },
-    { input: "dcupd", note: "docker compose up -d" },
-    { input: "dclf", note: "follow compose logs" },
-  ],
-  "zsh-you-should-use": [
-    {
-      input: "ls -la",
-      output: 'Found existing alias for "ls -la". You should use: "la"',
-    },
-  ],
-};
-
-const TRIGGERS: Record<string, Trigger[]> = {
-  zoxide: [cmd("z"), cmd("zi")],
-  atuin: [keys("Ctrl+R")],
-  "pay-respects": [cmd("f")],
-  "open-by-type": [cmd("notes.md")],
-  tldr: [cmd("tldr"), keys("Alt+T")],
-  docker: [cmd("dps"), cmd("dco"), cmd("dcupd")],
-  tailscale: [cmd("tss"), cmd("tsip"), cmd("tsping")],
-  "zsh-you-should-use": [],
-};
-
-function cmd(text: string): Trigger {
-  return { text, kind: "cmd" };
-}
-
-function keys(text: string): Trigger {
-  return { text, kind: "keys" };
-}
-
-/** Lines for a terminal sample of what the plugin gives you at the prompt. */
-export function promptLines(plugin: Plugin, limit = 4): PromptLine[] {
-  const example = EXAMPLES[plugin.id];
-  if (example) return example.slice(0, limit);
+export function examplesOf(plugin: Plugin, limit = MAX_EXAMPLES): Example[] {
+  if (plugin.examples.length) return plugin.examples.slice(0, limit);
   if (plugin.aliases.length) {
-    return plugin.aliases
-      .slice(0, limit)
-      .map((a) => ({ input: a.name, note: a.description }));
+    return plugin.aliases.slice(0, limit).map((a) => ({
+      type: a.name,
+      does: a.description || undefined,
+      output: [],
+      fails: false,
+    }));
   }
-  return plugin.bins.slice(0, limit).map((bin) => ({ input: bin }));
+  return plugin.bins
+    .slice(0, limit)
+    .map((bin) => ({ type: bin, output: [], fails: false }));
 }
 
-/** The few things a gallery row shows on the right: what you'd type. */
+/**
+ * What a gallery row shows on the right: each example's first word typed,
+ * or its keys. Without a showcase: aliases, else programs, else the palette
+ * or snippet shortcut.
+ */
 export function triggers(plugin: Plugin): Trigger[] {
-  const curated = TRIGGERS[plugin.id];
-  if (curated) return curated;
+  if (plugin.examples.length) {
+    const seen = new Set<string>();
+    return plugin.examples.flatMap((e): Trigger[] => {
+      const trigger: Trigger = e.type
+        ? { text: e.type.split(/\s+/)[0], kind: "cmd" }
+        : { text: e.keys ?? "", kind: "keys" };
+      if (!trigger.text || seen.has(trigger.text)) return [];
+      seen.add(trigger.text);
+      return [trigger];
+    });
+  }
   const names = plugin.aliases.length
     ? plugin.aliases.map((a) => a.name)
     : plugin.bins;
@@ -375,13 +387,44 @@ export function triggers(plugin: Plugin): Trigger[] {
   return [];
 }
 
-/** Escape text for use inside HTML. */
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+function cmd(text: string): Trigger {
+  return { text, kind: "cmd" };
+}
+
+function keys(text: string): Trigger {
+  return { text, kind: "keys" };
+}
+
+/**
+ * A key combination's keys, as Settings → Shortcuts writes them:
+ * "Ctrl+Shift+P" → Ctrl, Shift, P; "Ctrl++" → Ctrl, +.
+ */
+export function keyParts(combo: string): string[] {
+  return combo.endsWith("++")
+    ? [...combo.slice(0, -2).split("+"), "+"]
+    : combo.split("+");
+}
+
+/*
+ * goatty's own shortcuts that use Cmd instead of Ctrl on macOS (goatty-config's
+ * MACOS_DEFAULT_BINDINGS). Anything else, like Atuin's Ctrl+R, is a key for
+ * the shell and stays Ctrl everywhere.
+ */
+const GOATTY_SHORTCUTS = new Set([
+  "Ctrl+Shift+P",
+  "Ctrl+Shift+S",
+  "Ctrl+Shift+H",
+  "Ctrl+Shift+F",
+  "Ctrl+Shift+L",
+  "Ctrl+Shift+K",
+  "Ctrl+,",
+]);
+
+/** The combination on macOS, when goatty uses Cmd there; else undefined. */
+export function macKeys(combo: string): string | undefined {
+  return GOATTY_SHORTCUTS.has(combo)
+    ? combo.replace(/^Ctrl\+/, "Cmd+")
+    : undefined;
 }
 
 /** Escape text for HTML and turn `code` spans into <code>. */
