@@ -7,7 +7,8 @@
 #   C  command output starts    D;<status>  command finished
 # OSC 7 reports the working directory as a file:// URL.
 # OSC 7337 is goatty's own: zle=1 at each prompt says the command-line
-# widgets below are bound; line=… answers goatty asking for the typed line.
+# widgets below are bound; line=… answers goatty asking for the typed line;
+# git=… is the directory's git branch, for goatty's tabs.
 #
 # Outside goatty (goatty's shell in every terminal: an IDE, another
 # terminal, tmux) only the standard codes go out: OSC 7337 and its widgets
@@ -32,6 +33,36 @@ _goatty_report_cwd() {
   builtin print -rn -- $'\e]7;file://'"${HOST}${PWD//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}"$'\e\\'
 }
 
+# The git branch of $PWD for goatty's tabs, as OSC 7337;git=<branch>
+# (percent-encoded; the commit when detached, empty outside a repository).
+# Builtins only, no git process: walk up to the nearest .git (a directory,
+# or a worktree's file naming its git dir) and read its HEAD.
+_goatty_report_git() {
+  emulate -L zsh -o no_multibyte -o extended_glob
+  local LC_ALL=C dir=$PWD gitdir= head= branch=
+  while true; do
+    if [[ -d $dir/.git ]]; then
+      gitdir=$dir/.git
+      break
+    elif [[ -f $dir/.git ]]; then
+      builtin read -r head < $dir/.git
+      [[ $head == 'gitdir: '* ]] && gitdir=${head#gitdir: }
+      [[ -n $gitdir && $gitdir != /* ]] && gitdir=$dir/$gitdir
+      head=
+      break
+    fi
+    [[ $dir == / || -z $dir ]] && break
+    dir=${dir:h}
+  done
+  [[ -n $gitdir && -r $gitdir/HEAD ]] && builtin read -r head < $gitdir/HEAD
+  case $head in
+    'ref: refs/heads/'*) branch=${head#ref: refs/heads/} ;;
+    'ref: '*) branch=${head#ref: } ;;
+    *) branch=${head[1,7]} ;;
+  esac
+  builtin print -rn -- $'\e]7337;git='"${branch//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}"$'\a'
+}
+
 _goatty_precmd() {
   local ret=$?
   if (( _goatty_running )); then
@@ -39,6 +70,8 @@ _goatty_precmd() {
     _goatty_running=0
   fi
   _goatty_report_cwd
+  # goatty's tabs show the branch.
+  (( _goatty_inside )) && _goatty_report_git
   # goatty's menus may use the widgets below at this prompt.
   (( _goatty_inside )) && builtin print -rn -- $'\e]7337;zle=1\a'
   (( _goatty_marks )) || return 0

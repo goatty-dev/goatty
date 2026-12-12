@@ -81,6 +81,7 @@ mod sidebar;
 mod switcher;
 mod sync;
 mod tab_bar;
+mod tab_detail;
 
 pub use handoff::MovedTab;
 
@@ -4480,19 +4481,24 @@ fn busy_programs<'a>(panes: impl Iterator<Item = &'a Pane>, cx: &gpui::App) -> V
 /// title, else the coding agent in it, else the running program, else the
 /// directory's name.
 fn pane_label(view: &TerminalView) -> String {
+    pane_title(view).0
+}
+
+/// [`pane_label`], and whether it's the directory's name (an idle shell).
+fn pane_title(view: &TerminalView) -> (String, bool) {
     if let Some(t) = view.app_title().filter(|t| !is_program_path(t)) {
-        return t.to_string();
+        return (t.to_string(), false);
     }
     if let Some(agent) = view.agent() {
-        return agent.name().to_string();
+        return (agent.name().to_string(), false);
     }
     if let Some(p) = view.process().filter(|p| !icons::is_shell(p)) {
-        return p.to_string();
+        return (p.to_string(), false);
     }
     if let Some(cwd) = view.cwd() {
-        return dir_label(&cwd, std::env::var_os("HOME").as_deref().map(Path::new));
+        return (dir_label(&cwd, std::env::var_os("HOME").as_deref().map(Path::new)), true);
     }
-    view.process().unwrap_or("goatty").to_string()
+    (view.process().unwrap_or("goatty").to_string(), false)
 }
 
 /// Whether a title a program set is only the path of an executable: a
@@ -4510,41 +4516,6 @@ fn dir_label(dir: &Path, home: Option<&Path>) -> String {
         return "~".into();
     }
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned())
-}
-
-/// A directory for the vertical tabs' second line: `~/…` under the home
-/// directory, and only the last two components when it's deeper than three.
-fn short_dir(dir: &Path, home: Option<&Path>) -> String {
-    if let Some(rest) = home.and_then(|h| dir.strip_prefix(h).ok()) {
-        if rest.as_os_str().is_empty() {
-            return "~".into();
-        }
-        let parts: Vec<_> = rest.iter().map(|p| p.to_string_lossy()).collect();
-        if parts.len() > 3 {
-            return format!("…/{}", parts[parts.len() - 2..].join("/"));
-        }
-        return format!("~/{}", parts.join("/"));
-    }
-    let raw = dir.to_string_lossy();
-    let is_win_drive = raw.as_bytes().get(1) == Some(&b':') && raw.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
-    if is_win_drive {
-        let normalized = raw.replace('\\', "/");
-        let (drive, rest) = normalized.split_at(2);
-        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() {
-            return format!("{drive}/");
-        }
-        if parts.len() > 3 {
-            return format!("…/{}", parts[parts.len() - 2..].join("/"));
-        }
-        return format!("{drive}/{}", parts.join("/"));
-    }
-    let rest = dir.strip_prefix("/").unwrap_or(dir);
-    let parts: Vec<_> = rest.iter().map(|p| p.to_string_lossy()).collect();
-    if parts.len() > 3 {
-        return format!("…/{}", parts[parts.len() - 2..].join("/"));
-    }
-    format!("/{}", parts.join("/"))
 }
 
 impl Chromed for Workspace {
@@ -4817,20 +4788,5 @@ mod tests {
         assert!(!is_program_path("pwsh.exe"), "a bare name is fine");
         assert!(!is_program_path("vim notes.txt"));
         assert!(!is_program_path("~/coding/goatty"));
-    }
-
-    #[test]
-    fn short_directories() {
-        let home = Some(Path::new("/home/me"));
-        assert_eq!(short_dir(Path::new("/home/me"), home), "~");
-        assert_eq!(short_dir(Path::new("/home/me/coding/goatty"), home), "~/coding/goatty");
-        assert_eq!(short_dir(Path::new("/home/me/a/b/c/d"), home), "…/c/d");
-        assert_eq!(short_dir(Path::new("/"), home), "/");
-        assert_eq!(short_dir(Path::new("/etc/nginx"), home), "/etc/nginx");
-        assert_eq!(short_dir(Path::new("/var/lib/docker/volumes"), None), "…/docker/volumes");
-        assert_eq!(short_dir(Path::new("/home/meow"), home), "/home/meow");
-        assert_eq!(short_dir(Path::new(r"C:\Users\me"), None), "C:/Users/me");
-        assert_eq!(short_dir(Path::new(r"C:\"), None), "C:/");
-        assert_eq!(short_dir(Path::new(r"C:\Users\me\coding\rust\goatty"), None), "…/rust/goatty");
     }
 }

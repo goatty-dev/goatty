@@ -11,8 +11,10 @@
 //!   * goatty's own `OSC 7337` (#186): `zle=1|0` (the managed zsh's
 //!     command-line widgets are there: it says so at each prompt) and
 //!     `line=<percent-encoded>` (the unsent command line, which the shell
-//!     reports when goatty asks for it). Only `line=` payloads are kept past
-//!     the first few bytes, up to [`MAX_LINE`].
+//!     reports when goatty asks for it), and `git=<percent-encoded>` (the
+//!     git branch of the shell's directory at its prompt, empty outside a
+//!     repository). Only `line=` and `git=` payloads are kept past the first
+//!     few bytes, up to [`MAX_LINE`] and [`MAX_GIT`].
 //!   * screen switches (`CSI ? 1049/1047/47 h|l`), reported *before* the
 //!     final byte: the primary screen's kitty keyboard flags are noted there,
 //!     since rio-vt keeps the inactive screen's flags private and snapshots
@@ -54,6 +56,9 @@ pub(crate) enum Mark {
     /// `OSC 7337 ; line=<percent-encoded bytes>`: the command line typed at
     /// the prompt and not sent yet, reported on request.
     Line(String),
+    /// `OSC 7337 ; git=<percent-encoded>`: the git branch (or, detached,
+    /// the commit) of the shell's directory, `None` outside a repository.
+    Git(Option<String>),
     /// `CSI ? 1049` (or `1047`, `47`) before its `h` or `l`: the screen is
     /// about to switch (or stay).
     ScreenSwitch,
@@ -100,6 +105,11 @@ const LINE: &[u8] = b"7337;line=";
 /// The longest command line report kept (percent-encoded); a longer one
 /// is dropped.
 pub(crate) const MAX_LINE: usize = 256 * 1024;
+/// goatty's git branch report, kept whole.
+const GIT: &[u8] = b"7337;git=";
+/// The longest git branch report kept (percent-encoded); a longer one is
+/// dropped.
+pub(crate) const MAX_GIT: usize = 1024;
 /// Program status reports, kept whole up to [`status::MAX_PAYLOAD`].
 const STATUS: &[u8] = b"7501;";
 
@@ -107,6 +117,7 @@ const STATUS: &[u8] = b"7501;";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Long {
     Line,
+    Git,
     Status,
 }
 
@@ -114,6 +125,7 @@ impl Long {
     fn prefix(self) -> &'static [u8] {
         match self {
             Long::Line => LINE,
+            Long::Git => GIT,
             Long::Status => STATUS,
         }
     }
@@ -121,6 +133,7 @@ impl Long {
     fn max(self) -> usize {
         match self {
             Long::Line => MAX_LINE,
+            Long::Git => MAX_GIT,
             Long::Status => status::MAX_PAYLOAD,
         }
     }
@@ -266,8 +279,9 @@ impl MarkScanner {
         if let Some((_, v)) = self.long.as_mut() {
             v.extend_from_slice(seg);
         } else {
-            let Some(kind) =
-                [Long::Line, Long::Status].into_iter().find(|k| self.len >= k.prefix().len() && self.buf.starts_with(k.prefix()))
+            let Some(kind) = [Long::Line, Long::Git, Long::Status]
+                .into_iter()
+                .find(|k| self.len >= k.prefix().len() && self.buf.starts_with(k.prefix()))
             else {
                 return;
             };
@@ -292,6 +306,10 @@ impl MarkScanner {
             }
             match kind {
                 Long::Line => on(end, Mark::Line(percent_decode(&payload))),
+                Long::Git => {
+                    let branch = percent_decode(&payload);
+                    on(end, Mark::Git((!branch.is_empty()).then_some(branch)));
+                }
                 Long::Status => {
                     if let Some(report) = status::parse(&payload) {
                         on(end, Mark::Status(report));
@@ -463,6 +481,27 @@ mod tests {
         let found = all_marks(b"\x1b]7337;line=sudo%20ls%0a%e2%9c%93%zz\x07");
         assert_eq!(found, [(37, Mark::Line("sudo ls\n\u{2713}%zz".into()))]);
         assert_eq!(all_marks(b"\x1b]7337;line=\x07").into_iter().map(|(_, m)| m).collect::<Vec<_>>(), [Mark::Line(String::new())]);
+    }
+
+    #[test]
+    fn reads_git_branches() {
+        let git = |bytes: &[u8]| all_marks(bytes).into_iter().map(|(_, m)| m).collect::<Vec<_>>();
+        assert_eq!(git(b"\x1b]7337;git=main\x07"), [Mark::Git(Some("main".into()))]);
+        assert_eq!(git(b"\x1b]7337;git=\x1b\\"), [Mark::Git(None)]);
+        // Longer than what's kept of other OSCs, split anywhere.
+        let name = format!("feature/{}-%C3%A9", "a".repeat(80));
+        let stream = format!("\x1b]7337;git={name}\x07");
+        for cut in [0, 5, 12, 47, 48, 49, stream.len() - 1] {
+            let (a, b) = stream.as_bytes().split_at(cut);
+            let mut s = MarkScanner::default();
+            let mut out = Vec::new();
+            s.scan(a, |_, m| out.push(m));
+            s.scan(b, |_, m| out.push(m));
+            assert_eq!(out, [Mark::Git(Some(format!("feature/{}-\u{e9}", "a".repeat(80))))], "cut at {cut}");
+        }
+        let huge = [b"\x1b]7337;git=".as_slice(), &vec![b'a'; MAX_GIT + 1], b"\x07\x1b]133;D;1\x07"].concat();
+        assert_eq!(marks(&[&huge]), [Mark::CommandFinished(Some(1))]);
+        assert!(!git(&huge).iter().any(|m| matches!(m, Mark::Git(_))));
     }
 
     #[test]

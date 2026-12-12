@@ -346,6 +346,10 @@ pub struct TerminalView {
     token: u64,
     /// The session's CWD change count this view has seen.
     cwd_gen: u64,
+    /// The git branch the shell reported, and the terminal's count of its
+    /// changes this view has seen.
+    git_branch: Option<String>,
+    git_changes: u64,
     /// Last decorated title reported via [`TerminalEvent::TitleChanged`].
     title: String,
     /// Last foreground program reported the same way.
@@ -537,6 +541,8 @@ impl TerminalView {
             ui_cursor,
             token,
             cwd_gen: 0,
+            git_branch: None,
+            git_changes: u64::MAX,
             title: String::new(),
             process: None,
             status: initial_status,
@@ -670,6 +676,12 @@ impl TerminalView {
         self.session.cwd()
     }
 
+    /// The git branch of the shell's directory (or, detached, its commit),
+    /// as goatty's managed shell reports it at each prompt.
+    pub fn git_branch(&self) -> Option<&str> {
+        self.git_branch.as_deref()
+    }
+
     /// The size of one cell as last painted; `None` before the first paint.
     pub fn cell_size(&self) -> Option<gpui::Size<Pixels>> {
         let cell = self.geom.get().cell;
@@ -712,6 +724,13 @@ impl TerminalView {
         let cwd_gen = self.session.cwd_generation();
         let mut cwd_changed = cwd_gen != self.cwd_gen;
         self.cwd_gen = cwd_gen;
+        // Tabs show the branch.
+        let git_changes = self.session.terminal.git_changes();
+        let git_changed = git_changes != self.git_changes;
+        if git_changed {
+            self.git_changes = git_changes;
+            self.git_branch = self.session.terminal.git_branch();
+        }
         let mut clear_stats = false;
         let mut status_changed = false;
         // Told after the drain: agents' news first, so a program's own
@@ -772,7 +791,7 @@ impl TerminalView {
         {
             self.pending_open = None;
         }
-        if title != self.title || process_changed || cwd_changed {
+        if title != self.title || process_changed || cwd_changed || git_changed {
             self.title = title;
             self.process = process;
             cx.emit(TerminalEvent::TitleChanged);
