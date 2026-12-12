@@ -73,6 +73,7 @@ icons! {
     ExternalLink => "external-link.svg",
     FileText => "file-text.svg",
     FolderOpen => "folder-open.svg",
+    GitBranch => "git-branch.svg",
     GitCommit => "git-commit.svg",
     Globe => "globe.svg",
     Hand => "hand.svg",

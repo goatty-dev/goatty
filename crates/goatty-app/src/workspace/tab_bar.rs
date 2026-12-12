@@ -52,6 +52,7 @@ use goatty_term::{ProgressState, StatusState};
 use super::gestures::{Wheel, reorder_target};
 use super::groups::{Group, StripItem};
 use super::icons::{IconColor, icon_for};
+use super::tab_detail::{self, Detail, Facts};
 use super::{DraggedTab, Tab, Workspace, marks};
 use super::{backdrop, chrome};
 use crate::actions::{NewTab, OpenSettings};
@@ -197,8 +198,8 @@ pub(super) struct TabView {
     /// How far along the focused pane's work is (an agent's progress, else
     /// an OSC 9;4 progress bar).
     pub progress: Option<Bar>,
-    /// The sidebar's second line: the directory, and the host when remote.
-    pub detail: Option<SharedString>,
+    /// The sidebar's second line (`tab_detail`): never empty.
+    pub detail: Detail,
     /// Still connecting (no session yet).
     pub connecting: bool,
     /// Being dragged: drawn faded where it is.
@@ -470,26 +471,36 @@ impl Workspace {
         // Turning a mark off in the settings hides the ones already there.
         let activity = tab.activity.filter(|&a| !active && marks(&cx.global::<AppSettings>().client.tabs, a));
         let connecting = tab.connecting.is_some();
+        let label = self.tab_label(tab, cx);
+        let grouped = self.groups_shown(cx);
         let detail = if connecting {
-            Some("Connecting…".into())
+            Detail::note("Connecting…")
         } else {
             let host = view.and_then(|v| v.session().host_label.clone()).or_else(|| match &tab.host {
                 Some(crate::session::Spawner::Plain { host, .. }) => Some(host.clone()),
                 _ => None,
             });
-            let home = std::env::var_os("HOME");
-            let dir = view.and_then(|v| v.cwd()).map(|d| super::short_dir(&d, home.as_deref().map(std::path::Path::new)));
-            match (dir, host) {
-                (Some(d), Some(h)) => Some(format!("{d} · {h}").into()),
-                (Some(d), None) => Some(d.into()),
-                (None, Some(h)) => Some(h.into()),
-                (None, None) => None,
-            }
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|_| host.is_none());
+            let cwd = view.and_then(|v| v.cwd());
+            let (title, title_is_dir) = match (&tab.name, view) {
+                (None, Some(v)) => super::pane_title(v),
+                _ => (label.clone(), false),
+            };
+            tab_detail::detail(Facts {
+                title: &title,
+                title_is_dir,
+                cwd: cwd.as_deref(),
+                home: home.as_deref(),
+                branch: view.and_then(|v| v.git_branch()),
+                // A host group's header names it.
+                host: host.as_deref().filter(|_| !grouped),
+                program: process.as_deref(),
+            })
         };
         TabView {
             index,
             id: tab.id,
-            label: self.tab_label(tab, cx).into(),
+            label: label.into(),
             active,
             process,
             panes: tab.panes.len(),
