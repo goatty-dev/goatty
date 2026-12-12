@@ -5,46 +5,53 @@
 //! applied like the window's Apply: a validated new generation, then the
 //! save.
 
+use std::io::Read;
+
 use anyhow::{Context, Result, bail};
 use goatty_plugin::snippets::{self, Owner, Pack, Snippet, SnippetInput};
 
-use crate::service::{ApplyOutcome, HostService};
-
-fn print_outcome(o: &ApplyOutcome) {
-    match o.generation {
-        Some(g) if !o.diff.is_empty() => {
-            println!("Applied (generation {g}). Running shells: `goattyd shell reload`, or `goatty-reload` in this one.")
-        }
-        _ => println!("Saved."),
-    }
-    for i in &o.issues {
-        println!("\u{26a0} {i}");
-    }
-}
+use crate::service::{EditScope, HostService};
 
 fn list_of(svc: &HostService) -> Result<goatty_plugin::api::SnippetList> {
     let dirs = svc.launcher.dirs().context("$HOME is not set")?;
     Ok(crate::snippets::list(dirs, &svc.settings().value))
 }
 
-/// `goattyd snippet list`: yours, then each plugin's (expansions: `goattyd expansion list`).
+/// `goattyd snippet list`: yours (including switched-off ones), then each plugin's.
 pub fn list(svc: &HostService) -> Result<()> {
+    let settings = svc.settings().value;
     let l = list_of(svc)?;
+    let mine = crate::snippets::user_snippets_all(&settings);
+    let mut printed_any = false;
+    if !mine.is_empty() {
+        println!("Yours");
+        printed_any = true;
+        for (id, res, enabled) in &mine {
+            let mark = if *enabled { '+' } else { '-' };
+            match res {
+                Ok(s) => {
+                    let off = if *enabled { "" } else { "   (off)" };
+                    println!("  {mark} {:<24} {}{off}", s.id, s.title);
+                    println!("    {:<24} {}", "", s.line);
+                }
+                Err(e) => {
+                    println!("  ! {id:<24} (invalid: {e})");
+                }
+            }
+        }
+    }
     let mut owner = None;
-    for s in &l.snippets {
+    for s in l.snippets.iter().filter(|s| !s.origin.mine()) {
         if owner != Some(&s.origin.owner) {
-            println!(
-                "{}{}",
-                if owner.is_some() { "\n" } else { "" },
-                if s.origin.mine() { "Yours".to_string() } else { format!("{} (plugin {})", s.origin.name, s.origin.owner) }
-            );
+            println!("{}{} (plugin {})", if printed_any || owner.is_some() { "\n" } else { "" }, s.origin.name, s.origin.owner);
             owner = Some(&s.origin.owner);
+            printed_any = true;
         }
         let missing = if s.missing.is_empty() { String::new() } else { format!("   (needs {})", s.missing.join(", ")) };
-        println!("  {:<24} {}{missing}", s.snippet.id, s.snippet.title);
-        println!("  {:<24} {}", "", s.snippet.line);
+        println!("  + {:<24} {}{missing}", s.snippet.id, s.snippet.title);
+        println!("    {:<24} {}", "", s.snippet.line);
     }
-    if l.snippets.is_empty() {
+    if !printed_any {
         println!("No snippets yet. Add one: goattyd snippet add \"Find big files\" 'du -ah {{dir}} | sort -rh | head'");
     }
     if !l.expansions.is_empty() {
@@ -62,6 +69,32 @@ pub fn list(svc: &HostService) -> Result<()> {
 
 /// `goattyd snippet show ID [--plugin P]`: everything about one snippet.
 pub fn show(svc: &HostService, id: &str, plugin: Option<&str>) -> Result<()> {
+    let settings = svc.settings().value;
+    if plugin.is_none()
+        && let Some((_, Ok(sn), enabled)) = crate::snippets::user_snippets_all(&settings).into_iter().find(|(k, _, _)| k == id)
+    {
+        let off = if enabled { "" } else { " · off" };
+        println!("{}  [{}{off}]", sn.title, sn.safety().label());
+        if !sn.description.is_empty() {
+            println!("{}", sn.description);
+        }
+        println!("\n  {}\n", sn.line);
+        for i in &sn.inputs {
+            let mut what = vec![i.kind.label().to_string()];
+            if i.optional {
+                what.push("optional".into());
+            }
+            if let Some(d) = &i.default {
+                what.push(format!("default {d}"));
+            }
+            if let Some(src) = &i.source {
+                what.push(format!("suggestions: {}", src.describe()));
+            }
+            println!("  {{{}}}  {} ({})", i.id, i.label, what.join(", "));
+        }
+        println!("\nFrom: Yours{}", if sn.tags.is_empty() { String::new() } else { format!(" · tags: {}", sn.tags.join(", ")) });
+        return Ok(());
+    }
     let l = list_of(svc)?;
     let s = l
         .snippets
@@ -91,9 +124,18 @@ pub fn show(svc: &HostService, id: &str, plugin: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// `goattyd snippet add TITLE LINE [--description D] [--tag T]…`: every
-/// `{name}` in LINE becomes a text input.
-pub fn add(svc: &HostService, title: &str, line: &str, description: Option<&str>, tags: &[String]) -> Result<()> {
+/// `goattyd snippet add TITLE LINE [--description D] [--tag T]… [--disabled] [--shared|--host]`:
+/// every `{name}` in LINE becomes a text input.
+#[allow(clippy::too_many_arguments)]
+pub fn add(
+    svc: &HostService,
+    title: &str,
+    line: &str,
+    description: Option<&str>,
+    tags: &[String],
+    disabled: bool,
+    scope: EditScope,
+) -> Result<()> {
     let settings = svc.settings().value;
     let id = snippets::id_from(title, &|c| settings.snippets.contains_key(c));
     let mut names: Vec<String> = Vec::new();
@@ -127,16 +169,42 @@ pub fn add(svc: &HostService, title: &str, line: &str, description: Option<&str>
     if let Some(p) = snippets::check_snippet(&s, &format!("snippets.{id}"), Owner::User).first() {
         bail!("{p}");
     }
-    let value = s.to_user();
-    print_outcome(&svc.edit(move |h| {
-        h.snippets.insert(id.clone(), value);
-    })?);
-    println!("Added snippet {} ({} blanks). Change the questions in Settings → Snippets.", s.id, s.inputs.len());
+    let value = s.to_user_with_enabled(!disabled);
+    svc.edit_scoped(scope, |h| {
+        h.snippets.insert(id.clone(), value.clone());
+    })?
+    .print();
+    println!("Added snippet {} ({} blanks). Edit inputs in Settings → Snippets or via `goattyd snippet import -`.", s.id, s.inputs.len());
     Ok(())
 }
 
-/// `goattyd snippet remove ID…` (yours; expansions by id too).
-pub fn remove(svc: &HostService, ids: &[String]) -> Result<()> {
+/// `goattyd snippet enable|disable ID… [--shared|--host]`: switch your snippets
+/// on or off without removing them.
+pub fn set_enabled(svc: &HostService, ids: &[String], enabled: bool, scope: EditScope) -> Result<()> {
+    let settings = svc.settings().value;
+    for id in ids {
+        if !settings.snippets.contains_key(id) {
+            bail!("you have no snippet {id:?} (goattyd snippet list)");
+        }
+    }
+    let ids = ids.to_vec();
+    svc.edit_scoped(scope, |h| {
+        for id in &ids {
+            if let Some(o) = h.snippets.get_mut(id).and_then(|v| v.as_object_mut()) {
+                if enabled {
+                    o.remove("enabled");
+                } else {
+                    o.insert("enabled".into(), false.into());
+                }
+            }
+        }
+    })?
+    .print();
+    Ok(())
+}
+
+/// `goattyd snippet remove ID… [--shared|--host]` (yours; expansions by id too).
+pub fn remove(svc: &HostService, ids: &[String], scope: EditScope) -> Result<()> {
     let settings = svc.settings().value;
     for id in ids {
         if !settings.snippets.contains_key(id) && !settings.expansions.contains_key(id) {
@@ -144,19 +212,20 @@ pub fn remove(svc: &HostService, ids: &[String]) -> Result<()> {
         }
     }
     let ids = ids.to_vec();
-    print_outcome(&svc.edit(move |h| {
+    svc.edit_scoped(scope, |h| {
         for id in &ids {
             h.snippets.remove(id);
             h.expansions.remove(id);
         }
-    })?);
+    })?
+    .print();
     Ok(())
 }
 
 /// `goattyd snippet export [FILE]`: yours as TOML (stdout without a file).
 pub fn export(svc: &HostService, file: Option<&std::path::Path>) -> Result<()> {
     let settings = svc.settings().value;
-    let (mine, _) = crate::snippets::user_snippets(&settings);
+    let mine: Vec<Snippet> = crate::snippets::user_snippets_all(&settings).into_iter().filter_map(|(_, r, _)| r.ok()).collect();
     let exp: Vec<_> = crate::expansions::user_expansions(&settings).into_iter().filter_map(|(id, e, on)| Some((id, e.ok()?, on))).collect();
     let pack = Pack {
         snippets: mine
@@ -182,11 +251,22 @@ pub fn export(svc: &HostService, file: Option<&std::path::Path>) -> Result<()> {
     Ok(())
 }
 
-/// `goattyd snippet import FILE [--force]`: add the file's snippets and
-/// expansions to yours (`--force` replaces ones with the same id).
-pub fn import(svc: &HostService, file: &std::path::Path, force: bool) -> Result<()> {
-    let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    let pack = Pack::from_toml(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+/// `goattyd snippet import FILE [--force] [--shared|--host]`: add snippets and
+/// expansions from a TOML file (`-` for stdin). `--force` replaces matching ids.
+pub fn import(svc: &HostService, file: &std::path::Path, force: bool, scope: EditScope) -> Result<()> {
+    let (label, text) = if file == std::path::Path::new("-") {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf).context("read stdin")?;
+        ("<stdin>".to_string(), buf)
+    } else {
+        (file.display().to_string(), std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?)
+    };
+    import_toml(svc, &label, &text, force, scope)
+}
+
+/// Parse TOML `text` and import its snippets and expansions into `svc`.
+pub fn import_toml(svc: &HostService, label: &str, text: &str, force: bool, scope: EditScope) -> Result<()> {
+    let pack = Pack::from_toml(text).map_err(|e| anyhow::anyhow!("{label}: {e}"))?;
     let settings = svc.settings().value;
     let mut snippets_in = Vec::new();
     let mut skipped = Vec::new();
@@ -214,13 +294,67 @@ pub fn import(svc: &HostService, file: &std::path::Path, force: bool) -> Result<
         expansions_in.push((id, serde_json::to_value(&e)?));
     }
     let (n, m) = (snippets_in.len(), expansions_in.len());
-    print_outcome(&svc.edit(move |h| {
-        h.snippets.extend(snippets_in);
-        h.expansions.extend(expansions_in);
-    })?);
+    svc.edit_scoped(scope, |h| {
+        h.snippets.extend(snippets_in.clone());
+        h.expansions.extend(expansions_in.clone());
+    })?
+    .print();
     println!("Imported {n} snippets and {m} expansions.");
     if !skipped.is_empty() {
         println!("Skipped (you have them already; --force replaces): {}", skipped.join(", "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dirs::Dirs;
+    use crate::launch::Launcher;
+
+    #[test]
+    fn import_toml_and_toggle_enabled_filters_picker_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(&tmp.path().join("host"));
+        let svc = HostService::new(Launcher::new(Some(dirs), None), Some(tmp.path().join("host.json")));
+        let toml = r#"
+[[snippet]]
+id = "cut-video"
+title = "Cut video"
+line = "ffmpeg -i {input} -ss {start} -to {end} -c copy {output}"
+
+[[snippet.input]]
+id = "input"
+label = "Input"
+type = "path"
+
+[[snippet.input]]
+id = "start"
+label = "Start"
+
+[[snippet.input]]
+id = "end"
+label = "End"
+
+[[snippet.input]]
+id = "output"
+label = "Output"
+"#;
+        import_toml(&svc, "<stdin>", toml, false, EditScope::Host).unwrap();
+        let s = svc.settings().value;
+        assert_eq!(crate::snippets::user_snippets(&s).0.len(), 1);
+
+        // Disable hides it from `user_snippets` (picker) while keeping it in `user_snippets_all`.
+        set_enabled(&svc, &["cut-video".into()], false, EditScope::Host).unwrap();
+        let s = svc.settings().value;
+        assert_eq!(crate::snippets::user_snippets(&s).0.len(), 0);
+        let all = crate::snippets::user_snippets_all(&s);
+        assert_eq!(all.len(), 1);
+        assert!(!all[0].2);
+
+        // Re-enable restores it.
+        set_enabled(&svc, &["cut-video".into()], true, EditScope::Host).unwrap();
+        let s = svc.settings().value;
+        assert_eq!(crate::snippets::user_snippets(&s).0.len(), 1);
+    }
 }

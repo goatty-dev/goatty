@@ -774,11 +774,22 @@ impl Snippet {
         programs(&self.line)
     }
 
+    /// One of the user's snippets from `host.json` (`snippets.<id>`), plus its
+    /// optional `enabled` switch (default `true`; `"enabled": false` keeps the
+    /// snippet in Settings while hiding it from the picker).
+    pub fn from_user_with_enabled(id: &str, value: &serde_json::Value) -> (Result<Snippet, String>, bool) {
+        let mut v = value.clone();
+        let enabled = v.as_object_mut().and_then(|o| o.remove("enabled")).and_then(|e| e.as_bool()).unwrap_or(true);
+        let parsed = serde_json::from_value::<Snippet>(v).map_err(|e| e.to_string()).map(|mut s| {
+            s.id = id.to_string();
+            s
+        });
+        (parsed, enabled)
+    }
+
     /// One of the user's snippets from `host.json` (`snippets.<id>`).
     pub fn from_user(id: &str, value: &serde_json::Value) -> Result<Snippet, String> {
-        let mut s: Snippet = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        s.id = id.to_string();
-        Ok(s)
+        Self::from_user_with_enabled(id, value).0
     }
 
     /// As stored in `host.json` (without the id, which is the key).
@@ -786,6 +797,15 @@ impl Snippet {
         let mut s = self.clone();
         s.id.clear();
         serde_json::to_value(&s).unwrap_or_default()
+    }
+
+    /// As stored in `host.json`, recording `"enabled": false` when switched off.
+    pub fn to_user_with_enabled(&self, enabled: bool) -> serde_json::Value {
+        let mut v = self.to_user();
+        if !enabled && let Some(o) = v.as_object_mut() {
+            o.insert("enabled".into(), false.into());
+        }
+        v
     }
 
     /// The text search looks at: title, description, tags, keywords, line.

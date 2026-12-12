@@ -92,11 +92,20 @@ pub struct Cli {
 /// Work without a window.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Run a command (or shell) in a tab, split, or floating pane of a running goatty window.
+    /// Prints the created session id (stop it later with `goattyd kill <ID>`).
+    Run(RunArgs),
     /// Open a `goatty://` link in a running goatty window (or start goatty).
     Open {
         /// The `goatty://` link to open.
         url: String,
     },
+    /// Manage custom commands (command palette entries, optionally bound to keys).
+    #[command(name = "command", subcommand, visible_alias = "cmd")]
+    CustomCmd(CommandCmd),
+    /// List and change keyboard shortcuts in settings.json.
+    #[command(subcommand, visible_alias = "keys")]
+    Keybind(KeybindCmd),
     /// Inspect and change settings, export and import profiles.
     #[command(subcommand)]
     Settings(SettingsCmd),
@@ -161,6 +170,42 @@ pub enum Command {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SplitDir {
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct RunArgs {
+    /// Open in a new tab (default).
+    #[arg(long, conflicts_with_all = ["split", "float"])]
+    pub tab: bool,
+    /// Open in a split pane next to the current pane.
+    #[arg(long, value_enum, value_name = "DIR", conflicts_with_all = ["tab", "float"])]
+    pub split: Option<SplitDir>,
+    /// Open in a floating pane over the current tab.
+    #[arg(long, visible_alias = "floating", conflicts_with_all = ["tab", "split"])]
+    pub float: bool,
+    /// Tab title or label for the launched pane.
+    #[arg(long, value_name = "TITLE")]
+    pub title: Option<String>,
+    /// Working directory for the command (default: current directory).
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+    /// Keep the pane open after the command exits so logs remain readable.
+    #[arg(long, visible_alias = "hold")]
+    pub keep_open: bool,
+    /// Open without stealing focus from the current tab/pane.
+    #[arg(long)]
+    pub no_focus: bool,
+    /// Command and arguments to run (omit to open an interactive shell).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
+}
+
 #[derive(Debug, clap::Args)]
 pub struct IcatArgs {
     /// Image files (`-` reads one from standard input).
@@ -216,6 +261,94 @@ pub enum NetCmd {
     },
     /// Forget a paired host on this computer (name, MagicDNS, or IP).
     Forget { host: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OpenInArg {
+    Current,
+    SplitRight,
+    SplitDown,
+    SplitLeft,
+    SplitUp,
+    Tab,
+}
+
+impl From<OpenInArg> for goatty_config::CommandOpenIn {
+    fn from(v: OpenInArg) -> Self {
+        match v {
+            OpenInArg::Current => Self::Current,
+            OpenInArg::SplitRight => Self::SplitRight,
+            OpenInArg::SplitDown => Self::SplitDown,
+            OpenInArg::SplitLeft => Self::SplitLeft,
+            OpenInArg::SplitUp => Self::SplitUp,
+            OpenInArg::Tab => Self::Tab,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CommandCmd {
+    /// List your custom commands and their bound shortcuts.
+    List,
+    /// Add a custom command: `goatty command add "Lazygit" --run lazygit --open-in split-right --key ctrl-alt-g`.
+    Add {
+        /// Title shown in the command palette and Settings → Custom commands.
+        title: String,
+        /// Command line to run (mutually exclusive with --keys).
+        #[arg(long, conflicts_with = "keys")]
+        run: Option<String>,
+        /// Keystrokes/text to send to the focused pane (repeatable; mutually exclusive with --run).
+        #[arg(long = "keys", value_name = "STEP", num_args = 1..)]
+        keys: Vec<String>,
+        /// Custom command id (`[a-z][a-z0-9-]*`, default: derived from TITLE).
+        #[arg(long)]
+        id: Option<String>,
+        /// Where --run opens (default: current prompt).
+        #[arg(long, value_enum, default_value_t = OpenInArg::Current)]
+        open_in: OpenInArg,
+        /// Only offer/bind while one of these foreground programs runs (repeatable).
+        #[arg(long = "when-program", value_name = "PROGRAM")]
+        when_program: Vec<String>,
+        /// Extra search keywords for the command palette (repeatable).
+        #[arg(long = "keyword", value_name = "WORD")]
+        keywords: Vec<String>,
+        /// Also bind this keystroke to `custom.<id>` (e.g. `ctrl-alt-g`).
+        #[arg(long, value_name = "KEYSTROKE")]
+        key: Option<String>,
+        /// Replace an existing custom command with the same id.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Remove custom commands (and their keybindings) by id.
+    #[command(visible_alias = "rm")]
+    Remove {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KeybindCmd {
+    /// List actions and their active shortcuts (`--changed` shows only overrides).
+    List {
+        #[arg(long)]
+        changed: bool,
+    },
+    /// Bind KEYSTROKE(s) to ACTION (e.g. `goatty keybind set custom.lazygit ctrl-alt-g`).
+    Set {
+        /// Action name (built-in, `custom.<id>`, or `plugin.<plugin>.<cmd>`).
+        action: String,
+        /// Keystroke(s) in GPUI spelling (e.g. `ctrl-shift-g`, `alt-l`).
+        #[arg(required = true)]
+        keys: Vec<String>,
+        /// Keep existing bindings for ACTION instead of replacing them.
+        #[arg(long)]
+        add: bool,
+    },
+    /// Reset ACTION back to its default shortcut(s).
+    Unset { action: String },
+    /// Unbind all shortcuts from ACTION.
+    Unbind { action: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -447,6 +580,22 @@ mod tests {
         let cli = Cli::parse_from(["goatty", "goatty://plugins/eza"]);
         assert!(cli.cmd.is_none());
         assert_eq!(cli.urls, ["goatty://plugins/eza"]);
+
+        // `goatty run` flags and trailing command argv.
+        let cli =
+            Cli::parse_from(["goatty", "run", "--float", "--keep-open", "--title", "Dev", "--", "npm", "run", "dev", "--port", "3000"]);
+        let Some(Command::Run(r)) = cli.cmd else { panic!("expected Run") };
+        assert!(r.float && r.keep_open && !r.no_focus);
+        assert_eq!(r.title.as_deref(), Some("Dev"));
+        assert_eq!(r.command, ["npm", "run", "dev", "--port", "3000"]);
+        assert!(Cli::try_parse_from(["goatty", "run", "--tab", "--float"]).is_err());
+
+        // `goatty command` and `goatty keybind`.
+        let cli =
+            Cli::parse_from(["goatty", "command", "add", "Lazygit", "--run", "lazygit", "--open-in", "split-right", "--key", "ctrl-alt-g"]);
+        assert!(matches!(cli.cmd, Some(Command::CustomCmd(CommandCmd::Add { .. }))));
+        let cli = Cli::parse_from(["goatty", "keybind", "set", "custom.lazygit", "ctrl-alt-g"]);
+        assert!(matches!(cli.cmd, Some(Command::Keybind(KeybindCmd::Set { .. }))));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use goatty_config::{ClientSettings, Document, HostSettings, Loaded, ThemeLibrary
 use goatty_plugin::api;
 use goatty_shell::HostService;
 
-use crate::cli::{NetCmd, SettingsCmd, ThemeCmd, ThemeFor};
+use crate::cli::{CommandCmd, KeybindCmd, NetCmd, SettingsCmd, ThemeCmd, ThemeFor};
 
 const CLIENT: &str = concat!("goatty-cli ", env!("CARGO_PKG_VERSION"));
 const VIA_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1022,6 +1022,239 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
     Ok(())
 }
 
+/// `goatty command list|add|remove`: manage `commands.custom` in `settings.json`.
+pub fn custom_command(cmd: CommandCmd) -> Result<()> {
+    let path = client_path()?;
+    custom_command_in(&path, cmd)
+}
+
+pub(crate) fn custom_command_in(path: &Path, cmd: CommandCmd) -> Result<()> {
+    use goatty_config::{CommandOpenIn, UserCommand, keys};
+    let mut loaded = store::load::<ClientSettings>(path);
+    match cmd {
+        CommandCmd::List => {
+            if loaded.value.commands.custom.is_empty() {
+                println!("No custom commands yet. Add one: goatty command add \"Lazygit\" --run lazygit --open-in split-right");
+                return Ok(());
+            }
+            let width = loaded.value.commands.custom.keys().map(|k| k.chars().count()).max().unwrap_or(0).max(8);
+            for (id, c) in &loaded.value.commands.custom {
+                let action = keys::custom_command_action(id);
+                let bound = keys::keys_for(&action, &loaded.value.keybindings);
+                let key_str = if bound.is_empty() { String::new() } else { format!("   [{}]", bound.join(", ")) };
+                let detail = crate::custom_commands::command_detail(c);
+                println!("  {id:<width$}  {}  ({detail}){key_str}", c.title);
+            }
+            Ok(())
+        }
+        CommandCmd::Add { title, run, keys: send_keys, id, open_in, when_program, keywords, key, force } => {
+            let title = title.trim().to_owned();
+            if title.is_empty() {
+                bail!("title can't be empty");
+            }
+            let run = run.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+            if run.is_none() && send_keys.is_empty() {
+                bail!("pass either --run COMMAND or --keys STEP…");
+            }
+            if run.is_some() && !send_keys.is_empty() {
+                bail!("pass either --run or --keys, not both");
+            }
+            if let Some(ref line) = run
+                && goatty_config::split_command_words(line).is_none()
+            {
+                bail!("--run has an unterminated quote");
+            }
+            let open_in: CommandOpenIn = open_in.into();
+            if !send_keys.is_empty() && open_in != CommandOpenIn::Current {
+                bail!("--open-in only applies to --run commands");
+            }
+            let id = match id {
+                Some(explicit) => {
+                    if !keys::is_custom_command_id(&explicit) {
+                        bail!("invalid command id {explicit:?}: use lowercase letters, digits and `-`, starting with a letter");
+                    }
+                    if loaded.value.commands.custom.contains_key(&explicit) && !force {
+                        bail!("custom command {explicit:?} already exists; pass --force to replace it");
+                    }
+                    explicit
+                }
+                None => {
+                    let base = keys::slugify_command_id(&title);
+                    if !loaded.value.commands.custom.contains_key(&base) || force {
+                        base
+                    } else {
+                        let mut n = 2usize;
+                        loop {
+                            let candidate = format!("{base}-{n}");
+                            if !loaded.value.commands.custom.contains_key(&candidate) {
+                                break candidate;
+                            }
+                            n += 1;
+                        }
+                    }
+                }
+            };
+            let canonical_key = match key {
+                Some(ref raw) => Some(keys::canonical_keystroke(raw).map_err(|e| anyhow::anyhow!("invalid --key {raw:?}: {e}"))?),
+                None => None,
+            };
+            let entry = UserCommand { title: title.clone(), run, open_in, send_keys, when_program, keywords };
+            loaded.value.commands.custom.insert(id.clone(), entry);
+            let action = keys::custom_command_action(&id);
+            if let Some(ref k) = canonical_key {
+                if let Some(prev) = keys::action_for(k, &loaded.value.keybindings)
+                    && prev != action
+                {
+                    println!("Note: {k} was bound to `{prev}` and now runs `{action}`.");
+                }
+                if let Some(warn) = keys::shell_conflict(k) {
+                    println!("Note: {warn}.");
+                }
+                keys::set_binding(&mut loaded.value.keybindings, k, Some(&action));
+            }
+            store::save(path, &loaded.value, &loaded.unknown)?;
+            match canonical_key {
+                Some(k) => {
+                    println!("Saved custom command `{id}` ({title}), bound to {k}. Running goatty windows pick it up automatically.")
+                }
+                None => println!("Saved custom command `{id}` ({title}). Bind a key with `goatty keybind set {action} <keystroke>`."),
+            }
+            Ok(())
+        }
+        CommandCmd::Remove { ids } => {
+            for id in &ids {
+                if !loaded.value.commands.custom.contains_key(id) {
+                    bail!("no custom command {id:?} (see `goatty command list`)");
+                }
+            }
+            for id in &ids {
+                loaded.value.commands.custom.remove(id);
+                let action = keys::custom_command_action(id);
+                keys::reset_action(&mut loaded.value.keybindings, &action);
+            }
+            store::save(path, &loaded.value, &loaded.unknown)?;
+            println!("Removed {}.", ids.join(", "));
+            Ok(())
+        }
+    }
+}
+
+/// `goatty keybind list|set|unset|unbind`: manage `keybindings` in `settings.json`.
+pub fn keybind(cmd: KeybindCmd) -> Result<()> {
+    let path = client_path()?;
+    keybind_in(&path, cmd)
+}
+
+pub(crate) fn keybind_in(path: &Path, cmd: KeybindCmd) -> Result<()> {
+    use goatty_config::keys;
+    let mut loaded = store::load::<ClientSettings>(path);
+    match cmd {
+        KeybindCmd::List { changed } => {
+            let defaults = keys::default_bindings();
+            let overrides = &loaded.value.keybindings;
+            let mut rows: Vec<(String, Vec<String>, bool, String)> = Vec::new();
+            for info in keys::ACTIONS {
+                let current = keys::keys_for(info.name, overrides);
+                let def: Vec<String> = defaults.iter().filter(|(_, a)| *a == info.name).map(|(k, _)| (*k).to_string()).collect();
+                let is_changed = current != def;
+                if !changed || is_changed {
+                    rows.push((info.name.to_string(), current, is_changed, info.label.to_string()));
+                }
+            }
+            for (id, c) in &loaded.value.commands.custom {
+                let action = keys::custom_command_action(id);
+                let current = keys::keys_for(&action, overrides);
+                let is_changed = !current.is_empty();
+                if !changed || is_changed {
+                    rows.push((action, current, is_changed, format!("Custom: {}", c.title)));
+                }
+            }
+            let mut extra_plugins: BTreeSet<String> = BTreeSet::new();
+            for a in overrides.values().flatten() {
+                if keys::parse_plugin_action(a).is_some() {
+                    extra_plugins.insert(a.clone());
+                }
+            }
+            for action in extra_plugins {
+                let current = keys::keys_for(&action, overrides);
+                rows.push((action, current, true, "Plugin command".into()));
+            }
+            if rows.is_empty() {
+                println!("No changed keybindings.");
+                return Ok(());
+            }
+            let width = rows.iter().map(|(a, _, _, _)| a.chars().count()).max().unwrap_or(0).max(16);
+            for (action, ks, is_changed, label) in rows {
+                let mark = if is_changed { '*' } else { ' ' };
+                let bound = if ks.is_empty() { "(unbound)".to_string() } else { ks.join(", ") };
+                println!("{mark} {action:<width$}  {bound:<24}  {label}");
+            }
+            Ok(())
+        }
+        KeybindCmd::Set { action, keys: raw_keys, add } => {
+            if !keys::is_valid_action(&action) {
+                bail!("unknown action {action:?} (see `goatty keybind list`)");
+            }
+            if let Some(id) = keys::parse_custom_action(&action)
+                && !loaded.value.commands.custom.contains_key(id)
+            {
+                bail!("custom command {id:?} doesn't exist yet (add it with `goatty command add`)");
+            }
+            let mut canonical = Vec::with_capacity(raw_keys.len());
+            for raw in &raw_keys {
+                canonical.push(keys::canonical_keystroke(raw).map_err(|e| anyhow::anyhow!("invalid keystroke {raw:?}: {e}"))?);
+            }
+            if !add {
+                for existing in keys::keys_for(&action, &loaded.value.keybindings) {
+                    if !canonical.contains(&existing) {
+                        keys::set_binding(&mut loaded.value.keybindings, &existing, None);
+                    }
+                }
+            }
+            for k in &canonical {
+                if let Some(prev) = keys::action_for(k, &loaded.value.keybindings)
+                    && prev != action
+                {
+                    println!("Note: {k} was bound to `{prev}` and now runs `{action}`.");
+                }
+                if let Some(warn) = keys::shell_conflict(k) {
+                    println!("Note: {warn}.");
+                }
+                keys::set_binding(&mut loaded.value.keybindings, k, Some(&action));
+            }
+            store::save(path, &loaded.value, &loaded.unknown)?;
+            let now = keys::keys_for(&action, &loaded.value.keybindings);
+            println!("{action} = {}", now.join(", "));
+            Ok(())
+        }
+        KeybindCmd::Unset { action } => {
+            if !keys::is_valid_action(&action) {
+                bail!("unknown action {action:?} (see `goatty keybind list`)");
+            }
+            keys::reset_action(&mut loaded.value.keybindings, &action);
+            store::save(path, &loaded.value, &loaded.unknown)?;
+            let now = keys::keys_for(&action, &loaded.value.keybindings);
+            if now.is_empty() {
+                println!("{action} reset (unbound).");
+            } else {
+                println!("{action} reset to default ({}).", now.join(", "));
+            }
+            Ok(())
+        }
+        KeybindCmd::Unbind { action } => {
+            if !keys::is_valid_action(&action) {
+                bail!("unknown action {action:?} (see `goatty keybind list`)");
+            }
+            for existing in keys::keys_for(&action, &loaded.value.keybindings) {
+                keys::set_binding(&mut loaded.value.keybindings, &existing, None);
+            }
+            store::save(path, &loaded.value, &loaded.unknown)?;
+            println!("{action} unbound.");
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1242,5 +1475,42 @@ shell-code = "uses greet"
         // Not a color scheme: an error, and nothing written.
         assert!(super::import_theme_text(&dir, "just some text", "Pasted theme").is_err());
         assert_eq!(goatty_config::ThemeLibrary::load(&dir).user.len(), 2);
+    }
+
+    #[test]
+    fn custom_command_and_keybind_cli_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.json");
+
+        custom_command_in(
+            &file,
+            CommandCmd::Add {
+                title: "Open Lazygit".into(),
+                run: Some("lazygit".into()),
+                keys: Vec::new(),
+                id: None,
+                open_in: crate::cli::OpenInArg::SplitRight,
+                when_program: Vec::new(),
+                keywords: vec!["git".into()],
+                key: Some("ctrl-alt-g".into()),
+                force: false,
+            },
+        )
+        .unwrap();
+
+        let loaded = store::load::<ClientSettings>(&file);
+        assert!(loaded.value.commands.custom.contains_key("open-lazygit"));
+        assert_eq!(goatty_config::keys::keys_for("custom.open-lazygit", &loaded.value.keybindings), vec!["ctrl-alt-g"]);
+
+        // Rebind to a different keystroke and verify old binding is replaced.
+        keybind_in(&file, KeybindCmd::Set { action: "custom.open-lazygit".into(), keys: vec!["alt-g".into()], add: false }).unwrap();
+        let loaded = store::load::<ClientSettings>(&file);
+        assert_eq!(goatty_config::keys::keys_for("custom.open-lazygit", &loaded.value.keybindings), vec!["alt-g"]);
+
+        // Removing the custom command cleans up its keybinding too.
+        custom_command_in(&file, CommandCmd::Remove { ids: vec!["open-lazygit".into()] }).unwrap();
+        let loaded = store::load::<ClientSettings>(&file);
+        assert!(!loaded.value.commands.custom.contains_key("open-lazygit"));
+        assert!(goatty_config::keys::keys_for("custom.open-lazygit", &loaded.value.keybindings).is_empty());
     }
 }

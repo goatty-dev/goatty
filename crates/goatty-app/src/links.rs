@@ -43,10 +43,13 @@ pub const SCHEME_PREFIX: &str = "goatty://";
 pub const MAX_URL_LEN: usize = 2048;
 
 /// Maximum IPC JSON request/reply line size in bytes.
-const MAX_IPC_LINE: u64 = 4096;
+const MAX_IPC_LINE: u64 = 16 * 1024;
 
 /// Read/write timeout on the local GUI-to-GUI socket.
 const IPC_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Longer timeout for `goatty run`, which waits for the daemon to spawn the session.
+const RUN_IPC_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Toast shown when a syntactically valid `goatty://` link targets an unknown
 /// target, page, setting key, or plugin.
@@ -310,11 +313,12 @@ fn parse_plugins(segments: Vec<String>, query: Vec<(String, String)>) -> Result<
 
 // ---- Inbox + UI waking ------------------------------------------------------
 
-/// Thread-safe queue of incoming links and window-open requests, waking the UI
-/// thread via [`Waker`].
+/// Thread-safe queue of incoming links, window-open requests, and `goatty run`
+/// pane launches, waking the UI thread via [`Waker`].
 pub struct LinkInbox {
     queue: Mutex<VecDeque<Link>>,
     windows: Mutex<VecDeque<WindowLaunch>>,
+    panes: Mutex<VecDeque<PendingPaneLaunch>>,
     standby_exit: AtomicBool,
     waker: Waker,
 }
@@ -324,6 +328,7 @@ impl LinkInbox {
         Arc::new(Self {
             queue: Mutex::new(VecDeque::new()),
             windows: Mutex::new(VecDeque::new()),
+            panes: Mutex::new(VecDeque::new()),
             standby_exit: AtomicBool::new(false),
             waker: Waker::default(),
         })
@@ -339,6 +344,12 @@ impl LinkInbox {
     /// Push a new-window handoff request from another `goatty` invocation.
     pub fn push_window(&self, req: WindowLaunch) {
         self.windows.lock().push_back(req);
+        self.waker.wake();
+    }
+
+    /// Push a `goatty run` pane launch request and wake the UI thread.
+    pub fn push_pane(&self, req: PendingPaneLaunch) {
+        self.panes.lock().push_back(req);
         self.waker.wake();
     }
 
@@ -362,6 +373,11 @@ impl LinkInbox {
     /// Take every queued window-open request in arrival order.
     pub fn drain_windows(&self) -> Vec<WindowLaunch> {
         self.windows.lock().drain(..).collect()
+    }
+
+    /// Take every queued `goatty run` pane launch in arrival order.
+    pub fn drain_panes(&self) -> Vec<PendingPaneLaunch> {
+        self.panes.lock().drain(..).collect()
     }
 
     /// Subscribe the UI thread to wake-ups when links arrive.
@@ -571,10 +587,52 @@ impl WindowLaunch {
     }
 }
 
+/// Where `goatty run` places the newly opened pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanePlacement {
+    Tab,
+    SplitRight,
+    SplitDown,
+    SplitLeft,
+    SplitUp,
+    Floating,
+}
+
+/// Request from `goatty run` to open a tab, split, or floating pane in a
+/// running GUI window. Delivered only over the owner-verified local app socket
+/// (never via `goatty://` URLs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneLaunch {
+    pub placement: PanePlacement,
+    /// Command argv to run directly, or empty for an interactive shell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub keep_open: bool,
+    #[serde(default)]
+    pub no_focus: bool,
+    /// Daemon session id of the pane that invoked `goatty run`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_session: Option<u64>,
+}
+
+/// A queued `goatty run` request paired with the one-shot channel back to the
+/// waiting IPC client thread.
+pub struct PendingPaneLaunch {
+    pub req: PaneLaunch,
+    pub reply: mpsc::SyncSender<Result<Option<u64>, String>>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum IpcRequest {
     OpenWindow { open_window: WindowLaunch, identity: AppIdentity },
+    RunPane { run_pane: PaneLaunch, identity: AppIdentity },
     Open { open: String },
 }
 
@@ -585,6 +643,8 @@ struct OpenReply {
     error: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     mismatch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<u64>,
 }
 
 // ---- Socket paths & `app-active` --------------------------------------------
@@ -787,14 +847,14 @@ fn handle_client(mut stream: LocalStream, inbox: &LinkInbox, server_identity: &A
         Ok(IpcRequest::Open { open }) => match parse(&open) {
             Ok(link) => {
                 inbox.push(link);
-                OpenReply { ok: true, error: None, mismatch: false }
+                OpenReply { ok: true, error: None, mismatch: false, session_id: None }
             }
-            Err(e) => OpenReply { ok: false, error: Some(e.to_string()), mismatch: false },
+            Err(e) => OpenReply { ok: false, error: Some(e.to_string()), mismatch: false, session_id: None },
         },
         Ok(IpcRequest::OpenWindow { open_window, identity }) => {
             if identity == *server_identity {
                 inbox.push_window(open_window);
-                OpenReply { ok: true, error: None, mismatch: false }
+                OpenReply { ok: true, error: None, mismatch: false, session_id: None }
             } else {
                 // Same environment but a different/updated binary: if this
                 // process is sitting idle in zero-window standby, let it exit
@@ -802,10 +862,29 @@ fn handle_client(mut stream: LocalStream, inbox: &LinkInbox, server_identity: &A
                 if identity.same_env(server_identity) && identity.exe_stamp != server_identity.exe_stamp {
                     inbox.request_standby_exit();
                 }
-                OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true }
+                OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true, session_id: None }
             }
         }
-        Err(e) => OpenReply { ok: false, error: Some(format!("invalid request: {e}")), mismatch: false },
+        Ok(IpcRequest::RunPane { run_pane, identity }) => {
+            if identity.same_env(server_identity) {
+                let (tx, rx) = mpsc::sync_channel(1);
+                inbox.push_pane(PendingPaneLaunch { req: run_pane, reply: tx });
+                let _ = stream.set_write_timeout(Some(RUN_IPC_TIMEOUT));
+                match rx.recv_timeout(RUN_IPC_TIMEOUT) {
+                    Ok(Ok(session_id)) => OpenReply { ok: true, error: None, mismatch: false, session_id },
+                    Ok(Err(msg)) => OpenReply { ok: false, error: Some(msg), mismatch: false, session_id: None },
+                    Err(_) => OpenReply {
+                        ok: false,
+                        error: Some("timed out waiting for goatty to start the pane".into()),
+                        mismatch: false,
+                        session_id: None,
+                    },
+                }
+            } else {
+                OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true, session_id: None }
+            }
+        }
+        Err(e) => OpenReply { ok: false, error: Some(format!("invalid request: {e}")), mismatch: false, session_id: None },
     };
     let mut encoded = serde_json::to_string(&reply)?;
     encoded.push('\n');
@@ -835,7 +914,7 @@ pub fn send_to_running(url: &str) -> Result<SendOutcome> {
 /// skipped so a process never sends to itself.
 pub fn send_to_running_in(dir: &Path, url: &str, self_pid: u32) -> Result<SendOutcome> {
     parse(url)?;
-    send_request_in(dir, &IpcRequest::Open { open: url.to_owned() }, self_pid)
+    send_request_in(dir, &IpcRequest::Open { open: url.to_owned() }, self_pid, IPC_TIMEOUT).map(|(o, _)| o)
 }
 
 /// Try to ask an already-running goatty GUI process in the same environment
@@ -852,12 +931,28 @@ pub fn send_open_window(req: WindowLaunch) -> SendOutcome {
 
 /// [`send_open_window`] scoped to `dir` and `identity` (for sandboxed tests).
 pub fn send_open_window_in(dir: &Path, req: WindowLaunch, identity: AppIdentity, self_pid: u32) -> Result<SendOutcome> {
-    send_request_in(dir, &IpcRequest::OpenWindow { open_window: req, identity }, self_pid)
+    send_request_in(dir, &IpcRequest::OpenWindow { open_window: req, identity }, self_pid, IPC_TIMEOUT).map(|(o, _)| o)
 }
 
-fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32) -> Result<SendOutcome> {
+/// Ask a running goatty GUI process in the same environment to open a tab,
+/// split, or floating pane running `req`. Returns the new daemon session id
+/// when available.
+pub fn send_run_pane(req: PaneLaunch) -> Result<Option<u64>> {
+    send_run_pane_in(&goatty_proto::runtime_dir(), req, AppIdentity::current(), std::process::id())
+}
+
+/// [`send_run_pane`] scoped to `dir` and `identity` (for sandboxed tests).
+pub fn send_run_pane_in(dir: &Path, req: PaneLaunch, identity: AppIdentity, self_pid: u32) -> Result<Option<u64>> {
+    let (outcome, session_id) = send_request_in(dir, &IpcRequest::RunPane { run_pane: req, identity }, self_pid, RUN_IPC_TIMEOUT)?;
+    match outcome {
+        SendOutcome::Delivered => Ok(session_id),
+        SendOutcome::NoRunningApp => bail!("no running goatty window found in this environment; open goatty first"),
+    }
+}
+
+fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32, timeout: Duration) -> Result<(SendOutcome, Option<u64>)> {
     if !dir.exists() {
-        return Ok(SendOutcome::NoRunningApp);
+        return Ok((SendOutcome::NoRunningApp, None));
     }
     let mut payload = serde_json::to_string(req)?;
     payload.push('\n');
@@ -869,8 +964,8 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32) -> Result<SendOu
     if let Some(pid) = active_pid {
         let p = socket_path_in(dir, pid);
         if p.exists() {
-            match send_one(&p, payload.as_bytes()) {
-                SendAttempt::Delivered => return Ok(SendOutcome::Delivered),
+            match send_one(&p, payload.as_bytes(), timeout) {
+                SendAttempt::Delivered(sid) => return Ok((SendOutcome::Delivered, sid)),
                 SendAttempt::Rejected(msg) => bail!("{msg}"),
                 SendAttempt::Stale => {
                     let _ = std::fs::remove_file(&p);
@@ -901,8 +996,8 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32) -> Result<SendOu
     others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
     for (_, _pid, path) in others {
-        match send_one(&path, payload.as_bytes()) {
-            SendAttempt::Delivered => return Ok(SendOutcome::Delivered),
+        match send_one(&path, payload.as_bytes(), timeout) {
+            SendAttempt::Delivered(sid) => return Ok((SendOutcome::Delivered, sid)),
             SendAttempt::Rejected(msg) => bail!("{msg}"),
             SendAttempt::Stale => {
                 let _ = std::fs::remove_file(&path);
@@ -917,11 +1012,11 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32) -> Result<SendOu
         remove_active_if_pid(dir, pid);
     }
 
-    Ok(SendOutcome::NoRunningApp)
+    Ok((SendOutcome::NoRunningApp, None))
 }
 
 enum SendAttempt {
-    Delivered,
+    Delivered(Option<u64>),
     Rejected(String),
     Stale,
     Unreachable(anyhow::Error),
@@ -934,7 +1029,7 @@ fn is_stale_connect_error(err: &io::Error) -> bool {
     )
 }
 
-fn send_one(path: &Path, payload: &[u8]) -> SendAttempt {
+fn send_one(path: &Path, payload: &[u8], timeout: Duration) -> SendAttempt {
     let mut stream = match LocalStream::connect(path) {
         Ok(s) => s,
         Err(e) if is_stale_connect_error(&e) => return SendAttempt::Stale,
@@ -963,8 +1058,8 @@ fn send_one(path: &Path, payload: &[u8]) -> SendAttempt {
     }
     #[cfg(not(windows))]
     let _ = target_pid;
-    let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     if let Err(e) = stream.write_all(payload).and_then(|()| stream.flush()) {
         return SendAttempt::Unreachable(e.into());
@@ -974,7 +1069,7 @@ fn send_one(path: &Path, payload: &[u8]) -> SendAttempt {
     match BufReader::new((&mut stream).take(MAX_IPC_LINE)).read_line(&mut line) {
         Ok(0) => SendAttempt::Unreachable(anyhow::anyhow!("running goatty closed the connection without replying")),
         Ok(_) => match serde_json::from_str::<OpenReply>(line.trim_end_matches(['\r', '\n'])) {
-            Ok(reply) if reply.ok => SendAttempt::Delivered,
+            Ok(reply) if reply.ok => SendAttempt::Delivered(reply.session_id),
             Ok(reply) if reply.mismatch => {
                 SendAttempt::Unreachable(anyhow::anyhow!("{}", reply.error.unwrap_or_else(|| "environment mismatch".into())))
             }
@@ -1620,5 +1715,56 @@ mod tests {
         assert_eq!(outcome, SendOutcome::NoRunningApp);
         assert!(inbox.take_standby_exit(), "mismatched exe_stamp in same env must ask standby to exit");
         assert!(inbox.drain_windows().is_empty(), "window request must not be accepted by older binary");
+    }
+
+    #[test]
+    fn run_pane_ipc_delivers_session_id_and_rejects_mismatched_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = LinkInbox::new();
+        let id = AppIdentity {
+            socket: "/tmp/test.sock".into(),
+            config: Some("/tmp/settings.json".into()),
+            wayland_display: None,
+            display: Some(":0".into()),
+            exe_stamp: Some("build-1".into()),
+        };
+        let _listener = AppListener::bind_in_with_identity(dir.path(), 3001, inbox.clone(), id.clone()).unwrap();
+        write_active_in(dir.path(), 3001).unwrap();
+
+        let (wake, wake_rx) = inbox.subscribe();
+        let _ = wake_rx.try_recv();
+        wake.clear();
+        let worker_inbox = inbox.clone();
+        let worker = std::thread::spawn(move || {
+            assert!(wake_rx.recv_timeout(Duration::from_secs(3)).is_ok());
+            wake.clear();
+            let panes = worker_inbox.drain_panes();
+            assert_eq!(panes.len(), 1);
+            for p in panes {
+                assert_eq!(p.req.placement, PanePlacement::Floating);
+                assert_eq!(p.req.argv, vec!["npm", "run", "dev"]);
+                assert!(p.req.keep_open);
+                assert_eq!(p.req.source_session, Some(7));
+                let _ = p.reply.send(Ok(Some(42)));
+            }
+        });
+
+        let req = PaneLaunch {
+            placement: PanePlacement::Floating,
+            argv: vec!["npm".into(), "run".into(), "dev".into()],
+            cwd: Some("/repo".into()),
+            title: Some("Dev".into()),
+            keep_open: true,
+            no_focus: false,
+            source_session: Some(7),
+        };
+        let sid = send_run_pane_in(dir.path(), req.clone(), id.clone(), 4002).unwrap();
+        assert_eq!(sid, Some(42));
+        worker.join().unwrap();
+
+        // Different socket environment is rejected.
+        let other_id = AppIdentity { socket: "/tmp/other.sock".into(), ..id };
+        let err = send_run_pane_in(dir.path(), req, other_id, 4002).unwrap_err();
+        assert!(err.to_string().contains("no running goatty"), "{err:#}");
     }
 }

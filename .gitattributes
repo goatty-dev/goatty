@@ -5,3 +5,4 @@
 *.zsh    text eol=lf
 .envrc   text eol=lf
 PKGBUILD text eol=lf
+SKILL.md text eol=lf

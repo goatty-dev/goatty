@@ -535,6 +535,199 @@ pub fn agent_hooks(
     Ok(())
 }
 
+/// `goattyd agent-skill status`: show where the bundled Goatty skill is installed.
+pub fn agent_skill_status() -> Result<()> {
+    use crate::agent_skills::{self, Ctx};
+    let home = Dirs::home_dir().context("no home directory on this host")?;
+    let ctx = Ctx { home: &home, var: &|k| std::env::var(k).ok() };
+    let entries = agent_skills::status(&ctx);
+    let width = entries.iter().map(|e| e.id.len()).max().unwrap_or(0).max(8);
+    println!("goatty coding-agent skill (`goattyd agent-skill install`)\n");
+    for e in &entries {
+        let detected = if e.detected { "detected" } else { "not found" };
+        let note = e.note.as_deref().map(|n| format!("  ({n})")).unwrap_or_default();
+        println!("  {:<width$}  {:<15}  {:<9}  {:<9}  {}{note}", e.id, e.name, e.state.label(), detected, e.file);
+    }
+    println!("\nInstall to any custom/project folder with: goattyd agent-skill install --dir <SKILLS_DIR>");
+    Ok(())
+}
+
+/// Parse an interactive agent-skill selection line (`1,2`, `all`, `none`, or agent ids).
+pub(crate) fn parse_skill_selection(
+    input: &str,
+    options: &[crate::agent_skills::Target],
+    default_indices: &[usize],
+) -> Result<Vec<crate::agent_skills::Target>> {
+    use crate::agent_skills::Target;
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(default_indices.iter().filter_map(|&i| options.get(i).copied()).collect());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "n" | "no" | "none" | "q" | "quit") {
+        return Ok(Vec::new());
+    }
+    if matches!(lower.as_str(), "a" | "all" | "*") {
+        return Ok(options.to_vec());
+    }
+    let mut picked = Vec::new();
+    for tok in trimmed.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
+        let target = if let Ok(num) = tok.parse::<usize>() {
+            if num == 0 || num > options.len() {
+                bail!("choice {num} is out of range (1..={})", options.len());
+            }
+            options[num - 1]
+        } else if let Some(t) = Target::from_id(tok) {
+            t
+        } else {
+            bail!("unknown choice {tok:?} (enter numbers 1..={}, 'all', 'none', or an id: {})", options.len(), Target::all_ids());
+        };
+        if !picked.contains(&target) {
+            picked.push(target);
+        }
+    }
+    Ok(picked)
+}
+
+/// `goattyd agent-skill install [AGENTS...] [--dir DIR] [--yes] [--force]`.
+pub fn agent_skill_install(agents: &[String], dir: Option<&Path>, yes: bool, force: bool) -> Result<()> {
+    use crate::agent_skills::{self, Ctx, State, Target};
+    if let Some(custom_dir) = dir {
+        let (file, before) = agent_skills::install_in(custom_dir, force)?;
+        match before {
+            State::On => println!("Already up to date: {}", file.display()),
+            State::Outdated => println!("Updated {}", file.display()),
+            State::Off | State::Custom => println!("Installed {}", file.display()),
+        }
+        return Ok(());
+    }
+    let home = Dirs::home_dir().context("no home directory on this host")?;
+    let ctx = Ctx { home: &home, var: &|k| std::env::var(k).ok() };
+    let entries = agent_skills::status(&ctx);
+
+    let chosen: Vec<Target> = if !agents.is_empty() {
+        let mut out = Vec::new();
+        for raw in agents {
+            if raw.eq_ignore_ascii_case("all") {
+                for e in &entries {
+                    if (e.detected || e.target == Target::Agents) && !out.contains(&e.target) {
+                        out.push(e.target);
+                    }
+                }
+                continue;
+            }
+            let t =
+                Target::from_id(raw).ok_or_else(|| anyhow::anyhow!("unknown agent {raw:?}; supported: {}, or 'all'", Target::all_ids()))?;
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    } else {
+        // Build interactive options: shared `.agents` first, then detected agents
+        // (or all agents if none are detected yet).
+        let detected_specific: Vec<&agent_skills::Entry> = entries.iter().filter(|e| e.target != Target::Agents && e.detected).collect();
+        let menu: Vec<&agent_skills::Entry> = if detected_specific.is_empty() {
+            entries.iter().collect()
+        } else {
+            let mut list: Vec<&agent_skills::Entry> = Vec::with_capacity(1 + detected_specific.len());
+            if let Some(shared) = entries.iter().find(|e| e.target == Target::Agents) {
+                list.push(shared);
+            }
+            list.extend(detected_specific);
+            list
+        };
+
+        if yes {
+            let mut auto: Vec<Target> = entries.iter().filter(|e| e.target != Target::Agents && e.detected).map(|e| e.target).collect();
+            if auto.is_empty() {
+                auto.push(Target::Agents);
+            }
+            auto
+        } else if !std::io::stdin().is_terminal() {
+            bail!("no agent specified and stdin is not a terminal; pass agent ids ({}), --dir DIR, or --yes", Target::all_ids());
+        } else {
+            println!("Install the goatty skill into which agent(s)?\n");
+            for (i, e) in menu.iter().enumerate() {
+                let note = e.note.as_deref().map(|n| format!(" — {n}")).unwrap_or_default();
+                println!("  {}) {:<16} [{}]  {}{note}", i + 1, e.name, e.state.label(), e.file);
+            }
+            let options: Vec<Target> = menu.iter().map(|e| e.target).collect();
+            let default_indices: Vec<usize> = if menu.len() > 1 && entries.iter().any(|e| e.target != Target::Agents && e.detected) {
+                (1..menu.len()).collect()
+            } else {
+                vec![0]
+            };
+            let default_label = default_indices.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>().join(",");
+            print!("\nChoose numbers (e.g. 1,2), 'all', or 'none' [{default_label}]: ");
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            let picked = parse_skill_selection(&line, &options, &default_indices)?;
+            if picked.is_empty() {
+                println!("Nothing installed.");
+                return Ok(());
+            }
+            picked
+        }
+    };
+
+    for t in chosen {
+        let (file, before) = agent_skills::install_target(&ctx, t, force)?;
+        let shown = ctx.show(&file);
+        match before {
+            State::On => println!("  ✓ {:<15} already up to date ({shown})", t.name()),
+            State::Outdated => println!("  ✓ {:<15} updated ({shown})", t.name()),
+            State::Off | State::Custom => println!("  ✓ {:<15} installed ({shown})", t.name()),
+        }
+    }
+    Ok(())
+}
+
+/// `goattyd agent-skill remove [AGENTS...] [--dir DIR]`.
+pub fn agent_skill_remove(agents: &[String], dir: Option<&Path>) -> Result<()> {
+    use crate::agent_skills::{self, Ctx, State, Target};
+    if let Some(custom_dir) = dir {
+        if agent_skills::remove_in(custom_dir)? {
+            println!("Removed {}", agent_skills::skill_file_in(custom_dir).display());
+        } else {
+            println!("Nothing to remove in {}", custom_dir.display());
+        }
+        return Ok(());
+    }
+    let home = Dirs::home_dir().context("no home directory on this host")?;
+    let ctx = Ctx { home: &home, var: &|k| std::env::var(k).ok() };
+    let targets: Vec<Target> = if agents.is_empty() {
+        agent_skills::status(&ctx).into_iter().filter(|e| matches!(e.state, State::On | State::Outdated)).map(|e| e.target).collect()
+    } else {
+        let mut out = Vec::new();
+        for raw in agents {
+            let t = Target::from_id(raw).ok_or_else(|| anyhow::anyhow!("unknown agent {raw:?}; supported: {}", Target::all_ids()))?;
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    };
+    if targets.is_empty() {
+        println!("No goatty skill installations found.");
+        return Ok(());
+    }
+    for t in targets {
+        if agent_skills::remove_target(&ctx, t)? {
+            println!("  ✓ {:<15} removed ({})", t.name(), ctx.show(&t.skill_file(&ctx)));
+        } else {
+            println!("  - {:<15} not installed", t.name());
+        }
+    }
+    Ok(())
+}
+
+/// `goattyd agent-skill print`: write the bundled `SKILL.md` to stdout.
+pub fn agent_skill_print() {
+    print!("{}", crate::agent_skills::SKILL_MD);
+}
+
 /// `goattyd shell uninstall NAME...|--all`: remove goatty's downloads of
 /// built-in plugins' tools (the plugins stay; system copies still work).
 /// Downloads of tools that used to come with goatty (Atuin) are removed by
@@ -711,17 +904,7 @@ pub fn settings_validate(svc: &crate::HostService, file: Option<&Path>) -> Resul
     bail!("{} problem(s); goatty uses fallbacks for them", loaded.issues.len())
 }
 
-/// Where `goattyd settings set|unset` puts a change on a host that follows
-/// the shared config (#313).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum EditScope {
-    /// This host only: its override (the default).
-    #[default]
-    Host,
-    /// Every host: a shared entry signed by this host. It counts wherever
-    /// this host's device is trusted (a GUI computer's own goattyd).
-    Shared,
-}
+pub use crate::service::EditScope;
 
 /// Apply `edit` (of a settings document's text) to this host's settings,
 /// or with [`EditScope::Shared`] on a following host, to the shared config.
@@ -1133,5 +1316,23 @@ mod tests {
 
         // Already at pinned version -> succeeds as a no-op.
         update_explicit_candidates(&host, &dirs, &fetch, vec![valid], Some(""), true).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod skill_tests {
+    use super::*;
+
+    #[test]
+    fn skill_selection_parser_handles_numbers_ids_all_none_and_default() {
+        use crate::agent_skills::Target;
+        let opts = [Target::Agents, Target::Claude, Target::Codex];
+        assert_eq!(parse_skill_selection("", &opts, &[1, 2]).unwrap(), vec![Target::Claude, Target::Codex]);
+        assert_eq!(parse_skill_selection("1, 3", &opts, &[0]).unwrap(), vec![Target::Agents, Target::Codex]);
+        assert_eq!(parse_skill_selection("all", &opts, &[0]).unwrap(), opts.to_vec());
+        assert_eq!(parse_skill_selection("none", &opts, &[0]).unwrap(), Vec::<Target>::new());
+        assert_eq!(parse_skill_selection("cursor claude", &opts, &[0]).unwrap(), vec![Target::Cursor, Target::Claude]);
+        assert!(parse_skill_selection("9", &opts, &[0]).is_err());
+        assert!(parse_skill_selection("bogus", &opts, &[0]).is_err());
     }
 }

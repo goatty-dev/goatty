@@ -35,6 +35,7 @@
 //! their `.zshenv` (and removes exactly that line when they turn it off).
 
 pub mod agent_hooks;
+pub mod agent_skills;
 pub mod aliases;
 pub mod builtins;
 pub mod cmd;

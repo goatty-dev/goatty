@@ -144,6 +144,14 @@ pub struct LaunchCommand {
     pub fallback_line: String,
 }
 
+struct InsertPaneOpts {
+    return_focus: Option<PaneId>,
+    launched: Option<(String, std::time::Instant)>,
+    tab_title: Option<String>,
+    keep_open: bool,
+    focus: bool,
+}
+
 struct Pane {
     id: PaneId,
     view: Entity<TerminalView>,
@@ -156,6 +164,8 @@ struct Pane {
     /// If the process exits very quickly with a non-zero exit code, a toast
     /// explains why the split closed.
     launched: Option<(String, std::time::Instant)>,
+    /// Keep the pane open after the process exits (`goatty run --keep-open`).
+    keep_open: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -1463,6 +1473,146 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether any pane in this window currently shows daemon session `sid`.
+    pub fn has_daemon_session(&self, sid: u64, cx: &gpui::App) -> bool {
+        self.tabs.iter().any(|t| t.panes.iter().any(|p| p.view.read(cx).session().daemon_id() == Some(sid)))
+    }
+
+    /// Open a tab, split, or floating pane requested by `goatty run` over the
+    /// local app socket, sending the created daemon session id back on `reply`.
+    pub fn run_from_cli(
+        &mut self,
+        req: crate::links::PaneLaunch,
+        reply: std::sync::mpsc::SyncSender<Result<Option<u64>, String>>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::links::PanePlacement;
+        // Prefer the tab/pane matching `GOATTY_SESSION_ID`, else the active tab.
+        let source = req.source_session.and_then(|sid| {
+            self.tabs
+                .iter()
+                .enumerate()
+                .find_map(|(ti, t)| t.panes.iter().find(|p| p.view.read(cx).session().daemon_id() == Some(sid)).map(|p| (ti, p.id)))
+        });
+        let tab_ix = source.map(|(ti, _)| ti).or_else(|| (!self.tabs.is_empty()).then_some(self.active));
+        let tab = tab_ix.and_then(|i| self.tabs.get(i));
+        let host = tab.and_then(|t| t.host.clone());
+        let spawner = match req.placement {
+            PanePlacement::Tab => host.or_else(|| self.home.clone()),
+            _ => host,
+        };
+        let Some(spawner) = spawner else {
+            let _ = reply.send(Err("the active goatty tab is still connecting".into()));
+            return;
+        };
+        if !req.argv.is_empty()
+            && let Spawner::Plain { host, .. } = &spawner
+        {
+            let _ = reply.send(Err(format!("can't run a command directly on plain SSH ({host}); install goattyd on that host")));
+            return;
+        }
+        let min = self.min_pane_size(cx);
+        let (placement, return_focus, ref_pane) = match (req.placement, tab) {
+            (PanePlacement::Tab, _) => (Placement::NewTab, None, source.and_then(|(ti, pid)| self.tabs[ti].pane(pid))),
+            (PanePlacement::Floating, Some(t)) => {
+                if t.connecting.is_some() {
+                    let _ = reply.send(Err("the target tab is still connecting".into()));
+                    return;
+                }
+                let rf = Some(source.map(|(_, pid)| pid).unwrap_or(t.focused));
+                (Placement::Floating { tab: t.id }, rf, source.and_then(|(ti, pid)| self.tabs[ti].pane(pid)))
+            }
+            (dir_choice, Some(t)) => {
+                let dir = match dir_choice {
+                    PanePlacement::SplitRight => Direction::Right,
+                    PanePlacement::SplitDown => Direction::Down,
+                    PanePlacement::SplitLeft => Direction::Left,
+                    PanePlacement::SplitUp => Direction::Up,
+                    _ => Direction::Right,
+                };
+                let split_of = source.map(|(_, pid)| pid).filter(|pid| t.tree.contains(*pid)).unwrap_or_else(|| t.tiled_focused());
+                let pl = if t.connecting.is_none() && !t.tree.can_split(split_of, dir, min) {
+                    Placement::NewTab
+                } else {
+                    Placement::Split { tab: t.id, of: split_of, dir }
+                };
+                (pl, Some(split_of), t.pane(split_of))
+            }
+            (_, None) => (Placement::NewTab, None, None),
+        };
+        let spawn_epoch = self.host_epoch(&groups::HostKey::of(&spawner));
+        let ref_view = ref_pane.map(|p| &p.view).or_else(|| self.focused_view());
+        let (mut size, fallback_cwd) = match ref_view {
+            Some(v) => {
+                let v = v.read(cx);
+                let (cols, rows) = v.session().terminal.size();
+                (TermSize::new(cols, rows), v.cwd().map(|p| p.to_string_lossy().into_owned()))
+            }
+            None => (TermSize::new(100, 30), None),
+        };
+        if matches!(placement, Placement::Floating { .. }) {
+            let panes = &cx.global::<AppSettings>().client.panes;
+            let area = self.panes_bounds.get().size;
+            if let Some(v) = ref_view
+                && let Some(cell) = v.read(cx).cell_size()
+                && area.width > px(0.)
+                && area.height > px(0.)
+            {
+                let pad = v.read(cx).padding();
+                let fw = (f32::from(area.width) * panes.floating_width - f32::from(pad.left + pad.right) - 2.0).max(0.0);
+                let fh = (f32::from(area.height) * panes.floating_height - floating::HEADER_HEIGHT - f32::from(pad.top + pad.bottom) - 2.0)
+                    .max(0.0);
+                let cols = ((fw / f32::from(cell.width)).floor() as u16).max(20);
+                let rows = ((fh / f32::from(cell.height)).floor() as u16).max(5);
+                size = TermSize::new(cols, rows);
+            }
+        }
+        let cwd = req.cwd.or(fallback_cwd);
+        let argv = req.argv;
+        let label = req.title.clone().or_else(|| argv.first().cloned());
+        let tab_title = req.title;
+        let keep_open = req.keep_open;
+        let focus = !req.no_focus;
+        let task = {
+            let spawner = spawner.clone();
+            cx.background_executor()
+                .spawn(async move { if argv.is_empty() { spawner.spawn(size, cwd) } else { spawner.spawn_command(size, argv, cwd) } })
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(session) => {
+                    let sid = session.daemon_id();
+                    let inserted = this.insert_pane_opts(
+                        session,
+                        placement,
+                        spawner,
+                        Some(spawn_epoch),
+                        InsertPaneOpts {
+                            return_focus,
+                            launched: label.map(|l| (l, std::time::Instant::now())),
+                            tab_title,
+                            keep_open,
+                            focus,
+                        },
+                        window,
+                        cx,
+                    );
+                    if inserted {
+                        let _ = reply.send(Ok(sid));
+                    } else {
+                        let _ = reply.send(Err("the target tab or host was closed while starting the pane".into()));
+                    }
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(format!("{e:#}")));
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Launch a program directly in a split pane or new tab on the active tab's
     /// host, in the focused pane's working directory (#241, #242).
     pub fn open_command(&mut self, spec: LaunchCommand, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1581,7 +1731,7 @@ impl Workspace {
         let focus = view.focus_handle(cx);
         // Focus inside counts too: the output viewer covers the pane.
         let focused = cx.on_focus_in(&focus, window, move |this, window, cx| this.pane_focused(id, window, cx));
-        Pane { id, view, seen: 0, return_focus: None, launched: None, _subscriptions: [events, focused] }
+        Pane { id, view, seen: 0, return_focus: None, launched: None, keep_open: false, _subscriptions: [events, focused] }
     }
 
     /// Clean up a newly spawned `session` whose target host group or tab was
@@ -1621,10 +1771,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.insert_pane_opts(
+            session,
+            placement,
+            spawner,
+            spawn_epoch,
+            InsertPaneOpts { return_focus, launched, tab_title: None, keep_open: false, focus: true },
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_pane_opts(
+        &mut self,
+        session: Arc<Session>,
+        placement: Placement,
+        spawner: Spawner,
+        spawn_epoch: Option<u64>,
+        opts: InsertPaneOpts,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         let host_key = groups::HostKey::of(&spawner);
         if spawn_epoch.is_some_and(|e| self.host_epoch(&host_key) != e) {
             self.discard_spawned_session(session, cx);
-            return;
+            return false;
         }
         let min = self.min_pane_size(cx);
 
@@ -1641,7 +1813,7 @@ impl Workspace {
             Placement::Split { tab, of, dir } => {
                 let Some(tab_ix) = self.tab_index(tab) else {
                     self.discard_spawned_session(session, cx);
-                    return;
+                    return false;
                 };
                 let found = self.tabs[tab_ix].tree.contains(of).then_some(tab_ix);
                 let fits = found.filter(|&i| self.tabs[i].tree.can_split(of, dir, min));
@@ -1657,23 +1829,26 @@ impl Workspace {
             Placement::Floating { tab } => {
                 let Some(tab_ix) = self.tab_index(tab) else {
                     self.discard_spawned_session(session, cx);
-                    return;
+                    return false;
                 };
                 Target::Floating(tab_ix)
             }
             Placement::NewTab => Target::NewTab,
         };
         let mut pane = self.make_pane(session, spawner.plain_host().map(str::to_owned), window, cx);
-        pane.return_focus = return_focus;
-        pane.launched = launched;
+        pane.return_focus = opts.return_focus;
+        pane.launched = opts.launched;
+        pane.keep_open = opts.keep_open;
         let id = pane.id;
         let index = match target {
             Target::Split(i, of, dir) => {
                 let tab = &mut self.tabs[i];
                 tab.tree.split(of, id, dir);
                 tab.panes.push(pane);
-                tab.focused = id;
-                tab.last_tiled_focused = Some(id);
+                if opts.focus {
+                    tab.focused = id;
+                    tab.last_tiled_focused = Some(id);
+                }
                 tab.zoomed = false;
                 i
             }
@@ -1687,12 +1862,14 @@ impl Workspace {
                 let tab = &mut self.tabs[i];
                 let existing: Vec<Rect> = tab.floating.iter().filter(|f| !f.hidden).map(|f| f.rect).collect();
                 let rect = floating::clamp_rect(floating::cascaded_rect(w, h, &existing), area, min_px);
-                if !tab.is_floating(tab.focused) && tab.tree.contains(tab.focused) {
+                if opts.focus && !tab.is_floating(tab.focused) && tab.tree.contains(tab.focused) {
                     tab.last_tiled_focused = Some(tab.focused);
                 }
                 tab.panes.push(pane);
                 tab.floating.push(FloatingSlot { id, rect, restore: None, hidden: false, hidden_by_toggle: false });
-                tab.focused = id;
+                if opts.focus {
+                    tab.focused = id;
+                }
                 self.size_claimed = None;
                 i
             }
@@ -1706,7 +1883,7 @@ impl Workspace {
                     last_tiled_focused: Some(id),
                     focused: id,
                     zoomed: false,
-                    name: None,
+                    name: opts.tab_title,
                     host: Some(spawner),
                     connecting: None,
                     activity: None,
@@ -1717,7 +1894,13 @@ impl Workspace {
                 at
             }
         };
-        self.activate(index, window, cx);
+        if opts.focus {
+            self.activate(index, window, cx);
+        } else {
+            self.save_layout(cx);
+            cx.notify();
+        }
+        true
     }
 
     /// Take pane `id` out (its shell ended or is being ended). The tab goes
@@ -2391,6 +2574,20 @@ impl Workspace {
                 cx.notify();
             }
             TerminalEvent::Exited => {
+                if let Some((_, pane)) = self.find_pane(id)
+                    && pane.keep_open
+                {
+                    let session = pane.view.read(cx).session();
+                    let status = match session.exit_code() {
+                        Some(code) => format!("status {code}"),
+                        None => "ended".into(),
+                    };
+                    let banner = format!("\r\n\x1b[2m[Process exited ({status}) — close this pane when done]\x1b[0m\r\n");
+                    session.terminal.feed(banner.as_bytes());
+                    pane.view.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                    return;
+                }
                 if let Some((_, pane)) = self.find_pane(id)
                     && let Some((label, started)) = pane.launched.clone()
                     && started.elapsed() < std::time::Duration::from_secs(2)
