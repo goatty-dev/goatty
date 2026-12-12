@@ -3,14 +3,16 @@
 //! mouse.
 
 use goatty_config::{LinkClick, LinkSettings, MiddleClick, MouseSettings, PasteConfirm, ProgramCopy, RemoteFileOpen, RightClick};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 use super::appearance::opts;
 use super::kit::{row, section};
 use super::{SettingsWindow, client};
 use crate::settings::AppSettings;
-use crate::ui::controls::{stepper, toggle};
-use crate::ui::style::Ui;
+use crate::ui::controls::{icon_button, slider, stepper, toggle};
+use crate::ui::focus;
+use crate::ui::icons::Icon;
+use crate::ui::style::{Ui, text};
 
 /// Linux and FreeBSD have a primary selection (select to copy, middle
 /// click to paste); elsewhere those options collapse.
@@ -187,7 +189,7 @@ impl SettingsWindow {
                 cx,
                 |v, _, cx| AppSettings::update(cx, |s| s.mouse.right_click = v),
             )))
-            .child(row(ui, "Wheel scrolls").desc("Lines per notch of the mouse wheel; touchpads scroll by distance").control(stepper(
+            .child(row(ui, "Wheel scrolls").desc("Lines per notch of the mouse wheel").control(stepper(
                 "scroll-lines",
                 match s.mouse.scroll_lines {
                     1 => "1 line".to_string(),
@@ -196,8 +198,86 @@ impl SettingsWindow {
                 ui,
                 client(|s| s.mouse.scroll_lines = s.mouse.scroll_lines.saturating_sub(1).max(MouseSettings::MIN_SCROLL_LINES)),
                 client(|s| s.mouse.scroll_lines = (s.mouse.scroll_lines + 1).min(MouseSettings::MAX_SCROLL_LINES)),
-            )));
+            )))
+            .child(self.touchpad_speed_row(ui, cx))
+            .footer(TOUCHPAD_NOTE);
 
         div().flex().flex_col().gap(px(28.)).child(copying).child(pasting).child(links).child(mouse).into_any_element()
+    }
+
+    fn touchpad_speed_row(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
+        let v = cx.global::<AppSettings>().file.value.mouse.touchpad_speed;
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(slider("touchpad-speed", touchpad_speed_t(v), ui, move |t, done, _, cx| {
+                let v = snap_touchpad_speed(t);
+                if done {
+                    AppSettings::update(cx, |s| s.mouse.touchpad_speed = v);
+                } else if cx.global::<AppSettings>().file.value.mouse.touchpad_speed != v {
+                    AppSettings::preview(cx, |s| s.mouse.touchpad_speed = v);
+                }
+            }))
+            .child(
+                div()
+                    .w(px(40.))
+                    .text_size(px(text::LABEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui.text)
+                    .child(SharedString::from(format!("{v} %"))),
+            )
+            // Only off the default; its room stays so the slider doesn't move.
+            .child(if v == MouseSettings::DEFAULT_TOUCHPAD_SPEED {
+                div().size(px(30.)).flex_shrink_0().into_any_element()
+            } else {
+                icon_button(
+                    "touchpad-speed-reset",
+                    Icon::RotateCcw,
+                    "Reset to the default",
+                    ui,
+                    self.act_window(cx, |v, window, cx| {
+                        // The button goes away once the setting is back to its default.
+                        focus::hand_over(&v.focus, focus::Handover::Control("touchpad-speed".into()), window, cx);
+                        AppSettings::update(cx, |s| s.mouse.touchpad_speed = MouseSettings::DEFAULT_TOUCHPAD_SPEED);
+                    }),
+                )
+                .into_any_element()
+            });
+        row(ui, "Touchpad scrolls").desc("How far a swipe scrolls; 100 % moves the text with your fingers").control(control)
+    }
+}
+
+/// Where touchpads count as a mouse wheel instead.
+const TOUCHPAD_NOTE: &str = if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+    "On X11, touchpads scroll by the wheel's lines instead."
+} else {
+    "Touchpad speed adds to your system's own scrolling speed."
+};
+
+/// The slider position for a touchpad speed.
+fn touchpad_speed_t(v: u16) -> f32 {
+    let (min, max) = (f32::from(MouseSettings::MIN_TOUCHPAD_SPEED), f32::from(MouseSettings::MAX_TOUCHPAD_SPEED));
+    (f32::from(v) - min) / (max - min)
+}
+
+/// The touchpad speed at slider position `t`, in steps of 25 %.
+fn snap_touchpad_speed(t: f32) -> u16 {
+    let (min, max) = (f32::from(MouseSettings::MIN_TOUCHPAD_SPEED), f32::from(MouseSettings::MAX_TOUCHPAD_SPEED));
+    let v = min + t.clamp(0.0, 1.0) * (max - min);
+    ((v / 25.0).round() * 25.0) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touchpad_speed_snaps_to_steps_of_25() {
+        assert_eq!(snap_touchpad_speed(0.0), MouseSettings::MIN_TOUCHPAD_SPEED);
+        assert_eq!(snap_touchpad_speed(1.0), MouseSettings::MAX_TOUCHPAD_SPEED);
+        assert_eq!(snap_touchpad_speed(touchpad_speed_t(100)), 100);
+        assert_eq!(snap_touchpad_speed(touchpad_speed_t(110)), 100);
+        assert_eq!(snap_touchpad_speed(touchpad_speed_t(240)), 250);
     }
 }

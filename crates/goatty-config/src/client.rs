@@ -1123,20 +1123,27 @@ pub struct MouseSettings {
     pub right_click: RightClick,
     /// Lines one mouse-wheel notch scrolls (#310): scrollback, the arrow
     /// keys sent to `less`/`man` in the alternate screen, and wheel reports
-    /// to programs that use the mouse. Touchpads scroll by distance and
-    /// aren't affected.
+    /// to programs that use the mouse. Touchpads that report distance (macOS,
+    /// Windows, Wayland) use `touchpad_speed` instead; X11 reports touchpads
+    /// as wheel lines, so this one applies there.
     pub scroll_lines: u32,
+    /// How far a touchpad swipe scrolls, in percent of the distance the
+    /// fingers move (#554): 100 moves the text with the fingers.
+    pub touchpad_speed: u16,
 }
 
 impl MouseSettings {
     pub const DEFAULT_SCROLL_LINES: u32 = 3;
     pub const MIN_SCROLL_LINES: u32 = 1;
     pub const MAX_SCROLL_LINES: u32 = 20;
+    pub const DEFAULT_TOUCHPAD_SPEED: u16 = 100;
+    pub const MIN_TOUCHPAD_SPEED: u16 = 25;
+    pub const MAX_TOUCHPAD_SPEED: u16 = 400;
 }
 
 impl Default for MouseSettings {
     fn default() -> Self {
-        Self { right_click: RightClick::default(), scroll_lines: Self::DEFAULT_SCROLL_LINES }
+        Self { right_click: RightClick::default(), scroll_lines: Self::DEFAULT_SCROLL_LINES, touchpad_speed: Self::DEFAULT_TOUCHPAD_SPEED }
     }
 }
 
@@ -1442,6 +1449,19 @@ impl Document for ClientSettings {
                 ),
             ));
             self.mouse.scroll_lines = lines;
+        }
+        let speed = self.mouse.touchpad_speed.clamp(MouseSettings::MIN_TOUCHPAD_SPEED, MouseSettings::MAX_TOUCHPAD_SPEED);
+        if speed != self.mouse.touchpad_speed {
+            issues.push(Issue::new(
+                "mouse.touchpad_speed",
+                format!(
+                    "{} is outside {}–{}; using {speed}",
+                    self.mouse.touchpad_speed,
+                    MouseSettings::MIN_TOUCHPAD_SPEED,
+                    MouseSettings::MAX_TOUCHPAD_SPEED
+                ),
+            ));
+            self.mouse.touchpad_speed = speed;
         }
         let mut seen = std::collections::HashSet::new();
         let mut i = 0;
@@ -2208,6 +2228,20 @@ mod tests {
             let s = store::parse::<ClientSettings>(json);
             assert_eq!(s.value.mouse.scroll_lines, want, "{json}");
             assert!(s.issues.iter().any(|i| i.path == "mouse.scroll_lines"), "{:?}", s.issues);
+        }
+    }
+
+    #[test]
+    fn touchpad_speed_defaults_to_100_and_is_clamped() {
+        use crate::store;
+        assert_eq!(ClientSettings::default().mouse.touchpad_speed, 100);
+        let s = store::parse::<ClientSettings>(r#"{"mouse": {"touchpad_speed": 250}}"#);
+        assert_eq!(s.value.mouse.touchpad_speed, 250);
+        assert!(s.issues.is_empty(), "{:?}", s.issues);
+        for (json, want) in [(r#"{"mouse": {"touchpad_speed": 0}}"#, 25), (r#"{"mouse": {"touchpad_speed": 1000}}"#, 400)] {
+            let s = store::parse::<ClientSettings>(json);
+            assert_eq!(s.value.mouse.touchpad_speed, want, "{json}");
+            assert!(s.issues.iter().any(|i| i.path == "mouse.touchpad_speed"), "{:?}", s.issues);
         }
     }
 
