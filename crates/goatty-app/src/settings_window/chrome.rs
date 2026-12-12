@@ -478,24 +478,28 @@ impl SettingsWindow {
             return None;
         }
         if let Some(plan) = &self.plugins.plan {
-            let verb = match &plan.replaces {
-                Some(old) if *old != plan.version => "Update",
-                Some(_) => "Reinstall",
-                None => "Install",
+            let title = match &plan.replaces {
+                Some(old) if *old != plan.version => format!("Update {}", plan.name),
+                Some(_) => format!("Reinstall {}", plan.name),
+                None => plan.name.clone(),
             };
             let mut sub = match plan.changes() {
                 Some(c) if c.from != c.to => format!("What changes from {} to {}", c.from, c.to),
                 Some(_) => "Same version: reinstall it as it is".to_string(),
-                None => "Review what it does before anything changes".to_string(),
+                None => "Review what it does before installing".to_string(),
             };
             if let Some((n, of)) = self.plugins.review_position() {
                 sub.push_str(&format!(" · {n} of {of}"));
             }
-            return Some((format!("{verb} {}", plan.name).into(), sub.into()));
+            return Some((title.into(), sub.into()));
         }
-        let id = self.plugins.detail.as_ref()?;
-        let inst = self.plugins.catalog.as_ref()?.installed.iter().find(|i| &i.id == id)?;
-        Some((inst.manifest.name.clone().into(), inst.manifest.summary.clone().into()))
+        if let Some(id) = self.plugins.detail.as_ref() {
+            let inst = self.plugins.catalog.as_ref()?.installed.iter().find(|i| &i.id == id)?;
+            return Some((inst.manifest.name.clone().into(), inst.manifest.summary.clone().into()));
+        }
+        let id = self.plugins.browse_detail.as_ref()?;
+        let avail = self.plugins.catalog.as_ref()?.available.iter().find(|a| &a.id == id && a.installed.is_none())?;
+        Some((avail.name.clone().into(), avail.summary.clone().into()))
     }
 
     pub(super) fn back(&mut self, cx: &mut Context<'_, Self>) {
@@ -515,6 +519,7 @@ impl SettingsWindow {
             self.scroll.reset();
         } else {
             self.plugins.detail = None;
+            self.plugins.browse_detail = None;
         }
         self.menu = None;
         cx.notify();
@@ -792,6 +797,7 @@ impl SettingsWindow {
                 window.focus(&self.focus, cx);
             } else if self.plugins.plan.is_some()
                 || self.plugins.detail.is_some()
+                || self.plugins.browse_detail.is_some()
                 || self.prompt.sub != prompt::Sub::Main
                 || self.theme_editing()
             {

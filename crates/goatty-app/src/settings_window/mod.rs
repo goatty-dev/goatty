@@ -173,6 +173,7 @@ pub fn open_plugin_updates(cx: &mut App, link: HostLink) {
             }
             if view.plugins.plan.is_none() {
                 view.plugins.detail = None;
+                view.plugins.browse_detail = None;
                 view.plugins.tab = plugins::Tab::Installed;
                 view.plugins.clear_filter(cx);
             }
@@ -301,6 +302,7 @@ pub fn open_link_plugins_browse(cx: &mut App) {
             view.search.update(cx, |i, cx| i.set_text("", cx));
             view.plugins.clear_filter(cx);
             view.plugins.detail = None;
+            view.plugins.browse_detail = None;
             view.plugins.clear_review();
             view.plugins.pending_link = None;
             view.plugins.tab = plugins::Tab::Browse;
@@ -1133,6 +1135,7 @@ impl SettingsWindow {
         if self.page != page {
             self.scroll.reset();
             self.plugins.detail = None;
+            self.plugins.browse_detail = None;
             self.plugins.clear_review();
             self.plugins.pending_link = None;
             self.prompt.sub = prompt::Sub::Main;
