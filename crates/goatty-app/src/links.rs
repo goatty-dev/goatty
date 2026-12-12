@@ -940,14 +940,29 @@ fn send_one(path: &Path, payload: &[u8]) -> SendAttempt {
         Err(e) if is_stale_connect_error(&e) => return SendAttempt::Stale,
         Err(e) => return SendAttempt::Unreachable(e.into()),
     };
-    if let Err(e) = stream.peer_owner_pid(path) {
-        // macOS: LOCAL_PEERPID fails with ENOTCONN when the listener went
-        // away between our connect and the check, so the socket is stale.
-        if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotConnected) {
-            return SendAttempt::Stale;
+    let target_pid = match stream.peer_owner_pid(path) {
+        Ok(pid) => pid,
+        Err(e) => {
+            // macOS: LOCAL_PEERPID fails with ENOTCONN when the listener went
+            // away between our connect and the check, so the socket is stale.
+            if e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotConnected) {
+                return SendAttempt::Stale;
+            }
+            return SendAttempt::Unreachable(e);
         }
-        return SendAttempt::Unreachable(e);
+    };
+    #[cfg(windows)]
+    {
+        // Grant the existing/standby GUI process permission to bring its newly
+        // opened window to the foreground (Windows foreground lock timeout).
+        // SAFETY: `AllowSetForegroundWindow` accepts any PID and safely returns
+        // FALSE if the caller is not allowed to transfer foreground focus.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(target_pid);
+        }
     }
+    #[cfg(not(windows))]
+    let _ = target_pid;
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
 

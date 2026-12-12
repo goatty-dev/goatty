@@ -74,21 +74,22 @@ fn main() -> Result<()> {
         suppress_unused_egl_probe();
         askpass::run(req);
     }
+    #[cfg(target_os = "macos")]
+    macos_gui_path();
+    // Ultra-fast single-instance window handoff for plain `goatty` or
+    // `goatty --new` / `-n`: bypasses `AttachConsole`, clap command-tree
+    // construction, logger init, `settings.json`, and `windows.json` when a
+    // GUI instance (active or in warm standby) is already running in the same
+    // environment.
+    if try_fast_window_handoff() {
+        return Ok(());
+    }
     // Under `#![windows_subsystem = "windows"]` (release builds), attach to
     // the parent console when invoked from a shell without redirected stdio so
     // `--help`, `--version`, and CLI subcommands write to it. Detached before
     // opening the GUI window.
     #[cfg(windows)]
     let parent_console = attach_parent_console();
-    #[cfg(target_os = "macos")]
-    macos_gui_path();
-    // Ultra-fast single-instance window handoff for plain `goatty` or
-    // `goatty --new` / `-n`: bypasses clap command-tree construction, logger
-    // init, `settings.json`, and `windows.json` when a GUI instance (active or
-    // in warm standby) is already running in the same environment.
-    if try_fast_window_handoff() {
-        return Ok(());
-    }
     // Finder on old macOS versions passes `-psn_<n>_<n>` to apps it starts.
     let cli = Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
     if cli.ui_gallery {
@@ -370,7 +371,12 @@ fn prepare_gui_process(transparent: bool) {
     suppress_unused_egl_probe();
     #[cfg(target_os = "linux")]
     gpui_wgpu::WgpuContext::start_prewarm(transparent);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let _ = transparent;
+        gpui_windows::start_prewarm();
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = transparent;
     // goatty's completions in the managed shell, kept current off the UI thread
     // after a short delay so clap completion generation never competes with

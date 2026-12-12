@@ -789,7 +789,7 @@ command = "bat"
         let mut s = settings();
         s.aliases.insert("ls".into(), UserAlias::new("eza --icons=auto"));
         let out = render_powershell(&s);
-        assert!(out.contains("Remove-Item -LiteralPath 'Alias:ls'"), "{out}");
+        assert!(out.contains("_goatty_rm_alias 'ls'"), "{out}");
         assert!(out.contains("function global:ls { eza --icons=auto @args }"), "{out}");
         assert!(out.contains("Set-Item -LiteralPath 'Function:global:..' -Value { cd .. @args }"), "{out}");
         // `Alias:..` is the alias drive's root: removing it prompts on every shell (#389).

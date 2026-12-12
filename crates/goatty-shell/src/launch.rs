@@ -75,6 +75,20 @@ pub struct Launcher {
     /// Refreshed inherited Windows `PATH` after goatty edits the Windows
     /// Registry, so new sessions see the change without restarting `goattyd`.
     refreshed_windows_path: Arc<Mutex<Option<String>>>,
+    /// Cached pre-resolved `GOATTY_RESOLVED_CMDS` payload on Windows so new
+    /// PowerShell tabs skip dozens of `Get-Command` PATH/module scans.
+    #[cfg(windows)]
+    resolved_cmds_cache: Arc<Mutex<Option<ResolvedCmdsCache>>>,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone)]
+struct ResolvedCmdsCache {
+    effective_path: String,
+    commands_key: String,
+    bin_stamp: Option<FileStamp>,
+    at: std::time::Instant,
+    payload: String,
 }
 
 /// How [`Launcher`] knows whether a Nerd Font is installed.
@@ -111,6 +125,8 @@ impl Launcher {
             nerd_font: NerdFont::Given(false),
             apply_cache: Arc::default(),
             refreshed_windows_path: Arc::new(Mutex::new(None)),
+            #[cfg(windows)]
+            resolved_cmds_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -342,6 +358,10 @@ impl Launcher {
                 "-Command".into(),
                 dot_cmd,
             ];
+            let base_path = self.refreshed_windows_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+            if let Some(payload) = self.resolve_windows_startup_cmds(dirs, &host.value, &base_path) {
+                launch.env.push(("GOATTY_RESOLVED_CMDS".into(), payload));
+            }
             launch.managed = true;
             launch
         }
@@ -457,6 +477,156 @@ impl Launcher {
         let env = if has_dirs { env_map.into_iter().collect() } else { Vec::new() };
         Ok(Launch { program: resolved.to_string_lossy().into_owned(), args: argv, env, managed: false })
     }
+
+    /// Pre-resolve the commands that managed PowerShell startup checks
+    /// (`goattyd`, `icat`, fzf helpers, and active plugins' commands) against
+    /// the exact effective `PATH` that `init.ps1` constructs, returning the
+    /// `GOATTY_RESOLVED_CMDS` payload (`<effective_path>\nname=path\n...`).
+    #[cfg(windows)]
+    fn resolve_windows_startup_cmds(&self, dirs: &Dirs, settings: &HostSettings, base_path: &str) -> Option<String> {
+        let effective_path = build_windows_init_path(dirs, settings, base_path);
+        let (plugins, _) = crate::plugins::active(dirs, settings);
+        let mut names: Vec<String> =
+            ["goattyd", "icat", "fzf", "fd", "fdfind", "rg", "bat", "batcat", "eza", "starship"].into_iter().map(str::to_owned).collect();
+        for a in &plugins {
+            for p in a.manifest.packages.iter().filter(|p| p.applies_to_shell("powershell")) {
+                for b in &p.bin {
+                    names.push(goatty_plugin::manifest::command_name(b).to_owned());
+                }
+            }
+            names.extend(a.manifest.requires.commands.iter().cloned());
+            names.extend(a.manifest.requires.optional.iter().cloned());
+        }
+        names.sort_unstable_by_key(|s| s.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+        let commands_key = names.join("\0");
+        let bin_stamp = FileStamp::of(&dirs.bin_dir());
+        {
+            let guard = self.resolved_cmds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(c) = guard.as_ref()
+                && c.effective_path == effective_path
+                && c.commands_key == commands_key
+                && c.bin_stamp == bin_stamp
+                && c.at.elapsed() < std::time::Duration::from_secs(5)
+            {
+                return Some(c.payload.clone());
+            }
+        }
+
+        let exts: Vec<String> = std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+            .split(';')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let search_dirs: Vec<PathBuf> = effective_path
+            .split(';')
+            .map(|d| d.trim().trim_matches('"'))
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir())
+            .collect();
+
+        let mut payload = String::with_capacity(effective_path.len() + names.len() * 48);
+        payload.push_str(&effective_path);
+        for name in &names {
+            if name.contains(['\r', '\n', '=']) {
+                continue;
+            }
+            let found = resolve_in_dirs(&search_dirs, &exts, name);
+            payload.push('\n');
+            payload.push_str(name);
+            payload.push('=');
+            if let Some(p) = found {
+                payload.push_str(&p);
+            }
+        }
+
+        *self.resolved_cmds_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(ResolvedCmdsCache { effective_path, commands_key, bin_stamp, at: std::time::Instant::now(), payload: payload.clone() });
+        Some(payload)
+    }
+}
+
+#[cfg(windows)]
+fn append_windows_path_dir(path: &mut String, raw_dir: &str, home: Option<&Path>) {
+    if raw_dir.trim().is_empty() {
+        return;
+    }
+    let dir = if raw_dir == "~" {
+        match home {
+            Some(h) => h.to_string_lossy().into_owned(),
+            None => raw_dir.to_owned(),
+        }
+    } else if let Some(rest) = raw_dir.strip_prefix("~/").or_else(|| raw_dir.strip_prefix(r"~\")) {
+        match home {
+            Some(h) => h.join(rest).to_string_lossy().into_owned(),
+            None => raw_dir.to_owned(),
+        }
+    } else {
+        raw_dir.to_owned()
+    };
+    if !Path::new(&dir).is_dir() {
+        return;
+    }
+    let norm = dir.trim_end_matches(['\\', '/']);
+    if !path.is_empty() && path.split(';').any(|p| p.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(norm)) {
+        return;
+    }
+    if !path.is_empty() {
+        path.push(';');
+    }
+    path.push_str(&dir);
+}
+
+#[cfg(windows)]
+fn build_windows_init_path(dirs: &Dirs, settings: &HostSettings, base_path: &str) -> String {
+    let home = Dirs::home_dir();
+    let mut path = base_path.to_owned();
+    if settings.shell.import.enabled && !settings.shell.import.skip_vars.iter().any(|v| v.eq_ignore_ascii_case("PATH")) {
+        let record = crate::import::Record::load(dirs);
+        if let Some(h) = &record.harvest {
+            for d in h.added_path() {
+                append_windows_path_dir(&mut path, d, home.as_deref());
+            }
+        }
+    }
+    for d in &settings.shell.path {
+        append_windows_path_dir(&mut path, d, home.as_deref());
+    }
+    let bin = dirs.bin_dir().to_string_lossy().into_owned();
+    if !bin.is_empty() {
+        let norm = bin.trim_end_matches(['\\', '/']);
+        if !path.split(';').any(|p| p.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(norm)) {
+            if !path.is_empty() {
+                path.push(';');
+            }
+            path.push_str(&bin);
+        }
+    }
+    path
+}
+
+#[cfg(windows)]
+fn resolve_in_dirs(dirs: &[PathBuf], exts: &[String], bin: &str) -> Option<String> {
+    let has_ext = Path::new(bin).extension().is_some();
+    for dir in dirs {
+        if has_ext {
+            let direct = dir.join(bin);
+            if direct.is_file() {
+                return Some(direct.to_string_lossy().into_owned());
+            }
+        }
+        for ext in exts {
+            let candidate = dir.join(format!("{bin}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
 }
 
 /// Note that the configuration and the import were current as of `at`

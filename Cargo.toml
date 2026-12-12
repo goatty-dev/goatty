@@ -25,6 +25,7 @@ portable-pty = "0.9.0"
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14" }
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.14" }
 parking_lot = "0.13"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -153,3 +154,7 @@ strip = "debuginfo"
 # Startup optimizations for Linux GPUI: shared/lazy/parallel wgpu pipelines,
 # persistent Vulkan pipeline cache, and background Vulkan pre-initialization.
 gpui-pre-wgpu = { path = "patches/gpui-pre-wgpu" }
+# Startup optimizations for Windows GPUI: background DirectX 11 prewarm,
+# shared shaders/states/DirectComposition device across windows, exact initial
+# swapchain sizing, non-blocking DirectWrite font collection, and clean focus.
+gpui-pre-windows = { path = "patches/gpui-pre-windows" }

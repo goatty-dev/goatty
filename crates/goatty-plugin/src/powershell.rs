@@ -328,11 +328,7 @@ pub fn remove_alias(name: &str) -> String {
     if name.is_empty() || name.bytes().all(|b| b == b'.') || name.contains(['\\', '/']) {
         return format!("# no built-in alias to remove for {}", name.replace(['\r', '\n'], " "));
     }
-    let path = quote(&format!("Alias:{name}"));
-    format!(
-        "if ((Get-Item -LiteralPath {path} -ErrorAction SilentlyContinue) -is [System.Management.Automation.AliasInfo]) \
-         {{ Remove-Item -LiteralPath {path} -Force -ErrorAction SilentlyContinue }}"
-    )
+    format!("_goatty_rm_alias {}", quote(name))
 }
 
 /// Render a PowerShell alias definition that removes any conflicting built-in
@@ -395,7 +391,7 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     for e in m.env.iter().filter(|e| applies(&e.when, values)) {
         let v = expand_inline_in(q, &e.value, m, values, None);
         if !v.is_empty() {
-            early.push(format!("Set-Item -Path {} -Value {}", quote(&format!("Env:{}", e.name)), quote(&v)));
+            early.push(format!("[System.Environment]::SetEnvironmentVariable({}, {})", quote(&e.name), quote(&v)));
         }
     }
     for f in m.files.iter().filter(|f| applies(&f.when, values)) {
@@ -409,7 +405,12 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
         };
         r.files.push((f.name.clone(), contents));
         if let Some(var) = &f.env {
-            early.push(format!("Set-Item -Path {} -Value (Join-Path {} {})", quote(&format!("Env:{var}")), ctx.dir, quote(&f.name)));
+            early.push(format!(
+                "[System.Environment]::SetEnvironmentVariable({}, [System.IO.Path]::Combine({}, {}))",
+                quote(var),
+                ctx.dir,
+                quote(&f.name)
+            ));
         }
     }
     if !early.is_empty() {
@@ -430,7 +431,9 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     // Each package script, as goatty's copy has it (`system_paths` are Unix paths).
     let sources: Vec<(String, bool)> = m
         .sources_for("powershell")
-        .map(|(p, src)| (format!("(Join-Path {} {})", ctx.packages, quote(&format!("{}/{src}", p.id))), src.ends_with(".psm1")))
+        .map(|(p, src)| {
+            (format!("[System.IO.Path]::Combine({}, {})", ctx.packages, quote(&format!("{}/{src}", p.id))), src.ends_with(".psm1"))
+        })
         .collect();
     let mut body = Vec::new();
     let mut aliases = Vec::new();
@@ -442,12 +445,12 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     }
     // Aliases that run an optional command (`requires.optional`) are only
     // defined when that command is there; the rest of the plugin doesn't
-    // wait for it. One Get-Command for each run of aliases with the same command.
+    // wait for it. One lookup for each run of aliases with the same command.
     for (guard, codes) in crate::alias::guarded_runs(m, &aliases) {
         let lines = codes.iter().flat_map(|c| c.lines());
         match guard {
             Some(command) => {
-                body.push(format!("if (Get-Command -Name {} -ErrorAction SilentlyContinue) {{", quote(command)));
+                body.push(format!("if (_goatty_cmd_src {}) {{", quote(command)));
                 body.extend(lines.map(|l| format!("  {l}")));
                 body.push("}".into());
             }
@@ -462,15 +465,15 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
             .collect();
         body.push(format!("$goatty_settings = @{{ {} }}", pairs.join("; ")));
         body.push(format!("$goatty_plugin_dir = {}", ctx.dir));
-        body.push(format!(". (Join-Path $goatty_plugin_dir {})", quote(init)));
-        body.push("Remove-Variable -Name goatty_settings, goatty_plugin_dir -ErrorAction SilentlyContinue".into());
+        body.push(format!(". ([System.IO.Path]::Combine($goatty_plugin_dir, {}))", quote(init)));
+        body.push("$ExecutionContext.SessionState.PSVariable.Remove('goatty_settings'); $ExecutionContext.SessionState.PSVariable.Remove('goatty_plugin_dir')".into());
         r.uses_init = Some(init.clone());
     }
     for (path, module) in &sources {
         if *module {
-            body.push(format!("Import-Module -Name {path} -Global -DisableNameChecking"));
+            body.push(format!("Import-Module -Name ({path}) -Global -DisableNameChecking"));
         } else {
-            body.push(format!(". {path}"));
+            body.push(format!(". ({path})"));
         }
     }
     if r.load == Load::Prompt {
@@ -478,7 +481,7 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     }
     let detail = match (sources.first(), commands.first()) {
         (Some((path, _)), _) => path.clone(),
-        (None, Some(cmd)) => format!("(Get-Command -Name {} -ErrorAction SilentlyContinue | Select-Object -First 1).Source", quote(cmd)),
+        (None, Some(_)) => "$_goatty_c0".into(),
         (None, None) => quote(&m.version),
     };
     // Only fill default ok status if init didn't already set a custom detail.
@@ -487,8 +490,13 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     let mut main = format!("# --- {} ---\n", ctx.label);
     let tests: Vec<String> = commands
         .iter()
-        .map(|c| format!("(Get-Command -Name {} -ErrorAction SilentlyContinue)", quote(c)))
-        .chain(sources.iter().map(|(path, _)| format!("(Test-Path -LiteralPath {path} -PathType Leaf)")))
+        .enumerate()
+        .map(
+            |(i, c)| {
+                if i == 0 { format!("($_goatty_c0 = _goatty_cmd_src {})", quote(c)) } else { format!("(_goatty_cmd_src {})", quote(c)) }
+            },
+        )
+        .chain(sources.iter().map(|(path, _)| format!("[System.IO.File]::Exists({path})")))
         .collect();
     if tests.is_empty() {
         main.push_str(&body.join("\n"));
@@ -549,12 +557,12 @@ mod tests {
         let m = parse(&text, None).unwrap();
         let (v, _) = resolve(&m, &BTreeMap::new());
         let r = render(&m, &v, &ctx());
-        assert_eq!(r.early, "# eza 1.0.0\nSet-Item -Path 'Env:EZA_ICON_SPACING' -Value '2'\n");
-        assert!(r.main.contains("if ((Get-Command -Name 'eza' -ErrorAction SilentlyContinue)) {"), "{}", r.main);
-        assert!(r.main.contains("Remove-Item -LiteralPath 'Alias:ls'"), "{}", r.main);
+        assert_eq!(r.early, "# eza 1.0.0\n[System.Environment]::SetEnvironmentVariable('EZA_ICON_SPACING', '2')\n");
+        assert!(r.main.contains("if (($_goatty_c0 = _goatty_cmd_src 'eza')) {"), "{}", r.main);
+        assert!(r.main.contains("_goatty_rm_alias 'ls'"), "{}", r.main);
         assert!(r.main.contains("function global:ls { & (Get-Command -Name 'eza' -CommandType Application"), "{}", r.main);
         assert!(r.main.contains("--icons=auto @args"), "{}", r.main);
-        assert!(r.main.contains(". (Join-Path $goatty_plugin_dir 'pwsh/init.ps1')"), "{}", r.main);
+        assert!(r.main.contains(". ([System.IO.Path]::Combine($goatty_plugin_dir, 'pwsh/init.ps1'))"), "{}", r.main);
         assert!(r.main.contains("$_goatty_state['plugin:eza'] = 'missing'"), "{}", r.main);
         assert_eq!(r.uses_init.as_deref(), Some("pwsh/init.ps1"));
     }
@@ -569,17 +577,21 @@ mod tests {
         let (v, _) = resolve(&m, &BTreeMap::new());
         let r = render(&m, &v, &ctx());
         assert!(
-            r.main.contains("if ((Test-Path -LiteralPath (Join-Path $_goatty_packages 'eza/tips.psm1') -PathType Leaf)) {"),
+            r.main.contains("if ([System.IO.File]::Exists([System.IO.Path]::Combine($_goatty_packages, 'eza/tips.psm1'))) {"),
             "{}",
             r.main
         );
-        assert!(r.main.contains("Import-Module -Name (Join-Path $_goatty_packages 'eza/tips.psm1') -Global"), "{}", r.main);
+        assert!(
+            r.main.contains("Import-Module -Name ([System.IO.Path]::Combine($_goatty_packages, 'eza/tips.psm1')) -Global"),
+            "{}",
+            r.main
+        );
         let zsh = crate::zsh::render(&m, &v, &crate::zsh::tests::ctx());
         assert!(!zsh.main.contains("tips.psm1"), "{}", zsh.main);
 
         let ps1 = parse(&text.replace("tips.psm1", "tips.ps1"), None).unwrap();
         let r = render(&ps1, &v, &ctx());
-        assert!(r.main.contains("  . (Join-Path $_goatty_packages 'eza/tips.ps1')\n"), "{}", r.main);
+        assert!(r.main.contains("  . ([System.IO.Path]::Combine($_goatty_packages, 'eza/tips.ps1'))\n"), "{}", r.main);
     }
 
     #[test]
@@ -589,7 +601,7 @@ mod tests {
         let m = parse(&text, None).unwrap();
         let (v, _) = resolve(&m, &BTreeMap::new());
         let r = render(&m, &v, &ctx());
-        assert!(r.early.contains("-Value 'eza ''--icons=@auto''"), "{}", r.early);
+        assert!(r.early.contains("'eza ''--icons=@auto''"), "{}", r.early);
         assert!(crate::zsh::render(&m, &v, &crate::zsh::tests::ctx()).early.contains("'eza --icons=@auto'"));
     }
 
@@ -616,11 +628,9 @@ mod tests {
         );
         let m = parse(&text, None).unwrap();
         let r = render(&m, &resolve(&m, &BTreeMap::new()).0, &ctx());
-        assert!(!r.main.contains("Get-Command -Name 'bat' -ErrorAction SilentlyContinue) -and"), "{}", r.main);
+        assert!(!r.main.contains("_goatty_cmd_src 'bat') -and"), "{}", r.main);
         assert!(
-            r.main.contains(
-                "  if (Get-Command -Name 'bat' -ErrorAction SilentlyContinue) {\n    $global:_goatty_suffix['md'] = { & 'bat' @args }\n  }\n"
-            ),
+            r.main.contains("  if (_goatty_cmd_src 'bat') {\n    $global:_goatty_suffix['md'] = { & 'bat' @args }\n  }\n"),
             "{}",
             r.main
         );
@@ -630,22 +640,19 @@ mod tests {
     fn renders_special_alias_names_with_set_item() {
         let s = render_alias_fn("docker:ps", "docker", &["ps".into()]);
         assert!(s.contains("Set-Item -LiteralPath 'Function:global:docker:ps'"), "{s}");
-        assert!(s.contains("Remove-Item -LiteralPath 'Alias:docker:ps'"), "{s}");
+        assert!(s.contains("_goatty_rm_alias 'docker:ps'"), "{s}");
     }
 
     #[test]
     fn alias_removal_never_targets_the_alias_drive() {
         let ls = remove_alias("ls");
-        assert!(
-            ls.contains("(Get-Item -LiteralPath 'Alias:ls' -ErrorAction SilentlyContinue) -is [System.Management.Automation.AliasInfo]"),
-            "{ls}"
-        );
-        assert!(ls.contains("Remove-Item -LiteralPath 'Alias:ls'"), "{ls}");
+        assert_eq!(ls, "_goatty_rm_alias 'ls'");
         for name in ["..", "...", ".", "a\\..", "x/y"] {
             let s = remove_alias(name);
+            assert!(!s.contains("_goatty_rm_alias"), "{name}: {s}");
             assert!(!s.contains("Remove-Item"), "{name}: {s}");
             assert!(s.starts_with('#'), "{name}: {s}");
         }
-        assert!(!render_alias_fn("..", "cd", &[]).contains("Remove-Item"));
+        assert!(!render_alias_fn("..", "cd", &[]).contains("_goatty_rm_alias"));
     }
 }

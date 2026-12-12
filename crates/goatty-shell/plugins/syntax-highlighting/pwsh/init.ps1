@@ -34,7 +34,7 @@ if ($_goatty_psrl) {
             Default   = "$_goatty_esc[0m"
         } -ErrorAction SilentlyContinue
     } catch {}
-    Remove-Variable -Name _goatty_esc -ErrorAction SilentlyContinue
+    $ExecutionContext.SessionState.PSVariable.Remove('_goatty_esc')
 
     $global:_goatty_hl_color = $global:_goatty_hl_ok
     $global:_goatty_hl_cache = @{}
@@ -43,11 +43,11 @@ if ($_goatty_psrl) {
 
     $global:_goatty_hl_onwin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
     $global:_goatty_hl_exe = if ($PSVersionTable.PSVersion.Major -ge 6) {
-        Join-Path $PSHOME $(if ($global:_goatty_hl_onwin) { 'pwsh.exe' } else { 'pwsh' })
+        [System.IO.Path]::Combine($PSHOME, $(if ($global:_goatty_hl_onwin) { 'pwsh.exe' } else { 'pwsh' }))
     } else {
-        Join-Path $PSHOME 'powershell.exe'
+        [System.IO.Path]::Combine($PSHOME, 'powershell.exe')
     }
-    if (-not (Test-Path -LiteralPath $global:_goatty_hl_exe -PathType Leaf)) {
+    if (-not [System.IO.File]::Exists($global:_goatty_hl_exe)) {
         try { $global:_goatty_hl_exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch { $global:_goatty_hl_exe = $null }
     }
 
@@ -71,26 +71,26 @@ if ($_goatty_psrl) {
     # `Get-Command` ignores Stop() while scanning PSModulePath (#447).
     if ($global:_goatty_hl_lists) {
         foreach ($_goatty_hl_l in @($global:_goatty_hl_lists.Values)) { _goatty_hl_stop $_goatty_hl_l }
-        Remove-Variable -Name _goatty_hl_l -ErrorAction SilentlyContinue
+        $ExecutionContext.SessionState.PSVariable.Remove('_goatty_hl_l')
     }
     $global:_goatty_hl_lists = @{}
-
-    # Kill any indexer still running when the shell exits so it doesn't linger.
-    # -SupportEvent keeps the subscription out of Get-Job and Get-EventSubscriber.
-    if (-not $global:_goatty_hl_exit_hook) {
-        try {
-            Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -SupportEvent -Action {
-                foreach ($l in @($global:_goatty_hl_lists.Values)) { _goatty_hl_stop $l }
-            } | Out-Null
-            $global:_goatty_hl_exit_hook = $true
-        } catch {}
-    }
 
     # Runs `$script` in a hidden child PowerShell that writes one name per UTF-8
     # line on stdout. ReadToEndAsync drains the pipe on a .NET thread-pool I/O
     # thread (never blocking typing or shell exit).
     function global:_goatty_hl_start {
         param([string]$which, [string]$script, [string]$key)
+        # Kill any indexer still running when the shell exits so it doesn't linger.
+        # Registered lazily on first background index so startup never auto-imports
+        # Microsoft.PowerShell.Utility via Register-EngineEvent.
+        if (-not $global:_goatty_hl_exit_hook) {
+            try {
+                Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEvent]::Exiting) -SupportEvent -Action {
+                    foreach ($l in @($global:_goatty_hl_lists.Values)) { _goatty_hl_stop $l }
+                } | Out-Null
+                $global:_goatty_hl_exit_hook = $true
+            } catch {}
+        }
         try {
             if (-not $global:_goatty_hl_exe) { throw 'no powershell executable' }
             $b64 = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script))
@@ -205,7 +205,8 @@ foreach ($c in Get-Command -CommandType Alias, Function, Filter, Cmdlet -ErrorAc
     } catch {
         $global:_goatty_hl_render = $null
     }
-    Remove-Variable -Name _goatty_bf, _goatty_t -ErrorAction SilentlyContinue
+    $ExecutionContext.SessionState.PSVariable.Remove('_goatty_bf')
+    $ExecutionContext.SessionState.PSVariable.Remove('_goatty_t')
 
     # Whether `$name` runs something. $null means "don't know yet".
     function global:_goatty_hl_resolve {
@@ -311,16 +312,31 @@ foreach ($c in Get-Command -CommandType Alias, Function, Filter, Cmdlet -ErrorAc
     }
 
     try {
-        $bound = @{}
-        foreach ($h in Get-PSReadLineKeyHandler -Bound) { $bound[$h.Key] = $h.Function }
+        $allBound = @(Get-PSReadLineKeyHandler -Bound)
+        $bound = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+        foreach ($h in $allBound) { $bound[$h.Key] = $h.Function }
+
+        # Batch all printable ASCII characters (plus Spacebar if unbound/SelfInsert)
+        # into a single Set-PSReadLineKeyHandler call instead of 95 separate calls.
+        $insertChords = [System.Collections.Generic.List[string]]::new(96)
         for ($i = 33; $i -le 126; $i++) {
             $ch = [string][char]$i
-            if ($bound.ContainsKey($ch) -and $bound[$ch] -ne 'SelfInsert') { continue }
-            try { Set-PSReadLineKeyHandler -Chord $ch -ScriptBlock $_goatty_insert -ErrorAction Stop } catch {}
+            $existing = $null
+            if ($bound.TryGetValue($ch, [ref]$existing) -and $existing -ne 'SelfInsert') { continue }
+            $insertChords.Add($ch)
         }
-        # A space splits a word, so it can change the command name too.
-        if (-not $bound.ContainsKey('Spacebar') -or $bound['Spacebar'] -eq 'SelfInsert') {
-            try { Set-PSReadLineKeyHandler -Chord 'Spacebar' -ScriptBlock $_goatty_insert -ErrorAction Stop } catch {}
+        $spFn = $null
+        if (-not $bound.TryGetValue('Spacebar', [ref]$spFn) -or $spFn -eq 'SelfInsert') {
+            $insertChords.Add('Spacebar')
+        }
+        if ($insertChords.Count -gt 0) {
+            try {
+                Set-PSReadLineKeyHandler -Chord $insertChords.ToArray() -ScriptBlock $_goatty_insert -ErrorAction Stop
+            } catch {
+                foreach ($ch in $insertChords) {
+                    try { Set-PSReadLineKeyHandler -Chord $ch -ScriptBlock $_goatty_insert -ErrorAction Stop } catch {}
+                }
+            }
         }
 
         # Keys bound to a PSReadLine function that changes the line: run it,
@@ -330,7 +346,7 @@ foreach ($c in Get-Command -CommandType Alias, Function, Filter, Cmdlet -ErrorAc
         # that PSReadLine only catches when it isn't called from a script
         # block, so wrapped, Ctrl+D on an empty line would just print an
         # error (#447). A character it deletes recolors on the next key.
-        $editFns = @(
+        $editFns = [System.Collections.Generic.HashSet[string]]::new([string[]]@(
             'BackwardDeleteChar', 'DeleteChar', 'BackwardKillWord', 'KillWord',
             'BackwardKillLine', 'KillLine', 'BackwardDeleteLine', 'ForwardDeleteLine',
             'BackwardDeleteInput', 'ForwardDeleteInput', 'UnixWordRubout', 'ShellBackwardKillWord',
@@ -340,26 +356,41 @@ foreach ($c in Get-Command -CommandType Alias, Function, Filter, Cmdlet -ErrorAc
             'PreviousHistory', 'NextHistory', 'BeginningOfHistory', 'EndOfHistory',
             'ReverseSearchHistory', 'ForwardSearchHistory', 'MenuComplete', 'Complete',
             'TabCompleteNext', 'TabCompletePrevious', 'SelfInsert'
-        )
-        foreach ($h in Get-PSReadLineKeyHandler -Bound) {
-            if ($editFns -notcontains $h.Function) { continue }
+        ), [System.StringComparer]::Ordinal)
+        $byFn = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[string]]]::new([System.StringComparer]::Ordinal)
+        foreach ($h in $allBound) {
+            if (-not $editFns.Contains($h.Function)) { continue }
             if ($h.Key.Length -eq 1 -and $h.Function -eq 'SelfInsert') { continue }
             $fn = $h.Function
+            $list = $null
+            if (-not $byFn.TryGetValue($fn, [ref]$list)) {
+                $list = [System.Collections.Generic.List[string]]::new()
+                $byFn[$fn] = $list
+            }
+            $list.Add($h.Key)
+        }
+        foreach ($kv in $byFn.GetEnumerator()) {
+            $fn = $kv.Key
+            $chords = $kv.Value.ToArray()
             $sb = {
                 param($key, $arg)
                 [Microsoft.PowerShell.PSConsoleReadLine]::$fn($key, $arg)
                 _goatty_hl_refresh
             }.GetNewClosure()
             try {
-                Set-PSReadLineKeyHandler -Chord $h.Key -BriefDescription $fn -ScriptBlock $sb -ErrorAction Stop
-            } catch {}
+                Set-PSReadLineKeyHandler -Chord $chords -BriefDescription $fn -ScriptBlock $sb -ErrorAction Stop
+            } catch {
+                foreach ($c in $chords) {
+                    try { Set-PSReadLineKeyHandler -Chord $c -BriefDescription $fn -ScriptBlock $sb -ErrorAction Stop } catch {}
+                }
+            }
         }
         $global:_goatty_hl_on = $true
     } catch {}
-    Remove-Variable -Name _goatty_insert, bound, editFns, h, i, ch, fn, sb -ErrorAction SilentlyContinue
+    foreach ($_v in @('_goatty_insert', 'allBound', 'bound', 'insertChords', 'spFn', 'editFns', 'byFn', 'kv', 'list', 'chords', 'h', 'i', 'ch', 'fn', 'sb')) { $ExecutionContext.SessionState.PSVariable.Remove($_v) }
 
     $global:_goatty_state['syntax-highlighting'] = "ok`tPSReadLine $($_goatty_psrl.Version)"
 } else {
     $global:_goatty_state['syntax-highlighting'] = 'missing'
 }
-Remove-Variable -Name _goatty_psrl -ErrorAction SilentlyContinue
+$ExecutionContext.SessionState.PSVariable.Remove('_goatty_psrl')

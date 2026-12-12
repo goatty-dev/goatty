@@ -172,9 +172,9 @@ pub fn run(
                                 let pre_first = PrestartedWindow::start(&first);
                                 let more: Vec<Initial> = records.into_iter().map(|r| Initial::Reopen(r, Vec::new())).collect();
                                 let pre_more: Vec<Option<PrestartedWindow>> = more.iter().map(PrestartedWindow::start).collect();
-                                open_terminal_window_with(cx, first, pre_first, first_links, false);
+                                open_terminal_window_with(cx, first, pre_first, first_links, false, true);
                                 for (initial, pre) in more.into_iter().zip(pre_more) {
-                                    open_terminal_window_with(cx, initial, pre, Vec::new(), false);
+                                    open_terminal_window_with(cx, initial, pre, Vec::new(), false, true);
                                 }
                                 cx.activate(true);
                                 continue;
@@ -183,7 +183,7 @@ pub fn run(
                         let (plan, win_links) = req.into_plan_with(&cx.global::<AppSettings>().client);
                         let initial = Initial::Connect(plan);
                         let pre = PrestartedWindow::start(&initial);
-                        open_terminal_window_with(cx, initial, pre, win_links, false);
+                        open_terminal_window_with(cx, initial, pre, win_links, false, true);
                         cx.activate(true);
                     }
                     for link in incoming_links {
@@ -204,17 +204,27 @@ pub fn run(
         crate::snippets::init(cx);
 
         let show_welcome = crate::welcome::should_show_first_run(allow_auto_onboarding(&initial, &more, &initial_links));
-        open_terminal_window_with(cx, initial, prestarted_first, initial_links, show_welcome);
+        open_terminal_window_with(cx, initial, prestarted_first, initial_links, show_welcome, false);
         for (initial, pre) in more.into_iter().zip(prestarted_more) {
-            open_terminal_window_with(cx, initial, pre, Vec::new(), false);
+            open_terminal_window_with(cx, initial, pre, Vec::new(), false, false);
         }
         // Start background maintenance after `open_window()` has committed the
-        // initial Wayland surface so it overlaps compositor configure instead
-        // of delaying Frame 1.
+        // initial surface so it overlaps compositor/DWM present instead of
+        // delaying Frame 1.
         crate::plugin_updates::init(cx);
         crate::update::init(cx);
-        // The WSL distributions, for the new-tab menu and the palette.
-        crate::wsl::refresh(cx);
+        // The WSL distributions, for the new-tab menu and the palette. Delay
+        // slightly on Windows so `wsl.exe --list` doesn't contend with Frame 1
+        // or initial PowerShell startup.
+        if cfg!(windows) {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                cx.update(crate::wsl::refresh);
+            })
+            .detach();
+        } else {
+            crate::wsl::refresh(cx);
+        }
         cx.background_executor().spawn(async { crate::terminal::cleanup_stale_remote_cache() }).detach();
         // Quit with the last window unless warm standby keeps this process
         // ready while the local `goattyd` is running. macOS apps always keep
@@ -279,7 +289,7 @@ pub(crate) fn allow_auto_onboarding(initial: &Initial, more: &[Initial], initial
 /// (`--settings[=PAGE]`, `goatty open <URL>`) are applied once the window's
 /// host is known.
 pub fn open_terminal_window(cx: &mut App, initial: Initial, initial_links: Vec<Link>) {
-    open_terminal_window_with(cx, initial, None, initial_links, false);
+    open_terminal_window_with(cx, initial, None, initial_links, false, false);
 }
 
 fn open_terminal_window_with(
@@ -288,6 +298,7 @@ fn open_terminal_window_with(
     prestarted: Option<PrestartedWindow>,
     initial_links: Vec<Link>,
     show_welcome: bool,
+    activate_window: bool,
 ) {
     if cx.has_global::<Standby>() {
         let s = cx.global_mut::<Standby>();
@@ -335,6 +346,9 @@ fn open_terminal_window_with(
         |window, cx| {
             window.set_window_title("goatty");
             crate::smoke::watch(window);
+            if activate_window {
+                window.activate_window();
+            }
             cx.new(|cx| Workspace::new(initial, prestarted, show_welcome, window, cx))
         },
     );

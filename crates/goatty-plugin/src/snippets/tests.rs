@@ -591,7 +591,7 @@ label = "Pattern"
     assert!(t.contains("$global:_goatty_exp_re = @("), "{t}");
     assert!(t.contains(r"\s+"), "POSIX [[:space:]] converted to .NET \\s: {t}");
     assert!(!t.contains("[[:space:]]"), "{t}");
-    assert!(t.contains("New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)"), "{t}");
+    assert!(t.contains("[System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)"), "{t}");
     assert!(t.contains("$global:_goatty_exp_last['nicely'] = @(0, 1)"), "0-based indices for PowerShell: {t}");
     assert!(t.contains("$global:_goatty_exp_last['done'] = @(2)"), "{t}");
     assert!(t.contains("$global:_goatty_exp_last['DONE'] = @(3)"), "{t}");

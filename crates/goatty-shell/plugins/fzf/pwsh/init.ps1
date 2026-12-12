@@ -8,24 +8,24 @@ function script:_goatty_fzf_export([string]$Name, [string]$Value) {
     $cur = [System.Environment]::GetEnvironmentVariable($Name)
     $mine = [System.Environment]::GetEnvironmentVariable($mineKey)
     if ([string]::IsNullOrEmpty($cur) -or ((-not [string]::IsNullOrEmpty($mine)) -and ($cur -eq $mine))) {
-        Set-Item -Path "Env:$Name" -Value $Value
-        Set-Item -Path "Env:$mineKey" -Value $Value
+        [System.Environment]::SetEnvironmentVariable($Name, $Value)
+        [System.Environment]::SetEnvironmentVariable($mineKey, $Value)
     }
 }
 
 function script:_goatty_fzf_helper([string]$Name, [string[]]$Candidates) {
     foreach ($c in $Candidates) {
-        $cmd = Get-Command -Name $c -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cmd -and $cmd.Source) {
-            $global:_goatty_state["helper:$Name"] = "ok`t$($cmd.Source)"
-            return $cmd.Source
+        $src = _goatty_which $c
+        if ($src) {
+            $global:_goatty_state["helper:$Name"] = "ok`t$src"
+            return $src
         }
     }
     $global:_goatty_state["helper:$Name"] = 'missing'
     return $null
 }
 
-_goatty_fzf_export 'FZF_DEFAULT_OPTS_FILE' (Join-Path $goatty_plugin_dir 'fzfrc')
+_goatty_fzf_export 'FZF_DEFAULT_OPTS_FILE' ([System.IO.Path]::Combine($goatty_plugin_dir, 'fzfrc'))
 
 $_goatty_fzf_hidden = ($goatty_settings['hidden_files'] -eq 'true')
 $_goatty_fzf_previews = ($goatty_settings['previews'] -eq 'true')
@@ -186,4 +186,4 @@ if ($global:_goatty_psreadline) {
     } -ErrorAction SilentlyContinue
 }
 
-Remove-Variable -Name _goatty_fzf_hidden, _goatty_fzf_previews, _goatty_fzf_fd, _goatty_fzf_bat, _goatty_fzf_eza -ErrorAction SilentlyContinue
+foreach ($_v in @('_goatty_fzf_hidden', '_goatty_fzf_previews', '_goatty_fzf_fd', '_goatty_fzf_bat', '_goatty_fzf_eza')) { $ExecutionContext.SessionState.PSVariable.Remove($_v) }
