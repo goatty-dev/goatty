@@ -649,6 +649,7 @@ mod tests {
                 settings: Vec::new(),
                 commands: Vec::new(),
                 permissions: Default::default(),
+                scripts: Vec::new(),
             },
             enabled: true,
             incompatible: None,
@@ -659,6 +660,8 @@ mod tests {
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
             suffix_aliases: Vec::new(),
+            scripts: Vec::new(),
+            path: None,
         }
     }
 

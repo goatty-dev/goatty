@@ -12,9 +12,11 @@
 //!   installed/<plugin>/           installed goatty plugins (verified copies of their files)
 //!   installed/lock.json           which plugins are installed, from where, what was approved
 //!   registries/<name>/            verified snapshots of plugin registries
+//!   shared-plugins/<plugin>/      personal plugins the shared config carries, waiting to be installed
 //!   tailnet/                      device.key (0600), devices.json, hosts.json, state.json (goatty-net)
 //! $XDG_CONFIG_HOME/goatty/zshrc   the user's own additions (goatty never writes it)
 //! $XDG_CONFIG_HOME/goatty/registries.json   plugin registries added besides the official one
+//! $XDG_CONFIG_HOME/goatty/plugins/<plugin>/  the user's personal plugins (`goattyd plugin create`)
 //! $XDG_CACHE_HOME/goatty/         completion dump, init/ (cached tool init scripts), downloads
 //! $XDG_STATE_HOME/goatty/         small flags (the dismissed setup hint, the GUI offered the setup)
 //!   import/                       what the user's own shell sets up (harvest.json, import.zsh)
@@ -156,6 +158,22 @@ impl Dirs {
     /// Installed goatty plugins (Stage 5): `installed/<id>/` + `lock.json`.
     pub fn installed_dir(&self) -> PathBuf {
         self.data.join("installed")
+    }
+    /// The user's personal plugins, one folder each (`goattyd plugin
+    /// create` writes there; the user edits them, `goattyd plugin reload`
+    /// installs the changes). goatty only ever creates new folders here.
+    pub fn personal_plugins_dir(&self) -> PathBuf {
+        self.config.join("plugins")
+    }
+    /// Personal plugins that came through the shared config, written out
+    /// to be reviewed and installed: `shared-plugins/<id>/`.
+    pub fn shared_plugins_dir(&self) -> PathBuf {
+        self.data.join("shared-plugins")
+    }
+    /// The content digests of shared personal plugins someone approved on
+    /// this host: the same files install again without another review.
+    pub fn shared_plugins_approved(&self) -> PathBuf {
+        self.state.join("shared-plugins-approved.json")
     }
     /// Verified registry snapshots: `registries/<name>/`.
     pub fn registries_dir(&self) -> PathBuf {

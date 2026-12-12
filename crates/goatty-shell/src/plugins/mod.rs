@@ -26,6 +26,7 @@
 pub mod cmd;
 pub mod jobs;
 pub mod lock;
+pub mod personal;
 pub mod registry;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -276,6 +277,14 @@ impl Plugins<'_> {
             }
             return Ok(Candidate::builtin(b));
         }
+        // A personal plugin the shared config brought (#564), unless a
+        // plugin by that name came from somewhere else here.
+        let lock = Lock::load(self.dirs).unwrap_or_default();
+        if lock.plugins.get(id).is_none_or(|e| e.source == goatty_plugin::api::SHARED_SOURCE)
+            && let Some(c) = personal::staged(self.dirs, id, version)?
+        {
+            return Ok(c);
+        }
         let (snaps, status, _) = self.snapshots(false, false);
         let mut version_error = None;
         for snap in &snaps {
@@ -319,6 +328,51 @@ impl Plugins<'_> {
         } else {
             bail!("no registry has a plugin called {id:?}; some couldn't be read:\n  {}", errors.join("\n  "))
         }
+    }
+
+    /// A personal plugin installed from a folder on this host
+    /// (`goattyd plugin install --path`, `goattyd plugin create`), read
+    /// again from that folder: what `goattyd plugin reload` plans and installs.
+    pub fn reload_candidate(&self, id: &str) -> Result<Candidate> {
+        let lock = Lock::load(self.dirs)?;
+        let Some(e) = lock.plugins.get(id) else {
+            bail!("{id} isn't installed");
+        };
+        let Some(path) = e.path.as_deref().filter(|_| e.source == goatty_plugin::api::LOCAL_SOURCE) else {
+            bail!("{id} wasn't installed from a folder on this host: only personal plugins can be reloaded (install it with --path first)");
+        };
+        let c = Candidate::local(Path::new(path)).with_context(|| format!("reload {id} from {path}"))?;
+        if c.manifest.id != id {
+            bail!("{path} now holds plugin {:?}, not {id}", c.manifest.id);
+        }
+        Ok(c)
+    }
+
+    /// A personal plugin's installed files as one text bundle, checked
+    /// against the lock: what goes into the shared config so the plugin
+    /// reaches the other hosts (#564). Registry and built-in plugins have
+    /// their own way there.
+    pub fn bundle(&self, id: &str) -> Result<goatty_plugin::personal::Bundle> {
+        use goatty_plugin::api::{LOCAL_SOURCE, SHARED_SOURCE};
+        if builtins::get(id).is_some() {
+            bail!("{id} comes with goatty: every host has it already");
+        }
+        let lock = Lock::load(self.dirs)?;
+        let Some(e) = lock.plugins.get(id) else {
+            bail!("{id} isn't installed");
+        };
+        if e.verified || (e.source != LOCAL_SOURCE && e.source != SHARED_SOURCE) {
+            bail!("{id} comes from registry {}: hosts install it from there", e.source);
+        }
+        let mut files = BTreeMap::new();
+        for rel in e.files.keys() {
+            let bytes = lock::read_checked(self.dirs, id, e, rel)?;
+            let text = String::from_utf8(bytes).map_err(|_| anyhow!("{rel} isn't text: only text files can be shared"))?;
+            files.insert(rel.clone(), text);
+        }
+        let b = goatty_plugin::personal::Bundle { id: id.to_string(), version: e.version.clone(), files };
+        b.manifest().with_context(|| format!("{id} can't be shared"))?;
+        Ok(b)
     }
 
     /// What installing `c` would do, including the plugins it needs that
@@ -417,6 +471,26 @@ impl Plugins<'_> {
                 bail!("{} already exists and isn't goatty's; not replacing it", self.dirs.bin_dir().join(exe).display());
             }
         }
+        // Scripts (#564) share goatty shells' PATH with every program
+        // goatty puts there.
+        if c.builtin.is_none() {
+            let reserved = builtins::executables();
+            for name in m.script_names() {
+                if let Some(b) = reserved.get(name) {
+                    bail!("{name} comes with goatty's built-in {b} plugin; a script can't replace it");
+                }
+                if let Some(owner) = owners.get(name).filter(|o| **o != m.id) {
+                    bail!("{name} is already a program of the {owner} plugin; give the script another name");
+                }
+            }
+            for (other, e) in lock.plugins.iter().filter(|(id, _)| **id != m.id) {
+                let Ok(om) = lock::manifest_of(self.dirs, other, e) else { continue };
+                let theirs = om.script_names();
+                if let Some(name) = m.script_names().into_iter().chain(m.executables()).find(|n| theirs.contains(n)) {
+                    bail!("{name} is already a script of the {other} plugin; give it another name");
+                }
+            }
+        }
         // Packages live in `tools/<id>/`, shared by id: a second plugin
         // with the same package id would replace or remove the first's.
         for p in &m.packages {
@@ -486,6 +560,18 @@ impl Plugins<'_> {
             None => None,
         };
         let requires = required_commands(&view, &on_path);
+        let scripts = view
+            .scripts
+            .iter()
+            .map(|sc| {
+                let bytes = c.read(&sc.file)?;
+                if c.files.get(&sc.file).is_none_or(|sha| goatty_plugin::bundle::sha256_hex(&bytes) != *sha) {
+                    bail!("{} doesn't match its checksum", sc.file);
+                }
+                let code = String::from_utf8(bytes).map_err(|_| anyhow!("{} isn't text: a script is a text file", sc.file))?;
+                Ok(goatty_plugin::api::ScriptCode { name: sc.name.clone(), file: sc.file.clone(), code })
+            })
+            .collect::<Result<Vec<_>>>()?;
 
         // (One installed along with it gets turned on.)
         let installed = |d: &str| lock.plugins.contains_key(d) || builtins::get(d).is_some();
@@ -497,6 +583,25 @@ impl Plugins<'_> {
                 "Not from a registry: nobody reviewed this plugin and nothing signed it. Install it only if you wrote it or trust whoever did."
                     .into(),
             );
+        }
+        if c.source == goatty_plugin::api::SHARED_SOURCE && !c.verified {
+            warnings.push(
+                "Shared from another host that follows the same shared config, not from a registry: nobody else reviewed it. Install it if you trust that host's owner (usually you)."
+                    .into(),
+            );
+        }
+        for sc in &scripts {
+            if let Some(found) = on_path(&sc.name).filter(|p| !p.starts_with(self.dirs.shell_dir())) {
+                warnings.push(format!(
+                    "`{}` is also {}, which comes first on PATH: give the script another name to run it by that name.",
+                    sc.name,
+                    found.display()
+                ));
+            }
+            if !cfg!(windows) && !sc.code.starts_with("#!") {
+                warnings
+                    .push(format!("{} has no `#!` line (like `#!/bin/sh`): add one so programs other than the shell can run it.", sc.file));
+            }
         }
         let mut warned = BTreeSet::new();
         for a in view.aliases.iter().filter(|a| warned.insert(a.name.as_str())) {
@@ -566,6 +671,7 @@ impl Plugins<'_> {
             dependencies: Vec::new(),
             digest: String::new(),
             previous: None,
+            scripts,
         };
         plan.digest = plan.compute_digest(&c.files);
         // Not in the digest: what the update replaces, to show only what changes.
@@ -614,6 +720,14 @@ impl Plugins<'_> {
             files: m.files.iter().map(|f| f.name.clone()).collect(),
             shell_code,
             requires: required_commands(&m, on_path),
+            scripts: m
+                .scripts
+                .iter()
+                .filter_map(|sc| {
+                    let code = String::from_utf8(lock::read_checked(self.dirs, id, e, &sc.file).ok()?).ok()?;
+                    Some(goatty_plugin::api::ScriptCode { name: sc.name.clone(), file: sc.file.clone(), code })
+                })
+                .collect(),
         })
     }
 
@@ -651,6 +765,13 @@ impl Plugins<'_> {
         // are complete installs of their own.
         for s in staged {
             self.commit(s)?;
+        }
+        if c.source == goatty_plugin::api::SHARED_SOURCE && !c.verified {
+            // Approved here: the same files from the shared config install
+            // again without another review.
+            if let Err(e) = personal::approve(self.dirs, &personal::installed_digest(&c.files)) {
+                log::warn!("couldn't remember the approval of {}: {e:#}", plan.id);
+            }
         }
         Ok(plan)
     }
@@ -962,6 +1083,7 @@ impl Plugins<'_> {
                 });
             }
         }
+        self.shared_available(&lock, &target, &mut available);
         available.sort_by_key(|a| a.name.to_lowercase());
         // Settings of a plugin that isn't for this host (the shared shell
         // config carries them from the hosts that use it) aren't a problem here.
@@ -970,6 +1092,45 @@ impl Plugins<'_> {
             active(self.dirs, settings).1.into_iter().filter(|i| !missing_plugin_issue(i).is_some_and(|id| not_for_here.contains(id))),
         );
         Catalog { installed, available, registries, issues }
+    }
+
+    /// Personal plugins the shared config brought ([`personal::staged`])
+    /// that aren't installed here, or are at other files: offered like
+    /// registry plugins, from registry [`goatty_plugin::api::SHARED_SOURCE`].
+    fn shared_available(&self, lock: &Lock, target: &str, available: &mut Vec<Available>) {
+        let Ok(read) = std::fs::read_dir(self.dirs.shared_plugins_dir()) else { return };
+        for e in read.flatten() {
+            let id = e.file_name().to_string_lossy().into_owned();
+            let installed = lock.plugins.get(&id);
+            if !manifest::is_id(&id)
+                || builtins::get(&id).is_some()
+                || installed.is_some_and(|e| e.source != goatty_plugin::api::SHARED_SOURCE)
+            {
+                continue;
+            }
+            let Ok(Some(c)) = personal::staged(self.dirs, &id, None) else { continue };
+            if installed.is_some_and(|e| e.files == c.files) {
+                continue;
+            }
+            available.retain(|a| a.id != id);
+            let m = &c.manifest;
+            available.push(Available {
+                id: id.clone(),
+                name: m.name.clone(),
+                summary: m.summary.clone(),
+                publisher: m.publisher.clone(),
+                category: m.category,
+                keywords: m.keywords.clone(),
+                homepage: m.homepage.clone(),
+                registry: goatty_plugin::api::SHARED_SOURCE.into(),
+                version: m.version.clone(),
+                permissions: permissions::all(m),
+                incompatible: m.compatible(GOATTY_VERSION, target).err(),
+                installed: installed.map(|e| e.version.clone()),
+                group: None,
+                showcase: None,
+            });
+        }
     }
 
     /// The registry plugins that, by the stored registry snapshots (nothing
@@ -1148,6 +1309,8 @@ impl Plugins<'_> {
                 unavailable_commands: unavailable_of(&m),
                 command_open_in: Installed::command_open_in_map(&m),
                 suffix_aliases: m.suffix_aliases.clone(),
+                scripts: Vec::new(),
+                path: None,
                 builtin: true,
                 manifest: for_clients(m),
                 update: None,
@@ -1169,7 +1332,15 @@ impl Plugins<'_> {
                 .find(|s| s.source.name == e.source)
                 .and_then(|s| s.index.latest(id))
                 .filter(|(v, _)| newer(v, &e.version))
-                .map(|(v, _)| v.to_owned());
+                .map(|(v, _)| v.to_owned())
+                .or_else(|| {
+                    // A personal plugin the shared config has other files of.
+                    (e.source == goatty_plugin::api::SHARED_SOURCE)
+                        .then(|| personal::staged(self.dirs, id, None).ok().flatten())
+                        .flatten()
+                        .filter(|c| c.files != e.files)
+                        .map(|c| c.manifest.version)
+                });
             installed.push(Installed {
                 id: id.clone(),
                 version: e.version.clone(),
@@ -1181,6 +1352,8 @@ impl Plugins<'_> {
                 unavailable_commands: unavailable_of(&m),
                 command_open_in: Installed::command_open_in_map(&m),
                 suffix_aliases: m.suffix_aliases.clone(),
+                scripts: m.scripts.clone(),
+                path: e.path.clone(),
                 builtin: false,
                 manifest: for_clients(m),
                 update,
@@ -1429,6 +1602,33 @@ impl Active {
             Origin::Installed(_) => goatty_plugin::zsh::feature(&self.manifest.id),
         }
     }
+}
+
+/// A plugin's `[[script]]`s for a host on `os`, as files of the generation's
+/// `bin/` (#564): each read through [`Active::read`], so an installed
+/// plugin's script is checked against the lock. `seen` holds the names
+/// earlier plugins took: a second script of the same name is left out
+/// (plans refuse that clash, so only a hand-edited lock gets here).
+pub fn script_files(
+    a: &Active,
+    dirs: &Dirs,
+    os: &str,
+    seen: &mut BTreeSet<String>,
+) -> std::result::Result<Vec<crate::zsh::GeneratedFile>, String> {
+    let id = &a.manifest.id;
+    let mut out = Vec::new();
+    for s in &a.manifest.scripts {
+        let bytes = a.read(dirs, &s.file).map_err(|e| format!("{e:#}"))?;
+        let text = String::from_utf8(bytes).map_err(|_| format!("{id}: {} isn't text", s.file))?;
+        if !seen.insert(s.name.to_ascii_lowercase()) {
+            log::warn!("{id}: another plugin already puts {} on PATH; leaving this one out", s.name);
+            continue;
+        }
+        let name = format!("{}/{}", crate::zsh::SCRIPTS_DIR, s.bin_file(os));
+        let text = crate::generation::normalize_generated_text(&name, &text).to_owned();
+        out.push(crate::zsh::GeneratedFile::script(name, text));
+    }
+    Ok(out)
 }
 
 /// The plugins that go into the shell configuration for `settings`, in

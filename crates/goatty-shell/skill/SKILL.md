@@ -3,7 +3,8 @@ name: goatty
 description: >-
   Control and configure the Goatty terminal: launch persistent dev servers or
   commands in visible tabs, splits, or floating panes; create toggleable
-  snippets, expansions, aliases, custom commands, shortcuts, and local plugins;
+  snippets, expansions, aliases, custom commands, shortcuts, and personal
+  plugins with scripts that sync to the user's other hosts;
   and inspect or adjust Goatty client/host settings, themes, and managed shell.
   Use when working inside Goatty or when the user asks to run a dev server in
   Goatty, save reusable shell helpers, bind a shortcut, or troubleshoot Goatty.
@@ -46,7 +47,25 @@ Flags: `--tab` (default) | `--split right|down|left|up` | `--float`, `--cwd DIR`
 | Expand while typing on Space (`gc`, `\| top 20`) | `goattyd expansion add` | Settings → Expansions |
 | 1-line command with interactive blanks (`ffmpeg`, `docker`) | `goattyd snippet import -` | `Ctrl+Shift+S`, Settings → Snippets |
 | Command palette action / keyboard shortcut / send keys | `goatty command add` | `Ctrl+Shift+P`, Settings → Custom commands |
-| Bundled tool + settings UI + shell code + commands | Local plugin (`plugin.toml`) | Settings → Plugins |
+| Multi-line helper script (several lines, a loop, a function others call) | Personal plugin with `[[script]]` (`goattyd plugin create`) | Settings → Plugins (Personal) |
+| Bundled tool + settings UI + shell code + commands | Personal plugin (`plugin.toml`) | Settings → Plugins |
+
+Don't cram multi-line logic into an alias or snippet: put it in a script of a personal plugin. It's reviewed once, lands on PATH in goatty shells (so `xargs`, subshells and custom commands can run it), and syncs to the user's other hosts.
+
+## Personal plugins (scripts on PATH, synced)
+
+```sh
+# Write the script somewhere temporary, then:
+goattyd plugin create my-tools --script ./upload --summary "My upload helpers"
+#   → ~/.config/goatty/plugins/my-tools/ (Windows: %APPDATA%\goatty\plugins\my-tools\), installed
+# Later: edit scripts/ or plugin.toml there, bump `version`, then
+goattyd plugin reload my-tools        # shows the diff and asks; the user approves
+goattyd plugin share my-tools         # every synced host gets it (each reviews it once)
+```
+
+- The script's file name (without extension) is the command name. Unix scripts need a `#!` line (`#!/bin/sh`, `#!/usr/bin/env python3`).
+- **Scripts are per OS, and personal plugins sync to the user's other hosts, which may run Windows or macOS.** On Windows a script is `name.ps1` (or `.cmd`/`.bat`); Unix files (no extension or `.sh`) never run there. When you write a script, **ask the user whether their Windows or macOS machines should get a working version too**, and if so add one `[[script]]` per OS with the same `name` (`scripts/upload` with `os = ["linux", "macos"]`, `scripts/upload.ps1` with `os = ["windows"]`, and every OS in `[compat] os`). Keep macOS in mind for Unix scripts: BSD `sed`/`date`/`readlink` differ from GNU ones.
+- Let the user approve `create`/`reload` themselves (don't pass `--yes` unless they asked): the review shows each script in full.
 
 ## Create toggleable snippets (rich typed blanks)
 
@@ -134,7 +153,7 @@ goattyd sync status                    # shared config status across hosts
 
 goattyd plugin list
 goattyd plugin search <query>
-goattyd plugin install --path ./my-plugin   # local plugin directory
+goattyd plugin install --path ./my-plugin   # a plugin folder you didn't create with `plugin create`
 ```
 
 ## Show results in the Goatty UI

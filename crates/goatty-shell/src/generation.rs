@@ -146,10 +146,16 @@ fn write_generated_file(path: &Path, f: &GeneratedFile) -> std::io::Result<()> {
         let mut bytes = Vec::with_capacity(3 + body.len());
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
         bytes.extend_from_slice(body.as_bytes());
-        std::fs::write(path, bytes)
+        std::fs::write(path, bytes)?;
     } else {
-        std::fs::write(path, &f.contents)
+        std::fs::write(path, &f.contents)?;
     }
+    #[cfg(unix)]
+    if f.executable {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn read_generated_text(path: &Path, name: &str) -> std::io::Result<String> {
@@ -227,9 +233,12 @@ pub fn activate(dirs: &Dirs, files: &[GeneratedFile], settings_json: &str) -> Re
 
 /// Syntax-check every generated shell script (`zsh -n` on Unix, PowerShell's
 /// AST parser `[System.Management.Automation.Language.Parser]::ParseFile` on
-/// Windows). Skipped when the shell isn't installed.
+/// Windows). Skipped when the shell isn't installed. Plugins' scripts in
+/// `bin/` aren't checked: they run when called, by their own interpreter,
+/// and a broken one must not keep the whole configuration from building.
 fn validate(sdir: &Path, files: &[GeneratedFile]) -> Result<()> {
-    let zsh_files: Vec<&GeneratedFile> = files.iter().filter(|f| f.name.ends_with(".zsh") || f.name.starts_with(".z")).collect();
+    let files: Vec<&GeneratedFile> = files.iter().filter(|f| !f.executable).collect();
+    let zsh_files: Vec<&GeneratedFile> = files.iter().copied().filter(|f| f.name.ends_with(".zsh") || f.name.starts_with(".z")).collect();
     if !zsh_files.is_empty()
         && let Some(zsh) = crate::launch::which("zsh")
     {
@@ -253,7 +262,7 @@ fn validate(sdir: &Path, files: &[GeneratedFile]) -> Result<()> {
             }
         }
     }
-    let ps_files: Vec<&GeneratedFile> = files.iter().filter(|f| f.name.ends_with(".ps1")).collect();
+    let ps_files: Vec<&GeneratedFile> = files.iter().copied().filter(|f| f.name.ends_with(".ps1")).collect();
     if !ps_files.is_empty()
         && let Some(pwsh) = crate::launch::find_powershell()
     {

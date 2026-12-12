@@ -310,6 +310,14 @@ impl HostService {
                 Ok(api::Reply::Installs { installs: self.installs.list() })
             }
             api::Request::Updates => self.plugins(|p| Ok(api::Reply::Updates { updates: p.updates(true) })),
+            api::Request::Reload { id, approved } => {
+                let c = self.plugins(|p| p.reload_candidate(&id))?;
+                match approved {
+                    None => self.plugins(|p| Ok(api::Reply::Plan(Box::new(p.plan(&c, &settings)?)))),
+                    Some(approved) => Ok(api::Reply::Changed(self.install_plugin(&c, &approved)?)),
+                }
+            }
+            api::Request::Bundle { id } => self.plugins(|p| Ok(api::Reply::Bundle { bundle: p.bundle(&id)? })),
         }
     }
 
@@ -335,6 +343,8 @@ impl HostService {
         let settings = self.settings().value;
         let plan = self.plugins(|p| p.install_with(c, approved, &settings, job))?;
         let id = plan.id.clone();
+        // Someone reviewed it: a shared plugin waiting for that waits no more.
+        self.shared_state.lock().unwrap_or_else(|e| e.into_inner()).needs_review.retain(|r| r.id != id);
         let outcome = self.edit(|h| {
             // Dependencies are never built in (those are always there).
             for d in &plan.dependencies {

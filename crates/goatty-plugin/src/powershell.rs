@@ -338,7 +338,9 @@ pub fn remove_alias(name: &str) -> String {
 pub fn render_alias_fn(name: &str, command: &str, args: &[String]) -> String {
     let remove = remove_alias(name);
     let cmd_q = quote(command);
-    let mut call = format!("& (Get-Command -Name {cmd_q} -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source");
+    // `ExternalScript`: a plugin's `.ps1` script on PATH (#564).
+    let mut call =
+        format!("& (Get-Command -Name {cmd_q} -CommandType Application,ExternalScript -ErrorAction Stop | Select-Object -First 1).Source");
     for arg in args {
         call.push(' ');
         call.push_str(&word(arg));
@@ -560,7 +562,7 @@ mod tests {
         assert_eq!(r.early, "# eza 1.0.0\n[System.Environment]::SetEnvironmentVariable('EZA_ICON_SPACING', '2')\n");
         assert!(r.main.contains("if (($_goatty_c0 = _goatty_cmd_src 'eza')) {"), "{}", r.main);
         assert!(r.main.contains("_goatty_rm_alias 'ls'"), "{}", r.main);
-        assert!(r.main.contains("function global:ls { & (Get-Command -Name 'eza' -CommandType Application"), "{}", r.main);
+        assert!(r.main.contains("function global:ls { & (Get-Command -Name 'eza' -CommandType Application,ExternalScript"), "{}", r.main);
         assert!(r.main.contains("--icons=auto @args"), "{}", r.main);
         assert!(r.main.contains(". ([System.IO.Path]::Combine($goatty_plugin_dir, 'pwsh/init.ps1'))"), "{}", r.main);
         assert!(r.main.contains("$_goatty_state['plugin:eza'] = 'missing'"), "{}", r.main);

@@ -171,6 +171,8 @@ pub(crate) fn managed_path_with(dirs: &Dirs, settings: &HostSettings, env_path: 
     let home = Dirs::home_dir();
     folders.extend(settings.shell.path.iter().map(|p| crate::path_report::expand(p, home.as_deref())));
     folders.push(dirs.bin_dir().to_string_lossy().into_owned());
+    // Plugins' scripts (#564), from the active generation.
+    folders.push(dirs.shell_dir().join(crate::zsh::SCRIPTS_DIR).to_string_lossy().into_owned());
     let mut seen = BTreeSet::new();
     folders.retain(|f| seen.insert(f.clone()));
     std::env::join_paths(&folders)

@@ -46,6 +46,10 @@ pub struct Changes {
     /// What known programs newly bring: executables, sourced scripts,
     /// setup commands (`eza: eza, eza-extra`).
     pub program_changes: Vec<String>,
+    /// The plugin's own scripts on `PATH` (#564) that are new, changed or
+    /// gone: each a diff, its `file` the script's name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<CodeChange>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +246,24 @@ pub fn between(old: &Previous, new: &Plan) -> Changes {
         }
     };
 
+    let mut scripts = Vec::new();
+    for s in &new.scripts {
+        let before = old.scripts.iter().find(|o| o.name == s.name);
+        if before.is_some_and(|o| o.code == s.code) {
+            continue;
+        }
+        let mut c = diff(before.map_or("", |o| o.code.as_str()), &s.code);
+        c.file = s.name.clone();
+        c.new_code = before.is_none();
+        scripts.push(c);
+    }
+    for o in old.scripts.iter().filter(|o| !new.scripts.iter().any(|s| s.name == o.name)) {
+        let mut c = diff(&o.code, "");
+        c.file = o.name.clone();
+        c.dropped = true;
+        scripts.push(c);
+    }
+
     Changes {
         from: old.version.clone(),
         to: new.version.clone(),
@@ -256,6 +278,7 @@ pub fn between(old: &Previous, new: &Plan) -> Changes {
         shell_code,
         dependencies: new.dependencies.iter().map(|d| d.name.clone()).collect(),
         program_changes,
+        scripts,
     }
 }
 
@@ -284,6 +307,13 @@ impl Changes {
                 format!("New shell code ({} lines)", c.added)
             } else {
                 format!("Its shell code changed (+{} −{})", c.added, c.removed)
+            });
+        }
+        for s in self.scripts.iter().filter(|s| !s.dropped) {
+            out.push(if s.new_code {
+                format!("New script on PATH: {} ({} lines)", s.file, s.added)
+            } else {
+                format!("Script {} changed (+{} −{})", s.file, s.added, s.removed)
             });
         }
         for p in self.packages.iter().filter(|p| p.from.is_none()) {
@@ -324,6 +354,7 @@ impl Changes {
             && self.requires.is_empty()
             && self.shell_code.is_none()
             && self.dependencies.is_empty()
+            && self.scripts.is_empty()
     }
 
     /// Bytes the update downloads.
@@ -414,6 +445,7 @@ mod tests {
             files: Vec::new(),
             shell_code: None,
             requires: Vec::new(),
+            scripts: Vec::new(),
         }
     }
 
@@ -442,6 +474,7 @@ mod tests {
             dependencies: Vec::new(),
             digest: "d".into(),
             previous: Some(Box::new(previous())),
+            scripts: Vec::new(),
         }
     }
 

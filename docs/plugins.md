@@ -10,6 +10,7 @@ Code: `crates/goatty-plugin` (format, trust, bin `goatty-plugin`), `crates/goatt
 |---|---|---|---|
 | Install programs | `[[package]]` + `[[package.asset]]` (url, sha256, size) | `tools/<pkg>/<version>/`, links in `bin/` (on PATH in goatty shells only) | `binaries` (reason required) |
 | Install shell plugins | `[[package]]` with `source` (a `.zsh` script, with `system_paths`; or a `.ps1`/`.psm1` for PowerShell) | `plugins/<pkg>` → the package; sourced (zsh, a distro copy first), dot-sourced (`.ps1`) or imported (`.psm1`) at the plugin's slot | `binaries` (reason required) |
+| Scripts | `[[script]]` (name, file in the plugin, optional `os`, `shells`, `description`) | `current/<shell>/bin/<name>` (`<name>.ps1`/`.cmd`/`.bat` on Windows), executable, on PATH in goatty shells, so subshells, `xargs`, `find -exec` and the plugin's own `[[command]]`s find it too ([Scripts](#scripts)) | `binaries` (reason required) |
 | Multi-call programs | `[[package]] applets` (more names for its one `bin`) | `bin/<applet>` → the program (a hard link `<applet>.exe` on Windows), so `xargs` and `find -exec` find them too | `binaries` |
 | Per OS or shell | `os`, `shells` on `[[setting]]`, `[[alias]]`, `[[suffix_alias]]`, `[[env]]`, `[[file]]`, `[[command]]`, `[[snippet]]` | only on hosts with that OS and managed shell ([Platforms](#platforms)) | – |
 | Load order | `zsh.load` / `powershell.load` (`line-editor`, `prompt`, `normal`, `last`), `zsh.after` / `powershell.after` | the plugin's code goes into that slot's file, after the named plugins | – |
@@ -97,6 +98,12 @@ format = "tar.gz"               # or "tar.xz", "tar.zst", "tar", "zip", or "bina
 #                                 (`goatty-plugin hash` prints it). Formats other than tar.gz/binary
 #                                 can't be read by older goatty versions.
 root = ""                       # directory inside the archive
+
+[[script]]                      # a text file of the plugin, put on PATH in goatty shells (#564)
+name = "note"                   # the command: letters, digits, '-', '_'; no '.'
+file = "scripts/note"           # Unix: needs a #! line. Windows: scripts/note.ps1 (or .cmd/.bat)
+os = ["linux", "macos"]         # optional; a Windows script needs os = ["windows"] (or compat.os)
+description = "Jot a note"      # optional
 
 [[setting]]
 id = "icons"                    # host.json: plugins.eza.settings.icons
@@ -307,6 +314,38 @@ The registry index records each version's `os` and `shells` (`goatty-plugin inde
 
 On Windows an `[[alias]]` replaces PowerShell's own alias of the same name (`ls` → `Get-ChildItem`, `cat`, `man`, …); the plan says so (`goatty_plugin::powershell::BUILTIN_ALIASES`). A package's `applets` come first on goatty shells' `PATH`, and the plan names any program of the same name they hide (on Windows `find.exe`, `sort.exe`); note that PowerShell's own aliases still win at the prompt unless a plugin `[[alias]]` replaces them.
 
+### Scripts
+
+`[[script]]` (#564) puts one of the plugin's own text files on `PATH` in goatty shells: helpers too long for an alias, which other programs can run too (a subshell, `xargs`, `find -exec`, a `[[command]]`'s `run`). goattyd copies each into the generation's `bin/` folder (`current/zsh/bin/`, or `current/pwsh/bin/` on Windows) with the execute bit, after checking it against the lock like everything it sources. `PATH` gets that folder after goatty's own `bin/`, so a script never hides a program goatty installed, and the plan warns when another program by the same name comes first. Turning the plugin off takes its scripts off `PATH`, and a rollback brings the old ones back with the old generation.
+
+- A script is the `binaries` permission (it's a program), so it needs a reason in `[permissions]`. The plan shows every script in full, and an update shows each one's diff.
+- On Unix the file runs by its `#!` line (the plan warns without one) and its name is the command. On Windows the command is `name` and the file keeps its extension: `.ps1` (PowerShell finds it by name), `.cmd` or `.bat`. A script can only target the OSes its file runs on: validation refuses a `.ps1` for Linux or an extensionless file for Windows. Give each OS its own `[[script]]` with the same `name` and an `os` limit (one `scripts/note`, one `scripts/note.ps1`): every host gets the one for its OS.
+- Names follow alias names (no `.`), may not be a built-in plugin's or another plugin's executable or script, and count as the plugin's commands (an `[[alias]]` or `[[command]]` may run them).
+- Scripts aren't parsed as shell code: the syntax check of a configuration skips them, so a script in any language with a `#!` line works.
+
+## Personal plugins
+
+A personal plugin (#564) is a plugin the user writes for themselves, usually a few scripts with settings around them, instead of a registry package. It's an ordinary plugin installed from a folder (source `local`), so the same review, lock and rendering apply; the Plugins page marks it **Personal** and its page has **Reload** (review what changed in the folder, then install it from there) and, on this computer, **Open folder**.
+
+```
+goattyd plugin create notes --script ~/bin/note   # writes ~/.config/goatty/plugins/notes/, installs it
+goattyd plugin reload notes                       # after editing it there: review the diff, install
+goattyd plugin share notes [--remove]             # put it into (or take it out of) the shared config
+```
+
+`create` writes a minimal valid `plugin.toml` (`goatty_plugin::personal::scaffold`: `compat.shells` zsh and PowerShell, each script limited to the OSes its file type runs on, the `binaries` reason) and the scripts under `scripts/`, into `$XDG_CONFIG_HOME/goatty/plugins/<id>/` (`%APPDATA%\goatty\plugins\` on Windows). Without `--script` it writes a starter script for this host's shell. goatty only ever creates new folders there; the user edits them.
+
+**Sync.** A personal plugin travels inside the shared shell config: `personal/<id>` holds the whole plugin as text (`goatty_plugin::personal::Bundle`: the manifest and its files, at most 48 KiB, no `[[package]]` and nothing that isn't UTF-8 text, so no compiled programs), signed like every entry. Installing, reloading or removing one on the Plugins page with "Applies to" on all synced hosts shares it (or removes it); `goattyd plugin share` does it from a host, counting once a trusted device approves that host. Hosts older than this ignore `personal/` entries (they can't parse the key).
+
+A host that follows the shared config (`reconcile_personal` in `goatty-shell/src/shared.rs`):
+
+- skips a plugin that isn't for its OS or shell, and leaves alone a plugin by that name installed from a folder (the author's own copy) or a registry; the latter waits in **needs review**.
+- writes the bundle out to `shared-plugins/<id>/` and offers it in the catalog (registry `shared`), verifying the manifest like any plugin's.
+- installs it on its own only when someone approved exactly these files on this host before (the bundle's content digest, a sha256 over every file's path and checksum, is remembered in `shared-plugins-approved.json` on install). Anything else, a new plugin or changed files, waits in `needs_review` (Settings → Sync, `goattyd sync status`) with what it adds or what changed, until someone reviews and installs it on the Plugins page (or `goattyd plugin install <id>`).
+- uninstalls a plugin it got from the shared config (source `shared`) when the shared config removes it.
+
+Scripts are per OS: a script written on Linux reaches a Mac (it runs there when its `#!` interpreter exists) but not a Windows host, which skips scripts without a Windows file. Agents writing scripts should ask whether the user's other platforms need their own version.
+
 ### Settings at runtime
 
 Stored values live in `host.json` under `plugins.<id>.settings` (an open map, so `goattyd settings set plugins.eza.settings.icons always` works too). When a configuration is built, each value is checked against the plugin's schema: a bad one falls back to the default and is reported (`plugins.eza.settings.git: expected a bool, got "yes"; using the default`), the others are kept, like every other setting. `plugins.<id>.enabled = false` keeps a plugin installed but out of the shell.
@@ -407,7 +446,9 @@ Tools (`goatty-plugin showcase …`): `check FILE…` (CI; `validate plugins/<id
   bin/<exe>                   → tools/…; a link owned by another package or a user file is never replaced
   plugins/<pkg>               → tools/<pkg>/<version>/<root>, for packages with a `source` script
   share/zsh/site-functions/   `_<exe>` from a package's `completions` command (and goatty's own), on fpath
+  shared-plugins/<id>/        personal plugins from the shared config, written out for review and install
   current/zsh/
+    bin/<script>              the plugins' [[script]]s, executable, on PATH (current/pwsh/bin/ on Windows)
     plugins-early.zsh         fpath + exports (sourced before compinit), `off` for turned-off built-in plugins
     plugins-<slot>.zsh        aliases + init code + package scripts, per plugin guarded by
                               `(( $+commands[...] && ${+_goatty_src[...]} ))`; plugins.zsh is the normal slot
@@ -447,6 +488,10 @@ search [QUERY] [--refresh]        what the registries offer
 info ID                           details, settings with help, permissions
 install ID[@VERSION]… [--yes]     print the plan, ask [y/N] (no terminal: needs --yes)
 install --path DIR                a local plugin (marked "local, unverified")
+create ID [--script FILE]… [--summary TEXT] [--yes]
+                                  a personal plugin in ~/.config/goatty/plugins/ID, installed
+reload ID [--yes]                 install a personal plugin again from its folder, after a review
+share ID [--remove]               put a personal plugin into (or out of) the shared config
 update [ID…] [--yes]              newer versions, same review
 uninstall ID… [--yes]             --yes: also the plugins only they needed, without asking
 list                              installed, enabled, updates, problems
@@ -459,7 +504,7 @@ registry list|refresh|add NAME URL --key HEX|remove NAME
 
 ## Protocol (v5)
 
-`ClientMsg::Plugin { req, request }` → `ServerMsg::Plugin { req, reply }`, both JSON (`goatty_plugin::api::{Request, Reply}`: `catalog`, `installed`, `plan`, `install` with the approved digest, `uninstall`, `snippets`, `suggest`, `installs`, `cancel_install`, `updates` → `Catalog`, `Installed`, `Plan`, `Changed`, `Snippets`, `Suggestions`, `Installs`, `Updates`). goattyd answers on a separate thread (installs download; the connection's input must not wait), and the client waits up to 10 minutes for the reply; progress comes from polling `installs` on the same connection. New operations or fields don't need a protocol bump. Plugin settings travel with the host settings (`SetHostSettings`).
+`ClientMsg::Plugin { req, request }` → `ServerMsg::Plugin { req, reply }`, both JSON (`goatty_plugin::api::{Request, Reply}`: `catalog`, `installed`, `plan`, `install` with the approved digest, `uninstall`, `snippets`, `suggest`, `installs`, `cancel_install`, `updates`, `reload` (a personal plugin's folder: without `approved` its plan, with it the install), `bundle` (a personal plugin's files, for the shared config) → `Catalog`, `Installed`, `Plan`, `Changed`, `Snippets`, `Suggestions`, `Installs`, `Updates`, `Bundle`). goattyd answers on a separate thread (installs download; the connection's input must not wait), and the client waits up to 10 minutes for the reply; progress comes from polling `installs` on the same connection. New operations or fields don't need a protocol bump. Plugin settings travel with the host settings (`SetHostSettings`).
 
 ## First-party plugins
 

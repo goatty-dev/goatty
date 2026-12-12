@@ -79,6 +79,7 @@ impl Overridden {
             Some(Key::Setting(path)) => setting_label(&shared::display_path(&path)),
             Some(Key::Override { path, .. }) => format!("{} (this host)", setting_label(&shared::display_path(&path))),
             Some(Key::Plugin(id)) => format!("{id} plugin"),
+            Some(Key::Personal(id)) => format!("{id} personal plugin"),
             _ => self.key.clone(),
         }
     }
@@ -88,6 +89,10 @@ impl Overridden {
         match Key::parse(&self.key) {
             Some(Key::Plugin(_)) => match &self.value {
                 Some(v) => serde_json::from_value::<PluginPin>(v.clone()).map(|p| p.version).unwrap_or_else(|_| show(v)),
+                None => "removed".into(),
+            },
+            Some(Key::Personal(_)) => match &self.value {
+                Some(v) => v.get("version").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| "changed".into()),
                 None => "removed".into(),
             },
             Some(Key::Override { .. }) if self.value == Some(Value::Null) => "removed".into(),
@@ -123,7 +128,7 @@ impl Overridden {
         let from = self.from_label();
         let parsed = Key::parse(&self.key);
         let bare = self.value.is_none()
-            || matches!(parsed, Some(Key::Plugin(_)))
+            || matches!(parsed, Some(Key::Plugin(_) | Key::Personal(_)))
             || (matches!(parsed, Some(Key::Override { .. })) && self.value == Some(Value::Null))
             || match &parsed {
                 Some(Key::Setting(p) | Key::Override { path: p, .. }) => {

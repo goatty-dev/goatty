@@ -896,6 +896,22 @@ fn read_pins(link: &HostLink) -> BTreeMap<String, PluginPin> {
     }
 }
 
+/// A personal plugin of `link`'s host as the value of its shared entry
+/// (`None`: it isn't one, such as a registry plugin without a pin).
+fn read_personal(link: &HostLink, id: &str) -> Result<Option<serde_json::Value>> {
+    let installed = match link.plugin(goatty_plugin::api::Request::Installed)? {
+        goatty_plugin::api::Reply::Installed { installed, .. } => installed,
+        other => anyhow::bail!("unexpected plugin reply {other:?}"),
+    };
+    if !installed.iter().any(|i| i.id == id && i.personal()) {
+        return Ok(None);
+    }
+    match link.plugin(goatty_plugin::api::Request::Bundle { id: id.to_owned() })? {
+        goatty_plugin::api::Reply::Bundle { bundle } => Ok(Some(host_shared::personal_value(&bundle)?)),
+        other => anyhow::bail!("unexpected plugin reply {other:?}"),
+    }
+}
+
 /// Summarise a set of setting paths and plugin ids into a concise human list
 /// like `"prompt.style, 2 aliases"`.
 pub fn summarize_customizations(own: &HostSettings, pins: &BTreeMap<String, PluginPin>) -> String {
@@ -2003,10 +2019,27 @@ pub fn share_plugins(link: HostLink, ids: Vec<String>, installed: bool, cx: &mut
                     if goatty_shell::builtins::get(&id).is_some() {
                         continue;
                     }
+                    let shared_personal = doc.personal(&trust).remove(&id).map(|(v, _)| v);
                     match (installed, pins.get(&id)) {
                         (true, Some(pin)) => out.extend(host_shared::plugin_entries(&doc, &trust, &id, Some(pin.clone()), &me)),
-                        (true, None) => {}
-                        (false, _) => out.extend(host_shared::plugin_entries(&doc, &trust, &id, None, &me)),
+                        // Not from a registry: a personal plugin travels whole (#564).
+                        (true, None) => {
+                            let value = match read_personal(&link, &id) {
+                                Ok(Some(v)) => v,
+                                Ok(None) => continue,
+                                // Too big, or a goattyd from before personal plugins.
+                                Err(e) => anyhow::bail!("{id} can't be shared: {e:#}"),
+                            };
+                            if shared_personal.as_ref() != Some(&value) {
+                                out.extend(host_shared::personal_entries(&doc, &trust, &id, Some(value), &me));
+                            }
+                        }
+                        (false, _) => {
+                            out.extend(host_shared::plugin_entries(&doc, &trust, &id, None, &me));
+                            if shared_personal.is_some() {
+                                out.extend(host_shared::personal_entries(&doc, &trust, &id, None, &me));
+                            }
+                        }
                     }
                 }
                 anyhow::Ok(out)

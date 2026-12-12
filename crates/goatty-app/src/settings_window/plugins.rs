@@ -937,10 +937,20 @@ impl SettingsWindow {
     }
 
     fn start_review(&mut self, id: String, version: Option<String>, from: Option<Page>, cx: &mut Context<'_, Self>) {
+        self.start_review_with(id.clone(), api::Request::Plan { id, version }, from, cx);
+    }
+
+    /// Review a personal plugin's folder again (`goattyd plugin reload`):
+    /// what changed since it was installed, then install it from there.
+    pub fn review_reload(&mut self, id: String, cx: &mut Context<'_, Self>) {
+        self.start_review_with(id.clone(), api::Request::Reload { id, approved: None }, None, cx);
+    }
+
+    fn start_review_with(&mut self, id: String, req: api::Request, from: Option<Page>, cx: &mut Context<'_, Self>) {
         let req_id = self.plugins.begin_review(from);
-        self.plugins.loading_plan = Some(id.clone());
+        self.plugins.loading_plan = Some(id);
         self.plugin_call(
-            api::Request::Plan { id, version },
+            req,
             |r| match r {
                 api::Reply::Plan(p) => Some(p),
                 _ => None,
@@ -1019,7 +1029,13 @@ impl SettingsWindow {
         });
         self.plugins.follow = Some(follow);
         let link = self.link.clone();
-        let req = api::Request::Install { id: plan.id.clone(), version: Some(plan.version.clone()), approved: plan.digest.clone() };
+        // A personal plugin's folder installs through Reload: the host reads
+        // the folder again and checks it against the reviewed plan.
+        let req = if from_folder(&plan) {
+            api::Request::Reload { id: plan.id.clone(), approved: Some(plan.digest.clone()) }
+        } else {
+            api::Request::Install { id: plan.id.clone(), version: Some(plan.version.clone()), approved: plan.digest.clone() }
+        };
         self.plugin_call(
             req,
             changed,
@@ -2081,7 +2097,8 @@ impl SettingsWindow {
                             })
                             .when(missing_unfetchable && enabled, |d| d.child(badge("Missing tool", Tone::Warning, ui)))
                             .when(inst.incompatible.is_some(), |d| d.child(badge("Not for this host", Tone::Danger, ui)))
-                            .when(!inst.verified && !inst.builtin, |d| d.child(badge("Unverified", Tone::Warning, ui))),
+                            .when(inst.personal(), |d| d.child(badge("Personal", Tone::Accent, ui)))
+                            .when(!inst.verified && !inst.builtin && !inst.personal(), |d| d.child(badge("Unverified", Tone::Warning, ui))),
                     )
                     .child(
                         div()
@@ -2341,6 +2358,10 @@ impl SettingsWindow {
             "Built into goatty".to_string()
         } else if inst.verified {
             format!("From the {} registry", inst.source)
+        } else if inst.source == api::SHARED_SOURCE {
+            "Your personal plugin, from the shared config".to_string()
+        } else if inst.personal() {
+            "Your personal plugin, from a folder".to_string()
         } else {
             "Installed from a local file, unverified".to_string()
         };
@@ -2425,6 +2446,37 @@ impl SettingsWindow {
                 ui,
                 self.act(cx, move |v, cx| v.review_plugin(id.clone(), version.clone(), cx)),
             ));
+        }
+        // A personal plugin from a folder on the host: change it there, then reload.
+        if let Some(path) = inst.path.clone().filter(|_| inst.source == api::LOCAL_SOURCE) {
+            let rid = id.clone();
+            actions = actions.child(button_with(
+                SharedString::from(format!("reload-{id}")),
+                Some(Icon::RotateCw),
+                "Reload",
+                ButtonKind::Normal,
+                ui,
+                self.act_and_focus(cx, None, move |view, cx| view.review_reload(rid.clone(), cx)),
+            ));
+            if self.link.as_ref().is_some_and(HostLink::is_local) {
+                actions = actions.child(button_with(
+                    SharedString::from(format!("folder-{id}")),
+                    Some(Icon::FolderOpen),
+                    "Open folder",
+                    ButtonKind::Ghost,
+                    ui,
+                    move |_, cx| {
+                        let location = crate::links::FolderLocation::Local(std::path::PathBuf::from(&path));
+                        cx.spawn(async move |cx| {
+                            let result = cx.background_executor().spawn(async move { crate::links::open_folder(location) }).await;
+                            if let Err(err) = result {
+                                cx.update(|cx| toast::show(cx, Toast::error("Couldn't open the plugin's folder").body(err)));
+                            }
+                        })
+                        .detach();
+                    },
+                ));
+            }
         }
         if let Some(home) = inst.manifest.homepage.clone() {
             actions =
@@ -2730,6 +2782,16 @@ fn changed(r: api::Reply) -> Option<api::Changed> {
     }
 }
 
+/// A plan for a personal plugin's folder on the host (a reload): its
+/// source is the folder's absolute path (Unix or Windows), not a registry.
+fn from_folder(plan: &Plan) -> bool {
+    let s = plan.source.as_str();
+    let b = s.as_bytes();
+    !plan.verified
+        && !plan.builtin
+        && (s.starts_with('/') || s.starts_with(r"\\") || (b.len() > 2 && b[1] == b':' && b[0].is_ascii_alphabetic()))
+}
+
 /// How [`SettingsWindow::next_in_batch`] handles a `Plan` reply.
 #[derive(Debug)]
 enum PlanDecision {
@@ -2787,6 +2849,7 @@ mod tests {
             dependencies: Vec::new(),
             digest: "sha256:test".into(),
             previous: None,
+            scripts: Vec::new(),
         })
     }
 
@@ -2947,6 +3010,8 @@ mod tests {
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
             suffix_aliases: Vec::new(),
+            scripts: Vec::new(),
+            path: None,
         });
         let mut repair_plan = test_plan("eza");
         repair_plan.replaces = Some("1.0.0".into());
@@ -2978,6 +3043,7 @@ mod tests {
             files: Vec::new(),
             shell_code: None,
             requires: Vec::new(),
+            scripts: Vec::new(),
         }));
 
         // Matching version in an active repair batch installs without another review.
@@ -3039,6 +3105,8 @@ mod tests {
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
             suffix_aliases: Vec::new(),
+            scripts: Vec::new(),
+            path: None,
         });
         cat.available.push(api::Available {
             id: "eza".into(),
