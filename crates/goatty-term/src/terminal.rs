@@ -76,6 +76,10 @@ pub(crate) struct Inner {
     pub(crate) prompts: AtomicU64,
     /// How many prompts the shell marked (`OSC 133 ; A`), any shell.
     pub(crate) marked_prompts: AtomicU64,
+    /// The git branch the shell last reported (`OSC 7337;git=`), and how
+    /// many times it changed.
+    pub(crate) git: Mutex<Option<String>>,
+    git_changes: AtomicU64,
     /// Which host line each row shows (clients; see `history`).
     pub(crate) lines: Mutex<crate::history::LineMap>,
     /// The primary screen's kitty keyboard flags when it last switched to
@@ -159,6 +163,8 @@ impl Terminal {
             zle: AtomicBool::new(false),
             prompts: AtomicU64::new(0),
             marked_prompts: AtomicU64::new(0),
+            git: Mutex::new(None),
+            git_changes: AtomicU64::new(0),
             lines: Mutex::new(Default::default()),
             primary_kitty: AtomicU8::new(0),
             win32_input: AtomicBool::new(false),
@@ -280,6 +286,13 @@ impl Terminal {
             Mark::Line(line) => {
                 let _ = self.inner.ui.send(UiEvent::CommandLine(line));
             }
+            Mark::Git(branch) => {
+                let mut git = self.inner.git.lock();
+                if *git != branch {
+                    *git = branch;
+                    self.inner.git_changes.fetch_add(1, Ordering::Release);
+                }
+            }
             Mark::ScreenSwitch => {
                 let mode = TermMode::of(t);
                 if !mode.contains(TermMode::ALT_SCREEN) {
@@ -316,6 +329,19 @@ impl Terminal {
     /// last OSC 9;4 progress report. [`UiEvent::Status`] says when it changed.
     pub fn program_status(&self) -> ProgramStatus {
         self.inner.status.lock().status()
+    }
+
+    /// The git branch of the shell's directory (or, detached, its commit),
+    /// as goatty's managed shell last reported it at a prompt
+    /// (`OSC 7337;git=`); `None` outside a repository or without it.
+    pub fn git_branch(&self) -> Option<String> {
+        self.inner.git.lock().clone()
+    }
+
+    /// Counts the changes of [`Self::git_branch`]: cheap to compare on
+    /// every wake-up.
+    pub fn git_changes(&self) -> u64 {
+        self.inner.git_changes.load(Ordering::Acquire)
     }
 
     /// Whether the shell waits at a prompt with goatty's command-line

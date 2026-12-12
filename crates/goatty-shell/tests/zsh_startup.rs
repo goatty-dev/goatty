@@ -1658,6 +1658,31 @@ fn pasted_text_is_not_highlighted_by_default() {
     assert!(out.contains("\x1b[7m"), "standout when asked for: {out:?}");
 }
 
+/// Each prompt tells goatty's tabs the directory's git branch, found
+/// without running git: through subdirectories, a worktree's `.git` file,
+/// a detached HEAD, and nothing outside a repository.
+#[test]
+fn prompts_report_the_git_branch() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    let repo = sb.home.join("proj");
+    std::fs::create_dir_all(repo.join(".git/worktrees/wt")).unwrap();
+    std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/über\n").unwrap();
+    std::fs::write(repo.join(".git/worktrees/wt/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+    let wt = sb.home.join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join(".git"), "gitdir: ../proj/.git/worktrees/wt\n").unwrap();
+    let launch = sb.launch_with(no_highlighting(), None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    assert!(sh.text().contains("\x1b]7337;git=\x07"), "home isn't a repository");
+    for (dir, want) in [("~/proj", "feat/%C3%BCber"), ("~/proj/src/deep", "feat/%C3%BCber"), ("~/wt", "0123456"), ("~", "")] {
+        let start = sh.out.len();
+        sh.run(&format!("cd {dir}"));
+        sh.wait_for_from(start, format!("\x1b]7337;git={want}\x07").as_bytes());
+    }
+}
+
 /// goatty's right-click menu (#186) reads and changes the typed line
 /// through private key sequences bound to zle widgets.
 #[test]

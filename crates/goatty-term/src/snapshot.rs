@@ -56,6 +56,7 @@ impl Terminal {
             let mut images = images.then(|| Images::new(self));
             let mut out = serialize(t, max_history.min(MAX_REPLAY_HISTORY), self.shell_info(), self.win32_input(), images.as_mut());
             self.write_status(false, &mut out);
+            self.write_git(false, &mut out);
             out.into_bytes()
         })
     }
@@ -81,6 +82,7 @@ impl Terminal {
             let mut images = Images::new(self);
             let mut out = resync(t, self.shell_info(), self.primary_kitty(), self.win32_input(), &mut images);
             self.write_status(true, &mut out);
+            self.write_git(true, &mut out);
             out.into_bytes()
         })
     }
@@ -89,6 +91,24 @@ impl Terminal {
     /// drop them on the client). `replace`: the client may have some already.
     fn write_status(&self, replace: bool, out: &mut String) {
         self.inner.status.lock().write_snapshot(replace, out);
+    }
+
+    /// The git branch the shell reported. `replace`: the client may have
+    /// an older one, so an empty report clears it.
+    fn write_git(&self, replace: bool, out: &mut String) {
+        let git = self.inner.git.lock();
+        if git.is_none() && !replace {
+            return;
+        }
+        out.push_str("\x1b]7337;git=");
+        for b in git.as_deref().unwrap_or_default().bytes() {
+            if b.is_ascii_alphanumeric() || b"/._~-".contains(&b) {
+                out.push(char::from(b));
+            } else {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+        out.push('\x07');
     }
 
     /// The primary screen's kitty keyboard flags as of its last switch to
@@ -622,6 +642,28 @@ mod tests {
         assert!(!a.line_editing());
         b.feed(&a.resync_snapshot());
         assert!(!b.line_editing());
+    }
+
+    #[test]
+    fn snapshots_carry_the_git_branch() {
+        let size = TermSize::new(20, 5);
+        let (a, _ca) = Terminal::new(size, true, Arc::new(Palette::default()));
+        a.feed(b"\x1b]7337;git=feat/caf%C3%A9%20x\x07");
+        assert_eq!(a.git_branch().as_deref(), Some("feat/caf\u{e9} x"));
+        let (b, _cb) = Terminal::new(size, false, Arc::new(Palette::default()));
+        let changes = b.git_changes();
+        b.feed(&a.reattach_snapshot());
+        assert_eq!(b.git_branch(), a.git_branch());
+        assert_ne!(b.git_changes(), changes);
+        // Out of the repository: a resync clears it on the client.
+        a.feed(b"\x1b]7337;git=\x07");
+        assert_eq!(a.git_branch(), None);
+        b.feed(&a.resync_snapshot());
+        assert_eq!(b.git_branch(), None);
+        // The same report again changes nothing.
+        let changes = b.git_changes();
+        b.feed(b"\x1b]7337;git=\x07");
+        assert_eq!(b.git_changes(), changes);
     }
 
     #[test]

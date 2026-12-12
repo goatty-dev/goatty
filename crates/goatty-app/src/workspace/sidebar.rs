@@ -2,10 +2,10 @@
 //! of Arc and Zen: a sidebar on the left in the tab strip's color, a row
 //! per tab, and the panes as a rounded card beside it.
 //!
-//! - **Rows**: the program's icon, the title and, below it, the directory
-//!   (plus the host when remote) or, while a coding agent works or waits,
-//!   what it's doing (#205); activity or agent markers, the pane count, a
-//!   close button on hover. The active row is raised in the terminal's
+//! - **Rows**: the program's icon, the title and, always below it, a
+//!   second line: the git branch and where the tab is (`tab_detail`) or,
+//!   while a coding agent works or waits, what it's doing (#205); activity
+//!   or agent markers, the pane count, a close button on hover. The active row is raised in the terminal's
 //!   color; a
 //!   background row whose agent waits for the user is tinted; background
 //!   rows' icons recede until hovered.
@@ -54,6 +54,7 @@ use super::Workspace;
 use super::gestures::{RAIL_WIDTH, Sidebar};
 use super::groups::{Group, StripItem};
 use super::tab_bar::{Axis, Colors, TabView, activity_look, group_mark, is_waiting, pane_count, progress_line, quiet_icon, status_color};
+use super::tab_detail::Detail;
 use crate::actions::{NewTab, OpenSettings, ToggleTabSidebar};
 use crate::settings::AppSettings;
 use crate::ui::controls::tooltip;
@@ -314,30 +315,25 @@ impl Workspace {
         let icon = self.tab_icon(&t, 15.0, c, cx, || Icon::Terminal.svg().size(px(15.)).text_color(c.ui.muted).into_any_element());
         let icon = quiet_icon(icon, t.active, hover_group);
         let title = self.tab_title(&t, cx);
-        let renaming = self.rename.as_ref().is_some_and(|r| r.tab == t.id);
-        let detail = t.detail.clone().filter(|d| *d != t.label && !renaming);
         // While an agent works or waits, what it does says more than where.
-        let doing = t.status.as_ref().filter(|s| !renaming && matches!(s.state, StatusState::Working | StatusState::Blocked)).map(|s| {
+        let doing = t.status.as_ref().filter(|s| matches!(s.state, StatusState::Working | StatusState::Blocked)).map(|s| {
             let words = s.details(60).map(|d| format!("{} · {d}", s.summary())).unwrap_or_else(|| s.summary());
             let color = if s.state == StatusState::Blocked { status_color(s.state, c) } else { c.ui.muted };
-            (SharedString::from(words), color)
+            div().min_w_0().truncate().text_color(color).child(SharedString::from(words)).into_any_element()
         });
+        let second = doing.unwrap_or_else(|| detail_line(&t.detail, c));
         let marker = self.tab_marker(&t, 13.0, c);
         let waiting = !t.active && is_waiting(&t);
         let close = self.close_button(&t, 22.0, c, cx);
         let panes = (t.panes > 1).then(|| pane_count(t.panes, c));
+        // Always two lines, so every row looks the same.
         let text = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .child(div().flex().min_w_0().text_size(px(text::LABEL)).child(title))
-            .when_some(doing.clone(), |d, (words, color)| {
-                d.child(div().min_w_0().truncate().text_size(px(text::CAPTION)).text_color(color).child(words))
-            })
-            .when_some(detail.filter(|_| doing.is_none()), |d, detail| {
-                d.child(div().min_w_0().truncate().text_size(px(text::CAPTION)).text_color(c.ui.faint).child(detail))
-            });
+            .child(div().flex().min_w_0().text_size(px(text::CAPTION)).child(second));
         self.tab_shell(&t, Axis::Column, cx)
             .flex_none()
             .min_h(px(36.))
@@ -547,11 +543,9 @@ impl Workspace {
                 .child(SharedString::from(letter))
                 .into_any_element()
         });
-        let tip = match (&t.detail, t.panes) {
-            (Some(d), 1) => format!("{}\n{d}", t.label),
-            (Some(d), n) => format!("{}\n{d} · {n} panes", t.label),
-            (None, 1) => t.label.to_string(),
-            (None, n) => format!("{} · {n} panes", t.label),
+        let tip = match t.panes {
+            1 => format!("{}\n{}", t.label, t.detail.text()),
+            n => format!("{}\n{} · {n} panes", t.label, t.detail.text()),
         };
         // An agent's state as a small badge on the corner, else the activity dot.
         let badge = t.status.as_ref().map(|s| rail_badge(s.state, s.icon(), c));
@@ -673,6 +667,42 @@ impl Workspace {
             })
             .into_any_element()
     }
+}
+
+/// A tab's second line (`tab_detail`): the branch with its icon, then the
+/// path cut at its start (its end matters), then the host.
+fn detail_line(d: &Detail, c: Colors) -> AnyElement {
+    let line = div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_color(c.ui.faint);
+    if d.branch.is_none() && d.path.is_none() && d.host.is_none() {
+        return line.child(div().min_w_0().truncate().children(d.note.clone())).into_any_element();
+    }
+    let others = d.path.is_some() || d.host.is_some();
+    let branch = d.branch.clone().map(|b| {
+        div()
+            .flex()
+            .flex_shrink(1.)
+            .items_center()
+            .gap(px(3.))
+            .min_w_0()
+            // Leaves the path some room.
+            .when(others, |el| el.max_w(gpui::relative(0.6)))
+            .text_color(c.ui.muted)
+            .child(Icon::GitBranch.svg().flex_none().size(px(11.)).text_color(c.ui.muted))
+            .child(div().min_w_0().truncate().child(b))
+    });
+    let path = d.path.clone().map(|p| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(p));
+    let host = d.host.clone().map(|h| {
+        div()
+            .flex()
+            .flex_shrink(1.)
+            .items_center()
+            .gap(px(3.))
+            .min_w_0()
+            .max_w(gpui::relative(0.45))
+            .child(Icon::Server.svg().flex_none().size(px(11.)).text_color(c.ui.faint))
+            .child(div().min_w_0().truncate().child(h))
+    });
+    line.children(branch).children(path).children(host).into_any_element()
 }
 
 /// A stretch of a host group's line beside one of its tabs, `offset` px
