@@ -8,6 +8,7 @@ mod glyphs;
 mod images;
 pub(crate) mod keys;
 mod links;
+mod scrollbar;
 mod stats;
 mod view;
 pub(crate) mod wheel;
