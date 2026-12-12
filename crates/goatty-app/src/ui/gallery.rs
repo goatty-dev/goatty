@@ -1,8 +1,8 @@
 //! `goatty --ui-gallery` (hidden): one window that shows goatty's floating
 //! UI as it really appears, over a terminal: the close and paste
 //! confirmations (the real views), a remote host's question, a settings
-//! modal, a deck of notifications, plus every `Elevation` level, button and
-//! `Tone`. Click the theme name (or press Tab) to step through two dark and
+//! modal, a deck of notifications, the scrolled-up pill in each of its
+//! layouts, plus every `Elevation` level, button and `Tone`. Click the theme name (or press Tab) to step through two dark and
 //! two light built-in themes, so a change to `ui::style`, `ui::dialog` or
 //! the toasts can be checked by eye without walking through every flow. It
 //! needs no daemon and reads no settings beyond the defaults.
@@ -141,6 +141,8 @@ impl Render for Gallery {
             .child(stage(ui, 330., self.close_detach.clone().into_any_element()))
             .child(label(ui, "Notifications"))
             .child(toasts(ui))
+            .child(label(ui, "Scrolled-up pill: wide, one modifier (Cmd on macOS), narrower, narrow"))
+            .child(scroll_pills(ui, cx.global::<AppSettings>().ui_font.clone()))
             .child(label(ui, "Buttons"))
             .child(buttons(id, ui))
             .child(label(ui, "Elevation and tones"))
@@ -286,6 +288,31 @@ fn toasts(ui: Ui) -> impl IntoElement {
             .p(px(16.))
             .children(list.into_iter().enumerate().map(|(i, (t, count))| toast::preview(&t, count, 900 + i as u64, ui))),
     )
+}
+
+/// The scrolled-up pill in each layout, over panes of the widths that pick it.
+fn scroll_pills(ui: Ui, font: SharedString) -> impl IntoElement {
+    use crate::terminal::scroll_pill::{self, Motion, Pill};
+    let pane = |w: f32, prev: &str, next: &str| {
+        let keys = scroll_pill::jump_keys(Some(prev), Some(next));
+        let pill = Pill::fit(size(px(w), px(110.)), keys).expect("fits");
+        div()
+            .relative()
+            .w(px(w))
+            .h(px(110.))
+            .flex_none()
+            .overflow_hidden()
+            .rounded(px(radius::of(radius::CARD)))
+            .child(terminal(ui))
+            .child(scroll_pill::render(&pill, ui, font.clone(), Motion::Still, |_, _, _| {}))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(pane(480., "ctrl-shift-up", "ctrl-shift-down"))
+        .child(pane(400., "cmd-up", "cmd-down"))
+        .child(div().flex().gap(px(12.)).child(pane(250., "ctrl-shift-up", "ctrl-shift-down")).child(pane(100., "cmd-up", "cmd-down")))
 }
 
 fn buttons(id: &str, ui: Ui) -> impl IntoElement {

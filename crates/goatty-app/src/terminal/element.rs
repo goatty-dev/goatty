@@ -50,6 +50,8 @@ pub struct Geom {
     /// The part of the grid the pane shows, when another client sizes the
     /// session (#12) and the grid doesn't fill the pane or overflows it.
     pub visible: Option<Bounds<Pixels>>,
+    /// The whole pane, padding included.
+    pub pane: Size<Pixels>,
 }
 
 impl Geom {
@@ -330,8 +332,14 @@ impl Element for TerminalElement {
             Bounds::new(origin, size(cell_w * frame.cols as f32, line_height * frame.rows as f32))
         });
         let visible = letterbox.map(|grid| grid.intersect(&bounds));
-        let geom = Geom { origin, cell: size(cell_w, line_height), cols: frame.cols, rows: frame.rows, caret, visible };
+        let geom = Geom { origin, cell: size(cell_w, line_height), cols: frame.cols, rows: frame.rows, caret, visible, pane: bounds.size };
+        // The view lays out the scrolled-up pill from the pane's size, before
+        // this paint: draw again when it changed under the pill.
+        let resized = self.geom.get().pane != bounds.size;
         self.geom.set(geom);
+        if resized && frame.display_offset > 0 {
+            window.refresh();
+        }
 
         let scale = window.scale_factor();
         let grid = CellGrid::new(origin, cell_w, line_height, self.font_size, scale);
@@ -902,7 +910,15 @@ mod tests {
 
     #[test]
     fn edge_scroll_grows_past_the_edges() {
-        let g = Geom { origin: point(px(5.0), px(10.0)), cell: size(px(8.0), px(20.0)), cols: 80, rows: 10, caret: (0, 0), visible: None };
+        let g = Geom {
+            origin: point(px(5.0), px(10.0)),
+            cell: size(px(8.0), px(20.0)),
+            cols: 80,
+            rows: 10,
+            caret: (0, 0),
+            visible: None,
+            pane: Size::default(),
+        };
         assert_eq!(g.edge_scroll(px(10.0)), 0);
         assert_eq!(g.edge_scroll(px(209.0)), 0);
         assert_eq!(g.edge_scroll(px(9.0)), 1);
@@ -919,7 +935,7 @@ mod tests {
         let (cell, rows) = (size(px(8.0), px(20.0)), 60);
         let origin = point(px(0.0), px(-300.0));
         let visible = Some(Bounds::new(point(px(0.0), px(0.0)), size(px(320.0), px(480.0))));
-        let g = Geom { origin, cell, cols: 40, rows, caret: (0, 44), visible };
+        let g = Geom { origin, cell, cols: 40, rows, caret: (0, 44), visible, pane: Size::default() };
         assert_eq!(g.edge_scroll(px(479.0)), 0);
         assert_eq!(g.edge_scroll(px(481.0)), -1);
         assert_eq!(g.edge_scroll(px(-1.0)), 1);
@@ -930,7 +946,15 @@ mod tests {
 
     #[test]
     fn preedit_stays_inside_the_grid() {
-        let g = Geom { origin: point(px(0.0), px(0.0)), cell: size(px(10.0), px(20.0)), cols: 80, rows: 10, caret: (5, 2), visible: None };
+        let g = Geom {
+            origin: point(px(0.0), px(0.0)),
+            cell: size(px(10.0), px(20.0)),
+            cols: 80,
+            rows: 10,
+            caret: (5, 2),
+            visible: None,
+            pane: Size::default(),
+        };
         assert_eq!(g.preedit_origin(3), point(px(50.0), px(40.0)));
         let g = Geom { caret: (78, 2), ..g };
         assert_eq!(g.preedit_origin(6), point(px(740.0), px(40.0)));
@@ -941,7 +965,15 @@ mod tests {
     fn preedit_stays_inside_what_the_pane_shows() {
         // An 80-column grid panned left by 10 columns in a pane showing 40.
         let visible = Some(Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(200.0))));
-        let g = Geom { origin: point(px(-100.0), px(0.0)), cell: size(px(10.0), px(20.0)), cols: 80, rows: 10, caret: (48, 2), visible };
+        let g = Geom {
+            origin: point(px(-100.0), px(0.0)),
+            cell: size(px(10.0), px(20.0)),
+            cols: 80,
+            rows: 10,
+            caret: (48, 2),
+            visible,
+            pane: Size::default(),
+        };
         assert_eq!(g.preedit_origin(4), point(px(360.0), px(40.0)), "columns 46..50 end at the right edge");
         assert_eq!(g.preedit_origin(200), point(px(0.0), px(40.0)), "never left of the first shown column");
     }

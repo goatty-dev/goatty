@@ -380,6 +380,16 @@ pub fn keycaps(keystroke: &str, ui: Ui) -> Div {
 }
 
 pub fn keycap(label: impl Into<SharedString>, ui: Ui) -> Div {
+    keycap_frame(ui).text_size(px(text::CAPTION)).font_weight(FontWeight::MEDIUM).text_color(ui.text).child(label.into())
+}
+
+/// A keycap showing an icon (the arrow keys), sized like [`keycap`].
+pub fn keycap_icon(icon: Icon, ui: Ui) -> Div {
+    keycap_frame(ui).child(icon.svg().size(px(12.)).text_color(ui.text))
+}
+
+/// A keycap without its label: an empty key, a thicker bottom edge.
+fn keycap_frame(ui: Ui) -> Div {
     div()
         .flex_shrink_0()
         .min_w(px(22.))
@@ -393,10 +403,6 @@ pub fn keycap(label: impl Into<SharedString>, ui: Ui) -> Div {
         .border_1()
         .border_b_2()
         .border_color(ui.border)
-        .text_size(px(text::CAPTION))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ui.text)
-        .child(label.into())
 }
 
 /// A horizontal slider over `0.0..=1.0`. `f(value, done)` runs while
