@@ -54,7 +54,7 @@ jobs:
           use-cache: false
       - name: Zig cache (compiled libc++, compiler-rt, simdutf objects)
         id: zig-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: zig-0.17.1-${{ hashFiles('Cargo.lock') }}
@@ -65,7 +65,7 @@ jobs:
       - run: cargo zigbuild --release --locked -p goatty-daemon --target x86_64-unknown-linux-musl
       - name: Save zig cache
         if: github.ref == 'refs/heads/main' && steps.zig-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/zig
           key: zig-0.17.1-${{ hashFiles('Cargo.lock') }}
