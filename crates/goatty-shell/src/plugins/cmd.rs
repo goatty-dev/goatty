@@ -352,10 +352,7 @@ pub fn create(svc: &HostService, id: &str, scripts: &[std::path::PathBuf], summa
     let plan = svc.plugins(|p| p.plan(&c, &svc.settings().value))?;
     print_plan(&plan);
     if !yes && !approve(&question(&plan))? {
-        println!(
-            "Not installed. Install it later with `goattyd plugin reload {id}` after `goattyd plugin install --path {}`.",
-            dir.display()
-        );
+        println!("Not installed. To install it later: goattyd plugin install --path {}", dir.display());
         return Ok(());
     }
     print_changed(&svc.install_plugin(&c, &plan.digest)?);
