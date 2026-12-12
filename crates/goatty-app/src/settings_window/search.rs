@@ -204,6 +204,8 @@ pub const INDEX: &[Entry] = &[
     e(Page::Mouse, "Mouse", "Right click", "context menu mouse button paste copy vim tmux shift terminal").keys(&["mouse.right_click"]),
     e(Page::Mouse, "Mouse", "Wheel scrolls", "scroll speed wheel lines notch mouse scrolling fast slow terminal")
         .keys(&["mouse.scroll_lines"]),
+    e(Page::Mouse, "Mouse", "Touchpad scrolls", "scroll speed touchpad trackpad swipe fast slow sensitivity scrolling terminal")
+        .keys(&["mouse.touchpad_speed"]),
     e(
         Page::Tabs,
         "When goatty starts",
