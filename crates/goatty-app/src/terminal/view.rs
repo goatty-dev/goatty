@@ -55,6 +55,7 @@ use super::glyphs::GlyphCache;
 use super::images::ImageTextures;
 use super::keys::{KeyOs, mods, terminal_key};
 use super::links::{self, Place, RemoteAction, RemoteLookup, Target};
+use super::scroll_pill::{self, Motion, Pill};
 use super::stats::Stats;
 use crate::actions::{
     ClearAll, ClearCommandLine, ClearScreen, Copy, CopyCommandLine, CopyOrInterrupt, DecreaseFontSize, EditCommandLine, Find,
@@ -326,6 +327,10 @@ pub struct TerminalView {
     scrollbar_drag: Option<(Pixels, Pixels)>,
     /// A jump to the previous prompt waits for older lines from the daemon.
     prompt_jump_pending: bool,
+    /// The scrolled-up pill as last drawn (#553), and since when it shows.
+    pill: Option<(Pill, Instant)>,
+    /// The pill fading out after the view came back down, since when.
+    pill_leaving: Option<(Pill, Instant)>,
     cursor_visible: bool,
     last_activity: Instant,
     last_bytes: u64,
@@ -521,6 +526,8 @@ impl TerminalView {
             scrollbar_hover: false,
             scrollbar_drag: None,
             prompt_jump_pending: false,
+            pill: None,
+            pill_leaving: None,
             cursor_visible: true,
             last_activity: Instant::now(),
             last_bytes: 0,
@@ -2235,6 +2242,69 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The scrolled-up pill for this frame (#553): while the view is
+    /// scrolled back, sized to the pane, with the command jump keys when
+    /// the shell marks its prompts.
+    fn wanted_pill(&self, cx: &App) -> Option<Pill> {
+        let geom = self.geom.get();
+        if !scroll_pill::wanted(self.session.terminal.display_offset(), geom.rows) {
+            return None;
+        }
+        let keys = if self.session.terminal.prompts_marked() > 0 {
+            let overrides = &cx.global::<AppSettings>().client.keybindings;
+            let first = |action| goatty_config::keys::keys_for(action, overrides).into_iter().next();
+            scroll_pill::jump_keys(first("previous_prompt").as_deref(), first("next_prompt").as_deref())
+        } else {
+            Vec::new()
+        };
+        Pill::fit(geom.pane, keys)
+    }
+
+    /// The pill to draw and how it moves; starts its fade out when it's
+    /// no longer wanted.
+    fn update_pill(&mut self, cx: &mut Context<'_, Self>) -> Option<(Pill, Motion)> {
+        let wanted = self.wanted_pill(cx);
+        let still = cx.reduce_motion();
+        match wanted {
+            Some(pill) => {
+                self.pill_leaving = None;
+                // The entrance plays out over several frames: keep it
+                // until it's done (it ends where `Still` is).
+                let since = self.pill.as_ref().map_or_else(Instant::now, |(_, since)| *since);
+                let motion = if still || since.elapsed() >= scroll_pill::ENTER { Motion::Still } else { Motion::Enter };
+                self.pill = Some((pill.clone(), since));
+                Some((pill, motion))
+            }
+            None => {
+                if let Some((pill, _)) = self.pill.take()
+                    && !still
+                {
+                    let since = Instant::now();
+                    self.pill_leaving = Some((pill, since));
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(scroll_pill::EXIT).await;
+                        let _ = this.update(cx, |view, cx| {
+                            if view.pill_leaving.as_ref().is_some_and(|(_, at)| *at == since) {
+                                view.pill_leaving = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                self.pill_leaving.as_ref().map(|(pill, _)| (pill.clone(), Motion::Leave))
+            }
+        }
+    }
+
+    /// The pill's button: back to the newest output, typing goes on there.
+    fn pill_to_bottom(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.prompt_jump_pending = false;
+        self.session.terminal.scroll_to_bottom();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn previous_prompt(&mut self, _: &PreviousPrompt, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.jump_to_prompt(PromptJump::Previous, Some(window), cx);
     }
@@ -2972,6 +3042,14 @@ impl Render for TerminalView {
                 .child(viewer.clone())
                 .into_any_element();
         }
+        let pill = self.update_pill(cx);
+        // The link hint (bottom left) leaves room for the pill (bottom right).
+        let hint_max_w = match &pill {
+            Some((p, _)) => {
+                gpui::DefiniteLength::from((self.geom.get().pane.width - px(p.width() + 2. * scroll_pill::MARGIN + 4.)).max(px(0.)))
+            }
+            None => gpui::relative(0.9),
+        };
         div()
             .id("terminal-pane")
             .group(DROP_GROUP)
@@ -3146,7 +3224,7 @@ impl Render for TerminalView {
                         .absolute()
                         .bottom(px(4.))
                         .left(px(4.))
-                        .max_w(gpui::relative(0.9))
+                        .max_w(hint_max_w)
                         .flex()
                         .gap_2()
                         .px_2()
@@ -3159,6 +3237,11 @@ impl Render for TerminalView {
                         .child(div().text_color(ui.text).truncate().child(target))
                         .child(div().flex_shrink_0().text_color(ui.muted).child(action)),
                 )
+            })
+            .when_some(pill, |d, (pill, motion)| {
+                let font = cx.global::<AppSettings>().ui_font.clone();
+                let click = cx.listener(|this, _: &gpui::ClickEvent, window, cx| this.pill_to_bottom(window, cx));
+                d.child(scroll_pill::render(&pill, ui, font, motion, click))
             })
             .into_any_element()
     }

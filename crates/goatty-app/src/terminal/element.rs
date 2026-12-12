@@ -51,6 +51,8 @@ pub struct Geom {
     /// The part of the grid the pane shows, when another client sizes the
     /// session (#12) and the grid doesn't fill the pane or overflows it.
     pub visible: Option<Bounds<Pixels>>,
+    /// The whole pane, padding included.
+    pub pane: Size<Pixels>,
     /// The scrollbar, while the view is scrolled up (#552).
     pub scrollbar: Option<Scrollbar>,
 }
@@ -343,8 +345,23 @@ impl Element for TerminalElement {
         // Lines the daemon has above the mirror's count too (only asked while it shows).
         let history = frame.history + if scrolled { self.session.terminal.unfetched_history() } else { 0 };
         let scrollbar = Scrollbar::layout(bounds, frame.rows, history, frame.display_offset, self.scrollbar_held);
-        let geom = Geom { origin, cell: size(cell_w, line_height), cols: frame.cols, rows: frame.rows, caret, visible, scrollbar };
+        let geom = Geom {
+            origin,
+            cell: size(cell_w, line_height),
+            cols: frame.cols,
+            rows: frame.rows,
+            caret,
+            visible,
+            pane: bounds.size,
+            scrollbar,
+        };
+        // The view lays out the scrolled-up pill from the pane's size, before
+        // this paint: draw again when it changed under the pill.
+        let resized = self.geom.get().pane != bounds.size;
         self.geom.set(geom);
+        if resized && frame.display_offset > 0 {
+            window.refresh();
+        }
         let scrollbar = scrollbar.map(|bar| {
             let active = self.scrollbar_hover || self.scrollbar_held;
             let color = hsla(self.session.terminal.palette().foreground).opacity(if active { 0.55 } else { 0.3 });
@@ -938,6 +955,7 @@ mod tests {
             rows: 10,
             caret: (0, 0),
             visible: None,
+            pane: Size::default(),
             scrollbar: None,
         };
         assert_eq!(g.edge_scroll(px(10.0)), 0);
@@ -956,7 +974,7 @@ mod tests {
         let (cell, rows) = (size(px(8.0), px(20.0)), 60);
         let origin = point(px(0.0), px(-300.0));
         let visible = Some(Bounds::new(point(px(0.0), px(0.0)), size(px(320.0), px(480.0))));
-        let g = Geom { origin, cell, cols: 40, rows, caret: (0, 44), visible, scrollbar: None };
+        let g = Geom { origin, cell, cols: 40, rows, caret: (0, 44), visible, pane: Size::default(), scrollbar: None };
         assert_eq!(g.edge_scroll(px(479.0)), 0);
         assert_eq!(g.edge_scroll(px(481.0)), -1);
         assert_eq!(g.edge_scroll(px(-1.0)), 1);
@@ -974,6 +992,7 @@ mod tests {
             rows: 10,
             caret: (5, 2),
             visible: None,
+            pane: Size::default(),
             scrollbar: None,
         };
         assert_eq!(g.preedit_origin(3), point(px(50.0), px(40.0)));
@@ -993,6 +1012,7 @@ mod tests {
             rows: 10,
             caret: (48, 2),
             visible,
+            pane: Size::default(),
             scrollbar: None,
         };
         assert_eq!(g.preedit_origin(4), point(px(360.0), px(40.0)), "columns 46..50 end at the right edge");
