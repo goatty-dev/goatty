@@ -350,6 +350,7 @@ pub fn apply_keybindings(overrides: &BTreeMap<String, Option<String>>, cx: &mut 
     cx.bind_keys(crate::connect::bindings());
     cx.bind_keys(crate::paste_confirm::bindings());
     cx.bind_keys(crate::close_confirm::bindings());
+    cx.bind_keys(crate::tab_rename::bindings());
     #[cfg(target_os = "macos")]
     cx.bind_keys(crate::app_menu::bindings());
     let palette_keys = goatty_config::keys::keys_for("command_palette", overrides);
@@ -398,6 +399,7 @@ mod tests {
             crate::connect::bindings(),
             crate::paste_confirm::bindings(),
             crate::close_confirm::bindings(),
+            crate::tab_rename::bindings(),
             crate::command_palette::fixed_bindings(),
             crate::snippets::picker::fixed_bindings(),
             crate::toast::recent::fixed_bindings(),

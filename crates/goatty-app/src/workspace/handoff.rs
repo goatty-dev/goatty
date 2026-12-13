@@ -254,7 +254,9 @@ impl Workspace {
     fn take_for_move(&mut self, id: u64, join_after: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Option<MovedTab> {
         self.move_source(id)?;
         let index = self.tab_index(id)?;
-        self.finish_rename(true, window, cx);
+        if self.rename.as_ref().is_some_and(|(_, t, _)| *t == id) {
+            self.rename = None;
+        }
         let tab = self.take_tab(index, window, cx);
         let conn = tab.host.as_ref().and_then(Spawner::connection).cloned();
         let mut moved = MovedTab::take(tab, cx);
