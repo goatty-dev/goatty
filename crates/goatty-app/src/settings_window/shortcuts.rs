@@ -60,6 +60,8 @@ struct CustomCommandForm {
     recording: bool,
     /// Conflict note if `shortcut` will be moved from another action.
     shortcut_note: Option<String>,
+    /// While recording: why the last key pressed was refused (plain typing).
+    refused_note: Option<String>,
     /// Conflict `(keystroke, owner_action)` already shown to the user and
     /// confirmed for takeover on the next Save.
     confirmed_conflict: Option<(String, String)>,
@@ -503,6 +505,7 @@ impl SettingsWindow {
             initial_shortcut,
             recording: false,
             shortcut_note: None,
+            refused_note: None,
             confirmed_conflict: None,
             error: None,
         });
@@ -633,8 +636,13 @@ impl SettingsWindow {
             if modal_recording {
                 if let Some(form) = &mut self.shortcuts.custom_form {
                     form.recording = false;
+                    form.refused_note = None;
                 }
             } else {
+                // Drop a refusal shown for the row that was recording.
+                if self.shortcut_note.as_ref().is_some_and(|(a, _)| Some(a) == self.recording.as_ref()) {
+                    self.shortcut_note = None;
+                }
                 self.recording = None;
                 self.shortcuts.listening = false;
             }
@@ -660,6 +668,20 @@ impl SettingsWindow {
         parts.push(k.key.as_str());
         let keystroke = keys::normalize_keystroke(&parts.join("-"));
         cx.stop_propagation();
+        // A shortcut on a plain typing key would take it from every pane:
+        // say so and keep recording.
+        if !listening && keys::typing_key(&keystroke) {
+            let msg = format!("{} alone is typing: add a modifier like Ctrl or Alt.", pretty_keys(&keystroke));
+            if modal_recording {
+                if let Some(form) = &mut self.shortcuts.custom_form {
+                    form.refused_note = Some(msg);
+                }
+            } else if let Some(action) = &self.recording {
+                self.shortcut_note = Some((action.clone(), msg));
+            }
+            cx.notify();
+            return true;
+        }
         if modal_recording {
             let overrides = &cx.global::<AppSettings>().file.value.keybindings;
             let self_action = self.shortcuts.custom_form.as_ref().and_then(|f| f.editing.as_deref()).map(keys::custom_command_action);
@@ -670,6 +692,7 @@ impl SettingsWindow {
             });
             if let Some(form) = &mut self.shortcuts.custom_form {
                 form.recording = false;
+                form.refused_note = None;
                 form.confirmed_conflict = conflict.map(|prev| (keystroke.clone(), prev));
                 form.shortcut = Some(keystroke);
                 form.shortcut_note = note;
@@ -1430,7 +1453,7 @@ impl SettingsWindow {
             .flex_col()
             .gap(px(14.))
             .child(field(ui, "Title", i.title.clone()))
-            .child(field(ui, "Action", kind_control))
+            .child(field(ui, "Action", div().flex().child(kind_control)))
             .child(action_fields)
             .child(
                 div().flex().flex_col().gap(px(4.)).child(field(ui, "Only when program runs (optional)", i.when_program.clone())).child(
@@ -1438,7 +1461,7 @@ impl SettingsWindow {
                 ),
             )
             .child(div().flex().flex_col().gap(px(6.)).child(field(ui, "Shortcut (optional)", shortcut_row)).when_some(
-                form.shortcut_note.clone(),
+                form.refused_note.clone().filter(|_| form.recording).or_else(|| form.shortcut_note.clone()),
                 |d, note| {
                     d.child(
                         div()
@@ -1459,7 +1482,7 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(kit::hint(ui, "Saved in settings.json; programs run on the active tab's host.").flex_1().mr(px(8.)))
+            .justify_end()
             .child(button("sc-cmd-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_custom_command_form(true, cx))))
             .child(button(
                 "sc-cmd-save",
