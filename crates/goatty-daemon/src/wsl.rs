@@ -20,9 +20,18 @@
 //! next connection that the daemon now runs a newer build and becomes that
 //! build too (`exec`), so it never keeps an old binary in use: the next
 //! install can delete it, and the keeper's own fixes arrive with the update.
+//!
+//! An empty goattyd lets the distribution go (#568): with no sessions and
+//! no window connected for the host's `wsl.idle_minutes`, the daemon
+//! exits ([`release_when_idle`]), the keeper finds nothing to reconnect to
+//! and leaves, and WSL stops the distribution as it does for any other
+//! idle one. Nothing is killed: a session counts whatever runs in it. The
+//! next connect starts the keeper and goattyd again.
 
 use std::io::{Read, Write};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -141,6 +150,121 @@ fn connect_within(socket: &Path, within: Duration) -> Option<goatty_client::Loca
             return None;
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// How often [`release_when_idle`] looks.
+#[cfg(target_os = "linux")]
+const IDLE_CHECK: Duration = Duration::from_secs(5);
+
+/// A connection that hasn't said anything yet counts as a window for this
+/// long: it may be one connecting right now.
+#[cfg(target_os = "linux")]
+const CONNECTING: Duration = Duration::from_secs(15);
+
+/// In a WSL distribution, end goattyd once it has had nothing to keep for
+/// the host's `wsl.idle_minutes` (`wsl.release_when_idle`), so WSL can stop
+/// the distribution (#568). Anywhere else, and under socket activation
+/// (systemd would only start it again for the keeper), nothing happens.
+#[cfg(target_os = "linux")]
+pub(crate) fn release_when_idle(daemon: &Arc<crate::server::Daemon>) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering;
+    if !in_wsl() {
+        return Ok(());
+    }
+    let d = daemon.clone();
+    std::thread::Builder::new().name("wsl-idle".into()).spawn(move || {
+        let mut clock = IdleClock::default();
+        loop {
+            std::thread::sleep(IDLE_CHECK);
+            if d.socket_activated.load(Ordering::SeqCst) {
+                return;
+            }
+            let w = d.host.settings().value.wsl;
+            let after = w.release_when_idle.then(|| Duration::from_secs(u64::from(w.idle_minutes) * 60));
+            if !clock.expired(busy(&d), Instant::now(), after) {
+                continue;
+            }
+            // Once more, with new sessions held back and no new connection
+            // registered: then nothing can need this daemon any more.
+            let _admission = d.admission.write();
+            let conns = d.conns.lock();
+            if d.restarting.load(Ordering::SeqCst) || !d.sessions.lock().is_empty() || has_clients(&conns) {
+                clock = IdleClock::default();
+                continue;
+            }
+            log::info!(
+                "no sessions and no windows for {} min: ending, so WSL can stop the distribution (wsl.release_when_idle)",
+                w.idle_minutes
+            );
+            d.leave();
+        }
+    })?;
+    Ok(())
+}
+
+/// Something here still needs goattyd: a session (whatever runs in it), a
+/// window, a restart under way, or this host being available on the
+/// tailnet (paired devices reach it there, not through WSL).
+#[cfg(target_os = "linux")]
+fn busy(d: &crate::server::Daemon) -> bool {
+    use std::sync::atomic::Ordering;
+    d.restarting.load(Ordering::SeqCst)
+        || !d.sessions.lock().is_empty()
+        || d.net.lock().as_ref().is_some_and(|n| n.state().available)
+        || has_clients(&d.conns.lock())
+}
+
+#[cfg(target_os = "linux")]
+fn has_clients(conns: &std::collections::HashMap<u64, Arc<crate::client::Liveness>>) -> bool {
+    let now = Instant::now();
+    conns.values().any(|c| c.is_client(now, CONNECTING))
+}
+
+/// Whether this runs in WSL (1 or 2): its kernel says so.
+#[cfg(target_os = "linux")]
+fn in_wsl() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"))
+}
+
+/// How long the daemon has had nothing to keep.
+#[derive(Default)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct IdleClock {
+    since: Option<Instant>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl IdleClock {
+    /// Whether it has been idle for `after` at `now` (`None`: never let
+    /// go). Anything `busy` starts the wait over.
+    fn expired(&mut self, busy: bool, now: Instant, after: Option<Duration>) -> bool {
+        let Some(after) = after.filter(|_| !busy) else {
+            self.since = None;
+            return false;
+        };
+        now.saturating_duration_since(*self.since.get_or_insert(now)) >= after
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn lets_go_only_after_a_whole_idle_wait() {
+        let t0 = Instant::now();
+        let s = |n| t0 + Duration::from_secs(n);
+        let after = Some(Duration::from_secs(60));
+        let mut c = IdleClock::default();
+        assert!(!c.expired(false, s(0), after));
+        assert!(!c.expired(false, s(59), after));
+        assert!(!c.expired(true, s(60), after), "a session or a window starts the wait over");
+        assert!(!c.expired(false, s(61), after));
+        assert!(!c.expired(false, s(120), after));
+        assert!(c.expired(false, s(121), after));
+        assert!(!c.expired(false, s(500), None), "never when it's off");
+        assert!(!c.expired(false, s(501), after), "turning it on starts the wait");
     }
 }
 

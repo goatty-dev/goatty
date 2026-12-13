@@ -638,7 +638,7 @@ impl Page {
     /// with a host section (`kit::Section::host`, like Tabs & panes' After
     /// a reboot). Its host rows follow the scope like a host page's.
     pub fn edits_host(self) -> bool {
-        self.is_host() || matches!(self, Page::Tabs)
+        self.is_host() || matches!(self, Page::Tabs | Page::Hosts)
     }
 
     /// Its header names the active tab's host (a host page, or a page

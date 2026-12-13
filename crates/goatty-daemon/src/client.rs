@@ -50,6 +50,9 @@ pub(crate) struct Liveness {
     pings: AtomicBool,
     /// Already shut down for silence.
     dropped: AtomicBool,
+    /// It has sent anything at all. `goattyd wsl-keep`'s connection never
+    /// does, so it isn't a client (#568).
+    spoke: AtomicBool,
     stream: LocalStream,
     /// The connection's writer queue, to stop the writer even while workers
     /// (a stat on a hung mount) still hold senders, and for workspace news.
@@ -65,6 +68,7 @@ impl Liveness {
             last_ms: AtomicU64::new(0),
             pings: AtomicBool::new(false),
             dropped: AtomicBool::new(false),
+            spoke: AtomicBool::new(false),
             stream,
             writer,
             watching: AtomicBool::new(false),
@@ -78,9 +82,19 @@ impl Liveness {
     fn heard(&self, ping: bool) {
         let ms = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.last_ms.store(ms, Ordering::Relaxed);
+        self.spoke.store(true, Ordering::Relaxed);
         if ping {
             self.pings.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// A client, as far as letting an idle WSL distribution go is
+    /// concerned (#568): it has spoken, or it's younger than `grace` (a
+    /// window connecting now hasn't said `Hello` yet). The keeper's silent
+    /// connection is the one that isn't.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn is_client(&self, now: Instant, grace: Duration) -> bool {
+        self.spoke.load(Ordering::Relaxed) || now.saturating_duration_since(self.born) < grace
     }
 
     /// How long a pinging connection has been silent at `now`; `None` for

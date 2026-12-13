@@ -60,7 +60,7 @@ pub use colorspace::ColorFormat;
 pub use command_history::CommandHistory;
 pub use host::{
     HistorySettings, HostSettings, ImportFrom, ImportSettings, PluginConfig, PowerShellSettings, RestoreSettings, ShellSettings, UserAlias,
-    ZshSettings, alias_name_problem, is_alias_name, is_program_name, is_snippet_id, is_suffix_name, is_windows_abs_path,
+    WslSettings, ZshSettings, alias_name_problem, is_alias_name, is_program_name, is_snippet_id, is_suffix_name, is_windows_abs_path,
     normalize_path_entry, path_entry_problem, path_entry_problem_for, suffix_name_problem,
 };
 pub use prompt::{IconsElsewhere, PromptSettings, PromptStyle};
