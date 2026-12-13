@@ -68,6 +68,9 @@ _goatty_precmd() {
   if (( _goatty_running )); then
     builtin print -rn -- $'\e]133;D;'"$ret"$'\a'
     _goatty_running=0
+    # Programs such as nvim and yazi leave a block cursor behind (CSI 2 q)
+    # instead of the default: back to the cursor shape set in goatty.
+    (( _goatty_inside )) && builtin print -rn -- $'\e[0 q'
   fi
   _goatty_report_cwd
   # goatty's tabs show the branch.
@@ -125,7 +128,7 @@ _goatty_line_sudo() {
 _goatty_line_editor() {
   builtin print -rn -- $'\e]7337;zle=0\a'
   zle edit-command-line
-  builtin print -rn -- $'\e]7337;zle=1\a'
+  builtin print -rn -- $'\e[0 q\e]7337;zle=1\a'
 }
 
 # Clear the screen and the scrollback, keeping the typed line (#486).

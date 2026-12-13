@@ -1894,6 +1894,20 @@ fn prompts_report_the_git_branch() {
     }
 }
 
+/// A program that leaves a block cursor behind (nvim and yazi send CSI 2 q
+/// on exit) doesn't keep it at the next prompt: the shell resets the shape
+/// to the one set in goatty (CSI 0 q).
+#[test]
+fn prompts_after_a_command_reset_the_cursor_shape() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    let launch = sb.launch_with(no_highlighting(), None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    let start = sh.out.len();
+    sh.run(r"printf '\e[2 q'");
+    sh.wait_for_from(start, b"\x1b]133;D;0\x07\x1b[0 q");
+}
+
 /// goatty's right-click menu (#186) reads and changes the typed line
 /// through private key sequences bound to zle widgets.
 #[test]
