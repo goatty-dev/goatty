@@ -405,6 +405,8 @@ impl Daemon {
         if !self.socket_activated.load(Ordering::SeqCst) {
             let _ = std::fs::remove_file(&self.socket);
         }
+        #[cfg(target_os = "linux")]
+        crate::wsl::remove_vsock_info(&self.socket);
         // The Serve route stays (the next goattyd serves it again); the socket goes.
         #[cfg(unix)]
         if let Some(net) = self.net.lock().as_ref() {
@@ -537,6 +539,10 @@ pub fn serve(path: &Path, start: Start) -> Result<()> {
         crate::restore::save_on_sigterm(daemon.clone())?;
     }
     crate::resurrect::Keeper::start(&daemon)?;
+    // On WSL2, bind an ephemeral AF_VSOCK listener before accepting Unix-socket
+    // connections so `goattyd wsl-keep` sees the published endpoint immediately (#574).
+    #[cfg(target_os = "linux")]
+    crate::wsl::start_vsock(&daemon);
     {
         let d = daemon.clone();
         std::thread::Builder::new().name("accept".into()).spawn(move || accept_loop(d, listener))?;

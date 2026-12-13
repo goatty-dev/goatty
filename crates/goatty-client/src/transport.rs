@@ -93,6 +93,9 @@ pub struct SshTarget {
     pub windows: Arc<std::sync::atomic::AtomicBool>,
     /// How commands reach the host.
     pub via: Via,
+    /// Cached `AF_VSOCK` endpoint for a WSL2 distribution, learned from
+    /// `goattyd wsl-keep` and shared across clones for fast reconnects (#574).
+    pub wsl_vsock: Arc<Mutex<Option<crate::wsl::VsockEndpoint>>>,
 }
 
 /// The OpenSSH client to run: `ssh` from `PATH`. On Windows, when it isn't
@@ -114,7 +117,15 @@ pub fn ssh_program() -> String {
 
 impl SshTarget {
     pub fn new(host: &str) -> Self {
-        Self { host: host.into(), remote_daemon: None, askpass: None, program: ssh_program(), windows: Arc::default(), via: Via::Ssh }
+        Self {
+            host: host.into(),
+            remote_daemon: None,
+            askpass: None,
+            program: ssh_program(),
+            windows: Arc::default(),
+            via: Via::Ssh,
+            wsl_vsock: Arc::default(),
+        }
     }
 
     /// The WSL distribution `distro` of this computer.
@@ -287,7 +298,7 @@ impl Endpoint {
 
     /// Stream parameters suited to this kind of link.
     pub fn default_opts(&self) -> StreamOpts {
-        if self.is_local() { StreamOpts::LOCAL } else { StreamOpts::REMOTE }
+        if matches!(self, Endpoint::Local | Endpoint::Wsl(_)) { StreamOpts::LOCAL } else { StreamOpts::REMOTE }
     }
 
     /// `interactive: false` for automatic retries: ssh never prompts.
@@ -313,7 +324,34 @@ impl Endpoint {
                 spawn_stdio(t.command_with(&remote, interactive), &t.host)
             }
             Endpoint::Wsl(t) => {
-                crate::wsl::keep(t, Duration::from_secs(20));
+                #[cfg(windows)]
+                {
+                    let cached = t.wsl_vsock.lock().clone();
+                    if let Some(ep) = cached {
+                        match crate::wsl::hyperv::connect_vsock(&ep) {
+                            Ok(tr) => return Ok(tr),
+                            Err(e) => {
+                                log::debug!("cached WSL AF_HYPERV endpoint for {} failed ({e:#}); refreshing via wsl-keep", t.host);
+                                *t.wsl_vsock.lock() = None;
+                            }
+                        }
+                    }
+                    if let Some(ep) = crate::wsl::keep(t, Duration::from_secs(20)) {
+                        match crate::wsl::hyperv::connect_vsock(&ep) {
+                            Ok(tr) => {
+                                *t.wsl_vsock.lock() = Some(ep);
+                                return Ok(tr);
+                            }
+                            Err(e) => {
+                                log::info!("AF_HYPERV connect to WSL {} failed ({e:#}); falling back to wsl.exe proxy", t.host);
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = crate::wsl::keep(t, Duration::from_secs(20));
+                }
                 // Already run by sh there: no login shell to get past.
                 spawn_stdio(t.command_with(&remote::proxy_script(t.remote_daemon.as_deref()), interactive), &t.host)
             }
@@ -450,6 +488,8 @@ pub(crate) enum CloseHandle {
     /// A transport command, and where its exit code goes.
     Child(Child, StderrTail),
     Net(goatty_net::link::Closer),
+    #[cfg(windows)]
+    HvSocket(Arc<crate::wsl::hyperv::HvSocket>),
 }
 
 /// Tears a transport down from any thread, unblocking its reader.
@@ -484,6 +524,8 @@ impl Closer {
                 tail.0.0.lock().exit = status.and_then(|s| s.code());
             }
             Some(CloseHandle::Net(c)) => c.close(),
+            #[cfg(windows)]
+            Some(CloseHandle::HvSocket(s)) => s.shutdown(),
             None => {}
         }
     }

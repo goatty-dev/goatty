@@ -2894,3 +2894,46 @@ fn editor_setting_exports_editor_and_visual() {
     let launch = sb.launch_with(s, None);
     assert_eq!(stdout(&sb.run(&launch, show)).trim(), "mine|code --wait", "the additions come after");
 }
+
+/// On WSL, goatty replaces zsh-syntax-highlighting's `_zsh_highlight_main__type`
+/// so command-word misses don't fork a subshell and trigger a full `/mnt/*`
+/// rehash on every keystroke (#574).
+#[test]
+fn wsl_syntax_highlighting_type_override_resolves_commands_and_win_cache() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    exe(&sb.home.join("userbin/mytool"), "#!/bin/sh\nexit 0\n");
+
+    // Simulate zsh-syntax-highlighting having defined `_zsh_highlight_main__type`
+    // (user_zshrc runs right before plugins-last.zsh).
+    std::fs::create_dir_all(sb.dirs.user_zshrc().parent().unwrap()).unwrap();
+    std::fs::write(
+        sb.dirs.user_zshrc(),
+        "_zsh_highlight_main__type() { REPLY=sentinel; }\n\
+         alias myalias='echo hi'\n\
+         myfn() { :; }\n\
+         path+=(\"$HOME/userbin\")\n",
+    )
+    .unwrap();
+
+    let mut launch = sb.launch_with(no_highlighting(), None);
+    launch.env.push(("WSL_DISTRO_NAME".into(), "Ubuntu".into()));
+
+    let script = r#"
+        _goatty_wsl_win_cmds[code]=1
+        _zsh_highlight_main__type echo; r_builtin=$REPLY
+        _zsh_highlight_main__type myalias 1; r_alias=$REPLY
+        _zsh_highlight_main__type myalias 0; r_noalias=$REPLY
+        _zsh_highlight_main__type myfn; r_fn=$REPLY
+        _zsh_highlight_main__type if; r_res=$REPLY
+        _zsh_highlight_main__type mytool; r_path=$REPLY
+        _zsh_highlight_main__type "$HOME/userbin/mytool"; r_explicit=$REPLY
+        _zsh_highlight_main__type "$HOME/userbin/nope"; r_explicit_miss=$REPLY
+        _zsh_highlight_main__type code; r_win=$REPLY
+        _zsh_highlight_main__type definitely_missing_cmd_xyz; r_miss=$REPLY
+        print -r -- "$r_builtin|$r_alias|$r_noalias|$r_fn|$r_res|$r_path|$r_explicit|$r_explicit_miss|$r_win|$r_miss"
+    "#;
+    let out = sb.run(&launch, script);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out).trim(), "builtin|alias|none|function|reserved|command|command|none|command|none");
+}

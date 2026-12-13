@@ -782,6 +782,154 @@ fi
 # It wraps every line editor widget defined before it, yours included.
 builtin source -- "$_goatty_dir/plugins-last.zsh"
 
+# On WSL, Windows folders under /mnt/* sit on PATH over 9p/drvfs. When a typed
+# command word misses $commands, zsh-syntax-highlighting's default
+# `_zsh_highlight_main__type` forks a subshell to run `type -w`, which triggers
+# an implicit `rehash` across every /mnt/* directory (~250-800 ms) and then
+# discards the hash table when the subshell exits—so every keystroke stalls
+# (#574). Replace it with a fork-free lookup that checks zsh's hashes, non-/mnt
+# PATH entries, and an asynchronously populated cache of /mnt/* executables.
+if (( ${+functions[_zsh_highlight_main__type]} )) \
+   && { [[ -n ${WSL_DISTRO_NAME-}${WSL_INTEROP-} ]] \
+        || { [[ -r /proc/sys/kernel/osrelease ]] && [[ $(</proc/sys/kernel/osrelease) == *[Mm]icrosoft* ]]; }; }; then
+  typeset -gA _goatty_wsl_win_cmds=()
+  typeset -g _goatty_wsl_mnt_key=""
+  typeset -g _goatty_wsl_mnt_cache="$_goatty_cache/wsl-mnt-cmds"
+
+  _goatty_wsl_load_mnt_cache() {
+    builtin emulate -L zsh
+    local f=$_goatty_wsl_mnt_cache
+    [[ -r $f && ! -L $f ]] || return 1
+    local -A st
+    if (( $+builtins[zstat] )); then
+      builtin zstat -L -H st -- "$f" 2>/dev/null || return 1
+      (( (st[mode] & 8#170000) == 8#100000 && st[uid] == EUID && (st[mode] & 8#0022) == 0 )) || return 1
+    fi
+    local -a lines
+    lines=("${(@f)$(<"$f")}") 2>/dev/null || return 1
+    [[ ${lines[1]-} == "# mnt-path: $_goatty_wsl_mnt_key" ]] || return 1
+    _goatty_wsl_win_cmds=()
+    local name
+    for name in "${lines[@]:1}"; do
+      [[ -n $name ]] && _goatty_wsl_win_cmds[$name]=1
+    done
+    return 0
+  }
+
+  _goatty_wsl_mnt_ready() {
+    local fd=$1
+    zle -F "$fd" 2>/dev/null
+    exec {fd}<&- 2>/dev/null
+    if _goatty_wsl_load_mnt_cache && (( $+_zsh_highlight_main__command_type_cache )); then
+      _zsh_highlight_main__command_type_cache=()
+    fi
+  }
+
+  () {
+    local -a mnt_dirs=(${(M)path:#/mnt/*})
+    (( $#mnt_dirs )) || return 0
+    _goatty_wsl_mnt_key="${(j.:.)mnt_dirs}"
+    local need_refresh=1
+    if _goatty_wsl_load_mnt_cache; then
+      local -A st
+      if (( $+builtins[zstat] && ${+EPOCHSECONDS} )) \
+         && builtin zstat -L -H st -- "$_goatty_wsl_mnt_cache" 2>/dev/null \
+         && (( EPOCHSECONDS - st[mtime] >= 0 && EPOCHSECONDS - st[mtime] < 3600 )); then
+        need_refresh=0
+      fi
+    fi
+    if (( need_refresh )) && [[ -z ${ZSH_EXECUTION_STRING-} && -o zle ]]; then
+      local fd
+      exec {fd}< <(
+        builtin emulate -L zsh
+        local tmp="$_goatty_wsl_mnt_cache.tmp.$$"
+        local d f
+        local -A seen
+        for d in "${mnt_dirs[@]}"; do
+          [[ -d $d ]] || continue
+          for f in "$d"/*(N-.*:t); do
+            seen[$f]=1
+          done
+        done
+        {
+          builtin print -r -- "# mnt-path: $_goatty_wsl_mnt_key"
+          (( $#seen )) && builtin print -rl -- "${(k)seen[@]}"
+        } >| "$tmp" 2>/dev/null || { command rm -f -- "$tmp" 2>/dev/null; exit 0; }
+        if (( $+builtins[zf_chmod] )); then
+          builtin zf_chmod 0600 "$tmp" 2>/dev/null
+        else
+          command chmod 0600 -- "$tmp" 2>/dev/null
+        fi
+        command mv -f -- "$tmp" "$_goatty_wsl_mnt_cache" 2>/dev/null || command rm -f -- "$tmp" 2>/dev/null
+      )
+      zle -F "$fd" _goatty_wsl_mnt_ready 2>/dev/null || exec {fd}<&- 2>/dev/null
+    fi
+  }
+
+  _zsh_highlight_main__type() {
+    integer -r aliases_allowed=${2-1}
+    integer may_cache=1
+
+    if (( $+_zsh_highlight_main__command_type_cache )); then
+      REPLY=$_zsh_highlight_main__command_type_cache[(e)$1]
+      if [[ -n "$REPLY" ]]; then
+        return
+      fi
+    fi
+
+    if (( $#options_to_set )); then
+      setopt localoptions $options_to_set
+    fi
+    unset REPLY
+    if zmodload -e zsh/parameter; then
+      if (( $+aliases[(e)$1] )); then
+        may_cache=0
+      fi
+      if (( ${+galiases[(e)$1]} )) && (( aliases_allowed )); then
+        REPLY='global alias'
+      elif (( $+aliases[(e)$1] )) && (( aliases_allowed )); then
+        REPLY=alias
+      elif [[ $1 == *.* && -n ${1%.*} ]] && (( $+saliases[(e)${1##*.}] )); then
+        REPLY='suffix alias'
+      elif (( $reswords[(Ie)$1] )); then
+        REPLY=reserved
+      elif (( $+functions[(e)$1] )); then
+        REPLY=function
+      elif (( $+builtins[(e)$1] )); then
+        REPLY=builtin
+      elif (( $+commands[(e)$1] )); then
+        REPLY=command
+      elif (( $+_goatty_wsl_win_cmds[(e)$1] )); then
+        REPLY=command
+      elif [[ $1 == */* ]]; then
+        if [[ -x $1 && ! -d $1 ]]; then
+          REPLY=command
+        else
+          REPLY=none
+        fi
+      else
+        local _d
+        for _d in $path; do
+          [[ $_d == /mnt/* ]] && continue
+          if [[ -x $_d/$1 && ! -d $_d/$1 ]]; then
+            REPLY=command
+            break
+          fi
+        done
+        : ${REPLY:=none}
+      fi
+    else
+      REPLY=none
+    fi
+
+    if (( may_cache )) && (( $+_zsh_highlight_main__command_type_cache )); then
+      _zsh_highlight_main__command_type_cache[(e)$1]=$REPLY
+    fi
+    [[ -n $REPLY ]]
+    return $?
+  }
+fi
+
 # --- ZDOTDIR after startup ---------------------------------------------------
 # Another terminal's shell integration can point ZDOTDIR at goatty's
 # directory again once this file is done: VS Code's remembers the ZDOTDIR
