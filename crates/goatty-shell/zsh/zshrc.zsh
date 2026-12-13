@@ -523,10 +523,6 @@ typeset -gi _goatty_comp_pending=0
       (( ${+functions[compdef]} && ${+functions[icat]} )) && compdef _files icat
       (( ${+functions[enable-fzf-tab]} )) && enable-fzf-tab 2>/dev/null
       builtin unset _goatty_comp_dump _goatty_comp_stamp _goatty_comp_fpath
-      # Give Tab back to the builtin before this widget's function goes away:
-      # `zle -N expand-or-complete _goatty_lazy_complete` would otherwise
-      # leave Tab calling a function that no longer exists.
-      zle -A .expand-or-complete expand-or-complete 2>/dev/null
       builtin unfunction _goatty_comp_precmd _goatty_finish_compinit _goatty_lazy_complete 2>/dev/null
     }
     _goatty_comp_precmd() {
@@ -538,11 +534,13 @@ typeset -gi _goatty_comp_pending=0
         _goatty_finish_compinit
       fi
     }
+    # compinit replaces `expand-or-complete` with its own widget, so Tab
+    # completes normally once this has run. The widget is installed after
+    # the plugins load (see below the user's additions).
     _goatty_lazy_complete() {
       _goatty_finish_compinit
       zle expand-or-complete
     }
-    zle -N expand-or-complete _goatty_lazy_complete
     precmd_functions+=(_goatty_comp_precmd)
   else
     compinit -i -d "$dump"
@@ -779,11 +777,14 @@ if [[ -r $_goatty_user_zshrc ]]; then
 fi
 _goatty_path_marks+=("additions"$'\t'"$PATH")
 
-# If cold compinit is still building in the background, ensure fzf-tab doesn't
-# invoke completion before `_goatty_finish_compinit` runs `compinit -C` and
-# calls `enable-fzf-tab`.
-if (( _goatty_comp_pending )) && (( ${+functions[disable-fzf-tab]} )); then
-  disable-fzf-tab 2>/dev/null
+# If cold compinit is still building in the background, Tab loads it first
+# (`_goatty_lazy_complete`), and fzf-tab waits until `_goatty_finish_compinit`
+# runs compinit and calls `enable-fzf-tab`. The lazy widget goes in only now,
+# after the plugins: fzf-tab keeps a copy of the `expand-or-complete` it finds
+# when it loads, and a copy of the lazy one would call `_goatty_lazy_complete`
+# after it is gone ("No such shell function" on every Tab).
+if (( _goatty_comp_pending )); then
+  (( ${+functions[disable-fzf-tab]} )) && disable-fzf-tab 2>/dev/null
   zle -N expand-or-complete _goatty_lazy_complete
 fi
 
