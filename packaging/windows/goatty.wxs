@@ -39,6 +39,10 @@
 
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(Packaging)\license.rtf" />
+    <!-- goatty's art instead of WiX's default (the red disk):
+         scripts/make-installer-art.py makes both from the icon. -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(Packaging)\dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(Packaging)\banner.bmp" />
 
     <!-- "Start goatty" on the last page, checked. ExitDialog shows the box only
          on an install, not on uninstall or repair. The in-app updater runs
