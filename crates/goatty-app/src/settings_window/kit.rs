@@ -470,6 +470,11 @@ impl RenderOnce for Row {
                 wrap.child(c).into_any_element()
             }
         });
+        // A clickable row fills with `surface_hover` under the pointer, the same
+        // step as the icon tile's `field`: the tile steps up with it.
+        let tile_group = SharedString::from(format!("row-tile-{}", ROW_SEQ.get()));
+        ROW_SEQ.set(ROW_SEQ.get() + 1);
+        let hoverable = self.click.is_some();
         let line = div()
             .flex()
             .items_center()
@@ -484,6 +489,7 @@ impl RenderOnce for Row {
                         .size(px(34.))
                         .rounded(px(radius::of(radius::CONTROL)))
                         .bg(ui.field)
+                        .when(hoverable, |t| t.group_hover(tile_group.clone(), |s| s.bg(ui.field_hover)))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -495,6 +501,7 @@ impl RenderOnce for Row {
             .when(self.click.is_some(), |d| d.child(Icon::ChevronRight.svg().size(px(16.)).text_color(ui.faint)));
         let body = div()
             .relative()
+            .group(tile_group)
             .flex()
             .flex_col()
             // This host's own value (an override of the shared config).
