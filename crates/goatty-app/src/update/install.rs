@@ -359,10 +359,16 @@ fn msi_script(pid: u32, msi: &Path, log: &Path, result: &Path, relaunch: Option<
     s
 }
 
+/// Start the helper so that it outlives goatty: in a hidden console of its
+/// own, in a process group and (where the job allows it) outside goatty's job.
+///
+/// Not `DETACHED_PROCESS`: `powershell.exe` started without any console
+/// exits without running its script, so the MSI never ran and goatty never
+/// came back after "Install and restart". `CREATE_NO_WINDOW` gives it a
+/// console nobody sees (Win32 ignores it next to `DETACHED_PROCESS`).
 #[cfg(windows)]
 fn spawn_detached_powershell(script: &str) -> Result<()> {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -379,7 +385,7 @@ fn spawn_detached_powershell(script: &str) -> Result<()> {
             .creation_flags(flags)
             .spawn()
     };
-    let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+    let base = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
     // Outlive a job object goatty may run in; not every job allows that.
     spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(base)).context("start the installer helper")?;
     Ok(())
