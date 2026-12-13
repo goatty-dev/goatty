@@ -4685,7 +4685,7 @@ fn pane_label(view: &TerminalView) -> String {
 
 /// [`pane_label`], and whether it's the directory's name (an idle shell).
 fn pane_title(view: &TerminalView) -> (String, bool) {
-    if let Some(t) = view.app_title().filter(|t| !is_program_path(t)) {
+    if let Some(t) = view.app_title().and_then(shown_title) {
         return (t.to_string(), false);
     }
     if let Some(agent) = view.agent() {
@@ -4698,6 +4698,14 @@ fn pane_title(view: &TerminalView) -> (String, bool) {
         return (dir_label(&cwd, std::env::var_os("HOME").as_deref().map(Path::new)), true);
     }
     (view.process().unwrap_or("goatty").to_string(), false)
+}
+
+/// A title a program set, when it's worth showing as the tab's name: not
+/// blank (`OSC 2 ;` with nothing after it, as programs set on exit, would
+/// leave the tab nameless) and not only an executable's path.
+fn shown_title(title: &str) -> Option<&str> {
+    let t = title.trim();
+    (!t.is_empty() && !is_program_path(t)).then_some(t)
 }
 
 /// Whether a title a program set is only the path of an executable: a
@@ -4987,5 +4995,9 @@ mod tests {
         assert!(!is_program_path("pwsh.exe"), "a bare name is fine");
         assert!(!is_program_path("vim notes.txt"));
         assert!(!is_program_path("~/coding/goatty"));
+        assert_eq!(shown_title(" vim "), Some("vim"));
+        assert_eq!(shown_title(""), None, "a blank title never names a tab");
+        assert_eq!(shown_title("  "), None);
+        assert_eq!(shown_title(r"C:\Program Files\PowerShell\7\pwsh.exe"), None);
     }
 }
