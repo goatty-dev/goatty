@@ -25,11 +25,11 @@ pub fn list(svc: &HostService) -> Result<()> {
     let plugins: Vec<PluginExpansions<'_>> = active.iter().map(PluginExpansions::of).collect();
     let groups = table(&settings, &plugins);
     if groups.is_empty() {
-        println!("No expansions yet. Add one: goattyd expansion add gc 'git commit -m \"{{cursor}}\"'");
+        goatty_config::say!("No expansions yet. Add one: goattyd expansion add gc 'git commit -m \"{{cursor}}\"'");
         return Ok(());
     }
     if !settings.shell.expansions {
-        println!("Expansions are off on this host (shell.expansions): none of these expand.\n");
+        goatty_config::say!("Expansions are off on this host (shell.expansions): none of these expand.\n");
     }
     let width = groups.iter().flat_map(|g| &g.rows).map(|r| r.expansion.say.chars().count()).max().unwrap_or(0).max(4);
     for (i, g) in groups.iter().enumerate() {
@@ -38,7 +38,7 @@ pub fn list(svc: &HostService) -> Result<()> {
         }
         match &g.source {
             Source::User { .. } => println!("{}", g.title()),
-            Source::Plugin { id, .. } => println!("{} (plugin {id})", g.title()),
+            Source::Plugin { id, .. } => goatty_config::say!("{} (plugin {id})", g.title()),
         }
         for r in &g.rows {
             let mark = if r.active { '+' } else { '-' };
@@ -100,7 +100,7 @@ pub fn add(svc: &HostService, a: Add, scope: EditScope) -> Result<()> {
     let e = expansion_of(&a);
     snippets::compile(&e)?;
     if let Some(why) = snippets::advice(&e) {
-        println!("Note: {why}");
+        goatty_config::say!("Note: {why}");
     }
     let settings = svc.settings().value;
     let id = match &a.id {
@@ -119,7 +119,7 @@ pub fn add(svc: &HostService, a: Add, scope: EditScope) -> Result<()> {
     {
         o.insert("enabled".into(), false.into());
     }
-    println!("{}  →  {}   ({}, id {id})", e.say, e.to, e.position.label().to_lowercase());
+    goatty_config::say!("{}  →  {}   ({}, id {id})", e.say, e.to, e.position.label().to_lowercase());
     svc.edit_scoped(scope, |h| {
         h.expansions.insert(id.clone(), value.clone());
     })?

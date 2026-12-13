@@ -53,21 +53,21 @@ impl ScopedOutcome {
             ScopedOutcome::Host { outcome, captured } => {
                 match outcome.generation {
                     Some(g) if !outcome.diff.is_empty() => {
-                        println!("Applied (generation {g}). Reload running shells: `goattyd shell reload`.");
+                        goatty_config::say!("Applied (generation {g}). Reload running shells: `goattyd shell reload`.");
                     }
-                    _ => println!("Saved."),
+                    _ => goatty_config::say!("Saved."),
                 }
                 for i in &outcome.issues {
                     println!("\u{26a0} {i}");
                 }
                 if *captured > 0 {
-                    println!("Kept as this host's override (pass --shared to apply on every synced host).");
+                    goatty_config::say!("Kept as this host's override (pass --shared to apply on every synced host).");
                 }
             }
             ScopedOutcome::Shared { entries, trusted } => {
-                println!("Saved in the shared config ({entries} change(s)).");
+                goatty_config::say!("Saved in the shared config ({entries} change(s)).");
                 if !trusted {
-                    println!("This host isn't trusted yet: it applies once a trusted goatty approves it (Settings → Sync).");
+                    goatty_config::say!("This host isn't trusted yet: it applies once a trusted goatty approves it (Settings → Sync).");
                 }
             }
         }

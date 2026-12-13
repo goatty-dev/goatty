@@ -9,9 +9,10 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use goatty_plugin::{bundle, index, manifest, permissions, powershell, schema, showcase, sign, snippets, zsh};
+use style::{bold, dim, error, good, label, literal, warn};
 
 #[derive(Parser)]
-#[command(name = "goatty-plugin", version, about = "Build, check and publish goatty plugins")]
+#[command(name = "goatty-plugin", version, about = "Build, check and publish goatty plugins", styles = style::clap())]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -101,12 +102,68 @@ enum ShowcaseCmd {
     },
 }
 
+/// The palette of `goatty_config::cli_style` (cargo's): this binary depends on
+/// no other goatty crate, so it keeps its own copy. Reports print through
+/// `anstream`, which drops the colors when piped; what's made to be pasted or
+/// redirected (`render`, `hash`, `capture`, `preview`) stays on `std`.
+mod style {
+    use anstyle::{AnsiColor, Color, Style};
+    use std::fmt;
+
+    const fn fg(c: AnsiColor) -> Style {
+        Style::new().fg_color(Some(Color::Ansi(c)))
+    }
+    const HEADING: Style = fg(AnsiColor::Green).bold();
+    const LITERAL: Style = fg(AnsiColor::Cyan).bold();
+
+    pub fn clap() -> clap::builder::Styles {
+        clap::builder::Styles::styled()
+            .header(HEADING)
+            .usage(HEADING)
+            .literal(LITERAL)
+            .placeholder(fg(AnsiColor::Cyan))
+            .error(fg(AnsiColor::Red).bold())
+            .valid(fg(AnsiColor::Green).bold())
+            .invalid(fg(AnsiColor::Yellow).bold())
+            .context(Style::new().dimmed())
+    }
+
+    pub struct Paint<T>(Style, T);
+    impl<T: fmt::Display> fmt::Display for Paint<T> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{}{}{:#}", self.0, self.1, self.0)
+        }
+    }
+    pub fn literal<T: fmt::Display>(t: T) -> Paint<T> {
+        Paint(LITERAL, t)
+    }
+    pub fn good<T: fmt::Display>(t: T) -> Paint<T> {
+        Paint(fg(AnsiColor::Green).bold(), t)
+    }
+    pub fn warn<T: fmt::Display>(t: T) -> Paint<T> {
+        Paint(fg(AnsiColor::Yellow).bold(), t)
+    }
+    pub fn error<T: fmt::Display>(t: T) -> Paint<T> {
+        Paint(fg(AnsiColor::Red).bold(), t)
+    }
+    pub fn dim<T: fmt::Display>(t: T) -> Paint<T> {
+        Paint(Style::new().dimmed(), t)
+    }
+    pub fn bold<T: fmt::Display>(t: T) -> Paint<T> {
+        Paint(Style::new().bold(), t)
+    }
+    /// A report's left column, padded before it is styled.
+    pub fn label(text: &str) -> Paint<String> {
+        Paint(Style::new().bold(), format!("{text:<10}"))
+    }
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            anstream::eprintln!("{}: {e:#}", error("error"));
             ExitCode::FAILURE
         }
     }
@@ -125,9 +182,17 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::CheckDownloads { dirs } => check_downloads(&if dirs.is_empty() { vec![PathBuf::from(".")] } else { dirs }),
         Cmd::Keygen { file } => {
             let public = sign::keygen_file(&file)?;
-            println!("secret key written to {} (mode 0600). Keep it offline; never commit it.", file.display());
-            println!("public key: {public}");
-            println!("add the public key to registry.toml's keys, and to the clients that should trust this registry.");
+            anstream::println!(
+                "{} to {} (mode 0600). {}",
+                good("Secret key written"),
+                file.display(),
+                warn("Keep it offline; never commit it.")
+            );
+            anstream::println!("{} {}", bold("public key:"), literal(&public));
+            anstream::println!(
+                "{}",
+                dim("Add the public key to registry.toml's keys, and to the clients that should trust this registry.")
+            );
             Ok(true)
         }
         Cmd::Showcase(cmd) => match cmd {
@@ -149,8 +214,14 @@ fn run(cli: Cli) -> Result<bool> {
                 let idx = index::build(&dir)?;
                 let versions: usize = idx.plugins.values().map(|e| e.versions.len()).sum();
                 std::fs::write(dir.join(index::INDEX), idx.to_bytes())?;
-                println!("index.json: {} plugins, {versions} versions, sequence {}, {}", idx.plugins.len(), idx.sequence, expiry(&idx));
-                println!("sign it next: goatty-plugin index sign --key <secret key file>");
+                anstream::println!(
+                    "{}: {} plugins, {versions} versions, sequence {}, {}",
+                    bold("index.json"),
+                    idx.plugins.len(),
+                    idx.sequence,
+                    expiry(&idx)
+                );
+                anstream::println!("Sign it next: {}", literal("goatty-plugin index sign --key <secret key file>"));
                 Ok(true)
             }
             IndexCmd::Sign { dir, key } => {
@@ -160,15 +231,17 @@ fn run(cli: Cli) -> Result<bool> {
                     bail!("index.json is out of date: run `goatty-plugin index build` first");
                 }
                 let sig = index::sign_dir(&dir, &key)?;
-                println!("signed index.json with {}", sig.key);
+                anstream::println!("{} index.json with {}", good("Signed"), literal(&sig.key));
                 Ok(true)
             }
             IndexCmd::Verify { dir, trust } => {
                 let dir = dir_or_cwd(dir);
                 let trusted = if trust.is_empty() { index::read_meta(&dir)?.keys } else { trust };
                 let idx = index::verify_snapshot(&dir, &trusted, 0)?;
-                println!(
-                    "index.json: signature ok, {} plugins, every file matches (sequence {}, {})",
+                anstream::println!(
+                    "{}: {}, {} plugins, every file matches (sequence {}, {})",
+                    bold("index.json"),
+                    good("signature ok"),
                     idx.plugins.len(),
                     idx.sequence,
                     expiry(&idx)
@@ -181,12 +254,22 @@ fn run(cli: Cli) -> Result<bool> {
                 let committed: Option<index::Index> =
                     std::fs::read(dir.join(index::INDEX)).ok().and_then(|b| serde_json::from_slice(&b).ok());
                 if current {
-                    println!("index.json is current");
+                    anstream::println!("{} is {}", bold("index.json"), good("current"));
                 } else if let Some(c) = committed.filter(|c| index::build(&dir).is_ok_and(|b| b.plugins == c.plugins)) {
                     let why = if c.expires.is_some() { expiry(&c) } else { "it has no expiry yet".into() };
-                    println!("index.json is due for renewal ({why}): run `goatty-plugin index build` and sign it");
+                    anstream::println!(
+                        "{} is {} ({why}): run {} and sign it",
+                        bold("index.json"),
+                        warn("due for renewal"),
+                        literal("goatty-plugin index build")
+                    );
                 } else {
-                    println!("index.json doesn't match the plugins: run `goatty-plugin index build` and sign it");
+                    anstream::println!(
+                        "{} {}: run {} and sign it",
+                        bold("index.json"),
+                        error("doesn't match the plugins"),
+                        literal("goatty-plugin index build")
+                    );
                 }
                 Ok(current)
             }
@@ -199,19 +282,24 @@ fn check_showcase(file: &Path) -> bool {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) => {
-            println!("{}: {e}", file.display());
+            anstream::println!("{}: {}", bold(file.display()), error(e));
             return false;
         }
     };
     match showcase::check(&text) {
         Ok(s) => {
             let n = s.examples.len();
-            println!("{}: valid ({}, {n} example{})", file.display(), showcase::group_label(Some(&s.group)), if n == 1 { "" } else { "s" });
+            anstream::println!(
+                "{}: {} {}",
+                bold(file.display()),
+                good("valid"),
+                dim(format!("({}, {n} example{})", showcase::group_label(Some(&s.group)), if n == 1 { "" } else { "s" }))
+            );
             true
         }
         Err(problems) => {
             for p in problems {
-                println!("{}: {p}", file.display());
+                anstream::println!("{}: {} {p}", bold(file.display()), error("problem:"));
             }
             false
         }
@@ -247,7 +335,7 @@ fn preview(file: &Path) -> Result<bool> {
         }
     }
     for p in &problems {
-        eprintln!("problem: {p}");
+        anstream::eprintln!("{} {p}", error("problem:"));
     }
     Ok(problems.is_empty())
 }
@@ -304,20 +392,23 @@ fn capture(command: &[String], typed: Option<String>, does: Option<String>, colu
     drop(pair.master);
     let bytes = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
     if timed_out {
-        eprintln!("note: stopped {program} after {timeout} s (an interactive program shows nothing useful here)");
+        anstream::eprintln!("{} stopped {program} after {timeout} s (an interactive program shows nothing useful here)", dim("note:"));
     }
 
     let (lines, trimmed) = showcase::trim(showcase::from_ansi(&bytes));
     if trimmed.lines > 0 {
-        eprintln!("note: kept the first {} lines; {} more were cut", showcase::MAX_OUTPUT_LINES, trimmed.lines);
+        anstream::eprintln!("{} kept the first {} lines; {} more were cut", dim("note:"), showcase::MAX_OUTPUT_LINES, trimmed.lines);
     }
     if trimmed.cut > 0 {
-        eprintln!("note: {} line(s) cut at {} columns", trimmed.cut, showcase::MAX_OUTPUT_COLUMNS);
+        anstream::eprintln!("{} {} line(s) cut at {} columns", dim("note:"), trimmed.cut, showcase::MAX_OUTPUT_COLUMNS);
     }
     let output = showcase::to_markup(&lines);
     for (what, value) in personal_data() {
         if output.contains(&value) {
-            eprintln!("warning: the output contains your {what} ({value}); replace it before you commit (REVIEW.md: no personal data)");
+            anstream::eprintln!(
+                "{} the output contains your {what} ({value}); replace it before you commit (REVIEW.md: no personal data)",
+                warn("warning:")
+            );
         }
     }
     let typed = typed.unwrap_or_else(|| command.iter().map(|a| shell_word(a)).collect::<Vec<_>>().join(" "));
@@ -325,7 +416,7 @@ fn capture(command: &[String], typed: Option<String>, does: Option<String>, colu
     print!("{}", showcase::example_toml(&example));
     let problems = showcase::validate(&showcase::Showcase { group: showcase::GROUPS[0].0.into(), examples: vec![example] });
     for p in problems {
-        eprintln!("problem: {p}");
+        anstream::eprintln!("{} {p}", error("problem:"));
     }
     Ok(())
 }
@@ -375,7 +466,7 @@ fn validate(dir: &Path) -> Result<bool> {
     let m = match manifest::load_dir(dir) {
         Ok(m) => m,
         Err(e) => {
-            println!("{e:#}");
+            anstream::println!("{} {e:#}", error("problem:"));
             return Ok(false);
         }
     };
@@ -387,38 +478,51 @@ fn validate(dir: &Path) -> Result<bool> {
         return Ok(false);
     }
     let files = bundle::list_files(dir)?;
-    println!("{} {} ({}): valid", m.name, m.version, m.id);
-    println!("  files       {}", files.keys().cloned().collect::<Vec<_>>().join(", "));
+    anstream::println!("{} {} {}: {}", bold(&m.name), m.version, dim(format!("({})", m.id)), good("valid"));
+    anstream::println!("  {}  {}", label("files"), files.keys().cloned().collect::<Vec<_>>().join(", "));
     for p in &m.packages {
         let targets: Vec<&str> = p.assets.iter().map(|a| a.target.as_str()).collect();
-        println!("  package     {} {} → {} ({})", p.id, p.version, p.bin.join(", "), targets.join(", "));
+        anstream::println!("  {}  {} {} → {} ({})", label("package"), p.id, p.version, p.bin.join(", "), targets.join(", "));
     }
-    println!("  settings    {}", m.settings.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", "));
+    anstream::println!("  {}  {}", label("settings"), m.settings.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", "));
     for g in permissions::describe(&m) {
         let reason = if g.reason.is_empty() { String::new() } else { format!(": {}", g.reason) };
-        println!("  permission  {}{reason}", g.permission.key());
+        anstream::println!("  {}  {}{reason}", label("permission"), warn(g.permission.key()));
         if !g.details.is_empty() {
-            println!("              {}", g.details.join(", "));
+            anstream::println!("              {}", dim(g.details.join(", ")));
         }
     }
     for sn in &m.snippets {
-        println!("  snippet     {} [{}]: {}", sn.title, sn.safety().key(), sn.line);
+        anstream::println!("  {}  {} [{}]: {}", label("snippet"), sn.title, sn.safety().key(), sn.line);
     }
     for e in &m.expansions {
-        println!("  expansion   {} → {}", e.say, e.to);
+        anstream::println!("  {}  {} → {}", label("expansion"), e.say, e.to);
     }
     let target = goatty_plugin::current_target();
     if let Err(why) = m.compatible(goatty_plugin::GOATTY_VERSION, &target) {
-        println!("  note        not installable on this machine ({target}): {why}");
+        anstream::println!("  {}  not installable on this machine ({target}): {why}", warn(format!("{:<10}", "note")));
     }
     for s in m.settings.iter().filter(|s| s.help.trim().is_empty()) {
-        println!("  hint        setting {:?} has no help text: explain what it does in plain words", s.id);
+        anstream::println!(
+            "  {}  setting {:?} has no help text: explain what it does in plain words",
+            dim(format!("{:<10}", "hint")),
+            s.id
+        );
     }
     for s in m.snippets.iter().filter(|s| s.description.trim().is_empty()) {
-        println!("  hint        snippet {:?} has no description: say in plain words what happens when it runs", s.id);
+        anstream::println!(
+            "  {}  snippet {:?} has no description: say in plain words what happens when it runs",
+            dim(format!("{:<10}", "hint")),
+            s.id
+        );
     }
     for s in m.snippets.iter().filter(|s| s.safety.is_none()) {
-        println!("  hint        snippet {:?} doesn't say its safety; goatty guesses {:?}", s.id, s.safety().key());
+        anstream::println!(
+            "  {}  snippet {:?} doesn't say its safety; goatty guesses {:?}",
+            dim(format!("{:<10}", "hint")),
+            s.id,
+            s.safety().key()
+        );
     }
     Ok(true)
 }
@@ -433,7 +537,7 @@ fn render(dir: &Path, set: &[String], shell: &str) -> Result<()> {
     };
     let full = manifest::load_dir(dir)?;
     let m = full.for_platform(&platform);
-    eprintln!("note: as a {} host with {} uses it", platform.os, platform.shell);
+    anstream::eprintln!("{} as a {} host with {} uses it", dim("note:"), platform.os, platform.shell);
     let mut stored = BTreeMap::new();
     for kv in set {
         let (k, v) = kv.split_once('=').with_context(|| format!("{kv:?}: use KEY=VALUE"))?;
@@ -446,7 +550,7 @@ fn render(dir: &Path, set: &[String], shell: &str) -> Result<()> {
     }
     let (values, issues) = schema::resolve(&m, &stored);
     for (k, msg) in issues {
-        eprintln!("warning: {k}: {msg}");
+        anstream::eprintln!("{} {k}: {msg}", warn("warning:"));
     }
     match shell {
         "zsh" => {
@@ -549,10 +653,10 @@ fn check_downloads(dirs: &[PathBuf]) -> Result<bool> {
                     Ok(())
                 });
                 match result {
-                    Ok(()) => println!("ok    {} {} {}", m.id, a.target, a.url),
+                    Ok(()) => anstream::println!("{}    {} {} {}", good("ok"), m.id, a.target, dim(&a.url)),
                     Err(e) => {
                         ok = false;
-                        println!("FAIL  {} {} {}: {e:#}", m.id, a.target, a.url);
+                        anstream::println!("{}  {} {} {}: {e:#}", error("FAIL"), m.id, a.target, dim(&a.url));
                     }
                 }
             }
@@ -572,9 +676,16 @@ fn new(id: &str, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let text = SKELETON.replace("{{id}}", id);
     std::fs::write(dir.join(manifest::FILE), text)?;
-    println!("created {}", dir.join(manifest::FILE).display());
-    println!("next: fill in [[package.asset]] with `goatty-plugin hash <url>`, then `goatty-plugin validate {}`", dir.display());
-    println!("the template repository has a complete, commented example: https://github.com/goatty-dev/goatty-plugin-template");
+    anstream::println!("{} {}", good("Created"), bold(dir.join(manifest::FILE).display()));
+    anstream::println!(
+        "Next: fill in [[package.asset]] with {}, then {}",
+        literal("goatty-plugin hash <url>"),
+        literal(format!("goatty-plugin validate {}", dir.display()))
+    );
+    anstream::println!(
+        "{}",
+        dim("The template repository has a complete, commented example: https://github.com/goatty-dev/goatty-plugin-template")
+    );
     Ok(())
 }
 

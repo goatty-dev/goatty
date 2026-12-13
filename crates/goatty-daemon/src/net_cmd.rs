@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use goatty_client::Control;
+use goatty_config::cli_style::{self as st, eprintln, print, println};
 use goatty_net::api::{NetStatus, Request, RouteStatus};
 use goatty_net::identity::short;
 use goatty_net::pairing::spaced;
@@ -76,12 +77,12 @@ fn enable(c: &mut Control, port: Option<u16>) -> Result<NetStatus> {
             if let Ok(s) = request(c, &Request::Status)
                 && let RouteStatus::Permission(p) = &s.route
             {
-                eprintln!("Tailscale doesn't let goatty add its Serve route yet. {}", p.advice());
+                eprintln!("{} Tailscale doesn't let goatty add its Serve route yet. {}", st::warn_mark(), st::rich(p.advice()));
                 if !p.operator.is_empty() {
-                    eprintln!("    {}", p.operator);
+                    eprintln!("    {}", st::literal(&p.operator));
                     eprintln!("Or add the route yourself:");
                 }
-                eprintln!("    {}", p.direct);
+                eprintln!("    {}", st::literal(&p.direct));
                 std::process::exit(1);
             }
             Err(e)
@@ -98,14 +99,14 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
         NetCmd::Enable { port } => {
             let mut c = connect_or_start(client)?;
             let s = enable(&mut c, port)?;
-            println!("{}", s.route.describe(s.port));
-            println!("Pair a device with `goattyd net pair` here (or Settings → Network).");
+            println!("{}", route(&s));
+            println!("{}", st::rich("Pair a device with `goattyd net pair` here (or Settings → Network)."));
             maybe_print_service_tip();
         }
         NetCmd::Disable => {
             let mut c = Control::connect_local(client)?;
             let s = request(&mut c, &Request::Disable)?;
-            println!("{}", s.route.describe(s.port));
+            println!("{}", route(&s));
         }
         NetCmd::Pair { secs, port, no_wait, token_only } => {
             let mut c = connect_or_start(client)?;
@@ -114,7 +115,13 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
         NetCmd::Authorize { key, name } => {
             let mut c = connect_or_start(client)?;
             let s = request(&mut c, &Request::AuthorizeDevice { key: key.clone(), name: name.clone() })?;
-            println!("Authorized {name} ({}). {} paired device(s) total.", short(&key), s.devices.len());
+            println!(
+                "{} {} {}. {} paired device(s) total.",
+                st::good("Authorized"),
+                st::name(&name),
+                st::dim(format!("({})", short(&key))),
+                s.devices.len()
+            );
         }
         NetCmd::Devices => {
             let mut c = Control::connect_local(client)?;
@@ -123,7 +130,7 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
         NetCmd::Revoke { key } => {
             let mut c = Control::connect_local(client)?;
             let s = request(&mut c, &Request::Revoke { key })?;
-            println!("Revoked. {} paired device(s) left.", s.devices.len());
+            println!("{} {} paired device(s) left.", st::good("Revoked."), s.devices.len());
         }
         NetCmd::Leave => {
             let mut c = Control::connect_local(client)?;
@@ -137,43 +144,69 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
 fn maybe_print_service_tip() {
     #[cfg(unix)]
     if std::env::var_os("GOATTY_SOCKET").is_none() && !goatty_client::service::installed() {
-        println!("Tip: on a headless server, run `goattyd service install` so goattyd stays available across restarts.");
+        println!(
+            "{} {}",
+            st::heading("Tip:"),
+            st::rich("on a headless server, run `goattyd service install` so goattyd stays available across restarts.")
+        );
+    }
+}
+
+/// The route's state, green when this computer is reachable, yellow when not.
+fn route(s: &NetStatus) -> String {
+    let text = s.route.describe(s.port);
+    match s.route {
+        RouteStatus::Active => st::good(text).to_string(),
+        RouteStatus::Off => text,
+        _ => st::warn(text).to_string(),
     }
 }
 
 fn print_status(s: &NetStatus) {
     let mode = s.tailscale.running().map(|r| if r.tun { " (TUN)" } else { " (userspace networking)" }).unwrap_or_default();
-    println!("{}{mode}", s.tailscale.describe());
+    let ts = s.tailscale.describe();
+    let ts = if s.tailscale.running().is_some() { st::good(ts).to_string() } else { st::warn(ts).to_string() };
+    println!("{} {ts}{}", st::label("Tailscale", 10), st::dim(mode));
     if matches!(s.tailscale, goatty_net::tailscale::State::NotInstalled) {
-        println!("  goatty reaches your other computers through Tailscale when you have it: https://tailscale.com/download");
+        println!(
+            "{} {}",
+            st::label("", 10),
+            st::dim("goatty reaches your other computers through Tailscale when you have it: https://tailscale.com/download")
+        );
     }
     if s.available {
-        println!("This computer: {}", s.route.describe(s.port));
+        println!("{} {}", st::label("Here", 10), route(s));
     } else {
-        println!("This computer: not available on the tailnet (`goattyd net enable` or `goattyd net pair`)");
+        println!("{} {}", st::label("Here", 10), st::rich("not available on the tailnet (`goattyd net enable` or `goattyd net pair`)"));
     }
-    println!("Its goatty key: {}", short(&s.key));
+    println!("{} {}", st::label("Key", 10), st::name(short(&s.key)));
     match &s.pairing {
         Some(w) => {
-            println!("Pairing: open for {}:{:02}", w.secs_left / 60, w.secs_left % 60);
+            println!("{} {}", st::label("Pairing", 10), st::good(format!("open for {}:{:02}", w.secs_left / 60, w.secs_left % 60)));
             if let Some(tok) = &w.token {
-                println!("Pairing code: {tok}");
+                println!("{} {}", st::label("Code", 10), st::literal(tok));
             }
         }
-        None => println!("Pairing: closed"),
+        None => println!("{} {}", st::label("Pairing", 10), st::dim("closed")),
     }
+    println!();
     print_devices(s);
 }
 
 fn print_devices(s: &NetStatus) {
     if s.devices.is_empty() {
-        println!("No paired devices.");
+        println!("{}", st::dim("No paired devices."));
         return;
     }
-    println!("Paired devices:");
+    println!("{}", st::heading("Paired devices:"));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     for d in &s.devices {
-        println!("  {:<24} {}  paired {}", d.name, &d.key[..16.min(d.key.len())], ago(now.saturating_sub(d.paired_unix)));
+        println!(
+            "  {} {}  {}",
+            st::name(format!("{:<24}", d.name)),
+            &d.key[..16.min(d.key.len())],
+            st::dim(format!("paired {}", ago(now.saturating_sub(d.paired_unix))))
+        );
     }
 }
 
@@ -213,12 +246,12 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
     }
 
     if !interactive {
-        println!("Pairing stays open in goattyd for {mins} minute(s).");
+        println!("{}", st::dim(format!("Pairing stays open in goattyd for {mins} minute(s).")));
         return Ok(());
     }
 
     let copy_hint = if token.is_some() && tty { "c + Enter copies the code again · " } else { "" };
-    println!("Waiting for a device… ({copy_hint}Ctrl+C cancels)");
+    println!("{} {}", st::heading("Waiting for a device…"), st::dim(format!("({copy_hint}Ctrl+C cancels)")));
     // Lines from stdin, read on their own thread so the window can be
     // watched meanwhile (`c` copies the code again; a pairing request asks y/N).
     let (tx, lines) = flume::unbounded::<String>();
@@ -236,7 +269,7 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
             Ok(line) if line.trim().eq_ignore_ascii_case("c") => {
                 if let Some(tok) = token.as_deref().filter(|_| tty) {
                     copy_to_clipboard(tok);
-                    println!("Copied the pairing code again.");
+                    println!("{}", st::good("Copied the pairing code again."));
                 }
             }
             Ok(_) | Err(flume::RecvTimeoutError::Timeout) => {}
@@ -248,25 +281,31 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
             Err(e) => break Err(e),
         };
         if let Some(added) = s.devices.iter().find(|d| before.get(&d.key).is_none_or(|&prev| d.paired_unix > prev)) {
-            println!("Paired with {} ({}).", added.name, short(&added.key));
+            println!("{} {} {}", st::good("Paired with"), st::name(&added.name), st::dim(format!("({}).", short(&added.key))));
             break Ok(());
         }
         let Some(window) = s.pairing else {
-            println!("The pairing window closed.");
+            println!("{}", st::warn("The pairing window closed."));
             break Ok(());
         };
         let Some(p) = window.pending.into_iter().find(|p| seen.insert(p.id)) else { continue };
-        print!("\n{} ({}) wants to pair. Does its screen show {}? [y/N] ", p.name, short(&p.key), spaced(&p.code));
+        print!(
+            "\n{} {} wants to pair. Does its screen show {}? {} ",
+            st::name(&p.name),
+            st::dim(format!("({})", short(&p.key))),
+            st::literal(spaced(&p.code)),
+            st::dim("[y/N]")
+        );
         std::io::stdout().flush()?;
         let answer = lines.recv().unwrap_or_default();
         let accept = matches!(answer.trim(), "y" | "Y" | "yes");
         match request(c, &Request::Decide { id: p.id, accept }) {
             Ok(_) if accept => {
-                println!("Paired with {}.", p.name);
+                println!("{} {}.", st::good("Paired with"), st::name(&p.name));
                 break Ok(());
             }
-            Ok(_) => println!("Rejected."),
-            Err(e) => println!("{e:#}"),
+            Ok(_) => println!("{}", st::warn("Rejected.")),
+            Err(e) => println!("{} {e:#}", st::error("error:")),
         }
     };
     let _ = request(c, &Request::ClosePairing);
@@ -275,22 +314,30 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
 
 /// What `goattyd net pair` prints: the code on a line of its own (nothing
 /// else on that line, so a triple-click copies just the code), then where it
-/// goes. `tty` adds bold and says the code was sent to the clipboard.
+/// goes. `tty` says the code was sent to the clipboard. Styled: print it
+/// through `cli_style`, which drops the colors without a terminal.
 fn pair_instructions(host_name: &str, token: &Option<String>, key: &str, mins: u64, tty: bool) -> String {
-    let (bold, reset) = if tty { ("\x1b[1m", "\x1b[0m") } else { ("", "") };
-    let mut out = format!("Pairing is open on {host_name} for {mins} minute(s).\n\n");
+    let host = st::name(host_name);
+    let mut out = format!("{} on {host} for {mins} minute(s).\n\n", st::heading("Pairing is open"));
     if let Some(tok) = token {
         let copied = if tty { " (copied to your clipboard, if your terminal allows it)" } else { "" };
-        out.push_str(&format!("Pairing code{copied}:\n\n    {bold}{tok}{reset}\n\n"));
+        out.push_str(&format!("{}{}:\n\n    {}\n\n", st::heading("Pairing code"), st::dim(copied), st::literal(tok)));
         out.push_str("Paste it on the computer you want to use:\n");
-        out.push_str("  • in goatty: Settings → Network → Add a computer\n");
-        out.push_str("  • or in a terminal there: run `goatty net pair` and paste it when asked\n\n");
+        out.push_str(&format!("  {} in goatty: {}\n", st::dim("•"), st::bold("Settings → Network → Add a computer")));
         out.push_str(&format!(
-            "No code needed: there, you can also pick \"{host_name}\" in goatty's host switcher and confirm its 6-digit code here (key {key}).\n\n"
+            "  {} {}\n\n",
+            st::dim("•"),
+            st::rich("or in a terminal there: run `goatty net pair` and paste it when asked")
+        ));
+        out.push_str(&format!(
+            "{} there, you can also pick \"{host}\" in goatty's host switcher and confirm its 6-digit code here {}.\n\n",
+            st::heading("No code needed:"),
+            st::dim(format!("(key {key})"))
         ));
     } else {
         out.push_str(&format!(
-            "On the computer you want to use, pick \"{host_name}\" in goatty's host switcher and confirm its 6-digit code here (key {key}).\n\n"
+            "On the computer you want to use, pick \"{host}\" in goatty's host switcher and confirm its 6-digit code here {}.\n\n",
+            st::dim(format!("(key {key})"))
         ));
     }
     out
@@ -313,10 +360,9 @@ mod tests {
     #[test]
     fn the_code_is_alone_on_its_line() {
         let tok = Some("goatty-pair:AbC-_d".to_string());
-        let out = pair_instructions("devbox", &tok, "ab12cd34", 5, false);
+        let out = st::plain(&pair_instructions("devbox", &tok, "ab12cd34", 5, false));
         let lines: Vec<&str> = out.lines().filter(|l| l.contains("goatty-pair:")).collect();
         assert_eq!(lines, ["    goatty-pair:AbC-_d"], "{out}");
-        assert!(!out.contains('\x1b'), "no escapes without a terminal: {out:?}");
         assert!(!out.contains("copied"), "{out}");
         assert!(pair_instructions("devbox", &tok, "ab12cd34", 5, true).contains("copied to your clipboard"));
         // Without a code, it still says how to pair.

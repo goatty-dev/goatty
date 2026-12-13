@@ -47,7 +47,7 @@ pub fn list(svc: &HostService) -> Result<()> {
     let groups = table(&settings, &refs);
     let suffix = suffix_table(&settings, &refs);
     if groups.is_empty() && suffix.is_empty() {
-        println!("No aliases yet. Add one: goattyd alias add gs git status");
+        goatty_config::say!("No aliases yet. Add one: goattyd alias add gs git status");
         return Ok(());
     }
     print_groups(&groups);
@@ -55,11 +55,11 @@ pub fn list(svc: &HostService) -> Result<()> {
         if !groups.is_empty() {
             println!();
         }
-        println!("Suffix aliases (typing a file's name runs the command with it)\n");
+        goatty_config::say!("Suffix aliases (typing a file's name runs the command with it)\n");
         print_groups(&suffix);
     }
     if !settings.shell.managed {
-        println!("\n\u{26a0} goatty's managed zsh is off on this host (shell.managed): these aliases aren't loaded.");
+        goatty_config::say!("\n\u{26a0} goatty's managed zsh is off on this host (shell.managed): these aliases aren't loaded.");
     }
     Ok(())
 }
@@ -74,7 +74,7 @@ fn print_groups(groups: &[Group]) {
         match &g.source {
             Source::User { .. } => println!("{}", g.title()),
             Source::Plugin { id, enabled, .. } => {
-                println!("{} (plugin {id}{})", g.title(), if *enabled { "" } else { ", disabled" })
+                goatty_config::say!("{} (plugin {id}{})", g.title(), if *enabled { "" } else { ", disabled" })
             }
         }
         for r in &g.rows {
@@ -162,7 +162,7 @@ pub fn add(
     }
     for (m, _) in installed(svc, &settings) {
         if plugin_names(kind, &m).iter().any(|n| n == name) {
-            println!("Note: the {} plugin also has `{shown}`; yours replaces it.", m.name);
+            goatty_config::say!("Note: the {} plugin also has `{shown}`; yours replaces it.", m.name);
         }
     }
     let path = std::env::var("PATH").ok();
@@ -170,7 +170,7 @@ pub fn add(
         && let Some(dirs) = svc.launcher.dirs()
         && let Some(p) = crate::packages::which(name, path.as_deref(), &dirs.bin_dir())
     {
-        println!("Note: `{name}` is also a command ({}); in goatty shells the alias runs instead.", p.display());
+        goatty_config::say!("Note: `{name}` is also a command ({}); in goatty shells the alias runs instead.", p.display());
     }
     let alias = UserAlias {
         command: command.trim().to_owned(),

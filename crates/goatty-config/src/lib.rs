@@ -30,6 +30,7 @@
 //! handled by `goatty_proto::socket_path`. Nor is [`AGENT_REPORT_VAR`],
 //! which goattyd sets in each session for coding agents' session hooks.
 
+pub mod cli_style;
 mod client;
 pub mod color_history;
 pub mod colorspace;

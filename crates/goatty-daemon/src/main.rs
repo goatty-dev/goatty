@@ -7,12 +7,18 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use goatty_client::Control;
+use goatty_config::cli_style as st;
 use goatty_proto::SessionId;
 
 mod net_cmd;
 
 #[derive(Parser)]
-#[command(name = "goattyd", version, about = "goatty session daemon: owns shells so they outlive the window")]
+#[command(
+    name = "goattyd",
+    version,
+    about = "goatty session daemon: owns shells so they outlive the window",
+    styles = goatty_config::cli_style::clap_styles()
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -765,14 +771,14 @@ fn main() -> Result<()> {
             && !parent.as_os_str().is_empty()
             && let Err(e) = std::fs::create_dir_all(parent)
         {
-            eprintln!("goattyd: warning: couldn't create log directory {}: {e}", parent.display());
+            st::eprintln!("goattyd: {} couldn't create log directory {}: {e}", st::warn("warning:"), parent.display());
         }
         match std::fs::OpenOptions::new().create(true).append(true).open(path) {
             Ok(file) => {
                 logger.target(env_logger::Target::Pipe(Box::new(file)));
             }
             Err(e) => {
-                eprintln!("goattyd: warning: couldn't open --log {}: {e}; logging to stderr", path.display());
+                st::eprintln!("goattyd: {} couldn't open --log {}: {e}; logging to stderr", st::warn("warning:"), path.display());
             }
         }
     }
@@ -1052,14 +1058,16 @@ fn restart(force: bool) -> Result<()> {
     use goatty_client::local::{Restarted, Stopped, restart_daemon};
     let exe = std::env::current_exe()?;
     match restart_daemon(Some(&exe), force)? {
-        Restarted::NotRunning => eprintln!("goattyd isn't running"),
-        Restarted::Kept { sessions } => eprintln!("goattyd runs {} now; its {sessions} session(s) kept running", exe.display()),
+        Restarted::NotRunning => st::eprintln!("{}", st::warn("goattyd isn't running")),
+        Restarted::Kept { sessions } => {
+            st::eprintln!("{} {} now; its {sessions} session(s) kept running", st::good("goattyd runs"), st::bold(exe.display()))
+        }
         Restarted::Stopped(how) => {
             let why = match how {
                 Stopped::Service { why } | Stopped::Killed { why, .. } => format!(" ({why})"),
                 Stopped::NotRunning | Stopped::Asked => String::new(),
             };
-            eprintln!("stopped the old goattyd{why}, which ended its sessions; the next connection starts this one");
+            st::eprintln!("{}{why}, which ended its sessions; the next connection starts this one", st::warn("stopped the old goattyd"));
         }
     }
     Ok(())
@@ -1070,10 +1078,10 @@ fn restart(force: bool) -> Result<()> {
 fn stop(force: bool) -> Result<()> {
     use goatty_client::local::{Stopped, stop_daemon};
     match stop_daemon(force)? {
-        Stopped::NotRunning => eprintln!("goattyd isn't running"),
+        Stopped::NotRunning => st::eprintln!("{}", st::warn("goattyd isn't running")),
         Stopped::Asked => {}
-        Stopped::Service { why } => eprintln!("goattyd: {why}\nstopped {}", goatty_client::service::service_name()),
-        Stopped::Killed { pid, why } => eprintln!("goattyd: {why}\nstopped pid {pid}"),
+        Stopped::Service { why } => st::eprintln!("goattyd: {why}\n{} {}", st::good("stopped"), goatty_client::service::service_name()),
+        Stopped::Killed { pid, why } => st::eprintln!("goattyd: {why}\n{} pid {pid}", st::good("stopped")),
     }
     Ok(())
 }
@@ -1084,37 +1092,48 @@ fn service_install() -> Result<()> {
     let done = service::install(&exe, &goatty_proto::socket_path())?;
     #[cfg(target_os = "macos")]
     {
-        println!("installed {} in {}", service::LAUNCHD_PLIST, done.unit_dir.display());
+        st::println!("{} {} in {}", st::good("installed"), service::LAUNCHD_PLIST, done.unit_dir.display());
         if done.started {
-            println!("goattyd now starts through launchd on the first connection (logs: {})", service::logs_hint());
+            st::println!(
+                "{} {}",
+                st::good("goattyd now starts through launchd on the first connection"),
+                st::dim(format!("(logs: {})", service::logs_hint()))
+            );
         } else {
-            println!(
-                "a goattyd started outside launchd is still running; launchd takes over once it stops\n\
-                 (`goattyd stop` ends its sessions now, or it happens at your next login)"
+            st::println!(
+                "{}\n{}",
+                st::warn("a goattyd started outside launchd is still running; launchd takes over once it stops"),
+                st::rich("(`goattyd stop` ends its sessions now, or it happens at your next login)")
             );
         }
     }
     #[cfg(windows)]
     {
-        println!("registered Scheduled Task \\{} (logs: {})", service::WINDOWS_TASK_NAME, service::logs_hint());
+        st::println!("{} Scheduled Task \\{} (logs: {})", st::good("registered"), service::WINDOWS_TASK_NAME, service::logs_hint());
         if done.started {
-            println!("goattyd is now running in the background and will start automatically at logon");
+            st::println!("{}", st::good("goattyd is now running in the background and will start automatically at logon"));
         } else {
-            println!(
-                "a goattyd started outside Task Scheduler is still running; the Scheduled Task takes over once it stops\n\
-                 (`goattyd stop` ends its sessions now, or it happens at your next logon)"
+            st::println!(
+                "{}\n{}",
+                st::warn("a goattyd started outside Task Scheduler is still running; the Scheduled Task takes over once it stops"),
+                st::rich("(`goattyd stop` ends its sessions now, or it happens at your next logon)")
             );
         }
     }
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
-        println!("installed {} and {} in {}", service::SOCKET_UNIT, service::SERVICE_UNIT, done.unit_dir.display());
+        st::println!("{} {} and {} in {}", st::good("installed"), service::SOCKET_UNIT, service::SERVICE_UNIT, done.unit_dir.display());
         if done.started {
-            println!("goattyd now starts through systemd on the first connection (logs: journalctl --user -u goattyd)");
+            st::println!(
+                "{} {}",
+                st::good("goattyd now starts through systemd on the first connection"),
+                st::dim("(logs: journalctl --user -u goattyd)")
+            );
         } else {
-            println!(
-                "a goattyd started outside systemd is still running; systemd takes over once it stops\n\
-                 (`goattyd stop` ends its sessions now, or it happens at your next login)"
+            st::println!(
+                "{}\n{}",
+                st::warn("a goattyd started outside systemd is still running; systemd takes over once it stops"),
+                st::rich("(`goattyd stop` ends its sessions now, or it happens at your next login)")
             );
         }
         print_linger(done.linger);
@@ -1125,12 +1144,13 @@ fn service_install() -> Result<()> {
 #[cfg(all(not(target_os = "macos"), not(windows)))]
 fn print_linger(linger: Option<bool>) {
     match linger {
-        Some(true) => println!("lingering is on: goattyd and its sessions keep running after you log out"),
-        Some(false) => println!(
-            "lingering is off: systemd stops goattyd, and every session in it, when your last login session ends.\n\
-             On a server, keep them with `loginctl enable-linger` (may ask for your password)."
+        Some(true) => st::println!("{}: goattyd and its sessions keep running after you log out", st::good("lingering is on")),
+        Some(false) => st::println!(
+            "{}: systemd stops goattyd, and every session in it, when your last login session ends.\n{}",
+            st::warn("lingering is off"),
+            st::rich("On a server, keep them with `loginctl enable-linger` (may ask for your password).")
         ),
-        None => println!("couldn't check lingering (`loginctl show-user $USER -p Linger`)"),
+        None => st::println!("{}", st::rich("couldn't check lingering (`loginctl show-user $USER -p Linger`)")),
     }
 }
 
@@ -1139,7 +1159,7 @@ fn service_uninstall() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         if removed {
-            println!("unloaded and removed {}", goatty_client::service::LAUNCHD_PLIST);
+            st::println!("{} {}", st::good("unloaded and removed"), goatty_client::service::LAUNCHD_PLIST);
         } else {
             println!("goattyd's launchd agent isn't installed");
         }
@@ -1147,7 +1167,7 @@ fn service_uninstall() -> Result<()> {
     #[cfg(windows)]
     {
         if removed {
-            println!("removed Scheduled Task \\{}", goatty_client::service::WINDOWS_TASK_NAME);
+            st::println!("{} Scheduled Task \\{}", st::good("removed"), goatty_client::service::WINDOWS_TASK_NAME);
         } else {
             println!("goattyd's Scheduled Task isn't installed");
         }
@@ -1155,7 +1175,11 @@ fn service_uninstall() -> Result<()> {
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
         if removed {
-            println!("removed goattyd's systemd units; a running goattyd keeps its sessions until `goattyd stop`");
+            st::println!(
+                "{} goattyd's systemd units; {}",
+                st::good("removed"),
+                st::rich("a running goattyd keeps its sessions until `goattyd stop`")
+            );
         } else {
             println!("goattyd's systemd units aren't installed");
         }
@@ -1169,43 +1193,71 @@ fn service_status() -> Result<()> {
     let dir = s.unit_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "?".into());
     if !s.installed {
         #[cfg(target_os = "macos")]
-        println!("not installed (plist would go to {dir}); `goattyd service install` sets it up");
+        st::println!(
+            "{} {}",
+            st::warn("not installed"),
+            st::rich(&format!("(plist would go to {dir}); `goattyd service install` sets it up"))
+        );
         #[cfg(windows)]
-        println!("not installed (Scheduled Task \\{}); `goattyd service install` sets it up", goatty_client::service::WINDOWS_TASK_NAME);
+        st::println!(
+            "{} {}",
+            st::warn("not installed"),
+            st::rich(&format!("(Scheduled Task \\{}); `goattyd service install` sets it up", goatty_client::service::WINDOWS_TASK_NAME))
+        );
         #[cfg(all(not(target_os = "macos"), not(windows)))]
-        println!("not installed (units would go to {dir}); `goattyd service install` sets them up");
+        st::println!(
+            "{} {}",
+            st::warn("not installed"),
+            st::rich(&format!("(units would go to {dir}); `goattyd service install` sets them up"))
+        );
         return Ok(());
     }
     #[cfg(windows)]
-    println!("installed as Scheduled Task \\{}", goatty_client::service::WINDOWS_TASK_NAME);
+    st::println!("{} as Scheduled Task \\{}", st::good("installed"), goatty_client::service::WINDOWS_TASK_NAME);
     #[cfg(not(windows))]
-    println!("installed in {dir}");
+    st::println!("{} in {}", st::good("installed"), st::bold(&dir));
     if let Some(exec) = &s.exec_start {
-        println!("runs      {exec}");
+        st::println!("{} {exec}", st::label("runs", 9));
     }
-    let state = |on: bool| if on { "active" } else { "inactive" };
-    println!("socket    {}", state(s.socket_active));
-    println!("service   {}", state(s.service_active));
+    let state = |on: bool| if on { st::good("active").to_string() } else { st::warn("inactive").to_string() };
+    st::println!("{} {}", st::label("socket", 9), state(s.socket_active));
+    st::println!("{} {}", st::label("service", 9), state(s.service_active));
     #[cfg(target_os = "macos")]
     {
         if let Some(log) = &s.log_path {
-            println!("logs      {}", log.display());
+            st::println!("{} {}", st::label("logs", 9), log.display());
         }
-        println!("sessions  survive `goattyd restart` (re-exec); crashes and `launchctl kickstart -k` end them (launchd has no fd store)");
+        st::println!(
+            "{} {}",
+            st::label("sessions", 9),
+            st::rich("survive `goattyd restart` (re-exec); crashes and `launchctl kickstart -k` end them (launchd has no fd store)")
+        );
     }
     #[cfg(windows)]
     {
         if let Some(log) = &s.log_path {
-            println!("logs      {}", log.display());
+            st::println!("{} {}", st::label("logs", 9), log.display());
         }
-        println!("sessions  end when goattyd stops or restarts (Windows has no execve or ConPTY handle handoff)");
+        st::println!(
+            "{} {}",
+            st::label("sessions", 9),
+            st::rich("end when goattyd stops or restarts (Windows has no execve or ConPTY handle handoff)")
+        );
     }
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
         if s.keeps_sessions {
-            println!("sessions  survive daemon restarts and crashes; `systemctl --user stop goattyd` ends them");
+            st::println!(
+                "{} {}",
+                st::label("sessions", 9),
+                st::rich("survive daemon restarts and crashes; `systemctl --user stop goattyd` ends them")
+            );
         } else {
-            println!("sessions  end when the daemon does: units from an older goattyd (`goattyd service install` updates them)");
+            st::println!(
+                "{} {}",
+                st::label("sessions", 9),
+                st::rich("end when the daemon does: units from an older goattyd (`goattyd service install` updates them)")
+            );
         }
         print_linger(s.linger);
     }

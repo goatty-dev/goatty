@@ -74,6 +74,9 @@ memchr = "2"
 clap = { version = "4", features = ["derive"] }
 # `goatty completions` / `goattyd completions`, and their zsh functions in the managed shell.
 clap_complete = "4"
+# Colored CLI output that turns itself off when piped (`goatty_config::cli_style`); clap uses the same two.
+anstream = "1"
+anstyle = "1"
 tempfile = "3"
 # The font picker finds monospace families by measuring glyph advances
 # (goatty-app; tests also read the bundled font). Both are already in the

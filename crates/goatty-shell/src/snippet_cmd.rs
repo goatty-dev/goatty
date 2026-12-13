@@ -24,7 +24,7 @@ pub fn list(svc: &HostService) -> Result<()> {
     let mine = crate::snippets::user_snippets_all(&settings);
     let mut printed_any = false;
     if !mine.is_empty() {
-        println!("Yours");
+        goatty_config::say!("Yours");
         printed_any = true;
         for (id, res, enabled) in &mine {
             let mark = if *enabled { '+' } else { '-' };
@@ -35,7 +35,7 @@ pub fn list(svc: &HostService) -> Result<()> {
                     println!("    {:<24} {}", "", s.line);
                 }
                 Err(e) => {
-                    println!("  ! {id:<24} (invalid: {e})");
+                    goatty_config::say!("  ! {id:<24} (invalid: {e})");
                 }
             }
         }
@@ -43,7 +43,7 @@ pub fn list(svc: &HostService) -> Result<()> {
     let mut owner = None;
     for s in l.snippets.iter().filter(|s| !s.origin.mine()) {
         if owner != Some(&s.origin.owner) {
-            println!("{}{} (plugin {})", if printed_any || owner.is_some() { "\n" } else { "" }, s.origin.name, s.origin.owner);
+            goatty_config::say!("{}{} (plugin {})", if printed_any || owner.is_some() { "\n" } else { "" }, s.origin.name, s.origin.owner);
             owner = Some(&s.origin.owner);
             printed_any = true;
         }
@@ -52,10 +52,10 @@ pub fn list(svc: &HostService) -> Result<()> {
         println!("    {:<24} {}", "", s.snippet.line);
     }
     if !printed_any {
-        println!("No snippets yet. Add one: goattyd snippet add \"Find big files\" 'du -ah {{dir}} | sort -rh | head'");
+        goatty_config::say!("No snippets yet. Add one: goattyd snippet add \"Find big files\" 'du -ah {{dir}} | sort -rh | head'");
     }
     if !l.expansions.is_empty() {
-        println!(
+        goatty_config::say!(
             "\n{} expansions{}: goattyd expansion list",
             l.expansions.len(),
             if l.expansions_on { "" } else { " (off: shell.expansions)" }
@@ -92,7 +92,7 @@ pub fn show(svc: &HostService, id: &str, plugin: Option<&str>) -> Result<()> {
             }
             println!("  {{{}}}  {} ({})", i.id, i.label, what.join(", "));
         }
-        println!("\nFrom: Yours{}", if sn.tags.is_empty() { String::new() } else { format!(" · tags: {}", sn.tags.join(", ")) });
+        goatty_config::say!("\nFrom: Yours{}", if sn.tags.is_empty() { String::new() } else { format!(" · tags: {}", sn.tags.join(", ")) });
         return Ok(());
     }
     let l = list_of(svc)?;
@@ -120,7 +120,11 @@ pub fn show(svc: &HostService, id: &str, plugin: Option<&str>) -> Result<()> {
         }
         println!("  {{{}}}  {} ({})", i.id, i.label, what.join(", "));
     }
-    println!("\nFrom: {}{}", s.origin.name, if sn.tags.is_empty() { String::new() } else { format!(" · tags: {}", sn.tags.join(", ")) });
+    goatty_config::say!(
+        "\nFrom: {}{}",
+        s.origin.name,
+        if sn.tags.is_empty() { String::new() } else { format!(" · tags: {}", sn.tags.join(", ")) }
+    );
     Ok(())
 }
 
@@ -174,7 +178,11 @@ pub fn add(
         h.snippets.insert(id.clone(), value.clone());
     })?
     .print();
-    println!("Added snippet {} ({} blanks). Edit inputs in Settings → Snippets or via `goattyd snippet import -`.", s.id, s.inputs.len());
+    goatty_config::say!(
+        "Added snippet {} ({} blanks). Edit inputs in Settings → Snippets or via `goattyd snippet import -`.",
+        s.id,
+        s.inputs.len()
+    );
     Ok(())
 }
 
@@ -244,7 +252,7 @@ pub fn export(svc: &HostService, file: Option<&std::path::Path>) -> Result<()> {
     match file {
         Some(f) => {
             std::fs::write(f, text).with_context(|| format!("write {}", f.display()))?;
-            println!("Wrote {} snippets and {} expansions to {}", pack.snippets.len(), pack.expansions.len(), f.display());
+            goatty_config::say!("Wrote {} snippets and {} expansions to {}", pack.snippets.len(), pack.expansions.len(), f.display());
         }
         None => print!("{text}"),
     }
@@ -299,9 +307,9 @@ pub fn import_toml(svc: &HostService, label: &str, text: &str, force: bool, scop
         h.expansions.extend(expansions_in.clone());
     })?
     .print();
-    println!("Imported {n} snippets and {m} expansions.");
+    goatty_config::say!("Imported {n} snippets and {m} expansions.");
     if !skipped.is_empty() {
-        println!("Skipped (you have them already; --force replaces): {}", skipped.join(", "));
+        goatty_config::say!("Skipped (you have them already; --force replaces): {}", skipped.join(", "));
     }
     Ok(())
 }

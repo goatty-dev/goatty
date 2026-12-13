@@ -2324,6 +2324,9 @@ dependencies = [
 name = "goatty-config"
 version = "0.4.5-rc.3"
 dependencies = [
+ "anstream",
+ "anstyle",
+ "clap",
  "ed25519-dalek",
  "serde",
  "serde_json",
@@ -2381,6 +2384,8 @@ dependencies = [
 name = "goatty-plugin"
 version = "0.4.5-rc.3"
 dependencies = [
+ "anstream",
+ "anstyle",
  "anyhow",
  "clap",
  "ed25519-dalek",
