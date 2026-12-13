@@ -19,8 +19,11 @@
 //! button sits at the end. Dragging a tab moves it live: the others make
 //! room as it passes their middle (`gestures::reorder_target`). With
 //! `tabs.scroll_to_switch` the mouse wheel over the tabs switches tabs;
-//! otherwise it scrolls tabs that don't fit. The active tab is always
-//! scrolled into view. A background tab shows what happened in it since it
+//! otherwise it scrolls tabs that don't fit. Shift+wheel and sideways
+//! swipes always scroll them. Tabs that don't fit fade out at the strip's
+//! edges, with arrows on both sides to page through them and a list of all
+//! tabs after them. The active tab is always scrolled into view, with its
+//! host group's chip when it's the group's first tab. A background tab shows what happened in it since it
 //! was last shown (#122, `tabs.mark_bell` / `tabs.mark_activity`): a bell,
 //! or a dot for a finished command (red when it failed) or for new output.
 //!
@@ -247,6 +250,85 @@ fn record_tab(rects: TabRects, id: u64, axis: Axis) -> impl IntoElement {
     gpui::canvas(move |bounds, _, _| rects.borrow_mut().push((id, bounds, axis)), |_, _, _, _| {}).absolute().inset_0()
 }
 
+/// A wheel line in px when the wheel scrolls the strip (a notch is three
+/// lines: about a narrow tab).
+const PIXELS_PER_LINE: f32 = 30.0;
+/// How far tabs fade out at an edge with more tabs beyond it.
+const FADE: f32 = 20.0;
+
+/// The scroll offset that shows `start..end` (unscrolled) within
+/// `lo..hi`, moving as little as it can from `offset`; the start wins when
+/// it doesn't fit.
+fn reveal(start: f32, end: f32, lo: f32, hi: f32, offset: f32) -> f32 {
+    if start + offset < lo {
+        lo - start
+    } else if end + offset > hi {
+        (hi - end).max(lo - start)
+    } else {
+        offset
+    }
+}
+
+/// Which way along the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scroll {
+    Back,
+    Forward,
+}
+
+/// Whether the strip has tabs out of view before and after what it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Overflow {
+    back: bool,
+    forward: bool,
+}
+
+impl Overflow {
+    /// From the strip's last layout.
+    fn of(scroll: &gpui::ScrollHandle) -> Self {
+        Self::at(f32::from(scroll.offset().x), f32::from(scroll.max_offset().x))
+    }
+
+    /// At scroll `offset` (`0` down to `-max`) of at most `max`.
+    fn at(offset: f32, max: f32) -> Self {
+        // Half a pixel of slack: layout rounds.
+        if max <= 0.5 {
+            return Self::default();
+        }
+        Self { back: offset < -0.5, forward: offset > -max + 0.5 }
+    }
+
+    fn any(self) -> bool {
+        self.back || self.forward
+    }
+}
+
+/// The bar's color fading out over the tabs at the strip's `side` edge.
+fn edge_fade(side: Scroll, c: Colors) -> impl IntoElement {
+    let (from, to) = (gpui::linear_color_stop(c.bar, 0.0), gpui::linear_color_stop(c.bar.opacity(0.0), 1.0));
+    let fade = div().absolute().top_0().bottom_0().w(px(FADE));
+    match side {
+        Scroll::Back => fade.left_0().bg(gpui::linear_gradient(90., from, to)),
+        Scroll::Forward => fade.right_0().bg(gpui::linear_gradient(270., from, to)),
+    }
+}
+
+/// Renders again when the strip's overflow differs from `shown`: render
+/// reads the last layout, and a resize, new tab or scroll-into-view only
+/// lands in the layout after it.
+fn watch_overflow(scroll: gpui::ScrollHandle, shown: Overflow) -> impl IntoElement {
+    gpui::canvas(
+        move |_, window, _| {
+            if Overflow::of(&scroll) != shown {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
 /// The horizontal tab bar's height in `style`.
 pub(super) fn bar_height(style: TabStyle) -> f32 {
     if style == TabStyle::Compact { COMPACT_HEIGHT } else { MODERN_HEIGHT }
@@ -277,6 +359,7 @@ impl Workspace {
         let room = f32::from(window.viewport_size().width) - chrome::frame_width(window) - labels - chrome_room;
         let width = modern_tab_width(room, tabs);
         let height = if modern { MODERN_HEIGHT } else { COMPACT_HEIGHT };
+        let overflow = Overflow::of(&self.tab_scroll);
         // A divider goes between two background tabs, never next to the
         // active one or a group's label.
         let mut after_tab = false;
@@ -399,20 +482,36 @@ impl Workspace {
                 self.workspace_chip(false, cx)
                     .map(|chip| div().flex_none().h_full().flex().items_center().when(modern, |d| d.mb(px(MODERN_LIFT))).child(chip)),
             )
+            .when(overflow.any(), |d| d.child(self.strip_arrow(Scroll::Back, overflow.back, modern, c, cx)))
             .child(
-                // The tabs scroll sideways when they don't fit.
                 div()
-                    .id("tab-strip")
+                    .relative()
                     .flex()
                     .min_w_0()
                     .flex_shrink(1.)
                     .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
-                    // Room for the active tab's flared corners.
-                    .when(modern, |d| d.items_end().gap(px(2.)).px(px(FLARE)))
-                    .children(items),
+                    .child(
+                        // The tabs scroll sideways when they don't fit.
+                        div()
+                            .id("tab-strip")
+                            .flex()
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .h_full()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.tab_scroll)
+                            // Room for the active tab's flared corners.
+                            .when(modern, |d| d.items_end().gap(px(2.)).px(px(FLARE)))
+                            .children(items),
+                    )
+                    // More tabs this way.
+                    .when(overflow.back, |d| d.child(edge_fade(Scroll::Back, c)))
+                    .when(overflow.forward, |d| d.child(edge_fade(Scroll::Forward, c)))
+                    .child(watch_overflow(self.tab_scroll.clone(), overflow)),
             )
+            .when(overflow.any(), |d| {
+                d.child(self.strip_arrow(Scroll::Forward, overflow.forward, modern, c, cx)).child(self.tab_list_button(modern, c, cx))
+            })
             .child(new_tab)
             .child(rest)
             .child(settings)
@@ -520,9 +619,24 @@ impl Workspace {
     }
 
     /// The mouse wheel over the tabs: switch tabs (`tabs.scroll_to_switch`),
-    /// else let the tabs scroll.
+    /// else scroll the tabs. Shift+wheel and sideways swipes scroll a
+    /// horizontal strip that overflows either way, as in browsers.
     pub(super) fn on_tabs_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !cx.global::<AppSettings>().client.tabs.scroll_to_switch {
+        let tabs = &cx.global::<AppSettings>().client.tabs;
+        let switch = tabs.scroll_to_switch;
+        let strip = tabs.style != TabStyle::Vertical && Overflow::of(&self.tab_scroll).any();
+        let (x, y) = match ev.delta {
+            ScrollDelta::Lines(p) => (p.x * PIXELS_PER_LINE, p.y * PIXELS_PER_LINE),
+            ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+        };
+        // X11 turns Shift+wheel sideways itself; Wayland and Windows don't.
+        let sideways = x.abs() > y.abs();
+        if strip && (ev.modifiers.shift || sideways || !switch) {
+            cx.stop_propagation();
+            self.scroll_strip_by(if sideways { x } else { y }, cx);
+            return;
+        }
+        if !switch {
             return;
         }
         // Not the strip's own scrolling (the active tab stays in view).
@@ -538,37 +652,104 @@ impl Workspace {
         }
     }
 
+    /// Move the horizontal strip by `delta` px (negative: towards the end).
+    fn scroll_strip_by(&mut self, delta: f32, cx: &mut Context<'_, Self>) {
+        let mut offset = self.tab_scroll.offset();
+        let max = f32::from(self.tab_scroll.max_offset().x);
+        let x = (f32::from(offset.x) + delta).clamp(-max, 0.0);
+        if x != f32::from(offset.x) {
+            offset.x = px(x);
+            self.tab_scroll.set_offset(offset);
+            cx.notify();
+        }
+    }
+
+    /// Scroll tab `index` into view, clear of the fades at the strip's
+    /// edges. The first tab of a host group brings the group's chip along,
+    /// and the first and last tabs scroll the strip all the way to its end.
+    pub(super) fn scroll_tab_into_view(&self, index: usize, cx: &App) {
+        let at = self.strip_index(index, cx);
+        // From the group's chip, when the tab leads its group.
+        let from = at.checked_sub(1).filter(|_| self.first_in_group(index, cx)).unwrap_or(at);
+        let vertical = cx.global::<AppSettings>().client.tabs.style == TabStyle::Vertical;
+        let scroll = &self.tab_scroll;
+        let mut offset = scroll.offset();
+        if !vertical && (from == 0 || at + 1 == self.strip_len(cx)) {
+            // Past the strip's padding too, so no fade shows at that end.
+            // Layout clamps the offset to the strip's end.
+            offset.x = px(if from == 0 { 0.0 } else { -1.0e6 });
+            scroll.set_offset(offset);
+            return;
+        }
+        // Where the tabs were last drawn: activating one doesn't move them.
+        let (Some(a), Some(b)) = (scroll.bounds_for_item(from), scroll.bounds_for_item(at)) else {
+            scroll.scroll_to_item(from);
+            return;
+        };
+        let view = scroll.bounds();
+        if vertical {
+            offset.y =
+                px(reveal(f32::from(a.top()), f32::from(b.bottom()), f32::from(view.top()), f32::from(view.bottom()), f32::from(offset.y)));
+        } else {
+            let (lo, hi) = (f32::from(view.left()) + FADE, f32::from(view.right()) - FADE);
+            offset.x = px(reveal(f32::from(a.left()), f32::from(b.right()), lo, hi, f32::from(offset.x)));
+        }
+        scroll.set_offset(offset);
+    }
+
+    /// One of the arrows beside an overflowing strip: pages through the
+    /// tabs, faded when there are no more that way.
+    fn strip_arrow(&self, dir: Scroll, enabled: bool, modern: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
+        let (id, icon) = match dir {
+            Scroll::Back => ("tab-scroll-back", Icon::ChevronLeft),
+            Scroll::Forward => ("tab-scroll-forward", Icon::ChevronRight),
+        };
+        let arrow = div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon.svg().size(px(if modern { 14. } else { 12. })).text_color(c.ui.muted.opacity(if enabled { 1.0 } else { 0.3 })))
+            .when(enabled, |d| {
+                d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| {
+                    // Most of a strip's width, so a tab cut at the edge shows whole.
+                    let page = f32::from(this.tab_scroll.bounds().size.width) * 0.8;
+                    this.scroll_strip_by(if dir == Scroll::Back { page } else { -page }, cx);
+                }))
+            });
+        if modern { arrow.w(px(20.)).h(px(28.)).mb(px(MODERN_LIFT)).rounded(px(radius::of(6.))) } else { arrow.h_full().px(px(4.)) }
+            .into_any_element()
+    }
+
+    /// The list of all tabs, after an overflowing strip.
+    fn tab_list_button(&self, modern: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
+        let button = div()
+            .id("tab-list-all")
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .tooltip(tooltip("All tabs"))
+            .child(Icon::List.svg().size(px(if modern { 14. } else { 12. })).text_color(c.ui.muted))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_tab_list_menu(ev.position, window, cx);
+                }),
+            );
+        if modern { button.w(px(24.)).h(px(28.)).mb(px(MODERN_LIFT)).rounded(px(radius::of(6.))) } else { button.h_full().px(px(6.)) }
+            .into_any_element()
+    }
+
     /// The tab's mark, `size` px across: its agent's state when it has one
     /// to show, else what happened in the background. Hovering it says
     /// what it means.
     pub(super) fn tab_marker(&self, t: &TabView, size: f32, c: Colors) -> Option<AnyElement> {
-        match &t.status {
-            Some(status) => Some(status_marker(status, ("tab-status", t.id), size, c)),
-            None => self.activity_marker(t, size, c),
-        }
-    }
-
-    /// The activity marker, `size` px across: a bell, or a dot colored by
-    /// what happened. Hovering it says what it means.
-    pub(super) fn activity_marker(&self, t: &TabView, size: f32, c: Colors) -> Option<AnyElement> {
-        let activity = t.activity?;
-        let (tip, color) = activity_look(activity, c);
-        let mark = match activity {
-            Activity::Bell => Icon::Bell.svg().size(px(size)).text_color(color).into_any_element(),
-            _ => div().size(px(size * 0.55)).rounded(px(radius::pill())).bg(color).into_any_element(),
-        };
-        Some(
-            div()
-                .id(gpui::ElementId::NamedInteger("tab-activity".into(), t.id))
-                .flex_none()
-                .size(px(size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(tooltip(tip))
-                .child(mark)
-                .into_any_element(),
-        )
+        tab_mark(t.status.as_ref(), t.activity, t.id, size, c)
     }
 
     /// The program icon in `size` px, or `None` (unknown program, icons
@@ -1124,6 +1305,33 @@ pub(super) fn status_color(state: StatusState, c: Colors) -> Hsla {
     }
 }
 
+/// Tab `id`'s mark, `size` px across: its agent's state when it has one
+/// to show, else what happened in the background (a bell, or a dot colored
+/// by what happened). Hovering it says what it means.
+pub(super) fn tab_mark(status: Option<&AgentStatus>, activity: Option<Activity>, id: u64, size: f32, c: Colors) -> Option<AnyElement> {
+    if let Some(status) = status {
+        return Some(status_marker(status, ("tab-status", id), size, c));
+    }
+    let activity = activity?;
+    let (tip, color) = activity_look(activity, c);
+    let mark = match activity {
+        Activity::Bell => Icon::Bell.svg().size(px(size)).text_color(color).into_any_element(),
+        _ => div().size(px(size * 0.55)).rounded(px(radius::pill())).bg(color).into_any_element(),
+    };
+    Some(
+        div()
+            .id(gpui::ElementId::NamedInteger("tab-activity".into(), id))
+            .flex_none()
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(tooltip(tip))
+            .child(mark)
+            .into_any_element(),
+    )
+}
+
 /// An agent's state, `size` px across: a spinner while it works, a
 /// pulsing badge while it waits for the user, a check or a cross when it's
 /// done or failed. Its tooltip says who and what (and the agent's words).
@@ -1237,6 +1445,31 @@ mod tests {
             assert!(now.0 >= last.0 && now.1 >= last.1 && now.1 >= now.0, "only moves right");
             last = now;
         }
+    }
+
+    #[test]
+    fn reveal_moves_as_little_as_it_can() {
+        use super::reveal;
+        // The view shows 0..100 (after the fades) and is scrolled by -50.
+        assert_eq!(reveal(60.0, 90.0, 0.0, 100.0, -50.0), -50.0, "already shown");
+        assert_eq!(reveal(20.0, 40.0, 0.0, 100.0, -50.0), -20.0, "before: its start at the view's start");
+        assert_eq!(reveal(160.0, 190.0, 0.0, 100.0, -50.0), -90.0, "after: its end at the view's end");
+        assert_eq!(reveal(100.0, 300.0, 0.0, 100.0, -50.0), -100.0, "too wide: its start shows");
+    }
+
+    #[test]
+    fn overflow_says_which_way_more_tabs_are() {
+        use super::Overflow;
+        let at = |offset, max| {
+            let o = Overflow::at(offset, max);
+            (o.back, o.forward)
+        };
+        assert_eq!(at(0.0, 0.0), (false, false), "everything fits");
+        assert_eq!(at(0.0, 0.3), (false, false), "rounding isn't overflow");
+        assert_eq!(at(0.0, 200.0), (false, true), "at the start");
+        assert_eq!(at(-100.0, 200.0), (true, true), "in the middle");
+        assert_eq!(at(-200.0, 200.0), (true, false), "at the end");
+        assert_eq!(at(-199.8, 200.0), (true, false), "at the end, rounded");
     }
 
     #[test]

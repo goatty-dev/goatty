@@ -926,7 +926,7 @@ impl Workspace {
             let gone = match owner {
                 super::menu::MenuOwner::Tab(t) => self.tab_index(t).is_none(),
                 super::menu::MenuOwner::Pane(p) => self.find_pane(p).is_none(),
-                super::menu::MenuOwner::NewTabButton | super::menu::MenuOwner::Workspace => false,
+                super::menu::MenuOwner::NewTabButton | super::menu::MenuOwner::Workspace | super::menu::MenuOwner::TabList => false,
             };
             if gone {
                 self.close_menu(window, cx);

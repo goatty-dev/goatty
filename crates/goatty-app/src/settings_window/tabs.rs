@@ -45,14 +45,16 @@ impl SettingsWindow {
                  command-line flags still win.",
             );
         let tabs = section(ui, "Tabs")
-            .child(row(ui, "Switch tabs with the mouse wheel").desc("Scroll over the tabs to go to the next or previous one").control(
-                toggle(
-                    "tabs-scroll-to-switch",
-                    s.tabs.scroll_to_switch,
-                    ui,
-                    client(|s| s.tabs.scroll_to_switch = !s.tabs.scroll_to_switch),
-                ),
-            ))
+            .child(
+                row(ui, "Switch tabs with the mouse wheel")
+                    .desc("Scroll over the tabs to go to the next or previous one (Shift+scroll scrolls them)")
+                    .control(toggle(
+                        "tabs-scroll-to-switch",
+                        s.tabs.scroll_to_switch,
+                        ui,
+                        client(|s| s.tabs.scroll_to_switch = !s.tabs.scroll_to_switch),
+                    )),
+            )
             .child(row(ui, "Mark tabs that ring the bell").desc("A bell on a background tab whose program rang it").control(toggle(
                 "tabs-mark-bell",
                 s.tabs.mark_bell,

@@ -250,6 +250,21 @@ impl Workspace {
         n
     }
 
+    /// How many items the strip shows: the tabs, plus a chip per host
+    /// group (whose tabs it leaves out while folded).
+    pub(super) fn strip_len(&self, cx: &gpui::App) -> usize {
+        if !self.groups_shown(cx) {
+            return self.tabs.len();
+        }
+        self.groups(cx).iter().map(|g| 1 + if g.folded { 0 } else { g.tabs.len() }).sum()
+    }
+
+    /// Does tab `index` lead its host group in the strip (right after the
+    /// group's chip)?
+    pub(super) fn first_in_group(&self, index: usize, cx: &gpui::App) -> bool {
+        self.groups_shown(cx) && self.groups(cx).iter().any(|g| !g.folded && g.tabs.first() == Some(&index))
+    }
+
     /// Is tab `index` folded away?
     pub(super) fn hidden(&self, index: usize, cx: &gpui::App) -> bool {
         index != self.active && self.groups_shown(cx) && self.folded.contains(&self.host_key(&self.tabs[index]))

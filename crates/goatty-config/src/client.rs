@@ -676,7 +676,8 @@ pub struct TabSettings {
     /// When to mark a background tab as having new activity.
     pub mark_activity: TabActivity,
     /// Turning the mouse wheel over the tabs switches to the next or
-    /// previous tab (instead of scrolling the tabs).
+    /// previous tab (instead of scrolling the tabs). Shift+wheel and
+    /// sideways swipes scroll tabs that don't fit either way.
     pub scroll_to_switch: bool,
     /// Vertical tabs: the sidebar's width in logical pixels.
     pub sidebar_width: f32,
