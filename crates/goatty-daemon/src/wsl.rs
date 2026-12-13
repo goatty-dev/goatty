@@ -51,19 +51,27 @@ pub fn keep() -> Result<()> {
         .open(dir.join("wsl-keep.lock"))
         .context("open the keeper's lock")?;
     let first = lock.try_lock().is_ok();
+    let socket = goatty_proto::socket_path();
     drop(goatty_client::connect_or_spawn_daemon(std::env::current_exe().ok())?);
-    announce()?;
+    announce(&socket)?;
     if first {
-        hold(&goatty_proto::socket_path(), RECONNECT);
+        hold(&socket, RECONNECT);
     }
     Ok(())
 }
 
 /// Tell goatty the daemon is up. It stops reading then, so nothing may write
 /// to stdout or stderr again.
-fn announce() -> Result<()> {
+fn announce(socket: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let vsock = read_vsock_info(socket);
+    #[cfg(not(target_os = "linux"))]
+    let vsock: Option<goatty_client::wsl::VsockEndpoint> = {
+        let _ = socket;
+        None
+    };
     let mut out = std::io::stdout().lock();
-    writeln!(out, "{}", goatty_client::wsl::KEEP_READY)?;
+    writeln!(out, "{}", goatty_client::wsl::format_keep_ready(vsock.as_ref()))?;
     out.flush()?;
     drop(out);
     quiet_stdio();
@@ -227,6 +235,162 @@ fn in_wsl() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"))
 }
 
+/// Path to the daemon's private `AF_VSOCK` endpoint file, next to `socket`
+/// (inside its `0700` directory, so sandboxed `GOATTY_SOCKET` daemons stay
+/// isolated from the user's real daemon).
+#[cfg(target_os = "linux")]
+fn vsock_info_path(socket: &Path) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{}.vsock", socket.display()))
+}
+
+#[cfg(target_os = "linux")]
+fn read_vsock_info(socket: &Path) -> Option<goatty_client::wsl::VsockEndpoint> {
+    let content = std::fs::read_to_string(vsock_info_path(socket)).ok()?;
+    goatty_client::wsl::VsockEndpoint::parse_file_line(&content)
+}
+
+/// Remove the `AF_VSOCK` endpoint file on daemon shutdown.
+#[cfg(target_os = "linux")]
+pub(crate) fn remove_vsock_info(socket: &Path) {
+    let _ = std::fs::remove_file(vsock_info_path(socket));
+}
+
+/// Bind an ephemeral `AF_VSOCK` listener inside WSL2 so Windows clients can
+/// connect directly over `AF_HYPERV` without `wsl.exe` relay pipes (#574).
+///
+/// Every accepted connection must send the 48-byte `VSOCK_MAGIC` + per-daemon
+/// random token header within 2 s before the protocol `Hello` handshake starts.
+/// On non-WSL hosts, WSL 1 (`EAFNOSUPPORT`), or restricted kernels this is a
+/// silent no-op and clients transparently use the `wsl.exe` proxy path.
+#[cfg(target_os = "linux")]
+pub(crate) fn start_vsock(daemon: &Arc<crate::server::Daemon>) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::net::UnixStream;
+
+    if !in_wsl() {
+        return;
+    }
+
+    // SAFETY: `socket` with valid constants has no preconditions.
+    let raw = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if raw < 0 {
+        let err = std::io::Error::last_os_error();
+        log::debug!("wsl vsock unavailable ({err}); clients will use wsl.exe proxy");
+        return;
+    }
+    // SAFETY: `raw` is a newly created file descriptor owned by us.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+
+    // SAFETY: `sockaddr_vm` is a plain C struct; zero-init clears padding/flags.
+    let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
+    addr.svm_family = libc::AF_VSOCK as libc::sa_family_t;
+    addr.svm_cid = libc::VMADDR_CID_ANY;
+    addr.svm_port = libc::VMADDR_PORT_ANY;
+
+    // SAFETY: `fd` is a valid AF_VSOCK socket and `addr` is a valid `sockaddr_vm`.
+    if unsafe { libc::bind(fd.as_raw_fd(), (&raw const addr).cast(), std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t) } < 0 {
+        let err = std::io::Error::last_os_error();
+        log::debug!("wsl vsock bind failed ({err}); clients will use wsl.exe proxy");
+        return;
+    }
+
+    let mut len = std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t;
+    // SAFETY: `addr` is writable for `len` bytes and `fd` is a bound AF_VSOCK socket.
+    if unsafe { libc::getsockname(fd.as_raw_fd(), (&raw mut addr).cast(), &mut len) } < 0 {
+        let err = std::io::Error::last_os_error();
+        log::warn!("wsl vsock getsockname failed ({err})");
+        return;
+    }
+    let port = addr.svm_port;
+    if port == 0 || port == libc::VMADDR_PORT_ANY {
+        log::warn!("wsl vsock returned invalid ephemeral port {port}");
+        return;
+    }
+
+    // SAFETY: `fd` is a bound AF_VSOCK stream socket.
+    if unsafe { libc::listen(fd.as_raw_fd(), 64) } < 0 {
+        let err = std::io::Error::last_os_error();
+        log::warn!("wsl vsock listen failed ({err})");
+        return;
+    }
+
+    let mut token = [0u8; goatty_client::wsl::VSOCK_TOKEN_LEN];
+    if let Err(e) = getrandom::fill(&mut token) {
+        log::warn!("wsl vsock token generation failed ({e})");
+        return;
+    }
+
+    let ep = goatty_client::wsl::VsockEndpoint { port, token };
+    let info_path = vsock_info_path(&daemon.socket);
+    let tmp_path = std::path::PathBuf::from(format!("{}.tmp.{}", info_path.display(), std::process::id()));
+    let write_res = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp_path)
+        .and_then(|mut f| writeln!(f, "{}", ep.to_file_line()))
+        .and_then(|()| std::fs::rename(&tmp_path, &info_path));
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        log::warn!("couldn't publish WSL vsock info at {}: {e}", info_path.display());
+        return;
+    }
+
+    log::info!("goattyd listening on WSL AF_VSOCK port {port}");
+    let d = daemon.clone();
+    if let Err(e) = std::thread::Builder::new().name("wsl-vsock".into()).spawn(move || {
+        let _keep_fd = fd;
+        loop {
+            // SAFETY: `_keep_fd` is a listening AF_VSOCK socket; null addr pointers are valid.
+            let cfd = unsafe { libc::accept4(_keep_fd.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) };
+            if cfd < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                log::warn!("wsl vsock accept: {err}");
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            // SAFETY: `cfd` is a newly accepted socket descriptor owned by us.
+            let owned = unsafe { OwnedFd::from_raw_fd(cfd) };
+            let stream = goatty_client::LocalStream::from(UnixStream::from(owned));
+            let d = d.clone();
+            std::thread::spawn(move || {
+                if !authenticate_vsock(&stream, &token) {
+                    log::debug!("rejected unauthenticated AF_VSOCK connection");
+                    return;
+                }
+                if let Err(e) = crate::client::handle(d, stream) {
+                    log::debug!("vsock client error: {e:#}");
+                }
+            });
+        }
+    }) {
+        log::warn!("couldn't spawn wsl-vsock accept thread: {e}");
+        let _ = std::fs::remove_file(&info_path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn authenticate_vsock(stream: &goatty_client::LocalStream, expected: &[u8; goatty_client::wsl::VSOCK_TOKEN_LEN]) -> bool {
+    use goatty_client::wsl::{VSOCK_HEADER_LEN, VSOCK_MAGIC, constant_time_eq};
+    if stream.set_read_timeout(Some(Duration::from_secs(2))).is_err() {
+        return false;
+    }
+    let mut hdr = [0u8; VSOCK_HEADER_LEN];
+    let mut reader = stream;
+    if reader.read_exact(&mut hdr).is_err() {
+        return false;
+    }
+    if stream.set_read_timeout(None).is_err() {
+        return false;
+    }
+    &hdr[..VSOCK_MAGIC.len()] == VSOCK_MAGIC && constant_time_eq(&hdr[VSOCK_MAGIC.len()..], expected)
+}
+
 /// How long the daemon has had nothing to keep.
 #[derive(Default)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -303,5 +467,40 @@ mod tests {
         drop(listener);
         let _ = std::fs::remove_file(&socket);
         held.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vsock_auth_accepts_valid_header_and_rejects_bad_ones() {
+        let token = [0x5au8; goatty_client::wsl::VSOCK_TOKEN_LEN];
+        let ep = goatty_client::wsl::VsockEndpoint { port: 12345, token };
+
+        // Valid header succeeds and leaves subsequent bytes readable.
+        let (mut client, server) = goatty_client::LocalStream::pair().unwrap();
+        client.write_all(&ep.auth_header()).unwrap();
+        client.write_all(b"hi").unwrap();
+        assert!(authenticate_vsock(&server, &token));
+        let mut tail = [0u8; 2];
+        (&server).read_exact(&mut tail).unwrap();
+        assert_eq!(&tail, b"hi");
+
+        // Wrong token is rejected.
+        let (mut client, server) = goatty_client::LocalStream::pair().unwrap();
+        let bad = goatty_client::wsl::VsockEndpoint { port: 12345, token: [0x5bu8; goatty_client::wsl::VSOCK_TOKEN_LEN] };
+        client.write_all(&bad.auth_header()).unwrap();
+        assert!(!authenticate_vsock(&server, &token));
+
+        // Wrong magic is rejected.
+        let (mut client, server) = goatty_client::LocalStream::pair().unwrap();
+        let mut hdr = ep.auth_header();
+        hdr[0] = b'X';
+        client.write_all(&hdr).unwrap();
+        assert!(!authenticate_vsock(&server, &token));
+
+        // Truncated/EOF stream is rejected.
+        let (mut client, server) = goatty_client::LocalStream::pair().unwrap();
+        client.write_all(b"short").unwrap();
+        drop(client);
+        assert!(!authenticate_vsock(&server, &token));
     }
 }

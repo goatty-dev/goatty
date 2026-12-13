@@ -37,6 +37,7 @@ libc = "0.2"
 getrandom = "0.4"
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",

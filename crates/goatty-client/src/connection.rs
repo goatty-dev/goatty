@@ -241,7 +241,15 @@ impl Shared {
                 Ok(Some(ok)) => return Ok(ok),
                 Ok(None) => {}
                 Err(e) if e.downcast_ref::<remote::RetryAsWindows>().is_some() => log::info!("{e}"),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if let Endpoint::Wsl(t) = &self.endpoint
+                        && t.wsl_vsock.lock().take().is_some()
+                    {
+                        log::debug!("WSL handshake failed with cached AF_VSOCK endpoint ({e:#}); retrying");
+                        continue;
+                    }
+                    return Err(e);
+                }
             }
         }
         bail!("goattyd via {} keeps rejecting the handshake", self.endpoint.label())
@@ -278,8 +286,8 @@ impl Shared {
                 self.last_rx_us.store(self.now_us(), Ordering::Relaxed);
                 self.connected.store(true, Ordering::Release);
                 // Snapshots and history are mostly repetitive text: worth
-                // compressing on a remote link, not on the local socket.
-                if g.version >= HISTORY_SINCE && !self.endpoint.is_local() {
+                // compressing on a remote link, not on the local socket or a local WSL VM.
+                if g.version >= HISTORY_SINCE && !matches!(self.endpoint, Endpoint::Local | Endpoint::Wsl(_)) {
                     self.send(&ClientMsg::Compress { zstd: true });
                 }
                 if self.endpoint.remote_target().is_some() {
