@@ -300,6 +300,12 @@ pub const INDEX: &[Entry] = &[
         super::everywhere::LABEL,
         "every terminal everywhere vscode ide editor tmux ssh zshenv profile hook other terminals",
     ),
+    e(
+        Page::Plugins,
+        "Installed",
+        super::agent_skill::LABEL,
+        "agent skill claude code codex cursor copilot gemini opencode ai assistant create plugin script alias snippet write tools sync SKILL.md",
+    ),
     e(Page::Expansions, "", "Expand as you type", "expansion abbreviation abbr space rewrite shortcut phrase").keys(&["shell.expansions"]),
     e(Page::Expansions, "My expansions", "My expansions", "expansion abbreviation abbr shortcut gc git cursor").keys(&["expansions"]),
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),

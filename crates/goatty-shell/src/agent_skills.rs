@@ -288,6 +288,37 @@ pub fn remove_target(ctx: &Ctx<'_>, target: Target) -> Result<bool> {
     remove_in(&target.skills_dir(ctx))
 }
 
+/// What the settings window asks of a host (`setup::Request::AgentSkills`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Status,
+    Install,
+    Remove,
+}
+
+/// Where the skill is installed on a host, after an [`Action`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HostStatus {
+    pub entries: Vec<Entry>,
+}
+
+/// Do `action` for `target` (needed for install and remove), then report every
+/// target. Never replaces a `goatty/SKILL.md` goatty didn't write.
+pub fn apply(ctx: &Ctx<'_>, action: Action, target: Option<Target>) -> Result<HostStatus> {
+    match (action, target) {
+        (Action::Status, _) => {}
+        (Action::Install, Some(t)) => {
+            install_target(ctx, t, false)?;
+        }
+        (Action::Remove, Some(t)) => {
+            remove_target(ctx, t)?;
+        }
+        (Action::Install | Action::Remove, None) => bail!("name the coding agent"),
+    }
+    Ok(HostStatus { entries: status(ctx) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +402,19 @@ mod tests {
         assert_eq!(Target::from_id("antigravity"), Some(Target::Antigravity));
         assert_eq!(Target::from_id("shared"), Some(Target::Agents));
         assert_eq!(Target::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn apply_installs_and_removes_one_target_and_reports_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = ctx(tmp.path());
+        let on = |st: &HostStatus, t: Target| st.entries.iter().find(|e| e.target == t).unwrap().state;
+        let st = apply(&c, Action::Install, Some(Target::Agents)).unwrap();
+        assert_eq!(on(&st, Target::Agents), State::On);
+        assert_eq!(on(&st, Target::Claude), State::Off);
+        assert!(apply(&c, Action::Install, None).is_err());
+        let st = apply(&c, Action::Remove, Some(Target::Agents)).unwrap();
+        assert_eq!(on(&st, Target::Agents), State::Off);
+        assert_eq!(apply(&c, Action::Status, None).unwrap(), st);
     }
 }

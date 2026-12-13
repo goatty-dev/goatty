@@ -14,6 +14,7 @@
 
 mod about;
 mod agent_hooks;
+mod agent_skill;
 mod aliases;
 mod appearance;
 mod backup;
@@ -783,6 +784,7 @@ pub struct SettingsWindow {
     dotfiles: environment::ImportState,
     everywhere: everywhere::EverywhereState,
     agent_hooks: agent_hooks::HooksState,
+    agent_skill: agent_skill::SkillState,
     aliases: aliases::AliasesPage,
     snippets: snippets::SnippetsPage,
     expansions: expansions::ExpansionsPage,
@@ -1014,6 +1016,7 @@ impl SettingsWindow {
             dotfiles: environment::ImportState::new(cx),
             everywhere: everywhere::EverywhereState::new(cx),
             agent_hooks: agent_hooks::HooksState::default(),
+            agent_skill: agent_skill::SkillState::new(cx),
             aliases: aliases::AliasesPage::new(cx),
             snippets: snippets::SnippetsPage::new(cx),
             expansions: expansions::ExpansionsPage::new(cx),
@@ -1109,6 +1112,7 @@ impl SettingsWindow {
         self.dotfiles.reset();
         self.everywhere.reset();
         self.agent_hooks.reset();
+        self.agent_skill.reset();
         self.editors = shell::EditorsState::default();
         self.load_host(cx);
         self.load_plugins(false, cx);
@@ -1125,6 +1129,7 @@ impl SettingsWindow {
                 self.load_import(false, cx);
             }
             Page::Tabs => self.load_agent_hooks(cx),
+            Page::Plugins => self.load_agent_skill(cx),
             _ => {}
         }
         cx.notify();
@@ -1141,6 +1146,7 @@ impl SettingsWindow {
             self.prompt.sub = prompt::Sub::Main;
             self.prompt.dialog = None;
             self.everywhere.dialog = false;
+            self.agent_skill.dialog = false;
             self.close_path_edit_modal(cx);
         }
         // Also on Appearance itself: its sidebar item and search hits lead to the page.
@@ -1150,7 +1156,10 @@ impl SettingsWindow {
         self.drawer = false;
         self.recording = None;
         match page {
-            Page::Plugins => self.load_plugins(false, cx),
+            Page::Plugins => {
+                self.load_plugins(false, cx);
+                self.load_agent_skill(cx);
+            }
             Page::Aliases => {
                 self.load_plugins(false, cx);
                 // For the aliases the user's own shell defines.
@@ -1303,6 +1312,8 @@ impl SettingsWindow {
             Some(self.shortcuts.modal_focus.clone())
         } else if self.everywhere_modal_open() {
             Some(self.everywhere.modal_focus.clone())
+        } else if self.agent_skill_modal_open() {
+            Some(self.agent_skill.modal_focus.clone())
         } else if self.path_modal_open() {
             Some(self.path.modal_focus.clone())
         } else if self.drawer && f32::from(window.viewport_size().width) < chrome::RAIL_BELOW {
@@ -1343,6 +1354,7 @@ impl SettingsWindow {
             || self.prompt_modal_open()
             || self.shortcuts_modal_open()
             || self.everywhere_modal_open()
+            || self.agent_skill_modal_open()
             || self.path_modal_open()
     }
 

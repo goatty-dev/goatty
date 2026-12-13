@@ -94,6 +94,13 @@ pub enum Request {
     /// The well-known editors `shell.editor` offers and which are
     /// installed here (#479). Reply: `Editors`.
     Editors,
+    /// Where goatty's coding-agent skill is installed (`status`), or
+    /// `install`/`remove` it for `target`. Reply: `AgentSkills`.
+    AgentSkills {
+        action: crate::agent_skills::Action,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<crate::agent_skills::Target>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +117,7 @@ pub enum Reply {
     Everywhere(Box<crate::everywhere::Status>),
     AgentHooks(Box<crate::agent_hooks::Status>),
     Editors { list: Vec<crate::editors::Editor> },
+    AgentSkills(Box<crate::agent_skills::HostStatus>),
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -344,6 +352,7 @@ impl HostService {
                 Ok(Reply::Done)
             }
             Request::AgentHooks { action, agent } => Ok(Reply::AgentHooks(Box::new(self.agent_hooks(action, agent)?))),
+            Request::AgentSkills { action, target } => Ok(Reply::AgentSkills(Box::new(self.agent_skills(action, target)?))),
             Request::Editors => Ok(Reply::Editors { list: crate::editors::detect(dirs_of(self)?, &self.settings().value) }),
         }
     }
@@ -396,6 +405,17 @@ impl HostService {
             windows: cfg!(windows),
         };
         crate::agent_hooks::apply(&ctx, action, agent)
+    }
+
+    /// Where goatty's coding-agent skill is installed on this host, after `action`.
+    pub fn agent_skills(
+        &self,
+        action: crate::agent_skills::Action,
+        target: Option<crate::agent_skills::Target>,
+    ) -> Result<crate::agent_skills::HostStatus> {
+        let home = Dirs::home_dir().context("no home directory on this host")?;
+        let ctx = crate::agent_skills::Ctx { home: &home, var: &|k| std::env::var(k).ok() };
+        crate::agent_skills::apply(&ctx, action, target)
     }
 
     /// What goatty imports from the user's shell; `refresh` runs it first.

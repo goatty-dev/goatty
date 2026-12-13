@@ -299,6 +299,19 @@ impl HostLink {
         }
     }
 
+    /// Where goatty's coding-agent skill is installed on the host, after
+    /// `action` (`install` and `remove` write the agent's skills folder there).
+    pub fn agent_skills(
+        &self,
+        action: goatty_shell::agent_skills::Action,
+        target: Option<goatty_shell::agent_skills::Target>,
+    ) -> Result<goatty_shell::agent_skills::HostStatus> {
+        match self.shell(setup::Request::AgentSkills { action, target })? {
+            setup::Reply::AgentSkills(s) => Ok(*s),
+            other => bail!("unexpected reply from the host: {other:?}"),
+        }
+    }
+
     /// A tailnet operation on the host (its availability, pairing, paired
     /// devices). Runs `tailscale` there: off the UI thread.
     pub fn net(&self, req: &goatty_net::api::Request) -> Result<goatty_net::api::NetStatus> {
