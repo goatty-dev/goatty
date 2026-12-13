@@ -5,10 +5,12 @@
 //!   prompt (`OSC 7337;git=`), the commit when detached.
 //! - **Path**: the working directory, from `~` when it's under this
 //!   computer's home (a remote host's home isn't known). When the title is
-//!   already the directory's name, the line shows the folder it's in
-//!   instead, so the name isn't said twice: `goatty` over `~/coding/rust`.
-//!   The home folder itself, `~` in the title, shows its full path.
-//!   Paths are cut at their start when they don't fit: the end matters.
+//!   already the directory's name (an idle shell), a branch says enough
+//!   (`goatty` over `main`), so the path is left out; outside a repository
+//!   the line shows the whole path (`goatty` over `~/coding/rust/goatty`),
+//!   never only the folder it's in. The home folder itself, `~` in the
+//!   title, shows its full path. Paths are cut at their start when they
+//!   don't fit: the end matters.
 //! - **Host**: the remote host, unless a host group's header above says it.
 //! - **Note**: when there's none of the above, something still true: the
 //!   program (`zsh`), else that it's a terminal.
@@ -63,20 +65,24 @@ pub(super) struct Facts<'a> {
 
 /// The second line for `f`: never empty.
 pub(super) fn detail(f: Facts<'_>) -> Detail {
+    let branch = f.branch.filter(|b| !b.is_empty());
     let path = f.cwd.and_then(|cwd| {
         if !f.title_is_dir {
             return Some(show_dir(cwd, f.home));
+        }
+        // The title names the folder and the branch the repository.
+        if branch.is_some() {
+            return None;
         }
         // (A remote home is `~` in the title too: same user name.)
         if Some(cwd) == f.home || f.title == "~" {
             return Some(slashes(cwd));
         }
-        let parent = cwd.parent()?;
-        // `C:\` and `/` are their own parents' names already.
-        (cwd.file_name().is_some()).then(|| show_dir(parent, f.home))
+        // `C:\` and `/` would only repeat the title.
+        Some(show_dir(cwd, f.home)).filter(|p| *p != slashes(Path::new(f.title)))
     });
     let mut d = Detail {
-        branch: f.branch.filter(|b| !b.is_empty()).map(|b| b.to_string().into()),
+        branch: branch.map(|b| b.to_string().into()),
         path: path.filter(|p| !p.is_empty()).map(Into::into),
         host: f.host.filter(|h| !h.is_empty()).map(|h| h.to_string().into()),
         note: None,
@@ -116,18 +122,22 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_shell_names_the_folder_its_directory_is_in() {
+    fn an_idle_shell_shows_its_branch_else_its_whole_directory() {
         let cwd = Path::new("/home/me/coding/rust/goatty");
         let f = Facts { title: "goatty", title_is_dir: true, cwd: Some(cwd), home: home(), program: Some("zsh"), ..Facts::default() };
-        assert_eq!(line(f), "~/coding/rust");
-        assert_eq!(line(Facts { branch: Some("main"), ..f }), "main · ~/coding/rust");
+        assert_eq!(line(f), "~/coding/rust/goatty");
+        assert_eq!(line(Facts { branch: Some("main"), ..f }), "main");
         // Right under home.
-        assert_eq!(line(Facts { cwd: Some(Path::new("/home/me/goatty")), ..f }), "~");
+        assert_eq!(line(Facts { cwd: Some(Path::new("/home/me/goatty")), ..f }), "~/goatty");
         // Home itself: `~` is the title, the line says which.
         assert_eq!(line(Facts { title: "~", cwd: home(), ..f }), "/home/me");
         assert_eq!(line(Facts { title: "~", cwd: home(), home: None, ..f }), "/home/me");
+        assert_eq!(line(Facts { title: "~", cwd: home(), branch: Some("main"), ..f }), "main");
         // Outside home.
-        assert_eq!(line(Facts { title: "nginx", cwd: Some(Path::new("/etc/nginx")), ..f }), "/etc");
+        assert_eq!(line(Facts { title: "nginx", cwd: Some(Path::new("/etc/nginx")), ..f }), "/etc/nginx");
+        // A remote host still names it.
+        let remote = Facts { home: None, host: Some("box"), branch: Some("main"), ..f };
+        assert_eq!(line(remote), "main · box");
     }
 
     #[test]
@@ -158,7 +168,7 @@ mod tests {
         let home = Some(Path::new(r"C:\Users\me"));
         let f = Facts { title: "goatty", title_is_dir: true, cwd: Some(Path::new(r"C:\Users\me\code\goatty")), home, ..Facts::default() };
         if cfg!(windows) {
-            assert_eq!(line(f), "~/code");
+            assert_eq!(line(f), "~/code/goatty");
         }
         assert_eq!(line(Facts { title: "C:\\", cwd: Some(Path::new(r"C:\")), home: None, ..f }), "Terminal");
     }
