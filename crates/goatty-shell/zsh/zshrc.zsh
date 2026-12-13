@@ -55,30 +55,48 @@ _goatty_version_ge() {
   return 0
 }
 
-# Post-processing for _goatty_cached_init: `CMD --version` output becomes
-# code that sets REPLY to the first dotted version in it.
-_goatty_version_post() {
-  builtin emulate -L zsh
-  REPLY=
-  [[ $2 =~ '(^|[^0-9A-Za-z]|v)([0-9]+(\.[0-9]+)+)' ]] || return 0
-  REPLY="REPLY=${(q)match[2]}"
-}
-
 # _goatty_version CMD: REPLY is the version of the first CMD on PATH (empty
-# when it prints none). Asked once per binary for --version, cached like the
-# init scripts.
+# when it prints none). No process on the normal path: the versions seen
+# before are in $_goatty_cache/versions (binary<TAB>inode:size:mtime:version, read
+# once per shell), and only a new or changed binary is asked for --version.
+# The file is only ever read as data, never sourced.
+typeset -gA _goatty_versions
+typeset -gi _goatty_versions_read=0
 _goatty_version() {
   builtin emulate -L zsh
-  local rc=0 file
-  _goatty_cached_init -p _goatty_version_post "version-$1" "" "$1" --version || rc=$?
-  file=$REPLY
   REPLY=
-  if (( rc == 0 )); then
-    builtin source -- "$file" 2>/dev/null
-  elif (( rc == 2 )); then
-    builtin eval "$_goatty_init_code"
-    builtin unset _goatty_init_code
+  local bin=${commands[$1]-}
+  [[ -n $bin ]] || return 0
+  local real=${bin:A} file=$_goatty_cache/versions stamp= line
+  local -A st
+  if (( $+builtins[zstat] )) && builtin zstat -F '%s.%N' -H st -- "$real" 2>/dev/null; then
+    stamp="${st[inode]}:${st[size]}:${st[mtime]}"
+    if (( ! _goatty_versions_read )); then
+      _goatty_versions_read=1
+      if builtin zstat -L -H st -- "$file" 2>/dev/null && (( st[uid] == EUID && (st[mode] & 8#0022) == 0 )); then
+        for line in "${(@f)$(<$file)}"; do
+          [[ $line == *$'\t'* ]] && _goatty_versions[${line%%$'\t'*}]=${line#*$'\t'}
+        done
+      fi
+    fi
+    line=${_goatty_versions[$real]-}
+    if [[ $line == "$stamp":* ]]; then
+      REPLY=${line#"$stamp":}
+      return 0
+    fi
   fi
+  [[ $($real --version 2>/dev/null </dev/null) =~ '(^|[^0-9A-Za-z]|v)([0-9]+(\.[0-9]+)+)' ]] && REPLY=$match[2]
+  [[ -n $stamp && $real != *[$'\t\n']* ]] || return 0
+  _goatty_versions[$real]="$stamp:$REPLY"
+  # Rewrite the whole file: a shell starting meanwhile reads the old one.
+  [[ -d $_goatty_cache ]] || command mkdir -p -m 0700 -- "$_goatty_cache" 2>/dev/null
+  local tmp=$file.$$ k
+  {
+    for k in ${(k)_goatty_versions}; do
+      builtin print -r -- "$k"$'\t'"$_goatty_versions[$k]"
+    done
+  } >| $tmp 2>/dev/null && command mv -f -- "$tmp" "$file" 2>/dev/null || command rm -f -- "$tmp" 2>/dev/null
+  return 0
 }
 
 # _goatty_min_version CMD MIN: a plugin needs CMD at version MIN or newer

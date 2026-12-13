@@ -1033,7 +1033,7 @@ fn builtin_plugins_load_in_their_slots() {
 fn a_too_old_system_fzf_gives_way_to_goattys_copy() {
     let Some(zsh) = zsh() else { return };
     let sb = Sandbox::new(zsh);
-    exe(&sb.home.join("sysbin/fzf"), "#!/bin/sh\n[ \"$1\" = --version ] && echo '0.44.1 (debian)'\n");
+    exe(&sb.home.join("sysbin/fzf"), "#!/bin/sh\necho \"$*\" >> \"$HOME/fzf-calls\"\n[ \"$1\" = --version ] && echo '0.44.1 (debian)'\n");
     let mut settings = no_highlighting();
     settings.edit_plugin("fzf-tab", |p| p.enabled = false);
     let launch = sb.launch_with(settings, None);
@@ -1043,6 +1043,11 @@ fn a_too_old_system_fzf_gives_way_to_goattys_copy() {
     let text = stdout(&out);
     assert!(String::from_utf8_lossy(&out.stderr).trim().is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("old=[0.44.1]") && text.contains("\nfzf\tmissing"), "{text}");
+    // The next shell knows the version without starting fzf.
+    let text = stdout(&sb.run(&launch, probe));
+    assert!(text.contains("old=[0.44.1]"), "{text}");
+    let calls = std::fs::read_to_string(sb.home.join("fzf-calls")).unwrap();
+    assert_eq!(calls, "--version\n", "asked once, then read from the versions file");
 
     let own = sb.dirs.tools_dir().join("fzf/0.74.5");
     std::fs::create_dir_all(&own).unwrap();
