@@ -1,19 +1,20 @@
 ---
 /**
- * A small goatty window showing a plugin in use: the examples from its
- * showcase.toml (prompt and command or keys, the `# does` comment, then
- * what the terminal prints back), and its command palette entries or
- * snippets the way goatty lists them. Everything comes from the registry,
- * so it never goes stale. A plugin without a showcase shows its aliases or
- * programs instead.
+ * A small goatty window showing a plugin's shell commands in use: the typed
+ * examples from its showcase.toml (prompt and command, the `# does`
+ * comment, then what the terminal prints back). Everything comes from the
+ * registry, so it never goes stale. A plugin without a showcase shows its
+ * aliases or programs instead.
+ *
+ * Only shell commands: palette entries, snippets and shortcuts show as
+ * badges (PluginFeatures), and a plugin with no shell command to show
+ * renders nothing here.
  */
 import Icon from "@/components/Icon.astro";
 import {
   type Example,
   escapeHtml,
   examplesOf,
-  keyParts,
-  macKeys,
   type Plugin,
 } from "@/lib/registry";
 import { outputHtml } from "@/lib/showcase";
@@ -27,94 +28,42 @@ interface Props {
 const { plugin, compact = false } = Astro.props;
 const examples = examplesOf(plugin, compact ? 2 : undefined);
 
-const kbdHtml = (combo: string) =>
-  keyParts(combo)
-    .map((key) => `<kbd>${escapeHtml(key)}</kbd>`)
-    .join("");
-
-// Built as strings so the spacing between colored tokens is exact.
+// Built as a string so the spacing between colored tokens is exact.
 function inputHtml(example: Example): string {
-  if (!example.type) return kbdHtml(example.keys ?? "");
-  const [command, ...rest] = example.type.split(" ");
+  const [command, ...rest] = (example.type ?? "").split(" ");
   const tone = example.fails ? "t-err" : "t-ok";
   const args = rest.length ? ` ${escapeHtml(rest.join(" "))}` : "";
   return `<span class="t-caret">❯</span> <span class="${tone}">${escapeHtml(command)}</span>${args}`;
 }
-
-// One picker at most: palette commands win over snippets, as they run on Enter.
-const picker = plugin.paletteCommands.length
-  ? {
-      keys: "Ctrl+Shift+P",
-      title: "Command palette",
-      items: plugin.paletteCommands,
-    }
-  : plugin.snippets.length
-    ? {
-        keys: "Ctrl+Shift+S",
-        title: "Snippets",
-        items: plugin.snippets,
-      }
-    : null;
-const pickerItems = picker?.items.slice(0, compact ? 3 : 4) ?? [];
-const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
 ---
 
-<figure class:list={["pt", { "is-compact": compact }]}>
-  <figcaption class="sr-only">
-    What you type with the {plugin.name} plugin in goatty.
-  </figcaption>
-  <div class="pt-bar" aria-hidden="true">
-    <span class="pt-tab">
-      <Icon name="terminal" size={14} />
-      {plugin.id}
-    </span>
-  </div>
+{examples.length > 0 && (
+  <figure class:list={["pt", { "is-compact": compact }]}>
+    <figcaption class="sr-only">
+      Shell commands from the {plugin.name} plugin in goatty.
+    </figcaption>
+    <div class="pt-bar" aria-hidden="true">
+      <span class="pt-tab">
+        <Icon name="terminal" size={14} />
+        {plugin.id}
+      </span>
+    </div>
 
-  <div class="pt-body">
-    {examples.length > 0 && (
-      <div class="pt-lines">
-        {examples.map((example) => (
-          <div class="pt-example">
-            <div class="pt-line">
-              <span
-                class="pt-in"
-                set:html={inputHtml(example)}
-                data-mac-keys={example.keys && macKeys(example.keys)}
-              />
-              {example.does && <span class="pt-note"># {example.does}</span>}
-            </div>
-            {example.output.length > 0 && (
-              <pre
-                class="pt-out"
-                tabindex="0"
-                set:html={outputHtml(example.output)}
-              />
-            )}
+    <div class="pt-body" tabindex="0">
+      {examples.map((example) => (
+        <div class="pt-example">
+          <div class="pt-line">
+            <span class="pt-in" set:html={inputHtml(example)} />
+            {example.does && <span class="pt-note"># {example.does}</span>}
           </div>
-        ))}
-      </div>
-    )}
-
-    {picker && (
-      <div class="pt-picker">
-        <div class="pt-picker-head">
-          <span
-            class="pt-picker-keys"
-            data-mac-keys={macKeys(picker.keys)}
-            set:html={kbdHtml(picker.keys)}
-          />
-          <span class="pt-picker-title">{picker.title}</span>
+          {example.output.length > 0 && (
+            <pre class="pt-out" set:html={outputHtml(example.output)} />
+          )}
         </div>
-        <ul class="pt-picker-list">
-          {pickerItems.map((item, i) => (
-            <li class:list={{ "is-active": i === 0 }}>{item}</li>
-          ))}
-          {pickerMore > 0 && <li class="pt-more">and {pickerMore} more</li>}
-        </ul>
-      </div>
-    )}
-  </div>
-</figure>
+      ))}
+    </div>
+  </figure>
+)}
 
 <style>
 .pt {
@@ -157,23 +106,21 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
 .pt-body {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 14px;
   padding: 22px 24px 26px;
   font-family: var(--font-term);
   font-size: 0.875rem;
   line-height: 1.75;
   color: var(--ink-secondary);
+  /* Real output is up to 80 columns wide: the whole body scrolls as one,
+     rather than each output on its own */
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
-.pt-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-}
-
-.pt-example {
-  min-width: 0;
+.pt-body:focus-visible {
+  outline-offset: -2px;
 }
 
 /* The prompt, then the comment beside it, wrapping below when long */
@@ -190,86 +137,39 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
   color: var(--ink-primary);
 }
 
-.pt-in :global(kbd + kbd) {
-  margin-left: 4px;
-}
-
 .pt-note {
   color: var(--term-ghost);
 }
 
-/* Real output is up to 80 columns wide: it scrolls rather than wraps */
+/* Output keeps its columns; wide output widens the scrolling body */
 .pt-out {
+  width: max-content;
+  min-width: 100%;
   margin: 2px 0 0;
   font: inherit;
-  /* The font's own height, so box drawing (trees, tables) joins up */
+  /* The font's own height (ascent + descent), so rows touch like cells */
   line-height: 1.32;
   white-space: pre;
   color: var(--ink-primary);
-  overflow-x: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
 }
 
-.pt-out:focus-visible {
-  outline-offset: 2px;
-}
-
-/* A picker the way goatty draws one: the shortcut, then the list */
-.pt-picker {
-  border: 1px solid var(--border-hairline);
-  border-radius: 10px;
-  background-color: var(--bg-surface);
-  font-family: var(--font-sans);
-  overflow: hidden;
-}
-
-.pt-picker-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.pt-picker-keys {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.pt-picker-title {
-  font-size: 0.8125rem;
-  color: var(--ink-muted);
-}
-
-.pt-picker-list {
-  list-style: none;
-  padding: 6px;
-  margin: 0;
-}
-
-.pt-picker-list li {
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 0.875rem;
-  line-height: 1.4;
-  color: var(--ink-secondary);
-}
-
-.pt-picker-list li.is-active {
-  background-color: rgba(255, 90, 0, 0.12);
-  color: var(--ink-primary);
-  box-shadow: inset 2px 0 0 var(--accent-orange);
-}
-
-.pt-picker-list .pt-more {
-  color: var(--ink-muted);
-  font-size: 0.8125rem;
+/*
+ * Box drawing (trees, tables, frames): JetBrains Mono draws these past
+ * their 600 by 1320 cell so they join up: 20 units on each side, but 100
+ * above and below (-400…1120), meant for a taller line than a terminal's.
+ * At this line height rows then overlap by 0.2em, and the anti-aliased
+ * edges add up into brighter, thicker joints. Squeezed to overshoot by 20
+ * above and below too (1360 / 1520), they join without the overlap. Not
+ * to an exact fit: rows land on fractional pixels and would show seams.
+ * The glyphs' center is the cell's, so the default origin is right.
+ */
+.pt-out :global(.ansi-box) {
+  display: inline-block;
+  transform: scaleY(0.8947);
 }
 
 .is-compact .pt-body {
   padding: 18px 20px 22px;
-  gap: 18px;
   font-size: 0.8125rem;
 }
 
@@ -277,9 +177,3 @@ const pickerMore = (picker?.items.length ?? 0) - pickerItems.length;
   font-size: 0.75rem;
 }
 </style>
-
-<script>
-import { showMacKeys } from "@/scripts/platform";
-
-showMacKeys();
-</script>

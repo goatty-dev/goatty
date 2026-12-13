@@ -336,18 +336,17 @@ export async function getPlugins(): Promise<Plugin[]> {
   return (await getRegistry()).plugins;
 }
 
-export interface Trigger {
-  text: string;
-  /** "keys" renders as a key combination, "cmd" as something you type. */
-  kind: "cmd" | "keys";
-}
+/** Typed examples only: the preview shows shell commands, never keys. */
+const typed = (examples: Example[]) => examples.filter((e) => e.type);
 
 /**
- * What a terminal sample shows: the showcase's examples, or for a plugin
- * without one, its aliases (with their descriptions) or else its programs.
+ * What a terminal preview shows: the showcase's shell commands, or for a
+ * plugin without a showcase, its aliases (with their descriptions) or else
+ * its programs. Empty when the plugin offers no shell command to show, like
+ * one that only adds palette entries, snippets or a shortcut.
  */
 export function examplesOf(plugin: Plugin, limit = MAX_EXAMPLES): Example[] {
-  if (plugin.examples.length) return plugin.examples.slice(0, limit);
+  if (plugin.examples.length) return typed(plugin.examples).slice(0, limit);
   if (plugin.aliases.length) {
     return plugin.aliases.slice(0, limit).map((a) => ({
       type: a.name,
@@ -362,37 +361,58 @@ export function examplesOf(plugin: Plugin, limit = MAX_EXAMPLES): Example[] {
 }
 
 /**
- * What a gallery row shows on the right: each example's first word typed,
- * or its keys. Without a showcase: aliases, else programs, else the palette
- * or snippet shortcut.
+ * The commands a gallery row shows on the right: each shell example's first
+ * word. Without a showcase: aliases, else programs. Never keys: what a
+ * plugin offers beyond the shell shows as badges (`features`).
  */
-export function triggers(plugin: Plugin): Trigger[] {
-  if (plugin.examples.length) {
-    const seen = new Set<string>();
-    return plugin.examples.flatMap((e): Trigger[] => {
-      const trigger: Trigger = e.type
-        ? { text: e.type.split(/\s+/)[0], kind: "cmd" }
-        : { text: e.keys ?? "", kind: "keys" };
-      if (!trigger.text || seen.has(trigger.text)) return [];
-      seen.add(trigger.text);
-      return [trigger];
-    });
-  }
-  const names = plugin.aliases.length
-    ? plugin.aliases.map((a) => a.name)
-    : plugin.bins;
-  if (names.length) return [...new Set(names)].slice(0, 3).map(cmd);
-  if (plugin.paletteCommands.length) return [keys("Ctrl+Shift+P")];
-  if (plugin.snippets.length) return [keys("Ctrl+Shift+S")];
-  return [];
+export function triggers(plugin: Plugin): string[] {
+  const names = plugin.examples.length
+    ? typed(plugin.examples).map((e) => e.type?.split(/\s+/)[0] ?? "")
+    : plugin.aliases.length
+      ? plugin.aliases.map((a) => a.name)
+      : plugin.bins;
+  return [...new Set(names.filter(Boolean))].slice(0, 3);
 }
 
-function cmd(text: string): Trigger {
-  return { text, kind: "cmd" };
+/** A key a plugin's showcase presses, e.g. Atuin's Ctrl+R. */
+export interface Shortcut {
+  keys: string;
+  does?: string;
 }
 
-function keys(text: string): Trigger {
-  return { text, kind: "keys" };
+/**
+ * Keys the plugin's showcase presses in the shell, like Atuin's Ctrl+R.
+ * goatty's own shortcuts (the palette, snippets) are left out: those show
+ * as the "Command palette" and "Snippets" badges.
+ */
+export function shortcutsOf(plugin: Plugin): Shortcut[] {
+  const seen = new Set<string>();
+  return plugin.examples.flatMap((e): Shortcut[] => {
+    if (!e.keys || GOATTY_SHORTCUTS.has(e.keys) || seen.has(e.keys)) return [];
+    seen.add(e.keys);
+    return [{ keys: e.keys, does: e.does }];
+  });
+}
+
+export type FeatureId = "aliases" | "shortcuts" | "palette" | "snippets";
+
+export interface Feature {
+  id: FeatureId;
+  label: string;
+}
+
+/** What a plugin adds besides its programs, as the gallery's badges. */
+export function features(plugin: Plugin): Feature[] {
+  const all: [boolean, Feature][] = [
+    [plugin.aliases.length > 0, { id: "aliases", label: "Aliases" }],
+    [shortcutsOf(plugin).length > 0, { id: "shortcuts", label: "Shortcuts" }],
+    [
+      plugin.paletteCommands.length > 0,
+      { id: "palette", label: "Command palette" },
+    ],
+    [plugin.snippets.length > 0, { id: "snippets", label: "Snippets" }],
+  ];
+  return all.filter(([has]) => has).map(([, feature]) => feature);
 }
 
 /**

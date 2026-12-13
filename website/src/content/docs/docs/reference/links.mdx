@@ -49,7 +49,7 @@ goatty open "goatty://settings/shell?setting=restore.agents"
 goatty "goatty://plugins/eza"        # shorthand
 ```
 
-**Linux** packages/installers and **macOS** (`goatty.app`) register the `goatty://` URL scheme automatically so browser clicks work out of the box. On Windows, scheme registration isn't in the installer yet — use `goatty open` from PowerShell.
+**Linux** packages/installers, **macOS** (`goatty.app`) and the **Windows** installer (the `.msi`, also what the PowerShell one-liner installs) register the `goatty://` URL scheme automatically, so browser clicks work out of the box. Only the portable Windows `.zip` registers nothing: with it, use `goatty open`.
 
 <Aside type="note">
   Your browser may ask for confirmation before opening goatty. That's standard for custom desktop app links.
