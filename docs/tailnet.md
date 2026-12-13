@@ -14,7 +14,7 @@ On the headless server (no GUI required):
 goattyd net pair
 ```
 
-`goattyd net pair` starts `goattyd` if needed, adds the `tailscale serve` TCP route if it isn't enabled yet (or prints the exact `sudo tailscale set --operator=$USER` command once), opens a 5-minute pairing window, and prints a single-use `goatty-pair:…` pairing code (carrying the host's MagicDNS/IP, exact port, pinned public key, and a 128-bit single-use secret). The code sits alone on its line, and in a terminal it's also sent to your clipboard with OSC 52 (it works over SSH; goatty's "When a program copies" setting applies). While it waits, `c` + Enter copies it again.
+`goattyd net pair` starts `goattyd` if needed, adds the `tailscale serve` TCP route if it isn't enabled yet (or, when Tailscale wants root for that, prints the exact `sudo tailscale serve …` command to run once), opens a 5-minute pairing window, and prints a single-use `goatty-pair:…` pairing code (carrying the host's MagicDNS/IP, exact port, pinned public key, and a 128-bit single-use secret). The code sits alone on its line, and in a terminal it's also sent to your clipboard with OSC 52 (it works over SSH; goatty's "When a program copies" setting applies). While it waits, `c` + Enter copies it again.
 
 On your laptop/desktop:
 - Paste the `goatty-pair:…` code into **Settings → Network → Add a computer**, or **Ctrl+Shift+P → Tailnet: Pair with a host or code…**, or
@@ -63,7 +63,7 @@ It is per node and shared with whatever else the user publishes.
 - A route is goatty's if it forwards to goatty's gateway (its socket, or on Windows its loopback port). A port serving anything else is left alone. The settings page says so, and the port can be changed there. Discovery probes the default port (7422), while pairing by one-time code (`goatty-pair:…`), direct address (`host:port`), or SSH (`--ssh`) carries the host's actual port automatically.
 - Changing the port adds the new route first, then removes the old one. If the new port is taken, nothing changes.
 - On start, goattyd serves again if the host was available (the route still points at the same socket path). Otherwise it removes a leftover route of its own. A route that disappeared from outside (`serve reset`) shows as a problem on the page.
-- **Permission.** Tailscale lets a non-root user serve a *Unix socket* only if they are the operator **and** may run `sudo tailscale` (tailscaled checks `sudo -U <user> -l tailscale` itself). Without that, goatty shows `sudo tailscale set --operator=$USER`, plus the exact `sudo tailscale serve …` line as an alternative, and waits. While goatty's Unix route exists, any Serve change on that node needs the same permission, because Tailscale checks the whole config. On Windows there is no operator and no sudo: Serve belongs to the Windows user signed in to Tailscale (or an Administrator), so goatty says that instead, plus the `tailscale serve …` line to run in an Administrator terminal.
+- **Permission.** Current Tailscale (seen on 1.106, Linux) lets only root serve a *Unix socket* ("must be root to serve a path or Unix socket"; the operator doesn't count), so goatty shows the exact `sudo tailscale serve …` line to run once and waits. The route stays in tailscaled's Serve config, and goatty recognizes it as its own from then on. Older Tailscales also allowed the operator who may run `sudo tailscale` (their refusal mentions the operator); then goatty offers `sudo tailscale set --operator=$USER` first, with the `serve` line as the alternative. While goatty's Unix route exists, any Serve change on that node needs the same permission, because Tailscale checks the whole config. On Windows there is no operator and no sudo: Serve belongs to the Windows user signed in to Tailscale (or an Administrator), so goatty says that instead, plus the `tailscale serve …` line to run in an Administrator terminal.
 - Turning availability off removes the route and closes the gateway socket. `goattyd net leave` also forgets every paired device.
 
 ## Security
@@ -95,7 +95,7 @@ Limits: 3 waiting requests and 10 attempts per window. After 20 failed authentic
 - `serve --tcp` forwards to `unix:` targets since **1.102** (`ipn/ipnlocal/serve.go`: `dialServeUnixSocket`). Older versions show as "too old" (`tailscale::MIN_VERSION`).
 - `--tcp` needs no HTTPS certificates or MagicDNS. Only `--https` asks to enable certificates.
 - `--proxy-protocol` is refused with Unix targets, so the "same Tailscale user" check by `whois` isn't possible. The device key is the gate.
-- Serving a Unix socket needs root, or the operator with sudo rights for `tailscale` (`authorizeServeConfigForGOOSAndUserContext`, `connIsLocalAdmin`). Reading the Serve config and `tailscale nc` need neither.
+- Serving a Unix socket needs root (`authorizeServeConfigForGOOSAndUserContext` → `Actor.IsLocalAdmin`, which on Unix is root only; older releases also accepted the operator with sudo rights for `tailscale`). Reading the Serve config and `tailscale nc` need neither.
 - tailscaled refuses to forward to its own socket (it would hand out a root LocalAPI). goatty's gateway socket is unrelated.
 
 ## Tests
