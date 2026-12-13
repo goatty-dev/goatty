@@ -28,6 +28,9 @@ typeset -gi _goatty_inside=0
 typeset -gA _goatty_state
 # package -> the zsh script found for it (system copy or goatty's)
 typeset -gA _goatty_src
+# command -> the version of a copy too old for goatty's plugins, when goatty
+# has none of its own (_goatty_min_version)
+typeset -gA _goatty_too_old
 
 _goatty_on() { (( ${_goatty_features[(Ie)$1]} )) }
 _goatty_find() {
@@ -38,6 +41,85 @@ _goatty_find() {
   return 1
 }
 _goatty_ok() { _goatty_state[$1]="ok"$'\t'"$2" }
+
+# _goatty_version_ge A B: whether dotted version A is at least B.
+_goatty_version_ge() {
+  builtin emulate -L zsh
+  local -a a b
+  a=(${(s:.:)1}) b=(${(s:.:)2})
+  local i
+  for (( i = 1; i <= ($#a > $#b ? $#a : $#b); i++ )); do
+    (( ${a[i]:-0} > ${b[i]:-0} )) && return 0
+    (( ${a[i]:-0} < ${b[i]:-0} )) && return 1
+  done
+  return 0
+}
+
+# _goatty_version CMD: REPLY is the version of the first CMD on PATH (empty
+# when it prints none). No process on the normal path: the versions seen
+# before are in $_goatty_cache/versions (binary<TAB>inode:size:mtime:version, read
+# once per shell), and only a new or changed binary is asked for --version.
+# The file is only ever read as data, never sourced.
+typeset -gA _goatty_versions
+typeset -gi _goatty_versions_read=0
+_goatty_version() {
+  builtin emulate -L zsh
+  REPLY=
+  local bin=${commands[$1]-}
+  [[ -n $bin ]] || return 0
+  local real=${bin:A} file=$_goatty_cache/versions stamp= line
+  local -A st
+  if (( $+builtins[zstat] )) && builtin zstat -F '%s.%N' -H st -- "$real" 2>/dev/null; then
+    stamp="${st[inode]}:${st[size]}:${st[mtime]}"
+    if (( ! _goatty_versions_read )); then
+      _goatty_versions_read=1
+      if builtin zstat -L -H st -- "$file" 2>/dev/null && (( st[uid] == EUID && (st[mode] & 8#0022) == 0 )); then
+        for line in "${(@f)$(<$file)}"; do
+          [[ $line == *$'\t'* ]] && _goatty_versions[${line%%$'\t'*}]=${line#*$'\t'}
+        done
+      fi
+    fi
+    line=${_goatty_versions[$real]-}
+    if [[ $line == "$stamp":* ]]; then
+      REPLY=${line#"$stamp":}
+      return 0
+    fi
+  fi
+  [[ $($real --version 2>/dev/null </dev/null) =~ '(^|[^0-9A-Za-z]|v)([0-9]+(\.[0-9]+)+)' ]] && REPLY=$match[2]
+  [[ -n $stamp && $real != *[$'\t\n']* ]] || return 0
+  _goatty_versions[$real]="$stamp:$REPLY"
+  # Rewrite the whole file: a shell starting meanwhile reads the old one.
+  [[ -d $_goatty_cache ]] || command mkdir -p -m 0700 -- "$_goatty_cache" 2>/dev/null
+  local tmp=$file.$$ k
+  {
+    for k in ${(k)_goatty_versions}; do
+      builtin print -r -- "$k"$'\t'"$_goatty_versions[$k]"
+    done
+  } >| $tmp 2>/dev/null && command mv -f -- "$tmp" "$file" 2>/dev/null || command rm -f -- "$tmp" 2>/dev/null
+  return 0
+}
+
+# _goatty_min_version CMD MIN: a plugin needs CMD at version MIN or newer
+# ([[package]] min_system_version). An older copy on PATH gives way to
+# goatty's own, which goes in front on PATH; without one, CMD is marked too
+# old and the plugins that need it stay off.
+_goatty_min_version() {
+  builtin emulate -L zsh
+  local cmd=$1 min=$2 bin=${commands[$1]-}
+  [[ -n $bin ]] || return 0
+  # goatty's own copy: the pinned version.
+  [[ ${bin:A} == ${_goatty_tools:A}/* ]] && return 0
+  _goatty_version "$cmd"
+  local version=$REPLY
+  [[ -n $version ]] && _goatty_version_ge "$version" "$min" && return 0
+  local own=$_goatty_bin/$cmd
+  if [[ -x $own ]]; then
+    path=("${own:A:h}" $path)
+  else
+    _goatty_too_old[$cmd]=${version:-unknown}
+  fi
+  return 0
+}
 
 # Cache a tool's init output under $_goatty_cache/init/<name>-<hash>.zsh{,.zwc},
 # keyed on the zsh version, binary path + resolved path + subsecond stat, extra

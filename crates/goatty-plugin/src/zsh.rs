@@ -144,6 +144,14 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
         candidates.push(format!("\"{}/{}/{src}\"", ctx.packages, p.id));
         find.push(format!("_goatty_find {} && _goatty_src[{}]=$REPLY", candidates.join(" "), p.id));
     }
+    // A program older than the plugin needs counts as missing: goatty's own
+    // copy goes in front on PATH, or the command is marked too old
+    // (`_goatty_too_old`, which every plugin using it checks).
+    for p in m.packages.iter().filter(|p| p.prefer_system) {
+        if let (Some(min), Some(exe)) = (&p.min_system_version, p.bin.first()) {
+            find.push(format!("_goatty_min_version {} {}", quote(crate::manifest::bin_name(exe)), quote(min)));
+        }
+    }
     let mut body = Vec::new();
     let mut aliases = Vec::new();
     for a in m.aliases.iter().filter(|a| applies(&a.when, values)) {
@@ -194,7 +202,7 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     }
     let tests: Vec<String> = commands
         .iter()
-        .map(|c| format!("$+commands[{c}]"))
+        .map(|c| format!("$+commands[{c}] && ! ${{+_goatty_too_old[{c}]}}"))
         .chain(m.sources_for("zsh").map(|(p, _)| format!("${{+_goatty_src[{}]}}", p.id)))
         .collect();
     if tests.is_empty() {
@@ -235,7 +243,11 @@ pub(crate) mod tests {
         let (v, _) = resolve(&m, &BTreeMap::new());
         let r = render(&m, &v, &ctx());
         assert_eq!(r.early, "# eza 1.0.0\nbuiltin export EZA_ICON_SPACING='2'\n");
-        assert!(r.main.contains("if (( $+commands[eza] )); then\n  alias -- ls='eza --icons=auto'\n"), "{}", r.main);
+        assert!(
+            r.main.contains("if (( $+commands[eza] && ! ${+_goatty_too_old[eza]} )); then\n  alias -- ls='eza --icons=auto'\n"),
+            "{}",
+            r.main
+        );
         assert!(r.main.contains("_goatty_state[plugin:eza]=\"ok\"$'\\t'\"$commands[eza]\""), "{}", r.main);
         assert!(r.main.contains("else\n  _goatty_state[plugin:eza]=missing\nfi"));
 
@@ -243,6 +255,21 @@ pub(crate) mod tests {
         let r = render(&m, &resolve(&m, &off).0, &ctx());
         assert!(!r.main.contains("alias"));
         assert!(r.early.is_empty(), "env only when icons != never");
+    }
+
+    #[test]
+    fn checks_the_system_copys_version_first() {
+        let src = EXAMPLE.replace("bin = [\"eza\"]", "bin = [\"eza\"]\nmin_system_version = \"0.15.0\"");
+        let m = parse(&src, None).unwrap();
+        let (v, _) = resolve(&m, &BTreeMap::new());
+        let r = render(&m, &v, &ctx());
+        assert!(
+            r.main.contains("_goatty_min_version 'eza' '0.15.0'\nif (( $+commands[eza] && ! ${+_goatty_too_old[eza]} )); then"),
+            "{}",
+            r.main
+        );
+        let plain = render(&parse(EXAMPLE, None).unwrap(), &v, &ctx());
+        assert!(!plain.main.contains("_goatty_min_version"), "{}", plain.main);
     }
 
     #[test]
@@ -268,7 +295,11 @@ pub(crate) mod tests {
         );
         let m = parse(&text, None).unwrap();
         let r = render(&m, &resolve(&m, &BTreeMap::new()).0, &ctx());
-        assert!(r.main.contains("if (( $+commands[eza] )); then"), "optional commands don't guard the plugin: {}", r.main);
+        assert!(
+            r.main.contains("if (( $+commands[eza] && ! ${+_goatty_too_old[eza]} )); then"),
+            "optional commands don't guard the plugin: {}",
+            r.main
+        );
         assert!(
             r.main.contains("  if (( $+commands[bat] )); then\n    alias -s -- md='bat'\n    alias -s -- txt='bat'\n  fi\n"),
             "{}",

@@ -16,6 +16,8 @@ keywords = ["prompt", "git"]
 id = "starship"
 version = "1.27.0"
 bin = ["starship"]
+# `starship prompt --profile` (goatty's narrow-pane prompts) is from 1.13.
+min_system_version = "1.13.0"
 completions = ["starship", "completions", "zsh"]
 
 [[package.asset]]

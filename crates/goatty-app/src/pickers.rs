@@ -272,6 +272,7 @@ mod tests {
             download: 2_500_000,
             version: "2".into(),
             unavailable: unavailable.map(Into::into),
+            too_old: None,
         };
         let tools = [
             tool("fzf", ToolLocation::Missing, None),

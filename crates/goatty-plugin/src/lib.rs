@@ -42,6 +42,7 @@ pub mod showcase;
 pub mod sign;
 pub mod snippets;
 pub mod template;
+pub mod version;
 pub mod zsh;
 
 pub use manifest::Manifest;

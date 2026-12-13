@@ -374,7 +374,10 @@ mod tests {
         assert!(pos("fzf") < pos("fzf-tab"), "fzf-tab wraps Tab after fzf's bindings:\n{line}");
         assert!(pos("fzf-tab") < pos("autosuggestions"), "their widgets exist before autosuggestions wraps them:\n{line}");
         assert!(line.contains("goatty_settings=(previews 'false')"), "{line}");
-        assert!(line.contains("if (( $+commands[fzf] && ${+_goatty_src[fzf-tab]} )); then"), "fzf-tab needs fzf: {line}");
+        assert!(
+            line.contains("if (( $+commands[fzf] && ! ${+_goatty_too_old[fzf]} && ${+_goatty_src[fzf-tab]} )); then"),
+            "fzf-tab needs fzf: {line}"
+        );
         assert!(line.contains("_goatty_state[fzf]=\"ok\""), "built-in plugins report under their id: {line}");
         assert!(!line.contains("atuin"), "{line}");
         assert!(!get("plugins-prompt.zsh").contains("_goatty_prompt=starship"), "starship is off");

@@ -3,7 +3,8 @@
 //! `plugins/<id>` link), or nowhere.
 //!
 //! A system copy wins when the package prefers it (the default): goatty
-//! only installs what's missing.
+//! only installs what's missing. A copy older than the package's
+//! `min_system_version` counts as missing ([`too_old`]).
 
 use std::path::{Path, PathBuf};
 
@@ -66,22 +67,115 @@ pub fn managed(dirs: &Dirs, p: &Package) -> Option<(String, PathBuf)> {
 /// value). The managed shell may see a longer `PATH` (the user's
 /// `.zprofile` runs first); `goattyd shell status` asks a real shell.
 pub fn locate(dirs: &Dirs, p: &Package, path_var: Option<&str>) -> Location {
-    if p.prefer_system {
-        let system = match &p.source {
-            Some(_) => p.system_paths.iter().map(PathBuf::from).find(|f| f.is_file()),
-            None => {
-                let found: Vec<PathBuf> = p.bin.iter().filter_map(|b| which(bin_name(b), path_var, &dirs.bin_dir())).collect();
-                (!found.is_empty() && found.len() == p.bin.len()).then(|| found[0].clone())
-            }
-        };
-        if let Some(path) = system {
-            return Location::System(path);
-        }
+    if let Some(path) = system_copy(dirs, p, path_var)
+        && check_version(p, &path).is_none()
+    {
+        return Location::System(path);
     }
     match managed(dirs, p) {
         Some((version, path)) => Location::Managed { path, version },
         None => Location::Missing,
     }
+}
+
+/// The system's copy of `p` that [`locate`] would consider, whatever its
+/// version.
+fn system_copy(dirs: &Dirs, p: &Package, path_var: Option<&str>) -> Option<PathBuf> {
+    if !p.prefer_system {
+        return None;
+    }
+    match &p.source {
+        Some(_) => p.system_paths.iter().map(PathBuf::from).find(|f| f.is_file()),
+        None => {
+            let found: Vec<PathBuf> = p.bin.iter().filter_map(|b| which(bin_name(b), path_var, &dirs.bin_dir())).collect();
+            (!found.is_empty() && found.len() == p.bin.len()).then(|| found[0].clone())
+        }
+    }
+}
+
+/// A system copy goatty doesn't use: older than `min_system_version`, or
+/// it didn't say which version it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TooOld {
+    pub path: PathBuf,
+    /// What `--version` said (`None`: no version in it, or it didn't run).
+    pub version: Option<String>,
+    pub min: String,
+}
+
+impl std::fmt::Display for TooOld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let path = crate::setup::tilde(&self.path);
+        match &self.version {
+            Some(v) => write!(f, "{path} is version {v}, older than the {} goatty needs", self.min),
+            None => write!(f, "{path} didn't tell its version (goatty needs {} or newer)", self.min),
+        }
+    }
+}
+
+/// The system copy of `p` on `path_var` that goatty passes over because
+/// it's too old for the plugin (`min_system_version`).
+pub fn too_old(dirs: &Dirs, p: &Package, path_var: Option<&str>) -> Option<TooOld> {
+    check_version(p, &system_copy(dirs, p, path_var)?)
+}
+
+fn check_version(p: &Package, exe: &Path) -> Option<TooOld> {
+    let min = p.min_system_version.as_ref().filter(|_| p.source.is_none())?;
+    let version = version_of(exe);
+    let ok = version.as_deref().is_some_and(|v| goatty_plugin::version::at_least(v, min) == Some(true));
+    (!ok).then(|| TooOld { path: exe.to_owned(), version, min: min.clone() })
+}
+
+/// The version `exe --version` prints, remembered per binary (path, size,
+/// modification time) so status and plans don't start it every time.
+pub fn version_of(exe: &Path) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: Mutex<Option<HashMap<Key, Option<String>>>> = Mutex::new(None);
+    let meta = std::fs::metadata(exe).ok()?;
+    let key = (exe.to_owned(), meta.len(), meta.modified().ok());
+    if let Some(v) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
+        return v.clone();
+    }
+    let v = run_version(exe);
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().insert(key, v.clone());
+    v
+}
+
+/// `exe --version`, given 5 seconds; the first dotted version it prints.
+fn run_version(exe: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| log::debug!("{} --version: {e}", exe.display()))
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.by_ref().take(64 * 1024).read_to_end(&mut out);
+        out
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                log::warn!("{} --version didn't finish; not using it", exe.display());
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = reader.join().ok()?;
+    goatty_plugin::version::first(&String::from_utf8_lossy(&out)).map(str::to_owned)
 }
 
 /// First executable `exe` in `path_var`, skipping goatty's own `bin/`.
@@ -158,9 +252,52 @@ mod tests {
             Location::Managed { path: dirs.bin_dir().join("starship"), version: "1.27.0".into() }
         );
 
-        // A system copy wins.
-        write_exe(&sys.join("starship"));
+        // A system copy wins (one new enough: it answers --version).
+        write_script(&sys.join("starship"), "echo 'starship 1.27.0'");
         assert_eq!(locate(&dirs, starship, Some(path)), Location::System(sys.join("starship")));
+    }
+
+    fn write_script(p: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// #599: Ubuntu 24.04's fzf 0.44 has no `--zsh`; goatty uses its own.
+    #[test]
+    fn a_system_copy_older_than_the_plugin_needs_counts_as_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let sys = tmp.path().join("sysbin");
+        std::fs::create_dir_all(dirs.bin_dir()).unwrap();
+        let fzf = &builtins::get("fzf").unwrap().manifest().packages[0];
+        assert_eq!(fzf.min_system_version.as_deref(), Some("0.48.0"));
+        let path = std::env::join_paths([&sys, &dirs.bin_dir()]).unwrap();
+        let path = path.to_str().unwrap();
+
+        write_script(&sys.join("fzf"), "echo '0.44.1 (debian)'");
+        assert_eq!(locate(&dirs, fzf, Some(path)), Location::Missing);
+        let old = too_old(&dirs, fzf, Some(path)).unwrap();
+        assert_eq!((old.version.as_deref(), old.min.as_str()), (Some("0.44.1"), "0.48.0"));
+        assert!(old.to_string().contains("0.44.1, older than the 0.48.0"), "{old}");
+
+        // goatty's own copy takes its place.
+        let payload = dirs.tools_dir().join("fzf/0.74.5/fzf");
+        write_exe(&payload);
+        std::os::unix::fs::symlink(&payload, dirs.bin_dir().join("fzf")).unwrap();
+        assert_eq!(locate(&dirs, fzf, Some(path)), Location::Managed { path: dirs.bin_dir().join("fzf"), version: "0.74.5".into() });
+
+        // A copy that won't say its version isn't trusted either.
+        std::fs::remove_file(sys.join("fzf")).unwrap();
+        write_script(&sys.join("fzf"), "exit 1");
+        assert!(too_old(&dirs, fzf, Some(path)).is_some_and(|o| o.version.is_none()));
+
+        // A new enough one wins, as before.
+        std::fs::remove_file(sys.join("fzf")).unwrap();
+        write_script(&sys.join("fzf"), "echo '0.48.0 (brew)'");
+        assert_eq!(too_old(&dirs, fzf, Some(path)), None);
+        assert_eq!(locate(&dirs, fzf, Some(path)), Location::System(sys.join("fzf")));
     }
 
     #[test]
@@ -207,9 +344,9 @@ mod windows_tests {
         std::fs::write(dirs.bin_dir().join(".starship.exe.goatty"), "starship\n1.27.0\n").unwrap();
         assert_eq!(locate(&dirs, starship, Some(path)), Location::Managed { path: bin_exe.clone(), version: "1.27.0".into() });
 
-        // A system copy on PATH wins.
-        let sys_exe = sys.join("starship.exe");
-        std::fs::write(&sys_exe, b"MZsystem").unwrap();
+        // A system copy on PATH wins (one new enough: it answers --version).
+        let sys_exe = sys.join("starship.cmd");
+        std::fs::write(&sys_exe, "@echo starship 1.27.0\r\n").unwrap();
         assert_eq!(locate(&dirs, starship, Some(path)), Location::System(sys_exe));
     }
 }

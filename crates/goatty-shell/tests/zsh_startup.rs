@@ -84,7 +84,10 @@ impl Sandbox {
         }
         let dirs = Dirs::under(&tmp.path().join("xdg"));
         // A fake starship on a PATH entry that only the user's .zprofile adds.
-        exe(&home.join("userbin/starship"), "#!/bin/sh\n[ \"$1\" = init ] && echo 'PROMPT=\"fake-starship> \"'\n");
+        exe(
+            &home.join("userbin/starship"),
+            "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }\n[ \"$1\" = init ] && echo 'PROMPT=\"fake-starship> \"'\n",
+        );
         // A fake goattyd: records what goatty-setup asks for, then fails so
         // goatty-setup doesn't go on to exec a new shell.
         exe(&home.join("goattyd"), "#!/bin/sh\necho \"goattyd $*\" >> \"$HOME/trace\"\nexit 1\n");
@@ -955,10 +958,11 @@ fn builtin_plugins_load_in_their_slots() {
     exe(
         &sysbin.join("fzf"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }
 [ \"$1\" = --zsh ] && echo 'fzf_w() { :; }; zle -N fzf_w; bindkey \"^R\" fzf_w; bindkey \"^T\" fzf_w; bindkey \"^I\" fzf_w'\n",
     );
-    exe(&sysbin.join("fd"), "#!/bin/sh\n");
-    exe(&sysbin.join("bat"), "#!/bin/sh\n");
+    exe(&sysbin.join("fd"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'fd 10.2.0'; exit 0; }\n");
+    exe(&sysbin.join("bat"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'bat 0.25.0'; exit 0; }\n");
     // goatty's own copies: autosuggestions laid out like the old tool
     // installer did, fzf-tab like a plugin install does.
     let managed = |pkg: &str, root: &str, file: &str, code: &str| {
@@ -1022,6 +1026,40 @@ fn builtin_plugins_load_in_their_slots() {
     assert!(!out.contains("atuin"), "{out}");
 }
 
+/// #599: a system fzf older than goatty's plugin needs (0.48: `fzf --zsh`,
+/// --walker; Ubuntu 24.04 ships 0.44) gives way to goatty's own copy, put
+/// first on PATH; without one, the fzf plugin stays off.
+#[test]
+fn a_too_old_system_fzf_gives_way_to_goattys_copy() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    exe(&sb.home.join("sysbin/fzf"), "#!/bin/sh\necho \"$*\" >> \"$HOME/fzf-calls\"\n[ \"$1\" = --version ] && echo '0.44.1 (debian)'\n");
+    let mut settings = no_highlighting();
+    settings.edit_plugin("fzf-tab", |p| p.enabled = false);
+    let launch = sb.launch_with(settings, None);
+    let probe = "print -r -- \"fzf=[${commands[fzf]-}] old=[${_goatty_too_old[fzf]-}]\"; goatty-status";
+
+    let out = sb.run(&launch, probe);
+    let text = stdout(&out);
+    assert!(String::from_utf8_lossy(&out.stderr).trim().is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("old=[0.44.1]") && text.contains("\nfzf\tmissing"), "{text}");
+    // The next shell knows the version without starting fzf.
+    let text = stdout(&sb.run(&launch, probe));
+    assert!(text.contains("old=[0.44.1]"), "{text}");
+    let calls = std::fs::read_to_string(sb.home.join("fzf-calls")).unwrap();
+    assert_eq!(calls, "--version\n", "asked once, then read from the versions file");
+
+    let own = sb.dirs.tools_dir().join("fzf/0.74.5");
+    std::fs::create_dir_all(&own).unwrap();
+    exe(&own.join("fzf"), "#!/bin/sh\necho managed\n");
+    std::fs::create_dir_all(sb.dirs.bin_dir()).unwrap();
+    std::os::unix::fs::symlink(own.join("fzf"), sb.dirs.bin_dir().join("fzf")).unwrap();
+    let text = stdout(&sb.run(&launch, probe));
+    let want = std::fs::canonicalize(&own).unwrap().join("fzf");
+    assert!(text.contains(&format!("fzf=[{}] old=[]", want.display())), "{text}");
+    assert!(text.contains(&format!("\nfzf\tok\t{}", want.display())), "{text}");
+}
+
 /// fzf's variables: yours win, set before goatty's plugins load (here in
 /// the environment, like a .zshenv export); goatty's own from the shell a
 /// goatty-reload replaced are replaced again; fd missing and previews off
@@ -1030,7 +1068,7 @@ fn builtin_plugins_load_in_their_slots() {
 fn fzf_keeps_your_variables_and_replaces_its_own() {
     let Some(zsh) = zsh() else { return };
     let sb = Sandbox::new(zsh);
-    exe(&sb.home.join("sysbin/fzf"), "#!/bin/sh\n");
+    exe(&sb.home.join("sysbin/fzf"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }\n");
     let mut settings = no_highlighting();
     settings.edit_plugin("fzf", |p| {
         p.settings.insert("previews".into(), false.into());
@@ -1510,7 +1548,7 @@ fn outdated_managed_tools_hint_and_setup() {
     std::fs::create_dir_all(&old_fzf_dir).unwrap();
     exe(&old_fzf_dir.join("fzf"), "#!/bin/sh\n");
     std::os::unix::fs::symlink(old_fzf_dir.join("fzf"), sb.dirs.bin_dir().join("fzf")).unwrap();
-    exe(&sb.home.join("sysbin/fzf"), "#!/bin/sh\n");
+    exe(&sb.home.join("sysbin/fzf"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }\n");
 
     // Remove the fake starship from userbin (which Sandbox::new added for .zprofile tests)
     // and ensure only managed starship is used, and disable syntax-highlighting so nothing else is missing.
@@ -2008,6 +2046,7 @@ fn cached_tool_inits_hit_cache_and_preserve_global_scope() {
     exe(
         &sysbin.join("starship"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }
 echo \"starship:$*\" >> \"$HOME/init-calls\"
 case \"$1\" in
   init)
@@ -2030,6 +2069,7 @@ esac
     exe(
         &sysbin.join("fzf"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }
 echo \"fzf:$*\" >> \"$HOME/init-calls\"
 if [ \"$1\" = --zsh ]; then
   cat <<'EOF'
@@ -2112,6 +2152,7 @@ esac
     exe(
         &fzf_path,
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }
 echo \"fzf1:$*\" >> \"$HOME/init-calls\"
 [ \"$1\" = --zsh ] && echo 'fzf_v=1'
 ",
@@ -2146,6 +2187,7 @@ esac
     exe(
         &fzf_path,
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }
 echo \"fzf2:$*\" >> \"$HOME/init-calls\"
 [ \"$1\" = --zsh ] && echo 'fzf_v=2_updated_binary'
 ",
@@ -2173,6 +2215,7 @@ echo \"fzf2:$*\" >> \"$HOME/init-calls\"
     exe(
         &shadow_dir.join("starship"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }
 echo \"shadow:$*\" >> \"$HOME/init-calls\"
 case \"$1\" in
   init) echo 'PROMPT=\"starship-shadow> \"'; echo 'PROMPT2=\"$(starship prompt --continuation)\"' ;;
@@ -2197,6 +2240,7 @@ esac
     exe(
         &shadow_dir.join("starship"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }
 echo \"usercfg:$*\" >> \"$HOME/init-calls\"
 case \"$1\" in
   init) echo 'PROMPT=\"starship-user> \"'; echo 'PROMPT2=\"$(starship prompt --continuation)\"' ;;
@@ -2269,6 +2313,7 @@ fn cached_tool_init_fallbacks_and_hostile_shell_options() {
     exe(
         &sysbin.join("starship"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }
 case \"$1\" in
   init)
     echo 'PROMPT=\"starship-ok> \"'
@@ -2283,6 +2328,7 @@ esac
     exe(
         &sysbin.join("fzf"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }
 [ \"$1\" = --zsh ] && echo 'fzf_ok=1'
 ",
     );
@@ -2337,6 +2383,7 @@ esac
     exe(
         &sysbin.join("starship"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }
 [ \"$1\" = init ] && echo 'PROMPT=\"starship-ok:$(probe_cmd)> \"'
 ",
     );
@@ -2358,13 +2405,13 @@ esac
     // 2) Failing tool (exit 1) and empty stdout (exit 0) do not cache broken state or delete valid entries.
     let valid_before = cached_entries(&init_dir, "starship", false);
     assert_eq!(valid_before.len(), 1);
-    exe(&sysbin.join("starship"), "#!/bin/sh\nexit 1\n");
+    exe(&sysbin.join("starship"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }\nexit 1\n");
     let out_broken = sb.run(&launch, "print -r -- \"p=[$PROMPT]\"");
     assert!(!stdout(&out_broken).contains("starship-ok:"), "stale cache used after failure: {}", stdout(&out_broken));
     assert!(valid_before[0].exists(), "failing run must not remove an earlier valid cache entry");
     assert_eq!(cached_entries(&init_dir, "starship", false).len(), 1, "failing run must not write a new entry");
 
-    exe(&sysbin.join("starship"), "#!/bin/sh\nexit 0\n");
+    exe(&sysbin.join("starship"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }\nexit 0\n");
     let out_empty = sb.run(&launch, "print -r -- \"p=[$PROMPT]\"");
     assert!(!stdout(&out_empty).contains("starship-ok:"), "stale cache used after empty exit 0: {}", stdout(&out_empty));
     assert_eq!(cached_entries(&init_dir, "starship", false).len(), 1, "empty output must not write a new entry");
@@ -2374,6 +2421,7 @@ esac
     exe(
         &sysbin.join("starship"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }
 [ \"$1\" = init ] && echo 'if then broken'
 ",
     );
@@ -2385,6 +2433,7 @@ esac
     exe(
         &sysbin.join("starship"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo 'starship 1.27.0'; exit 0; }
 echo \"ro:$*\" >> \"$HOME/init-calls\"
 [ \"$1\" = init ] && echo 'PROMPT=\"starship-ro> \"'
 ",
@@ -2524,6 +2573,7 @@ echo \"ro:$*\" >> \"$HOME/init-calls\"
     exe(
         &sysbin.join("fzf"),
         "#!/bin/sh
+[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }
 [ \"$1\" = --zsh ] && printf '%s\\n' 'fzf_ok=warn' 'builtin print -u2 -- \"fzf-setup-warning\"'
 ",
     );

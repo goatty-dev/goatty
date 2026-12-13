@@ -490,7 +490,10 @@ fn report(s: &Status) -> String {
                         format!("  {} managed {version} (pinned {})", t.id, t.version)
                     }
                     ToolLocation::Managed { version } => format!("  {} managed {version}", t.id),
-                    ToolLocation::Missing => format!("  {} not found", t.id),
+                    ToolLocation::Missing => match &t.too_old {
+                        Some(why) => format!("  {} not usable: {why}", t.id),
+                        None => format!("  {} not found", t.id),
+                    },
                 });
             }
         }
