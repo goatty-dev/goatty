@@ -521,6 +521,38 @@ enum PluginCmd {
     Set { id: String, key: String, value: String },
     /// Reset a plugin setting to its default.
     Unset { id: String, key: String },
+    /// Write a personal plugin (your own scripts and helpers) into goatty's
+    /// personal plugins folder and install it.
+    Create {
+        /// The plugin's id (lowercase letters, digits and '-').
+        id: String,
+        /// A script to put on PATH in goatty shells, run by its file name
+        /// without the extension (repeatable). Without one, a starter script.
+        #[arg(long = "script", value_name = "FILE")]
+        scripts: Vec<std::path::PathBuf>,
+        /// One line about what it's for.
+        #[arg(long)]
+        summary: Option<String>,
+        /// Approve the plan without asking (it's still printed).
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Install a personal plugin again from its folder, after you changed it.
+    Reload {
+        id: String,
+        /// Approve the plan without asking (it's still printed).
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Put a personal plugin into the shared shell config, so every host
+    /// that follows it gets it (after a review there).
+    Share {
+        id: String,
+        /// Take it out of the shared config instead (hosts that got it
+        /// from there uninstall it).
+        #[arg(long)]
+        remove: bool,
+    },
     /// Plugin registries.
     #[command(subcommand)]
     Registry(RegistryCmd),
@@ -867,6 +899,9 @@ fn main() -> Result<()> {
                 PluginCmd::Disable { id } => cmd::set_enabled(&svc, &id, false),
                 PluginCmd::Set { id, key, value } => cmd::set(&svc, &id, &key, Some(&value)),
                 PluginCmd::Unset { id, key } => cmd::set(&svc, &id, &key, None),
+                PluginCmd::Create { id, scripts, summary, yes } => cmd::create(&svc, &id, &scripts, summary.as_deref(), yes),
+                PluginCmd::Reload { id, yes } => cmd::reload(&svc, &id, yes),
+                PluginCmd::Share { id, remove } => cmd::share(&svc, &id, remove),
                 PluginCmd::Registry(r) => match r {
                     RegistryCmd::List { refresh } => cmd::registries(&svc, refresh),
                     RegistryCmd::Refresh => cmd::registries(&svc, true),

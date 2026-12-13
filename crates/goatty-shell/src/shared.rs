@@ -360,6 +360,7 @@ impl HostService {
         let host_overrides = doc.overrides(&host, &trust);
         let mut conflicted_settings = BTreeSet::new();
         let mut conflicted_plugins = BTreeSet::new();
+        let mut conflicted_personal = BTreeSet::new();
         for c in &conflicts {
             match Key::parse(&c.key) {
                 Some(Key::Setting(p)) if !host_overrides.contains_key(&p) => {
@@ -371,10 +372,18 @@ impl HostService {
                 Some(Key::Plugin(id)) => {
                     conflicted_plugins.insert(id);
                 }
+                Some(Key::Personal(id)) => {
+                    conflicted_personal.insert(id);
+                }
                 _ => {}
             }
         }
-        let r = self.reconcile_plugins(&doc, &trust, &conflicted_plugins);
+        let mut r = self.reconcile_plugins(&doc, &trust, &conflicted_plugins);
+        let personal = self.reconcile_personal(&doc, &trust, &conflicted_personal);
+        r.lines.extend(personal.lines);
+        r.review.extend(personal.review);
+        r.failed |= personal.failed;
+        r.reload |= personal.reload;
         let mut lines = r.lines;
         self.shared_state.lock().unwrap_or_else(|e| e.into_inner()).needs_review = r.review;
 
@@ -526,6 +535,130 @@ impl HostService {
                 }
             }
         }
+        out
+    }
+
+    /// Install or update the personal plugins of the shared config (#564)
+    /// whose exact files someone approved on this host, write out the rest
+    /// for a review (`needs_review`), and uninstall the ones the shared
+    /// config removed. A plugin installed here from a folder or a registry
+    /// is never replaced: the shared copy of one by the same name waits for
+    /// a person.
+    fn reconcile_personal(&self, doc: &SharedDoc, trust: &Trust, conflicted: &BTreeSet<String>) -> Reconciled {
+        use crate::plugins::personal;
+        use goatty_plugin::personal::Bundle;
+        let mut out = Reconciled::default();
+        let Some(dirs) = self.launcher.dirs().cloned() else { return out };
+        let mut bundles = doc.personal(trust);
+        let mut removed = doc.removed_personal(trust);
+        bundles.retain(|id, _| !conflicted.contains(id));
+        removed.retain(|id| !conflicted.contains(id));
+        // Conflicted ones keep their written-out copy until resolved.
+        let keep: BTreeSet<String> = bundles.keys().chain(conflicted).cloned().collect();
+        if bundles.is_empty() && removed.is_empty() {
+            personal::prune(&dirs, &keep);
+            return out;
+        }
+        let lock = match crate::plugins::lock::Lock::load(&dirs) {
+            Ok(l) => l,
+            Err(e) => {
+                out.failed = true;
+                out.lines.push(format!("couldn't read the plugins here: {e:#}"));
+                return out;
+            }
+        };
+        let target = goatty_plugin::current_target();
+        for (id, (value, signer)) in &bundles {
+            let from = doc.name(signer, trust).unwrap_or_else(|| shared::short_id(signer).to_owned());
+            let mut review = |reason: String| out.review.push(Review { id: id.clone(), reason });
+            let bundle = match serde_json::from_value::<Bundle>(value.clone()) {
+                Ok(b) if b.id == *id => b,
+                Ok(b) => {
+                    review(format!("the shared config's copy (from {from}) holds plugin {:?}", b.id));
+                    continue;
+                }
+                Err(e) => {
+                    review(format!("the shared config's copy (from {from}) isn't a plugin: {e}"));
+                    continue;
+                }
+            };
+            let m = match bundle.manifest() {
+                Ok(m) => m,
+                Err(e) => {
+                    review(format!("the shared config's copy (from {from}) isn't a valid plugin: {e:#}"));
+                    continue;
+                }
+            };
+            if crate::builtins::get(id).is_some() {
+                log::info!("shared config: personal plugin {id} has the name of one that comes with goatty; skipped");
+                continue;
+            }
+            match lock.plugins.get(id) {
+                // Written on this host: its own folder is what counts here.
+                Some(e) if e.source == LOCAL_SOURCE => continue,
+                Some(e) if e.source != plugin_api::SHARED_SOURCE => {
+                    review(format!("installed here from {}; the shared config has a personal plugin by that name (from {from})", e.source));
+                    continue;
+                }
+                Some(e) if personal::installed_digest(&e.files) == bundle.digest() => continue,
+                _ => {}
+            }
+            // A plugin for another OS or shell: nothing to install or review here.
+            if let Err(why) = m.compatible(goatty_plugin::GOATTY_VERSION, &target) {
+                log::info!("shared config: personal plugin {id} {} isn't for this host ({why}); skipped", m.version);
+                continue;
+            }
+            if let Err(e) = personal::stage(&dirs, &bundle) {
+                out.failed = true;
+                out.lines.push(format!("couldn't write out personal plugin {id}: {e:#}"));
+                continue;
+            }
+            let plan = match self.plugin_request(plugin_api::Request::Plan { id: id.clone(), version: Some(m.version.clone()) }) {
+                Ok(plugin_api::Reply::Plan(p)) if p.source == plugin_api::SHARED_SOURCE => *p,
+                Ok(_) => {
+                    review(format!("{} {} from {from} didn't plan as the shared copy", m.name, m.version));
+                    continue;
+                }
+                Err(e) => {
+                    review(format!("{} {} from {from} can't be installed here: {e:#}", m.name, m.version));
+                    continue;
+                }
+            };
+            if !personal::approved(&dirs, &bundle.digest()) {
+                review(personal_review(&plan, &from));
+                continue;
+            }
+            match self.plugin_request(plugin_api::Request::Install { id: id.clone(), version: Some(plan.version), approved: plan.digest }) {
+                Ok(plugin_api::Reply::Changed(c)) => {
+                    out.reload |= c.reload;
+                    out.lines.push(c.lines.first().cloned().unwrap_or_else(|| format!("installed {id} {}", m.version)));
+                }
+                Ok(other) => {
+                    out.failed = true;
+                    out.lines.push(format!("unexpected plugin reply {other:?}"));
+                }
+                Err(e) => {
+                    out.failed = true;
+                    out.lines.push(format!("couldn't install {id} {}: {e:#}", m.version));
+                }
+            }
+        }
+        for id in removed {
+            if lock.plugins.get(&id).is_none_or(|e| e.source != plugin_api::SHARED_SOURCE) {
+                continue;
+            }
+            match self.uninstall_plugin(&id) {
+                Ok(c) => {
+                    out.reload |= c.reload;
+                    out.lines.push(format!("uninstalled {id} (removed from the shared config)"));
+                }
+                Err(e) => {
+                    out.failed = true;
+                    out.lines.push(format!("couldn't uninstall {id}: {e:#}"));
+                }
+            }
+        }
+        personal::prune(&dirs, &keep);
         out
     }
 
@@ -727,7 +860,7 @@ fn find_overridden(
                     deciding.push((key.to_owned(), w));
                 }
             }
-            Some(Key::Plugin(_)) => {
+            Some(Key::Plugin(_) | Key::Personal(_)) => {
                 if let Some(w) = doc.winner(key, trust) {
                     deciding.push((key.to_owned(), w));
                 }
@@ -806,7 +939,7 @@ fn keep_host_only_plugins(doc: &SharedDoc, trust: &Trust, host: &str, current: &
         .entries()
         .filter(|e| trust.accepts(e))
         .filter_map(|e| match e.parsed_key()? {
-            Key::Plugin(id) => Some(id),
+            Key::Plugin(id) | Key::Personal(id) => Some(id),
             Key::Override { host: h, .. } if h != host => None,
             Key::Setting(p) | Key::Override { path: p, .. } => {
                 let segs = shared::split_path(&p);
@@ -1229,6 +1362,53 @@ pub fn adopt_local_changes(doc: &SharedDoc, trust: &Trust, host: &str, share: bo
     out
 }
 
+/// What a host has to look at before a shared personal plugin runs there:
+/// what changed since the installed version, or (new here) its scripts
+/// and permissions.
+fn personal_review(plan: &plugin_api::Plan, from: &str) -> String {
+    let mut what: Vec<String> = match plan.changes() {
+        Some(c) => c.review_reasons().into_iter().filter(|r| !r.starts_with("It isn't from a signed registry")).collect(),
+        None => {
+            let mut v = Vec::new();
+            if !plan.scripts.is_empty() {
+                v.push(format!("scripts on PATH: {}", plan.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")));
+            }
+            if !plan.permissions.is_empty() {
+                v.push(format!("may: {}", plan.permissions.iter().map(|g| g.title.as_str()).collect::<Vec<_>>().join(", ")));
+            }
+            v
+        }
+    };
+    let verb = if plan.previous.is_some() { "changed" } else { "new" };
+    if what.is_empty() {
+        what.push("its files changed".into());
+    }
+    format!(
+        "personal plugin {} {} from {from} ({verb}): {}. Review and install it under Plugins.",
+        plan.name,
+        plan.version,
+        what.join("; ")
+    )
+}
+
+/// A personal plugin's bundle as the value of its shared entry, checked:
+/// a valid plugin that fits into one entry.
+pub fn personal_value(b: &goatty_plugin::personal::Bundle) -> Result<serde_json::Value> {
+    b.manifest()?;
+    let v = serde_json::to_value(b)?;
+    let len = serde_json::to_string(&v)?.len();
+    if len > shared::MAX_VALUE_BYTES {
+        bail!("{} is {} KiB as shared JSON; one shared entry holds {} KiB", b.id, len.div_ceil(1024), shared::MAX_VALUE_BYTES >> 10);
+    }
+    Ok(v)
+}
+
+/// A personal plugin shared with every host (`Some`: [`personal_value`]),
+/// or removed from them (`None`), #564.
+pub fn personal_entries(doc: &SharedDoc, trust: &Trust, id: &str, value: Option<serde_json::Value>, me: &Device) -> Vec<Entry> {
+    vec![doc.sign_entry(&Key::Personal(id.to_owned()), value, doc.next_hlc(), trust, me)]
+}
+
 /// A plugin installed (`Some`) or removed (`None`) for every host.
 pub fn plugin_entries(doc: &SharedDoc, trust: &Trust, id: &str, pin: Option<PluginPin>, me: &Device) -> Vec<Entry> {
     vec![doc.sign_entry(&Key::Plugin(id.to_owned()), pin.map(|p| serde_json::to_value(p).expect("pin")), doc.next_hlc(), trust, me)]
@@ -1240,7 +1420,7 @@ pub fn restore_overridden_entry(doc: &SharedDoc, trust: &Trust, item: &crate::hi
     let key = Key::parse(&item.key).with_context(|| format!("invalid shared key {:?}", item.key))?;
     match &key {
         Key::Setting(p) | Key::Override { path: p, .. } if HostSettings::scope(p) == shared::Scope::Shared => {}
-        Key::Plugin(_) => {}
+        Key::Plugin(_) | Key::Personal(_) => {}
         _ => bail!("can't restore {:?} from the generation history", item.key),
     }
     Ok(doc.sign_entry(&key, item.value.clone(), doc.next_hlc(), trust, me))
@@ -1410,6 +1590,95 @@ mod tests {
 
     /// A Linux-only plugin shared to a Windows host (or the other way) is
     /// skipped there, not retried as a failed install (#333).
+    #[test]
+    fn personal_plugins_reach_other_hosts_after_a_review_there() {
+        use goatty_plugin::personal::{NewScript, scaffold};
+        let (laptop, server) = (host(), host());
+        let me = device_of(&laptop);
+        let seed = seed_entries(&HostSettings::default(), &BTreeMap::new(), &me.device(), &me, Hlc { ms: 1, n: 0 });
+        exchange(&[&laptop.svc], &me, seed);
+        let x = exchange(&[&laptop.svc, &server.svc], &me, Vec::new());
+        let join = join_entries(&x.doc, &x.trust_of(0), &device_of(&server).device(), "server", None, &me);
+        exchange(&[&laptop.svc, &server.svc], &me, join);
+
+        // The laptop has a personal plugin from a folder…
+        let script = |says: &str| {
+            if cfg!(windows) {
+                NewScript { name: "note".into(), file: "note.ps1".into(), text: format!("Write-Output '{says}'\r\n") }
+            } else {
+                NewScript { name: "note".into(), file: "note".into(), text: format!("#!/bin/sh\necho '{says}'\n") }
+            }
+        };
+        let folder = laptop._dir.path().join("notes");
+        let write = |says: &str| {
+            for (rel, text) in scaffold("notes", "My notes", "me", &[script(says)]).unwrap() {
+                let to = folder.join(rel);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(to, text).unwrap();
+            }
+        };
+        write("one");
+        let c = crate::plugins::Candidate::local(&folder).unwrap();
+        let plan = laptop.svc.plugins(|p| p.plan(&c, &laptop.svc.settings().value)).unwrap();
+        laptop.svc.install_plugin(&c, &plan.digest).unwrap();
+        let share = |svc: &HostService| {
+            let bundle = match svc.plugin_request(plugin_api::Request::Bundle { id: "notes".into() }).unwrap() {
+                plugin_api::Reply::Bundle { bundle } => bundle,
+                other => panic!("{other:?}"),
+            };
+            let (doc, _, trust) = laptop.svc.shared_doc().unwrap();
+            personal_entries(&doc, &trust, "notes", Some(personal_value(&bundle).unwrap()), &me)
+        };
+
+        // …shared with the server, which doesn't run it before a review.
+        let x = exchange(&[&laptop.svc, &server.svc], &me, share(&laptop.svc));
+        assert!(x.errors.is_empty(), "{:?}", x.errors);
+        let st = server.svc.shared_status().unwrap();
+        let review = st.needs_review.iter().find(|r| r.id == "notes").expect("waits for a review");
+        assert!(review.reason.contains("note"), "{}", review.reason);
+        assert!(laptop.svc.shared_status().unwrap().needs_review.is_empty(), "the folder install is the laptop's own");
+        let installed = |svc: &HostService| match svc.plugin_request(plugin_api::Request::Installed).unwrap() {
+            plugin_api::Reply::Installed { installed, .. } => installed.into_iter().find(|i| i.id == "notes"),
+            other => panic!("{other:?}"),
+        };
+        assert!(installed(&server.svc).is_none());
+
+        // Approved there (the Plugins page's review), it installs as shared.
+        let plan = match server.svc.plugin_request(plugin_api::Request::Plan { id: "notes".into(), version: None }).unwrap() {
+            plugin_api::Reply::Plan(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(plan.source, plugin_api::SHARED_SOURCE);
+        server
+            .svc
+            .plugin_request(plugin_api::Request::Install { id: "notes".into(), version: Some(plan.version.clone()), approved: plan.digest })
+            .unwrap();
+        let got = installed(&server.svc).unwrap();
+        assert!(got.personal() && got.source == plugin_api::SHARED_SOURCE);
+        assert!(server.svc.shared_status().unwrap().needs_review.iter().all(|r| r.id != "notes"));
+
+        // The same files come back on their own once approved.
+        server.svc.uninstall_plugin("notes").unwrap();
+        server.svc.apply_shared();
+        assert!(installed(&server.svc).is_some(), "approved files reinstall without asking");
+
+        // Changed files need another look.
+        write("two");
+        let c = laptop.svc.plugins(|p| p.reload_candidate("notes")).unwrap();
+        let plan = laptop.svc.plugins(|p| p.plan(&c, &laptop.svc.settings().value)).unwrap();
+        laptop.svc.install_plugin(&c, &plan.digest).unwrap();
+        exchange(&[&laptop.svc, &server.svc], &me, share(&laptop.svc));
+        let st = server.svc.shared_status().unwrap();
+        let review = st.needs_review.iter().find(|r| r.id == "notes").expect("changed files wait for a review");
+        assert!(review.reason.contains("changed"), "{}", review.reason);
+
+        // Removed from the shared config: gone from the server, kept on the laptop.
+        let (doc, _, trust) = laptop.svc.shared_doc().unwrap();
+        exchange(&[&laptop.svc, &server.svc], &me, personal_entries(&doc, &trust, "notes", None, &me));
+        assert!(installed(&server.svc).is_none());
+        assert!(installed(&laptop.svc).is_some());
+    }
+
     #[test]
     fn shared_plugins_for_other_platforms_are_skipped() {
         let available = |version: &str, incompatible: Option<&str>| plugin_api::Available {

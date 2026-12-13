@@ -385,6 +385,14 @@ impl SettingsWindow {
                 format!("Signed by the {} registry", plan.source),
                 format!("Published by {}; the signature and every file's checksum were checked", plan.publisher),
             )
+        } else if plan.source == goatty_plugin::api::SHARED_SOURCE {
+            check(
+                ui,
+                Icon::TriangleAlert,
+                Tone::Warning,
+                "A personal plugin from your shared config",
+                "Another of your hosts shared it; no registry signed it. Install it if you (or whoever you trust with the shared config) wrote it.",
+            )
         } else {
             check(
                 ui,
@@ -410,6 +418,16 @@ impl SettingsWindow {
                 "goatty writes its aliases and variables itself, quoted",
             ),
         });
+        if !plan.scripts.is_empty() {
+            let names: Vec<&str> = plan.scripts.iter().map(|s| s.name.as_str()).collect();
+            s = s.child(check(
+                ui,
+                Icon::Code,
+                Tone::Warning,
+                format!("Puts {} on PATH", plural(names.len(), "script", "scripts")),
+                format!("{}: anything that runs in a goatty shell can run them; read them under Scripts below", names.join(", ")),
+            ));
+        }
         // A zsh plugin in a package runs in every shell just the same.
         let scripts: Vec<&str> = plan.downloads.iter().filter(|d| d.script.is_some()).map(|d| d.package.as_str()).collect();
         if !scripts.is_empty() {
@@ -605,7 +623,28 @@ impl SettingsWindow {
                         Tone::Danger,
                         ui,
                     )))
-                    .child(code_diff(ui, &mono, plan, code))
+                    .child(code_diff(ui, &mono, plan, "shell", code))
+                    .into_any_element(),
+            );
+        }
+        // Its own scripts on PATH (#564): new, changed or gone.
+        for code in &c.scripts {
+            let desc = if code.dropped {
+                format!("The new version no longer puts `{}` on PATH", code.file)
+            } else if code.new_code {
+                format!("`{}` goes on PATH in goatty shells: new with this version", code.file)
+            } else {
+                format!("`{}` is on PATH in goatty shells", code.file)
+            };
+            out.push(
+                section(ui, format!("Script {}", code.file))
+                    .desc(desc)
+                    .action(div().flex().gap(px(6.)).child(badge(format!("+{}", code.added), Tone::Success, ui)).child(badge(
+                        format!("−{}", code.removed),
+                        Tone::Danger,
+                        ui,
+                    )))
+                    .child(code_diff(ui, &mono, plan, &format!("script-{}", code.file), code))
                     .into_any_element(),
             );
         }
@@ -724,6 +763,48 @@ impl SettingsWindow {
             }
             page.push(s.into_any_element());
         }
+        if !plan.scripts.is_empty() {
+            let open = self.plugins.show_code;
+            let mut s = section(ui, "Scripts").desc("On PATH in goatty shells, run by name");
+            for sc in &plan.scripts {
+                s = s.child(
+                    row(ui, sc.name.clone())
+                        .icon(Icon::Code)
+                        .desc(format!(
+                            "{} · {} · {}",
+                            sc.file,
+                            plural(sc.code.lines().count(), "line", "lines"),
+                            if open { "hide" } else { "read it" }
+                        ))
+                        .on_click(
+                            SharedString::from(format!("plan-script-{}-{}", plan.id, sc.name)),
+                            cx.listener(|v, _, _, cx| {
+                                v.plugins.show_code = !v.plugins.show_code;
+                                cx.notify();
+                            }),
+                        ),
+                );
+                if open {
+                    s = s.child(
+                        div()
+                            .id(SharedString::from(format!("plan-script-text-{}-{}", plan.id, sc.name)))
+                            .mx(px(16.))
+                            .mb(px(16.))
+                            .p(px(12.))
+                            .rounded(px(radius::of(radius::CONTROL)))
+                            .bg(ui.bg)
+                            .border_1()
+                            .border_color(ui.divider)
+                            .font_family(mono.clone())
+                            .text_size(px(text::CAPTION))
+                            .children(sc.code.lines().map(|l| {
+                                div().min_w_0().child(SharedString::from(if l.is_empty() { " ".to_string() } else { l.to_string() }))
+                            })),
+                    );
+                }
+            }
+            page.push(s.into_any_element());
+        }
         page
     }
 }
@@ -759,7 +840,7 @@ fn diff_list(ui: Ui, mono: &SharedString, l: &ListChange) -> AnyElement {
 }
 
 /// The shell code's changed lines with a little context, hunk by hunk.
-fn code_diff(ui: Ui, mono: &SharedString, plan: &Plan, code: &CodeChange) -> AnyElement {
+fn code_diff(ui: Ui, mono: &SharedString, plan: &Plan, key: &str, code: &CodeChange) -> AnyElement {
     let mut body = div().flex().flex_col();
     for (i, hunk) in code.hunks.iter().enumerate() {
         if i > 0 {
@@ -797,7 +878,7 @@ fn code_diff(ui: Ui, mono: &SharedString, plan: &Plan, code: &CodeChange) -> Any
         }
     }
     div()
-        .id(SharedString::from(format!("plan-diff-{}", plan.id)))
+        .id(SharedString::from(format!("plan-diff-{}-{key}", plan.id)))
         .m(px(12.))
         .py(px(8.))
         .rounded(px(radius::of(radius::CONTROL)))

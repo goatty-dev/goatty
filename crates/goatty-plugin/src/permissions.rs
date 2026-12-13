@@ -19,7 +19,8 @@ use crate::manifest::{Manifest, Problem, bin_name};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Permission {
-    /// Downloads programs and puts them on the shell's `PATH`.
+    /// Downloads programs, or ships scripts (`[[script]]`), and puts them
+    /// on the shell's `PATH`.
     Binaries,
     /// Runs its own shell code in every goatty shell.
     ShellCode,
@@ -91,7 +92,7 @@ impl Permission {
     pub fn meaning(self) -> &'static str {
         match self {
             Permission::Binaries => {
-                "Downloaded programs and shell plugins run with your permissions: they can read and change your files. goatty checks every download against the checksum in the manifest."
+                "Downloaded programs, the plugin's own scripts and shell plugins run with your permissions: they can read and change your files. goatty checks every download against the checksum in the manifest, and every script against the files you approved."
             }
             Permission::ShellCode => {
                 "This code runs every time a goatty shell starts, with your permissions. Read it below before installing."
@@ -131,7 +132,7 @@ impl Permission {
 /// The permissions the manifest's contents use, sorted.
 pub fn derived(m: &Manifest) -> Vec<Permission> {
     let mut v = Vec::new();
-    if !m.packages.is_empty() {
+    if !m.packages.is_empty() || !m.scripts.is_empty() {
         v.push(Permission::Binaries);
     }
     if m.zsh.init.is_some() || m.powershell.init.is_some() {
@@ -207,7 +208,7 @@ pub(crate) fn check(m: &Manifest) -> Vec<Problem> {
 
 fn what_uses(p: Permission) -> &'static str {
     match p {
-        Permission::Binaries => "installs programs ([[package]])",
+        Permission::Binaries => "installs programs ([[package]]) or puts scripts on PATH ([[script]])",
         Permission::ShellCode => "runs shell code (zsh.init / powershell.init)",
         Permission::SnippetSources => "runs programs for suggestions ([snippet.input.source] or [command.input.source])",
         _ => "uses it",
@@ -246,6 +247,7 @@ pub fn describe(m: &Manifest) -> Vec<Granted> {
                         }
                         format!("{} {}: {}", pk.id, pk.version, what.join(", "))
                     })
+                    .chain(m.scripts.iter().map(|s| format!("script {} ({}), on PATH", s.name, s.file)))
                     .collect(),
                 Permission::ShellCode => m.zsh.init.iter().chain(&m.powershell.init).cloned().collect(),
                 Permission::Network => Vec::new(),

@@ -142,6 +142,10 @@ pub enum Key {
     Name(String),
     /// A registry plugin of the shared config ([`PluginPin`]).
     Plugin(String),
+    /// A personal plugin of the shared config, carried whole: its files as
+    /// text (`goatty_plugin::personal::Bundle`, #564). Hosts older than
+    /// this key drop such entries (they can't parse the key).
+    Personal(String),
 }
 
 impl Key {
@@ -163,6 +167,7 @@ impl Key {
             "trust" if is_device_id(rest) => Key::Trust(rest.to_owned()),
             "name" if is_device_id(rest) => Key::Name(rest.to_owned()),
             "plugin" if !rest.contains('/') => Key::Plugin(rest.to_owned()),
+            "personal" if !rest.contains('/') => Key::Personal(rest.to_owned()),
             _ => return None,
         })
     }
@@ -177,6 +182,7 @@ impl std::fmt::Display for Key {
             Key::Trust(d) => write!(f, "trust/{d}"),
             Key::Name(d) => write!(f, "name/{d}"),
             Key::Plugin(id) => write!(f, "plugin/{id}"),
+            Key::Personal(id) => write!(f, "personal/{id}"),
         }
     }
 }
@@ -714,7 +720,7 @@ impl SharedDoc {
         for (key, per_device) in &self.entries {
             let user_key = match Key::parse(key) {
                 Some(Key::Setting(p)) | Some(Key::Override { path: p, .. }) => HostSettings::scope(&p) == Scope::Shared,
-                Some(Key::Plugin(_)) => true,
+                Some(Key::Plugin(_)) | Some(Key::Personal(_)) => true,
                 _ => false,
             };
             if !user_key {
@@ -833,6 +839,18 @@ impl SharedDoc {
     /// Plugins the shared config removed (deletion markers).
     pub fn removed_plugins(&self, trust: &Trust) -> Vec<String> {
         self.winners("plugin/", trust).filter(|(_, e)| e.deleted).map(|(id, _)| id.to_owned()).collect()
+    }
+
+    /// The personal plugins of the shared config (#564), each as its
+    /// bundle's JSON (`goatty_plugin::personal::Bundle`), with the device
+    /// that signed it.
+    pub fn personal(&self, trust: &Trust) -> BTreeMap<String, (Value, String)> {
+        self.winners("personal/", trust).filter_map(|(id, e)| Some((id.to_owned(), (e.value()?.clone(), e.device.clone())))).collect()
+    }
+
+    /// Personal plugins the shared config removed (deletion markers).
+    pub fn removed_personal(&self, trust: &Trust) -> Vec<String> {
+        self.winners("personal/", trust).filter(|(_, e)| e.deleted).map(|(id, _)| id.to_owned()).collect()
     }
 
     /// Devices whose entries don't count here, with how many entries of
@@ -1864,6 +1882,25 @@ mod tests {
         assert_eq!(d.removed_plugins(&trust), ["bat"]);
         assert_eq!(d.member(&pi, &trust), Some(true));
         assert_eq!(d.name(&pi, &trust).as_deref(), Some("pi"), "a host may name itself");
+    }
+
+    #[test]
+    fn personal_plugins_travel_whole_and_only_from_trusted_devices() {
+        let gui = signer(1);
+        let host = signer(2);
+        let trust = trust_of(&[&gui]);
+        assert_eq!(Key::parse("personal/notes"), Some(Key::Personal("notes".into())));
+        assert_eq!(Key::Personal("notes".into()).to_string(), "personal/notes");
+        assert_eq!(Key::parse("personal/a/b"), None);
+        let mut d = SharedDoc::default();
+        let bundle = serde_json::json!({"id": "notes", "version": "0.1.0", "files": {"plugin.toml": "schema = 1"}});
+        d.insert(Entry::new(&Key::Personal("notes".into()), Some(bundle.clone()), Hlc { ms: 1, n: 0 }, &gui));
+        d.insert(Entry::new(&Key::Personal("gone".into()), None, Hlc { ms: 1, n: 0 }, &gui));
+        d.insert(Entry::new(&Key::Personal("sneaky".into()), Some(bundle.clone()), Hlc { ms: 1, n: 0 }, &host));
+        let personal = d.personal(&trust);
+        assert_eq!(personal.keys().collect::<Vec<_>>(), ["notes"], "an untrusted host can't add one");
+        assert_eq!(personal["notes"], (bundle, gui.device()));
+        assert_eq!(d.removed_personal(&trust), ["gone"]);
     }
 
     #[test]

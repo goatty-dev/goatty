@@ -118,6 +118,7 @@ fn render_plugins(cfg: &PowerShellConfig<'_>) -> Vec<GeneratedFile> {
     }
     let mut slots: Vec<(Load, String)> = Load::ALL.iter().map(|&l| (l, format!("# goatty plugins: {}.\n{NOTE}", slot_header(l)))).collect();
     let mut files = Vec::new();
+    let mut scripts_seen = std::collections::BTreeSet::new();
     let home = Dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
     for a in cfg.plugins {
         let id = &a.manifest.id;
@@ -128,6 +129,10 @@ fn render_plugins(cfg: &PowerShellConfig<'_>) -> Vec<GeneratedFile> {
             let name = format!("plugins/{id}/{rel}");
             let normalized = crate::generation::normalize_generated_text(&name, &text).to_owned();
             shipped.push(GeneratedFile::new(name, normalized));
+            Ok(())
+        });
+        let checked = checked.and_then(|()| {
+            shipped.extend(crate::plugins::script_files(a, cfg.dirs, "windows", &mut scripts_seen)?);
             Ok(())
         });
         if let Err(e) = checked {
@@ -182,6 +187,7 @@ fn render_settings(cfg: &PowerShellConfig<'_>, slots: SlotFlags) -> String {
 
     scalar(&mut out, "_goatty_dir", &d.pwsh_dir().to_string_lossy());
     scalar(&mut out, "_goatty_bin", &d.bin_dir().to_string_lossy());
+    scalar(&mut out, "_goatty_scripts", &d.pwsh_dir().join(crate::zsh::SCRIPTS_DIR).to_string_lossy());
     scalar(&mut out, "_goatty_tools", &d.tools_dir().to_string_lossy());
     scalar(&mut out, "_goatty_packages", &d.plugins_dir().to_string_lossy());
     scalar(&mut out, "_goatty_completions", &d.pwsh_completions_dir().to_string_lossy());

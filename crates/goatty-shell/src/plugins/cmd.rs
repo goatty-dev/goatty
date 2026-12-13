@@ -277,6 +277,12 @@ fn print_one(plan: &Plan) {
             println!("  │ {}", safe(line));
         }
     }
+    for sc in &plan.scripts {
+        println!("\nScript `{}` ({}), on PATH in goatty shells:", safe(&sc.name), safe(&sc.file));
+        for line in sc.code.lines() {
+            println!("  │ {}", safe(line));
+        }
+    }
     for r in &plan.requires {
         println!("\nNeeds {}", safe(r));
     }
@@ -311,6 +317,124 @@ pub fn install(svc: &HostService, targets: &[String], path: Option<&Path>, yes: 
             continue;
         }
         print_changed(&svc.install_plugin(&c, &plan.digest)?);
+    }
+    Ok(())
+}
+
+/// `goattyd plugin create ID [--script FILE]…`: write a personal plugin
+/// into goatty's personal plugins folder and install it (#564).
+pub fn create(svc: &HostService, id: &str, scripts: &[std::path::PathBuf], summary: Option<&str>, yes: bool) -> Result<()> {
+    use goatty_plugin::personal::{self, NewScript};
+    let dirs = svc.plugins(|p| Ok(p.dirs.clone()))?;
+    let dir = dirs.personal_plugins_dir().join(id);
+    if dir.exists() {
+        bail!("{} exists already: edit it there, then `goattyd plugin reload {id}`", dir.display());
+    }
+    let mut new = Vec::new();
+    for path in scripts {
+        let text = std::fs::read_to_string(path).with_context(|| format!("read {} (a script is a text file)", path.display()))?;
+        let file = path.file_name().and_then(|f| f.to_str()).with_context(|| format!("{} has no file name", path.display()))?;
+        let name = Path::new(file).file_stem().and_then(|f| f.to_str()).unwrap_or(file);
+        new.push(NewScript { name: name.to_owned(), file: file.to_owned(), text });
+    }
+    if new.is_empty() {
+        // A starting point for this host's shell, to be replaced.
+        new.push(if cfg!(windows) {
+            NewScript { name: id.into(), file: format!("{id}.ps1"), text: format!("Write-Output \"hello from {id}: $args\"\r\n") }
+        } else {
+            NewScript { name: id.into(), file: id.into(), text: format!("#!/bin/sh\necho \"hello from {id}: $*\"\n") }
+        });
+    }
+    let files = personal::scaffold(id, summary.unwrap_or_default(), "me", &new)?;
+    write_new_plugin(&dir, &files)?;
+    println!("Wrote {} ({} file(s)).\n", dir.display(), files.len());
+    let c = Candidate::local(&dir)?;
+    let plan = svc.plugins(|p| p.plan(&c, &svc.settings().value))?;
+    print_plan(&plan);
+    if !yes && !approve(&question(&plan))? {
+        println!("Not installed. To install it later: goattyd plugin install --path {}", dir.display());
+        return Ok(());
+    }
+    print_changed(&svc.install_plugin(&c, &plan.digest)?);
+    println!("Edit it in {}, then `goattyd plugin reload {id}`. `goattyd plugin share {id}` sends it to your other hosts.", dir.display());
+    Ok(())
+}
+
+/// Write a new plugin's files into `dir` (which doesn't exist yet), with
+/// scripts executable on Unix.
+fn write_new_plugin(dir: &Path, files: &std::collections::BTreeMap<String, String>) -> Result<()> {
+    for (rel, text) in files {
+        let to = dir.join(rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        }
+        std::fs::write(&to, text).with_context(|| format!("write {}", to.display()))?;
+        #[cfg(unix)]
+        if rel.starts_with("scripts/") {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    Ok(())
+}
+
+/// `goattyd plugin reload ID`: install a personal plugin again from its
+/// folder, after a review of what changed.
+pub fn reload(svc: &HostService, id: &str, yes: bool) -> Result<()> {
+    use goatty_plugin::api::{Reply, Request};
+    let plan = match svc.plugin_request(Request::Reload { id: id.into(), approved: None })? {
+        Reply::Plan(p) => *p,
+        other => bail!("unexpected reply {other:?}"),
+    };
+    let current = svc.plugins(|p| Ok(super::lock::Lock::load(p.dirs)?.plugins.get(id).map(|e| e.digest.clone())))?;
+    if current.as_deref() == Some(plan.digest.as_str()) {
+        println!("{} {} is up to date: nothing in its folder changed.", safe(&plan.name), safe(&plan.version));
+        return Ok(());
+    }
+    if let Some(changes) = plan.changes() {
+        let reasons = changes.review_reasons();
+        if !reasons.is_empty() {
+            println!("What changed:");
+            for r in &reasons {
+                println!("  • {}", safe(r));
+            }
+            println!();
+        }
+    }
+    print_plan(&plan);
+    if !yes && !approve(&format!("Reload {}?", plan.name))? {
+        println!("Not reloaded.");
+        return Ok(());
+    }
+    match svc.plugin_request(Request::Reload { id: id.into(), approved: Some(plan.digest) })? {
+        Reply::Changed(c) => print_changed(&c),
+        other => bail!("unexpected reply {other:?}"),
+    }
+    Ok(())
+}
+
+/// `goattyd plugin share ID [--remove]`: put a personal plugin into the
+/// shared config (or take it out), so every host that follows it gets it.
+pub fn share(svc: &HostService, id: &str, remove: bool) -> Result<()> {
+    use goatty_config::shared::Signer;
+    let value = if remove {
+        None
+    } else {
+        let bundle = svc.plugins(|p| p.bundle(id))?;
+        Some(crate::shared::personal_value(&bundle)?)
+    };
+    let me = svc.device()?.device();
+    let n = svc.publish(|doc, trust, _, device| crate::shared::personal_entries(doc, trust, id, value, device))?;
+    if n == 0 {
+        println!("The shared config has that already.");
+        return Ok(());
+    }
+    println!(
+        "{} the shared config. Hosts that follow it install it after a review there (Settings → Sync, or `goattyd sync status`).",
+        if remove { format!("Removed {id} from") } else { format!("Put {id} into") }
+    );
+    if !svc.shared_doc()?.2.contains(&me) {
+        println!("This host isn't trusted yet: it counts once a trusted goatty approves it (Settings → Sync).");
     }
     Ok(())
 }
@@ -644,6 +768,8 @@ mod tests {
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
             suffix_aliases: Vec::new(),
+            scripts: Vec::new(),
+            path: None,
         }
     }
 
@@ -752,6 +878,7 @@ mod tests {
             env: Vec::new(),
             files: Vec::new(),
             shell_code: None,
+            scripts: Vec::new(),
             requires: Vec::new(),
             warnings: Vec::new(),
             dependencies: Vec::new(),

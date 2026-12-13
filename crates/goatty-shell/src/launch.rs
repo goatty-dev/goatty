@@ -496,6 +496,7 @@ impl Launcher {
             }
             names.extend(a.manifest.requires.commands.iter().cloned());
             names.extend(a.manifest.requires.optional.iter().cloned());
+            names.extend(a.manifest.scripts.iter().map(|s| s.name.clone()));
         }
         names.sort_unstable_by_key(|s| s.to_ascii_lowercase());
         names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
@@ -606,6 +607,8 @@ fn build_windows_init_path(dirs: &Dirs, settings: &HostSettings, base_path: &str
             path.push_str(&bin);
         }
     }
+    // Plugins' scripts (#564), as init.ps1 adds them (when there are any).
+    append_windows_path_dir(&mut path, &dirs.pwsh_dir().join(crate::zsh::SCRIPTS_DIR).to_string_lossy(), home.as_deref());
     path
 }
 

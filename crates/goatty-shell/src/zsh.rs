@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use goatty_config::HostSettings;
-use goatty_plugin::manifest::Load;
+use goatty_plugin::manifest::{Load, Platform};
 
 use crate::builtins;
 use crate::dirs::Dirs;
@@ -45,16 +45,28 @@ pub struct ZshConfig<'a> {
 /// A file of the managed ZDOTDIR.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedFile {
-    /// Path relative to the ZDOTDIR (`plugins/<id>/…` for plugin files).
+    /// Path relative to the ZDOTDIR (`plugins/<id>/…` for plugin files,
+    /// `bin/<name>` for plugin scripts).
     pub name: String,
     pub contents: String,
+    /// Written with the execute bit (a plugin's script in `bin/`, #564).
+    pub executable: bool,
 }
 
 impl GeneratedFile {
     pub fn new(name: impl Into<String>, contents: impl Into<String>) -> Self {
-        Self { name: name.into(), contents: contents.into() }
+        Self { name: name.into(), contents: contents.into(), executable: false }
+    }
+
+    /// An executable file (a plugin's script in the generation's `bin/`).
+    pub fn script(name: impl Into<String>, contents: impl Into<String>) -> Self {
+        Self { executable: true, ..Self::new(name, contents) }
     }
 }
+
+/// The folder of a generation's shell directory that holds the plugins'
+/// scripts (#564); on `PATH` in goatty shells.
+pub const SCRIPTS_DIR: &str = "bin";
 
 /// Every file of the managed ZDOTDIR.
 pub fn render(cfg: &ZshConfig<'_>) -> Vec<GeneratedFile> {
@@ -133,6 +145,7 @@ fn render_plugins(cfg: &ZshConfig<'_>) -> Vec<GeneratedFile> {
     }
     let mut slots: Vec<(Load, String)> = Load::ALL.iter().map(|&l| (l, format!("# goatty plugins: {}.\n{NOTE}", slot_header(l)))).collect();
     let mut files = Vec::new();
+    let mut scripts_seen = std::collections::BTreeSet::new();
     let home = std::env::var("HOME").ok();
     for a in cfg.plugins {
         let id = &a.manifest.id;
@@ -142,6 +155,10 @@ fn render_plugins(cfg: &ZshConfig<'_>) -> Vec<GeneratedFile> {
             let bytes = a.read(cfg.dirs, &rel).map_err(|e| format!("{e:#}"))?;
             let text = String::from_utf8(bytes).map_err(|_| format!("{id}: {rel} isn't text"))?;
             shipped.push(GeneratedFile::new(format!("plugins/{id}/{rel}"), text));
+            Ok(())
+        });
+        let checked = checked.and_then(|()| {
+            shipped.extend(crate::plugins::script_files(a, cfg.dirs, &Platform::host().os, &mut scripts_seen)?);
             Ok(())
         });
         if let Err(e) = checked {
@@ -210,6 +227,7 @@ fn render_settings(cfg: &ZshConfig<'_>) -> String {
     let mut scalar = |name: &str, value: &str| out.push_str(&format!("typeset -g {name}={}\n", quote(value)));
     scalar("_goatty_dir", &d.zsh_dir().to_string_lossy());
     scalar("_goatty_bin", &d.bin_dir().to_string_lossy());
+    scalar("_goatty_scripts", &d.zsh_dir().join(SCRIPTS_DIR).to_string_lossy());
     scalar("_goatty_pkgs", &d.plugins_dir().to_string_lossy());
     scalar("_goatty_tools", &d.tools_dir().to_string_lossy());
     scalar("_goatty_fpath", &d.site_functions_dir().to_string_lossy());

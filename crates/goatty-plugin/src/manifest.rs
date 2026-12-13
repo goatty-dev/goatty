@@ -60,6 +60,11 @@ pub struct Manifest {
     pub requires: Requires,
     #[serde(default, rename = "package")]
     pub packages: Vec<Package>,
+    /// Scripts shipped in the plugin directory, put on `PATH` (#564).
+    /// Never serialized: older clients' `Manifest` denies unknown fields,
+    /// so wire replies carry these on `api::Installed::scripts` instead.
+    #[serde(default, rename = "script", skip_serializing)]
+    pub scripts: Vec<Script>,
     #[serde(default, rename = "setting")]
     pub settings: Vec<Setting>,
     #[serde(default, rename = "alias")]
@@ -506,6 +511,56 @@ pub struct SuffixAlias {
     pub shells: Vec<String>,
 }
 
+/// A small script shipped in the plugin directory and put on goatty
+/// shells' `PATH` under its own name (#564): `upload-nextcloud ./image.png`
+/// works at the prompt and from anything those shells start (`xargs`,
+/// custom commands, the plugin's own `[[command]]`s).
+///
+/// It's copied, checked against the lock, into each shell configuration
+/// generation's `bin/` (with the execute bit), so a turned-off plugin's
+/// scripts leave `PATH` and a rollback brings the old ones back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Script {
+    /// The command name (`upload-nextcloud`): letters, digits, `_`, `-`, `+`.
+    pub name: String,
+    /// The file in the plugin directory (`scripts/upload-nextcloud.sh`).
+    /// On Unix it runs by its `#!` line; on Windows it must be a `.ps1`,
+    /// `.cmd` or `.bat` file (`PATHEXT` decides how it runs), so a script
+    /// that should work on both comes twice, limited with `os`.
+    pub file: String,
+    /// Shown in the install plan and on the plugin's page.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Only on these OSes; empty: everywhere the plugin supports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub os: Vec<String>,
+    /// Only with these managed shells; empty: every shell the plugin supports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shells: Vec<String>,
+}
+
+/// Extensions a script can have on Windows: what `PATHEXT` runs and isn't
+/// a compiled program.
+pub const WINDOWS_SCRIPT_EXTS: &[&str] = &["ps1", "cmd", "bat"];
+
+impl Script {
+    /// The file's extension (lowercase), if any.
+    pub fn extension(&self) -> Option<String> {
+        let name = bin_name(&self.file);
+        name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).filter(|e| !e.is_empty())
+    }
+
+    /// The file name it gets in `bin/` on `os`: the bare name on Unix, the
+    /// name with the file's extension on Windows (`upload.ps1`).
+    pub fn bin_file(&self, os: &str) -> String {
+        match self.extension().filter(|_| os == "windows") {
+            Some(ext) => format!("{}.{ext}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
 /// An exported environment variable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -734,6 +789,11 @@ impl Manifest {
         self.packages.iter().flat_map(|p| p.bin.iter().map(|b| bin_name(b)).chain(p.applets.iter().map(String::as_str)))
     }
 
+    /// The names of the plugin's `[[script]]`s (each once, whatever OS it's for).
+    pub fn script_names(&self) -> BTreeSet<&str> {
+        self.scripts.iter().map(|s| s.name.as_str()).collect()
+    }
+
     /// The packages' shell scripts goatty loads: (package, script).
     pub fn sources(&self) -> impl Iterator<Item = (&Package, &str)> {
         self.packages.iter().filter_map(|p| p.source.as_deref().map(|s| (p, s)))
@@ -821,6 +881,7 @@ impl Manifest {
         m.commands.retain_mut(|c| keep(&mut c.os, &mut c.shells, &c.when));
         m.snippets.retain_mut(|s| keep(&mut s.os, &mut s.shells, &None));
         m.expansions.retain_mut(|e| keep(&mut e.os, &mut e.shells, &None));
+        m.scripts.retain_mut(|s| keep(&mut s.os, &mut s.shells, &None));
         m.packages.retain(|pk| pk.applies_to_shell(p.shell));
         for pk in &mut m.packages {
             pk.completions = Completions::Command(pk.completions.for_shell(p.shell).unwrap_or_default());
@@ -1248,12 +1309,67 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
         .chain(m.packages.iter().flat_map(|p| p.bin.iter().map(|b| bin_name(b))))
         .chain(m.requires.commands.iter().map(String::as_str))
         .chain(m.requires.optional.iter().map(String::as_str))
+        .chain(m.scripts.iter().map(|s| s.name.as_str()))
         .collect();
     let scope = |at: &str, os: &[String], shells: &[String], out: &mut Vec<Problem>| {
         for (field, message) in scope_problems(m, os, shells) {
             out.push(Problem { path: format!("{at}.{field}"), message });
         }
     };
+    let mut script_names = BTreeSet::new();
+    for (i, s) in m.scripts.iter().enumerate() {
+        let at = format!("script[{i}]");
+        if !is_alias_name(&s.name) || s.name.contains('.') {
+            out.push(Problem {
+                path: format!("{at}.name"),
+                message: format!("{:?}: a command name (letters, digits, '_', '-', '+'; no extension)", s.name),
+            });
+        }
+        if exes.contains(&s.name) || m.requires.commands.contains(&s.name) || m.requires.optional.contains(&s.name) {
+            out.push(Problem {
+                path: format!("{at}.name"),
+                message: format!("{:?} is already a package executable or a required command", s.name),
+            });
+        }
+        if !script_names.insert((&s.name, &s.os, &s.shells)) {
+            out.push(Problem { path: format!("{at}.name"), message: format!("{:?} is defined twice for the same OS", s.name) });
+        }
+        if !is_bundle_path(&s.file) {
+            out.push(Problem { path: format!("{at}.file"), message: format!("{:?}: a file inside the plugin directory", s.file) });
+        } else if let Some(files) = files
+            && !files.contains(&s.file)
+        {
+            out.push(Problem { path: format!("{at}.file"), message: format!("{} doesn't exist", s.file) });
+        }
+        if m.zsh.init.as_deref() == Some(s.file.as_str()) || m.powershell.init.as_deref() == Some(s.file.as_str()) {
+            out.push(Problem { path: format!("{at}.file"), message: "is the plugin's shell code (zsh.init / powershell.init)".into() });
+        }
+        // Where it can end up: its own `os`, else the plugin's, else anywhere.
+        let oses: Vec<&str> = if !s.os.is_empty() {
+            s.os.iter().map(String::as_str).collect()
+        } else if !m.compat.os.is_empty() {
+            m.compat.os.iter().map(String::as_str).collect()
+        } else {
+            OSES.to_vec()
+        };
+        let windows_ext = s.extension().is_some_and(|e| WINDOWS_SCRIPT_EXTS.contains(&e.as_str()));
+        if oses.contains(&"windows") && !windows_ext {
+            out.push(Problem {
+                path: format!("{at}.file"),
+                message: format!(
+                    "{:?} can't run on Windows (use a .ps1, .cmd or .bat file there): limit this one with os = [\"linux\", \"macos\"] and add a Windows version",
+                    s.file
+                ),
+            });
+        }
+        if oses.iter().any(|o| *o != "windows") && windows_ext {
+            out.push(Problem {
+                path: format!("{at}.file"),
+                message: format!("{:?} is a Windows script: limit it with os = [\"windows\"] and add one for Linux and macOS", s.file),
+            });
+        }
+        scope(&at, &s.os, &s.shells, &mut out);
+    }
     let cond = |path: String, when: &Option<String>, out: &mut Vec<Problem>| {
         if let Some(w) = when
             && let Err(e) = Condition::parse(w).and_then(|c| c.check(m))

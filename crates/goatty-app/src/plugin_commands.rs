@@ -872,6 +872,8 @@ icon = "search"
             unavailable_commands: vec!["hidden".into()],
             command_open_in: BTreeMap::new(),
             suffix_aliases: Vec::new(),
+            scripts: Vec::new(),
+            path: None,
         };
         let link = HostLink::Local(std::sync::Arc::new(goatty_shell::HostService::new(goatty_shell::Launcher::new(None, None), None)));
         let (cmds, menu) = build(Some(&link), std::slice::from_ref(&inst));
@@ -945,6 +947,8 @@ run = ["docker", "ps"]
             unavailable_commands: vec![],
             command_open_in: BTreeMap::new(),
             suffix_aliases: Vec::new(),
+            scripts: Vec::new(),
+            path: None,
         };
         let (cmds, active, _) = build_with_active(Some(&link), &[inst]);
         let mut reg = CommandRegistry::default();
@@ -1076,6 +1080,8 @@ open_in = "split-right"
             builtin: false,
             packages: vec![],
             unavailable_commands: vec![],
+            scripts: Vec::new(),
+            path: None,
         };
         // Round-trip through JSON to verify remote daemon replies preserve open_in.
         let inst: Installed = serde_json::from_str(&serde_json::to_string(&inst).unwrap()).unwrap();

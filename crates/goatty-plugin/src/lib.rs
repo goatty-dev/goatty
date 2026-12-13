@@ -17,7 +17,9 @@
 //! * [`archive`]: unpacking package downloads (tar.gz/xz/zst, zip),
 //! * [`api`]: plugin operations as JSON (protocol, GUI),
 //! * [`changes`]: what an update changes, for a review that shows only that,
-//! * [`showcase`]: how galleries show a plugin (`showcase.toml`).
+//! * [`showcase`]: how galleries show a plugin (`showcase.toml`),
+//! * [`personal`]: personal plugins: the scaffold, and the bundle the
+//!   shared shell config carries to the user's other hosts.
 //!
 //! The `goatty-plugin` binary wraps these for plugin authors (`new`,
 //! `validate`, `render`, `hash`) and registry maintainers (`index build`,
@@ -33,6 +35,7 @@ pub mod fetch;
 pub mod index;
 pub mod manifest;
 pub mod permissions;
+pub mod personal;
 pub mod powershell;
 pub mod schema;
 pub mod showcase;

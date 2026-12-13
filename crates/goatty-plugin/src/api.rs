@@ -17,6 +17,13 @@ use sha2::{Digest, Sha256};
 use crate::manifest::{Category, Manifest};
 use crate::permissions::{Granted, Permission};
 
+/// [`Installed::source`] of a plugin installed from a folder on the host.
+pub const LOCAL_SOURCE: &str = "local";
+
+/// [`Installed::source`] of a personal plugin that came through the shared
+/// shell config from another host (#564).
+pub const SHARED_SOURCE: &str = "shared";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
@@ -77,6 +84,20 @@ pub enum Request {
     /// Installed plugins with a newer version in their registry (#95).
     /// Registries older than a day are fetched first. Reply: [`Reply::Updates`].
     Updates,
+    /// Read a personal plugin (#564) again from the folder it was installed
+    /// from. Without `approved`: what that would do ([`Reply::Plan`]); with
+    /// the plan's digest: do it ([`Reply::Changed`]), refused when the folder
+    /// changed since.
+    Reload {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved: Option<String>,
+    },
+    /// The files of an installed personal plugin, to share it with the other
+    /// hosts that follow the shared config (#564). Reply: [`Reply::Bundle`].
+    Bundle {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +118,9 @@ pub enum Reply {
     },
     Updates {
         updates: Vec<Update>,
+    },
+    Bundle {
+        bundle: crate::personal::Bundle,
     },
 }
 
@@ -284,9 +308,29 @@ pub struct Installed {
     /// fields). Read them with [`Self::suffix_aliases`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suffix_aliases: Vec<crate::manifest::SuffixAlias>,
+    /// The manifest's `[[script]]`s on this host (#564), which `manifest`
+    /// never carries over the wire. Read them with [`Self::scripts`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<crate::manifest::Script>,
+    /// A personal plugin's folder on the host (installed from a directory,
+    /// `goattyd plugin create`): where to edit it before a reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl Installed {
+    /// The plugin's scripts: the manifest's own (on the host), else the
+    /// ones the reply carried.
+    pub fn scripts(&self) -> &[crate::manifest::Script] {
+        if self.manifest.scripts.is_empty() { &self.scripts } else { &self.manifest.scripts }
+    }
+
+    /// Not from a registry or goatty: installed from a folder, or shared
+    /// from another of the user's hosts.
+    pub fn personal(&self) -> bool {
+        !self.builtin && !self.verified && (self.source == LOCAL_SOURCE || self.source == SHARED_SOURCE)
+    }
+
     /// Non-default `open_in` map extracted from `m`'s commands.
     pub fn command_open_in_map(m: &Manifest) -> BTreeMap<String, crate::commands::OpenIn> {
         m.commands.iter().filter(|c| !c.open_in.is_default()).map(|c| (c.id.clone(), c.open_in)).collect()
@@ -427,6 +471,20 @@ pub struct Plan {
     /// `None` for an install, or from a goattyd that doesn't send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Box<Previous>>,
+    /// The scripts it puts on `PATH` here (#564), to read before approving.
+    /// Their files' checksums are in the digest with every other file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ScriptCode>,
+}
+
+/// A `[[script]]` as a plan shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptCode {
+    /// The command name.
+    pub name: String,
+    /// The file in the plugin.
+    pub file: String,
+    pub code: String,
 }
 
 /// The installed version of a plugin, as an update's plan sees it: the
@@ -443,6 +501,8 @@ pub struct Previous {
     pub files: Vec<String>,
     pub shell_code: Option<(String, String)>,
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ScriptCode>,
 }
 
 /// A program of the installed version, for [`Previous`].
@@ -612,6 +672,8 @@ publisher = "tests"
             unavailable_commands: vec![],
             command_open_in: BTreeMap::new(),
             suffix_aliases: vec![],
+            scripts: vec![],
+            path: None,
         };
         let empty_json = serde_json::to_string(&inst).unwrap();
         assert!(!empty_json.contains("unavailable_commands"), "{empty_json}");
@@ -663,6 +725,8 @@ open_in = "split-right"
             packages: vec![],
             unavailable_commands: vec![],
             suffix_aliases: vec![],
+            scripts: vec![],
+            path: None,
         };
         let split_json = serde_json::to_string(&inst_split).unwrap();
         let v: serde_json::Value = serde_json::from_str(&split_json).unwrap();

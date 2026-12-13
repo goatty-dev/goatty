@@ -355,6 +355,9 @@ if (-not [string]::IsNullOrEmpty($_goatty_bin)) {
         if ([string]::IsNullOrEmpty($env:PATH)) { $env:PATH = $_goatty_bin } else { $env:PATH = "$env:PATH;$_goatty_bin" }
     }
 }
+# Plugins' own scripts ([[script]]), from this generation: they leave PATH
+# with their plugin.
+if (-not [string]::IsNullOrEmpty($_goatty_scripts)) { _goatty_append_path $_goatty_scripts }
 $global:_goatty_path_marks.Add("tools`t$env:PATH")
 
 # Consume pre-resolved startup command table from goatty's Rust launcher if PATH matches.

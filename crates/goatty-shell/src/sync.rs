@@ -564,6 +564,8 @@ mod tests {
             unavailable_commands: Vec::new(),
             command_open_in: Default::default(),
             suffix_aliases: Vec::new(),
+            scripts: Vec::new(),
+            path: None,
         }
     }
 
@@ -716,6 +718,7 @@ mod tests {
             env: vec![],
             files: vec![],
             shell_code: None,
+            scripts: vec![],
             requires: vec![],
             warnings: vec![],
             dependencies: vec![],

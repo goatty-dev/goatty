@@ -380,6 +380,9 @@ typeset -gU path fpath
 }
 _goatty_path_marks+=("settings"$'\t'"$PATH")
 path+=("$_goatty_bin")
+# Plugins' own scripts ([[script]]), from this generation: they leave PATH
+# with their plugin.
+[[ -n ${_goatty_scripts-} && -d $_goatty_scripts ]] && path+=("$_goatty_scripts")
 _goatty_path_marks+=("tools"$'\t'"$PATH")
 # The goattyd running this shell answers to `goattyd` even when it isn't in
 # PATH (a host where goatty installed it under a versioned name, or
