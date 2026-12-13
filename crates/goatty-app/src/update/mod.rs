@@ -204,7 +204,7 @@ fn check(cx: &mut App, manual: bool) {
                     if install.can_install() && !install.ends_sessions() && mode(cx) == UpdateMode::Install && !manual {
                         start_install(cx, install, release, false);
                     } else {
-                        done(cx, release_toast(&install, &release));
+                        done(cx, release_toast(&install, &release, channel));
                     }
                 }
             }
@@ -272,6 +272,15 @@ fn back_to_release_toast(install: &Install, release: &Release) -> Toast {
             .action(format!("Go back to {v}"), move |_, cx| start_install(cx, i.clone(), r.clone(), true))
             .action(keep, |_, _| {})
         }
+        // goatty-prerelease-bin moves on to the next pre-release by itself.
+        Install::Managed(m @ install::Manager::AurPrerelease) => with_copy(
+            t.body(format!(
+                "You have the pre-release {current} from goatty-prerelease-bin, which also installs the next pre-releases. To get full releases only, replace it with goatty-bin, for example: {}",
+                m.command(UpdateChannel::Stable)
+            ))
+            .sticky(),
+            m.copyable_command(UpdateChannel::Stable),
+        ),
         Install::Managed(_) => t.body(format!(
             "You have the pre-release {current}. To go back now, install {v} with your package manager; otherwise goatty keeps {current} until the next release is out."
         )),
@@ -286,8 +295,17 @@ fn back_to_release_toast(install: &Install, release: &Release) -> Toast {
     }
 }
 
-/// "goatty 0.5.0 is out", with what to do about it.
-fn release_toast(install: &Install, release: &Release) -> Toast {
+/// `t` with a "Copy command" button for `command`, if there is one.
+fn with_copy(t: Toast, command: Option<&'static str>) -> Toast {
+    let Some(command) = command else { return t };
+    t.action("Copy command", move |_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
+        toast::show(cx, Toast::success("Copied command").body(command).key("app.update.copy"));
+    })
+}
+
+/// "goatty 0.5.0 is out", with what to do about it, on `channel`.
+fn release_toast(install: &Install, release: &Release, channel: UpdateChannel) -> Toast {
     let title = format!("goatty {} is out", release.version);
     let notes = release.notes_url();
     let whats_new = move |_: &mut gpui::Window, cx: &mut App| crate::links::open_external_url(&notes, cx);
@@ -308,7 +326,9 @@ fn release_toast(install: &Install, release: &Release) -> Toast {
             let (i, r) = (install.clone(), release.clone());
             t.body(body).action(label, move |_, cx| start_install(cx, i.clone(), r.clone(), true)).action("What's new", whats_new)
         }
-        Install::Managed(m) => t.body(format!("You have {current}. {}.", m.how())).action("What's new", whats_new),
+        // The update happens outside goatty: stay until dismissed, with the command to copy.
+        Install::Managed(m) => with_copy(t.body(format!("You have {current}. {}.", m.how(channel))).sticky(), m.copyable_command(channel))
+            .action("What's new", whats_new),
         _ => {
             let url = release.notes_url();
             t.body(format!("You have {current}. Download the new version from its release page."))
@@ -433,7 +453,7 @@ pub fn cli(check_only: bool, yes: bool) -> anyhow::Result<()> {
             return Ok(());
         }
         Install::Managed(m) => {
-            println!("{}.", m.how());
+            println!("{}.", m.how(channel));
             return Ok(());
         }
         Install::Manual => {
@@ -479,14 +499,20 @@ mod tests {
     #[test]
     fn toasts_say_what_to_do() {
         let r = release("9.0.0");
-        let t = release_toast(&Install::Archive, &r);
+        let stable = UpdateChannel::Stable;
+        let t = release_toast(&Install::Archive, &r, stable);
         assert_eq!(t.title.as_ref(), "goatty 9.0.0 is out");
         assert!(t.body.as_ref().is_some_and(|b| b.contains("keep running")), "{:?}", t.body);
-        let t = release_toast(&Install::Msi, &r);
+        let t = release_toast(&Install::Msi, &r, stable);
         assert!(t.body.as_ref().is_some_and(|b| b.contains("ends the shells")), "{:?}", t.body);
-        let t = release_toast(&Install::Managed(install::Manager::Aur), &r);
-        assert!(t.body.as_ref().is_some_and(|b| b.contains("paru")), "{:?}", t.body);
-        let t = release_toast(&Install::Manual, &r);
+        let t = release_toast(&Install::Managed(install::Manager::Aur), &r, stable);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("paru -Syu goatty-bin")), "{:?}", t.body);
+        assert_eq!(t.actions[0].label.as_ref(), "Copy command");
+        assert_eq!(t.visible_for(), None, "a package manager's update stays until dismissed");
+        // A file to download first: nothing to copy as it is.
+        let t = release_toast(&Install::Managed(install::Manager::Deb), &r, stable);
+        assert!(t.actions.iter().all(|a| a.label.as_ref() != "Copy command"));
+        let t = release_toast(&Install::Manual, &r, stable);
         assert!(t.body.as_ref().is_some_and(|b| b.contains("release page")), "{:?}", t.body);
     }
 
@@ -501,5 +527,24 @@ mod tests {
         assert!(t.body.as_ref().is_some_and(|b| b.contains("uninstall")), "{:?}", t.body);
         let t = back_to_release_toast(&Install::Managed(install::Manager::Aur), &r);
         assert!(t.body.as_ref().is_some_and(|b| b.contains("package manager")), "{:?}", t.body);
+        let t = back_to_release_toast(&Install::Managed(install::Manager::AurPrerelease), &r);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("paru -S goatty-bin")), "{:?}", t.body);
+    }
+
+    /// The AUR has a package per channel: pre-releases come only from goatty-prerelease-bin.
+    #[test]
+    fn the_aur_names_the_package_for_the_channel() {
+        use install::Manager::{Aur, AurPrerelease};
+        let rc = release("9.0.0-rc.1");
+        let pre = UpdateChannel::PreRelease;
+        let t = release_toast(&Install::Managed(Aur), &rc, pre);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("paru -S goatty-prerelease-bin")), "{:?}", t.body);
+        let t = release_toast(&Install::Managed(AurPrerelease), &rc, pre);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("paru -Syu goatty-prerelease-bin")), "{:?}", t.body);
+        // A full release on the pre-release channel: either package gets it.
+        let t = release_toast(&Install::Managed(AurPrerelease), &release("9.0.0"), pre);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("paru -Syu goatty-prerelease-bin")), "{:?}", t.body);
+        let t = release_toast(&Install::Managed(AurPrerelease), &release("9.0.0"), UpdateChannel::Stable);
+        assert!(t.body.as_ref().is_some_and(|b| b.contains("paru -S goatty-bin")), "{:?}", t.body);
     }
 }
