@@ -26,7 +26,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The newest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// The oldest protocol version this build still speaks. v17 replaced the
 /// exclusive window layouts with shared workspaces, which can't be appended.
@@ -86,6 +86,15 @@ pub const WORKSPACES_SINCE: u32 = 17;
 /// (`goatty_shell::shared::api` JSON). Older daemons keep the push sync
 /// (#159).
 pub const SHARED_SINCE: u32 = 18;
+
+/// v19: updating goattyd through the connection itself (`Platform`,
+/// `InstallDaemon`), for hosts reached without SSH (the tailnet). The
+/// client uploads its build and then sends `Restart`.
+pub const INSTALL_SINCE: u32 = 19;
+
+/// The size of each `InstallDaemon` part a client sends: small enough that
+/// the upload doesn't hold up a session's input on the same link.
+pub const INSTALL_CHUNK: usize = 1 << 20;
 
 /// Maximum single-frame remote file transfer size (`MAX_FRAME` minus headroom
 /// for postcard headers and path metadata).
@@ -434,6 +443,27 @@ pub enum ClientMsg {
         req: ReqId,
         request: String,
     },
+    /// v19: which goattyd build runs on this host. Reply: `Platform`.
+    Platform {
+        req: ReqId,
+    },
+    /// v19: part of a goattyd `name` (`goattyd-<version>-p<protocol>`, the
+    /// build `goattyd --version` must report as `version`) for this host,
+    /// `total` bytes in all, sent in order from `offset` 0. Every part but
+    /// the last is answered `Ok`. After the last the daemon checks the
+    /// size and that it runs, installs it where an SSH install puts it
+    /// (`goatty_client::remote::BIN_DIR`), and answers `Installed`. It then
+    /// still runs the old build: the client sends `Restart` with that path.
+    /// A part out of order, or a new upload, drops the one under way.
+    /// `Error` on Windows, where goattyd doesn't restart in place.
+    InstallDaemon {
+        req: ReqId,
+        name: String,
+        version: String,
+        offset: u64,
+        total: u64,
+        data: Vec<u8>,
+    },
 }
 
 /// Why the daemon sent `ServerMsg::TopLine`.
@@ -751,6 +781,18 @@ pub enum ServerMsg {
         req: ReqId,
         reply: String,
     },
+    /// v19: reply to `Platform`. `target` names the goattyd build for this
+    /// host as release archives do (`x86_64-linux`, `aarch64-macos`, …).
+    Platform {
+        req: ReqId,
+        target: String,
+    },
+    /// v19: reply to the last part of `InstallDaemon`: where the new build
+    /// is now.
+    Installed {
+        req: ReqId,
+        path: String,
+    },
 }
 
 impl ServerMsg {
@@ -772,6 +814,8 @@ impl ServerMsg {
             | ServerMsg::Shell { req, .. }
             | ServerMsg::Net { req, .. }
             | ServerMsg::Shared { req, .. }
+            | ServerMsg::Platform { req, .. }
+            | ServerMsg::Installed { req, .. }
             | ServerMsg::History { req, .. }
             | ServerMsg::PathStat { req, .. }
             | ServerMsg::FileData { req, .. } => Some(*req),
@@ -880,6 +924,12 @@ mod tests {
         // v18 additions come after v17's.
         assert_eq!(postcard::to_allocvec(&ClientMsg::Shared { req: 1, request: String::new() }).unwrap()[0], 42);
         assert_eq!(postcard::to_allocvec(&ServerMsg::Shared { req: 1, reply: String::new() }).unwrap()[0], 33);
+        // v19 additions come after v18's.
+        assert_eq!(postcard::to_allocvec(&ClientMsg::Platform { req: 1 }).unwrap()[0], 43);
+        let part = ClientMsg::InstallDaemon { req: 1, name: String::new(), version: String::new(), offset: 0, total: 0, data: vec![] };
+        assert_eq!(postcard::to_allocvec(&part).unwrap()[0], 44);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::Platform { req: 1, target: String::new() }).unwrap()[0], 34);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::Installed { req: 1, path: String::new() }).unwrap()[0], 35);
     }
 
     #[test]

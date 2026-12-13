@@ -23,6 +23,7 @@
 mod client;
 mod files;
 mod flow;
+mod install;
 mod launchd;
 mod net;
 pub mod proxy;

@@ -293,6 +293,8 @@ pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
     let shared_workers = Arc::new(AtomicUsize::new(0));
     let file_workers = Arc::new(AtomicUsize::new(0));
     let file_queued_bytes = Arc::new(AtomicUsize::new(0));
+    // A goattyd a client is uploading (v19), between its parts.
+    let mut upload: Option<crate::install::Upload> = None;
     let mut rstream = BufReader::with_capacity(64 << 10, stream);
     let result = (|| -> Result<()> {
         loop {
@@ -668,6 +670,49 @@ pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
                     });
                     if let Err(e) = spawned {
                         reply(ServerMsg::Error { req: Some(req), message: format!("couldn't read file: {e}") });
+                    }
+                }
+                ClientMsg::Platform { req } => reply(ServerMsg::Platform { req, target: crate::install::platform() }),
+                ClientMsg::InstallDaemon { req, name, version, offset, total, data } => {
+                    if offset == 0 {
+                        // A new upload replaces one under way.
+                        upload = None;
+                        match crate::install::Upload::start(name.clone(), version.clone(), total) {
+                            Ok(u) => upload = Some(u),
+                            Err(e) => {
+                                reply(ServerMsg::Error { req: Some(req), message: format!("{e:#}") });
+                                continue;
+                            }
+                        }
+                    }
+                    let Some(u) = upload.as_mut().filter(|u| u.continues(&name, &version, total, offset)) else {
+                        upload = None;
+                        reply(ServerMsg::Error { req: Some(req), message: "upload part out of order; start again".into() });
+                        continue;
+                    };
+                    if let Err(e) = u.write(&data) {
+                        upload = None;
+                        reply(ServerMsg::Error { req: Some(req), message: format!("{e:#}") });
+                        continue;
+                    }
+                    if !u.is_complete() {
+                        reply(ServerMsg::Ok { req });
+                        continue;
+                    }
+                    // The script runs the new build's `--version`: off the reader thread.
+                    let Some(mut u) = upload.take() else { continue };
+                    let tx = tx.clone();
+                    let spawned = std::thread::Builder::new().name(format!("c{conn}-install")).spawn(move || {
+                        let msg = match u.finish() {
+                            Ok(path) => ServerMsg::Installed { req, path },
+                            Err(e) => ServerMsg::Error { req: Some(req), message: format!("{e:#}") },
+                        };
+                        if let Ok(f) = encode(&msg) {
+                            let _ = tx.send(Outbound::from(f));
+                        }
+                    });
+                    if let Err(e) = spawned {
+                        reply(ServerMsg::Error { req: Some(req), message: format!("couldn't install: {e}") });
                     }
                 }
                 ClientMsg::Rtt { rtt_us } => {

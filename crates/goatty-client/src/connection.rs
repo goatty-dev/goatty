@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use goatty_proto::{
-    ClientMsg, FLOW_CONTROL_SINCE, FileDiff, Frame, GenerationInfo, HISTORY_SINCE, HostInfo, NET_SINCE, PROTOCOL_VERSION,
-    REMOTE_FILES_SINCE, RUN_SINCE, RemotePathInfo, ReqId, SHARED_SINCE, SHELL_SINCE, SIZE_CONTROL_SINCE, SaveOutcome, ServerMsg, SessionId,
-    SessionInfo, StreamOpts, ViewId, WinSize, WorkspaceId, WorkspaceInfo, WorkspaceLayout, encode, read_msg,
+    ClientMsg, FLOW_CONTROL_SINCE, FileDiff, Frame, GenerationInfo, HISTORY_SINCE, HostInfo, INSTALL_CHUNK, INSTALL_SINCE, NET_SINCE,
+    PROTOCOL_VERSION, REMOTE_FILES_SINCE, RUN_SINCE, RemotePathInfo, ReqId, SHARED_SINCE, SHELL_SINCE, SIZE_CONTROL_SINCE, SaveOutcome,
+    ServerMsg, SessionId, SessionInfo, StreamOpts, ViewId, WinSize, WorkspaceId, WorkspaceInfo, WorkspaceLayout, encode, read_msg,
 };
 use parking_lot::Mutex;
 
@@ -1235,6 +1235,70 @@ impl Connection {
             other => bail!("unexpected reply {other:?}"),
         }
     }
+
+    /// Whether the daemon can be updated through this connection (protocol
+    /// v19: `Platform`, `InstallDaemon`).
+    pub fn supports_install(&self) -> bool {
+        self.protocol_version() >= INSTALL_SINCE
+    }
+
+    /// The goattyd build the daemon's host takes (`x86_64-linux`, …; see
+    /// [`remote::find_bundled`]). Blocks: call off the UI thread.
+    pub fn platform(&self) -> Result<String> {
+        if !self.supports_install() {
+            bail!("goattyd via {} is too old to report its platform", self.endpoint().label());
+        }
+        match self.request(Pending::Reply, |req| ClientMsg::Platform { req })? {
+            ServerMsg::Platform { target, .. } => Ok(target),
+            other => bail!("unexpected reply {other:?}"),
+        }
+    }
+
+    /// Upload `binary` (this build's goattyd for the host) through the
+    /// connection and have the daemon install it as [`remote::binary_name`],
+    /// as an SSH install would. Returns where it went on the host; the
+    /// daemon still runs its old build until [`Connection::restart_daemon`].
+    /// Blocks: call off the UI thread.
+    pub fn install_daemon(&self, binary: &std::path::Path) -> Result<String> {
+        if !self.supports_install() {
+            bail!("goattyd via {} is too old to be updated over this connection", self.endpoint().label());
+        }
+        let data = std::fs::read(binary).map_err(|e| anyhow!("read {}: {e}", binary.display()))?;
+        let total = data.len() as u64;
+        let (name, version) = (remote::binary_name(), env!("CARGO_PKG_VERSION").to_string());
+        log::info!("installing {name} on {} over the connection ({total} bytes)", self.endpoint().label());
+        let mut offset = 0usize;
+        loop {
+            let end = (offset + INSTALL_CHUNK).min(data.len());
+            let part = data[offset..end].to_vec();
+            let last = end == data.len();
+            // The last part waits for the install (`--version`, cleanup).
+            let timeout = if last { Duration::from_secs(120) } else { REQUEST_TIMEOUT };
+            let msg = |req| ClientMsg::InstallDaemon {
+                req,
+                name: name.clone(),
+                version: version.clone(),
+                offset: offset as u64,
+                total,
+                data: part,
+            };
+            match (self.request_within(timeout, Pending::Reply, msg)?, last) {
+                (ServerMsg::Installed { path, .. }, true) => return Ok(path),
+                (ServerMsg::Ok { .. }, false) => offset = end,
+                (other, _) => bail!("unexpected reply {other:?}"),
+            }
+        }
+    }
+
+    /// Have the daemon re-execute itself as `exe` (an absolute path on its
+    /// host), keeping its sessions (protocol `Restart`, v10). The link
+    /// drops and comes back to the new build.
+    pub fn restart_daemon(&self, exe: &str) -> Result<()> {
+        match self.request(Pending::Reply, |req| ClientMsg::Restart { req, exe: Some(exe.to_string()) })? {
+            ServerMsg::Ok { .. } => Ok(()),
+            other => bail!("unexpected reply {other:?}"),
+        }
+    }
 }
 
 impl Drop for Connection {
@@ -1658,6 +1722,8 @@ fn dispatch(s: &Shared, msg: ServerMsg) {
         | ServerMsg::Shell { req, .. }
         | ServerMsg::Net { req, .. }
         | ServerMsg::Shared { req, .. }
+        | ServerMsg::Platform { req, .. }
+        | ServerMsg::Installed { req, .. }
         | ServerMsg::PathStat { req, .. }
         | ServerMsg::FileData { req, .. } => match take_pending(s, req) {
             Some(Pending::Reply(tx)) => {

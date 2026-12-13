@@ -495,6 +495,8 @@ fn connect_once(
         conn = check_local(conn, restarted)?;
     } else if endpoint.remote_target().is_some() {
         conn = check_remote(conn, &endpoint, restarted)?;
+    } else if let Endpoint::Tailnet(t) = &endpoint {
+        conn = check_tailnet(conn, &t.name, restarted);
     }
     let startup = start(&conn, mode, join.as_ref())?;
     Ok((startup, Spawner::Daemon(conn)))
@@ -637,6 +639,63 @@ fn check_remote(conn: Arc<Connection>, endpoint: &Endpoint, restarted: &Mutex<Op
     let how = if runs_ours { Restart::RemoteRestarted(target.host.clone()) } else { Restart::RemoteUpdated(target.host.clone()) };
     *restarted.lock().unwrap_or_else(|p| p.into_inner()) = Some(how);
     Ok(conn)
+}
+
+/// [`check_remote`] for a host on the tailnet, where there's no SSH to
+/// install with: the build goes up through the connection itself
+/// (`Connection::install_daemon`, protocol v19) and the daemon restarts as
+/// it, keeping its sessions. Daemons before v19 (and Windows hosts, which
+/// don't restart in place) are left as they are. Any failure logs and
+/// keeps the working connection.
+fn check_tailnet(conn: Arc<Connection>, host: &str, restarted: &Mutex<Option<Restart>>) -> Arc<Connection> {
+    let ours = env!("CARGO_PKG_VERSION");
+    if !remote::is_older_version(&conn.host().daemon_version, ours) || !conn.supports_install() {
+        return conn;
+    }
+    let target = match conn.platform() {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("couldn't ask goattyd on {host} for its platform: {e:#}");
+            return conn;
+        }
+    };
+    if target.ends_with("-windows") {
+        return conn;
+    }
+    let Some(bundled) = remote::find_bundled(&target) else {
+        log::info!("goattyd on {host} is older ({}), but this goatty carries no goattyd for {target}", conn.host().daemon_version);
+        return conn;
+    };
+    let _one = one_remote_restart();
+    let endpoint = conn.endpoint().clone();
+    let conn = pool::live(&endpoint).unwrap_or(conn);
+    if !remote::is_older_version(&conn.host().daemon_version, ours) {
+        // Another tab updated it meanwhile.
+        return conn;
+    }
+    log::info!("updating older goattyd {} on {host} to {ours} over the tailnet (sessions kept)", conn.host().daemon_version);
+    let path = match conn.install_daemon(&bundled.path) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("couldn't update goattyd on {host}: {e:#}; keeping the running daemon");
+            return conn;
+        }
+    };
+    if let Err(e) = conn.restart_daemon(&path) {
+        log::warn!("couldn't restart goattyd on {host}: {e:#}; keeping the running daemon");
+        return conn;
+    }
+    conn.reconnect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(conn.is_connected() && !remote::is_older_version(&conn.host().daemon_version, ours)) {
+        if Instant::now() >= deadline {
+            log::warn!("restarted goattyd on {host} didn't answer within 10s; continuing");
+            return conn;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    *restarted.lock().unwrap_or_else(|p| p.into_inner()) = Some(Restart::RemoteUpdated(host.to_string()));
+    conn
 }
 
 /// Check the local daemon is the installed build: restart it right away
