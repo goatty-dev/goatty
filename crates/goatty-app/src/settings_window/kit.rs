@@ -302,13 +302,14 @@ pub struct Row {
     desc: Option<SharedString>,
     control: Option<AnyElement>,
     icon: Option<Icon>,
+    step: Option<SharedString>,
     below: Option<AnyElement>,
     disabled: bool,
     click: Option<(ElementId, Callback)>,
 }
 
 pub fn row(ui: Ui, label: impl Into<SharedString>) -> Row {
-    Row { ui, label: label.into(), desc: None, control: None, icon: None, below: None, disabled: false, click: None }
+    Row { ui, label: label.into(), desc: None, control: None, icon: None, step: None, below: None, disabled: false, click: None }
 }
 
 impl Row {
@@ -330,6 +331,13 @@ impl Row {
     /// A leading icon in a tinted square (navigation rows, list items).
     pub fn icon(mut self, i: Icon) -> Self {
         self.icon = Some(i);
+        self
+    }
+
+    /// A leading step number in place of the icon, for rows that are done
+    /// in order ("1", "2").
+    pub fn step(mut self, n: impl Into<SharedString>) -> Self {
+        self.step = Some(n.into());
         self
     }
 
@@ -494,6 +502,22 @@ impl RenderOnce for Row {
                         .items_center()
                         .justify_center()
                         .child(i.show(|s| s.size(px(17.)).text_color(ui.muted))),
+                )
+            })
+            .when_some(self.step, |d, n| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(34.))
+                        .rounded(px(radius::pill()))
+                        .bg(ui.accent_soft)
+                        .text_color(ui.accent_text)
+                        .text_size(px(text::BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(n),
                 )
             })
             .child(text_col.when(self.disabled, |d| d.opacity(0.55)).children(notes))

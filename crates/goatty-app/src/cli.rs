@@ -249,7 +249,7 @@ pub enum NetCmd {
     /// from `goattyd net pair`, a Tailscale host[:port], or `--ssh HOST` to enable
     /// Tailscale and pair over an existing SSH connection.
     Pair {
-        /// A `goatty-pair:…` code, or a Tailscale hostname / MagicDNS / IP (optional :port).
+        /// A `goatty-pair:…` code, or a Tailscale hostname / MagicDNS / IP (optional :port). Asked for when left out.
         #[arg(value_name = "CODE_OR_HOST")]
         target: Option<String>,
         /// Pair a host reachable over SSH right now (enables Tailscale Serve and authorizes this device).

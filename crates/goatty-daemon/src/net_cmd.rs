@@ -189,10 +189,7 @@ pub fn ago(secs: u64) -> String {
 fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only: bool) -> Result<()> {
     let current = request(c, &Request::Status)?;
     if !current.available || port.is_some_and(|p| p != current.port) || current.route != RouteStatus::Active {
-        let enabled = enable(c, port)?;
-        if !token_only {
-            println!("{}", enabled.route.describe(enabled.port));
-        }
+        enable(c, port)?;
     }
     let before: BTreeMap<String, u64> = request(c, &Request::Status)?.devices.into_iter().map(|d| (d.key, d.paired_unix)).collect();
     let s = request(c, &Request::OpenPairing { secs: Some(secs) })?;
@@ -206,38 +203,46 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
         return Ok(());
     }
 
+    let tty = std::io::stdout().is_terminal();
     let mins = secs.div_ceil(60);
     let host_name = s.tailscale.running().map(|r| r.me.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("this host");
-    let host_dns = s.tailscale.running().map(|r| r.me.host_id()).filter(|d| !d.is_empty()).unwrap_or("");
-    if host_dns.is_empty() {
-        println!("Ready to pair {host_name} (port {}) for {mins} minute(s).", s.port);
-    } else {
-        println!("Ready to pair {host_name} ({host_dns}, port {}) for {mins} minute(s).", s.port);
+    let interactive = !no_wait && std::io::stdin().is_terminal();
+    print!("{}", pair_instructions(host_name, &token, &short(&s.key), mins, tty));
+    if let Some(tok) = token.as_deref().filter(|_| tty) {
+        copy_to_clipboard(tok);
     }
-    if let Some(tok) = &token {
-        println!();
-        println!("Fastest — paste this pairing code in goatty on your other computer (Settings → Network → Add a computer):");
-        println!("  {tok}");
-        println!();
-        println!("Or from a terminal on your other computer:");
-        println!("  goatty net pair {tok}");
-    }
-    println!();
-    println!(
-        "Or open goatty's host switcher (Ctrl+Shift+H), pick \"{host_name}\", and confirm the 6-digit code here (key {}).",
-        short(&s.key)
-    );
 
-    if no_wait || !std::io::stdin().is_terminal() {
-        println!("\nPairing stays open in goattyd for {mins} minute(s).");
+    if !interactive {
+        println!("Pairing stays open in goattyd for {mins} minute(s).");
         return Ok(());
     }
 
-    println!("\nWaiting for a device… (Ctrl+C cancels)");
-    let stdin = std::io::stdin();
+    let copy_hint = if token.is_some() && tty { "c + Enter copies the code again · " } else { "" };
+    println!("Waiting for a device… ({copy_hint}Ctrl+C cancels)");
+    // Lines from stdin, read on their own thread so the window can be
+    // watched meanwhile (`c` copies the code again; a pairing request asks y/N).
+    let (tx, lines) = flume::unbounded::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
     let mut seen = HashSet::new();
     let result = loop {
-        std::thread::sleep(Duration::from_millis(500));
+        match lines.recv_timeout(Duration::from_millis(500)) {
+            Ok(line) if line.trim().eq_ignore_ascii_case("c") => {
+                if let Some(tok) = token.as_deref().filter(|_| tty) {
+                    copy_to_clipboard(tok);
+                    println!("Copied the pairing code again.");
+                }
+            }
+            Ok(_) | Err(flume::RecvTimeoutError::Timeout) => {}
+            // stdin closed: keep watching at the same pace.
+            Err(flume::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(500)),
+        }
         let s = match request(c, &Request::Status) {
             Ok(s) => s,
             Err(e) => break Err(e),
@@ -253,8 +258,7 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
         let Some(p) = window.pending.into_iter().find(|p| seen.insert(p.id)) else { continue };
         print!("\n{} ({}) wants to pair. Does its screen show {}? [y/N] ", p.name, short(&p.key), spaced(&p.code));
         std::io::stdout().flush()?;
-        let mut answer = String::new();
-        stdin.lock().read_line(&mut answer)?;
+        let answer = lines.recv().unwrap_or_default();
         let accept = matches!(answer.trim(), "y" | "Y" | "yes");
         match request(c, &Request::Decide { id: p.id, accept }) {
             Ok(_) if accept => {
@@ -267,4 +271,55 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
     };
     let _ = request(c, &Request::ClosePairing);
     result
+}
+
+/// What `goattyd net pair` prints: the code on a line of its own (nothing
+/// else on that line, so a triple-click copies just the code), then where it
+/// goes. `tty` adds bold and says the code was sent to the clipboard.
+fn pair_instructions(host_name: &str, token: &Option<String>, key: &str, mins: u64, tty: bool) -> String {
+    let (bold, reset) = if tty { ("\x1b[1m", "\x1b[0m") } else { ("", "") };
+    let mut out = format!("Pairing is open on {host_name} for {mins} minute(s).\n\n");
+    if let Some(tok) = token {
+        let copied = if tty { " (copied to your clipboard, if your terminal allows it)" } else { "" };
+        out.push_str(&format!("Pairing code{copied}:\n\n    {bold}{tok}{reset}\n\n"));
+        out.push_str("Paste it on the computer you want to use:\n");
+        out.push_str("  • in goatty: Settings → Network → Add a computer\n");
+        out.push_str("  • or in a terminal there: run `goatty net pair` and paste it when asked\n\n");
+        out.push_str(&format!(
+            "No code needed: there, you can also pick \"{host_name}\" in goatty's host switcher and confirm its 6-digit code here (key {key}).\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "On the computer you want to use, pick \"{host_name}\" in goatty's host switcher and confirm its 6-digit code here (key {key}).\n\n"
+        ));
+    }
+    out
+}
+
+/// Put `text` on the clipboard of the computer whose terminal shows this
+/// (OSC 52; it works over SSH, and goatty asks the user's setting first).
+fn copy_to_clipboard(text: &str) {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut out = std::io::stdout().lock();
+    let _ = write!(out, "\x1b]52;c;{b64}\x07");
+    let _ = out.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_code_is_alone_on_its_line() {
+        let tok = Some("goatty-pair:AbC-_d".to_string());
+        let out = pair_instructions("devbox", &tok, "ab12cd34", 5, false);
+        let lines: Vec<&str> = out.lines().filter(|l| l.contains("goatty-pair:")).collect();
+        assert_eq!(lines, ["    goatty-pair:AbC-_d"], "{out}");
+        assert!(!out.contains('\x1b'), "no escapes without a terminal: {out:?}");
+        assert!(!out.contains("copied"), "{out}");
+        assert!(pair_instructions("devbox", &tok, "ab12cd34", 5, true).contains("copied to your clipboard"));
+        // Without a code, it still says how to pair.
+        assert!(pair_instructions("devbox", &None, "ab12cd34", 5, false).contains("6-digit code"));
+    }
 }

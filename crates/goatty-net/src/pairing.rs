@@ -50,6 +50,31 @@ impl PairToken {
         s.trim().starts_with(PAIR_TOKEN_PREFIX)
     }
 
+    /// The `goatty-pair:…` code inside pasted text, which may be more than
+    /// the code: the whole `goatty net pair goatty-pair:…` line, quotes, or a
+    /// code wrapped across terminal lines. `None` when there's no code.
+    pub fn find(s: &str) -> Option<String> {
+        let at = s.find(PAIR_TOKEN_PREFIX)?;
+        let rest = &s[at + PAIR_TOKEN_PREFIX.len()..];
+        let is_code = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=');
+        let mut lines = rest.split('\n');
+        let first = lines.next().unwrap_or_default();
+        let end = first.find(|c: char| !is_code(c)).unwrap_or(first.len());
+        let mut payload = first[..end].to_string();
+        // A code wrapped across terminal lines continues on the next lines,
+        // each nothing but code; anything else after it ends the code.
+        if first[end..].trim().is_empty() {
+            for line in lines {
+                let line = line.trim();
+                if line.is_empty() || !line.chars().all(is_code) {
+                    break;
+                }
+                payload.push_str(line);
+            }
+        }
+        (!payload.is_empty()).then(|| format!("{PAIR_TOKEN_PREFIX}{payload}"))
+    }
+
     /// Stable identifier for pinning this host in `hosts.json`: MagicDNS name,
     /// falling back to Tailscale IP or host name.
     pub fn host_id(&self) -> &str {
@@ -411,5 +436,13 @@ mod tests {
         assert!(PairToken::decode("not-a-token").is_err());
         assert!(PairToken::decode("goatty-pair:!!!").is_err());
         assert!(PairToken::decode("goatty-pair:AA").is_err());
+        // The code is found inside a pasted command line, quotes, or wraps.
+        assert_eq!(PairToken::find(&format!("goatty net pair {encoded}")).as_deref(), Some(encoded.as_str()));
+        assert_eq!(PairToken::find(&format!("'{encoded}'\n")).as_deref(), Some(encoded.as_str()));
+        assert_eq!(PairToken::find(&wrapped).as_deref(), Some(encoded.as_str()));
+        assert_eq!(PairToken::find(&format!("{encoded} then more words")).as_deref(), Some(encoded.as_str()));
+        assert_eq!(PairToken::find(&format!("{encoded}\nPaste it there.")).as_deref(), Some(encoded.as_str()));
+        assert_eq!(PairToken::find("devbox:7422"), None);
+        assert_eq!(PairToken::find("goatty-pair:"), None);
     }
 }

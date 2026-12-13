@@ -6,10 +6,10 @@ use crate::ui::style::radius;
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, Role, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 
 use super::style::Ui;
@@ -90,6 +90,9 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    /// How far the text is scrolled left, so the cursor stays in view when
+    /// the text is wider than the field (a long pasted code).
+    scroll_x: Pixels,
     is_selecting: bool,
     /// Draw no border, background or padding: the caller wraps the field
     /// (search fields with an icon, inline editors).
@@ -115,6 +118,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll_x: px(0.),
             is_selecting: false,
             bare: false,
             disabled: false,
@@ -388,7 +392,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<'_, Self>) {
@@ -603,9 +607,10 @@ impl EntityInputHandler for TextInput {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
+        let left = bounds.left() - self.scroll_x;
         Some(Bounds::from_corners(
-            point(bounds.left() + last_layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(range.end), bounds.bottom()),
+            point(left + last_layout.x_for_index(range.start), bounds.top()),
+            point(left + last_layout.x_for_index(range.end), bounds.bottom()),
         ))
     }
 
@@ -625,8 +630,28 @@ impl EntityInputHandler for TextInput {
         if last_layout.text != self.content {
             return None;
         }
-        Some(self.offset_to_utf16(last_layout.closest_index_for_x(line_point.x)))
+        Some(self.offset_to_utf16(last_layout.closest_index_for_x(line_point.x + self.scroll_x)))
     }
+}
+
+/// The scroll that keeps the cursor (at `cursor` in a line `line_w` wide)
+/// in a field `field_w` wide, moving as little as possible from `scroll`
+/// and never past the text's end.
+fn scroll_for_cursor(scroll: Pixels, cursor: Pixels, line_w: Pixels, field_w: Pixels) -> Pixels {
+    // Room for the 2px cursor after the last character.
+    let room = field_w - px(2.);
+    let mut scroll = scroll;
+    if cursor - scroll > room {
+        scroll = cursor - room;
+    }
+    if cursor < scroll {
+        scroll = cursor;
+    }
+    let max = line_w - room;
+    if scroll > max {
+        scroll = max;
+    }
+    if scroll < px(0.) { px(0.) } else { scroll }
 }
 
 struct TextElement {
@@ -712,20 +737,20 @@ impl Element for TextElement {
         let line = window.text_system().shape_line(display_text, font_size, &runs, None);
         let shown_cursor = if input.content.is_empty() { 0 } else { cursor };
         let cursor_pos = line.x_for_index(shown_cursor);
+        let scroll_x = scroll_for_cursor(input.scroll_x, cursor_pos, line.width, bounds.size.width);
+        self.input.update(cx, |input, _| input.scroll_x = scroll_x);
+        let left = bounds.left() - scroll_x;
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
-                Some(fill(
-                    Bounds::new(point(bounds.left() + cursor_pos, bounds.top()), size(px(2.), bounds.bottom() - bounds.top())),
-                    self.accent,
-                )),
+                Some(fill(Bounds::new(point(left + cursor_pos, bounds.top()), size(px(2.), bounds.bottom() - bounds.top())), self.accent)),
             )
         } else {
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
+                        point(left + line.x_for_index(selected_range.start), bounds.top()),
+                        point(left + line.x_for_index(selected_range.end), bounds.bottom()),
                     ),
                     self.selection,
                 )),
@@ -745,24 +770,28 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, disabled) = {
+        let (focus_handle, disabled, scroll_x) = {
             let input = self.input.read(cx);
-            (input.focus_handle.clone(), input.disabled)
+            (input.focus_handle.clone(), input.disabled, input.scroll_x)
         };
         if !disabled {
             window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
-            if let Some(selection) = prepaint.selection.take() {
-                window.paint_quad(selection)
-            }
         }
         let Some(line) = prepaint.line.take() else { return };
-        let _ = line.paint(bounds.origin, window.line_height(), gpui::TextAlign::Left, None, window, cx);
-        if !disabled
-            && focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
+        // Text wider than the field is scrolled and clipped to it.
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if !disabled && let Some(selection) = prepaint.selection.take() {
+                window.paint_quad(selection)
+            }
+            let origin = point(bounds.left() - scroll_x, bounds.top());
+            let _ = line.paint(origin, window.line_height(), gpui::TextAlign::Left, None, window, cx);
+            if !disabled
+                && focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+        });
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
@@ -839,6 +868,19 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_keeps_the_cursor_in_view() {
+        // Short text never scrolls.
+        assert_eq!(scroll_for_cursor(px(0.), px(50.), px(50.), px(200.)), px(0.));
+        // The cursor at the end of long text: the end is in view.
+        assert_eq!(scroll_for_cursor(px(0.), px(500.), px(500.), px(202.)), px(300.));
+        // Moving left inside the view doesn't scroll; past its left edge does.
+        assert_eq!(scroll_for_cursor(px(300.), px(400.), px(500.), px(202.)), px(300.));
+        assert_eq!(scroll_for_cursor(px(300.), px(100.), px(500.), px(202.)), px(100.));
+        // Text shrank (deleted): no empty space after its end.
+        assert_eq!(scroll_for_cursor(px(300.), px(250.), px(250.), px(202.)), px(50.));
+    }
 
     #[test]
     fn word_start() {

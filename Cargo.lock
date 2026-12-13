@@ -2336,6 +2336,7 @@ name = "goatty-daemon"
 version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "clap",
  "clap_complete",
  "env_logger",

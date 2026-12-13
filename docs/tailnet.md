@@ -14,11 +14,11 @@ On the headless server (no GUI required):
 goattyd net pair
 ```
 
-`goattyd net pair` starts `goattyd` if needed, adds the `tailscale serve` TCP route if it isn't enabled yet (or prints the exact `sudo tailscale set --operator=$USER` command once), opens a 5-minute pairing window, and prints a single-use `goatty-pair:…` pairing code (carrying the host's MagicDNS/IP, exact port, pinned public key, and a 128-bit single-use secret).
+`goattyd net pair` starts `goattyd` if needed, adds the `tailscale serve` TCP route if it isn't enabled yet (or prints the exact `sudo tailscale set --operator=$USER` command once), opens a 5-minute pairing window, and prints a single-use `goatty-pair:…` pairing code (carrying the host's MagicDNS/IP, exact port, pinned public key, and a 128-bit single-use secret). The code sits alone on its line, and in a terminal it's also sent to your clipboard with OSC 52 (it works over SSH; goatty's "When a program copies" setting applies). While it waits, `c` + Enter copies it again.
 
 On your laptop/desktop:
 - Paste the `goatty-pair:…` code into **Settings → Network → Add a computer**, or **Ctrl+Shift+P → Tailnet: Pair with a host or code…**, or
-- Run `goatty net pair <code…>` from a terminal.
+- Run `goatty net pair` from a terminal and paste the code when it asks (or pass it: `goatty net pair <code…>`). A pasted line that holds more than the code, like the whole command, works too.
 
 Non-interactive / scripted form: `goatty net pair "$(ssh vps goattyd net pair --token-only)"`.
 
@@ -27,7 +27,7 @@ Non-interactive / scripted form: `goatty net pair "$(ssh vps goattyd net pair --
 If the headless server is reachable over SSH right now (for example on your local LAN before you leave home, or while SSH is open):
 
 - From an active SSH tab in goatty: **Ctrl+Shift+P → Tailnet: Pair this SSH host over Tailscale**, right-click the host's tab group → **Pair over Tailscale**, or open **Settings → Network** → **Open HOST without SSH** → **Pair**.
-- From anywhere: **Settings → Network → Add a computer → Or pair a server you reach with SSH**, **Ctrl+Shift+P → Tailnet: Pair an SSH host over Tailscale…**, or `goatty net pair --ssh HOST`.
+- From anywhere: **Settings → Network → Add a computer → Reach it with SSH instead?**, **Ctrl+Shift+P → Tailnet: Pair an SSH host over Tailscale…**, or `goatty net pair --ssh HOST`.
 
 goatty enables Tailscale Serve on the remote host over the already-authenticated SSH link, authorizes this computer's device key there, pins the host locally, and verifies Tailscale reachability. From then on it connects directly over Tailscale without SSH (`Ctrl+Shift+H` or `goatty --tailnet HOST`).
 
