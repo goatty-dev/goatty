@@ -199,6 +199,9 @@ pub struct ShellSettings {
     /// Expansions (#89): plain words turn into a command while you type
     /// (`| top 20` + Space → `| head -n 20`), in goatty's managed shell.
     pub expansions: bool,
+    /// After an expansion, a dim line below the prompt says what the words
+    /// became and that Backspace undoes it (zsh).
+    pub expansion_hint: bool,
     /// Suggest a fix for mistyped commands (#482): zsh's `correct` option
     /// (commands only, never arguments) and PowerShell's
     /// `CommandNotFoundAction` prompt. Off by default because it adds a prompt
@@ -220,6 +223,7 @@ impl Default for ShellSettings {
             path: Vec::new(),
             import: ImportSettings::default(),
             expansions: true,
+            expansion_hint: true,
             correct_commands: false,
             editor: None,
         }
@@ -913,6 +917,7 @@ mod tests {
         assert!(paths.contains(&"snippets.Bad Id") && paths.contains(&"snippets.list"), "{paths:?}");
         assert!(!loaded.issues.iter().any(|i| i.message.contains("unknown")), "{:?}", loaded.issues);
         assert!(HostSettings::default().shell.expansions, "on by default");
+        assert!(HostSettings::default().shell.expansion_hint, "the hint too");
         assert!(crate::store::is_known_key::<HostSettings>("snippets.mine.line"));
     }
 

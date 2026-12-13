@@ -16,15 +16,21 @@
 # * Enter on a line that ends in a rule expands it and stops, so you see
 #   the command before it runs. Enter again runs it.
 # * Backspace right after an expansion brings back what you typed (both
-#   sides of the cursor).
+#   sides of the cursor). "Right after" is zsh's undo change number, not
+#   $LASTWIDGET: zsh-autosuggestions runs its own widget when a suggestion
+#   arrives (async), which would make every expansion look like an old one.
+# * A dim line below the prompt says what was expanded (shell.expansion_hint,
+#   the expansion-hint feature). It's a completion listing with no matches,
+#   because `zle -M` can't have colors.
 # * Never inside quotes, and never in pasted text (a paste doesn't go
 #   through these widgets).
 
 typeset -ga _goatty_exp_re _goatty_exp_to _goatty_exp_say _goatty_exp_nospace
 typeset -gA _goatty_exp_last _goatty_exp_last2
 builtin source -- "$_goatty_dir/expansions.zsh" || return 1
-typeset -g _goatty_exp_undo='' _goatty_exp_after='' _goatty_exp_after_r=''
-integer -g _goatty_exp_nosp=0
+typeset -g _goatty_exp_undo='' _goatty_exp_after='' _goatty_exp_after_r='' _goatty_exp_done='' _goatty_exp_msg=''
+integer -g _goatty_exp_nosp=0 _goatty_exp_hint=1
+(( ${+functions[_goatty_on]} )) && ! _goatty_on expansion-hint && _goatty_exp_hint=0
 
 # Whether the end of $1 is inside quotes.
 _goatty_exp_quoted() {
@@ -84,10 +90,26 @@ _goatty_exp_apply() {
     RBUFFER=$rout$RBUFFER
     _goatty_exp_after=$LBUFFER _goatty_exp_after_r=$RBUFFER
     _goatty_exp_nosp=${_goatty_exp_nospace[i]:-0}
-    zle -M "${MATCH[$#match[1]+1,-1]}  →  $lout$rout    (Backspace: undo)"
+    _goatty_exp_msg="${MATCH[$#match[1]+1,-1]}  →  $lout$rout    (Backspace: undo)"
     return 0
   done
   return 1
+}
+
+# After an expansion: remember where the undo history is (Backspace undoes
+# it only from there) and show the hint.
+_goatty_exp_expanded() {
+  _goatty_exp_done=$UNDO_CHANGE_NO
+  (( _goatty_exp_hint )) || return 0
+  # Its status is "no matches"; that's not an error (and must not beep).
+  zle goatty-expand-hint
+  return 0
+}
+
+# The hint's "completion": nothing to insert, only the dim message.
+# `builtin`: fzf-tab replaces compadd.
+_goatty_exp_hint_list() {
+  builtin compadd -x "%F{8}${_goatty_exp_msg//\%/%%}%f"
 }
 
 # Right after a paste: what was pasted stays as it is.
@@ -96,7 +118,9 @@ _goatty_exp_pasted() { [[ $LASTWIDGET == *bracketed-paste* ]] }
 goatty-expand-space() {
   # Not after a paste, and not in the middle of a word.
   if ! _goatty_exp_pasted && [[ -z $RBUFFER || $RBUFFER == [[:space:]]* ]] && _goatty_exp_apply; then
-    (( _goatty_exp_nosp )) && return 0
+    (( _goatty_exp_nosp )) || zle self-insert
+    _goatty_exp_expanded
+    return 0
   fi
   zle self-insert
 }
@@ -104,13 +128,14 @@ goatty-expand-space() {
 goatty-expand-accept() {
   # Shown, not run: Enter again runs it.
   if [[ -z $RBUFFER ]] && ! _goatty_exp_pasted && _goatty_exp_apply; then
+    _goatty_exp_expanded
     return 0
   fi
   zle accept-line
 }
 
 goatty-expand-backspace() {
-  if [[ -n $_goatty_exp_undo && $LASTWIDGET == goatty-expand-(space|accept) && $RBUFFER == "$_goatty_exp_after_r" \
+  if [[ -n $_goatty_exp_undo && $UNDO_CHANGE_NO == "$_goatty_exp_done" && $RBUFFER == "$_goatty_exp_after_r" \
      && ( $LBUFFER == "$_goatty_exp_after" || $LBUFFER == "$_goatty_exp_after " ) ]]; then
     zle undo $_goatty_exp_undo
     _goatty_exp_undo=''
@@ -126,6 +151,7 @@ goatty-expand-backspace() {
 zle -N goatty-expand-space
 zle -N goatty-expand-accept
 zle -N goatty-expand-backspace
+zle -C goatty-expand-hint list-choices _goatty_exp_hint_list
 
 # Enter is goatty-expand-accept, not accept-line, so zsh-autosuggestions
 # would treat it as a widget that edits the line and put the grey
@@ -137,6 +163,8 @@ _goatty_exp_autosuggest() {
   precmd_functions=(${precmd_functions:#_goatty_exp_autosuggest})
   (( ${+ZSH_AUTOSUGGEST_CLEAR_WIDGETS} )) || return 0
   (( ${ZSH_AUTOSUGGEST_CLEAR_WIDGETS[(Ie)goatty-expand-accept]} )) || ZSH_AUTOSUGGEST_CLEAR_WIDGETS+=(goatty-expand-accept)
+  # The hint only draws below the line: nothing to suggest for.
+  (( ${ZSH_AUTOSUGGEST_IGNORE_WIDGETS[(Ie)goatty-expand-hint]} )) || ZSH_AUTOSUGGEST_IGNORE_WIDGETS+=(goatty-expand-hint)
 }
 precmd_functions+=(_goatty_exp_autosuggest)
 
