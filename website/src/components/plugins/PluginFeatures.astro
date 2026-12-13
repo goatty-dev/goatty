@@ -1,0 +1,53 @@
+---
+/**
+ * Badges for what a plugin adds besides its programs: aliases, shortcuts,
+ * command palette entries and snippets. They stand in for those in the
+ * terminal preview, which only shows shell commands.
+ */
+import { features, type Plugin } from "@/lib/registry";
+
+interface Props {
+  plugin: Plugin;
+  class?: string;
+}
+
+const { plugin, class: className } = Astro.props;
+const list = features(plugin);
+---
+
+{list.length > 0 && (
+  <ul class:list={["pf", className]} aria-label="What it adds">
+    {list.map((feature) => (
+      <li class="pf-badge" data-feature={feature.id}>
+        {feature.label}
+      </li>
+    ))}
+  </ul>
+)}
+
+<style>
+.pf {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pf-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding-inline: 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+</style>

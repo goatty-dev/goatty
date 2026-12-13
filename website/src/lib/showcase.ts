@@ -168,6 +168,18 @@ export function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+/** Box drawing, U+2500–U+257F. */
+const BOX = /[\u2500-\u257F]/g;
+
+/**
+ * Each box-drawing character in its own `ansi-box` span, which the gallery
+ * fits to one cell (global.css). Takes escaped text; the entities it adds
+ * are ASCII, so they never match.
+ */
+function boxHtml(escaped: string): string {
+  return escaped.replace(BOX, (ch) => `<span class="ansi-box">${ch}</span>`);
+}
+
 /**
  * A span as HTML: escaped text in a `<span>` whose classes pick the color
  * (`ansi-c0` … `ansi-c15`, styled in global.css) and the text style.
@@ -180,7 +192,7 @@ function spanHtml({ text, style }: Span): string {
     style.italic && "ansi-i",
     style.underline && "ansi-u",
   ].filter(Boolean);
-  const escaped = escapeHtml(text);
+  const escaped = boxHtml(escapeHtml(text));
   return classes.length
     ? `<span class="${classes.join(" ")}">${escaped}</span>`
     : escaped;

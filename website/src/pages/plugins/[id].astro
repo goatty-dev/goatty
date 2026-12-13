@@ -1,17 +1,22 @@
 ---
 import type { GetStaticPaths } from "astro";
 import Icon from "@/components/Icon.astro";
+import PluginFeatures from "@/components/plugins/PluginFeatures.astro";
 import PluginTerminal from "@/components/plugins/PluginTerminal.astro";
 import SiteFooter from "@/components/SiteFooter.astro";
 import SiteNav from "@/components/SiteNav.astro";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import {
   ALL_OS,
+  examplesOf,
   GROUPS,
   getPlugins,
   inlineCode,
+  keyParts,
+  macKeys,
   OS_LABEL,
   type Plugin,
+  shortcutsOf,
 } from "@/lib/registry";
 
 export const getStaticPaths = (async () => {
@@ -34,6 +39,8 @@ const related = all.filter(
   (p) => p.group === plugin.group && p.id !== plugin.id,
 );
 
+const hasPreview = examplesOf(plugin).length > 0;
+const shortcuts = shortcutsOf(plugin);
 const installCommand = `goattyd plugin install ${plugin.id}`;
 const settingsShown = plugin.settings.slice(0, 12);
 const settingsMore = plugin.settings.length - settingsShown.length;
@@ -74,6 +81,7 @@ const metaDescription =
       <div class="pd-title">
         <h1>{plugin.name}</h1>
         <p class="pd-lead" set:html={inlineCode(plugin.summary)} />
+        <PluginFeatures plugin={plugin} class="pd-features" />
       </div>
 
       <div class="pd-get">
@@ -94,13 +102,9 @@ const metaDescription =
             </a>
           )}
         </div>
-        <p class="pd-hint" data-link-hint>
+        <p class="pd-hint">
           Opens the install review in goatty. Nothing installs until you
           confirm. Or from a terminal:
-        </p>
-        <p class="pd-hint" data-link-hint-windows hidden>
-          On Windows, browser links don't reach goatty yet. Install it from a
-          terminal instead:
         </p>
         <div class="pd-cmd">
           <code data-cmd>{installCommand}</code>
@@ -117,10 +121,12 @@ const metaDescription =
       </div>
     </header>
 
-    <div class="pd-body">
-      <div class="pd-visual">
-        <PluginTerminal plugin={plugin} />
-      </div>
+    <div class:list={["pd-body", { "is-text-only": !hasPreview }]}>
+      {hasPreview && (
+        <div class="pd-visual">
+          <PluginTerminal plugin={plugin} />
+        </div>
+      )}
 
       <dl class="pd-rows">
         {plugin.description && (
@@ -145,6 +151,29 @@ const metaDescription =
               {plugin.aliases.length > 12 && (
                 <p class="pd-more">and {plugin.aliases.length - 12} more</p>
               )}
+            </dd>
+          </div>
+        )}
+
+        {shortcuts.length > 0 && (
+          <div class="pd-row">
+            <dt>Shortcuts</dt>
+            <dd>
+              <ul class="pd-shortcuts">
+                {shortcuts.map((shortcut) => (
+                  <li>
+                    <span
+                      class="pd-keys"
+                      data-mac-keys={macKeys(shortcut.keys)}
+                    >
+                      {keyParts(shortcut.keys).map((key) => (
+                        <kbd>{key}</kbd>
+                      ))}
+                    </span>
+                    <span>{shortcut.does}</span>
+                  </li>
+                ))}
+              </ul>
             </dd>
           </div>
         )}
@@ -257,7 +286,7 @@ const metaDescription =
 </BaseLayout>
 
 <script>
-import { detectPlatform } from "@/scripts/platform";
+import { showMacKeys } from "@/scripts/platform";
 
 const page = document.querySelector<HTMLElement>("[data-plugin-page]");
 if (page) {
@@ -279,15 +308,7 @@ if (page) {
     }, 1600);
   });
 
-  // Windows doesn't hand goatty:// links from the browser to goatty yet.
-  if (detectPlatform() === "windows") {
-    page
-      .querySelector<HTMLElement>("[data-link-hint]")
-      ?.setAttribute("hidden", "");
-    page
-      .querySelector<HTMLElement>("[data-link-hint-windows]")
-      ?.removeAttribute("hidden");
-  }
+  showMacKeys(page);
 }
 </script>
 
@@ -336,6 +357,10 @@ h1 {
   text-wrap: pretty;
 }
 
+.pd-title :global(.pd-features) {
+  margin-top: 18px;
+}
+
 .pd-lead :global(code),
 .pd-prose :global(code),
 .pd-related-summary :global(code) {
@@ -363,10 +388,6 @@ h1 {
   line-height: 1.5;
   color: var(--ink-muted);
   max-width: 48ch;
-}
-
-.pd-hint[hidden] {
-  display: none;
 }
 
 .pd-cmd {
@@ -420,6 +441,12 @@ h1 {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
   gap: 40px 64px;
   align-items: start;
+}
+
+/* Nothing to show in a terminal: the facts take the width */
+.pd-body.is-text-only {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 860px;
 }
 
 .pd-visual {
@@ -487,6 +514,24 @@ h1 {
   font-family: var(--font-term);
   font-size: 0.875rem;
   color: var(--term-green);
+}
+
+.pd-shortcuts {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 20px;
+  align-items: baseline;
+}
+
+.pd-shortcuts li {
+  display: contents;
+}
+
+.pd-keys {
+  display: inline-flex;
+  gap: 4px;
 }
 
 .pd-list {

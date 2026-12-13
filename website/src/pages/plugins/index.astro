@@ -1,5 +1,6 @@
 ---
 import Icon from "@/components/Icon.astro";
+import PluginFeatures from "@/components/plugins/PluginFeatures.astro";
 import PluginTerminal from "@/components/plugins/PluginTerminal.astro";
 import SiteFooter from "@/components/SiteFooter.astro";
 import SiteNav from "@/components/SiteNav.astro";
@@ -9,8 +10,6 @@ import {
   GROUPS,
   getPlugins,
   inlineCode,
-  keyParts,
-  macKeys,
   OS_LABEL,
   type Plugin,
   REGISTRY_REPO,
@@ -162,20 +161,9 @@ const jsonLd = {
                         {onlyOn(p) && <span class="pg-only">{onlyOn(p)}</span>}
                       </span>
                       <span class="pg-trig" aria-hidden="true">
-                        {triggers(p).map((t) =>
-                          t.kind === "keys" ? (
-                            <span
-                              class="pg-keys"
-                              data-mac-keys={macKeys(t.text)}
-                            >
-                              {keyParts(t.text).map((key) => (
-                                <kbd>{key}</kbd>
-                              ))}
-                            </span>
-                          ) : (
-                            <code>{t.text}</code>
-                          ),
-                        )}
+                        {triggers(p).map((name) => (
+                          <code>{name}</code>
+                        ))}
                       </span>
                     </a>
                   </li>
@@ -210,6 +198,7 @@ const jsonLd = {
                   {p.name}
                 </h3>
                 <p class="pg-detail-summary" set:html={inlineCode(p.summary)} />
+                <PluginFeatures plugin={p} class="pg-features" />
                 <ul class="pg-facts">
                   <li>{installsLine(p)}</li>
                   <li>{p.os.map((o) => OS_LABEL[o]).join(", ")}</li>
@@ -235,13 +224,9 @@ const jsonLd = {
                   <span>All details</span>
                 </a>
               </div>
-              <p class="pg-hint" data-link-hint>
+              <p class="pg-hint">
                 Opens the install review in goatty. Nothing installs until you
                 confirm.
-              </p>
-              <p class="pg-hint" data-link-hint-windows hidden>
-                On Windows, run <code>goatty open {p.goattyLink}</code> in a
-                terminal to open the review.
               </p>
             </div>
           ))}
@@ -267,8 +252,6 @@ const jsonLd = {
 </BaseLayout>
 
 <script>
-import { detectPlatform, showMacKeys } from "@/scripts/platform";
-
 const root = document.querySelector<HTMLElement>("[data-gallery]");
 if (root) initGallery(root);
 
@@ -406,20 +389,6 @@ function initGallery(root: HTMLElement): void {
     link?.focus();
     if (wide.matches) select(next.dataset.row ?? "");
   });
-
-  showMacKeys(root);
-
-  // Windows doesn't hand goatty:// links from the browser to goatty yet.
-  if (detectPlatform() === "windows") {
-    for (const el of root.querySelectorAll<HTMLElement>("[data-link-hint]")) {
-      el.hidden = true;
-    }
-    for (const el of root.querySelectorAll<HTMLElement>(
-      "[data-link-hint-windows]",
-    )) {
-      el.hidden = false;
-    }
-  }
 
   const fromHash = decodeURIComponent(location.hash.slice(1));
   select(fromHash || (rows[0]?.dataset.row ?? ""), { scroll: !!fromHash });
@@ -677,16 +646,6 @@ h1 {
   margin-left: 2px;
 }
 
-.pg-keys {
-  display: inline-flex;
-  gap: 3px;
-}
-
-.pg-keys kbd {
-  height: 20px;
-  font-size: 0.6875rem;
-}
-
 .pg-empty {
   padding-block: 40px;
   border-top: 1px solid var(--border-hairline);
@@ -757,6 +716,10 @@ h1 {
   color: var(--ink-secondary);
 }
 
+.pg-detail-copy :global(.pg-features) {
+  margin-top: 14px;
+}
+
 .pg-facts {
   list-style: none;
   padding: 0;
@@ -779,16 +742,6 @@ h1 {
   font-size: 0.8125rem;
   line-height: 1.5;
   color: var(--ink-muted);
-}
-
-.pg-hint[hidden] {
-  display: none;
-}
-
-.pg-hint code {
-  font-family: var(--font-mono);
-  color: var(--ink-secondary);
-  overflow-wrap: anywhere;
 }
 
 .pg-foot {
