@@ -51,6 +51,7 @@ Rules:
 | `proxy` | `goattyd proxy`: stdio ⇄ socket relay for remote transports |
 | `wsl` | `goattyd wsl-keep`: keeps a WSL distribution running while the daemon serves (#452) |
 | `net`, `net_cmd` | this host on the tailnet; `goattyd net …` |
+| `install` | updating this goattyd with a build a client uploads over the protocol (v19; tailnet hosts, which have no SSH to install with) |
 | `settings`, `files` | host settings, shell and plugin requests (through `goatty_shell::HostService`), remote file access |
 | `main.rs` | the clap CLI; control commands go through `goatty_client::Control` |
 

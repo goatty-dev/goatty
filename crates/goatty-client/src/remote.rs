@@ -314,8 +314,24 @@ fn find_bundled_near(dir: &Path, target: &str) -> Option<Bundled> {
 }
 
 fn install_script(size: u64) -> String {
-    let name = binary_name();
-    let version = env!("CARGO_PKG_VERSION");
+    unix_install_script(size, &binary_name(), env!("CARGO_PKG_VERSION"))
+}
+
+/// Whether `name` and `version` are safe to put into [`unix_install_script`]:
+/// a goattyd file name and a version, nothing a shell would read as more.
+pub fn valid_install_build(name: &str, version: &str) -> bool {
+    let plain =
+        |s: &str| !s.is_empty() && s.len() <= 96 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'));
+    plain(name) && plain(version) && name.starts_with("goattyd-") && !name.starts_with("goattyd-.")
+}
+
+/// The `sh` script that installs goattyd `name` (which must report
+/// `version`) from its stdin, `size` bytes, into [`BIN_DIR`] (see
+/// [`install`]). goattyd runs it too, to update itself with a build a
+/// client uploaded over the protocol (`InstallDaemon`). The caller checks
+/// [`valid_install_build`] first.
+pub fn unix_install_script(size: u64, name: &str, version: &str) -> String {
+    debug_assert!(valid_install_build(name, version));
     format!(
         r#"set -e
 d="$HOME/{BIN_DIR}"; n="{name}"

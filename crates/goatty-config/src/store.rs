@@ -339,13 +339,35 @@ pub fn write_text(path: &Path, text: &str) -> io::Result<bool> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let res = file.write_all(text.as_bytes()).and_then(|()| {
         drop(file);
-        std::fs::rename(&tmp, path)
+        replace(&tmp, path)
     });
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     res?;
     Ok(true)
+}
+
+/// Move `tmp` over `path`. On Windows that fails for a moment while another
+/// writer (a thread, or a second goatty) is replacing the same file: the
+/// old one is still on its way out ("Access is denied", or a sharing
+/// violation). Wait a little and try again rather than lose the save.
+fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(tmp, path) {
+            Err(e)
+                if cfg!(windows)
+                    && tries < 50
+                    && (e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)) =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            res => return res,
+        }
+    }
 }
 
 fn backup(path: &Path, old: &str) -> io::Result<PathBuf> {
