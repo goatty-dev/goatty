@@ -498,6 +498,11 @@ typeset -gi _goatty_comp_pending=0
         fi
       fi
     ) </dev/null >/dev/null 2>&1 &!
+    # Until compinit runs, plugins and the user's files that call `compdef`
+    # (docker's and tailscale's generated completions do) would fail with
+    # "command not found". Queue their calls and replay them after compinit.
+    typeset -ga _goatty_compdef_queue=()
+    compdef() { _goatty_compdef_queue+=("${(j: :)${(q)@}}") }
     _goatty_finish_compinit() {
       (( _goatty_comp_pending )) || return 0
       _goatty_comp_pending=0
@@ -514,9 +519,12 @@ typeset -gi _goatty_comp_pending=0
           (( $+builtins[zcompile] )) && builtin zcompile -U -- "$_goatty_comp_dump" 2>/dev/null
         fi
       fi
-      (( ${+functions[compdef]} && ${+functions[copy]} )) && compdef _files copy
-      (( ${+functions[compdef]} && ${+functions[goatty-copy]} )) && compdef _files goatty-copy
-      (( ${+functions[compdef]} && ${+functions[icat]} )) && compdef _files icat
+      # compinit defined the real compdef: replay what was queued before it.
+      local _goatty_c
+      for _goatty_c in "${_goatty_compdef_queue[@]}"; do
+        builtin eval "compdef $_goatty_c"
+      done
+      builtin unset _goatty_compdef_queue
       (( ${+functions[enable-fzf-tab]} )) && enable-fzf-tab 2>/dev/null
       builtin unset _goatty_comp_dump _goatty_comp_stamp _goatty_comp_fpath
       builtin unfunction _goatty_comp_precmd _goatty_finish_compinit _goatty_lazy_complete 2>/dev/null
