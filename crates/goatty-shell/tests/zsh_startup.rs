@@ -514,6 +514,91 @@ fn tab_on_an_empty_line_completes_commands() {
     let _ = sh.input.write(b"exit\r");
 }
 
+/// #598: on a cold start Tab first loads completion through a stand-in
+/// `expand-or-complete` widget. fzf-tab keeps a copy of the
+/// `expand-or-complete` it finds when it loads and calls that copy on every
+/// Tab, so a plugin loading at startup must see zsh's own widget, not the
+/// stand-in, whose function is gone once completion has loaded. The user's
+/// additions copy it the way fzf-tab does (the sandbox has no fzf-tab).
+#[test]
+fn tab_works_for_plugins_that_copy_the_completion_widget() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    std::fs::create_dir_all(sb.dirs.user_zshrc().parent().unwrap()).unwrap();
+    std::fs::write(
+        sb.dirs.user_zshrc(),
+        "if [[ $widgets[expand-or-complete] == builtin ]]; then\n\
+         \x20 zle -C .copied-complete .expand-or-complete _main_complete\n\
+         else\n\
+         \x20 zle -A expand-or-complete .copied-complete\n\
+         fi\n\
+         copied-tab() { zle .copied-complete }\n\
+         zle -N copied-tab\n\
+         goatty-tab-probe() { print -r -- probe-ran-$1 }\n",
+    )
+    .unwrap();
+    let launch = sb.launch_with(no_highlighting(), None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    // Load completion the way the next prompt or the first Tab would, then
+    // bind Tab to the copy the way `enable-fzf-tab` does.
+    sh.run("print -r -- deferred=${+functions[_goatty_finish_compinit]}; _goatty_finish_compinit; bindkey '^I' copied-tab");
+    assert!(sh.text().contains("deferred=1"), "cold start defers compinit: {}", sh.text());
+    sh.wait_for_idle();
+    // Tab completes the function's name; running it shows that it did (the
+    // echoed line itself can have color codes in the middle).
+    for n in 1..=2 {
+        let start = sh.out.len();
+        sh.run(&format!("goatty-tab-pr\t{n}"));
+        sh.wait_for_from(start, format!("probe-ran-{n}").as_bytes());
+    }
+    assert!(!sh.text().contains("No such shell function"), "{}", sh.text());
+    let _ = sh.input.write(b"exit\r");
+}
+
+/// #598: compinit writes its dump with the umask, and a dump group or others
+/// can write isn't trusted, so under a umask of 002 (Ubuntu's default for
+/// systemd user services) every shell rebuilt completion and loaded it late.
+/// The dump is made private, so the next shell loads it right away.
+#[test]
+fn completion_dump_is_trusted_under_a_umask_of_002() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    sb.file(".zshenv", "umask 002\n");
+    let launch = sb.launch_with(no_highlighting(), None);
+    let dump = |sb: &Sandbox| {
+        std::fs::read_dir(&sb.dirs.cache).ok()?.flatten().map(|e| e.path()).find(|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            name.starts_with("zcompdump-") && !name.contains(".tmp.") && !name.ends_with(".fpath") && !name.ends_with(".zwc")
+        })
+    };
+
+    // A cold interactive shell builds the dump in the background.
+    let out = pty_session(&sb, &launch, &["print -r -- umask=$(umask) deferred=${+functions[_goatty_finish_compinit]}"]);
+    assert!(out.contains("umask=002 deferred=1"), "{out:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let path = loop {
+        if let Some(p) = dump(&sb).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)) {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "no zcompdump in {}", sb.dirs.cache.display());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o022, 0, "{} is {mode:o}", path.display());
+
+    // The next one uses it.
+    let out = pty_session(&sb, &launch, &["print -r -- deferred=${+functions[_goatty_finish_compinit]}"]);
+    assert!(out.contains("deferred=0"), "{out:?}");
+
+    // The foreground build (`zsh -c`) makes it private too.
+    std::fs::remove_file(&path).unwrap();
+    let out = sb.run(&launch, "true");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o022, 0, "{} is {mode:o} after a foreground build", path.display());
+}
+
 #[test]
 fn dismissed_hint_stays_quiet() {
     let Some(zsh) = zsh() else { return };

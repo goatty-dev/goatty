@@ -118,8 +118,11 @@ fn create(s: &mut UnixStream, opts: StreamOpts) -> (SessionId, u64) {
     loop {
         match read_msg::<_, ServerMsg>(s).unwrap() {
             ServerMsg::Attached { req: 1, session, snapshot } => return (session, snapshot.len() as u64),
-            // Another session's foreground program, cwd, or line numbers (multiplexed connection).
-            ServerMsg::Process { .. }
+            // Another session's output (its prompt can still be arriving),
+            // foreground program, cwd, or line numbers (multiplexed
+            // connection). The new session's output only follows `Attached`.
+            ServerMsg::Output { .. }
+            | ServerMsg::Process { .. }
             | ServerMsg::Cwd { .. }
             | ServerMsg::TopLine { .. }
             | ServerMsg::SizeControl { .. }

@@ -490,6 +490,9 @@ typeset -gi _goatty_comp_pending=0
       autoload -Uz compinit
       local tmp="$dump.tmp.$$"
       if compinit -i -d "$tmp" 2>/dev/null && [[ -f $tmp && ! -L $tmp ]]; then
+        # The dump is only trusted when neither group nor others can write it
+        # (see the check above); a umask of 002 would make it untrusted.
+        command chmod go-w -- "$tmp" 2>/dev/null
         if command mv -f -- "$tmp" "$dump" 2>/dev/null; then
           [[ ! -L $fpath_stamp ]] && { builtin print -r -- "$cur_fpath" >| "$fpath_stamp"; } 2>/dev/null
           (( $+builtins[zcompile] )) && builtin zcompile -U -- "$dump" 2>/dev/null
@@ -515,6 +518,7 @@ typeset -gi _goatty_comp_pending=0
       else
         compinit -i -d "$_goatty_comp_dump"
         if [[ -f $_goatty_comp_dump && ! -L $_goatty_comp_dump ]]; then
+          command chmod go-w -- "$_goatty_comp_dump" 2>/dev/null
           [[ ! -L $_goatty_comp_stamp ]] && { builtin print -r -- "$_goatty_comp_fpath" >| "$_goatty_comp_stamp"; } 2>/dev/null
           (( $+builtins[zcompile] )) && builtin zcompile -U -- "$_goatty_comp_dump" 2>/dev/null
         fi
@@ -538,15 +542,18 @@ typeset -gi _goatty_comp_pending=0
         _goatty_finish_compinit
       fi
     }
+    # compinit replaces `expand-or-complete` with its own widget, so Tab
+    # completes normally once this has run. The widget is installed after
+    # the plugins load (see below the user's additions).
     _goatty_lazy_complete() {
       _goatty_finish_compinit
       zle expand-or-complete
     }
-    zle -N expand-or-complete _goatty_lazy_complete
     precmd_functions+=(_goatty_comp_precmd)
   else
     compinit -i -d "$dump"
     if [[ -f $dump && ! -L $dump ]]; then
+      command chmod go-w -- "$dump" 2>/dev/null
       if [[ ! -L $fpath_stamp ]]; then
         { builtin print -r -- "$cur_fpath" >| "$fpath_stamp"; } 2>/dev/null
       fi
@@ -778,11 +785,14 @@ if [[ -r $_goatty_user_zshrc ]]; then
 fi
 _goatty_path_marks+=("additions"$'\t'"$PATH")
 
-# If cold compinit is still building in the background, ensure fzf-tab doesn't
-# invoke completion before `_goatty_finish_compinit` runs `compinit -C` and
-# calls `enable-fzf-tab`.
-if (( _goatty_comp_pending )) && (( ${+functions[disable-fzf-tab]} )); then
-  disable-fzf-tab 2>/dev/null
+# If cold compinit is still building in the background, Tab loads it first
+# (`_goatty_lazy_complete`), and fzf-tab waits until `_goatty_finish_compinit`
+# runs compinit and calls `enable-fzf-tab`. The lazy widget goes in only now,
+# after the plugins: fzf-tab keeps a copy of the `expand-or-complete` it finds
+# when it loads, and a copy of the lazy one would call `_goatty_lazy_complete`
+# after it is gone ("No such shell function" on every Tab).
+if (( _goatty_comp_pending )); then
+  (( ${+functions[disable-fzf-tab]} )) && disable-fzf-tab 2>/dev/null
   zle -N expand-or-complete _goatty_lazy_complete
 fi
 
