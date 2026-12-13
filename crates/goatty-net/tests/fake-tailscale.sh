@@ -2,7 +2,7 @@
 # A stand-in for the `tailscale` CLI in tests. Its state lives in the
 # directory $0 sits in: status.json (what `status --json` prints), tcp/<port>
 # (one Serve TCP handler as JSON each), deny (changes are refused like for
-# a user who isn't the operator), nc-socket (`nc` relays to that Unix socket).
+# a user who isn't the operator; holding "root", like current Tailscale), nc-socket (`nc` relays to that Unix socket).
 d=$(dirname "$0")
 case "$1" in
 status)
@@ -22,7 +22,13 @@ serve)
         exit 0
     fi
     if [ -e "$d/deny" ]; then
-        echo "must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket" >&2
+        # deny holding "root": current Tailscale's refusal (root only);
+        # empty: an older one's, which accepted the operator too.
+        if grep -q root "$d/deny"; then
+            echo "must be root to serve a path or Unix socket" >&2
+        else
+            echo "must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket" >&2
+        fi
         exit 1
     fi
     [ "$1" = --bg ] && shift

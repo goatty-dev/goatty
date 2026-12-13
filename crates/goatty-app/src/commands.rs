@@ -194,6 +194,19 @@ pub(crate) fn confirm(question: &str, yes: bool) -> Result<bool> {
     Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
+/// `goatty net pair` without a code: ask for one when there's a terminal.
+fn ask_pair_code() -> Option<String> {
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    print!("Paste the pairing code from `goattyd net pair` (or type a Tailscale host): ");
+    std::io::stdout().flush().ok()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).ok()?;
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 fn missing_plugin_issue_id(issue: &str) -> Option<&str> {
     let rest = issue.strip_prefix("plugins.")?;
     let (id, msg) = rest.split_once(": ")?;
@@ -768,9 +781,9 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                         std::process::exit(1);
                     }
                 }
-            } else if let Some(target) = target {
-                if PairToken::looks_like(&target) {
-                    let host = tailnet::pair_with_token(&ts, &paths, &target, &my_name)?;
+            } else if let Some(target) = target.or_else(ask_pair_code) {
+                if let Some(token) = PairToken::find(&target) {
+                    let host = tailnet::pair_with_token(&ts, &paths, &token, &my_name)?;
                     println!("Paired with {} ({}, port {}).", sanitize_terminal(&host.name), sanitize_terminal(&host.dns), host.port);
                     println!("Connect with: goatty --tailnet {}", sanitize_terminal(&host.name));
                     Ok(())

@@ -59,7 +59,7 @@ pub struct NetPage {
     pub ssh_input: Entity<TextInput>,
     /// The "Add a computer" panel is open.
     adding: bool,
-    /// Its server options are unfolded.
+    /// Its "over SSH" option is unfolded.
     server: bool,
     /// The Unpair button that was clicked once and now asks to confirm.
     unpair: Option<String>,
@@ -622,8 +622,10 @@ impl SettingsWindow {
 
     // ---- The two action panels ----------------------------------------------------
 
-    /// Pairing this computer with another: paste its code. Servers (no
-    /// screen, or reached over SSH) are folded under one row.
+    /// Pairing this computer with another, in the order it's done: get the
+    /// code there (a server without a screen prints it with
+    /// `goattyd net pair`), then paste it here. A server reached with SSH
+    /// needs no code; that way is folded under the last row.
     fn add_panel(&self, ui: Ui, cx: &Context<'_, Self>) -> kit::Section {
         let code = input_with_button(
             &self.net.pair_input,
@@ -643,12 +645,13 @@ impl SettingsWindow {
                 }),
             ))
             .child(
-                row(ui, "Paste the pairing code")
-                    .icon(Icon::KeyRound)
-                    .desc("On the other computer, open Settings → Network → Show pairing code")
-                    .below(code),
+                row(ui, "Get a pairing code from the other computer")
+                    .step("1")
+                    .desc("With a screen: Settings → Network → Show pairing code. A server: run this on it")
+                    .below(copyable("net-copy-headless-cmd", "goattyd net pair".into(), "Copied command", ui, cx)),
             )
-            .child(row(ui, "Pairing a server instead?").icon(Icon::Server).desc("Get a code without a screen, or pair over SSH").on_click(
+            .child(row(ui, "Paste the code here").step("2").desc("It starts with goatty-pair: and works once").below(code))
+            .child(row(ui, "Reach it with SSH instead?").icon(Icon::Server).desc("No code needed: goatty sets it up over SSH").on_click(
                 "net-add-server",
                 cx.listener(|v, _, _, cx| {
                     v.net.server = !v.net.server;
@@ -667,15 +670,7 @@ impl SettingsWindow {
                     self.act(cx, |v, cx| v.net_pair_ssh(cx)),
                 ),
             );
-            sec = sec
-                .child(row(ui, "Server without a screen").desc("Run this on it; it prints a pairing code to paste above").below(copyable(
-                    "net-copy-headless-cmd",
-                    "goattyd net pair".into(),
-                    "Copied command",
-                    ui,
-                    cx,
-                )))
-                .child(row(ui, "Server you reach with SSH").desc("No code needed: goatty sets it up over SSH").below(ssh));
+            sec = sec.child(row(ui, "SSH host").desc("The host you'd pass to ssh").below(ssh));
         }
         sec
     }

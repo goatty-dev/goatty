@@ -43,9 +43,18 @@ impl Fake {
         std::fs::write(self.dir.path().join(format!("tcp/{port}")), json).unwrap();
     }
     fn deny(&self, on: bool) {
+        self.deny_with(on, "");
+    }
+
+    /// Refuse Serve changes like current Tailscale: root only.
+    fn deny_root(&self) {
+        self.deny_with(true, "root");
+    }
+
+    fn deny_with(&self, on: bool, how: &str) {
         let p = self.dir.path().join("deny");
         if on {
-            std::fs::write(p, "").unwrap();
+            std::fs::write(p, how).unwrap();
         } else {
             let _ = std::fs::remove_file(p);
         }
@@ -133,6 +142,30 @@ fn missing_permission_shows_the_commands() {
     let RouteStatus::Permission(p) = &s.route else { panic!("{:?}", s.route) };
     assert!(p.direct.starts_with("sudo tailscale serve --bg --tcp=7422 unix:"), "{}", p.direct);
     fake.deny(false);
+    assert_eq!(ok(h.request(Request::Enable { port: None })).route, RouteStatus::Active);
+}
+
+/// Current Tailscale serves a Unix socket only for root: goatty offers the
+/// one `sudo tailscale serve` line, not the operator (which wouldn't help),
+/// and uses the route once it's there.
+#[test]
+fn root_only_permission_offers_the_serve_command() {
+    let fake = Fake::new();
+    let root = tempfile::tempdir().unwrap();
+    let h = host(&fake, root.path());
+    fake.deny_root();
+    let err = h.request(Request::Enable { port: None }).into_result().unwrap_err();
+    assert!(!err.to_string().contains("--operator"), "{err}");
+    let s = ok(h.request(Request::Status));
+    let RouteStatus::Permission(p) = &s.route else { panic!("{:?}", s.route) };
+    assert!(p.operator.is_empty(), "{p:?}");
+    assert!(p.direct.starts_with("sudo tailscale serve --bg --tcp=7422 unix:"), "{}", p.direct);
+    // The user runs it as root (here: writing the fake's route); Serve
+    // still refuses goatty, yet goatty finds its route and uses it.
+    let target = p.direct.rsplit(' ').next().unwrap().to_string();
+    let port = "7422";
+    std::fs::create_dir_all(fake.dir.path().join("tcp")).unwrap();
+    std::fs::write(fake.dir.path().join("tcp").join(port), format!(r#"{{"TCPForward":"{target}"}}"#)).unwrap();
     assert_eq!(ok(h.request(Request::Enable { port: None })).route, RouteStatus::Active);
 }
 

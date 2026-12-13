@@ -255,8 +255,8 @@ pub fn pair_with_input(cx: &mut App, input: &str) {
         toast::show(cx, Toast::warning("Enter a pairing code or Tailscale host").key("tailnet.pair.input"));
         return;
     }
-    if PairToken::looks_like(trimmed) {
-        pair_token(cx, trimmed.to_string());
+    if let Some(token) = PairToken::find(trimmed) {
+        pair_token(cx, token);
     } else {
         pair_address(cx, trimmed.to_string());
     }
