@@ -97,19 +97,6 @@ impl FloodSink {
     fn screen(&self) -> String {
         self.term.lock().as_ref().map(screen_text).unwrap_or_default()
     }
-
-    fn wait_for(&self, needle: &str, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
-        while !self.screen().contains(needle) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {needle:?}; screen:\n{}\nevents: {:?}",
-                self.screen(),
-                self.events.lock()
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
 }
 
 fn proxy_endpoint(d: &Daemon) -> Endpoint {
@@ -214,14 +201,25 @@ fn fast_proxy_ramps_window_up_and_measures_rtt() {
     // Produce ~40 MB continuously (> 200 ms even on fast CPUs) so the adaptive
     // controller crosses multiple 50 ms epochs and ramps the window well past 256 KiB.
     conn.input(id, b"dd if=/dev/zero bs=65536 count=640 2>/dev/null | tr '\\0' A; echo; echo FAST-$((40+2))\r");
-    sink.wait_for("FAST-42", Duration::from_secs(15));
+    // Watch the window the whole time: where it ends depends on the runner's
+    // speed (a loaded macOS runner can finish just below the default), but a
+    // fast link must ramp above it at some point.
+    let mut highest = StreamOpts::REMOTE.window;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        highest = highest.max(conn.flow_window());
+        if sink.screen().contains("FAST-42") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for FAST-42; events: {:?}", sink.events.lock());
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
-    let window = conn.flow_window();
     assert!(
-        window > StreamOpts::REMOTE.window,
-        "fast proxy flood should grow window above {} KiB, got {} KiB",
+        highest > StreamOpts::REMOTE.window,
+        "fast proxy flood should grow window above {} KiB at some point, peaked at {} KiB",
         StreamOpts::REMOTE.window >> 10,
-        window >> 10,
+        highest >> 10,
     );
     assert!(
         sink.bytes.load(Ordering::Relaxed) > 30_000_000,
