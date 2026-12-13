@@ -477,24 +477,6 @@ impl Drop for Preconnect {
     }
 }
 
-/// Reach `endpoint`'s goattyd without a tab (the settings window
-/// configuring a host, #452): an older daemon is updated and restarted
-/// with its sessions, as when a tab connects. What needs a question
-/// (goattyd missing there, a restart that would end sessions) comes back
-/// as the error; a tab on that host asks it. Blocks.
-pub(crate) fn open_host(endpoint: Endpoint) -> Result<(Arc<Connection>, Option<Restart>)> {
-    let restarted = Mutex::new(None);
-    let conn = if endpoint.is_local() {
-        open_local(&restarted)?
-    } else if endpoint.remote_target().is_some() {
-        let conn = open_remote(endpoint.clone(), &restarted)?;
-        check_remote(conn, &endpoint, &restarted)?
-    } else {
-        pool::open(endpoint)?
-    };
-    Ok((conn, restarted.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)))
-}
-
 fn connect_once(
     endpoint: Endpoint,
     mode: AttachMode,

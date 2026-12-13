@@ -8,8 +8,9 @@ use gpui::{
     AnyElement, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Subscription, div, prelude::*, px,
 };
 
-use super::SettingsWindow;
 use super::kit::{self, card, divider, field, row, section};
+use super::scope::Scope;
+use super::{Page, SettingsWindow};
 use crate::hosts::{self, HostEntry, HostList};
 use crate::settings::AppSettings;
 use crate::ui::color_picker::{ColorPicker, ColorPickerEvent};
@@ -325,7 +326,8 @@ impl SettingsWindow {
     }
 
     /// A WSL distribution of this computer: a host of its own, with its own
-    /// goattyd and shell settings, reached without a tab (#452).
+    /// goattyd and shell settings (#452). Configure picks it in "Applies
+    /// to" when it syncs; otherwise its settings are changed from a tab there.
     fn wsl_row(&self, ui: Ui, d: &goatty_client::wsl::Distro, cx: &Context<'_, Self>) -> AnyElement {
         // Tab groups are named (and colored) by the distribution.
         let entry = HostEntry { host: d.name.clone(), label: d.name.clone(), detail: None, plain: false, discovered: true };
@@ -334,25 +336,25 @@ impl SettingsWindow {
         if d.default {
             detail.insert(0, "default".into());
         }
-        match hosts::live_detail(&hosts::HostRef::Wsl(d.name.clone())) {
-            Some(live) => detail.push(live),
-            None if self.link.as_ref().is_some_and(|l| l.is_wsl() && l.label() == crate::wsl::label(&d.name)) => {
-                detail.push("configured here".into())
-            }
-            None => {}
+        if let Some(live) = hosts::live_detail(&hosts::HostRef::Wsl(d.name.clone())) {
+            detail.push(live);
         }
-        let configure = {
-            let name = d.name.clone();
+        let configure = self.wsl_scope(&d.name, cx).map(|id| {
             button_with(
                 ("wsl-configure", hash(&d.name)),
                 Some(Icon::Sliders),
                 "Configure",
                 ButtonKind::Normal,
                 ui,
-                self.act(cx, move |v, cx| v.configure_wsl(&name, cx)),
+                self.act(cx, move |v, cx| {
+                    v.set_scope(Scope::Host(id.clone()), cx);
+                    if v.scope.as_ref() == Some(&Scope::Host(id.clone())) {
+                        v.go(Page::Shell, cx);
+                    }
+                }),
             )
             .aria_label(SharedString::from(format!("Configure the shell in {}", d.name)))
-        };
+        });
         let open = {
             let name = d.name.clone();
             button_with(("wsl-open", hash(&d.name)), Some(Icon::Terminal), "Open", ButtonKind::Normal, ui, move |_, cx| {
@@ -396,7 +398,7 @@ impl SettingsWindow {
                     .child(div().text_size(px(text::SMALL)).text_color(ui.muted).truncate().child(SharedString::from(detail.join(" · ")))),
             )
             .child(self.host_color_button(ui, &entry, cx))
-            .child(configure)
+            .children(configure)
             .child(open);
         let editor = (self.hosts.editing.as_deref() == Some(d.name.as_str())).then(|| self.host_color_editor(ui, &d.name, cx));
         div().flex().flex_col().child(row).children(editor).into_any_element()
@@ -521,8 +523,8 @@ impl SettingsWindow {
                 list = list.child(self.wsl_row(ui, d, cx));
             }
             section(ui, "WSL distributions").child(list).footer(
-                "Each distribution is a host with its own goattyd and shell settings. Configure edits them without a tab there; \
-                 goatty starts goattyd in the distribution, and updates it with goatty.",
+                "Each distribution is a host with its own goattyd and shell settings. Once it syncs, pick it in \"Applies to\" \
+                 (or Configure) to change them; otherwise change them from a tab there.",
             )
         });
         let idle = (!distros.is_empty()).then(|| self.wsl_idle_section(ui, cx));
@@ -530,16 +532,13 @@ impl SettingsWindow {
     }
 
     /// When an empty goattyd lets its distribution stop (#568): a host
-    /// setting of each distribution (`wsl` in its host.json, shared like
-    /// the shell settings), so it's edited while the window shows one.
+    /// setting (`wsl` in host.json, shared like the shell settings and
+    /// ignored outside WSL), so it follows "Applies to" like any host
+    /// section. Editable when that reaches a distribution.
     fn wsl_idle_section(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
-        let on_distro = self.link.as_ref().is_some_and(|l| l.is_wsl());
-        let mut sec = section(ui, "Idle distributions");
-        if on_distro {
-            sec = sec.host(self.host_chip(ui, cx));
-        }
-        let editable = on_distro && self.host_value().is_some();
-        let w = self.host_value().filter(|_| on_distro).map(|h| h.wsl.clone()).unwrap_or_default();
+        let editable = self.host_value().is_some() && self.scope_reaches_wsl(cx);
+        let sec = section(ui, "Idle distributions").host(self.host_chip(ui, cx));
+        let w = self.host_value().map(|h| h.wsl.clone()).unwrap_or_default();
         let release = w.release_when_idle;
         let this = cx.entity().downgrade();
         let minutes = |m: u32| match m {
@@ -553,12 +552,17 @@ impl SettingsWindow {
             choices.sort_unstable();
         }
         let options = choices.into_iter().map(|m| kit::opt(m, minutes(m))).collect();
+        let why = if self.link_follows(cx) {
+            "Pick a distribution or All synced hosts in Applies to"
+        } else {
+            "Open a tab in a distribution to change this"
+        };
         sec.child(
             row(ui, "Let WSL stop an idle distribution")
                 .desc(if editable {
                     "Once goattyd there has no tabs and no window connected; the next connect starts it again"
                 } else {
-                    "Configure a distribution above to change this"
+                    why
                 })
                 .disabled(!editable)
                 .control(toggle("wsl-release-idle", release, ui, self.host(cx, |h| h.wsl.release_when_idle = !h.wsl.release_when_idle))),
@@ -566,7 +570,7 @@ impl SettingsWindow {
         .child(
             row(ui, "Wait before stopping")
                 .desc(if !editable {
-                    "Configure a distribution above to change this"
+                    why
                 } else if release {
                     "So closing the last tab and opening a new one doesn't restart WSL"
                 } else {

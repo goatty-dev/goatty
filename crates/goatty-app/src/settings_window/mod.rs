@@ -23,7 +23,6 @@ mod environment;
 mod everywhere;
 mod expansions;
 mod host;
-mod host_switch;
 mod hosts;
 mod keyboard;
 pub(crate) mod kit;
@@ -1065,14 +1064,13 @@ impl SettingsWindow {
     /// unapplied changes for the current one.
     fn follow_host_link(&mut self, cx: &mut Context<'_, Self>) {
         let link = cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.clone());
-        self.use_link(link, cx);
-    }
-
-    /// Something for the current host is unfinished: unapplied changes, an
-    /// apply or an install on its way, machine values still to be written.
-    /// The window keeps that host until it's done.
-    fn holds_host(&self) -> bool {
-        self.draft.is_some()
+        let same = match (&self.link, &link) {
+            (Some(a), Some(b)) => a.same(b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        // An install in progress keeps its host until it's over.
+        if same
+            || self.draft.is_some()
             || self.busy
             || self.applying
             || self.path.has_staged()
@@ -1080,17 +1078,9 @@ impl SettingsWindow {
             || self.plugins.follow.is_some()
             || self.plugins.batch.is_some()
             || self.plugins.is_loading()
+            // Machine values that still have to go to this host.
             || self.pending_machine.is_some()
-    }
-
-    /// Show and edit `link`'s host from now on (the active tab's, or one
-    /// picked in the window: `switch_host`). Not while [`Self::holds_host`].
-    fn use_link(&mut self, link: Option<HostLink>, cx: &mut Context<'_, Self>) {
-        let same = match (&self.link, &link) {
-            (Some(a), Some(b)) => a.same(b),
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        if same || self.holds_host() {
+        {
             return;
         }
         // Keep a pending plugin link only when picking up the first host on

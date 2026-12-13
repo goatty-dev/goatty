@@ -258,6 +258,30 @@ impl SettingsWindow {
         })
     }
 
+    /// Whether what the pages show reaches a WSL distribution: the active
+    /// tab's host is one, "Applies to" names one, or it's All synced hosts
+    /// and a distribution syncs (`wsl` settings only matter there, #568).
+    pub(super) fn scope_reaches_wsl(&self, cx: &App) -> bool {
+        let state = shared_sync::state(cx);
+        match &self.scope {
+            Some(Scope::All) => state.is_some_and(|s| s.members().iter().any(|id| s.is_wsl(id))),
+            Some(Scope::Host(_)) if self.scope_is_link(cx) => self.link.as_ref().is_some_and(HostLink::is_wsl),
+            Some(Scope::Host(id)) => state.is_some_and(|s| s.is_wsl(id)),
+            None => self.link.as_ref().is_some_and(HostLink::is_wsl),
+        }
+    }
+
+    /// The "Applies to" choice for the WSL distribution `distro`, when the
+    /// picker offers it (it follows the shared config like the active
+    /// tab's host).
+    pub(super) fn wsl_scope(&self, distro: &str, cx: &App) -> Option<String> {
+        if !self.link_follows(cx) {
+            return None;
+        }
+        let state = shared_sync::state(cx)?;
+        state.wsl_id(distro).filter(|id| state.member(id) == Some(true))
+    }
+
     /// Whether the active tab's host follows the shared config this
     /// computer follows: only then do the shell pages have a choice of
     /// hosts.

@@ -97,26 +97,14 @@ impl SettingsWindow {
     /// picker when the page holds shared settings and the active tab's
     /// host follows the shared config, else a pill naming that host ("On
     /// devbox", or "On devbox · not synced" with a link to Sync) (#534).
-    ///
-    /// With other hosts to configure (this computer, hosts with tabs, WSL
-    /// distributions), a "Host" menu comes first and replaces the pill's
-    /// name (`host_switch`).
     pub(super) fn host_chip(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
-        let menu = self.host_menu(ui, cx);
         if let Some(picker) = self.scope_picker(ui, cx) {
-            return match menu {
-                Some(menu) => div().flex().flex_wrap().items_center().gap(px(16.)).child(menu).child(picker).into_any_element(),
-                None => picker,
-            };
+            return picker;
         }
         let (label, to_sync) = self.host_pill_text(cx);
-        let pill = match menu {
-            Some(menu) if !to_sync => return menu,
-            Some(menu) => menu,
-            None => host_pill(ui, label).into_any_element(),
-        };
+        let pill = host_pill(ui, label);
         if !to_sync {
-            return pill;
+            return pill.into_any_element();
         }
         let id: gpui::ElementId = "host-pill-sync".into();
         let link = div()
