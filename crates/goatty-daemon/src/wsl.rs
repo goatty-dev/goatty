@@ -14,6 +14,12 @@
 //! One keeper per socket: a second one (every connect from goatty starts
 //! one) finds the first holding the lock, makes sure the daemon is up,
 //! says so and leaves.
+//!
+//! goatty updates goattyd in the distribution like on any host: it installs
+//! the new build and restarts the daemon in place. The keeper notices on its
+//! next connection that the daemon now runs a newer build and becomes that
+//! build too (`exec`), so it never keeps an old binary in use: the next
+//! install can delete it, and the keeper's own fixes arrive with the update.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -80,9 +86,49 @@ fn hold(socket: &Path, reconnect: Duration) {
             log::info!("goattyd is gone; letting the distribution stop");
             return;
         };
+        #[cfg(target_os = "linux")]
+        if let Some(newer) = newer_daemon(&stream, socket) {
+            // The connection closes with this program (close-on-exec).
+            become_keeper(&newer);
+        }
         let mut buf = [0u8; 256];
         while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
     }
+}
+
+/// The daemon's program on `stream`, when it's a newer goattyd than this
+/// one (after an update and restart). Only a newer build: it knows
+/// `wsl-keep` too, while an older one might not and the keeper would end.
+#[cfg(target_os = "linux")]
+fn newer_daemon(stream: &goatty_client::LocalStream, socket: &Path) -> Option<std::path::PathBuf> {
+    let pid = stream.peer_owner_pid(socket).ok()?;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let ours = std::fs::read_link("/proc/self/exe").ok()?;
+    if exe == ours || !exe.is_file() {
+        return None;
+    }
+    let theirs = version_of(exe.file_name()?.to_str()?)?;
+    goatty_client::remote::is_older_version(env!("CARGO_PKG_VERSION"), theirs).then_some(exe)
+}
+
+/// The version in an installed goattyd's file name (`goattyd-0.4.5-p18`,
+/// [`goatty_client::remote::binary_name`]).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn version_of(file_name: &str) -> Option<&str> {
+    let rest = file_name.strip_prefix("goattyd-")?;
+    let (version, protocol) = rest.rsplit_once("-p")?;
+    (!version.is_empty() && !protocol.is_empty() && protocol.bytes().all(|b| b.is_ascii_digit())).then_some(version)
+}
+
+/// Go on as `exe wsl-keep`: the lock is released with this program and the
+/// new one takes it (or finds another keeper and leaves). Only returns when
+/// the exec failed; this keeper then holds on as it is.
+#[cfg(target_os = "linux")]
+fn become_keeper(exe: &Path) {
+    use std::os::unix::process::CommandExt;
+    log::info!("goattyd was updated: the keeper continues as {}", exe.display());
+    let err = std::process::Command::new(exe).arg("wsl-keep").exec();
+    log::warn!("couldn't run {} as the keeper: {err}", exe.display());
 }
 
 fn connect_within(socket: &Path, within: Duration) -> Option<goatty_client::LocalStream> {
@@ -95,6 +141,19 @@ fn connect_within(socket: &Path, within: Duration) -> Option<goatty_client::Loca
             return None;
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_of;
+
+    #[test]
+    fn reads_the_version_of_an_installed_goattyd() {
+        assert_eq!(version_of("goattyd-0.4.5-rc.1-p18"), Some("0.4.5-rc.1"));
+        assert_eq!(version_of(&goatty_client::remote::binary_name()), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(version_of("goattyd"), None);
+        assert_eq!(version_of("goattyd-0.4.5-pre"), None);
     }
 }
 
