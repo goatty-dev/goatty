@@ -384,12 +384,20 @@ impl Daemon {
     /// the process.
     pub(crate) fn shutdown(&self) -> ! {
         log::info!("shutdown requested");
+        // Before the shells end, so the record keeps them.
         self.resurrect.stop();
         for s in self.sessions.lock().values() {
             s.pty.lock().kill();
         }
         // Give the connection writers a moment to flush the `Ok` reply.
         std::thread::sleep(Duration::from_millis(100));
+        self.leave()
+    }
+
+    /// Stop serving and exit: the record of what to bring back stays (as
+    /// it is), the socket goes (unless socket-activated).
+    pub(crate) fn leave(&self) -> ! {
+        self.resurrect.stop();
         // Under systemd/launchd socket activation the supervisor owns the
         // socket file and keeps listening on it for the next connection.
         // On Windows, Named Pipes vanish automatically when closed.
@@ -553,6 +561,9 @@ pub fn serve(path: &Path, start: Start) -> Result<()> {
             }
         })?;
     }
+    // In WSL, let the distribution stop once nothing runs here (#568).
+    #[cfg(target_os = "linux")]
+    crate::wsl::release_when_idle(&daemon)?;
     // Drop clients that went silent (#13). Its own thread: the socket
     // watchdog below can block probing another listener.
     {

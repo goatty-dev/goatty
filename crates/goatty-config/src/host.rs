@@ -45,6 +45,8 @@ pub struct HostSettings {
     /// What comes back when the shells ended with goattyd (#344): after a
     /// reboot, a crash or `systemctl --user stop`. A restart keeps them.
     pub restore: RestoreSettings,
+    /// A WSL distribution's goattyd (#568). Ignored on other hosts.
+    pub wsl: WslSettings,
 }
 
 /// One plugin's configuration in `host.json`.
@@ -271,6 +273,35 @@ impl Default for RestoreSettings {
     }
 }
 
+/// What goattyd in a WSL distribution does when nothing runs there (#568).
+/// goatty keeps a distribution running while its goattyd does
+/// (`goattyd wsl-keep`); an empty one only keeps WSL's VM busy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WslSettings {
+    /// goattyd ends once it has had no sessions and no window connected
+    /// for [`idle_minutes`](Self::idle_minutes), so WSL can stop the
+    /// distribution. A tab with anything in it, even an idle shell, keeps
+    /// it running; the next connect starts goattyd again.
+    pub release_when_idle: bool,
+    /// How long goattyd waits, in minutes
+    /// ([`MIN_IDLE_MINUTES`](Self::MIN_IDLE_MINUTES)..=[`MAX_IDLE_MINUTES`](Self::MAX_IDLE_MINUTES)).
+    pub idle_minutes: u32,
+}
+
+impl WslSettings {
+    pub const MIN_IDLE_MINUTES: u32 = 1;
+    pub const MAX_IDLE_MINUTES: u32 = 24 * 60;
+    /// The choices the settings window offers.
+    pub const IDLE_CHOICES: &[u32] = &[1, 5, 15, 30, 60];
+}
+
+impl Default for WslSettings {
+    fn default() -> Self {
+        Self { release_when_idle: true, idle_minutes: 5 }
+    }
+}
+
 /// Whether `name` can be in [`RestoreSettings::programs`]: a plain command
 /// name (no path, no spaces), as the program's process is called.
 pub fn is_program_name(name: &str) -> bool {
@@ -465,6 +496,20 @@ impl Document for HostSettings {
             h.size = size;
         }
         self.prompt.validate(&mut issues);
+        let w = &mut self.wsl;
+        let minutes = w.idle_minutes.clamp(WslSettings::MIN_IDLE_MINUTES, WslSettings::MAX_IDLE_MINUTES);
+        if minutes != w.idle_minutes {
+            issues.push(Issue::new(
+                "wsl.idle_minutes",
+                format!(
+                    "{} is outside {}–{}; using {minutes}",
+                    w.idle_minutes,
+                    WslSettings::MIN_IDLE_MINUTES,
+                    WslSettings::MAX_IDLE_MINUTES
+                ),
+            ));
+            w.idle_minutes = minutes;
+        }
         let bad: Vec<String> = self.aliases.keys().filter(|n| !is_alias_name(n)).cloned().collect();
         for name in bad {
             let why = alias_name_problem(&name).unwrap_or_default();
@@ -726,6 +771,20 @@ mod tests {
         let json = crate::store::to_json(&s, &[]);
         assert!(json.contains("\"from\": \"bash\"") && json.contains("\"enabled\": false"), "sparse: {json}");
         assert!(crate::store::is_known_key::<HostSettings>("shell.import.skip_vars"));
+    }
+
+    #[test]
+    fn wsl_release() {
+        let s = HostSettings::default();
+        assert!(s.wsl.release_when_idle && s.wsl.idle_minutes == 5, "on by default, after a few minutes");
+        assert!(!crate::store::to_json(&s, &[]).contains("wsl"), "defaults aren't written");
+        let mut s: HostSettings = serde_json::from_str(r#"{"wsl": {"release_when_idle": false, "idle_minutes": 0}}"#).unwrap();
+        let issues = s.validate();
+        assert!(!s.wsl.release_when_idle);
+        assert_eq!(s.wsl.idle_minutes, WslSettings::MIN_IDLE_MINUTES);
+        assert!(issues.iter().any(|i| i.concerns("wsl.idle_minutes")), "{issues:?}");
+        assert!(crate::store::is_known_key::<HostSettings>("wsl.idle_minutes"));
+        assert!(WslSettings::IDLE_CHOICES.contains(&WslSettings::default().idle_minutes));
     }
 
     #[test]

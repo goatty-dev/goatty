@@ -264,6 +264,12 @@ pub const INDEX: &[Entry] = &[
          conflict hosts",
     ),
     e(Page::Hosts, "From ~/.ssh/config", "List these hosts too", "ssh config discover").keys(&["ssh.discover"]),
+    e(Page::Hosts, "Idle distributions", "Let WSL stop an idle distribution", "wsl windows distribution idle stop release vm memory shutdown")
+        .keys(&["wsl.release_when_idle"])
+        .host(),
+    e(Page::Hosts, "Idle distributions", "Wait before stopping", "wsl windows distribution idle stop release delay minutes timeout")
+        .keys(&["wsl.idle_minutes"])
+        .host(),
     e(
         Page::Network,
         "Connect your computers",

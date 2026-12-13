@@ -3,7 +3,7 @@
 //! `~/.ssh/config` are client settings (`ssh` in `settings.json`), saved
 //! right away.
 
-use goatty_config::{Color, HostColor, Issue, LocalEcho, OpenIn, SshHost, ssh_host_problem};
+use goatty_config::{Color, HostColor, Issue, LocalEcho, OpenIn, SshHost, WslSettings, ssh_host_problem};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Subscription, div, prelude::*, px,
 };
@@ -525,7 +525,63 @@ impl SettingsWindow {
                  goatty starts goattyd in the distribution, and updates it with goatty.",
             )
         });
-        div().flex().flex_col().gap(px(28.)).child(yours).children(wsl).child(config).child(connecting).into_any_element()
+        let idle = (!distros.is_empty()).then(|| self.wsl_idle_section(ui, cx));
+        div().flex().flex_col().gap(px(28.)).child(yours).children(wsl).children(idle).child(config).child(connecting).into_any_element()
+    }
+
+    /// When an empty goattyd lets its distribution stop (#568): a host
+    /// setting of each distribution (`wsl` in its host.json, shared like
+    /// the shell settings), so it's edited while the window shows one.
+    fn wsl_idle_section(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
+        let on_distro = self.link.as_ref().is_some_and(|l| l.is_wsl());
+        let mut sec = section(ui, "Idle distributions");
+        if on_distro {
+            sec = sec.host(self.host_chip(ui, cx));
+        }
+        let editable = on_distro && self.host_value().is_some();
+        let w = self.host_value().filter(|_| on_distro).map(|h| h.wsl.clone()).unwrap_or_default();
+        let release = w.release_when_idle;
+        let this = cx.entity().downgrade();
+        let minutes = |m: u32| match m {
+            1 => "1 minute".to_string(),
+            60 => "1 hour".to_string(),
+            m => format!("{m} minutes"),
+        };
+        let mut choices: Vec<u32> = WslSettings::IDLE_CHOICES.to_vec();
+        if !choices.contains(&w.idle_minutes) {
+            choices.push(w.idle_minutes);
+            choices.sort_unstable();
+        }
+        let options = choices.into_iter().map(|m| kit::opt(m, minutes(m))).collect();
+        sec.child(
+            row(ui, "Let WSL stop an idle distribution")
+                .desc(if editable {
+                    "Once goattyd there has no tabs and no window connected; the next connect starts it again"
+                } else {
+                    "Configure a distribution above to change this"
+                })
+                .disabled(!editable)
+                .control(toggle("wsl-release-idle", release, ui, self.host(cx, |h| h.wsl.release_when_idle = !h.wsl.release_when_idle))),
+        )
+        .child(
+            row(ui, "Wait before stopping")
+                .desc(if !editable {
+                    "Configure a distribution above to change this"
+                } else if release {
+                    "So closing the last tab and opening a new one doesn't restart WSL"
+                } else {
+                    "Only when WSL may stop an idle distribution"
+                })
+                .disabled(!editable || !release)
+                .control(self.select("wsl-idle-minutes", "Wait before stopping", options, &w.idle_minutes, cx, move |m: u32, _, cx| {
+                    let _ = this.update(cx, |v, cx| v.edit_host(cx, |h| h.wsl.idle_minutes = m));
+                })),
+        )
+        .footer(
+            "goatty keeps a distribution running while its goattyd does. A tab keeps it running whatever runs in it, even an \
+             idle shell: only an empty goattyd ends, and nothing is closed.",
+        )
+        .into_any_element()
     }
 }
 

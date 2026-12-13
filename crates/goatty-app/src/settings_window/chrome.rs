@@ -61,6 +61,8 @@ impl SettingsWindow {
             }
             // After a reboot, a host section on Tabs & panes.
             Page::Tabs => d.restore != h.restore,
+            // Idle distributions, a host section on Hosts (#568).
+            Page::Hosts => d.wsl != h.wsl,
             Page::Environment => (&d.shell.path, &d.shell.import.skip_vars) != (&h.shell.path, &h.shell.import.skip_vars),
             Page::Prompt => d.prompt != h.prompt || plugin("starship"),
             Page::History => d.history != h.history || plugin("fzf") || plugin("fzf-tab"),
