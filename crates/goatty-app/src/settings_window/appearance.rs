@@ -8,8 +8,8 @@ use std::rc::Rc;
 use goatty_config::colorspace::contrast_ratio;
 use goatty_config::themes::ThemeFile;
 use goatty_config::{
-    ClientSettings, Color, ColorSlot, CursorShape, FontSettings, Renderer, TabBarShow, TabStyle, TerminalSettings,
-    ThemeColors, ThemeEntry, TitleBar, WindowSettings,
+    ClientSettings, Color, ColorSlot, CursorShape, FontSettings, Renderer, TabBarShow, TabStyle, TerminalSettings, ThemeColors, ThemeEntry,
+    TitleBar, WindowSettings,
 };
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString,
