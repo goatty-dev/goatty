@@ -3,6 +3,7 @@
 //! mouse.
 
 use goatty_config::{LinkClick, LinkSettings, MiddleClick, MouseSettings, PasteConfirm, ProgramCopy, RemoteFileOpen, RightClick};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 use super::appearance::opts;
@@ -211,6 +212,21 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .gap(px(12.))
+            // Left of the slider, only off the default: the slider and its value
+            // stay flush right like every other row's, and nothing moves.
+            .when(v != MouseSettings::DEFAULT_TOUCHPAD_SPEED, |d| {
+                d.child(icon_button(
+                    "touchpad-speed-reset",
+                    Icon::RotateCcw,
+                    "Reset to the default",
+                    ui,
+                    self.act_window(cx, |v, window, cx| {
+                        // The button goes away once the setting is back to its default.
+                        focus::hand_over(&v.focus, focus::Handover::Control("touchpad-speed".into()), window, cx);
+                        AppSettings::update(cx, |s| s.mouse.touchpad_speed = MouseSettings::DEFAULT_TOUCHPAD_SPEED);
+                    }),
+                ))
+            })
             .child(slider("touchpad-speed", touchpad_speed_t(v), ui, move |t, done, _, cx| {
                 let v = snap_touchpad_speed(t);
                 if done {
@@ -226,24 +242,7 @@ impl SettingsWindow {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ui.text)
                     .child(SharedString::from(format!("{v} %"))),
-            )
-            // Only off the default; its room stays so the slider doesn't move.
-            .child(if v == MouseSettings::DEFAULT_TOUCHPAD_SPEED {
-                div().size(px(30.)).flex_shrink_0().into_any_element()
-            } else {
-                icon_button(
-                    "touchpad-speed-reset",
-                    Icon::RotateCcw,
-                    "Reset to the default",
-                    ui,
-                    self.act_window(cx, |v, window, cx| {
-                        // The button goes away once the setting is back to its default.
-                        focus::hand_over(&v.focus, focus::Handover::Control("touchpad-speed".into()), window, cx);
-                        AppSettings::update(cx, |s| s.mouse.touchpad_speed = MouseSettings::DEFAULT_TOUCHPAD_SPEED);
-                    }),
-                )
-                .into_any_element()
-            });
+            );
         row(ui, "Touchpad scrolls").desc("How far a swipe scrolls; 100 % moves the text with your fingers").control(control)
     }
 }

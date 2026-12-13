@@ -1169,6 +1169,21 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .gap(px(12.))
+            // Left of the slider, only off the default: the slider and its value
+            // stay flush right like every other row's, and nothing moves.
+            .when(v != WindowSettings::DEFAULT_ROUNDNESS, |d| {
+                d.child(icon_button(
+                    "roundness-reset",
+                    Icon::RotateCcw,
+                    "Reset to the default",
+                    ui,
+                    self.act_window(cx, |v, window, cx| {
+                        // The button goes away once the setting is back to its default.
+                        focus::hand_over(&v.focus, focus::Handover::Control("roundness".into()), window, cx);
+                        AppSettings::update(cx, |s| s.window.roundness = WindowSettings::DEFAULT_ROUNDNESS);
+                    }),
+                ))
+            })
             .child(slider("roundness", f32::from(v) / max, ui, move |t, done, _, cx| {
                 let v = snap_roundness(t);
                 if done {
@@ -1184,24 +1199,7 @@ impl SettingsWindow {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ui.text)
                     .child(SharedString::from(format!("{v} %"))),
-            )
-            // Only off the default; its room stays so the slider doesn't move.
-            .child(if v == WindowSettings::DEFAULT_ROUNDNESS {
-                div().size(px(30.)).flex_shrink_0().into_any_element()
-            } else {
-                icon_button(
-                    "roundness-reset",
-                    Icon::RotateCcw,
-                    "Reset to the default",
-                    ui,
-                    self.act_window(cx, |v, window, cx| {
-                        // The button goes away once the setting is back to its default.
-                        focus::hand_over(&v.focus, focus::Handover::Control("roundness".into()), window, cx);
-                        AppSettings::update(cx, |s| s.window.roundness = WindowSettings::DEFAULT_ROUNDNESS);
-                    }),
-                )
-                .into_any_element()
-            });
+            );
         row(ui, "Corner roundness").desc("How round corners are, from square to extra round").control(control)
     }
 
