@@ -25,7 +25,7 @@
 //! back on the terminal, so the actions they dispatch reach that pane.
 
 use goatty_config::{RightClick, TabStyle};
-use gpui::{AppContext, Context, Entity, Pixels, Point, Window};
+use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, Window, div, px};
 
 use super::layout::Direction;
 use super::{PaneId, Workspace};
@@ -714,37 +714,82 @@ impl Workspace {
     /// Prompt or Windows PowerShell 5.1, #452, #490), and getting detached
     /// tabs back.
     /// Every tab of the window, one click away: the way to the tabs an
-    /// overflowing strip has scrolled out of view. Grouped by host when the
-    /// strip groups them; the active tab is checked.
+    /// overflowing strip has scrolled out of view. Each shows its icon, its
+    /// mark and the shortcut that goes to it; grouped by host (in the
+    /// host's color) when the strip groups them. The window's shortcuts
+    /// still work while it's open (Alt+3 goes to tab 3).
     pub(super) fn open_tab_list_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        use super::tab_bar::{Colors, TabView, tab_mark};
         let me = cx.entity().downgrade();
-        let item = |this: &Self, index: usize, cx: &gpui::App| -> Entry {
-            let tab = &this.tabs[index];
-            let id = tab.id;
+        let c = Colors::get(cx);
+        let icons = cx.global::<AppSettings>().client.tabs.icons;
+        let last = self.tabs.len().saturating_sub(1);
+        let item = |this: &Self, t: TabView, color: Option<gpui::Hsla>, cx: &gpui::App| -> Entry {
+            let id = t.id;
             let me = me.clone();
-            let mut item = Item::new(this.tab_label(tab, cx), move |window: &mut Window, cx: &mut gpui::App| {
+            let mut item = Item::new(t.label.clone(), move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = me.update(cx, |this, cx| {
                     if let Some(i) = this.tab_index(id) {
                         this.activate(i, window, cx);
                     }
                 });
             });
-            if index == this.active {
-                item = item.icon(Icon::Check);
+            // The tab's icon, as on the strip.
+            let glyph = this.process_glyph(t.process.as_deref(), c, cx);
+            let (connecting, agent) = (t.connecting, t.agent.clone().filter(|_| icons));
+            item = item.lead(move |_| {
+                if connecting {
+                    return Icon::Loader.show(|s| s.size(px(14.)).text_color(c.ui.muted));
+                }
+                if let Some(agent) = &agent {
+                    return agent.logo().element(14., c.ui.text);
+                }
+                match glyph {
+                    Some((glyph, color)) => div()
+                        .font(crate::fonts::icons())
+                        .text_size(px(14.))
+                        .line_height(px(16.))
+                        .text_color(color)
+                        .child(SharedString::from(glyph.to_string()))
+                        .into_any_element(),
+                    None => Icon::Terminal.svg().size(px(14.)).text_color(c.ui.muted).into_any_element(),
+                }
+            });
+            // The tab shown now is checked; the others show their mark.
+            let (status, activity) = (t.status.clone(), t.activity);
+            if t.active {
+                item = item.trail(move |_| Icon::Check.svg().size(px(14.)).text_color(c.ui.accent).into_any_element());
+            } else if status.is_some() || activity.is_some() {
+                item = item.trail(move |_| tab_mark(status.as_ref(), activity, id, 12., c).unwrap_or_else(|| div().into_any_element()));
             }
-            item.shortcut = Some((index + 1).to_string().into());
+            if let Some(color) = color {
+                item = item.stripe(color);
+            }
+            item.shortcut = match t.index {
+                i @ 0..8 => context_menu::shortcut(&format!("select_tab_{}", i + 1), cx),
+                i if i == last => context_menu::shortcut("select_last_tab", cx),
+                _ => None,
+            };
             item.into()
         };
+        let mut views: Vec<Option<TabView>> = self.tab_views(cx).into_iter().map(Some).collect();
         let mut entries: Vec<Entry> = Vec::new();
         if self.groups_shown(cx) {
             for g in self.groups(cx) {
-                entries.push(Entry::Header(g.label.clone()));
-                entries.extend(g.tabs.iter().map(|&i| item(self, i, cx)));
+                entries.push(Entry::ColorHeader(g.label.clone(), g.color));
+                for &i in &g.tabs {
+                    if let Some(t) = views[i].take() {
+                        entries.push(item(self, t, Some(g.color), cx));
+                    }
+                }
             }
         } else {
-            entries.extend((0..self.tabs.len()).map(|i| item(self, i, cx)));
+            entries.extend(views.into_iter().flatten().map(|t| item(self, t, None, cx)));
         }
         self.open_menu(MenuOwner::TabList, entries, at, false, window, cx);
+        if let Some(open) = &self.menu {
+            open.menu.update(cx, |m, _| m.pass_shortcuts());
+        }
     }
 
     pub(super) fn open_new_tab_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {

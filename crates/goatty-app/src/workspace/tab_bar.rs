@@ -256,6 +256,19 @@ const PIXELS_PER_LINE: f32 = 30.0;
 /// How far tabs fade out at an edge with more tabs beyond it.
 const FADE: f32 = 20.0;
 
+/// The scroll offset that shows `start..end` (unscrolled) within
+/// `lo..hi`, moving as little as it can from `offset`; the start wins when
+/// it doesn't fit.
+fn reveal(start: f32, end: f32, lo: f32, hi: f32, offset: f32) -> f32 {
+    if start + offset < lo {
+        lo - start
+    } else if end + offset > hi {
+        (hi - end).max(lo - start)
+    } else {
+        offset
+    }
+}
+
 /// Which way along the strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scroll {
@@ -651,25 +664,37 @@ impl Workspace {
         }
     }
 
-    /// Scroll tab `index` into view. The first tab of a host group brings
-    /// the group's chip along: scrolled back to, the chip leads.
+    /// Scroll tab `index` into view, clear of the fades at the strip's
+    /// edges. The first tab of a host group brings the group's chip along,
+    /// and the first and last tabs scroll the strip all the way to its end.
     pub(super) fn scroll_tab_into_view(&self, index: usize, cx: &App) {
         let at = self.strip_index(index, cx);
-        let chip = at.checked_sub(1).filter(|_| self.first_in_group(index, cx));
-        let Some(chip) = chip else {
-            self.tab_scroll.scroll_to_item(at);
+        // From the group's chip, when the tab leads its group.
+        let from = at.checked_sub(1).filter(|_| self.first_in_group(index, cx)).unwrap_or(at);
+        let vertical = cx.global::<AppSettings>().client.tabs.style == TabStyle::Vertical;
+        let scroll = &self.tab_scroll;
+        let mut offset = scroll.offset();
+        if !vertical && (from == 0 || at + 1 == self.strip_len(cx)) {
+            // Past the strip's padding too, so no fade shows at that end.
+            // Layout clamps the offset to the strip's end.
+            offset.x = px(if from == 0 { 0.0 } else { -1.0e6 });
+            scroll.set_offset(offset);
+            return;
+        }
+        // Where the tabs were last drawn: activating one doesn't move them.
+        let (Some(a), Some(b)) = (scroll.bounds_for_item(from), scroll.bounds_for_item(at)) else {
+            scroll.scroll_to_item(from);
             return;
         };
-        // Where the chip was last drawn, on the strip's axis.
-        let vertical = cx.global::<AppSettings>().client.tabs.style == TabStyle::Vertical;
-        let (view, offset) = (self.tab_scroll.bounds(), self.tab_scroll.offset());
-        let before = self
-            .tab_scroll
-            .bounds_for_item(chip)
-            .is_none_or(|b| if vertical { b.top() + offset.y < view.top() } else { b.left() + offset.x < view.left() });
-        // Scrolled forward to, the tab ends at the strip's far edge with the
-        // chip just before it.
-        self.tab_scroll.scroll_to_item(if before { chip } else { at });
+        let view = scroll.bounds();
+        if vertical {
+            offset.y =
+                px(reveal(f32::from(a.top()), f32::from(b.bottom()), f32::from(view.top()), f32::from(view.bottom()), f32::from(offset.y)));
+        } else {
+            let (lo, hi) = (f32::from(view.left()) + FADE, f32::from(view.right()) - FADE);
+            offset.x = px(reveal(f32::from(a.left()), f32::from(b.right()), lo, hi, f32::from(offset.x)));
+        }
+        scroll.set_offset(offset);
     }
 
     /// One of the arrows beside an overflowing strip: pages through the
@@ -724,33 +749,7 @@ impl Workspace {
     /// to show, else what happened in the background. Hovering it says
     /// what it means.
     pub(super) fn tab_marker(&self, t: &TabView, size: f32, c: Colors) -> Option<AnyElement> {
-        match &t.status {
-            Some(status) => Some(status_marker(status, ("tab-status", t.id), size, c)),
-            None => self.activity_marker(t, size, c),
-        }
-    }
-
-    /// The activity marker, `size` px across: a bell, or a dot colored by
-    /// what happened. Hovering it says what it means.
-    pub(super) fn activity_marker(&self, t: &TabView, size: f32, c: Colors) -> Option<AnyElement> {
-        let activity = t.activity?;
-        let (tip, color) = activity_look(activity, c);
-        let mark = match activity {
-            Activity::Bell => Icon::Bell.svg().size(px(size)).text_color(color).into_any_element(),
-            _ => div().size(px(size * 0.55)).rounded(px(radius::pill())).bg(color).into_any_element(),
-        };
-        Some(
-            div()
-                .id(gpui::ElementId::NamedInteger("tab-activity".into(), t.id))
-                .flex_none()
-                .size(px(size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(tooltip(tip))
-                .child(mark)
-                .into_any_element(),
-        )
+        tab_mark(t.status.as_ref(), t.activity, t.id, size, c)
     }
 
     /// The program icon in `size` px, or `None` (unknown program, icons
@@ -1306,6 +1305,33 @@ pub(super) fn status_color(state: StatusState, c: Colors) -> Hsla {
     }
 }
 
+/// Tab `id`'s mark, `size` px across: its agent's state when it has one
+/// to show, else what happened in the background (a bell, or a dot colored
+/// by what happened). Hovering it says what it means.
+pub(super) fn tab_mark(status: Option<&AgentStatus>, activity: Option<Activity>, id: u64, size: f32, c: Colors) -> Option<AnyElement> {
+    if let Some(status) = status {
+        return Some(status_marker(status, ("tab-status", id), size, c));
+    }
+    let activity = activity?;
+    let (tip, color) = activity_look(activity, c);
+    let mark = match activity {
+        Activity::Bell => Icon::Bell.svg().size(px(size)).text_color(color).into_any_element(),
+        _ => div().size(px(size * 0.55)).rounded(px(radius::pill())).bg(color).into_any_element(),
+    };
+    Some(
+        div()
+            .id(gpui::ElementId::NamedInteger("tab-activity".into(), id))
+            .flex_none()
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(tooltip(tip))
+            .child(mark)
+            .into_any_element(),
+    )
+}
+
 /// An agent's state, `size` px across: a spinner while it works, a
 /// pulsing badge while it waits for the user, a check or a cross when it's
 /// done or failed. Its tooltip says who and what (and the agent's words).
@@ -1419,6 +1445,16 @@ mod tests {
             assert!(now.0 >= last.0 && now.1 >= last.1 && now.1 >= now.0, "only moves right");
             last = now;
         }
+    }
+
+    #[test]
+    fn reveal_moves_as_little_as_it_can() {
+        use super::reveal;
+        // The view shows 0..100 (after the fades) and is scrolled by -50.
+        assert_eq!(reveal(60.0, 90.0, 0.0, 100.0, -50.0), -50.0, "already shown");
+        assert_eq!(reveal(20.0, 40.0, 0.0, 100.0, -50.0), -20.0, "before: its start at the view's start");
+        assert_eq!(reveal(160.0, 190.0, 0.0, 100.0, -50.0), -90.0, "after: its end at the view's end");
+        assert_eq!(reveal(100.0, 300.0, 0.0, 100.0, -50.0), -100.0, "too wide: its start shows");
     }
 
     #[test]

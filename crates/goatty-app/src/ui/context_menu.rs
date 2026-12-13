@@ -11,6 +11,12 @@
 //! * Screen readers get a menu of menu items, with the picked item as the
 //!   active descendant, its shortcut, and why it's unavailable.
 //!
+//! Items can lead with their own element (a program's icon) in place of
+//! an icon, end with a mark, and carry a colored stripe (a host's color),
+//! and headings can carry a color dot. A menu that lists things the
+//! window's shortcuts also reach (the tab list) can let those shortcuts
+//! through: Ctrl, Alt or Cmd keys then close it and go to the terminal.
+//!
 //! The menu runs nothing itself. It emits [`MenuEvent::Run`] with the item's
 //! handler, and its owner closes the menu, gives focus back (so actions reach
 //! the terminal), and then calls the handler.
@@ -21,9 +27,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Action, Anchor, AnyElement, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    Action, Anchor, AnyElement, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
 use super::icons::Icon;
@@ -39,6 +45,8 @@ pub enum Entry {
     Separator,
     /// A small heading over the items after it ("Command line").
     Header(SharedString),
+    /// A heading with a dot in its color (a host's tabs).
+    ColorHeader(SharedString, Hsla),
     /// A muted line of explanation, not selectable.
     Note(Icon, SharedString),
 }
@@ -53,7 +61,16 @@ pub struct Item {
     /// Ends or removes something (drawn in the danger color).
     pub danger: bool,
     pub kind: Kind,
+    /// Drawn in place of the icon.
+    pub lead: Option<Draw>,
+    /// Drawn after the label, before the shortcut.
+    pub trail: Option<Draw>,
+    /// A short line in this color along the row's left edge.
+    pub stripe: Option<Hsla>,
 }
+
+/// Draws part of an item, each frame.
+pub type Draw = Rc<dyn Fn(&mut App) -> AnyElement>;
 
 pub enum Kind {
     Run(Handler),
@@ -63,7 +80,7 @@ pub enum Kind {
 impl Item {
     /// An item that calls `f`.
     pub fn new(label: impl Into<SharedString>, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), icon: None, shortcut: None, disabled: None, danger: false, kind: Kind::Run(Rc::new(f)) }
+        Self::with_kind(label, Kind::Run(Rc::new(f)))
     }
 
     /// An item that dispatches the bindable action `name`
@@ -76,7 +93,28 @@ impl Item {
     }
 
     pub fn submenu(label: impl Into<SharedString>, entries: Vec<Entry>) -> Self {
-        Self { label: label.into(), icon: None, shortcut: None, disabled: None, danger: false, kind: Kind::Submenu(tidy(entries)) }
+        Self::with_kind(label, Kind::Submenu(tidy(entries)))
+    }
+
+    fn with_kind(label: impl Into<SharedString>, kind: Kind) -> Self {
+        Self { label: label.into(), icon: None, shortcut: None, disabled: None, danger: false, kind, lead: None, trail: None, stripe: None }
+    }
+
+    /// Lead with `f`'s element (15 px wide) instead of an icon.
+    pub fn lead(mut self, f: impl Fn(&mut App) -> AnyElement + 'static) -> Self {
+        self.lead = Some(Rc::new(f));
+        self
+    }
+
+    /// End the label with `f`'s element (a mark).
+    pub fn trail(mut self, f: impl Fn(&mut App) -> AnyElement + 'static) -> Self {
+        self.trail = Some(Rc::new(f));
+        self
+    }
+
+    pub fn stripe(mut self, color: Hsla) -> Self {
+        self.stripe = Some(color);
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -128,12 +166,11 @@ pub fn shortcut_or(name: &str, fallback: &str, cx: &App) -> String {
 /// without headings that head nothing (built lists add them freely).
 pub fn tidy(entries: Vec<Entry>) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
+    let heading = |e: Option<&Entry>| matches!(e, Some(Entry::Header(_) | Entry::ColorHeader(..)));
     for e in entries {
-        if matches!(e, Entry::Separator | Entry::Header(_)) {
+        if matches!(e, Entry::Separator) || heading(Some(&e)) {
             // A heading or separator followed by another one says nothing.
-            while matches!(out.last(), Some(Entry::Header(_)))
-                || (matches!(e, Entry::Separator) && matches!(out.last(), Some(Entry::Separator)))
-            {
+            while heading(out.last()) || (matches!(e, Entry::Separator) && matches!(out.last(), Some(Entry::Separator))) {
                 out.pop();
             }
             if out.is_empty() && matches!(e, Entry::Separator) {
@@ -142,7 +179,7 @@ pub fn tidy(entries: Vec<Entry>) -> Vec<Entry> {
         }
         out.push(e);
     }
-    while matches!(out.last(), Some(Entry::Separator | Entry::Header(_))) {
+    while matches!(out.last(), Some(Entry::Separator)) || heading(out.last()) {
         out.pop();
     }
     out
@@ -179,6 +216,8 @@ pub struct ContextMenu {
     /// Closes the submenu shortly after the pointer left its row (unless
     /// it reached the submenu by then).
     closing: Option<Task<()>>,
+    /// Ctrl, Alt or Cmd keys close the menu and go on to the terminal.
+    pass_shortcuts: bool,
     _blur: Subscription,
 }
 
@@ -221,8 +260,15 @@ impl ContextMenu {
             in_sub: false,
             rows: Rc::default(),
             closing: None,
+            pass_shortcuts: false,
             _blur: blur,
         }
+    }
+
+    /// Let the window's shortcuts through: a key with Ctrl, Alt or Cmd
+    /// closes the menu, and the owner, which gives focus back, gets it.
+    pub fn pass_shortcuts(&mut self) {
+        self.pass_shortcuts = true;
     }
 
     /// The entries of the level the keys go to, and its pick.
@@ -298,11 +344,20 @@ impl ContextMenu {
         }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (entries, pick) = self.level();
         let key = ev.keystroke.key.as_str();
         let m = &ev.keystroke.modifiers;
         if m.control || m.alt || m.platform {
+            if self.pass_shortcuts {
+                cx.stop_propagation();
+                cx.emit(MenuEvent::Dismissed);
+                // After the owner closed the menu and focused the terminal.
+                let keystroke = ev.keystroke.clone();
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_keystroke(keystroke, cx);
+                });
+            }
             return;
         }
         match key {
@@ -439,6 +494,20 @@ impl ContextMenu {
                     .text_color(ui.muted)
                     .child(t.clone())
                     .into_any_element(),
+                Entry::ColorHeader(t, color) => div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .pt(px(6.))
+                    .pb(px(2.))
+                    .text_size(px(text::LABEL))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(ui.muted)
+                    .child(div().flex_none().size(px(8.)).rounded(px(radius::pill())).bg(*color))
+                    .child(t.clone())
+                    .into_any_element(),
                 Entry::Note(icon, t) => div()
                     .flex_shrink_0()
                     .flex()
@@ -486,10 +555,15 @@ impl ContextMenu {
             (true, false, true) => ui.accent_text,
             (true, false, false) => ui.muted,
         };
-        let icon = match item.icon {
-            Some(i) => i.svg().size(px(15.)).text_color(icon_color).into_any_element(),
-            None => div().size(px(15.)).flex_none().into_any_element(),
+        let icon = match (&item.lead, item.icon) {
+            (Some(lead), _) => div().flex_none().w(px(15.)).flex().justify_center().child(lead(cx)).into_any_element(),
+            (None, Some(i)) => i.svg().size(px(15.)).text_color(icon_color).into_any_element(),
+            (None, None) => div().size(px(15.)).flex_none().into_any_element(),
         };
+        let trail = item.trail.as_ref().map(|f| div().flex_none().flex().items_center().child(f(cx)));
+        let stripe = item
+            .stripe
+            .map(|color| div().absolute().left(px(2.)).top(px(7.)).bottom(px(7.)).w(px(3.)).rounded(px(radius::pill())).bg(color));
         let right = if is_sub {
             Some(Icon::ChevronRight.svg().size(px(13.)).text_color(if lit { ui.accent_text } else { ui.muted }).into_any_element())
         } else {
@@ -533,8 +607,10 @@ impl ContextMenu {
                     }
                 }
             }))
+            .children(stripe)
             .child(icon)
             .child(div().flex_1().min_w_0().truncate().child(item.label.clone()))
+            .children(trail)
             .children(right);
         if enabled {
             row = row.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.activate(ix, in_sub, cx)));
@@ -648,7 +724,7 @@ mod tests {
             .map(|e| match e {
                 Entry::Item(i) => i.label.to_string(),
                 Entry::Separator => "-".into(),
-                Entry::Header(h) => format!("#{h}"),
+                Entry::Header(h) | Entry::ColorHeader(h, _) => format!("#{h}"),
                 Entry::Note(_, t) => format!("({t})"),
             })
             .collect::<Vec<_>>()
