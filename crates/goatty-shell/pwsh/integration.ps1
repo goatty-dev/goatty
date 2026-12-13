@@ -74,6 +74,9 @@ function global:prompt {
     if ($global:_goatty_running) {
         [Console]::Write("$esc]133;D;$exitCode$bel")
         $global:_goatty_running = $false
+        # Programs such as nvim and yazi leave a block cursor behind (CSI 2 q)
+        # instead of the default: back to the cursor shape set in goatty.
+        if ($global:_goatty_inside) { [Console]::Write("$esc[0 q") }
     }
     _goatty_report_cwd
     if ($global:_goatty_inside -and $global:_goatty_zle_bound) {
