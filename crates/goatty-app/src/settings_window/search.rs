@@ -167,8 +167,6 @@ pub const INDEX: &[Entry] = &[
     .keys(&["terminal.translucent_chrome"]),
     e(Page::Appearance, "Tabs", "Style", "tab style modern compact vertical sidebar side arc zen workspace").keys(&["tabs.style"]),
     e(Page::Appearance, "Tabs", "Show the tab bar", "hide tabs workspace").keys(&["tabs.show"]),
-    e(Page::Appearance, "Tabs", "Sidebar width", "vertical tabs side panel size resize wide narrow workspace")
-        .keys(&["tabs.sidebar_width"]),
     e(Page::Appearance, "Tabs", "Fold the sidebar to icons", "vertical tabs collapse rail compact hide workspace")
         .keys(&["tabs.sidebar_collapsed"]),
     e(Page::Appearance, "Tabs", "Program icons", "nerd font icon tab logo coding agent claude codex workspace").keys(&["tabs.icons"]),

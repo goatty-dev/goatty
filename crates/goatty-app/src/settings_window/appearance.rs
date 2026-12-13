@@ -8,7 +8,7 @@ use std::rc::Rc;
 use goatty_config::colorspace::contrast_ratio;
 use goatty_config::themes::ThemeFile;
 use goatty_config::{
-    ClientSettings, Color, ColorSlot, CursorShape, FontSettings, Renderer, TabBarShow, TabSettings, TabStyle, TerminalSettings,
+    ClientSettings, Color, ColorSlot, CursorShape, FontSettings, Renderer, TabBarShow, TabStyle, TerminalSettings,
     ThemeColors, ThemeEntry, TitleBar, WindowSettings,
 };
 use gpui::{
@@ -76,7 +76,6 @@ impl SettingsWindow {
     fn tabs_look_section(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
         let s = &cx.global::<AppSettings>().file.value;
         let vertical = s.tabs.style == TabStyle::Vertical;
-        let (width, min_w, max_w) = (s.tabs.sidebar_width, TabSettings::MIN_SIDEBAR_WIDTH, TabSettings::MAX_SIDEBAR_WIDTH);
         section(ui, "Tabs")
             .child(row(ui, "Style").below(self.tab_style_cards(ui, cx)))
             .child(row(ui, "Show the tab bar").control(segmented(
@@ -86,32 +85,6 @@ impl SettingsWindow {
                 ui,
                 |v, _, cx| AppSettings::update(cx, |s| s.tabs.show = v),
             )))
-            .child(
-                row(ui, "Sidebar width")
-                    .desc(if vertical { "Or drag the sidebar's edge" } else { "Only with vertical tabs" })
-                    .disabled(!vertical)
-                    .control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(slider("tabs-sidebar-width", (width - min_w) / (max_w - min_w), ui, move |t, done, _, cx| {
-                                let v = (min_w + t * (max_w - min_w)).round().clamp(min_w, max_w);
-                                if done {
-                                    AppSettings::update(cx, |s| s.tabs.sidebar_width = v);
-                                } else if cx.global::<AppSettings>().file.value.tabs.sidebar_width != v {
-                                    AppSettings::preview(cx, |s| s.tabs.sidebar_width = v);
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .w(px(48.))
-                                    .text_size(px(text::LABEL))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(SharedString::from(format!("{width:.0} px"))),
-                            ),
-                    ),
-            )
             .child(
                 row(ui, "Fold the sidebar to icons")
                     .desc(if vertical {
