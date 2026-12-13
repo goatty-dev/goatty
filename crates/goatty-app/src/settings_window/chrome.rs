@@ -76,7 +76,7 @@ impl SettingsWindow {
             }
             Page::Snippets => d.snippets != h.snippets,
             Page::Expansions => {
-                (&d.expansions, d.shell.expansions) != (&h.expansions, h.shell.expansions)
+                (&d.expansions, d.shell.expansions, d.shell.expansion_hint) != (&h.expansions, h.shell.expansions, h.shell.expansion_hint)
                     || d.plugins
                         .keys()
                         .chain(h.plugins.keys())

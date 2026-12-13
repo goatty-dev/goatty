@@ -195,6 +195,7 @@ pub fn enabled_features(s: &HostSettings) -> Vec<&'static str> {
     [
         ("integration", s.shell.zsh.integration),
         ("expansions", s.shell.expansions),
+        ("expansion-hint", s.shell.expansion_hint),
         ("highlight-paste", s.shell.zsh.highlight_paste),
         ("correct", s.shell.correct_commands),
     ]
@@ -328,7 +329,7 @@ mod tests {
         assert!(out.contains("_goatty_hist_size='5000'"));
         assert!(out.contains("hist_ignore_space share_history)"), "{out}");
         assert!(out.contains("_goatty_daemon='/usr/bin/goattyd'"));
-        assert!(out.contains("_goatty_features=(integration expansions)"), "{out}");
+        assert!(out.contains("_goatty_features=(integration expansions expansion-hint)"), "{out}");
         assert!(out.contains(r"_goatty_path=('~/my bin' '/opt/it'\''s')"), "{out}");
         assert!(out.contains(r"_goatty_pkgs='/r o/ot'\''s/data/plugins'"), "{out}");
         assert!(out.contains(r"_goatty_tools='/r o/ot'\''s/data/tools'"), "{out}");
@@ -347,7 +348,7 @@ mod tests {
             plugins: &[],
             nerd_font: false,
         });
-        assert!(with_correct.contains("_goatty_features=(integration expansions correct)"), "{with_correct}");
+        assert!(with_correct.contains("_goatty_features=(integration expansions expansion-hint correct)"), "{with_correct}");
         assert!(with_correct.contains("_goatty_editor=''"), "the environment's editor by default: {with_correct}");
 
         // shell.editor (#479).

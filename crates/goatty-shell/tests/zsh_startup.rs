@@ -1650,6 +1650,29 @@ fn expansions_at_the_start_of_a_command_with_a_cursor() {
     assert!(last_output(&sh).contains("pecho"), "{:?}", last_output(&sh));
     assert!(!last_output(&sh).contains("<"), "{:?}", last_output(&sh));
 
+    // A cursor rule expanded by Enter: Backspace brings back what was typed.
+    sh.input.write(b"pe\r").unwrap();
+    sh.wait_for(b"done");
+    std::thread::sleep(Duration::from_millis(200));
+    sh.input.write(b"\x7f").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    sh.run("cho enter");
+    assert!(last_output(&sh).contains("pecho"), "{:?}", last_output(&sh));
+    assert!(!last_output(&sh).contains("<"), "{:?}", last_output(&sh));
+
+    // Another widget running in between, like zsh-autosuggestions'
+    // `autosuggest-suggest` when a suggestion arrives: Backspace still undoes.
+    sh.run("goatty_test_noop() { : }; zle -N goatty-test-noop goatty_test_noop; bindkey '^X^N' goatty-test-noop");
+    sh.input.write(b"pe ").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    sh.input.write(b"\x18\x0e\x7f").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    sh.run("cho between");
+    assert!(last_output(&sh).contains("pecho"), "{:?}", last_output(&sh));
+    // An edit after the expansion: Backspace is a plain Backspace again.
+    sh.run("pe ab\x7f");
+    assert!(last_output(&sh).contains("<a>"), "{:?}", last_output(&sh));
+
     // Ending in `=`: no space after it.
     sh.run("eq 1");
     assert!(last_output(&sh).contains("x=1"), "{:?}", last_output(&sh));
@@ -1685,6 +1708,37 @@ fn enter_clears_the_autosuggestion() {
     let screen = rows.join("\n");
     assert_eq!(rows.iter().filter(|r| r.contains("suggest-me-later")).count(), 2, "first command and its output only:\n{screen}");
     assert!(rows.iter().any(|r| r.ends_with("echo sugg")), "the accepted line is what was typed:\n{screen}");
+    let _ = sh.input.write(b"exit\r");
+}
+
+/// The line saying what was expanded is dim (a completion listing, since
+/// `zle -M` can't have colors), and shell.expansion_hint turns it off.
+#[test]
+fn expansion_hint_is_dim_and_optional() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    let launch = sb.launch_with(no_highlighting(), None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    let start = sh.out.len();
+    sh.input.write(b"echo | unique ").unwrap();
+    sh.wait_for_from(start, b"(Backspace: undo)");
+    let shown = String::from_utf8_lossy(&sh.out[start..]).into_owned();
+    assert!(shown.contains("\x1b[90m| unique  →  | sort -u    (Backspace: undo)"), "{shown:?}");
+    sh.run("");
+    let _ = sh.input.write(b"exit\r");
+
+    let mut s = no_highlighting();
+    s.shell.expansion_hint = false;
+    let launch = sb.launch_with(s, None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    let start = sh.out.len();
+    sh.run("echo | unique ");
+    assert!(!String::from_utf8_lossy(&sh.out[start..]).contains("Backspace: undo"), "{:?}", sh.text());
+    // Backspace still undoes.
+    sh.input.write(b"echo | unique \x7f").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    sh.run("x");
+    assert!(last_output(&sh).contains("uniquex"), "{:?}", last_output(&sh));
     let _ = sh.input.write(b"exit\r");
 }
 

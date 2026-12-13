@@ -307,6 +307,9 @@ pub const INDEX: &[Entry] = &[
         "agent skill claude code codex cursor copilot gemini opencode ai assistant create plugin script alias snippet write tools sync SKILL.md",
     ),
     e(Page::Expansions, "", "Expand as you type", "expansion abbreviation abbr space rewrite shortcut phrase").keys(&["shell.expansions"]),
+    e(Page::Expansions, "", "Show what was expanded", "expansion hint message reminder below prompt backspace undo quiet")
+        .keys(&["shell.expansion_hint"])
+        .unix(),
     e(Page::Expansions, "My expansions", "My expansions", "expansion abbreviation abbr shortcut gc git cursor").keys(&["expansions"]),
     e(Page::Snippets, "My snippets", "My snippets", "snippet cheatsheet template blanks fill in").keys(&["snippets"]),
     e(Page::Shell, "Your shell", "Shell", "program zsh bash fish powershell pwsh cmd login shell").keys(&["shell.program"]),

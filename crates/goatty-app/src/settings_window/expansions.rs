@@ -660,6 +660,18 @@ impl SettingsWindow {
         if !on {
             return top.into_any_element();
         }
+        // zsh only: PowerShell has no line below the prompt to show it on.
+        if !self.host_is_windows() {
+            let hint = h.shell.expansion_hint;
+            top = top.child(divider(ui)).child(
+                kit::row(ui, "Show what was expanded")
+                    .desc("A dim line below the prompt with what the words became and that Backspace undoes it")
+                    .control(
+                        toggle("expansion-hint", hint, ui, self.host(cx, move |h| h.shell.expansion_hint = !hint))
+                            .aria_label("Show what was expanded"),
+                    ),
+            );
+        }
         // The rules in the order new shells try them: yours (by id), then the plugins'.
         let mut mine: Vec<(&Group, &Row)> =
             groups.iter().filter(|g| g.plugin_id().is_none()).flat_map(|g| g.rows.iter().map(move |r| (g, r))).collect();
