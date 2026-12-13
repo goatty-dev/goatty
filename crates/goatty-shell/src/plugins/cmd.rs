@@ -6,6 +6,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use goatty_config::cli_style as cs;
 use goatty_plugin::api::{Changed, Installed, PackageState, Plan};
 use goatty_plugin::manifest::SettingKind;
 use goatty_plugin::{Permission, schema};
@@ -30,6 +31,11 @@ fn badges(perms: &[Permission]) -> String {
         b.push("uses the network");
     }
     if b.is_empty() { String::new() } else { format!("  [{}]", b.join(", ")) }
+}
+
+/// A permission's mark: `⚠` (yellow) when it runs code, else a dim `•`.
+fn mark(runs_code: bool) -> String {
+    if runs_code { cs::warn("⚠").to_string() } else { cs::dim("•").to_string() }
 }
 
 /// Ask; anything but y/yes is no. Without a terminal, `--yes` is required.
@@ -87,7 +93,7 @@ pub fn print_changed_for(c: &Changed, remote_host: Option<&str>) {
 pub fn search(svc: &HostService, query: Option<&str>, refresh: bool) -> Result<()> {
     let cat = svc.plugins(|p| Ok(p.catalog(refresh, &svc.settings().value)))?;
     for r in cat.registries.iter().filter(|r| r.error.is_some()) {
-        println!("registry {}: {}", r.name, r.error.as_deref().unwrap_or_default());
+        cs::println!("{} registry {}: {}", cs::warn_mark(), r.name, r.error.as_deref().unwrap_or_default());
     }
     let q = query.map(str::to_lowercase);
     let hits: Vec<_> = cat
@@ -103,7 +109,7 @@ pub fn search(svc: &HostService, query: Option<&str>, refresh: bool) -> Result<(
         })
         .collect();
     if hits.is_empty() {
-        println!("No plugins found{}.", query.map(|q| format!(" for {q:?}")).unwrap_or_default());
+        goatty_config::say!("No plugins found{}.", query.map(|q| format!(" for {q:?}")).unwrap_or_default());
         return Ok(());
     }
     let width = hits.iter().map(|a| a.id.len()).max().unwrap_or(0);
@@ -114,9 +120,16 @@ pub fn search(svc: &HostService, query: Option<&str>, refresh: bool) -> Result<(
             (None, Some(why)) => format!("  (not for this host: {why})"),
             _ => String::new(),
         };
-        println!("{:<width$}  {:<8} {}{}{state}", a.id, a.version, a.summary, badges(&a.permissions));
+        cs::println!(
+            "{}  {:<8} {}{}{}",
+            cs::name(format!("{:<width$}", a.id)),
+            a.version,
+            a.summary,
+            cs::warn(badges(&a.permissions)),
+            cs::dim(state)
+        );
     }
-    println!("\nDetails: goattyd plugin info ID · install: goattyd plugin install ID");
+    goatty_config::say!("\nDetails: goattyd plugin info ID · install: goattyd plugin install ID");
     Ok(())
 }
 
@@ -131,44 +144,44 @@ pub fn info(svc: &HostService, id: &str) -> Result<()> {
     })?;
     // What this host would use of it.
     let m = &c.manifest.for_platform(&goatty_plugin::manifest::Platform::host());
-    println!("{} {}  ({})", m.name, m.version, m.id);
+    cs::println!("{} {}  {}", cs::heading(&m.name), m.version, cs::dim(format!("({})", m.id)));
     println!("  {}", m.summary);
     if !m.description.trim().is_empty() {
         for line in m.description.trim().lines() {
             println!("  {line}");
         }
     }
-    println!("  publisher  {}", m.publisher);
+    goatty_config::say!("  {} {}", cs::label("publisher", 10), m.publisher);
     if let Some(h) = &m.homepage {
-        println!("  homepage   {h}");
+        goatty_config::say!("  {} {h}", cs::label("homepage", 10));
     }
     let how = match (c.builtin, c.verified) {
         (Some(_), _) => " (comes with goatty)",
         (None, true) => " (signed registry)",
         (None, false) => " (local, unverified)",
     };
-    println!("  source     {}{how}", c.source);
+    goatty_config::say!("  {} {}{how}", cs::label("source", 10), c.source);
     let stored = svc.settings().value.plugins.get(id).map(|p| p.settings.clone()).unwrap_or_default();
     let (values, _) = schema::resolve(m, &stored);
     if !m.settings.is_empty() {
-        println!("\nSettings (goattyd plugin set {id} KEY VALUE):");
+        cs::println!("\n{} {}", cs::heading("Settings"), cs::rich(&format!("(`goattyd plugin set {id} KEY VALUE`):")));
         for s in &m.settings {
             let v = values.get(&s.id).map(schema::plain_string).unwrap_or_default();
             let kind = match s.kind {
                 SettingKind::Choice => s.choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>().join("|"),
                 k => k.label().to_owned(),
             };
-            println!("  {:<18} {v:<12} {} ({kind})", s.id, s.label);
+            cs::println!("  {} {v:<12} {} {}", cs::name(format!("{:<18}", s.id)), s.label, cs::dim(format!("({kind})")));
             if !s.help.is_empty() {
-                println!("  {:<18} {:<12} {}", "", "", s.help);
+                cs::println!("  {:<18} {:<12} {}", "", "", cs::dim(&s.help));
             }
         }
     }
-    println!("\nPermissions:");
+    cs::println!("\n{}", cs::heading("Permissions:"));
     for g in goatty_plugin::permissions::describe(m) {
-        println!("  {} {}{}", if g.permission.runs_code() { "⚠" } else { "•" }, g.title, details(&g.details));
+        cs::println!("  {} {}{}", mark(g.permission.runs_code()), cs::bold(&g.title), details(&g.details));
         if !g.reason.is_empty() {
-            println!("      why: {}", g.reason);
+            goatty_config::say!("      why: {}", g.reason);
         }
     }
     Ok(())
@@ -183,7 +196,7 @@ fn details(d: &[String]) -> String {
 pub fn print_plan(plan: &Plan) {
     if !plan.dependencies.is_empty() {
         let names: Vec<String> = plan.dependencies.iter().map(|d| safe(&d.name)).collect();
-        println!(
+        goatty_config::say!(
             "{} needs plugins that aren't installed here: {}. They're installed first, as planned below.\n",
             safe(&plan.name),
             names.join(", ")
@@ -221,7 +234,7 @@ fn print_one(plan: &Plan) {
     } else {
         safe(&plan.source)
     };
-    println!("{verb} from {from}");
+    cs::println!("{} from {}", cs::heading(&verb), cs::rich(&from));
     println!("  {}", safe(&plan.summary));
     let mut who = vec![format!("by {}", safe(&plan.publisher))];
     who.extend(plan.homepage.as_deref().map(safe));
@@ -229,65 +242,69 @@ fn print_one(plan: &Plan) {
     println!("  {}", who.join(" · "));
 
     if !plan.downloads.is_empty() {
-        println!("\nDownloads into goatty's own directory (no sudo; checked against the sha256 before anything is unpacked):");
+        cs::println!(
+            "\n{} {}",
+            cs::heading("Downloads into goatty's own directory"),
+            cs::dim("(no sudo; checked against the sha256 before anything is unpacked):")
+        );
         for d in &plan.downloads {
             let pkg = safe(&d.package);
             let ver = safe(&d.version);
             match &d.system {
-                Some(p) => println!("  {pkg} {ver}: already installed at {}; goatty uses that copy", safe(p)),
-                None if d.current => println!("  {pkg} {ver}: goatty's copy is already installed"),
+                Some(p) => goatty_config::say!("  {pkg} {ver}: already installed at {}; goatty uses that copy", safe(p)),
+                None if d.current => goatty_config::say!("  {pkg} {ver}: goatty's copy is already installed"),
                 None => {
-                    println!("  {pkg} {ver}  {}  {}", size(d.size), safe(&d.url));
-                    println!("      sha256 {}", safe(&d.sha256));
+                    cs::println!("  {} {ver}  {}  {}", cs::name(&pkg), size(d.size), cs::dim(safe(&d.url)));
+                    cs::println!("      {}", cs::dim(format!("sha256 {}", safe(&d.sha256))));
                 }
             }
         }
         let bins: Vec<String> = plan.downloads.iter().flat_map(|d| d.bins.iter().map(|b| safe(b))).collect();
         if !bins.is_empty() {
-            println!("  On PATH in goatty shells: {}", bins.join(", "));
+            goatty_config::say!("  On PATH in goatty shells: {}", bins.join(", "));
         }
         let scripts: Vec<String> = plan.downloads.iter().filter_map(|d| d.script.as_deref().map(safe)).collect();
         if !scripts.is_empty() {
-            println!("  Sourced by goatty shells: {}", scripts.join(", "));
+            goatty_config::say!("  Sourced by goatty shells: {}", scripts.join(", "));
         }
     }
-    println!("\nPermissions:");
+    cs::println!("\n{}", cs::heading("Permissions:"));
     for g in &plan.permissions {
-        println!("  {} {}{}", if g.permission.runs_code() { "⚠" } else { "•" }, safe(&g.title), safe(&details(&g.details)));
+        cs::println!("  {} {}{}", mark(g.permission.runs_code()), cs::bold(safe(&g.title)), safe(&details(&g.details)));
         if !g.reason.is_empty() {
-            println!("      why: {}", safe(&g.reason));
+            goatty_config::say!("      why: {}", safe(&g.reason));
         }
-        println!("      {}", safe(&g.meaning));
+        cs::println!("      {}", cs::dim(safe(&g.meaning)));
     }
     if !plan.aliases.is_empty() {
-        println!("\nAliases:");
+        cs::println!("\n{}", cs::heading("Aliases:"));
         for a in &plan.aliases {
             println!("  {}", safe(a));
         }
     }
     if !plan.env.is_empty() {
-        println!("\nEnvironment:");
+        cs::println!("\n{}", cs::heading("Environment:"));
         for e in &plan.env {
             println!("  {}", safe(e));
         }
     }
     if let Some((file, code)) = &plan.shell_code {
-        println!("\nShell code ({}), run at the start of every goatty shell:", safe(file));
+        goatty_config::say!("\nShell code ({}), run at the start of every goatty shell:", safe(file));
         for line in code.lines() {
-            println!("  │ {}", safe(line));
+            cs::println!("  {} {}", cs::dim("│"), safe(line));
         }
     }
     for sc in &plan.scripts {
-        println!("\nScript `{}` ({}), on PATH in goatty shells:", safe(&sc.name), safe(&sc.file));
+        goatty_config::say!("\nScript `{}` ({}), on PATH in goatty shells:", safe(&sc.name), safe(&sc.file));
         for line in sc.code.lines() {
-            println!("  │ {}", safe(line));
+            cs::println!("  {} {}", cs::dim("│"), safe(line));
         }
     }
     for r in &plan.requires {
-        println!("\nNeeds {}", safe(r));
+        goatty_config::say!("\nNeeds {}", safe(r));
     }
     for w in &plan.warnings {
-        println!("\n⚠ {}", safe(w));
+        cs::println!("\n{} {}", cs::warn_mark(), safe(w));
     }
     println!();
 }
@@ -313,7 +330,7 @@ pub fn install(svc: &HostService, targets: &[String], path: Option<&Path>, yes: 
         let plan = svc.plugins(|p| p.plan(&c, &settings))?;
         print_plan(&plan);
         if !yes && !approve(&question(&plan))? {
-            println!("Not installed.");
+            goatty_config::say!("Not installed.");
             continue;
         }
         print_changed(&svc.install_plugin(&c, &plan.digest)?);
@@ -347,16 +364,19 @@ pub fn create(svc: &HostService, id: &str, scripts: &[std::path::PathBuf], summa
     }
     let files = personal::scaffold(id, summary.unwrap_or_default(), "me", &new)?;
     write_new_plugin(&dir, &files)?;
-    println!("Wrote {} ({} file(s)).\n", dir.display(), files.len());
+    goatty_config::say!("Wrote {} ({} file(s)).\n", dir.display(), files.len());
     let c = Candidate::local(&dir)?;
     let plan = svc.plugins(|p| p.plan(&c, &svc.settings().value))?;
     print_plan(&plan);
     if !yes && !approve(&question(&plan))? {
-        println!("Not installed. To install it later: goattyd plugin install --path {}", dir.display());
+        goatty_config::say!("Not installed. To install it later: goattyd plugin install --path {}", dir.display());
         return Ok(());
     }
     print_changed(&svc.install_plugin(&c, &plan.digest)?);
-    println!("Edit it in {}, then `goattyd plugin reload {id}`. `goattyd plugin share {id}` sends it to your other hosts.", dir.display());
+    goatty_config::say!(
+        "Edit it in {}, then `goattyd plugin reload {id}`. `goattyd plugin share {id}` sends it to your other hosts.",
+        dir.display()
+    );
     Ok(())
 }
 
@@ -388,13 +408,13 @@ pub fn reload(svc: &HostService, id: &str, yes: bool) -> Result<()> {
     };
     let current = svc.plugins(|p| Ok(super::lock::Lock::load(p.dirs)?.plugins.get(id).map(|e| e.digest.clone())))?;
     if current.as_deref() == Some(plan.digest.as_str()) {
-        println!("{} {} is up to date: nothing in its folder changed.", safe(&plan.name), safe(&plan.version));
+        goatty_config::say!("{} {} is up to date: nothing in its folder changed.", safe(&plan.name), safe(&plan.version));
         return Ok(());
     }
     if let Some(changes) = plan.changes() {
         let reasons = changes.review_reasons();
         if !reasons.is_empty() {
-            println!("What changed:");
+            cs::println!("{}", cs::heading("What changed:"));
             for r in &reasons {
                 println!("  • {}", safe(r));
             }
@@ -403,7 +423,7 @@ pub fn reload(svc: &HostService, id: &str, yes: bool) -> Result<()> {
     }
     print_plan(&plan);
     if !yes && !approve(&format!("Reload {}?", plan.name))? {
-        println!("Not reloaded.");
+        goatty_config::say!("Not reloaded.");
         return Ok(());
     }
     match svc.plugin_request(Request::Reload { id: id.into(), approved: Some(plan.digest) })? {
@@ -426,15 +446,15 @@ pub fn share(svc: &HostService, id: &str, remove: bool) -> Result<()> {
     let me = svc.device()?.device();
     let n = svc.publish(|doc, trust, _, device| crate::shared::personal_entries(doc, trust, id, value, device))?;
     if n == 0 {
-        println!("The shared config has that already.");
+        goatty_config::say!("The shared config has that already.");
         return Ok(());
     }
-    println!(
+    goatty_config::say!(
         "{} the shared config. Hosts that follow it install it after a review there (Settings → Sync, or `goattyd sync status`).",
         if remove { format!("Removed {id} from") } else { format!("Put {id} into") }
     );
     if !svc.shared_doc()?.2.contains(&me) {
-        println!("This host isn't trusted yet: it counts once a trusted goatty approves it (Settings → Sync).");
+        goatty_config::say!("This host isn't trusted yet: it counts once a trusted goatty approves it (Settings → Sync).");
     }
     Ok(())
 }
@@ -444,7 +464,7 @@ pub fn update(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
     let cat = svc.plugins(|p| Ok(p.catalog(true, &svc.settings().value)))?;
     let todo: Vec<_> = cat.installed.iter().filter(|i| i.update.is_some() && (ids.is_empty() || ids.contains(&i.id))).collect();
     if todo.is_empty() {
-        println!("Everything is up to date.");
+        goatty_config::say!("Everything is up to date.");
         return Ok(());
     }
     let settings = svc.settings().value;
@@ -453,7 +473,7 @@ pub fn update(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
         let plan = svc.plugins(|p| p.plan(&c, &settings))?;
         print_plan(&plan);
         if !yes && !approve(&question(&plan))? {
-            println!("Not updated.");
+            goatty_config::say!("Not updated.");
             continue;
         }
         print_changed(&svc.install_plugin(&c, &plan.digest)?);
@@ -481,7 +501,7 @@ pub fn uninstall(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
     }
     let ask = !yes && std::io::stdin().is_terminal();
     if !yes && !ask {
-        println!("Remove them with: goattyd plugin uninstall {}", unneeded.join(" "));
+        goatty_config::say!("Remove them with: goattyd plugin uninstall {}", unneeded.join(" "));
         return Ok(());
     }
     if ask && !approve(&format!("Also uninstall {}?", unneeded.join(", ")))? {
@@ -499,7 +519,7 @@ pub fn repair(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
     let settings = svc.settings().value;
     let (installed, issues) = svc.plugins(|p| Ok(p.installed(&settings)))?;
     for issue in &issues {
-        println!("⚠ {issue}");
+        cs::println!("{} {issue}", cs::warn_mark());
     }
     let todo = select_repair_targets(&installed, ids)?;
     if ids.is_empty() {
@@ -508,7 +528,7 @@ pub fn repair(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
             .filter(|i| !i.builtin && i.enabled && i.incompatible.is_none() && i.packages.iter().any(|p| !p.available && p.needs_install()))
         {
             let missing: Vec<&str> = i.packages.iter().filter(|p| !p.available && p.needs_install()).map(|p| p.id.as_str()).collect();
-            println!(
+            goatty_config::say!(
                 "{} has no build for this host ({}); install it with your package manager.",
                 safe(&i.manifest.name),
                 missing.join(", ")
@@ -517,12 +537,12 @@ pub fn repair(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
     }
     if todo.is_empty() {
         if ids.is_empty() {
-            println!("All installed plugin tools are present.");
+            goatty_config::say!("All installed plugin tools are present.");
             if installed
                 .iter()
                 .any(|i| i.builtin && i.enabled && i.incompatible.is_none() && i.packages.iter().any(|p| p.available && p.needs_install()))
             {
-                println!("Built-in shell tools can be installed with `goattyd shell install`.");
+                goatty_config::say!("Built-in shell tools can be installed with `goattyd shell install`.");
             }
         }
         return Ok(());
@@ -533,12 +553,12 @@ pub fn repair(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
         };
         let plan = svc.plugins(|p| p.plan(&c, &settings))?;
         if !plan.downloads.iter().any(|d| d.fetches()) {
-            println!("{} already has its tools installed.", safe(&plan.name));
+            goatty_config::say!("{} already has its tools installed.", safe(&plan.name));
             continue;
         }
         print_plan(&plan);
         if !yes && !approve(&question(&plan))? {
-            println!("Not installed.");
+            goatty_config::say!("Not installed.");
             continue;
         }
         print_changed(&svc.install_plugin(&c, &plan.digest)?);
@@ -572,7 +592,7 @@ fn select_repair_targets<'a>(installed: &'a [Installed], ids: &[String]) -> Resu
             bail!("{} can't be repaired here: {why}", inst.manifest.name);
         }
         if !inst.packages.iter().any(|p| p.needs_install()) {
-            println!("{} already has its tools installed.", safe(&inst.manifest.name));
+            goatty_config::say!("{} already has its tools installed.", safe(&inst.manifest.name));
             continue;
         }
         todo.push(inst);
@@ -615,7 +635,7 @@ fn list_notes(i: &Installed) -> Vec<String> {
 pub fn list(svc: &HostService) -> Result<()> {
     let cat = svc.plugins(|p| Ok(p.catalog(false, &svc.settings().value)))?;
     if cat.installed.iter().all(|i| i.builtin) {
-        println!("Only goatty's built-in plugins so far. Browse more with `goattyd plugin search`.");
+        goatty_config::say!("Only goatty's built-in plugins so far. Browse more with `goattyd plugin search`.");
     }
     let mut needs_repair = false;
     for i in &cat.installed {
@@ -624,13 +644,20 @@ pub fn list(svc: &HostService) -> Result<()> {
         }
         let notes = list_notes(i);
         let notes = if notes.is_empty() { String::new() } else { format!("  ({})", notes.join("; ")) };
-        println!("{:<20} {:<8} {:<10} {}{notes}", i.id, i.version, i.source, i.manifest.summary);
+        cs::println!(
+            "{} {:<8} {} {}{}",
+            cs::name(format!("{:<20}", i.id)),
+            i.version,
+            cs::dim(format!("{:<10}", i.source)),
+            i.manifest.summary,
+            cs::dim(notes)
+        );
     }
     if needs_repair {
-        println!("\nInstall missing plugin tools with `goattyd plugin repair`.");
+        goatty_config::say!("\nInstall missing plugin tools with `goattyd plugin repair`.");
     }
     for issue in &cat.issues {
-        println!("⚠ {issue}");
+        cs::println!("{} {issue}", cs::warn_mark());
     }
     Ok(())
 }
@@ -649,11 +676,11 @@ fn installed_manifest(svc: &HostService, id: &str) -> Result<goatty_plugin::Mani
 
 fn print_outcome(o: &crate::service::ApplyOutcome) {
     match o.generation {
-        Some(g) if !o.diff.is_empty() => println!("Applied (generation {g}). Running shells: `goattyd shell reload`."),
-        _ => println!("Saved; the shell configuration didn't change."),
+        Some(g) if !o.diff.is_empty() => goatty_config::say!("Applied (generation {g}). Running shells: `goattyd shell reload`."),
+        _ => goatty_config::say!("Saved; the shell configuration didn't change."),
     }
     for i in &o.issues {
-        println!("⚠ {i}");
+        cs::println!("{} {i}", cs::warn_mark());
     }
 }
 
@@ -691,14 +718,19 @@ pub fn registries(svc: &HostService, refresh: bool) -> Result<()> {
     let (_, status, issues) = svc.plugins(|p| Ok(p.snapshots(refresh, false)))?;
     for r in status {
         let state = match (&r.error, r.sequence) {
-            (Some(e), _) => format!("error: {e}"),
+            (Some(e), _) => cs::error(format!("error: {e}")).to_string(),
             (None, Some(seq)) => format!("{} plugins, index #{seq}", r.plugins),
-            (None, None) => "not fetched yet".into(),
+            (None, None) => cs::dim("not fetched yet").to_string(),
         };
-        println!("{:<12} {}{}\n             {state}", r.name, r.url, if r.builtin { " (built in)" } else { "" });
+        cs::println!(
+            "{} {}{}\n             {state}",
+            cs::name(format!("{:<12}", r.name)),
+            r.url,
+            cs::dim(if r.builtin { " (built in)" } else { "" })
+        );
     }
     for i in issues {
-        println!("⚠ {i}");
+        cs::println!("{} {i}", cs::warn_mark());
     }
     Ok(())
 }
@@ -708,10 +740,10 @@ pub fn registry_add(svc: &HostService, name: &str, url: &str, keys: &[String]) -
     let source = Source { name: name.into(), url: url.into(), keys: keys.to_vec(), builtin: false };
     let dirs = svc.launcher.dirs().context("$HOME is not set")?;
     svc.plugins(|p| registry::add_source(dirs, p.builtin, source.clone()))?;
-    println!("Added registry {name}. Its plugins are signed by {}.", keys.join(", "));
+    goatty_config::say!("Added registry {name}. Its plugins are signed by {}.", keys.join(", "));
     match svc.plugins(|p| registry::refresh(dirs, &source, p.fetch)) {
-        Ok(s) => println!("Fetched: {} plugins.", s.index.plugins.len()),
-        Err(e) => println!("⚠ couldn't fetch it yet: {e:#}"),
+        Ok(s) => goatty_config::say!("Fetched: {} plugins.", s.index.plugins.len()),
+        Err(e) => goatty_config::say!("⚠ couldn't fetch it yet: {e:#}"),
     }
     Ok(())
 }
@@ -720,7 +752,7 @@ pub fn registry_add(svc: &HostService, name: &str, url: &str, keys: &[String]) -
 pub fn registry_remove(svc: &HostService, name: &str) -> Result<()> {
     let dirs = svc.launcher.dirs().context("$HOME is not set")?;
     if registry::remove_source(dirs, name)? {
-        println!("Removed registry {name}. Plugins installed from it stay installed.");
+        goatty_config::say!("Removed registry {name}. Plugins installed from it stay installed.");
     } else {
         bail!("no added registry called {name:?} (built-in registries can't be removed)");
     }

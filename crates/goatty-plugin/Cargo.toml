@@ -22,6 +22,9 @@ zip.workspace = true
 lzma-rust2.workspace = true
 zstd.workspace = true
 clap.workspace = true
+# The CLI's colors (help, reports); off when piped. This crate depends on no other goatty crate, so it doesn't share goatty_config::cli_style.
+anstream.workspace = true
+anstyle.workspace = true
 regex.workspace = true
 similar.workspace = true
 unicode-width.workspace = true

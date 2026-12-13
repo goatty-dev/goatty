@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use goatty_client::{Connection, Control, Endpoint, RemoteProblem, ReplyLost};
+use goatty_config::cli_style::{self as cs, eprintln, print, println};
 use goatty_config::theme_import;
 use goatty_config::themes::ThemeFile;
 use goatty_config::{ClientSettings, Document, HostSettings, Loaded, ThemeLibrary, store};
@@ -54,10 +55,21 @@ fn sanitize_terminal(s: &str) -> String {
     out
 }
 
+/// "Paired with HOST (dns, port N)." and how to connect to it.
+fn paired_with(host: &goatty_net::pairing::KnownHost) {
+    println!(
+        "{} {} {}",
+        cs::good("Paired with"),
+        cs::name(sanitize_terminal(&host.name)),
+        cs::dim(format!("({}, port {}).", sanitize_terminal(&host.dns), host.port))
+    );
+    println!("Connect with: {}", cs::literal(format!("goatty --tailnet {}", sanitize_terminal(&host.name))));
+}
+
 fn print_issues(label: &str, issues: &[String]) {
     let label = sanitize_terminal(label);
     for i in issues {
-        eprintln!("⚠ {label}: {}", sanitize_terminal(i));
+        eprintln!("{} {label}: {}", cs::warn_mark(), sanitize_terminal(i));
     }
 }
 
@@ -187,7 +199,7 @@ pub(crate) fn confirm(question: &str, yes: bool) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!("not asking without a terminal; pass --yes");
     }
-    print!("{question} [y/N] ");
+    print!("{question} {} ", cs::dim("[y/N]"));
     std::io::stdout().flush()?;
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
@@ -199,7 +211,7 @@ fn ask_pair_code() -> Option<String> {
     if !std::io::stdin().is_terminal() {
         return None;
     }
-    print!("Paste the pairing code from `goattyd net pair` (or type a Tailscale host): ");
+    print!("{} ", cs::rich("Paste the pairing code from `goattyd net pair` (or type a Tailscale host):"));
     std::io::stdout().flush().ok()?;
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).ok()?;
@@ -244,16 +256,16 @@ fn offer_imported_plugins_with(
         Ok(api::Reply::Catalog(c)) => c,
         Ok(other) => {
             print_issues("host", apply_issues);
-            println!("Host settings applied ({}).", target.label());
-            eprintln!("⚠ Couldn't check plugins: unexpected reply {}", sanitize_terminal(&format!("{other:?}")));
+            goatty_config::say!("Host settings applied ({}).", target.label());
+            goatty_config::esay!("⚠ Couldn't check plugins: unexpected reply {}", sanitize_terminal(&format!("{other:?}")));
             return Ok(report);
         }
         Err(e) => {
             print_issues("host", apply_issues);
-            println!("Host settings applied ({}).", target.label());
-            eprintln!("⚠ Couldn't check plugins: {}", sanitize_terminal(&format!("{e:#}")));
+            goatty_config::say!("Host settings applied ({}).", target.label());
+            goatty_config::esay!("⚠ Couldn't check plugins: {}", sanitize_terminal(&format!("{e:#}")));
             let ids: Vec<String> = profile_plugins.iter().map(|(id, _)| sanitize_terminal(id)).collect();
-            println!("Review and install profile plugins{on_host} with: goattyd plugin install {}", ids.join(" "));
+            goatty_config::say!("Review and install profile plugins{on_host} with: goattyd plugin install {}", ids.join(" "));
             return Ok(report);
         }
     };
@@ -265,7 +277,7 @@ fn offer_imported_plugins_with(
     let other_issues: Vec<String> =
         apply_issues.iter().filter(|issue| missing_plugin_issue_id(issue).is_none_or(|id| !missing_ids.contains(id))).cloned().collect();
     print_issues("host", &other_issues);
-    println!("Host settings applied ({}).", target.label());
+    goatty_config::say!("Host settings applied ({}).", target.label());
 
     if missing.is_empty() {
         return Ok(report);
@@ -274,7 +286,7 @@ fn offer_imported_plugins_with(
     let reg_errors = cat.registries.iter().any(|r| r.error.is_some());
     let mut installable = Vec::new();
     let mut unfound = false;
-    println!("\n{} plugin(s) in this profile are not installed ({}):", missing.len(), target.label());
+    goatty_config::say!("\n{} plugin(s) in this profile are not installed ({}):", missing.len(), target.label());
     for (id, enabled) in &missing {
         report.listed.push(id.clone());
         let safe_id = sanitize_terminal(id);
@@ -292,24 +304,24 @@ fn offer_imported_plugins_with(
             }
             Some(a) => {
                 let why = sanitize_terminal(a.incompatible.as_deref().unwrap_or("not compatible"));
-                println!("  {} — not for this host ({why}){disabled_note}", sanitize_terminal(&a.id));
+                goatty_config::say!("  {} — not for this host ({why}){disabled_note}", sanitize_terminal(&a.id));
             }
             None if reg_errors => {
-                println!("  {safe_id} — not in a readable registry on this host{disabled_note}");
+                goatty_config::say!("  {safe_id} — not in a readable registry on this host{disabled_note}");
             }
             None => {
-                println!("  {safe_id} — not in any registry on this host{disabled_note}");
+                goatty_config::say!("  {safe_id} — not in any registry on this host{disabled_note}");
                 unfound = true;
             }
         }
     }
     for r in cat.registries.iter().filter(|r| r.error.is_some()) {
-        eprintln!("⚠ registry {}: {}", sanitize_terminal(&r.name), sanitize_terminal(r.error.as_deref().unwrap_or_default()),);
+        goatty_config::esay!("⚠ registry {}: {}", sanitize_terminal(&r.name), sanitize_terminal(r.error.as_deref().unwrap_or_default()),);
     }
 
     if installable.is_empty() {
         if unfound {
-            println!(
+            goatty_config::say!(
                 "Add a registry{on_host} with `goattyd plugin registry add …` or install{on_host} from a directory with `goattyd plugin install --path DIR`."
             );
         }
@@ -318,12 +330,12 @@ fn offer_imported_plugins_with(
 
     let ids: Vec<String> = installable.iter().map(|(id, _)| sanitize_terminal(id)).collect();
     if yes || !is_terminal {
-        println!("Review and install{on_host} with: goattyd plugin install {}", ids.join(" "));
+        goatty_config::say!("Review and install{on_host} with: goattyd plugin install {}", ids.join(" "));
         return Ok(report);
     }
 
     if !ask("Review and install them now?")? {
-        println!("Install later{on_host} with: goattyd plugin install {}", ids.join(" "));
+        goatty_config::say!("Install later{on_host} with: goattyd plugin install {}", ids.join(" "));
         report.skipped.extend(installable.into_iter().map(|(id, _)| id));
         return Ok(report);
     }
@@ -338,22 +350,22 @@ fn offer_imported_plugins_with(
         let plan = match target.plugin(api::Request::Plan { id: id.clone(), version: None }) {
             Ok(api::Reply::Plan(p)) => p,
             Ok(other) => {
-                eprintln!("⚠ Couldn't plan {safe_id}: unexpected reply {}", sanitize_terminal(&format!("{other:?}")));
+                goatty_config::esay!("⚠ Couldn't plan {safe_id}: unexpected reply {}", sanitize_terminal(&format!("{other:?}")));
                 report.failed.push(id);
                 continue;
             }
             Err(e) => {
-                eprintln!("⚠ Couldn't install {safe_id}: {}", sanitize_terminal(&format!("{e:#}")));
+                goatty_config::esay!("⚠ Couldn't install {safe_id}: {}", sanitize_terminal(&format!("{e:#}")));
                 report.failed.push(id);
                 continue;
             }
         };
         if !enabled {
-            println!("Note: {safe_id} was disabled in the imported profile; installing it will enable it.");
+            goatty_config::say!("Note: {safe_id} was disabled in the imported profile; installing it will enable it.");
         }
         goatty_shell::plugins::cmd::print_plan(&plan);
         if !ask(&sanitize_terminal(&goatty_shell::plugins::cmd::question(&plan)))? {
-            println!("Skipped {}.", sanitize_terminal(&plan.name));
+            goatty_config::say!("Skipped {}.", sanitize_terminal(&plan.name));
             report.skipped.push(id);
             continue;
         }
@@ -368,18 +380,18 @@ fn offer_imported_plugins_with(
                 report.installed.extend(plan.all().map(|p| p.id.clone()));
             }
             Ok(other) => {
-                eprintln!("⚠ Couldn't install {safe_id}: unexpected reply {}", sanitize_terminal(&format!("{other:?}")));
+                goatty_config::esay!("⚠ Couldn't install {safe_id}: unexpected reply {}", sanitize_terminal(&format!("{other:?}")));
                 report.failed.push(id);
             }
             Err(e) if e.downcast_ref::<ReplyLost>().is_some() => {
-                eprintln!(
+                goatty_config::esay!(
                     "⚠ Lost confirmation while installing {safe_id} ({}); it may still have been installed — check the host before retrying",
                     target.label()
                 );
                 report.failed.push(id);
             }
             Err(e) => {
-                eprintln!("⚠ Couldn't install {safe_id}: {}", sanitize_terminal(&format!("{e:#}")));
+                goatty_config::esay!("⚠ Couldn't install {safe_id}: {}", sanitize_terminal(&format!("{e:#}")));
                 report.failed.push(id);
             }
         }
@@ -411,16 +423,20 @@ pub fn settings(cmd: SettingsCmd, endpoint: Option<Endpoint>) -> Result<()> {
     match cmd {
         SettingsCmd::Path => {
             let dir = goatty_config::config_dir().context("$HOME is not set")?;
-            println!("client  {}", dir.join("settings.json").display());
-            println!("host    {}  (this machine; goattyd on other hosts keeps its own)", dir.join("host.json").display());
-            println!("themes  {}", dir.join("themes").display());
+            goatty_config::say!("{} {}", cs::label("client", 7), dir.join("settings.json").display());
+            goatty_config::say!(
+                "{} {}  (this machine; goattyd on other hosts keeps its own)",
+                cs::label("host", 7),
+                dir.join("host.json").display()
+            );
+            goatty_config::say!("{} {}", cs::label("themes", 7), dir.join("themes").display());
             Ok(())
         }
         SettingsCmd::Show { key, all } => {
             let c = goatty_config::load_client();
             print_issues("settings.json", &c.file.issues.iter().map(ToString::to_string).collect::<Vec<_>>());
             if !c.env_overrides.is_empty() {
-                eprintln!("(overridden by {})", c.env_overrides.join(", "));
+                goatty_config::esay!("(overridden by {})", c.env_overrides.join(", "));
             }
             show(&c.file, &c.value, key.as_deref(), all)
         }
@@ -450,7 +466,7 @@ pub fn settings(cmd: SettingsCmd, endpoint: Option<Endpoint>) -> Result<()> {
                 }
             }
             if problems.is_empty() {
-                println!("{}: OK", path.display());
+                println!("{}: {}", path.display(), cs::good("OK"));
                 Ok(())
             } else {
                 print_issues(&path.display().to_string(), &problems);
@@ -469,7 +485,7 @@ pub fn settings(cmd: SettingsCmd, endpoint: Option<Endpoint>) -> Result<()> {
             if key == "theme" || key.starts_with("theme.") {
                 let raw = serde_json::from_str(&value).unwrap_or_else(|_| serde_json::Value::String(value.clone()));
                 for (path, loss) in goatty_config::colorspace::lossy_colors(&raw, &key) {
-                    eprintln!("note: {path}: {loss}");
+                    goatty_config::esay!("note: {path}: {loss}");
                 }
             }
             Ok(())
@@ -480,7 +496,7 @@ pub fn settings(cmd: SettingsCmd, endpoint: Option<Endpoint>) -> Result<()> {
             let path = client_path()?;
             let loaded = store::unset_key::<ClientSettings>(&read_or_empty(&path)?, &key).map_err(anyhow::Error::msg)?;
             store::save(&path, &loaded.value, &loaded.unknown)?;
-            println!("{key} = {} (default)", store::get_key(&loaded.value, &key).map(|v| v.to_string()).unwrap_or_default());
+            goatty_config::say!("{key} = {} (default)", store::get_key(&loaded.value, &key).map(|v| v.to_string()).unwrap_or_default());
             Ok(())
         }
         SettingsCmd::Export { file, .. } => {
@@ -493,7 +509,7 @@ pub fn settings(cmd: SettingsCmd, endpoint: Option<Endpoint>) -> Result<()> {
                 print!("{text}");
             } else {
                 std::fs::write(&file, text).with_context(|| format!("write {}", file.display()))?;
-                eprintln!("Exported this computer's settings and {}'s shell settings to {}.", host.label(), file.display());
+                goatty_config::esay!("Exported this computer's settings and {}'s shell settings to {}.", host.label(), file.display());
             }
             Ok(())
         }
@@ -514,24 +530,24 @@ pub fn settings(cmd: SettingsCmd, endpoint: Option<Endpoint>) -> Result<()> {
             if host.is_none()
                 && let Some(label) = remote_label
             {
-                eprintln!("Note: this profile has no host settings; nothing will be sent to {label}.");
+                goatty_config::esay!("Note: this profile has no host settings; nothing will be sent to {label}.");
             }
-            println!("This profile replaces:");
+            cs::println!("{}", cs::heading("This profile replaces:"));
             if client.is_some() {
-                println!("  appearance, shortcuts and workspace settings on this computer");
+                goatty_config::say!("  appearance, shortcuts and workspace settings on this computer");
             }
             if let Some(t) = &target {
-                println!("  shell, prompt and history settings of {}", t.label());
+                goatty_config::say!("  shell, prompt and history settings of {}", t.label());
             }
-            println!("(the current files are kept in backups/, and the shell configuration can be rolled back)");
+            goatty_config::say!("(the current files are kept in backups/, and the shell configuration can be rolled back)");
             if !confirm("Import?", yes)? {
-                println!("Cancelled.");
+                println!("{}", cs::warn("Cancelled."));
                 return Ok(());
             }
             if let Some(c) = client {
                 print_issues("client", &c.issues.iter().map(ToString::to_string).collect::<Vec<_>>());
                 store::save(&client_path()?, &c.value, &c.unknown)?;
-                println!("Client settings saved.");
+                goatty_config::say!("Client settings saved.");
             }
             if let (Some(h), Some(t)) = (host, target.as_mut()) {
                 let profile_plugins: Vec<(String, bool)> = h
@@ -545,7 +561,7 @@ pub fn settings(cmd: SettingsCmd, endpoint: Option<Endpoint>) -> Result<()> {
                 let issues = t.apply(store::to_json(&h.value, &h.unknown))?;
                 if profile_plugins.is_empty() {
                     print_issues("host", &issues);
-                    println!("Host settings applied ({}).", t.label());
+                    goatty_config::say!("Host settings applied ({}).", t.label());
                 } else {
                     offer_imported_plugins(t, &profile_plugins, &issues, yes)?;
                 }
@@ -595,7 +611,7 @@ fn save_imported(dir: &Path, schemes: Vec<theme_import::Imported>, name: Option<
 pub fn theme(cmd: ThemeCmd) -> Result<()> {
     let lib = ThemeLibrary::load_default();
     for i in &lib.issues {
-        eprintln!("⚠ {i}");
+        eprintln!("{} {i}", cs::warn_mark());
     }
     match cmd {
         ThemeCmd::List => {
@@ -623,7 +639,7 @@ pub fn theme(cmd: ThemeCmd) -> Result<()> {
             }
             for f in files {
                 for (id, n, format) in import_theme_file_named(&f, name.as_deref())? {
-                    println!("Imported {n:?} ({format}) as {id}. Use it: goatty theme set {id}");
+                    goatty_config::say!("Imported {n:?} ({format}) as {id}. Use it: goatty theme set {id}");
                 }
             }
             Ok(())
@@ -659,13 +675,13 @@ pub fn theme(cmd: ThemeCmd) -> Result<()> {
                 }
             }
             store::save(&path, &loaded.value, &loaded.unknown)?;
-            println!("Theme set to {id}{}.", if target.is_some() { " (following the system)" } else { "" });
+            goatty_config::say!("Theme set to {id}{}.", if target.is_some() { " (following the system)" } else { "" });
             Ok(())
         }
         ThemeCmd::Delete { id } => {
             let e = lib.get(&id).filter(|e| e.user).with_context(|| format!("{id:?} isn't one of your themes"))?;
             lib.delete(&id)?;
-            println!("Deleted {:?}.", e.name);
+            goatty_config::say!("Deleted {:?}.", e.name);
             Ok(())
         }
     }
@@ -683,15 +699,25 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
     match cmd {
         NetCmd::List { all, no_discover } => {
             let state = ts.detect();
-            println!("{}", state.describe());
+            let described = state.describe();
+            if state.running().is_some() {
+                println!("{}", cs::good(described));
+            } else {
+                println!("{}", cs::warn(described));
+            }
             let known = tailnet::known_hosts(&paths);
             if known.is_empty() {
-                println!("No paired hosts yet.");
+                println!("{}", cs::dim("No paired hosts yet."));
             } else {
-                println!("Paired hosts:");
+                cs::println!("{}", cs::heading("Paired hosts:"));
                 for h in &known {
                     let port = if h.port == goatty_net::DEFAULT_PORT { String::new() } else { format!(":{}", h.port) };
-                    println!("  {:<20} {}{port}  key {}", sanitize_terminal(&h.name), sanitize_terminal(&h.dns), short(&h.key));
+                    println!(
+                        "  {} {}{port}  {}",
+                        cs::name(format!("{:<20}", sanitize_terminal(&h.name))),
+                        sanitize_terminal(&h.dns),
+                        cs::dim(format!("key {}", short(&h.key)))
+                    );
                 }
             }
             if !no_discover && state.running().is_some() {
@@ -699,14 +725,19 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                 let disc = tailnet::discover(&ts, &paths, goatty_net::DEFAULT_PORT, all_devices);
                 let unpaired: Vec<_> = disc.found.into_iter().filter(|f| !f.paired).collect();
                 if !unpaired.is_empty() {
-                    println!("Available to pair:");
+                    cs::println!("{}", cs::heading("Available to pair:"));
                     for f in unpaired {
-                        let status = if f.probe.pairing { "ready to pair" } else { "not paired" };
-                        println!("  {:<20} {}  ({status})", sanitize_terminal(&f.node.name), sanitize_terminal(f.node.host_id()));
+                        let status =
+                            if f.probe.pairing { cs::good("(ready to pair)").to_string() } else { cs::dim("(not paired)").to_string() };
+                        println!(
+                            "  {} {}  {status}",
+                            cs::name(format!("{:<20}", sanitize_terminal(&f.node.name))),
+                            sanitize_terminal(f.node.host_id())
+                        );
                     }
                 }
             }
-            println!(
+            goatty_config::say!(
                 "\nHeadless host: run `goattyd net pair` there, then `goatty net pair <code|host>` here (or `goatty net pair --ssh HOST`)."
             );
             Ok(())
@@ -758,34 +789,33 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                 )?;
                 match outcome {
                     DirectPairOutcome::Paired { host, reachability } => {
-                        println!("Paired with {} ({}, port {}).", sanitize_terminal(&host.name), sanitize_terminal(&host.dns), host.port);
+                        paired_with(&host);
                         match reachability {
-                            Ok(via) => println!("Reachable over Tailscale ({}).", sanitize_terminal(&via)),
-                            Err(note) => eprintln!("Note: {}", sanitize_terminal(&note)),
+                            Ok(via) => goatty_config::say!("Reachable over Tailscale ({}).", sanitize_terminal(&via)),
+                            Err(note) => goatty_config::esay!("Note: {}", sanitize_terminal(&note)),
                         }
-                        println!("Connect with: goatty --tailnet {}", sanitize_terminal(&host.name));
                         Ok(())
                     }
                     DirectPairOutcome::NeedsPermission { host_name, permission } => {
                         eprintln!(
-                            "Tailscale on {} doesn't let goatty add its Serve route yet. {}",
+                            "{} Tailscale on {} doesn't let goatty add its Serve route yet. {}",
+                            cs::warn_mark(),
                             sanitize_terminal(&host_name),
-                            sanitize_terminal(permission.advice())
+                            cs::rich(&sanitize_terminal(permission.advice()))
                         );
                         if !permission.operator.is_empty() {
-                            eprintln!("    {}", sanitize_terminal(&permission.operator));
-                            eprintln!("Or add the route directly on {}:", sanitize_terminal(&host_name));
+                            eprintln!("    {}", cs::literal(sanitize_terminal(&permission.operator)));
+                            goatty_config::esay!("Or add the route directly on {}:", sanitize_terminal(&host_name));
                         }
-                        eprintln!("    {}", sanitize_terminal(&permission.direct));
-                        eprintln!("Then run `goatty net pair --ssh {}` again.", sanitize_terminal(&ssh_host));
+                        eprintln!("    {}", cs::literal(sanitize_terminal(&permission.direct)));
+                        goatty_config::esay!("Then run `goatty net pair --ssh {}` again.", sanitize_terminal(&ssh_host));
                         std::process::exit(1);
                     }
                 }
             } else if let Some(target) = target.or_else(ask_pair_code) {
                 if let Some(token) = PairToken::find(&target) {
                     let host = tailnet::pair_with_token(&ts, &paths, &token, &my_name)?;
-                    println!("Paired with {} ({}, port {}).", sanitize_terminal(&host.name), sanitize_terminal(&host.dns), host.port);
-                    println!("Connect with: goatty --tailnet {}", sanitize_terminal(&host.name));
+                    paired_with(&host);
                     Ok(())
                 } else {
                     if !std::io::stdin().is_terminal() {
@@ -794,16 +824,20 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                     let mut pairing = Pairing::start_target(&ts, &paths, &target, &my_name)?;
                     let host_name = sanitize_terminal(&pairing.host_name);
                     let code = spaced(&pairing.code);
-                    println!("Pairing with {host_name}. Confirm the same code on {host_name} (`goattyd net pair` or Settings → Network).");
-                    if !confirm(&format!("Does {host_name} show {code}?"), false)? {
-                        println!("Cancelled.");
+                    goatty_config::say!(
+                        "{} {}. Confirm the same code on {} (`goattyd net pair` or Settings → Network).",
+                        cs::heading("Pairing with"),
+                        cs::name(&host_name),
+                        cs::name(&host_name)
+                    );
+                    if !confirm(&format!("Does {} show {}?", cs::name(&host_name), cs::literal(&code)), false)? {
+                        println!("{}", cs::warn("Cancelled."));
                         return Ok(());
                     }
-                    println!("Waiting for {host_name} to confirm…");
+                    println!("{}", cs::dim(format!("Waiting for {host_name} to confirm…")));
                     pairing.wait()?;
                     let host = pairing.pin()?;
-                    println!("Paired with {} ({}, port {}).", sanitize_terminal(&host.name), sanitize_terminal(&host.dns), host.port);
-                    println!("Connect with: goatty --tailnet {}", sanitize_terminal(&host.name));
+                    paired_with(&host);
                     Ok(())
                 }
             } else {
@@ -812,7 +846,7 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
         }
         NetCmd::Forget { host } => {
             if tailnet::forget(&paths, &host)? {
-                println!("Forgot {}.", sanitize_terminal(&host));
+                println!("{} {}.", cs::good("Forgot"), cs::name(sanitize_terminal(&host)));
             } else {
                 bail!("{} isn't a paired host (see `goatty net list`)", sanitize_terminal(&host));
             }
@@ -995,11 +1029,17 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
                 None => "not synced (use --join or --separate)",
             }
         };
-        println!("{label}: {follows}; {} change(s) passed on", x.pushed[i]);
+        goatty_config::say!("{label}: {follows}; {} change(s) passed on", x.pushed[i]);
         if i > 0 && !local_member_now && st.member == Some(true) {
             for r in &st.roots {
                 let name = x.doc.name(r, &x.trust_of(i)).unwrap_or_default();
-                println!("  signer: {} {} (`goatty sync {} --trust {}`)", sanitize_terminal(&name), shared::short_id(r), hosts[i - 1], r);
+                goatty_config::say!(
+                    "  signer: {} {} (`goatty sync {} --trust {}`)",
+                    sanitize_terminal(&name),
+                    shared::short_id(r),
+                    hosts[i - 1],
+                    r
+                );
             }
         }
         if let Some(a) = st.last_apply.as_ref().filter(|a| !a.lines.is_empty()) {
@@ -1008,10 +1048,10 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
             }
         }
         for r in &st.needs_review {
-            println!("  needs review: {}: {}", r.id, sanitize_terminal(&r.reason));
+            goatty_config::say!("  needs review: {}: {}", r.id, sanitize_terminal(&r.reason));
         }
         if st.conflicts > 0 {
-            println!("  {} unresolved setting conflict(s) (review under Settings → Sync)", st.conflicts);
+            goatty_config::say!("  {} unresolved setting conflict(s) (review under Settings → Sync)", st.conflicts);
         }
         if i == 0 && local_member_now {
             for u in &st.untrusted {
@@ -1019,7 +1059,7 @@ pub fn sync(hosts: Vec<String>, join: bool, keep: bool, separate: bool, trust: V
                     continue;
                 }
                 let name = u.name.clone().unwrap_or_default();
-                println!(
+                goatty_config::say!(
                     "  {} change(s) from an untrusted device {} {}: `goatty sync --trust {}` if it's yours",
                     u.entries,
                     sanitize_terminal(&name),
@@ -1047,7 +1087,7 @@ pub(crate) fn custom_command_in(path: &Path, cmd: CommandCmd) -> Result<()> {
     match cmd {
         CommandCmd::List => {
             if loaded.value.commands.custom.is_empty() {
-                println!("No custom commands yet. Add one: goatty command add \"Lazygit\" --run lazygit --open-in split-right");
+                goatty_config::say!("No custom commands yet. Add one: goatty command add \"Lazygit\" --run lazygit --open-in split-right");
                 return Ok(());
             }
             let width = loaded.value.commands.custom.keys().map(|k| k.chars().count()).max().unwrap_or(0).max(8);
@@ -1121,19 +1161,23 @@ pub(crate) fn custom_command_in(path: &Path, cmd: CommandCmd) -> Result<()> {
                 if let Some(prev) = keys::action_for(k, &loaded.value.keybindings)
                     && prev != action
                 {
-                    println!("Note: {k} was bound to `{prev}` and now runs `{action}`.");
+                    goatty_config::say!("Note: {k} was bound to `{prev}` and now runs `{action}`.");
                 }
                 if let Some(warn) = keys::shell_conflict(k) {
-                    println!("Note: {warn}.");
+                    goatty_config::say!("Note: {warn}.");
                 }
                 keys::set_binding(&mut loaded.value.keybindings, k, Some(&action));
             }
             store::save(path, &loaded.value, &loaded.unknown)?;
             match canonical_key {
                 Some(k) => {
-                    println!("Saved custom command `{id}` ({title}), bound to {k}. Running goatty windows pick it up automatically.")
+                    goatty_config::say!(
+                        "Saved custom command `{id}` ({title}), bound to {k}. Running goatty windows pick it up automatically."
+                    )
                 }
-                None => println!("Saved custom command `{id}` ({title}). Bind a key with `goatty keybind set {action} <keystroke>`."),
+                None => {
+                    goatty_config::say!("Saved custom command `{id}` ({title}). Bind a key with `goatty keybind set {action} <keystroke>`.")
+                }
             }
             Ok(())
         }
@@ -1149,7 +1193,7 @@ pub(crate) fn custom_command_in(path: &Path, cmd: CommandCmd) -> Result<()> {
                 keys::reset_action(&mut loaded.value.keybindings, &action);
             }
             store::save(path, &loaded.value, &loaded.unknown)?;
-            println!("Removed {}.", ids.join(", "));
+            goatty_config::say!("Removed {}.", ids.join(", "));
             Ok(())
         }
     }
@@ -1196,7 +1240,7 @@ pub(crate) fn keybind_in(path: &Path, cmd: KeybindCmd) -> Result<()> {
                 rows.push((action, current, true, "Plugin command".into()));
             }
             if rows.is_empty() {
-                println!("No changed keybindings.");
+                goatty_config::say!("No changed keybindings.");
                 return Ok(());
             }
             let width = rows.iter().map(|(a, _, _, _)| a.chars().count()).max().unwrap_or(0).max(16);
@@ -1235,10 +1279,10 @@ pub(crate) fn keybind_in(path: &Path, cmd: KeybindCmd) -> Result<()> {
                 if let Some(prev) = keys::action_for(k, &loaded.value.keybindings)
                     && prev != action
                 {
-                    println!("Note: {k} was bound to `{prev}` and now runs `{action}`.");
+                    goatty_config::say!("Note: {k} was bound to `{prev}` and now runs `{action}`.");
                 }
                 if let Some(warn) = keys::shell_conflict(k) {
-                    println!("Note: {warn}.");
+                    goatty_config::say!("Note: {warn}.");
                 }
                 keys::set_binding(&mut loaded.value.keybindings, k, Some(&action));
             }
@@ -1255,9 +1299,9 @@ pub(crate) fn keybind_in(path: &Path, cmd: KeybindCmd) -> Result<()> {
             store::save(path, &loaded.value, &loaded.unknown)?;
             let now = keys::keys_for(&action, &loaded.value.keybindings);
             if now.is_empty() {
-                println!("{action} reset (unbound).");
+                goatty_config::say!("{action} reset (unbound).");
             } else {
-                println!("{action} reset to default ({}).", now.join(", "));
+                goatty_config::say!("{action} reset to default ({}).", now.join(", "));
             }
             Ok(())
         }
@@ -1269,7 +1313,7 @@ pub(crate) fn keybind_in(path: &Path, cmd: KeybindCmd) -> Result<()> {
                 keys::set_binding(&mut loaded.value.keybindings, &existing, None);
             }
             store::save(path, &loaded.value, &loaded.unknown)?;
-            println!("{action} unbound.");
+            goatty_config::say!("{action} unbound.");
             Ok(())
         }
     }

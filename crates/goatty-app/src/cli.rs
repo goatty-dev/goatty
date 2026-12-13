@@ -42,7 +42,7 @@ impl RemoteArgs {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "goatty", version, about = "A fast, batteries-included terminal")]
+#[command(name = "goatty", version, about = "A fast, batteries-included terminal", styles = goatty_config::cli_style::clap_styles())]
 pub struct Cli {
     /// Always create a new session: a fresh tab in the most recently active workspace (default: restore the windows of the last run, else join that workspace, with a fresh shell when it has no tabs).
     #[arg(long, conflicts_with_all = ["attach", "local"])]

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use goatty_config::cli_style::{self as cs, eprintln, println};
 use goatty_config::{Effective, HostSettings, store};
 
 use crate::builtins::{self, Builtin};
@@ -29,24 +30,28 @@ fn dirs_of(launcher: &Launcher) -> Result<&Dirs> {
 /// `goattyd shell import [--refresh]`.
 pub fn import(svc: &crate::HostService, refresh: bool) -> Result<()> {
     let s = svc.import_status(refresh)?;
-    println!("goatty import of your shell setup");
-    println!("  import      {}", if s.enabled { "on" } else { "off (goattyd settings set shell.import.enabled true)" });
+    cs::println!("{}", cs::heading("goatty import of your shell setup"));
+    goatty_config::say!(
+        "  {} {}",
+        cs::label("import", 11),
+        if s.enabled { "on" } else { "off (goattyd settings set shell.import.enabled true)" }
+    );
     if !s.managed {
         let managed_name = if cfg!(windows) { "PowerShell" } else { "zsh" };
-        println!("  note        only goatty's managed {managed_name} applies it, and sessions here don't use it");
+        goatty_config::say!("  {} only goatty's managed {managed_name} applies it, and sessions here don't use it", cs::label("note", 11));
     }
     match &s.source {
-        Some(src) => println!("  from        {} ({})", src.program, src.why),
-        None => println!("  from        -"),
+        Some(src) => goatty_config::say!("  {} {} ({})", cs::label("from", 11), src.program, src.why),
+        None => goatty_config::say!("  {} -", cs::label("from", 11)),
     }
     if let Some(p) = &s.problem {
-        println!("  problem     {p}");
+        goatty_config::say!("  {} {p}", cs::label("problem", 11));
     }
     for (i, f) in s.files.iter().enumerate() {
         println!("  {:<10}  {}{}", if i == 0 { "files" } else { "" }, f.path, if f.exists { "" } else { " (not there)" });
     }
     if let Some(f) = &s.failure {
-        println!("  last run    failed {} ago: {}", ago(s.now.saturating_sub(f.at)), f.message);
+        goatty_config::say!("  {} failed {} ago: {}", cs::label("last run", 11), ago(s.now.saturating_sub(f.at)), f.message);
         if !f.stderr.is_empty() {
             println!("              {}", f.stderr.replace('\n', "\n              "));
         }
@@ -54,28 +59,32 @@ pub fn import(svc: &crate::HostService, refresh: bool) -> Result<()> {
     // `--refresh` that didn't work fails the command (after saying why).
     let result = || if refresh && s.refreshed == Some(false) { anyhow::bail!("checking your shell setup failed") } else { Ok(()) };
     let Some(h) = &s.harvest else {
-        println!("  harvest     none yet{}", if refresh { "" } else { " (--refresh runs your shell now)" });
+        goatty_config::say!("  {} none yet{}", cs::label("harvest", 11), if refresh { "" } else { " (--refresh runs your shell now)" });
         return result();
     };
-    println!("  harvest     {} ago, took {} ms", ago(s.now.saturating_sub(h.at)), h.ms);
+    goatty_config::say!("  {} {} ago, took {} ms", cs::label("harvest", 11), ago(s.now.saturating_sub(h.at)), h.ms);
     let added = h.added_path();
     println!();
-    println!("PATH folders added ({})", added.len());
+    cs::println!("{} {}", cs::heading("PATH folders added"), cs::dim(format!("({})", added.len())));
     for d in added {
         println!("  {d}");
     }
-    println!("variables ({})", h.vars.len());
+    cs::println!("{} {}", cs::heading("variables"), cs::dim(format!("({})", h.vars.len())));
     for v in &h.vars {
         println!("  {}={}", v.name, v.value);
     }
     let offer = crate::import::offer_aliases(h, &svc.settings().value);
-    println!("aliases goatty doesn't have yet ({}; not imported: copy them under Settings → Aliases, or goattyd alias add)", offer.len());
+    cs::println!(
+        "{} {}",
+        cs::heading("aliases goatty doesn't have yet"),
+        cs::rich(&format!("({}; not imported: copy them under Settings → Aliases, or `goattyd alias add`)", offer.len()))
+    );
     for a in offer {
         let name = if a.kind == crate::import::AliasKind::Suffix { format!("*.{}", a.name) } else { a.name.clone() };
         println!("  {name}={}{}", a.value, if a.own { "" } else { "  (from a framework or plugin)" });
     }
     if !h.stderr.is_empty() {
-        println!("stderr");
+        cs::println!("{}", cs::heading("stderr"));
         println!("  {}", h.stderr.replace('\n', "\n  "));
     }
     result()
@@ -94,21 +103,21 @@ fn ago(secs: u64) -> String {
 /// time. The same [`setup::Status`] the GUI's Troubleshooting page shows.
 pub fn status(svc: &crate::HostService) -> Result<()> {
     let s = setup::status(svc)?;
-    println!("goatty shell");
-    println!("  program     {}", s.program);
+    cs::println!("{}", cs::heading("goatty shell"));
+    goatty_config::say!("  {} {}", cs::label("program", 11), s.program);
     if let Some(why) = &s.unmanaged {
-        println!("  config      {why}");
+        goatty_config::say!("  {} {why}", cs::label("config", 11));
         return Ok(());
     }
     match s.generation {
-        Some(n) => println!("  config      {} (generation {n}; `goattyd shell generations`)", s.config_dir),
-        None => println!("  config      {} (not built)", s.config_dir),
+        Some(n) => goatty_config::say!("  {} {} (generation {n}; `goattyd shell generations`)", cs::label("config", 11), s.config_dir),
+        None => goatty_config::say!("  {} {} (not built)", cs::label("config", 11), s.config_dir),
     }
     for issue in &s.settings_issues {
-        println!("  settings    \u{26a0} {issue}");
+        goatty_config::say!("  {} \u{26a0} {issue}", cs::label("settings", 11));
     }
     if !s.env_overrides.is_empty() {
-        println!("  overridden  by {}", s.env_overrides.join(", "));
+        goatty_config::say!("  {} by {}", cs::label("overridden", 11), s.env_overrides.join(", "));
     }
     for (i, f) in s.user_files.iter().enumerate() {
         let what = match (f.exists, f.sourced, f.path.ends_with(".zshrc"), f.path.ends_with(".ps1")) {
@@ -120,7 +129,12 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
         };
         println!("  {:<10}  {}: {what}", if i == 0 { "your files" } else { "" }, f.path);
     }
-    println!("  additions   {}{}", s.additions, if s.additions_exist { "" } else { " (create it for your own aliases etc.)" });
+    goatty_config::say!(
+        "  {} {}{}",
+        cs::label("additions", 11),
+        s.additions,
+        if s.additions_exist { "" } else { " (create it for your own aliases etc.)" }
+    );
     if let Ok(e) = svc.everywhere(crate::everywhere::Action::Status, None) {
         let state = match e.state {
             crate::everywhere::State::On => format!("on ({})", e.files_text()),
@@ -129,13 +143,13 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
                 format!("a goatty line in {} was edited by hand (`goattyd shell everywhere`)", e.files_text())
             }
         };
-        println!("  everywhere  {state}");
+        goatty_config::say!("  {} {state}", cs::label("everywhere", 11));
     }
 
     match &s.startup {
         Some(st) => {
             let installed_plugins = svc.plugins(|p| Ok(p.installed(&svc.settings().value).0)).unwrap_or_default();
-            println!("  startup     {} ms (login + interactive, measured just now)", st.ms);
+            goatty_config::say!("  {} {} ms (login + interactive, measured just now)", cs::label("startup", 11), st.ms);
             println!();
             for f in &st.features {
                 let line = match &f.state {
@@ -178,23 +192,32 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
                         },
                     },
                 };
-                println!("  {:<20} {line}", f.id);
+                println!("  {} {}", cs::name(format!("{:<20}", f.id)), cs::rich(&line));
             }
             if !st.stderr.is_empty() {
-                println!("\nThe shell printed errors while starting:\n{}", st.stderr);
+                cs::println!("\n{}\n{}", cs::warn("The shell printed errors while starting:"), st.stderr);
             }
             match (s.offer().next().is_some(), s.updates().next().is_some()) {
-                (true, true) => println!(
+                (true, true) => goatty_config::say!(
                     "\nInstall missing tools and update outdated ones with `goattyd shell install` (or `goatty-setup` in a goatty shell); `goattyd shell update` updates only outdated ones."
                 ),
-                (true, false) => println!("\nInstall what's missing with `goattyd shell install` (or `goatty-setup` in a goatty shell)."),
-                (false, true) => println!("\nUpdate outdated tools with `goattyd shell update` (or `goatty-setup` in a goatty shell)."),
+                (true, false) => {
+                    goatty_config::say!("\nInstall what's missing with `goattyd shell install` (or `goatty-setup` in a goatty shell).")
+                }
+                (false, true) => {
+                    goatty_config::say!("\nUpdate outdated tools with `goattyd shell update` (or `goatty-setup` in a goatty shell).")
+                }
                 (false, false) => {}
             }
         }
         None => {
-            println!("  startup     failed: {}", s.startup_error.as_deref().unwrap_or("unknown error"));
-            println!("\n  as seen from goattyd's PATH:");
+            goatty_config::say!(
+                "  {} {}: {}",
+                cs::label("startup", 11),
+                cs::error("failed"),
+                s.startup_error.as_deref().unwrap_or("unknown error")
+            );
+            cs::println!("\n  {}", cs::heading("as seen from goattyd's PATH:"));
             for t in &s.tools {
                 let line = match &t.location {
                     ToolLocation::System { path } => format!("\u{2713} {path}"),
@@ -204,7 +227,7 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
                     ToolLocation::Managed { version } => format!("\u{2713} managed {version}"),
                     ToolLocation::Missing => "\u{2717} not found".into(),
                 };
-                println!("  {:<20} {line}", t.id);
+                println!("  {} {}", cs::name(format!("{:<20}", t.id)), cs::rich(&line));
             }
         }
     }
@@ -348,10 +371,12 @@ fn update_explicit_candidates(
         let shell = builtins::host_managed_shell();
         for p in c.manifest.packages.iter().filter(|p| p.applies_to_shell(shell)) {
             match packages::locate(dirs, p, path) {
-                Location::System(sys) => println!("{} is already installed at {}; goatty uses that.", c.manifest.name, tilde(&sys)),
-                Location::Managed { version, .. } => println!("{} {version} is already up to date.", c.manifest.name),
+                Location::System(sys) => {
+                    goatty_config::say!("{} is already installed at {}; goatty uses that.", c.manifest.name, tilde(&sys))
+                }
+                Location::Managed { version, .. } => goatty_config::say!("{} {version} is already up to date.", c.manifest.name),
                 Location::Missing => {
-                    println!("{} isn't installed (`goattyd shell install {}` installs it).", c.manifest.name, c.manifest.id);
+                    goatty_config::say!("{} isn't installed (`goattyd shell install {}` installs it).", c.manifest.name, c.manifest.id);
                 }
             }
         }
@@ -385,8 +410,8 @@ fn run_tool_plans(
         }
         for d in &plan.downloads {
             match &d.system {
-                Some(p) => println!("{} is already installed at {}; goatty uses that.", plan.name, tilde(Path::new(p))),
-                None => println!("{} {} is already installed.", plan.name, d.version),
+                Some(p) => goatty_config::say!("{} is already installed at {}; goatty uses that.", plan.name, tilde(Path::new(p))),
+                None => goatty_config::say!("{} {} is already installed.", plan.name, d.version),
             }
         }
     }
@@ -429,7 +454,7 @@ fn run_tool_plans(
         (false, true) => "goatty will download and update in",
         _ => "goatty will download and install into",
     };
-    println!("{header} {} (no sudo):", tilde(&dirs.data));
+    goatty_config::say!("{header} {} (no sudo):", tilde(&dirs.data));
     let width = rows.iter().map(|(n, ..)| n.len()).max().unwrap_or(0);
     for (name, bytes, summary) in &rows {
         println!("  {name:<width$}  {:>8}  {summary}", size(*bytes));
@@ -438,7 +463,7 @@ fn run_tool_plans(
     println!("Each download is checked against the sha256 checksum goatty pins for it.");
     let verb = if updating_only || !has_install { "update" } else { "install" };
     if !yes && !confirm("Continue? [Y/n] ", verb)? {
-        println!("Cancelled.");
+        cs::println!("{}", cs::warn("Cancelled."));
         return Ok(());
     }
 
@@ -458,7 +483,7 @@ fn run_tool_plans(
     if total_failed > 0 {
         bail!("{total_failed} of {} {} failed", todo.len() + plan_failed, if verb == "update" { "updates" } else { "installs" });
     }
-    println!("Done. New goatty shells use them; `goatty-reload` restarts the current one.");
+    goatty_config::say!("{} New goatty shells use them; `goatty-reload` restarts the current one.", cs::good("Done."));
     Ok(())
 }
 
@@ -505,10 +530,10 @@ pub fn agent_hooks(
                     _ => {}
                 }
             }
-            println!("nothing to change");
+            goatty_config::say!("nothing to change");
             return Ok(());
         }
-        println!("goatty's session hook goes into (each file is backed up first):");
+        goatty_config::say!("goatty's session hook goes into (each file is backed up first):");
         for h in &todo {
             println!("  {}  ({})", h.file, h.name);
         }
@@ -530,7 +555,7 @@ pub fn agent_hooks(
         }
     }
     if let Some(b) = &status.backup {
-        println!("the file as it was: {b}");
+        goatty_config::say!("the file as it was: {b}");
     }
     Ok(())
 }
@@ -542,13 +567,13 @@ pub fn agent_skill_status() -> Result<()> {
     let ctx = Ctx { home: &home, var: &|k| std::env::var(k).ok() };
     let entries = agent_skills::status(&ctx);
     let width = entries.iter().map(|e| e.id.len()).max().unwrap_or(0).max(8);
-    println!("goatty coding-agent skill (`goattyd agent-skill install`)\n");
+    cs::println!("{} {}\n", cs::heading("goatty coding-agent skill"), cs::rich("(`goattyd agent-skill install`)"));
     for e in &entries {
         let detected = if e.detected { "detected" } else { "not found" };
         let note = e.note.as_deref().map(|n| format!("  ({n})")).unwrap_or_default();
         println!("  {:<width$}  {:<15}  {:<9}  {:<9}  {}{note}", e.id, e.name, e.state.label(), detected, e.file);
     }
-    println!("\nInstall to any custom/project folder with: goattyd agent-skill install --dir <SKILLS_DIR>");
+    goatty_config::say!("\nInstall to any custom/project folder with: goattyd agent-skill install --dir <SKILLS_DIR>");
     Ok(())
 }
 
@@ -595,9 +620,9 @@ pub fn agent_skill_install(agents: &[String], dir: Option<&Path>, yes: bool, for
     if let Some(custom_dir) = dir {
         let (file, before) = agent_skills::install_in(custom_dir, force)?;
         match before {
-            State::On => println!("Already up to date: {}", file.display()),
-            State::Outdated => println!("Updated {}", file.display()),
-            State::Off | State::Custom => println!("Installed {}", file.display()),
+            State::On => goatty_config::say!("Already up to date: {}", file.display()),
+            State::Outdated => goatty_config::say!("Updated {}", file.display()),
+            State::Off | State::Custom => goatty_config::say!("Installed {}", file.display()),
         }
         return Ok(());
     }
@@ -647,7 +672,7 @@ pub fn agent_skill_install(agents: &[String], dir: Option<&Path>, yes: bool, for
         } else if !std::io::stdin().is_terminal() {
             bail!("no agent specified and stdin is not a terminal; pass agent ids ({}), --dir DIR, or --yes", Target::all_ids());
         } else {
-            println!("Install the goatty skill into which agent(s)?\n");
+            goatty_config::say!("Install the goatty skill into which agent(s)?\n");
             for (i, e) in menu.iter().enumerate() {
                 let note = e.note.as_deref().map(|n| format!(" — {n}")).unwrap_or_default();
                 println!("  {}) {:<16} [{}]  {}{note}", i + 1, e.name, e.state.label(), e.file);
@@ -665,7 +690,7 @@ pub fn agent_skill_install(agents: &[String], dir: Option<&Path>, yes: bool, for
             std::io::stdin().read_line(&mut line)?;
             let picked = parse_skill_selection(&line, &options, &default_indices)?;
             if picked.is_empty() {
-                println!("Nothing installed.");
+                goatty_config::say!("Nothing installed.");
                 return Ok(());
             }
             picked
@@ -676,9 +701,9 @@ pub fn agent_skill_install(agents: &[String], dir: Option<&Path>, yes: bool, for
         let (file, before) = agent_skills::install_target(&ctx, t, force)?;
         let shown = ctx.show(&file);
         match before {
-            State::On => println!("  ✓ {:<15} already up to date ({shown})", t.name()),
-            State::Outdated => println!("  ✓ {:<15} updated ({shown})", t.name()),
-            State::Off | State::Custom => println!("  ✓ {:<15} installed ({shown})", t.name()),
+            State::On => goatty_config::say!("  ✓ {:<15} already up to date ({shown})", t.name()),
+            State::Outdated => goatty_config::say!("  ✓ {:<15} updated ({shown})", t.name()),
+            State::Off | State::Custom => goatty_config::say!("  ✓ {:<15} installed ({shown})", t.name()),
         }
     }
     Ok(())
@@ -689,9 +714,9 @@ pub fn agent_skill_remove(agents: &[String], dir: Option<&Path>) -> Result<()> {
     use crate::agent_skills::{self, Ctx, State, Target};
     if let Some(custom_dir) = dir {
         if agent_skills::remove_in(custom_dir)? {
-            println!("Removed {}", agent_skills::skill_file_in(custom_dir).display());
+            goatty_config::say!("Removed {}", agent_skills::skill_file_in(custom_dir).display());
         } else {
-            println!("Nothing to remove in {}", custom_dir.display());
+            goatty_config::say!("Nothing to remove in {}", custom_dir.display());
         }
         return Ok(());
     }
@@ -710,14 +735,14 @@ pub fn agent_skill_remove(agents: &[String], dir: Option<&Path>) -> Result<()> {
         out
     };
     if targets.is_empty() {
-        println!("No goatty skill installations found.");
+        goatty_config::say!("No goatty skill installations found.");
         return Ok(());
     }
     for t in targets {
         if agent_skills::remove_target(&ctx, t)? {
-            println!("  ✓ {:<15} removed ({})", t.name(), ctx.show(&t.skill_file(&ctx)));
+            goatty_config::say!("  ✓ {:<15} removed ({})", t.name(), ctx.show(&t.skill_file(&ctx)));
         } else {
-            println!("  - {:<15} not installed", t.name());
+            goatty_config::say!("  - {:<15} not installed", t.name());
         }
     }
     Ok(())
@@ -744,18 +769,18 @@ pub fn uninstall(launcher: &Launcher, names: &[String], all: bool) -> Result<()>
     }
     for (id, bins) in &retired {
         match plugins.remove_retired(id, bins)? {
-            Some(true) => println!("Removed goatty's old copy of {id}."),
-            Some(false) if !all => println!("{id} has no goatty-managed copy."),
-            None if !all => println!("The {id} plugin uses goatty's copy of {id}: goattyd plugin uninstall {id} removes it."),
+            Some(true) => goatty_config::say!("Removed goatty's old copy of {id}."),
+            Some(false) if !all => goatty_config::say!("{id} has no goatty-managed copy."),
+            None if !all => goatty_config::say!("The {id} plugin uses goatty's copy of {id}: goattyd plugin uninstall {id} removes it."),
             _ => {}
         }
     }
     for b in list {
         let name = &b.manifest().name;
         if !plugins.remove_packages(b)?.is_empty() {
-            println!("Removed goatty's copy of {name}.");
+            goatty_config::say!("Removed goatty's copy of {name}.");
         } else if !all {
-            println!("{name} has no goatty-managed copy.");
+            goatty_config::say!("{name} has no goatty-managed copy.");
         }
     }
     Ok(())
@@ -766,7 +791,10 @@ pub fn dismiss(launcher: &Launcher) -> Result<()> {
     let marker = dirs_of(launcher)?.hint_marker();
     std::fs::create_dir_all(marker.parent().context("marker has no parent")?)?;
     std::fs::write(&marker, "")?;
-    println!("goatty won't mention missing tools again (`goattyd shell status` still lists them; delete {} to undo).", tilde(&marker));
+    goatty_config::say!(
+        "goatty won't mention missing tools again (`goattyd shell status` still lists them; delete {} to undo).",
+        tilde(&marker)
+    );
     Ok(())
 }
 
@@ -776,7 +804,7 @@ pub fn generations(launcher: &Launcher) -> Result<()> {
     let dirs = dirs_of(launcher)?;
     let list = history::list(dirs);
     if list.is_empty() {
-        println!("No generations yet: one is built when the first managed shell starts.");
+        goatty_config::say!("No generations yet: one is built when the first managed shell starts.");
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     for g in list {
@@ -788,10 +816,16 @@ pub fn generations(launcher: &Launcher) -> Result<()> {
             _ => format!("{}d ago", age / 86400),
         };
         let name = g.name.as_deref().map(|n| format!("\"{n}\"  ")).unwrap_or_default();
-        println!("{} {:>4}  {ago:<9} {name}{}", if g.active { "*" } else { " " }, g.number, g.summary());
+        println!(
+            "{} {:>4}  {}{name}{}",
+            if g.active { cs::good("*").to_string() } else { " ".into() },
+            g.number,
+            cs::dim(format!("{ago:<9} ")),
+            g.summary()
+        );
         if let Some(c) = &g.changes {
             for o in &c.overridden {
-                println!("        replaced: {}", o.text());
+                goatty_config::say!("        replaced: {}", o.text());
             }
         }
     }
@@ -803,9 +837,9 @@ pub fn name(launcher: &Launcher, number: u32, name: &[String]) -> Result<()> {
     let name = name.join(" ");
     history::set_name(dirs_of(launcher)?, number, Some(&name))?;
     if name.trim().is_empty() {
-        println!("Generation {number} has no name now.");
+        goatty_config::say!("Generation {number} has no name now.");
     } else {
-        println!("Generation {number} is \"{}\" now.", name.split_whitespace().collect::<Vec<_>>().join(" "));
+        goatty_config::say!("Generation {number} is \"{}\" now.", name.split_whitespace().collect::<Vec<_>>().join(" "));
     }
     Ok(())
 }
@@ -834,7 +868,7 @@ pub fn diff(host: &Effective<HostSettings>, launcher: &Launcher, generation: Opt
 pub fn rollback(launcher: &Launcher, host_file: &Path, to: Option<u32>) -> Result<()> {
     let dirs = dirs_of(launcher)?;
     let g = rollback_to(dirs, host_file, to)?;
-    println!("Generation {} is active again and {} has its settings. New sessions use it.", g.number, tilde(host_file));
+    goatty_config::say!("Generation {} is active again and {} has its settings. New sessions use it.", g.number, tilde(host_file));
     Ok(())
 }
 
@@ -871,10 +905,10 @@ pub fn settings_path(svc: &crate::HostService) -> Result<()> {
 pub fn settings_show(svc: &crate::HostService, key: Option<&str>, all: bool) -> Result<()> {
     let host = svc.settings();
     for i in &host.file.issues {
-        eprintln!("\u{26a0} {i}");
+        eprintln!("{} {i}", cs::warn_mark());
     }
     if !host.env_overrides.is_empty() {
-        eprintln!("(overridden by {})", host.env_overrides.join(", "));
+        goatty_config::esay!("(overridden by {})", host.env_overrides.join(", "));
     }
     match key {
         Some(k) => {
@@ -895,11 +929,11 @@ pub fn settings_validate(svc: &crate::HostService, file: Option<&Path>) -> Resul
     };
     let loaded = store::parse::<HostSettings>(&read_or_empty(&path)?);
     if loaded.issues.is_empty() {
-        println!("{}: OK", path.display());
+        cs::println!("{}: {}", path.display(), cs::good("OK"));
         return Ok(());
     }
     for i in &loaded.issues {
-        eprintln!("\u{26a0} {}: {i}", path.display());
+        eprintln!("{} {}: {i}", cs::warn_mark(), path.display());
     }
     bail!("{} problem(s); goatty uses fallbacks for them", loaded.issues.len())
 }
@@ -928,9 +962,9 @@ fn apply_edit(
         let shared_before = doc.resolve(None, &trust, &before).value;
         let shared_after = edit(&store::to_json(&shared_before, &[]))?.value;
         let n = svc.publish(|doc, trust, hlc, device| shared::shared_entries_in(doc, trust, &shared_before, &shared_after, hlc, device))?;
-        println!("{key} = {value} (in the shared config; {n} change(s))");
+        goatty_config::say!("{key} = {value} (in the shared config; {n} change(s))");
         if !svc.shared_doc()?.2.contains(&me) {
-            println!(
+            goatty_config::say!(
                 "This host isn't trusted to change the shared config yet: it applies once a goatty computer you use trusts it (Settings → Sync)."
             );
         }
@@ -947,7 +981,7 @@ fn apply_edit(
     let kept = match shared_key.then(|| svc.capture(&before, &loaded.value)) {
         Some(Ok(n)) => n,
         Some(Err(e)) => {
-            eprintln!(
+            goatty_config::esay!(
                 "warning: saved here, but couldn't keep it as this host's override in the shared config ({e:#}); a later shared update may undo it"
             );
             0
@@ -955,11 +989,11 @@ fn apply_edit(
         None => 0,
     };
     match outcome.generation {
-        Some(g) => println!("{key} = {value} (generation {g}; new sessions use it)"),
+        Some(g) => goatty_config::say!("{key} = {value} (generation {g}; new sessions use it)"),
         None => println!("{key} = {value}"),
     }
     if kept > 0 {
-        println!("This host follows the shared config: kept as its own override. Use --shared to change it on every host.");
+        goatty_config::say!("This host follows the shared config: kept as its own override. Use --shared to change it on every host.");
     }
     Ok(())
 }
@@ -984,37 +1018,60 @@ pub fn sync_status(svc: &crate::HostService, json: bool) -> Result<()> {
     }
     let (doc, _, trust) = svc.shared_doc()?;
     let short = goatty_config::shared::short_id;
-    println!("host        {} ({})", st.name, short(&st.host));
-    println!(
-        "follows     {}",
+    goatty_config::say!("{} {} ({})", cs::label("host", 11), st.name, short(&st.host));
+    goatty_config::say!(
+        "{} {}",
+        cs::label("follows", 11),
         match st.member {
             Some(true) => "yes: this host uses the shared config, with its overrides",
             Some(false) => "no: this host keeps its own settings",
             None => "not decided yet (connect from goatty to choose)",
         }
     );
-    println!("entries     {} from {} device(s)", st.entries, st.have.len());
+    goatty_config::say!("{} {} from {} device(s)", cs::label("entries", 11), st.entries, st.have.len());
     let label = |d: &str| doc.name(d, &trust).map_or_else(|| short(d).to_owned(), |n| format!("{n} ({})", short(d)));
-    println!("trusted     {}", st.trusted.iter().map(|d| label(d)).collect::<Vec<_>>().join(", "));
+    goatty_config::say!("{} {}", cs::label("trusted", 11), st.trusted.iter().map(|d| label(d)).collect::<Vec<_>>().join(", "));
     for u in &st.untrusted {
-        println!("untrusted   {}: {} change(s) waiting until a trusted device vouches for it", label(&u.device), u.entries);
+        goatty_config::say!(
+            "{} {}: {} change(s) waiting until a trusted device vouches for it",
+            cs::label("untrusted", 11),
+            label(&u.device),
+            u.entries
+        );
     }
     if !st.local_changes.is_empty() {
         let paths: Vec<String> = st.local_changes.iter().map(|p| goatty_config::shared::display_path(p)).collect();
-        println!("local       changed here only: {} (share or keep them from goatty's Hosts settings)", paths.join(", "));
+        goatty_config::say!(
+            "{} changed here only: {} (share or keep them from goatty's Hosts settings)",
+            cs::label("local", 11),
+            paths.join(", ")
+        );
     }
     let overrides = doc.overrides(&st.host, &trust);
     if !overrides.is_empty() {
-        println!("overrides   {}", overrides.keys().map(|p| goatty_config::shared::display_path(p)).collect::<Vec<_>>().join(", "));
+        goatty_config::say!(
+            "{} {}",
+            cs::label("overrides", 11),
+            overrides.keys().map(|p| goatty_config::shared::display_path(p)).collect::<Vec<_>>().join(", ")
+        );
     }
     for r in &st.needs_review {
-        println!("review      {}: {}", r.id, r.reason);
+        goatty_config::say!("{} {}: {}", cs::label("review", 11), r.id, r.reason);
     }
     if st.conflicts > 0 {
-        println!("conflicts   {} unresolved setting conflict(s) (review under Settings → Sync)", st.conflicts);
+        goatty_config::say!(
+            "{} {} unresolved setting conflict(s) (review under Settings → Sync)",
+            cs::label("conflicts", 11),
+            st.conflicts
+        );
     }
     if let Some(a) = &st.last_apply {
-        println!("last apply  {} ({})", if a.ok { "ok" } else { "failed" }, a.lines.join("; "));
+        goatty_config::say!(
+            "{} {} ({})",
+            cs::label("last apply", 11),
+            if a.ok { cs::good("ok") } else { cs::error("failed") },
+            a.lines.join("; ")
+        );
     }
     Ok(())
 }
@@ -1022,8 +1079,8 @@ pub fn sync_status(svc: &crate::HostService, json: bool) -> Result<()> {
 /// `goattyd sync apply`: resolve and apply the shared config now.
 pub fn sync_apply(svc: &crate::HostService) -> Result<()> {
     match svc.apply_shared() {
-        None => println!("This host doesn't follow the shared config; nothing to apply."),
-        Some(a) if a.lines.is_empty() => println!("Up to date with the shared config."),
+        None => goatty_config::say!("This host doesn't follow the shared config; nothing to apply."),
+        Some(a) if a.lines.is_empty() => goatty_config::say!("Up to date with the shared config."),
         Some(a) => {
             for l in &a.lines {
                 println!("{l}");
@@ -1053,29 +1110,31 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
             bail!("a goatty line was edited by hand ({at}). Edit or remove it there, then try again");
         }
         let todo = if before.todo.is_empty() { before.files_text() } else { before.todo.join(" and ") };
-        println!("goatty adds these lines to the end of {todo}:\n");
+        goatty_config::say!("goatty adds these lines to the end of {todo}:\n");
         for l in &before.lines {
             println!("    {l}");
         }
         println!();
         if cfg!(windows) {
-            println!("Every new interactive PowerShell on this host then runs goatty's shell: VS Code, Windows Terminal,");
-            println!("other editors, SSH logins.");
-            println!("  - Your own additions go in %APPDATA%\\goatty\\profile.ps1.");
-            println!("  - Plain PowerShell for one shell: $env:GOATTY_SHELL_MANAGED='0'; pwsh. Undo: goattyd shell everywhere off.");
+            goatty_config::say!("Every new interactive PowerShell on this host then runs goatty's shell: VS Code, Windows Terminal,");
+            goatty_config::say!("other editors, SSH logins.");
+            goatty_config::say!("  - Your own additions go in %APPDATA%\\goatty\\profile.ps1.");
+            goatty_config::say!(
+                "  - Plain PowerShell for one shell: $env:GOATTY_SHELL_MANAGED='0'; pwsh. Undo: goattyd shell everywhere off."
+            );
         } else {
-            println!("Every new interactive zsh on this host then runs goatty's shell: IDE terminals, other terminals,");
-            println!("tmux, SSH logins. Scripts and `zsh -c` stay plain, and your login shell doesn't change.");
-            println!("  - Your ~/.zshrc stops running there, as in goatty's tabs. The PATH folders and variables it sets up");
-            println!("    still come along; put functions, aliases and key bindings in ~/.config/goatty/zshrc.");
-            println!("  - Plain zsh for one shell: GOATTY_SHELL_MANAGED=0 zsh. Undo: goattyd shell everywhere off.");
+            goatty_config::say!("Every new interactive zsh on this host then runs goatty's shell: IDE terminals, other terminals,");
+            goatty_config::say!("tmux, SSH logins. Scripts and `zsh -c` stay plain, and your login shell doesn't change.");
+            goatty_config::say!("  - Your ~/.zshrc stops running there, as in goatty's tabs. The PATH folders and variables it sets up");
+            goatty_config::say!("    still come along; put functions, aliases and key bindings in ~/.config/goatty/zshrc.");
+            goatty_config::say!("  - Plain zsh for one shell: GOATTY_SHELL_MANAGED=0 zsh. Undo: goattyd shell everywhere off.");
         }
         if !before.hints.is_empty() {
             println!();
             print_hints(&before.hints, "");
         }
         if !yes && !confirm("\nAdd them? [Y/n] ", "add them")? {
-            println!("Nothing changed.");
+            goatty_config::say!("Nothing changed.");
             return Ok(());
         }
     }
@@ -1087,17 +1146,17 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
         (State::Off, _) => "off: only goatty's own sessions run goatty's shell".into(),
         (State::Changed, _) => "changed: a goatty line was edited by hand".into(),
     };
-    println!("goatty's shell in every terminal");
-    println!("  state       {state}");
+    cs::println!("{}", cs::heading("goatty's shell in every terminal"));
+    goatty_config::say!("  {} {state}", cs::label("state", 11));
     println!("  {:<10}  {}", if s.files.len() == 1 { "file" } else { "files" }, s.files_text());
     for c in &s.changed {
-        println!("  changed     {c}");
+        goatty_config::say!("  {} {c}", cs::label("changed", 11));
     }
     for w in &s.warnings {
-        println!("  \u{26a0} warning   {w}");
+        goatty_config::say!("  {} {w}", cs::warn("⚠ warning  "));
     }
     if let Some(why) = s.unavailable.as_deref().filter(|_| s.state != State::On) {
-        println!("  unavailable {why}");
+        goatty_config::say!("  {} {why}", cs::label("unavailable", 11));
     }
     // `on` showed them before its question.
     if action == Action::Status || (action == Action::On && !asks) {
@@ -1105,12 +1164,12 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
     }
     if action != Action::Status && before.state != s.state {
         if let Some(b) = s.backup.as_ref().filter(|b| before.backup.as_ref() != Some(*b)) {
-            println!("  backup      {b}");
+            goatty_config::say!("  {} {b}", cs::label("backup", 11));
         }
         if s.state == State::Off {
-            println!("\nShells that are open keep goatty's shell until they exit.");
+            goatty_config::say!("\nShells that are open keep goatty's shell until they exit.");
         } else {
-            println!("\nNew shells use it; open ones don't change.");
+            goatty_config::say!("\nNew shells use it; open ones don't change.");
         }
     }
     Ok(())
@@ -1120,12 +1179,12 @@ pub fn everywhere(svc: &crate::HostService, action: crate::everywhere::Action, y
 /// lines to copy (goatty never runs them) and the note, each line after `indent`.
 fn print_hints(hints: &[crate::everywhere::Hint], indent: &str) {
     for h in hints {
-        println!("{indent}\u{26a0} {}", h.message);
+        println!("{indent}{} {}", cs::warn_mark(), cs::rich(&h.message));
         for c in &h.code {
-            println!("{indent}      {c}");
+            println!("{indent}      {}", cs::literal(c));
         }
         if let Some(n) = &h.note {
-            println!("{indent}  {n}");
+            println!("{indent}  {}", cs::dim(n));
         }
     }
 }

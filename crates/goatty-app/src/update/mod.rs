@@ -436,20 +436,20 @@ pub fn restart(cx: &mut App) {
 pub fn cli(check_only: bool, yes: bool) -> anyhow::Result<()> {
     let install = install::detected().clone();
     let current = release::current();
-    println!("goatty {current} ({})", install.describe());
+    goatty_config::say!("goatty {current} ({})", install.describe());
     let channel = goatty_config::load_client().value.updates.channel;
     let release = Release::newest(&goatty_plugin::fetch::Curl { cache: install::work_dir()? }, channel)?;
     if !release.is_newer() {
-        println!("goatty is up to date: {} is the latest release.", release.version);
+        goatty_config::say!("goatty is up to date: {} is the latest release.", release.version);
         return Ok(());
     }
-    println!("goatty {} is out: {}", release.version, release.notes_url());
+    goatty_config::say!("goatty {} is out: {}", release.version, release.notes_url());
     if check_only {
         return Ok(());
     }
     match &install {
         Install::Dev => {
-            println!("This goatty is built from source: update it with git and cargo.");
+            goatty_config::say!("This goatty is built from source: update it with git and cargo.");
             return Ok(());
         }
         Install::Managed(m) => {
@@ -457,7 +457,7 @@ pub fn cli(check_only: bool, yes: bool) -> anyhow::Result<()> {
             return Ok(());
         }
         Install::Manual => {
-            println!("goatty didn't install this copy: download the new version from the release page.");
+            goatty_config::say!("goatty didn't install this copy: download the new version from the release page.");
             return Ok(());
         }
         _ => {}
@@ -470,16 +470,19 @@ pub fn cli(check_only: bool, yes: bool) -> anyhow::Result<()> {
     if install.ends_sessions()
         && !crate::commands::confirm("Installing stops goattyd, which ends the shells in your goatty sessions. Continue?", yes)?
     {
-        println!("Nothing installed.");
+        goatty_config::say!("Nothing installed.");
         return Ok(());
     }
     let asset = install::asset_for(&install, &release)?;
-    println!("Downloading {}…", asset.name);
+    goatty_config::say!("Downloading {}…", asset.name);
     match install::install(&install, &release, false, &mut |_| true)? {
         Installed::Ready => {
-            println!("Installed goatty {}. The next start of goatty runs it and restarts goattyd, keeping your sessions.", release.version)
+            goatty_config::say!(
+                "Installed goatty {}. The next start of goatty runs it and restarts goattyd, keeping your sessions.",
+                release.version
+            )
         }
-        Installed::AfterExit => println!("The installer starts once this command has exited."),
+        Installed::AfterExit => goatty_config::say!("The installer starts once this command has exited."),
     }
     Ok(())
 }

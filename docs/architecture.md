@@ -5,7 +5,7 @@ How the code is laid out and where new work goes. For the product's goals and de
 ## Crate graph
 
 ```
-                 goatty-config      (profile model: client/host JSON documents, store, themes, keys, profiles, the prompt model)
+                 goatty-config      (profile model: client/host JSON documents, store, themes, keys, profiles, the prompt model, the CLIs' colors)
                    ▲        ▲   ▲
                    │        │   │   goatty-plugin  (plugin format, permissions, signed registry index; bin goatty-plugin)
                    │        │   │      ▲
