@@ -512,7 +512,7 @@ fn tab_works_for_plugins_that_copy_the_completion_widget() {
          fi\n\
          copied-tab() { zle .copied-complete }\n\
          zle -N copied-tab\n\
-         goatty-tab-probe() { }\n",
+         goatty-tab-probe() { print -r -- probe-ran-$1 }\n",
     )
     .unwrap();
     let launch = sb.launch_with(no_highlighting(), None);
@@ -522,13 +522,13 @@ fn tab_works_for_plugins_that_copy_the_completion_widget() {
     sh.run("print -r -- deferred=${+functions[_goatty_finish_compinit]}; _goatty_finish_compinit; bindkey '^I' copied-tab");
     assert!(sh.text().contains("deferred=1"), "cold start defers compinit: {}", sh.text());
     sh.wait_for_idle();
-    for _ in 0..2 {
+    // Tab completes the function's name; running it shows that it did (the
+    // echoed line itself can have color codes in the middle).
+    for n in 1..=2 {
         let start = sh.out.len();
-        sh.input.write(b"goatty-tab-pr\t").unwrap();
-        sh.wait_for_from(start, b"goatty-tab-probe");
-        sh.input.write(b"\x15").unwrap();
+        sh.run(&format!("goatty-tab-pr\t{n}"));
+        sh.wait_for_from(start, format!("probe-ran-{n}").as_bytes());
     }
-    sh.run("print -r -- done");
     assert!(!sh.text().contains("No such shell function"), "{}", sh.text());
     let _ = sh.input.write(b"exit\r");
 }
