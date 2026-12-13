@@ -1710,6 +1710,9 @@ impl SettingsWindow {
                     }
                     page = page.child(s.children(installed.into_iter().map(|i| self.plugin_row(ui, i, cx))));
                 }
+                if query.is_empty() {
+                    page = page.child(kit::focus_target(ui, super::agent_skill::LABEL, self.agent_skill_card(ui, cx)));
+                }
                 if !builtin.is_empty() {
                     page = page.child(kit::focus_target(
                         ui,
