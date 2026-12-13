@@ -2266,7 +2266,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-app"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-client"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "flume",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-config"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-daemon"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-net"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-plugin"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-proto"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "postcard",
@@ -2416,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-shell"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -2440,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-term"
-version = "0.4.5-rc.2"
+version = "0.4.5-rc.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
