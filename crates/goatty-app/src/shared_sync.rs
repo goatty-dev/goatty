@@ -314,6 +314,16 @@ impl Shared {
         out
     }
 
+    /// The WSL distribution `distro` of this computer, if an exchange met it.
+    pub fn wsl_id(&self, distro: &str) -> Option<String> {
+        self.hosts.iter().find(|(_, k)| k.link.as_ref().and_then(HostLink::wsl_distro) == Some(distro)).map(|(id, _)| id.clone())
+    }
+
+    /// Whether `id` is a WSL distribution of this computer.
+    pub fn is_wsl(&self, id: &str) -> bool {
+        self.hosts.get(id).and_then(|k| k.link.as_ref()).is_some_and(HostLink::is_wsl)
+    }
+
     /// The host behind `link`, if an exchange met it.
     pub fn id_of(&self, link: &HostLink) -> Option<String> {
         if link.is_local() {

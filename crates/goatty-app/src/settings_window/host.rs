@@ -114,7 +114,18 @@ impl HostLink {
 
     /// A WSL distribution of this computer.
     pub fn is_wsl(&self) -> bool {
-        matches!(self, HostLink::Daemon(c) if matches!(c.endpoint(), goatty_client::Endpoint::Wsl(_)))
+        self.wsl_distro().is_some()
+    }
+
+    /// The WSL distribution this reaches, by name.
+    pub fn wsl_distro(&self) -> Option<&str> {
+        match self {
+            HostLink::Daemon(c) => match c.endpoint() {
+                goatty_client::Endpoint::Wsl(t) => Some(t.host.as_str()),
+                _ => None,
+            },
+            HostLink::Local(_) => None,
+        }
     }
 
     pub fn get(&self) -> Result<Snapshot> {
