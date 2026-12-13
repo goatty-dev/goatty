@@ -311,6 +311,28 @@ fn completions_of_goatty_and_its_tools_load() {
     assert!(stdout(&out).contains("goattyd=_goattyd demo=_demo"), "{}", stdout(&out));
 }
 
+/// On a cold start compinit builds its dump in the background, so `compdef`
+/// doesn't exist yet while plugins and the user's additions load. Their
+/// calls (docker's and tailscale's generated completions make one) are
+/// queued and replayed once completion loads, not "command not found".
+#[test]
+fn compdef_before_background_compinit_is_replayed() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    std::fs::create_dir_all(sb.dirs.user_zshrc().parent().unwrap()).unwrap();
+    std::fs::write(
+        sb.dirs.user_zshrc(),
+        "print -r -- \"deferred=${+functions[_goatty_finish_compinit]}\"\n_demo() { }\ncompdef _demo demo\n",
+    )
+    .unwrap();
+    let launch = sb.launch_with(no_highlighting(), None);
+    let probe = "(( ${+functions[_goatty_finish_compinit]} )) && _goatty_finish_compinit; print -r -- \"demo=${_comps[demo]-none}\"";
+    let out = pty_session(&sb, &launch, &[probe]);
+    assert!(out.contains("deferred=1"), "cold start defers compinit: {out:?}");
+    assert!(!out.contains("command not found"), "{out:?}");
+    assert!(out.contains("demo=_demo"), "{out:?}");
+}
+
 #[test]
 fn zdotdir_set_by_user_zshenv_and_user_rc() {
     let Some(zsh) = zsh() else { return };
