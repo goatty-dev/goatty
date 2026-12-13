@@ -92,8 +92,8 @@ use goatty_client::Connection;
 use goatty_config::{TabActivity, TabBarShow, TabSettings, TabStyle};
 use goatty_term::TermSize;
 use gpui::{
-    AppContext, Context, DragMoveEvent, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    ScrollHandle, Styled, Subscription, Task, Window, div, prelude::*, px, relative,
+    AppContext, Context, DragMoveEvent, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, Styled,
+    Subscription, Task, Window, div, prelude::*, px, relative,
 };
 
 use std::rc::Rc;
@@ -108,12 +108,12 @@ use crate::paste_confirm::{PasteConfirm, PasteConfirmEvent};
 use crate::session::AttachMode;
 use crate::session::{Session, Spawner};
 use crate::settings::AppSettings;
+use crate::tab_rename::{TabRename, TabRenameChoice, TabRenameEvent};
 use crate::terminal::{Activity, PasteRequest, TerminalEvent, TerminalView};
 use crate::toast::recent::{RecentEvent, RecentNotifications};
 use crate::toast::{self, Toast, ToastLayer};
 use crate::ui::style::Ui;
 use crate::ui::style::radius;
-use crate::ui::text_input::{TextInput, TextInputEvent};
 use gestures::{Sidebar, WheelSwitch};
 use layout::{Axis, Direction, Node, PaneId, Rect};
 use saved::{SavedTab, SavedWindow, Startup};
@@ -328,13 +328,6 @@ enum CloseTarget {
     Tabs(Vec<u64>),
 }
 
-/// A tab being renamed in place.
-struct Rename {
-    tab: u64,
-    input: Entity<TextInput>,
-    _subscriptions: [Subscription; 2],
-}
-
 /// Dragging a divider (a GPUI drag; see `on_drag_move`).
 #[derive(Debug, Clone)]
 struct DividerDrag {
@@ -367,7 +360,7 @@ pub struct Workspace {
     /// the next render do it again (the window was activated).
     size_claimed: Option<u64>,
     next_id: u64,
-    rename: Option<Rename>,
+    rename: Option<(Entity<TabRename>, u64, Subscription)>,
     palette: Option<(Entity<CommandPalette>, Subscription)>,
     /// The snippet picker (Ctrl+Shift+S).
     snippets: Option<(Entity<crate::snippets::picker::SnippetPicker>, Subscription)>,
@@ -695,7 +688,7 @@ impl Workspace {
         self.recent = None;
         self.switcher = None;
         self.close_menu(window, cx);
-        self.finish_rename(true, window, cx);
+        self.rename = None;
         if let Some(link) = self.active_host_link() {
             crate::settings_window::set_host_link(cx, Some(link));
         }
@@ -897,15 +890,21 @@ impl Workspace {
         self.tabs.iter().position(|t| t.id == id)
     }
 
+    /// What a tab is called automatically: its connecting host, else what its
+    /// focused pane shows.
+    fn tab_auto_label(&self, tab: &Tab, cx: &gpui::App) -> String {
+        if let Some((view, _)) = &tab.connecting {
+            return view.read(cx).host_label().to_string();
+        }
+        tab.focused_view().map(|v| pane_label(v.read(cx))).unwrap_or_else(|| "goatty".into())
+    }
+
     /// What a tab is called: its name, else what its focused pane shows.
     fn tab_label(&self, tab: &Tab, cx: &gpui::App) -> String {
         if let Some(name) = &tab.name {
             return name.clone();
         }
-        if let Some((view, _)) = &tab.connecting {
-            return view.read(cx).host_label().to_string();
-        }
-        tab.focused_view().map(|v| pane_label(v.read(cx))).unwrap_or_else(|| "goatty".into())
+        self.tab_auto_label(tab, cx)
     }
 
     // ---- focus and titles ---------------------------------------------------
@@ -975,7 +974,7 @@ impl Workspace {
         if index >= self.tabs.len() {
             return;
         }
-        self.finish_rename(true, window, cx);
+        self.rename = None;
         // Each host's tabs stay together (a tab may just have joined a host).
         let id = self.tabs[index].id;
         self.active = index;
@@ -2017,7 +2016,7 @@ impl Workspace {
         for pane in &tab.panes {
             self.forget_notices(pane.id, cx);
         }
-        if self.rename.as_ref().is_some_and(|r| r.tab == tab.id) {
+        if self.rename.as_ref().is_some_and(|(_, t, _)| *t == tab.id) {
             self.rename = None;
         }
         if self.floating_drag.as_ref().is_some_and(|d| d.tab == tab.id) {
@@ -2657,46 +2656,38 @@ impl Workspace {
 
     fn start_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
-        // A double-click inside the field selects a word; it doesn't start over.
-        if self.rename.as_ref().is_some_and(|r| r.tab == tab.id) {
-            return;
-        }
-        let (tab_id, label) = (tab.id, self.tab_label(tab, cx));
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new("Tab name (empty: automatic)", label, cx);
-            input.select_all_text(cx);
-            input
-        });
-        let submitted = cx.subscribe_in(&input, window, |this, _, ev: &TextInputEvent, window, cx| {
-            if let TextInputEvent::Submitted(_) = ev {
-                this.finish_rename(true, window, cx);
+        let tab_id = tab.id;
+        let custom_name = tab.name.clone();
+        let auto_name = self.tab_auto_label(tab, cx);
+        self.close_palette(window, cx);
+        self.close_recent(window, cx);
+        let dialog = cx.new(|cx| TabRename::new(custom_name, auto_name, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &TabRenameEvent, window, cx| {
+            let Some((dialog, tab_id, _)) = this.rename.take() else { return };
+            this.dialog_leaves(dialog.into(), "tab-rename-overlay", cx);
+            match ev {
+                TabRenameEvent::Done(TabRenameChoice::Cancel) => {}
+                TabRenameEvent::Done(TabRenameChoice::UseAutomatic) => {
+                    if let Some(i) = this.tab_index(tab_id) {
+                        this.tabs[i].name = None;
+                        this.update_window_title(window, cx);
+                        this.save_layout(cx);
+                    }
+                }
+                TabRenameEvent::Done(TabRenameChoice::Rename(name)) => {
+                    if let Some(i) = this.tab_index(tab_id) {
+                        let text = name.trim().to_string();
+                        this.tabs[i].name = (!text.is_empty()).then_some(text);
+                        this.update_window_title(window, cx);
+                        this.save_layout(cx);
+                    }
+                }
             }
+            this.focus_active(window, cx);
+            cx.notify();
         });
-        let focus = input.focus_handle(cx);
-        // Clicking elsewhere keeps what was typed.
-        let blurred = cx.on_blur(&focus, window, |this, window, cx| this.finish_rename(true, window, cx));
-        focus.focus(window, cx);
-        self.rename = Some(Rename { tab: tab_id, input, _subscriptions: [submitted, blurred] });
+        self.rename = Some((dialog, tab_id, sub));
         cx.notify();
-    }
-
-    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(rename) = self.rename.take() else { return };
-        if keep && let Some(i) = self.tab_index(rename.tab) {
-            let text = rename.input.read(cx).text().trim().to_string();
-            self.tabs[i].name = (!text.is_empty()).then_some(text);
-        }
-        self.focus_active(window, cx);
-        self.update_window_title(window, cx);
-        self.save_layout(cx);
-        cx.notify();
-    }
-
-    fn on_rename_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if ev.keystroke.key == "escape" {
-            self.finish_rename(false, window, cx);
-            cx.stop_propagation();
-        }
     }
 
     // ---- actions: tabs --------------------------------------------------------
@@ -4798,8 +4789,7 @@ impl Render for Workspace {
         let ui = Ui::get(cx);
         let tabs = &cx.global::<AppSettings>().client.tabs;
         // The workspace chip lives in the tab bar: it shows with two workspaces.
-        // Renaming a tab also needs the bar visible so its inline field is shown.
-        let show_bar = tabs.show == TabBarShow::Always || self.tabs.len() > 1 || self.shows_workspaces() || self.rename.is_some();
+        let show_bar = tabs.show == TabBarShow::Always || self.tabs.len() > 1 || self.shows_workspaces();
         let vertical = show_bar && tabs.style == TabStyle::Vertical;
         let custom = self.has_custom_title_bar(window);
         // Vertical tabs run to the top, their window buttons floating (#445);
@@ -4954,6 +4944,9 @@ impl Render for Workspace {
             })
             .when_some(self.recent.as_ref(), |d, (view, _)| {
                 d.child(div().absolute().top(px(48.)).left(px(panes_left)).right_0().px_4().flex().justify_center().child(view.clone()))
+            })
+            .when_some(self.rename.as_ref(), |d, (dialog, _, _)| {
+                d.child(crate::ui::dialog::overlay(ui, "tab-rename-overlay", dialog.clone()))
             })
             .when_some(self.paste.as_ref(), |d, (dialog, _, _)| {
                 d.child(crate::ui::dialog::overlay(ui, "paste-confirm-overlay", dialog.clone()))

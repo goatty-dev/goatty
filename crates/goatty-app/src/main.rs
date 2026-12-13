@@ -38,6 +38,7 @@ mod smoke;
 mod snippets;
 #[cfg(windows)]
 mod start_menu;
+mod tab_rename;
 mod tailnet;
 mod terminal;
 mod toast;

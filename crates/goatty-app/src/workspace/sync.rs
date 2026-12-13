@@ -916,7 +916,7 @@ impl Workspace {
     /// Clean up after tabs were replaced: overlays about tabs or panes that
     /// are gone, and the active tab (kept by id).
     fn after_tabs_replaced(&mut self, active_id: Option<u64>, pos: usize, n: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.rename.as_ref().is_some_and(|r| self.tab_index(r.tab).is_none()) {
+        if self.rename.as_ref().is_some_and(|(_, t, _)| self.tab_index(*t).is_none()) {
             self.rename = None;
         }
         if self.paste.as_ref().is_some_and(|(_, pane, _)| self.find_pane(*pane).is_none()) {

@@ -72,7 +72,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.finish_rename(true, window, cx);
+        self.rename = None;
         let menu = cx.new(|cx| ContextMenu::new(entries, at, keyboard, window, cx));
         let sub = cx.subscribe_in(&menu, window, |this, _, ev: &MenuEvent, window, cx| match ev {
             MenuEvent::Run(handler) => {

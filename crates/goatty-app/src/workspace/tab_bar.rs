@@ -812,7 +812,6 @@ impl Workspace {
             icon: self.process_glyph(t.process.as_deref(), c, cx),
             agent: t.agent.clone().filter(|_| icons),
         };
-        let renaming = self.rename.as_ref().is_some_and(|r| r.tab == id);
         div()
             .id(gpui::ElementId::NamedInteger("tab".into(), id))
             .group(SharedString::from(format!("tab-{id}")))
@@ -825,7 +824,6 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    // The active tab: leave focus alone (it may be in the rename field).
                     if this.active != index {
                         this.activate(index, window, cx);
                     }
@@ -847,8 +845,7 @@ impl Workspace {
             .on_scroll(cx.listener(Self::on_tabs_scroll))
             // Where it's drawn, for a tab dropped in from another window.
             .child(record_tab(self.tab_rects.clone(), id, axis))
-            // Dragging in the rename field selects text instead.
-            .when(!renaming, |d| d.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone())))
+            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedTab>, window, cx| {
                 // Every tab hears every move: only the one under the pointer
                 // acts, and only on bounds from after the last move.
@@ -872,14 +869,9 @@ impl Workspace {
             }))
     }
 
-    /// The tab's title, or the rename field while renaming it.
-    pub(super) fn tab_title(&self, t: &TabView, cx: &mut Context<'_, Self>) -> AnyElement {
-        match self.rename.as_ref().filter(|r| r.tab == t.id) {
-            Some(r) => {
-                div().flex_1().min_w(px(80.)).on_key_down(cx.listener(Self::on_rename_key)).child(r.input.clone()).into_any_element()
-            }
-            None => div().flex_1().min_w_0().truncate().child(t.label.clone()).into_any_element(),
-        }
+    /// The tab's title.
+    pub(super) fn tab_title(&self, t: &TabView) -> AnyElement {
+        div().flex_1().min_w_0().truncate().child(t.label.clone()).into_any_element()
     }
 
     /// The close button, `size` px: always on the active tab, on hover on
@@ -917,7 +909,7 @@ impl Workspace {
         // Narrow background tabs leave the room to the title (middle-click
         // or the menu still close them).
         let close = (t.active || width >= NARROW_TAB).then(|| self.close_button(&t, 18.0, c, cx));
-        let title = self.tab_title(&t, cx);
+        let title = self.tab_title(&t);
         let marker = self.tab_marker(&t, 13.0, c);
         let waiting = !t.active && is_waiting(&t);
         let panes = (t.panes > 1).then(|| pane_count(t.panes, c));
@@ -989,7 +981,7 @@ impl Workspace {
         let fg = if t.active { c.ui.text } else { c.ui.muted };
         let icon = self.agent_logo(&t, 12.0, fg, cx).or_else(|| self.process_icon(t.process.as_deref(), 12.0, None, c, cx));
         let icon = icon.map(|i| quiet_icon(i, t.active, hover_group.clone()));
-        let title = self.tab_title(&t, cx);
+        let title = self.tab_title(&t);
         let marker = self.tab_marker(&t, 11.0, c);
         let waiting = !t.active && is_waiting(&t);
         let number = SharedString::from(format!("{}", t.index + 1));

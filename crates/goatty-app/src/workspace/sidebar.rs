@@ -93,14 +93,9 @@ impl Workspace {
         self.open_new_tab_menu(ev.position, window, cx);
     }
 
-    /// The sidebar's size: while its edge is dragged, the dragged one;
-    /// temporarily unfolded while renaming a tab so the inline field is visible.
+    /// The sidebar's size: while its edge is dragged, the dragged one.
     fn sidebar(&self, cx: &gpui::App) -> Sidebar {
-        let mut s = self.sidebar_drag.map_or_else(|| saved_sidebar(cx), |(_, now)| now);
-        if self.rename.is_some() {
-            s.folded = false;
-        }
-        s
+        self.sidebar_drag.map_or_else(|| saved_sidebar(cx), |(_, now)| now)
     }
 
     /// How wide the sidebar is drawn in this window.
@@ -314,7 +309,7 @@ impl Workspace {
         let hover_group = SharedString::from(format!("tab-{}", t.id));
         let icon = self.tab_icon(&t, 15.0, c, cx, || Icon::Terminal.svg().size(px(15.)).text_color(c.ui.muted).into_any_element());
         let icon = quiet_icon(icon, t.active, hover_group);
-        let title = self.tab_title(&t, cx);
+        let title = self.tab_title(&t);
         // While an agent works or waits, what it does says more than where.
         let doing = t.status.as_ref().filter(|s| matches!(s.state, StatusState::Working | StatusState::Blocked)).map(|s| {
             let words = s.details(60).map(|d| format!("{} · {d}", s.summary())).unwrap_or_else(|| s.summary());
