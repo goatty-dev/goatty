@@ -24,14 +24,19 @@ _goatty_fzf_unexport() {
   fi
 }
 
-# _goatty_fzf_helper NAME: record in goatty-status whether an optional
-# helper is there (REPLY: its command, or empty).
+# _goatty_fzf_helper MIN NAME [OTHER_NAME...]: record in goatty-status
+# whether an optional helper is there at version MIN or newer, for the
+# options goatty passes it (REPLY: its command, or empty). An older copy
+# counts as missing.
 _goatty_fzf_helper() {
-  REPLY=
-  local c
+  local min=$1 c found=
+  builtin shift
   for c in "$@"; do
-    (( $+commands[$c] )) && { REPLY=$c; break }
+    (( $+commands[$c] )) || continue
+    _goatty_version $c
+    [[ -n $REPLY ]] && _goatty_version_ge $REPLY $min && { found=$c; break }
   done
+  REPLY=$found
   if [[ -n $REPLY ]]; then
     _goatty_state[helper:$1]="ok"$'\t'"$commands[$REPLY]"
   else
@@ -49,7 +54,7 @@ _goatty_fzf_helper() {
   # else fzf walks the directory itself with the same rules.
   local fd
   local -a ctrl_t_opts alt_c_opts
-  _goatty_fzf_helper fd fdfind
+  _goatty_fzf_helper 8.3.0 fd fdfind  # --strip-cwd-prefix
   fd=$REPLY
   if [[ -n $fd ]]; then
     local base="$fd --strip-cwd-prefix${hidden:+ $hidden} --follow --exclude .git"
@@ -65,9 +70,9 @@ _goatty_fzf_helper() {
   # Previews: the file under the cursor (bat) and directory contents (eza),
   # in the terminal's colors. Each needs its tool.
   if [[ $goatty_settings[previews] == true ]]; then
-    _goatty_fzf_helper bat batcat
+    _goatty_fzf_helper 0.18.0 bat batcat  # --theme=ansi
     [[ -n $REPLY ]] && ctrl_t_opts+=("--preview=$REPLY --color=always --style=numbers --line-range=:200 --theme=\${BAT_THEME:-ansi} -- {}")
-    _goatty_fzf_helper eza
+    _goatty_fzf_helper 0.15.0 eza  # --icons=always
     [[ -n $REPLY ]] && alt_c_opts+=("--preview=eza -1 --icons=always --color=always --group-directories-first -- {}")
   fi
   (( ${+FZF_CTRL_T_OPTS} || ! $#ctrl_t_opts )) || typeset -g FZF_CTRL_T_OPTS=${(j: :)${(qq)ctrl_t_opts}}

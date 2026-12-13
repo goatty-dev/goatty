@@ -1022,7 +1022,10 @@ impl Welcome {
             (ToolLocation::Missing, None) => {
                 let on = self.chosen.contains(&t.id);
                 let id = t.id.clone();
-                let extra = if t.default_install { "" } else { " · optional" };
+                let mut extra = if t.default_install { String::new() } else { " · optional".into() };
+                if let Some(why) = &t.too_old {
+                    extra = format!("{extra} · {why}");
+                }
                 r.desc(format!("{} · {}{extra}", t.summary, setup::size(t.download))).disabled(busy).control(toggle(
                     SharedString::from(format!("welcome-tool-{}", t.id)),
                     on,
@@ -1879,6 +1882,7 @@ mod tests {
             download: 5_000_000,
             version: "1.27.0".into(),
             unavailable: unavailable.map(Into::into),
+            too_old: None,
         }
     }
 

@@ -65,6 +65,11 @@ id = "eza"                      # tools/<id>/
 version = "0.23.5"              # the tool's version
 bin = ["eza"]                   # relative to the asset root; linked as bin/<name>
 prefer_system = true            # default: use a copy already on PATH instead of downloading
+# min_system_version = "0.15.0"  # optional: the oldest copy on PATH that works with the plugin,
+#                                 as `eza --version` prints it. An older one (or one that prints no
+#                                 version) counts as missing: goatty installs its own copy, the shell
+#                                 puts that first on PATH, and the status says why. Only with `bin`.
+#                                 Goattyds older than this field refuse the manifest.
 completions = ["eza", "--completions", "zsh"]   # optional: prints the completions; the first
 #                                 word is one of `bin`. Runs once after goatty installs its copy
 #                                 (zsh: `_eza` on fpath; PowerShell: dot-sourced at startup; system

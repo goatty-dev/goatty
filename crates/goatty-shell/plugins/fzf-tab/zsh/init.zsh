@@ -21,8 +21,9 @@ if [[ $goatty_settings[previews] == true ]]; then
     # Directories with eza, files with bat (batcat on Debian and Ubuntu), in
     # the terminal's colors. Each needs its tool; without both, paths get
     # no preview.
+    # Versions: eza 0.15 has --icons=always, bat 0.18 the ansi theme.
     local c dir file
-    if (( $+commands[eza] )); then
+    if (( $+commands[eza] )) && _goatty_version eza && [[ -n $REPLY ]] && _goatty_version_ge $REPLY 0.15.0; then
       dir='eza -1 --icons=always --color=always --group-directories-first -- $realpath'
       _goatty_state[helper:eza]="ok"$'\t'"$commands[eza]"
     else
@@ -30,6 +31,8 @@ if [[ $goatty_settings[previews] == true ]]; then
     fi
     for c in bat batcat; do
       (( $+commands[$c] )) || continue
+      _goatty_version $c
+      [[ -n $REPLY ]] && _goatty_version_ge $REPLY 0.18.0 || continue
       file="$c --color=always --style=numbers --line-range=:200 --theme=\${BAT_THEME:-ansi} -- \$realpath 2>/dev/null"
       _goatty_state[helper:bat]="ok"$'\t'"$commands[$c]"
       break

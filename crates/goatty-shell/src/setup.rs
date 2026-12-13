@@ -217,6 +217,10 @@ pub struct Tool {
     /// goatty can't install it here (no build for this system); install it
     /// with the package manager instead.
     pub unavailable: Option<String>,
+    /// The system has a copy goatty doesn't use because it's too old for
+    /// the plugin (`min_system_version`): why, for the status and setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub too_old: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,16 +559,17 @@ impl Feature {
 }
 
 /// Whether `detail` (reported by `goatty-status`) points inside goatty's
-/// managed `bin/` or `plugins/` directories.
+/// managed `bin/`, `plugins/` or `tools/` directories (`tools/`: the shell
+/// put goatty's copy first on PATH because the system's is too old).
 pub fn is_managed_detail(dirs: &Dirs, detail: &str) -> bool {
+    let dirs = [dirs.bin_dir(), dirs.plugins_dir(), dirs.tools_dir()];
     if cfg!(windows) {
-        let lower = detail.replace('/', "\\").to_ascii_lowercase();
-        let bin = dirs.bin_dir().to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-        let plugins = dirs.plugins_dir().to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-        lower.starts_with(&bin) || lower.starts_with(&plugins)
+        let norm = |s: &str| s.replace('/', "\\").to_ascii_lowercase();
+        let lower = norm(detail);
+        dirs.iter().any(|d| lower.starts_with(&norm(&d.to_string_lossy())))
     } else {
         let path = Path::new(detail);
-        path.starts_with(dirs.bin_dir()) || path.starts_with(dirs.plugins_dir())
+        dirs.iter().any(|d| path.starts_with(d))
     }
 }
 
@@ -622,8 +627,10 @@ fn tool(b: &'static Builtin, plugins: &Plugins<'_>, host: &Effective<HostSetting
         download: 0,
         version: pkgs.first().map(|p| p.version.clone()).unwrap_or_default(),
         unavailable: None,
+        too_old: None,
     };
     let path = std::env::var("PATH").ok();
+    t.too_old = pkgs.iter().find_map(|p| packages::too_old(plugins.dirs, p, path.as_deref())).map(|o| o.to_string());
     let found: Vec<_> = pkgs.iter().map(|p| packages::locate(plugins.dirs, p, path.as_deref())).collect();
     let mut location = match found.first() {
         _ if found.contains(&packages::Location::Missing) => ToolLocation::Missing,
@@ -847,6 +854,7 @@ mod tests {
             download: 1,
             version: "1".into(),
             unavailable: unavailable.map(Into::into),
+            too_old: None,
         };
         let mut s = Status {
             managed: true,
@@ -879,6 +887,7 @@ mod tests {
             download: 1,
             version: "1.27.0".into(),
             unavailable: unavailable.map(Into::into),
+            too_old: None,
         };
         let mut s = Status {
             managed: true,

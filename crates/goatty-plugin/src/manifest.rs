@@ -187,6 +187,12 @@ pub struct Package {
     /// Use a copy that's already on `PATH` instead of downloading one.
     #[serde(default = "yes")]
     pub prefer_system: bool,
+    /// The oldest copy already on the system that works with the plugin,
+    /// as `<program> --version` prints it (`"0.48.0"`). An older one counts
+    /// as missing: goatty installs its own copy and the shell uses that
+    /// instead. Only for packages with programs (`bin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_system_version: Option<String>,
     /// A command that prints the tool's completions ([`Completions`]), like
     /// `["starship", "completions", "zsh"]`, or one per shell. goatty runs
     /// it after installing its own copy and keeps the output (zsh: `_<name>`
@@ -1200,6 +1206,19 @@ fn validate(m: &Manifest, files: Option<&BTreeSet<String>>, has_powershell_secti
         if !p.system_paths.is_empty() && p.source.as_deref().and_then(script_shell) != Some("zsh") {
             err(format!("{at}.system_paths"), "only for a package with a .zsh `source` script (programs are found on PATH)".into());
         }
+        if let Some(min) = &p.min_system_version {
+            if p.bin.is_empty() {
+                err(
+                    format!("{at}.min_system_version"),
+                    "only for a package with programs (`bin`): goatty asks them for `--version`".into(),
+                );
+            } else if !p.prefer_system {
+                err(format!("{at}.min_system_version"), "only matters with `prefer_system`".into());
+            }
+            if !min.contains('.') || crate::version::parse(min).is_none() {
+                err(format!("{at}.min_system_version"), format!("{min:?}: a version like \"0.48.0\""));
+            }
+        }
         for sp in &p.system_paths {
             if !is_system_path(sp) {
                 err(
@@ -1814,6 +1833,19 @@ binaries = "eza is a program: goatty downloads it from its GitHub releases."
         assert_eq!(p.len(), 2, "{p:?}");
         let files: BTreeSet<String> = ["plugin.toml", "zsh/init.zsh", "zsh/completions/_eza"].map(String::from).into();
         assert!(parse(&text, Some(&files)).is_ok());
+    }
+
+    #[test]
+    fn min_system_version_is_a_dotted_version_for_programs() {
+        let with = |v: &str| EXAMPLE.replace("bin = [\"eza\"]", &format!("bin = [\"eza\"]\nmin_system_version = \"{v}\""));
+        let m = parse(&with("0.15.0"), None).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.packages[0].min_system_version.as_deref(), Some("0.15.0"));
+        for bad in ["15", "0.15.0-rc1", "v0.15", ""] {
+            let p = problems(&with(bad));
+            assert!(p.iter().any(|x| x.contains("min_system_version")), "{bad}: {p:?}");
+        }
+        let p = problems(&with("0.15.0").replace("bin = [\"eza\"]", "bin = [\"eza\"]\nprefer_system = false"));
+        assert!(p.iter().any(|x| x.contains("prefer_system")), "{p:?}");
     }
 
     #[test]

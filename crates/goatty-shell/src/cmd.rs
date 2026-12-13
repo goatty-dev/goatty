@@ -163,6 +163,9 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
                             t.version,
                             t.unavailable.as_deref().unwrap_or("not available")
                         ),
+                        Some(t) if t.too_old.is_some() => {
+                            format!("\u{2713} managed {} {v} ({}; goatty uses its own)", f.name, t.too_old.as_deref().unwrap_or_default())
+                        }
                         _ => format!("\u{2713} managed {} {v}", f.name),
                     },
                     FeatureState::Loaded { detail, .. } => format!("\u{2713} {detail}"),
@@ -178,6 +181,13 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
                         format!("- not installed (optional: {}; goattyd plugin install {})", setup::helper_use(&f.id), f.name)
                     }
                     FeatureState::Missing => match s.tool(&f.id) {
+                        Some(t) if t.too_old.is_some() => format!(
+                            "\u{2717} {}: goattyd shell install {} ({} {})",
+                            t.too_old.as_deref().unwrap_or_default(),
+                            t.id,
+                            t.name,
+                            t.version
+                        ),
                         Some(t) => format!("\u{2717} not installed: goattyd shell install {} ({} {})", t.id, t.name, t.version),
                         None => match f.id.strip_prefix("plugin:") {
                             Some(pid)
@@ -225,7 +235,10 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
                         format!("\u{26a0} managed {version} \u{2192} {} (outdated)", t.version)
                     }
                     ToolLocation::Managed { version } => format!("\u{2713} managed {version}"),
-                    ToolLocation::Missing => "\u{2717} not found".into(),
+                    ToolLocation::Missing => match &t.too_old {
+                        Some(why) => format!("\u{2717} {why}"),
+                        None => "\u{2717} not found".into(),
+                    },
                 };
                 println!("  {} {}", cs::name(format!("{:<20}", t.id)), cs::rich(&line));
             }
@@ -375,9 +388,16 @@ fn update_explicit_candidates(
                     goatty_config::say!("{} is already installed at {}; goatty uses that.", c.manifest.name, tilde(&sys))
                 }
                 Location::Managed { version, .. } => goatty_config::say!("{} {version} is already up to date.", c.manifest.name),
-                Location::Missing => {
-                    goatty_config::say!("{} isn't installed (`goattyd shell install {}` installs it).", c.manifest.name, c.manifest.id);
-                }
+                Location::Missing => match packages::too_old(dirs, p, path) {
+                    Some(old) => goatty_config::say!(
+                        "{} isn't usable: {old} (`goattyd shell install {}` installs goatty's).",
+                        c.manifest.name,
+                        c.manifest.id
+                    ),
+                    None => {
+                        goatty_config::say!("{} isn't installed (`goattyd shell install {}` installs it).", c.manifest.name, c.manifest.id)
+                    }
+                },
             }
         }
     }
@@ -1323,12 +1343,15 @@ mod tests {
         seed_outdated_plugin(&dirs, "fzf", "0.50.0", "", "fzf", true);
         let sysbin = tmp.path().join("sysbin");
         std::fs::create_dir_all(&sysbin).unwrap();
-        std::fs::write(sysbin.join("fzf"), "#!/bin/sh\n").unwrap();
+        // New enough for goatty (min_system_version): it answers --version.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            std::fs::write(sysbin.join("fzf"), "#!/bin/sh\necho 0.74.5\n").unwrap();
             std::fs::set_permissions(sysbin.join("fzf"), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        #[cfg(windows)]
+        std::fs::write(sysbin.join("fzf.cmd"), "@echo 0.74.5\r\n").unwrap();
         assert_eq!(outdated_managed_manifest(&fzf, &dirs, Some(sysbin.to_str().unwrap()), None), None);
     }
 

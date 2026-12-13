@@ -16,6 +16,9 @@ keywords = ["fuzzy", "finder", "files", "history", "search", "ctrl-r"]
 id = "fzf"
 version = "0.74.5"
 bin = ["fzf"]
+# `fzf --zsh` (the key bindings) and --walker are from 0.48; older distro
+# copies (Ubuntu 24.04 ships 0.44) give way to goatty's.
+min_system_version = "0.48.0"
 
 [[package.asset]]
 target = "x86_64-linux"

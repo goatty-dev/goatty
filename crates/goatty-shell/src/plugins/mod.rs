@@ -514,6 +514,9 @@ impl Plugins<'_> {
                     Location::System(found) => Some(found.display().to_string()),
                     _ => None,
                 };
+                if let Some(old) = packages::too_old(self.dirs, p, path.as_deref()) {
+                    warnings.push(format!("{}: {old}; goatty uses its own copy.", p.id));
+                }
                 let current = packages::managed(self.dirs, p).is_some_and(|(v, _)| v == p.version);
                 let a = p.asset_for(&target);
                 if a.is_none() && system.is_none() && !current {

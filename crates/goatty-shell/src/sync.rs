@@ -580,6 +580,7 @@ mod tests {
             download: 1,
             version: "1".into(),
             unavailable: None,
+            too_old: None,
         }
     }
 

@@ -446,6 +446,7 @@ mod tests {
             download: 0,
             version: String::new(),
             unavailable: None,
+            too_old: None,
         };
         let (a, b) = (tool("a"), tool("b"));
         let mut p = Progress::new([&a, &b]);
