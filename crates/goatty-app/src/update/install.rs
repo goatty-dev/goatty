@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use goatty_config::UpdateChannel;
 use goatty_plugin::fetch::{self, Fetch};
 
 use super::release::{Asset, Release, arch};
@@ -24,8 +25,10 @@ use super::release::{Asset, Release, arch};
 /// A package manager that owns goatty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Manager {
-    /// `goatty-bin` from the AUR.
+    /// `goatty-bin` from the AUR: full releases only.
     Aur,
+    /// `goatty-prerelease-bin` from the AUR: every release, pre-releases included.
+    AurPrerelease,
     /// The release's Arch package (`goatty`).
     Pacman,
     Deb,
@@ -34,14 +37,24 @@ pub enum Manager {
 }
 
 impl Manager {
-    /// How to update goatty with it.
-    pub fn how(self) -> &'static str {
-        match self {
-            Self::Aur => "Update it with your AUR helper, for example: paru -Syu goatty-bin",
-            Self::Pacman => "Install the new release's Arch package with: sudo pacman -U <file>",
-            Self::Deb => "Install the new release's .deb with: sudo apt install ./<file>",
-            Self::Rpm => "Install the new release's .rpm with: sudo dnf install ./<file>",
-            Self::Homebrew => "Update it with: brew upgrade --cask goatty",
+    /// How to update goatty with it on `channel`. The AUR has a package per
+    /// channel, so on the other one this says which package to switch to.
+    pub fn how(self, channel: UpdateChannel) -> &'static str {
+        match (self, channel) {
+            (Self::Aur, UpdateChannel::Stable) => "Update it with your AUR helper, for example: paru -Syu goatty-bin",
+            (Self::Aur, UpdateChannel::PreRelease) => {
+                "goatty-bin only gets full releases: for pre-releases, replace it with goatty-prerelease-bin, for example: paru -S goatty-prerelease-bin"
+            }
+            (Self::AurPrerelease, UpdateChannel::PreRelease) => {
+                "Update it with your AUR helper, for example: paru -Syu goatty-prerelease-bin"
+            }
+            (Self::AurPrerelease, UpdateChannel::Stable) => {
+                "goatty-prerelease-bin also installs pre-releases: for full releases only, replace it with goatty-bin, for example: paru -S goatty-bin"
+            }
+            (Self::Pacman, _) => "Install the new release's Arch package with: sudo pacman -U <file>",
+            (Self::Deb, _) => "Install the new release's .deb with: sudo apt install ./<file>",
+            (Self::Rpm, _) => "Install the new release's .rpm with: sudo dnf install ./<file>",
+            (Self::Homebrew, _) => "Update it with: brew upgrade --cask goatty",
         }
     }
 }
@@ -82,6 +95,7 @@ impl Install {
             Self::MacApp { bundle } => format!("{}", bundle.display()),
             Self::Msi => "the Windows installer".into(),
             Self::Managed(Manager::Aur) => "the AUR package goatty-bin".into(),
+            Self::Managed(Manager::AurPrerelease) => "the AUR package goatty-prerelease-bin".into(),
             Self::Managed(Manager::Pacman) => "the Arch package".into(),
             Self::Managed(Manager::Deb) => "the .deb package".into(),
             Self::Managed(Manager::Rpm) => "the .rpm package".into(),
@@ -190,6 +204,9 @@ fn package_owner(exe: &Path) -> Option<Manager> {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with("goatty-bin-") {
                 return Some(Manager::Aur);
+            }
+            if name.starts_with("goatty-prerelease-bin-") {
+                return Some(Manager::AurPrerelease);
             }
             if name.strip_prefix("goatty-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())) {
                 return Some(Manager::Pacman);

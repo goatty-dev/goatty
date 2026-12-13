@@ -14,13 +14,13 @@ It needs `git`, `cargo` and an authenticated `gh`. On Windows, `just` runs the s
 2. **remote-goattyd** builds static (musl) goattyds for x86_64 and aarch64 with cargo-zigbuild, and **remote-goattyd-macos** builds goattyds for Apple silicon and Intel Macs on macos-latest (macOS 11 or newer, signed ad hoc: a file copied over SSH has no quarantine flag, so Gatekeeper never checks it). goatty uploads these to remote hosts; the Linux and Windows packages carry both kinds.
 3. **linux** builds `goatty` and `goattyd` with the `dist` profile on ubuntu-22.04. The binaries then need glibc 2.35 or newer. The job runs `scripts/package.sh`, which makes the release archive and, with [nfpm](https://nfpm.goreleaser.com) (`packaging/nfpm.yaml`), the `.deb`, `.rpm` and Arch packages.
 4. **test-packages** installs each package in a clean Ubuntu 22.04, Ubuntu 24.04, Debian 12, Fedora and Arch container and runs the binaries. A wrong dependency name or a missing library fails the release here. Then the GUI must draw its first window under Xvfb with mesa's software Vulkan driver ([GUI smoke test](#gui-smoke-test)).
-   **test-aur** builds the AUR package (`packaging/aur/PKGBUILD`) with makepkg from this run's archive, then installs and runs it on a clean Arch, the GUI smoke test included. It tests pre-releases too (pacman doesn't allow `-` in `pkgver`, so `0.4.4-rc.1` is built as `0.4.4_rc.1`), although only stable releases go to the AUR.
+   **test-aur** builds both AUR packages, goatty-bin and goatty-prerelease-bin (`packaging/aur/PKGBUILD`), with makepkg from this run's archive, then installs and runs each on a clean Arch, the GUI smoke test included. It tests pre-releases too, although goatty-bin only publishes stable releases.
 5. **windows** builds `goatty.exe` and `goattyd.exe` with the `dist` profile on windows-latest, with the C runtime linked statically (a fresh Windows has no `vcruntime140.dll`; the job checks with `dumpbin`). `scripts/package-windows.ps1` makes the per-user MSI (WiX 5, `packaging/windows/goatty.wxs`), the portable `.zip` and `goattyd-x86_64-windows.exe` for remote Windows hosts. It also builds the same MSI as version 0.0.1 for the next step.
    **test-windows** runs `scripts/test-windows-install.ps1` on a clean runner: the `.zip` runs and its GUI draws its first window, the MSI upgrades the 0.0.1 install while its goattyd is running (no reboot, one installed product afterwards), puts goatty on `PATH`, in the Start Menu and on the desktop, the installed GUI draws its first window too, and uninstalling removes all of it; then `DESKTOPSHORTCUT=0` leaves out the desktop shortcut and an upgrade keeps it left out.
 6. **macos** builds `goatty` and `goattyd` with the `dist` profile on macos-latest for aarch64 and x86_64 (macOS 11 or newer) and runs `scripts/package-macos.sh --universal`: one universal `goatty.app` (both programs in `Contents/MacOS`, the static Linux goattyds and `goattyd-<arch>-macos` in `Contents/Resources/remote`), as `goatty-<version>-universal-macos.dmg` and `.zip`, plus `goattyd-<arch>-macos` on their own (the release assets; signed like the app, unlike remote-goattyd-macos's). With the [signing secrets](#macos-signing) it signs with the Developer ID and notarizes; without them it signs ad hoc and warns.
    **test-macos** copies the app out of the `.dmg` and the `.zip` on an Apple silicon and an Intel runner, checks the signature (and Gatekeeper's verdict when notarized), runs both programs and checks that the GUI draws its first window.
 7. **publish** creates the tag on the merge commit and the GitHub release. The release notes start with install commands, followed by the pull requests merged since the previous release. The assets are the Linux, Windows and macOS packages, the goattyds for remote hosts and `SHA256SUMS`.
-8. **aur** updates [goatty-bin](https://aur.archlinux.org/packages/goatty-bin) on the AUR for stable releases (not pre-releases). It needs the `AUR_SSH_PRIVATE_KEY` secret; without it, the job only prints a warning.
+8. **aur** updates [goatty-bin](https://aur.archlinux.org/packages/goatty-bin) on the AUR for stable releases, and [goatty-prerelease-bin](https://aur.archlinux.org/packages/goatty-prerelease-bin) for every release, pre-releases included. It needs the `AUR_SSH_PRIVATE_KEY` secret; without it, the job only prints a warning.
    **homebrew** does the same for the Homebrew cask in [goatty-dev/homebrew-tap](https://github.com/goatty-dev/homebrew-tap) (`brew install --cask goatty-dev/tap/goatty`). It needs the `HOMEBREW_TAP_TOKEN` secret.
 
 Pushing a `v*` tag by hand also publishes, but only if the tag matches the version in `Cargo.toml`. Tags created by the workflow's token don't start other workflows, so the merge never triggers a second run.
@@ -65,7 +65,7 @@ goatty updates itself (#438, `crates/goatty-app/src/update/`). A few minutes aft
 | the archive's `install.sh` (Linux) | the binary is `~/.local/bin/goatty` | downloads `goatty-<version>-<arch>-linux.tar.gz`, checks it and runs its `install.sh` |
 | `goatty.app` from the `.dmg`/`.zip` or `get-goatty.sh` | the binary is in `*.app/Contents/MacOS` and there's no Homebrew Caskroom entry | downloads the macOS `.zip`, unpacks it next to the bundle with `ditto` and swaps the bundle (the old one comes back if that fails) |
 | the MSI (Windows) | `goatty.exe` is in `%LOCALAPPDATA%\Programs\goatty` | asks first, then downloads the MSI and starts a hidden PowerShell helper that waits for goatty to quit, runs `msiexec /i … /passive /norestart`, writes the exit code for the next goatty to report and starts goatty again |
-| the AUR, the Arch/deb/rpm packages, the Homebrew cask | pacman's, dpkg's or rpm's database; the Caskroom | tells about the release and how to update with that package manager |
+| the AUR, the Arch/deb/rpm packages, the Homebrew cask | pacman's, dpkg's or rpm's database; the Caskroom | tells about the release and how to update with that package manager. The AUR has a package per channel, so on the pre-release channel goatty-bin is told to switch to goatty-prerelease-bin, and on the stable channel the other way round |
 | anything else (the portable `.zip`, a copied binary) | | tells about the release and links its page |
 | `cargo build` | a debug build, or `target/` next to a `Cargo.toml` | never looks |
 
@@ -75,9 +75,9 @@ On Windows the MSI stops goattyd, so installing ends the sessions, and it can't 
 
 The update depends on the asset names (`goatty-<version>-<target>.<ext>`) and on `SHA256SUMS` listing them, like the installers. Keep both when changing `release.yml`: a published goatty must be able to read every later release.
 
-## AUR: goatty-bin
+## AUR: goatty-bin and goatty-prerelease-bin
 
-goatty-bin installs the release archive into `/usr`. Its source of truth is `packaging/aur/PKGBUILD`. The aur job fills in `pkgver` and `sha256sums` (`scripts/aur-pkgbuild.sh`), writes `.SRCINFO`, and pushes both to `ssh://aur@aur.archlinux.org/goatty-bin.git`. Don't edit the AUR copy by hand: the next release overwrites it. To change dependencies or the install layout, change the file here and do a dry run, since test-aur builds it.
+Both packages install the release archive into `/usr`: goatty-bin follows stable releases, goatty-prerelease-bin every release, pre-releases included (for `updates.channel = pre_release`). Both provide and conflict with `goatty`, so installing one replaces the other. Their source of truth is `packaging/aur/PKGBUILD`. The aur job fills in `pkgname`, `pkgver` and `sha256sums` (`scripts/aur-pkgbuild.sh`, with `--prerelease` for goatty-prerelease-bin), writes `.SRCINFO`, and pushes both to `ssh://aur@aur.archlinux.org/<pkgname>.git`; the first push of a package creates it on the AUR. pacman doesn't allow `-` in `pkgver` and must sort a release candidate before its release, so `0.4.4-rc.1` becomes `0.4.4rc.1` (`vercmp 0.4.4rc.1 0.4.4` is -1; `0.4.4_rc.1` would sort after `0.4.4`). Don't edit the AUR copies by hand: the next release overwrites them. To change dependencies or the install layout, change the file here and do a dry run, since test-aur builds it.
 
 One-time setup, done by whoever maintains the package:
 
@@ -86,12 +86,12 @@ One-time setup, done by whoever maintains the package:
 3. Paste `~/.ssh/aur_goatty.pub` into *My Account → SSH Public Key* on the AUR.
 4. Store the private key as a repository secret: `gh secret set AUR_SSH_PRIVATE_KEY -R goatty-dev/goatty < ~/.ssh/aur_goatty`.
 
-The next stable release then creates goatty-bin, owned by that account. If a release has already happened without the secret, re-run its failed or skipped **aur** job from the Actions tab, or push the package by hand:
+The next release then creates goatty-prerelease-bin, and the next stable release goatty-bin, owned by that account. If a release has already happened without the secret, re-run its failed or skipped **aur** job from the Actions tab, or push the package by hand:
 
 ```sh
 scripts/aur-pkgbuild.sh /tmp/goatty-bin goatty-<version>-x86_64-linux.tar.gz   # the release's archive
 cd /tmp/goatty-bin && makepkg --printsrcinfo > .SRCINFO
-git clone ssh://aur@aur.archlinux.org/goatty-bin.git aur && cp PKGBUILD .SRCINFO aur/
+git clone ssh://aur@aur.archlinux.org/goatty-bin.git aur && cp PKGBUILD .SRCINFO aur/   # goatty-prerelease-bin: --prerelease above
 cd aur && git add PKGBUILD .SRCINFO && git commit -m "Update to <version>" && git push origin HEAD:master
 ```
 

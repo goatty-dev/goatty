@@ -67,7 +67,7 @@ impl SettingsWindow {
         let how = match detected_now() {
             Some(Install::Dev) => Some("This goatty is built from source: it never looks for releases.".to_string()),
             Some(Install::Managed(m)) => {
-                Some(format!("A package manager installed this goatty: goatty tells about releases. {}.", m.how()))
+                Some(format!("A package manager installed this goatty: goatty tells about releases. {}.", m.how(channel)))
             }
             Some(Install::Manual) => {
                 Some("goatty didn't install this copy, so it tells about releases and links the download.".to_string())

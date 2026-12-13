@@ -95,6 +95,8 @@ From the AUR:
 paru -S goatty-bin     # or: yay -S goatty-bin
 ```
 
+For release candidates too (the **Pre-releases** channel in **About**), install `goatty-prerelease-bin` instead; it replaces `goatty-bin`.
+
 Or download the package from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) and install it with `sudo pacman -U goatty-<version>-1-x86_64.pkg.tar.zst`.
 
 </details>

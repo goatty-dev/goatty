@@ -1,13 +1,16 @@
 # Maintainer: goatty-dev <https://github.com/goatty-dev/goatty>
 #
-# The AUR package goatty-bin, built from the release archive. release.yml
-# fills in _ver, pkgver and sha256sums (scripts/aur-pkgbuild.sh), tests it, and
-# pushes it to ssh://aur@aur.archlinux.org/goatty-bin.git on every stable
-# release. Don't edit the copy on the AUR; change this file.
+# The AUR packages goatty-bin (stable releases) and goatty-prerelease-bin
+# (every release, pre-releases included), built from the release archive.
+# release.yml fills in pkgname, _ver, pkgver and sha256sums
+# (scripts/aur-pkgbuild.sh), tests them, and pushes them to
+# ssh://aur@aur.archlinux.org/<pkgname>.git. Don't edit the copies on the AUR;
+# change this file.
 pkgname=goatty-bin
 _pkgname=goatty
 # The release version. pkgver is the same, except that pacman doesn't allow
-# '-' in it, so a pre-release that release.yml tests (0.4.4-rc.1) becomes 0.4.4_rc.1.
+# '-' in it, so a pre-release (0.4.4-rc.1) becomes 0.4.4rc.1, which pacman
+# sorts before 0.4.4.
 _ver=0.0.1
 pkgver=0.0.1
 pkgrel=1
