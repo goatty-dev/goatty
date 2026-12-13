@@ -44,6 +44,8 @@ pub(super) enum MenuOwner {
     NewTabButton,
     /// The workspace chip or a row of the switcher.
     Workspace,
+    /// The list of all tabs, at the end of an overflowing strip.
+    TabList,
 }
 
 /// The open menu.
@@ -108,7 +110,7 @@ impl Workspace {
         let mine = match owner {
             MenuOwner::Tab(t) => t == tab,
             MenuOwner::Pane(p) => self.tab_index(tab).is_some_and(|i| self.tabs[i].pane(p).is_some()),
-            MenuOwner::NewTabButton | MenuOwner::Workspace => false,
+            MenuOwner::NewTabButton | MenuOwner::Workspace | MenuOwner::TabList => false,
         };
         if mine {
             self.close_menu(window, cx);
@@ -711,6 +713,40 @@ impl Workspace {
     /// can go (on Windows also a WSL distribution, PowerShell 7, Command
     /// Prompt or Windows PowerShell 5.1, #452, #490), and getting detached
     /// tabs back.
+    /// Every tab of the window, one click away: the way to the tabs an
+    /// overflowing strip has scrolled out of view. Grouped by host when the
+    /// strip groups them; the active tab is checked.
+    pub(super) fn open_tab_list_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let me = cx.entity().downgrade();
+        let item = |this: &Self, index: usize, cx: &gpui::App| -> Entry {
+            let tab = &this.tabs[index];
+            let id = tab.id;
+            let me = me.clone();
+            let mut item = Item::new(this.tab_label(tab, cx), move |window: &mut Window, cx: &mut gpui::App| {
+                let _ = me.update(cx, |this, cx| {
+                    if let Some(i) = this.tab_index(id) {
+                        this.activate(i, window, cx);
+                    }
+                });
+            });
+            if index == this.active {
+                item = item.icon(Icon::Check);
+            }
+            item.shortcut = Some((index + 1).to_string().into());
+            item.into()
+        };
+        let mut entries: Vec<Entry> = Vec::new();
+        if self.groups_shown(cx) {
+            for g in self.groups(cx) {
+                entries.push(Entry::Header(g.label.clone()));
+                entries.extend(g.tabs.iter().map(|&i| item(self, i, cx)));
+            }
+        } else {
+            entries.extend((0..self.tabs.len()).map(|i| item(self, i, cx)));
+        }
+        self.open_menu(MenuOwner::TabList, entries, at, false, window, cx);
+    }
+
     pub(super) fn open_new_tab_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {
         use crate::hosts::HostRef;
         let me = cx.entity().downgrade();

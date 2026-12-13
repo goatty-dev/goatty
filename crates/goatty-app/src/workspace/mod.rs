@@ -983,7 +983,7 @@ impl Workspace {
         let index = self.tab_index(id).unwrap_or(index);
         self.active = index;
         self.group_activated(index);
-        self.tab_scroll.scroll_to_item(self.strip_index(index, cx));
+        self.scroll_tab_into_view(index, cx);
         self.focus_active(window, cx);
         self.update_window_title(window, cx);
         let is_last_workspace = cx.try_global::<crate::hosts::LastWorkspace>().is_some_and(|w| w.0 == window.window_handle());

@@ -250,6 +250,12 @@ impl Workspace {
         n
     }
 
+    /// Does tab `index` lead its host group in the strip (right after the
+    /// group's chip)?
+    pub(super) fn first_in_group(&self, index: usize, cx: &gpui::App) -> bool {
+        self.groups_shown(cx) && self.groups(cx).iter().any(|g| !g.folded && g.tabs.first() == Some(&index))
+    }
+
     /// Is tab `index` folded away?
     pub(super) fn hidden(&self, index: usize, cx: &gpui::App) -> bool {
         index != self.active && self.groups_shown(cx) && self.folded.contains(&self.host_key(&self.tabs[index]))
