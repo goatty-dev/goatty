@@ -126,11 +126,11 @@ const DIVIDER_GRAB: f32 = 6.0;
 /// Builds the final argv once the target host's `$HOME` (if requested) is resolved.
 pub type BuildArgv = Box<dyn FnOnce(Option<&str>) -> Result<Vec<String>, String> + Send>;
 
-/// A direct program launch into a split pane or new tab (#241, #242).
+/// A direct program launch into a split pane, floating pane or new tab (#241, #242).
 pub struct LaunchCommand {
     /// Program name / label for error and exit toasts (e.g. `lazygit`).
     pub label: String,
-    /// Where to place the pane (a split direction or `Tab`).
+    /// Where to place the pane (a split direction, `Floating` or `Tab`).
     pub open_in: goatty_config::CommandOpenIn,
     /// For plugin commands: the host the plugin belongs to. `None` for
     /// client-side custom commands (which run on whichever host is active).
@@ -1413,6 +1413,26 @@ impl Workspace {
         }
     }
 
+    /// Cols/rows a new floating pane will get, estimated from the remembered
+    /// floating size and `view`'s cell size and padding, so the program starts
+    /// close to its final size. `None` before the first layout.
+    fn floating_term_size(&self, view: &Entity<TerminalView>, cx: &gpui::App) -> Option<TermSize> {
+        let panes = &cx.global::<AppSettings>().client.panes;
+        let area = self.panes_bounds.get().size;
+        let v = view.read(cx);
+        let cell = v.cell_size()?;
+        if area.width <= px(0.) || area.height <= px(0.) {
+            return None;
+        }
+        let pad = v.padding();
+        let fw = (f32::from(area.width) * panes.floating_width - f32::from(pad.left + pad.right) - 2.0).max(0.0);
+        let fh =
+            (f32::from(area.height) * panes.floating_height - floating::HEADER_HEIGHT - f32::from(pad.top + pad.bottom) - 2.0).max(0.0);
+        let cols = ((fw / f32::from(cell.width)).floor() as u16).max(20);
+        let rows = ((fh / f32::from(cell.height)).floor() as u16).max(5);
+        Some(TermSize::new(cols, rows))
+    }
+
     /// Start a session in the background and put it at `placement`: on the
     /// active tab's host (the window's first host while it connects).
     fn spawn(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1439,22 +1459,10 @@ impl Workspace {
             }
             None => (TermSize::new(100, 30), None),
         };
-        if matches!(placement, Placement::Floating { .. }) {
-            let panes = &cx.global::<AppSettings>().client.panes;
-            let area = self.panes_bounds.get().size;
-            if let Some(v) = self.focused_view()
-                && let Some(cell) = v.read(cx).cell_size()
-                && area.width > px(0.)
-                && area.height > px(0.)
-            {
-                let pad = v.read(cx).padding();
-                let fw = (f32::from(area.width) * panes.floating_width - f32::from(pad.left + pad.right) - 2.0).max(0.0);
-                let fh = (f32::from(area.height) * panes.floating_height - floating::HEADER_HEIGHT - f32::from(pad.top + pad.bottom) - 2.0)
-                    .max(0.0);
-                let cols = ((fw / f32::from(cell.width)).floor() as u16).max(20);
-                let rows = ((fh / f32::from(cell.height)).floor() as u16).max(5);
-                size = TermSize::new(cols, rows);
-            }
+        if matches!(placement, Placement::Floating { .. })
+            && let Some(fs) = self.focused_view().and_then(|v| self.floating_term_size(v, cx))
+        {
+            size = fs;
         }
         let task = {
             let spawner = spawner.clone();
@@ -1551,22 +1559,10 @@ impl Workspace {
             }
             None => (TermSize::new(100, 30), None),
         };
-        if matches!(placement, Placement::Floating { .. }) {
-            let panes = &cx.global::<AppSettings>().client.panes;
-            let area = self.panes_bounds.get().size;
-            if let Some(v) = ref_view
-                && let Some(cell) = v.read(cx).cell_size()
-                && area.width > px(0.)
-                && area.height > px(0.)
-            {
-                let pad = v.read(cx).padding();
-                let fw = (f32::from(area.width) * panes.floating_width - f32::from(pad.left + pad.right) - 2.0).max(0.0);
-                let fh = (f32::from(area.height) * panes.floating_height - floating::HEADER_HEIGHT - f32::from(pad.top + pad.bottom) - 2.0)
-                    .max(0.0);
-                let cols = ((fw / f32::from(cell.width)).floor() as u16).max(20);
-                let rows = ((fh / f32::from(cell.height)).floor() as u16).max(5);
-                size = TermSize::new(cols, rows);
-            }
+        if matches!(placement, Placement::Floating { .. })
+            && let Some(fs) = ref_view.and_then(|v| self.floating_term_size(v, cx))
+        {
+            size = fs;
         }
         let cwd = req.cwd.or(fallback_cwd);
         let argv = req.argv;
@@ -1613,13 +1609,13 @@ impl Workspace {
         .detach();
     }
 
-    /// Launch a program directly in a split pane or new tab on the active tab's
-    /// host, in the focused pane's working directory (#241, #242).
+    /// Launch a program directly in a split pane, floating pane or new tab on
+    /// the active tab's host, in the focused pane's working directory (#241, #242).
     pub fn open_command(&mut self, spec: LaunchCommand, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(tab) = self.active_tab() else { return };
         let Some(spawner) = tab.host.clone() else {
             let toast = Toast::info("Still connecting")
-                .body("Commands can open in a split or tab once this tab is connected.")
+                .body("Commands can open in a split, floating pane or tab once this tab is connected.")
                 .key("workspace.command");
             toast::show_in(window, cx, toast);
             return;
@@ -1651,6 +1647,7 @@ impl Workspace {
         let return_focus = Some(focused_id);
         let placement = match spec.open_in {
             goatty_config::CommandOpenIn::Tab | goatty_config::CommandOpenIn::Current => Placement::NewTab,
+            goatty_config::CommandOpenIn::Floating => Placement::Floating { tab: tab_id },
             dir_choice => {
                 let dir = match dir_choice {
                     goatty_config::CommandOpenIn::SplitRight => Direction::Right,
@@ -1670,7 +1667,7 @@ impl Workspace {
             }
         };
         let spawn_epoch = self.host_epoch(&groups::HostKey::of(&spawner));
-        let (size, cwd) = match self.focused_view() {
+        let (mut size, cwd) = match self.focused_view() {
             Some(v) => {
                 let v = v.read(cx);
                 let (cols, rows) = v.session().terminal.size();
@@ -1678,6 +1675,11 @@ impl Workspace {
             }
             None => (TermSize::new(100, 30), None),
         };
+        if matches!(placement, Placement::Floating { .. })
+            && let Some(fs) = self.focused_view().and_then(|v| self.floating_term_size(v, cx))
+        {
+            size = fs;
+        }
         let label = spec.label;
         let needs_home = spec.needs_home;
         let build_argv = spec.build_argv;

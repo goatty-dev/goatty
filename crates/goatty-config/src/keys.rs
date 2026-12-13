@@ -516,10 +516,8 @@ pub fn reset_action(overrides: &mut BTreeMap<String, Option<String>>, action: &s
     });
 }
 
-/// What a keystroke takes away from the shell or the programs in it, if
-/// anything: once bound, the key no longer reaches them.
-pub fn shell_conflict(key: &str) -> Option<String> {
-    let key = canonical_keystroke(key).ok()?;
+/// A canonical keystroke split into its modifiers and key (`ctrl--` → `["ctrl"]`, `-`).
+fn split_canonical(key: &str) -> Option<(Vec<&str>, &str)> {
     let parts: Vec<&str> = if key.ends_with("--") || key == "-" {
         let mut p: Vec<&str> = key.trim_end_matches('-').split('-').filter(|s| !s.is_empty()).collect();
         p.push("-");
@@ -528,7 +526,34 @@ pub fn shell_conflict(key: &str) -> Option<String> {
         key.split('-').collect()
     };
     let (k, mods) = parts.split_last()?;
-    let mods: Vec<&str> = mods.to_vec();
+    Some((mods.to_vec(), k))
+}
+
+/// Whether `key` is plain typing: a character on its own or with Shift, or
+/// an unmodified editing key (Enter, Tab, Backspace, Space, arrows, …).
+/// Bound as a shortcut, it would stop working in every terminal pane, so the
+/// Settings recorder and the CLI refuse it. Shift with a non-character key
+/// (Shift+Enter, Shift+Tab) is allowed, with a [`shell_conflict`] warning.
+pub fn typing_key(key: &str) -> bool {
+    let Ok(key) = canonical_keystroke(key) else { return false };
+    let Some((mods, k)) = split_canonical(&key) else { return false };
+    let single_char = k.chars().count() == 1;
+    match mods.as_slice() {
+        [] => {
+            single_char
+                || matches!(k, "enter" | "tab" | "backspace" | "delete" | "space" | "up" | "down" | "left" | "right" | "home" | "end")
+        }
+        ["shift"] => single_char || k == "space",
+        _ => false,
+    }
+}
+
+/// What a keystroke takes away from the shell or the programs in it, if
+/// anything: once bound, the key no longer reaches them.
+pub fn shell_conflict(key: &str) -> Option<String> {
+    let key = canonical_keystroke(key).ok()?;
+    let (mods, k) = split_canonical(&key)?;
+    let k = &k;
     let ctrl_only = mods == ["ctrl"];
     if ctrl_only && let Some(what) = ctrl_key_use(k) {
         return Some(format!("Ctrl+{} is {what} in the shell", k.to_uppercase()));
@@ -755,6 +780,20 @@ mod tests {
         assert_eq!(shell_conflict("ctrl-,"), None);
         assert_eq!(shell_conflict("shift-pageup"), None);
         assert_eq!(shell_conflict("f5"), None);
+    }
+
+    #[test]
+    fn typing_keys_are_refused() {
+        for k in ["a", "A", "shift-a", "1", "-", "/", "enter", "space", "shift-space", "up", "backspace"] {
+            assert!(typing_key(k), "{k:?}");
+        }
+        for k in ["ctrl-a", "alt-a", "super-a", "shift-enter", "shift-tab", "f5", "escape", "pageup", "shift-pageup", "ctrl--"] {
+            assert!(!typing_key(k), "{k:?}");
+        }
+        // No default binding is plain typing, on either platform's table.
+        for (k, _) in DEFAULT_BINDINGS.iter().chain(MACOS_DEFAULT_BINDINGS) {
+            assert!(!typing_key(k), "default {k:?}");
+        }
     }
 
     #[test]

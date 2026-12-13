@@ -53,12 +53,15 @@ pub enum CommandOpenIn {
     SplitLeft,
     /// Launch the program directly in a new split pane above.
     SplitUp,
+    /// Launch the program directly in a new floating pane over the active tab.
+    Floating,
     /// Launch the program directly in a new tab on the same host.
     Tab,
 }
 
 impl CommandOpenIn {
-    pub const ALL: [Self; 6] = [Self::SplitRight, Self::SplitDown, Self::SplitLeft, Self::SplitUp, Self::Tab, Self::Current];
+    pub const ALL: [Self; 7] =
+        [Self::SplitRight, Self::SplitDown, Self::SplitLeft, Self::SplitUp, Self::Floating, Self::Tab, Self::Current];
 
     pub fn is_default(&self) -> bool {
         *self == Self::Current
@@ -77,6 +80,7 @@ impl CommandOpenIn {
             Self::SplitDown => "Split down",
             Self::SplitLeft => "Split left",
             Self::SplitUp => "Split up",
+            Self::Floating => "Floating pane",
             Self::Tab => "New tab",
         }
     }
@@ -88,6 +92,7 @@ impl CommandOpenIn {
             Self::SplitDown => "split down",
             Self::SplitLeft => "split left",
             Self::SplitUp => "split up",
+            Self::Floating => "floating pane",
             Self::Tab => "new tab",
         }
     }
@@ -99,6 +104,7 @@ impl CommandOpenIn {
             Self::SplitDown => "New pane below; closes when the program exits",
             Self::SplitLeft => "New pane to the left; closes when the program exits",
             Self::SplitUp => "New pane above; closes when the program exits",
+            Self::Floating => "Floating pane over this tab; closes when the program exits",
             Self::Tab => "New tab on the same host; closes when the program exits",
         }
     }
@@ -2326,7 +2332,8 @@ mod tests {
                     "BadId": {"title": "Bad", "run": "ls"},
                     "empty": {"title": "Nothing"},
                     "both": {"title": "Both", "run": "ls", "send_keys": ["enter"]},
-                    "bad-quote": {"title": "Quote", "run": "echo 'oops", "open_in": "tab"}
+                    "bad-quote": {"title": "Quote", "run": "echo 'oops", "open_in": "tab"},
+                    "htop": {"title": "Htop", "run": "htop", "open_in": "floating"}
                 },
                 "open_in": {
                     "plugin.docker.ps": "split_down",
@@ -2339,7 +2346,8 @@ mod tests {
         }"#;
         let loaded = store::parse::<ClientSettings>(json);
         let cmds = &loaded.value.commands;
-        assert_eq!(cmds.custom.len(), 2);
+        assert_eq!(cmds.custom.len(), 3);
+        assert_eq!(cmds.custom["htop"].open_in, CommandOpenIn::Floating);
         let lg = &cmds.custom["lazygit"];
         assert_eq!(lg.open_in, CommandOpenIn::SplitRight);
         assert_eq!(lg.argv().unwrap(), ["lazygit", "-p", "~/repo"]);
@@ -2365,6 +2373,7 @@ mod tests {
 
         let out = store::to_json(&loaded.value, &loaded.unknown);
         assert!(out.contains("\"lazygit\"") && out.contains("\"split_right\"") && out.contains("\"split_down\""), "{out}");
+        assert!(out.contains("\"floating\""), "{out}");
 
         // CLI dotted keys preserve plugin command ids inside `commands.open_in`.
         let set = store::set_key::<ClientSettings>("", "commands.open_in.plugin.docker.ps", "tab").unwrap();

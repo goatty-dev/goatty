@@ -5,7 +5,7 @@
 //! the active tab is connected to (local or remote `goattyd`, or `--local`):
 //!
 //! * **Run a program/command**: in a split (`split_right`, `split_down`,
-//!   `split_left`, `split_up`) or a new `tab` (launched directly on the host's
+//!   `split_left`, `split_up`), a `floating` pane or a new `tab` (launched directly on the host's
 //!   managed `PATH` in the focused pane's working directory, closing cleanly
 //!   when the program exits), or in the `current` pane (typed at an idle
 //!   shell prompt).

@@ -1098,6 +1098,9 @@ pub(crate) fn custom_command_in(path: &Path, cmd: CommandCmd) -> Result<()> {
                 Some(ref raw) => Some(keys::canonical_keystroke(raw).map_err(|e| anyhow::anyhow!("invalid --key {raw:?}: {e}"))?),
                 None => None,
             };
+            if let Some(k) = canonical_key.as_deref().filter(|k| keys::typing_key(k)) {
+                bail!("--key {k} is plain typing and would stop working in every pane: add Ctrl, Alt or Super");
+            }
             let entry = UserCommand { title: title.clone(), run, open_in, send_keys, when_program, keywords };
             loaded.value.commands.custom.insert(id.clone(), entry);
             let action = keys::custom_command_action(&id);
@@ -1202,7 +1205,11 @@ pub(crate) fn keybind_in(path: &Path, cmd: KeybindCmd) -> Result<()> {
             }
             let mut canonical = Vec::with_capacity(raw_keys.len());
             for raw in &raw_keys {
-                canonical.push(keys::canonical_keystroke(raw).map_err(|e| anyhow::anyhow!("invalid keystroke {raw:?}: {e}"))?);
+                let k = keys::canonical_keystroke(raw).map_err(|e| anyhow::anyhow!("invalid keystroke {raw:?}: {e}"))?;
+                if keys::typing_key(&k) {
+                    bail!("{k} is plain typing and would stop working in every pane: add Ctrl, Alt or Super");
+                }
+                canonical.push(k);
             }
             if !add {
                 for existing in keys::keys_for(&action, &loaded.value.keybindings) {
@@ -1504,6 +1511,12 @@ shell-code = "uses greet"
 
         // Rebind to a different keystroke and verify old binding is replaced.
         keybind_in(&file, KeybindCmd::Set { action: "custom.open-lazygit".into(), keys: vec!["alt-g".into()], add: false }).unwrap();
+        let loaded = store::load::<ClientSettings>(&file);
+        assert_eq!(goatty_config::keys::keys_for("custom.open-lazygit", &loaded.value.keybindings), vec!["alt-g"]);
+
+        // A plain typing key is refused and leaves the binding alone.
+        let err = keybind_in(&file, KeybindCmd::Set { action: "custom.open-lazygit".into(), keys: vec!["g".into()], add: false });
+        assert!(err.unwrap_err().to_string().contains("plain typing"));
         let loaded = store::load::<ClientSettings>(&file);
         assert_eq!(goatty_config::keys::keys_for("custom.open-lazygit", &loaded.value.keybindings), vec!["alt-g"]);
 

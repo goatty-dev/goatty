@@ -270,6 +270,7 @@ pub enum OpenInArg {
     SplitDown,
     SplitLeft,
     SplitUp,
+    Floating,
     Tab,
 }
 
@@ -281,6 +282,7 @@ impl From<OpenInArg> for goatty_config::CommandOpenIn {
             OpenInArg::SplitDown => Self::SplitDown,
             OpenInArg::SplitLeft => Self::SplitLeft,
             OpenInArg::SplitUp => Self::SplitUp,
+            OpenInArg::Floating => Self::Floating,
             OpenInArg::Tab => Self::Tab,
         }
     }
