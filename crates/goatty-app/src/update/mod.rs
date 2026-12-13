@@ -273,9 +273,14 @@ fn back_to_release_toast(install: &Install, release: &Release) -> Toast {
             .action(keep, |_, _| {})
         }
         // goatty-prerelease-bin moves on to the next pre-release by itself.
-        Install::Managed(install::Manager::AurPrerelease) => t.body(format!(
-            "You have the pre-release {current} from goatty-prerelease-bin, which also installs the next pre-releases. To get full releases only, replace it with goatty-bin, for example: paru -S goatty-bin"
-        )),
+        Install::Managed(m @ install::Manager::AurPrerelease) => with_copy(
+            t.body(format!(
+                "You have the pre-release {current} from goatty-prerelease-bin, which also installs the next pre-releases. To get full releases only, replace it with goatty-bin, for example: {}",
+                m.command(UpdateChannel::Stable)
+            ))
+            .sticky(),
+            m.copyable_command(UpdateChannel::Stable),
+        ),
         Install::Managed(_) => t.body(format!(
             "You have the pre-release {current}. To go back now, install {v} with your package manager; otherwise goatty keeps {current} until the next release is out."
         )),
@@ -288,6 +293,15 @@ fn back_to_release_toast(install: &Install, release: &Release) -> Toast {
             .action(keep, |_, _| {})
         }
     }
+}
+
+/// `t` with a "Copy command" button for `command`, if there is one.
+fn with_copy(t: Toast, command: Option<&'static str>) -> Toast {
+    let Some(command) = command else { return t };
+    t.action("Copy command", move |_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()));
+        toast::show(cx, Toast::success("Copied command").body(command).key("app.update.copy"));
+    })
 }
 
 /// "goatty 0.5.0 is out", with what to do about it, on `channel`.
@@ -312,7 +326,9 @@ fn release_toast(install: &Install, release: &Release, channel: UpdateChannel) -
             let (i, r) = (install.clone(), release.clone());
             t.body(body).action(label, move |_, cx| start_install(cx, i.clone(), r.clone(), true)).action("What's new", whats_new)
         }
-        Install::Managed(m) => t.body(format!("You have {current}. {}.", m.how(channel))).action("What's new", whats_new),
+        // The update happens outside goatty: stay until dismissed, with the command to copy.
+        Install::Managed(m) => with_copy(t.body(format!("You have {current}. {}.", m.how(channel))).sticky(), m.copyable_command(channel))
+            .action("What's new", whats_new),
         _ => {
             let url = release.notes_url();
             t.body(format!("You have {current}. Download the new version from its release page."))
@@ -491,6 +507,11 @@ mod tests {
         assert!(t.body.as_ref().is_some_and(|b| b.contains("ends the shells")), "{:?}", t.body);
         let t = release_toast(&Install::Managed(install::Manager::Aur), &r, stable);
         assert!(t.body.as_ref().is_some_and(|b| b.contains("paru -Syu goatty-bin")), "{:?}", t.body);
+        assert_eq!(t.actions[0].label.as_ref(), "Copy command");
+        assert_eq!(t.visible_for(), None, "a package manager's update stays until dismissed");
+        // A file to download first: nothing to copy as it is.
+        let t = release_toast(&Install::Managed(install::Manager::Deb), &r, stable);
+        assert!(t.actions.iter().all(|a| a.label.as_ref() != "Copy command"));
         let t = release_toast(&Install::Manual, &r, stable);
         assert!(t.body.as_ref().is_some_and(|b| b.contains("release page")), "{:?}", t.body);
     }

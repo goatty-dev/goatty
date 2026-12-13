@@ -37,25 +37,46 @@ pub enum Manager {
 }
 
 impl Manager {
-    /// How to update goatty with it on `channel`. The AUR has a package per
-    /// channel, so on the other one this says which package to switch to.
-    pub fn how(self, channel: UpdateChannel) -> &'static str {
+    /// The command that updates goatty on `channel`. The AUR has a package
+    /// per channel, so on the other one it installs the package that fits,
+    /// which replaces this one. pacman, dpkg and rpm install a downloaded file
+    /// (`<file>`).
+    pub fn command(self, channel: UpdateChannel) -> &'static str {
         match (self, channel) {
-            (Self::Aur, UpdateChannel::Stable) => "Update it with your AUR helper, for example: paru -Syu goatty-bin",
-            (Self::Aur, UpdateChannel::PreRelease) => {
-                "goatty-bin only gets full releases: for pre-releases, replace it with goatty-prerelease-bin, for example: paru -S goatty-prerelease-bin"
+            (Self::Aur, UpdateChannel::Stable) => "paru -Syu goatty-bin",
+            (Self::Aur, UpdateChannel::PreRelease) => "paru -S goatty-prerelease-bin",
+            (Self::AurPrerelease, UpdateChannel::PreRelease) => "paru -Syu goatty-prerelease-bin",
+            (Self::AurPrerelease, UpdateChannel::Stable) => "paru -S goatty-bin",
+            (Self::Pacman, _) => "sudo pacman -U <file>",
+            (Self::Deb, _) => "sudo apt install ./<file>",
+            (Self::Rpm, _) => "sudo dnf install ./<file>",
+            (Self::Homebrew, _) => "brew upgrade --cask goatty",
+        }
+    }
+
+    /// [`Self::command`] when it runs as it is (no `<file>` to fill in), for a Copy button.
+    pub fn copyable_command(self, channel: UpdateChannel) -> Option<&'static str> {
+        Some(self.command(channel)).filter(|c| !c.contains("<file>"))
+    }
+
+    /// How to update goatty with it on `channel`, ending in [`Self::command`].
+    pub fn how(self, channel: UpdateChannel) -> String {
+        let lead = match (self, channel) {
+            (Self::Aur, UpdateChannel::Stable) | (Self::AurPrerelease, UpdateChannel::PreRelease) => {
+                "Update it with your AUR helper, for example"
             }
-            (Self::AurPrerelease, UpdateChannel::PreRelease) => {
-                "Update it with your AUR helper, for example: paru -Syu goatty-prerelease-bin"
+            (Self::Aur, UpdateChannel::PreRelease) => {
+                "goatty-bin only gets full releases: for pre-releases, replace it with goatty-prerelease-bin, for example"
             }
             (Self::AurPrerelease, UpdateChannel::Stable) => {
-                "goatty-prerelease-bin also installs pre-releases: for full releases only, replace it with goatty-bin, for example: paru -S goatty-bin"
+                "goatty-prerelease-bin also installs pre-releases: for full releases only, replace it with goatty-bin, for example"
             }
-            (Self::Pacman, _) => "Install the new release's Arch package with: sudo pacman -U <file>",
-            (Self::Deb, _) => "Install the new release's .deb with: sudo apt install ./<file>",
-            (Self::Rpm, _) => "Install the new release's .rpm with: sudo dnf install ./<file>",
-            (Self::Homebrew, _) => "Update it with: brew upgrade --cask goatty",
-        }
+            (Self::Pacman, _) => "Install the new release's Arch package with",
+            (Self::Deb, _) => "Install the new release's .deb with",
+            (Self::Rpm, _) => "Install the new release's .rpm with",
+            (Self::Homebrew, _) => "Update it with",
+        };
+        format!("{lead}: {}", self.command(channel))
     }
 }
 
