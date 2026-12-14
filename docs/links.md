@@ -18,7 +18,7 @@ goatty://<target>[/<path>][?<query>]
 | `goatty://settings/<page>` | That page (`Page::from_name`): its title or a slug of it (`goatty://settings/mouse-and-clipboard`), a word for it (`goatty://settings/ssh`, `goatty://settings/keybindings`), or a page's old name, so links made before #528 keep landing (`workspace` → Tabs & panes, `terminal` → Mouse & clipboard, `shortcuts` → Keyboard, `path` → Environment, `profile` → Backup & reset, `diagnostics` → Troubleshooting) |
 | `goatty://settings/<page>?setting=<dotted.key>` | That page, scrolled to and highlighting the row that edits `<dotted.key>` (e.g. `goatty://settings/mouse?setting=links.open_on`) |
 | `goatty://plugins` | Settings → Plugins → Browse |
-| `goatty://plugins/<id>[?version=<v>&registry=<name>]` | The plugin's install review, or its detail page when already installed |
+| `goatty://plugins/<id>[?version=<v>&registry=<name>]` | The plugin's install review (also of a personal plugin written into goatty's plugins folder and not installed yet), the review of a personal plugin's reload when its folder changed since the install, or its detail page when already installed |
 
 ### Unknown targets, pages, keys, and plugins
 

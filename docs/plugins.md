@@ -285,7 +285,7 @@ Used in alias `args`, `[[env]] value`, `[[file]] lines`/`template`:
 | `{value}` | inside a setting's own `arg` |
 | `{{`, `}}` | literal braces |
 
-As a whole list item, `{id.arg}`/`{args}` expand to zero or more items. Inside a string they're joined with spaces, each quoted where needed for the host's managed shell (POSIX quoting for zsh, PowerShell's on Windows; for variables holding a command, like `FZF_DEFAULT_COMMAND`). `~` and `~/…` in path settings and list entries become the home directory.
+As a whole list item, `{id.arg}`/`{args}` expand to zero or more items. Inside a string they're joined with spaces, each quoted where needed for the host's managed shell (POSIX quoting for zsh, PowerShell's on Windows; for variables holding a command, like `FZF_DEFAULT_COMMAND`). `~` and `~/…` in path settings and list entries become the home directory (the install plan's Environment list shows them expanded).
 
 Conditions (`when`): `id` (bool on), `!id`, `id=value`, `id!=value`; checked against the settings at validation. A condition on a setting the host doesn't have (see [Platforms](#platforms)) is false, whichever form it has.
 
@@ -337,6 +337,10 @@ goattyd plugin create notes --script ~/bin/note   # writes ~/.config/goatty/plug
 goattyd plugin reload notes                       # after editing it there: review the diff, install
 goattyd plugin share notes [--remove]             # put it into (or take it out of) the shared config
 ```
+
+**Without a terminal** (a coding agent running the command, #611), `create`, `reload` and `install --path` of a folder in goatty's plugins folder print the plan and stop before installing, with exit status 0: plugins run code, so the user approves them, and an agent never passes `--yes` on its own. The user approves in goatty instead: `goatty open goatty://plugins/<id>` opens the install review of a plugin in that folder that isn't installed (the catalog offers those from registry `local`, `Plugins::personal_available`; installing one by id or reloading it installs the folder, `Plugins::personal_folder`), and the review of what changed for an installed one whose folder holds other files (`Installed::folder_changed`; its Reload button is then the main one). `goattyd plugin validate [DIR|ID]` runs the daemon's own checks and prints the plan without installing anything, so an author sees every problem (and the plan's warnings) before asking for a review; `goatty-plugin validate` is a separate build that can be older than the host's goattyd. `create` refuses a script whose name another program already has on `PATH` (it would never run by that name), unless that program is the very file passed with `--script`, which it warns about.
+
+**Secrets.** Setting values are plain text in `host.json`, and a shared plugin's settings travel with the shared config. A plugin that needs a password or token takes a `path` setting naming a file the user keeps with mode 600 (`default = "~/.config/<id>/key"`) and lets its script read that file.
 
 `create` writes a minimal valid `plugin.toml` (`goatty_plugin::personal::scaffold`: `compat.shells` zsh and PowerShell, each script limited to the OSes its file type runs on, the `binaries` reason) and the scripts under `scripts/`, into `$XDG_CONFIG_HOME/goatty/plugins/<id>/` (`%APPDATA%\goatty\plugins\` on Windows). Without `--script` it writes a starter script for this host's shell. goatty only ever creates new folders there; the user edits them.
 
@@ -493,9 +497,13 @@ search [QUERY] [--refresh]        what the registries offer
 info ID                           details, settings with help, permissions
 install ID[@VERSION]… [--yes]     print the plan, ask [y/N] (no terminal: needs --yes)
 install --path DIR                a local plugin (marked "local, unverified")
+validate [DIR|ID]                 check a plugin folder (or a personal plugin) against this goattyd,
+                                  print the plan; installs nothing
 create ID [--script FILE]… [--summary TEXT] [--yes]
                                   a personal plugin in ~/.config/goatty/plugins/ID, installed
-reload ID [--yes]                 install a personal plugin again from its folder, after a review
+                                  (no terminal: written, the user approves it in goatty)
+reload ID [--yes]                 install a personal plugin again from its folder (or for the
+                                  first time), after a review
 share ID [--remove]               put a personal plugin into (or out of) the shared config
 update [ID…] [--yes]              newer versions, same review
 uninstall ID… [--yes]             --yes: also the plugins only they needed, without asking

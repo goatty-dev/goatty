@@ -316,6 +316,10 @@ pub struct Installed {
     /// `goattyd plugin create`): where to edit it before a reload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// That folder holds other files than the ones installed: it was
+    /// edited since, and a reload would review and install the changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder_changed: bool,
 }
 
 impl Installed {
@@ -674,6 +678,7 @@ publisher = "tests"
             suffix_aliases: vec![],
             scripts: vec![],
             path: None,
+            folder_changed: false,
         };
         let empty_json = serde_json::to_string(&inst).unwrap();
         assert!(!empty_json.contains("unavailable_commands"), "{empty_json}");
@@ -727,6 +732,7 @@ open_in = "split-right"
             suffix_aliases: vec![],
             scripts: vec![],
             path: None,
+            folder_changed: false,
         };
         let split_json = serde_json::to_string(&inst_split).unwrap();
         let v: serde_json::Value = serde_json::from_str(&split_json).unwrap();

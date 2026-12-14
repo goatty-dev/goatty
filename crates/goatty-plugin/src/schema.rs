@@ -122,8 +122,33 @@ pub fn check_value(s: &Setting, v: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        (kind, other) => Err(format!("expected a {}, got {other}", kind.label())),
+        (kind, other) => Err(wrong_type(kind, other)),
     }
+}
+
+/// "expected an integer, got the text "0": write it without quotes (0)".
+fn wrong_type(kind: SettingKind, got: &Value) -> String {
+    let label = kind.label();
+    let article = if label.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    let got_text = match got {
+        Value::String(t) => format!("the text {t:?}"),
+        Value::Bool(b) => format!("the bool {b}"),
+        Value::Number(n) => format!("the number {n}"),
+        Value::Array(_) => "a list".into(),
+        Value::Object(_) => "a table".into(),
+        Value::Null => "nothing".into(),
+    };
+    let hint = match (kind, got) {
+        (SettingKind::Integer, Value::String(t)) if t.trim().parse::<i64>().is_ok() => format!(": write it without quotes ({})", t.trim()),
+        (SettingKind::Bool, Value::String(t)) if matches!(t.trim(), "true" | "false") => {
+            format!(": write it without quotes ({})", t.trim())
+        }
+        (SettingKind::String | SettingKind::Path | SettingKind::Choice, Value::Number(_) | Value::Bool(_)) => {
+            format!(": put it in quotes (\"{got}\")")
+        }
+        _ => String::new(),
+    };
+    format!("expected {article} {label}, got {got_text}{hint}")
 }
 
 /// The value a setting has when the user didn't set one.
@@ -238,6 +263,12 @@ mod tests {
         assert!(check_value(&int, &Value::from(10)).is_ok());
         assert!(check_value(&int, &Value::from(11)).unwrap_err().contains("outside 1–10"));
         assert!(check_value(&int, &Value::from(1.5)).is_err());
+        assert_eq!(
+            check_value(&int, &Value::from("0")).unwrap_err(),
+            r#"expected an integer, got the text "0": write it without quotes (0)"#
+        );
+        let text = Setting { kind: SettingKind::String, default: None, min: None, max: None, ..int.clone() };
+        assert_eq!(check_value(&text, &Value::from(3)).unwrap_err(), r#"expected a string, got the number 3: put it in quotes ("3")"#);
         assert!(check_definition(&int).is_empty());
         assert_eq!(parse_input(&int, " 7 ").unwrap(), 7);
 

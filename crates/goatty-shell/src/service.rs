@@ -590,4 +590,65 @@ mod tests {
         assert_eq!(c.unneeded, ["mid", "demo"]);
         assert!(c.lines.iter().any(|l| l.contains("unused now: mid, demo")), "{:?}", c.lines);
     }
+
+    /// A personal plugin written into goatty's plugins folder but not
+    /// approved (a `goattyd plugin create` without a terminal) is offered
+    /// for review, installs by id or reload, and shows when its folder
+    /// changes afterwards (#611).
+    #[cfg(unix)]
+    #[test]
+    fn unapproved_personal_plugin_installs_from_its_folder() {
+        use goatty_plugin::personal::{NewScript, scaffold};
+        let w = crate::plugins::tests::world();
+        let svc = HostService::new(Launcher::new(Some(w.dirs.clone()), None), Some(w.tmp.path().join("config/host.json")))
+            .with_plugin_sources(Arc::new(w.fetch.clone()), w.sources.clone());
+        let dir = w.dirs.personal_plugins_dir().join("notes");
+        let script = NewScript { name: "note".into(), file: "note".into(), text: "#!/bin/sh\necho note\n".into() };
+        for (rel, mut text) in scaffold("notes", "My notes", "me", &[script]).unwrap() {
+            if rel == "plugin.toml" {
+                text.push_str("\n[[setting]]\nid = \"key\"\nlabel = \"Key file\"\ntype = \"path\"\ndefault = \"~/.config/notes/key\"\n");
+                text.push_str("\n[[env]]\nname = \"NOTES_KEY_FILE\"\nvalue = \"{key}\"\n");
+                text = text.replacen("[permissions]", "[permissions]\nenv = \"where the key file is\"", 1);
+            }
+            let to = dir.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, text).unwrap();
+        }
+
+        // Offered for review, from "local".
+        let cat = svc.plugins(|p| Ok(p.catalog(false, &svc.settings().value))).unwrap();
+        let a = cat.available.iter().find(|a| a.id == "notes").expect("offered");
+        assert_eq!(a.registry, api::LOCAL_SOURCE);
+        assert!(cat.installed.iter().all(|i| i.id != "notes"));
+
+        // The plan by id is the folder's, with `~` expanded in its environment.
+        let api::Reply::Plan(plan) = svc.plugin_request(api::Request::Plan { id: "notes".into(), version: None }).unwrap() else {
+            panic!("expected a plan")
+        };
+        let home = Dirs::home_dir().unwrap();
+        assert!(plan.env.iter().any(|e| *e == format!("NOTES_KEY_FILE={}/.config/notes/key", home.display())), "{:?}", plan.env);
+
+        // A reload of the not-yet-installed plugin installs it (what goatty's review sends).
+        let api::Reply::Plan(plan) = svc.plugin_request(api::Request::Reload { id: "notes".into(), approved: None }).unwrap() else {
+            panic!("expected a plan")
+        };
+        assert_eq!(plan.replaces, None);
+        let req = api::Request::Reload { id: "notes".into(), approved: Some(plan.digest.clone()) };
+        let api::Reply::Changed(c) = svc.plugin_request(req).unwrap() else { panic!("expected a change") };
+        assert!(c.lines[0].starts_with("Installed"), "{:?}", c.lines);
+        let installed = |svc: &HostService| {
+            let cat = svc.plugins(|p| Ok(p.catalog(false, &svc.settings().value))).unwrap();
+            assert!(cat.available.iter().all(|a| a.id != "notes"), "no longer offered once installed");
+            cat.installed.into_iter().find(|i| i.id == "notes").expect("installed")
+        };
+        assert!(!installed(&svc).folder_changed);
+
+        // Edited since: the catalog says so.
+        std::fs::write(dir.join("scripts/note"), "#!/bin/sh\necho changed\n").unwrap();
+        assert!(installed(&svc).folder_changed);
+
+        // Without a folder, the error says where it looked.
+        let e = svc.plugin_request(api::Request::Reload { id: "nothing".into(), approved: None }).unwrap_err();
+        assert!(e.to_string().contains("isn't installed, and"), "{e}");
+    }
 }
