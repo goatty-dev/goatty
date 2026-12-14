@@ -357,7 +357,7 @@ Scripts are per OS: a script written on Linux reaches a Mac (it runs there when 
 
 ### Settings at runtime
 
-Stored values live in `host.json` under `plugins.<id>.settings` (an open map, so `goattyd settings set plugins.eza.settings.icons always` works too). When a configuration is built, each value is checked against the plugin's schema: a bad one falls back to the default and is reported (`plugins.eza.settings.git: expected a bool, got "yes"; using the default`), the others are kept, like every other setting. `plugins.<id>.enabled = false` keeps a plugin installed but out of the shell.
+Stored values live in `host.json` under `plugins.<id>.settings` (an open map, so `goattyd settings set plugins.eza.settings.icons always` works too). When a configuration is built, each value is checked against the plugin's schema: a bad one falls back to the default and is reported (`plugins.eza.settings.git: expected a bool, got the text "yes"; using the default`), the others are kept, like every other setting. `plugins.<id>.enabled = false` keeps a plugin installed but out of the shell.
 
 While a plugin's `zsh.init` runs, `$goatty_settings[<id>]` holds each value (lists joined with spaces) and `$goatty_plugin_dir` its directory in the generation; both are unset afterwards.
 
