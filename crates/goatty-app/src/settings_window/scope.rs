@@ -24,6 +24,7 @@ use super::search::INDEX;
 use super::{HostLink, HostView, Outcome, Page, SettingsWindow};
 use crate::shared_sync::{self, HostProblem, Standing};
 use crate::toast::{self, Toast};
+use crate::ui::controls::BannerLine;
 use crate::ui::style::{Ui, text};
 
 /// What the shell pages edit.
@@ -498,7 +499,8 @@ impl SettingsWindow {
         match shared_sync::reset_overrides(host, keys, cx) {
             Ok(entries) => self.publish_entries(entries, Done::new("Uses the shared value again", ""), None, cx),
             Err(e) => {
-                self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false });
+                self.outcome =
+                    Some(Outcome { ok: false, lines: vec![format!("{e:#}").into()], diff: Vec::new(), reload: false, warn: false });
                 cx.notify();
             }
         }
@@ -514,7 +516,7 @@ impl SettingsWindow {
         let link_id = self.link_host_id(cx);
         let refuse = |view: &mut Self, why: String, cx: &mut Context<'_, Self>| {
             // The draft stays, to review or discard.
-            view.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false, warn: false });
+            view.outcome = Some(Outcome { ok: false, lines: vec![why.into()], diff: Vec::new(), reload: false, warn: false });
             cx.notify();
             true
         };
@@ -551,7 +553,7 @@ impl SettingsWindow {
                     }
                     self.outcome = Some(Outcome {
                         ok: false,
-                        lines: vec![format!("{label} keeps its own settings: open a tab there to change them.")],
+                        lines: vec![format!("{label} keeps its own settings: open a tab there to change them.").into()],
                         diff: Vec::new(),
                         reload: false,
                         warn: false,
@@ -575,7 +577,8 @@ impl SettingsWindow {
             }
             (Ok(entries), machine, _) => self.publish_entries(entries, done, machine, cx),
             (Err(e), ..) => {
-                self.outcome = Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false })
+                self.outcome =
+                    Some(Outcome { ok: false, lines: vec![format!("{e:#}").into()], diff: Vec::new(), reload: false, warn: false })
             }
         }
         cx.notify();
@@ -619,7 +622,7 @@ impl SettingsWindow {
                     Ok(o) if !o.saved_anywhere() => {
                         // Not stored anywhere: keep the draft to try again.
                         lines.push("No goatty host stored the change; it's still here to apply again.".into());
-                        lines.extend(o.x.errors.iter().map(|(i, e)| format!("⚠ {}: {e}", o.links[*i].label())));
+                        lines.extend(o.x.errors.iter().map(|(i, e)| BannerLine::warn(format!("{}: {e}", o.links[*i].label()))));
                         false
                     }
                     Ok(o) => {
@@ -629,12 +632,12 @@ impl SettingsWindow {
                             success = Some(done.toast());
                         } else {
                             warn = true;
-                            lines = problem_lines(&problems);
+                            lines = problem_lines(&problems).into_iter().map(BannerLine::from).collect();
                         }
                         true
                     }
                     Err(e) => {
-                        lines.push(format!("{e:#}"));
+                        lines.push(format!("{e:#}").into());
                         false
                     }
                 };
@@ -701,9 +704,12 @@ impl SettingsWindow {
                     match view.outcome.as_mut() {
                         Some(o) => {
                             o.ok = false;
-                            o.lines.push(line);
+                            o.lines.push(line.into());
                         }
-                        None => view.outcome = Some(Outcome { ok: false, lines: vec![line], diff: Vec::new(), reload: false, warn: false }),
+                        None => {
+                            view.outcome =
+                                Some(Outcome { ok: false, lines: vec![line.into()], diff: Vec::new(), reload: false, warn: false })
+                        }
                     }
                 }
                 cx.notify();

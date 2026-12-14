@@ -62,6 +62,7 @@ use crate::actions::{DismissNotifications, PressNotificationButton};
 use crate::settings::AppSettings;
 use crate::toast::{self, Toast, ToastLayer};
 use crate::ui::color_picker::{ColorPicker, ColorPickerEvent};
+use crate::ui::controls::BannerLine;
 use crate::ui::icons::Icon;
 use crate::ui::smooth_scroll::SmoothScroll;
 use crate::ui::text_input::{TextInput, TextInputEvent};
@@ -684,7 +685,7 @@ type GenDiff = Result<Vec<(String, String)>, String>;
 #[derive(Debug, Clone)]
 pub struct Outcome {
     pub ok: bool,
-    pub lines: Vec<String>,
+    pub lines: Vec<BannerLine>,
     /// (file name, unified diff)
     pub diff: Vec<(String, String)>,
     /// The shell configuration changed: offer to reload running shells.
@@ -1493,7 +1494,8 @@ impl SettingsWindow {
                                     None => format!("{} back to its default", goatty_config::shared::display_path(p)),
                                 })
                                 .collect();
-                            let line = format!("⚠ Not saved on this host: {}. Set them again once it answers.", values.join(", "));
+                            let line =
+                                BannerLine::warn(format!("Not saved on this host: {}. Set them again once it answers.", values.join(", ")));
                             match view.outcome.as_mut() {
                                 Some(o) => o.lines.push(line),
                                 None => {
@@ -1537,7 +1539,7 @@ impl SettingsWindow {
     /// Ask the host what applying the draft would change.
     pub fn preview(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(why) = self.preview_unavailable(cx) {
-            self.outcome = Some(Outcome { ok: false, lines: vec![why], diff: Vec::new(), reload: false, warn: false });
+            self.outcome = Some(Outcome { ok: false, lines: vec![why.into()], diff: Vec::new(), reload: false, warn: false });
             cx.notify();
             return;
         }
@@ -1571,25 +1573,25 @@ impl SettingsWindow {
                 view.applying = false;
                 match result {
                     Ok(a) => {
-                        let mut lines = Vec::new();
+                        let mut lines: Vec<BannerLine> = Vec::new();
                         let changed = a.applied && !a.diff.is_empty();
                         if a.applied {
-                            lines.push(match a.generation {
+                            lines.push(BannerLine::from(match a.generation {
                                 Some(g) if changed => {
                                     format!("Applied as generation {g}. New sessions use it; reload running shells to use it there too.")
                                 }
                                 Some(g) => format!("Applied. The shell configuration didn't change (generation {g})."),
-                                None => "Applied.".into(),
-                            });
+                                None => "Applied.".to_owned(),
+                            }));
                         } else if a.diff.is_empty() {
                             lines.push("No change to the generated shell configuration.".into());
                         } else {
-                            lines.push(format!("{} generated file(s) would change.", a.diff.len()));
+                            lines.push(format!("{} generated file(s) would change.", a.diff.len()).into());
                         }
                         // A preview lists what the host couldn't use; after an apply the
                         // host's reload announces new problems in a toast (`announce_host_issues`).
                         if !a.applied {
-                            lines.extend(a.issues.iter().map(|i| format!("⚠ {i}")));
+                            lines.extend(a.issues.iter().map(BannerLine::warn));
                         }
                         view.show_diff = !apply;
                         view.outcome = Some(Outcome { ok: true, lines, diff: a.diff, reload: changed, warn: false });
@@ -1603,7 +1605,7 @@ impl SettingsWindow {
                     }
                     Err(e) => {
                         view.outcome =
-                            Some(Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false })
+                            Some(Outcome { ok: false, lines: vec![format!("{e:#}").into()], diff: Vec::new(), reload: false, warn: false })
                     }
                 }
                 cx.notify();
@@ -1656,12 +1658,13 @@ impl SettingsWindow {
                         ok: true,
                         lines: vec![format!(
                             "{title} is active again, with its settings. New sessions use it; reload running shells to use it there too."
-                        )],
+                        )
+                        .into()],
                         diff: Vec::new(),
                         reload: true,
                         warn: false,
                     },
-                    Err(e) => Outcome { ok: false, lines: vec![format!("{e:#}")], diff: Vec::new(), reload: false, warn: false },
+                    Err(e) => Outcome { ok: false, lines: vec![format!("{e:#}").into()], diff: Vec::new(), reload: false, warn: false },
                 });
                 view.draft = None;
                 view.load_host(cx);
@@ -1707,60 +1710,65 @@ impl SettingsWindow {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| goatty_config::profile::import(&t));
-            let _ = this.update(cx, |view, cx| {
-                match parsed {
-                    Ok((client, host)) => {
-                        let mut lines = vec![format!("Imported {}.", path.display())];
-                        if let Some(c) = client {
-                            lines.extend(c.issues.iter().map(|i| format!("⚠ client: {i}")));
-                            AppSettings::set(cx, c.value);
-                            lines.push("Appearance, shortcuts and workspace settings are applied.".into());
-                        }
-                        if let Some(h) = host {
-                            lines.extend(h.issues.iter().map(|i| format!("⚠ host: {i}")));
-                            let imported_plugins: Vec<String> = if view.host_value().is_some() {
-                                h.value.plugins.keys().filter(|id| goatty_shell::builtins::get(id).is_none()).cloned().collect()
-                            } else {
-                                Vec::new()
-                            };
-                            view.edit_host(cx, |d| *d = h.value);
-                            view.sync_prompt_inputs(cx);
-                            lines.push("Shell, prompt and history settings are staged: preview and apply them below.".into());
-                            view.imported_plugins = imported_plugins;
-                            if !view.imported_plugins.is_empty() {
-                                let missing = view.missing_imported_plugins();
-                                if !missing.is_empty() {
-                                    if view.plugins.catalog.is_some() {
-                                        lines.push(format!(
+            let _ =
+                this.update(cx, |view, cx| {
+                    match parsed {
+                        Ok((client, host)) => {
+                            let mut lines = vec![BannerLine::from(format!("Imported {}.", path.display()))];
+                            if let Some(c) = client {
+                                lines.extend(c.issues.iter().map(|i| BannerLine::warn(format!("client: {i}"))));
+                                AppSettings::set(cx, c.value);
+                                lines.push("Appearance, shortcuts and workspace settings are applied.".into());
+                            }
+                            if let Some(h) = host {
+                                lines.extend(h.issues.iter().map(|i| BannerLine::warn(format!("host: {i}"))));
+                                let imported_plugins: Vec<String> = if view.host_value().is_some() {
+                                    h.value.plugins.keys().filter(|id| goatty_shell::builtins::get(id).is_none()).cloned().collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                view.edit_host(cx, |d| *d = h.value);
+                                view.sync_prompt_inputs(cx);
+                                lines.push("Shell, prompt and history settings are staged: preview and apply them below.".into());
+                                view.imported_plugins = imported_plugins;
+                                if !view.imported_plugins.is_empty() {
+                                    let missing = view.missing_imported_plugins();
+                                    if !missing.is_empty() {
+                                        if view.plugins.catalog.is_some() {
+                                            lines.push(format!(
                                             "This profile uses {} plugin(s) not installed here ({}): review and install them below.",
                                             missing.len(),
                                             missing.join(", ")
-                                        ));
-                                    } else {
-                                        lines.push(format!(
-                                            "This profile uses {} plugin(s) ({}): checking which ones need installing.",
-                                            missing.len(),
-                                            missing.join(", ")
-                                        ));
-                                        view.load_plugins(false, cx);
+                                        )
+                                        .into());
+                                        } else {
+                                            lines.push(
+                                                format!(
+                                                    "This profile uses {} plugin(s) ({}): checking which ones need installing.",
+                                                    missing.len(),
+                                                    missing.join(", ")
+                                                )
+                                                .into(),
+                                            );
+                                            view.load_plugins(false, cx);
+                                        }
                                     }
                                 }
                             }
+                            view.outcome = Some(Outcome { ok: true, lines, diff: Vec::new(), reload: false, warn: false });
                         }
-                        view.outcome = Some(Outcome { ok: true, lines, diff: Vec::new(), reload: false, warn: false });
+                        Err(e) => {
+                            view.outcome = Some(Outcome {
+                                ok: false,
+                                lines: vec![format!("Not imported: {e}").into()],
+                                diff: Vec::new(),
+                                reload: false,
+                                warn: false,
+                            })
+                        }
                     }
-                    Err(e) => {
-                        view.outcome = Some(Outcome {
-                            ok: false,
-                            lines: vec![format!("Not imported: {e}")],
-                            diff: Vec::new(),
-                            reload: false,
-                            warn: false,
-                        })
-                    }
-                }
-                cx.notify();
-            });
+                    cx.notify();
+                });
         })
         .detach();
     }
