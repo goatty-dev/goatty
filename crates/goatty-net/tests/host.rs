@@ -129,25 +129,29 @@ fn availability_adds_and_removes_only_goattys_route() {
     assert!(!sock(&h).exists());
 }
 
+/// Tailscale before 1.106 mentions the operator when it refuses: goatty
+/// still offers only the `sudo tailscale serve` line, which works on every
+/// version.
 #[test]
-fn missing_permission_shows_the_commands() {
+fn missing_permission_shows_the_serve_command() {
     let fake = Fake::new();
     let root = tempfile::tempdir().unwrap();
     let h = host(&fake, root.path());
     fake.deny(true);
     let err = h.request(Request::Enable { port: None }).into_result().unwrap_err();
-    assert!(err.to_string().contains("sudo tailscale set --operator="), "{err}");
+    assert!(err.to_string().contains("sudo tailscale serve --bg --tcp=7422 unix:"), "{err}");
+    assert!(!err.to_string().contains("--operator"), "{err}");
     let s = ok(h.request(Request::Status));
     assert!(!s.available && !s.listening, "nothing to listen for without the route");
     let RouteStatus::Permission(p) = &s.route else { panic!("{:?}", s.route) };
+    assert!(p.operator.is_empty(), "{p:?}");
     assert!(p.direct.starts_with("sudo tailscale serve --bg --tcp=7422 unix:"), "{}", p.direct);
     fake.deny(false);
     assert_eq!(ok(h.request(Request::Enable { port: None })).route, RouteStatus::Active);
 }
 
-/// Current Tailscale serves a Unix socket only for root: goatty offers the
-/// one `sudo tailscale serve` line, not the operator (which wouldn't help),
-/// and uses the route once it's there.
+/// Tailscale 1.106+ serves a Unix socket only for root: goatty offers the
+/// one `sudo tailscale serve` line and uses the route once it's there.
 #[test]
 fn root_only_permission_offers_the_serve_command() {
     let fake = Fake::new();

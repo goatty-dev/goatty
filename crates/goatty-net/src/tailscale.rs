@@ -11,11 +11,12 @@
 //!   its Unix socket, or on Windows (where Serve can't forward into a Unix
 //!   socket or a named pipe) its loopback port. A port that serves anything
 //!   else is left alone ([`Route::Other`]).
-//! * Serving a Unix socket needs root. (Older Tailscales also let the
-//!   operator who may run `sudo tailscale` do it; current ones say "must be
-//!   root" and don't look at the operator.) goatty never runs sudo: it
-//!   reports [`ServeError::Permission`] with the command to run once. The
-//!   route stays in tailscaled's Serve config, and goatty recognizes it. On Windows only the user signed in to Tailscale (or an
+//! * Serving a Unix socket needs root. (Tailscale before 1.106 also let the
+//!   operator who may run `sudo tailscale` do it, but goatty doesn't offer
+//!   that: `sudo tailscale serve …` works on every version.) goatty never
+//!   runs sudo: it reports [`ServeError::Permission`] with the command to
+//!   run once. The route stays in tailscaled's Serve config, and goatty
+//!   recognizes it. On Windows only the user signed in to Tailscale (or an
 //!   Administrator) may change Serve.
 
 use std::collections::BTreeMap;
@@ -30,11 +31,6 @@ use serde::{Deserialize, Serialize};
 /// The oldest Tailscale whose `serve --tcp` forwards to a Unix socket
 /// (`unix:` targets for TCP forwarding arrived in 1.102).
 pub const MIN_VERSION: (u32, u32) = (1, 102);
-
-/// The first Tailscale that lets only root serve a Unix socket on Unix
-/// (`connIsLocalAdmin`: "Only root is a local admin"). Older ones also let
-/// the operator who may run `sudo tailscale`.
-pub const ROOT_ONLY_VERSION: (u32, u32) = (1, 106);
 
 /// How long a `tailscale` command may take before goatty gives up on it.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -202,7 +198,7 @@ impl Tailscale {
         }
         let text = format!("{stderr}\n{stdout}");
         if is_permission_error(&text) {
-            return Err(ServeError::Permission(Permission::commands(args, operator_helps(&text))));
+            return Err(ServeError::Permission(Permission::commands(args)));
         }
         Err(ServeError::Failed(
             text.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect::<Vec<_>>().join(" ").replace("error: ", ""),
@@ -258,25 +254,17 @@ fn is_permission_error(text: &str) -> bool {
     t.contains("serve config denied") || t.contains("must be root") || t.contains("access denied") || t.contains("403 forbidden")
 }
 
-/// Whether becoming Tailscale's operator lets this user serve a Unix socket:
-/// only older Tailscales allow it, and their refusal says so ("must be
-/// root, or be an operator and able to run 'sudo tailscale'"). Current ones
-/// say "must be root to serve a path or Unix socket": only root may.
-fn operator_helps(text: &str) -> bool {
-    text.to_lowercase().contains("operator")
-}
-
 /// What it takes for goatty to change Serve, shown when it can't.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permission {
-    /// Makes this user Tailscale's operator, so goatty can manage its route
-    /// itself from then on (the user also needs sudo rights: tailscaled
-    /// checks `sudo -l tailscale` before it serves a Unix socket). Only for
-    /// older Tailscales that allow it; empty where it doesn't help (current
-    /// Tailscale wants root for a Unix socket) or doesn't exist (Windows).
+    /// Always empty. goattyds before 0.4.6 put `sudo tailscale set
+    /// --operator=…` here, which doesn't help on Tailscale 1.106 and newer;
+    /// [`Self::current`] drops it. Kept on the wire for the clients that
+    /// read it.
+    #[serde(default)]
     pub operator: String,
-    /// Or: the change itself, a command to run once (as root, or on Windows
-    /// as Administrator). Only the command, so it can be copied and run.
+    /// The change itself, a command to run once (as root, or on Windows as
+    /// Administrator). Only the command, so it can be copied and run.
     pub direct: String,
     /// What to do, in words, for the host's OS: the host decides, as the
     /// settings window may show a host of another OS. Empty from goattyds
@@ -286,49 +274,41 @@ pub struct Permission {
 }
 
 /// The advice for Unix hosts (and goattyds that don't send any).
-const UNIX_ADVICE: &str = "Run this once in a terminal (it needs sudo rights), then turn availability on again:";
-
-/// The advice where only root may add the route (current Tailscale).
-const ROOT_ADVICE: &str = "Tailscale only lets root add goatty's route. Run this once in a terminal (it needs sudo rights), \
+const UNIX_ADVICE: &str = "Adding goatty's route to Tailscale needs root. Run this once in a terminal (it needs sudo rights), \
                            then try again. The route stays, so it's needed only once:";
 
 impl Permission {
-    /// What to do, in words, ending in a colon before the commands.
+    /// What to do, in words, ending in a colon before the command.
     pub fn advice(&self) -> &str {
         if self.advice.is_empty() { UNIX_ADVICE } else { &self.advice }
     }
 
     /// The fix in one line, for status lines and errors.
     pub fn summary(&self) -> String {
-        if self.operator.is_empty() && self.direct.starts_with("sudo ") {
+        if self.direct.starts_with("sudo ") {
             format!("run `{}` once", self.direct)
-        } else if self.operator.is_empty() {
-            format!("sign in to the Tailscale app as this user, or run `{}` as Administrator", self.direct)
         } else {
-            format!("run `{}` once", self.operator)
+            format!("sign in to the Tailscale app as this user, or run `{}` as Administrator", self.direct)
         }
     }
 
-    /// This advice, fit for the host's Tailscale `version`: from
-    /// [`ROOT_ONLY_VERSION`] on, becoming the operator doesn't help, so only
-    /// the `sudo tailscale serve …` line stays. goattyds from before they
-    /// looked at Tailscale's refusal always offer the operator, and such a
-    /// goattyd keeps running after an upgrade (it holds the sessions), so
-    /// clients correct it here.
-    pub fn for_tailscale(self, version: &str) -> Self {
-        if self.operator.is_empty() || !version_at_least(version, ROOT_ONLY_VERSION) {
+    /// This advice without the operator that goattyds before 0.4.6 offer
+    /// first (and such a goattyd keeps running after an upgrade: it holds
+    /// the sessions). Their wording led with the operator too, so it goes.
+    pub fn current(self) -> Self {
+        if self.operator.is_empty() {
             return self;
         }
-        Self { operator: String::new(), advice: ROOT_ADVICE.into(), ..self }
+        Self { operator: String::new(), advice: String::new(), ..self }
     }
 
-    fn commands(args: &[&str], operator_helps: bool) -> Self {
-        Self::commands_for(cfg!(windows), operator_helps, args)
+    fn commands(args: &[&str]) -> Self {
+        Self::commands_for(cfg!(windows), args)
     }
 
-    /// Windows has no operator and no sudo: Serve belongs to the user signed
-    /// in to Tailscale, and an Administrator may change it.
-    fn commands_for(windows: bool, operator_helps: bool, args: &[&str]) -> Self {
+    /// Windows has no sudo: Serve belongs to the user signed in to
+    /// Tailscale, and an Administrator may change it.
+    fn commands_for(windows: bool, args: &[&str]) -> Self {
         let args = args.join(" ");
         if windows {
             return Self {
@@ -339,15 +319,7 @@ impl Permission {
                     .into(),
             };
         }
-        if !operator_helps {
-            return Self { operator: String::new(), direct: format!("sudo tailscale {args}"), advice: ROOT_ADVICE.into() };
-        }
-        let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "$USER".into());
-        Self {
-            operator: format!("sudo tailscale set --operator={user}"),
-            direct: format!("sudo tailscale {args}"),
-            advice: UNIX_ADVICE.into(),
-        }
+        Self { operator: String::new(), direct: format!("sudo tailscale {args}"), advice: UNIX_ADVICE.into() }
     }
 }
 
@@ -810,53 +782,39 @@ pub(crate) mod tests {
 
     #[test]
     fn windows_permission_has_no_sudo() {
-        let p = Permission::commands_for(true, false, &["serve", "--bg", "--tcp=7422", "tcp://127.0.0.1:5"]);
+        let p = Permission::commands_for(true, &["serve", "--bg", "--tcp=7422", "tcp://127.0.0.1:5"]);
         assert!(p.operator.is_empty(), "{p:?}");
         assert_eq!(p.direct, "tailscale serve --bg --tcp=7422 tcp://127.0.0.1:5", "only the command, so it can be copied");
         assert!(p.advice().contains("Administrator") && p.summary().contains("Administrator"));
-        let unix = Permission::commands_for(false, true, &["serve"]);
-        assert!(unix.direct.starts_with("sudo tailscale serve") && unix.summary().contains("--operator="));
-        // Current Tailscale wants root: no operator advice, which wouldn't help.
-        let root = Permission::commands_for(false, false, &["serve", "--bg", "--tcp=7422", "unix:/run/x.sock"]);
-        assert!(root.operator.is_empty(), "{root:?}");
-        assert_eq!(root.summary(), "run `sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock` once");
-        assert!(root.advice().contains("root") && !root.advice().contains("Administrator"));
-        // From a goattyd that sends no advice: the Unix wording.
-        let old: Permission =
-            serde_json::from_str(r#"{"operator":"sudo tailscale set --operator=u","direct":"sudo tailscale serve"}"#).unwrap();
-        assert!(old.advice().contains("sudo"));
+        let unix = Permission::commands_for(false, &["serve", "--bg", "--tcp=7422", "unix:/run/x.sock"]);
+        assert!(unix.operator.is_empty(), "{unix:?}");
+        assert_eq!(unix.summary(), "run `sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock` once");
+        assert!(unix.advice().contains("root") && !unix.advice().contains("Administrator"));
     }
 
+    /// goattyds before 0.4.6 offer the operator first, which doesn't help on
+    /// Tailscale 1.106+: only the `sudo tailscale serve` line stays.
     #[test]
-    fn operator_advice_is_dropped_where_only_root_may_serve() {
-        // What a goattyd from before 0.4.5 sends, whatever its Tailscale.
-        let old = Permission {
-            operator: "sudo tailscale set --operator=u".into(),
-            direct: "sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock".into(),
-            advice: UNIX_ADVICE.into(),
-        };
-        let fixed = old.clone().for_tailscale("1.106.4-t051131ddb");
-        assert!(fixed.operator.is_empty(), "{fixed:?}");
-        assert_eq!(fixed.direct, old.direct);
-        assert_eq!(fixed.summary(), "run `sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock` once");
-        assert!(fixed.advice().contains("only lets root"));
-        assert_eq!(old.clone().for_tailscale("2.0.0").operator, "");
-        // Older Tailscale accepts the operator: the advice stays.
-        assert_eq!(old.clone().for_tailscale("1.104.2"), old);
-        // Windows advice has no operator to drop.
-        let win = Permission::commands_for(true, false, &["serve"]);
-        assert_eq!(win.clone().for_tailscale("1.106.0"), win);
+    fn an_old_goattyds_operator_advice_is_dropped() {
+        let old: Permission = serde_json::from_str(
+            r#"{"operator":"sudo tailscale set --operator=u","direct":"sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock",
+                "advice":"Run this once in a terminal (it needs sudo rights), then turn availability on again:"}"#,
+        )
+        .unwrap();
+        let p = old.current();
+        assert!(p.operator.is_empty(), "{p:?}");
+        assert_eq!(p.summary(), "run `sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock` once");
+        assert!(p.advice().contains("needs root"), "{}", p.advice());
+        let win = Permission::commands_for(true, &["serve"]);
+        assert_eq!(win.clone().current(), win);
     }
 
     #[test]
     fn permission_errors_are_recognized() {
         assert!(is_permission_error("error: 403 Forbidden: serve config denied"));
         assert!(is_permission_error("must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket"));
+        assert!(is_permission_error("sending serve config: 401 Unauthorized: must be root to serve a path or Unix socket"));
         assert!(!is_permission_error("cannot serve TCP; already serving web on 443"));
-        // Tailscale 1.106 on Linux: only root, the operator doesn't count.
-        let current = "must be root to serve a path or Unix socket";
-        assert!(is_permission_error(current) && !operator_helps(current));
-        assert!(operator_helps("must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket"));
     }
 
     #[test]

@@ -803,10 +803,6 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                             sanitize_terminal(&host_name),
                             cs::rich(&sanitize_terminal(permission.advice()))
                         );
-                        if !permission.operator.is_empty() {
-                            eprintln!("    {}", cs::literal(sanitize_terminal(&permission.operator)));
-                            goatty_config::esay!("Or add the route directly on {}:", sanitize_terminal(&host_name));
-                        }
                         eprintln!("    {}", cs::literal(sanitize_terminal(&permission.direct)));
                         goatty_config::esay!("Then run `goatty net pair --ssh {}` again.", sanitize_terminal(&ssh_host));
                         std::process::exit(1);
