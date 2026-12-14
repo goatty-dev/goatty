@@ -31,6 +31,11 @@ use serde::{Deserialize, Serialize};
 /// (`unix:` targets for TCP forwarding arrived in 1.102).
 pub const MIN_VERSION: (u32, u32) = (1, 102);
 
+/// The first Tailscale that lets only root serve a Unix socket on Unix
+/// (`connIsLocalAdmin`: "Only root is a local admin"). Older ones also let
+/// the operator who may run `sudo tailscale`.
+pub const ROOT_ONLY_VERSION: (u32, u32) = (1, 106);
+
 /// How long a `tailscale` command may take before goatty gives up on it.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -302,6 +307,19 @@ impl Permission {
         } else {
             format!("run `{}` once", self.operator)
         }
+    }
+
+    /// This advice, fit for the host's Tailscale `version`: from
+    /// [`ROOT_ONLY_VERSION`] on, becoming the operator doesn't help, so only
+    /// the `sudo tailscale serve …` line stays. goattyds from before they
+    /// looked at Tailscale's refusal always offer the operator, and such a
+    /// goattyd keeps running after an upgrade (it holds the sessions), so
+    /// clients correct it here.
+    pub fn for_tailscale(self, version: &str) -> Self {
+        if self.operator.is_empty() || !version_at_least(version, ROOT_ONLY_VERSION) {
+            return self;
+        }
+        Self { operator: String::new(), advice: ROOT_ADVICE.into(), ..self }
     }
 
     fn commands(args: &[&str], operator_helps: bool) -> Self {
@@ -807,6 +825,27 @@ pub(crate) mod tests {
         let old: Permission =
             serde_json::from_str(r#"{"operator":"sudo tailscale set --operator=u","direct":"sudo tailscale serve"}"#).unwrap();
         assert!(old.advice().contains("sudo"));
+    }
+
+    #[test]
+    fn operator_advice_is_dropped_where_only_root_may_serve() {
+        // What a goattyd from before 0.4.5 sends, whatever its Tailscale.
+        let old = Permission {
+            operator: "sudo tailscale set --operator=u".into(),
+            direct: "sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock".into(),
+            advice: UNIX_ADVICE.into(),
+        };
+        let fixed = old.clone().for_tailscale("1.106.4-t051131ddb");
+        assert!(fixed.operator.is_empty(), "{fixed:?}");
+        assert_eq!(fixed.direct, old.direct);
+        assert_eq!(fixed.summary(), "run `sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock` once");
+        assert!(fixed.advice().contains("only lets root"));
+        assert_eq!(old.clone().for_tailscale("2.0.0").operator, "");
+        // Older Tailscale accepts the operator: the advice stays.
+        assert_eq!(old.clone().for_tailscale("1.104.2"), old);
+        // Windows advice has no operator to drop.
+        let win = Permission::commands_for(true, false, &["serve"]);
+        assert_eq!(win.clone().for_tailscale("1.106.0"), win);
     }
 
     #[test]
