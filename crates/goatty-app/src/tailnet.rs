@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use goatty_client::tailnet::{self, DirectPairOutcome, Discovery, Found, Pairing};
 use goatty_client::{Connection, Endpoint, RemoteProblem};
+use goatty_config::{HostColor, TabSettings};
 use goatty_net::Paths;
 use goatty_net::gateway::{GatewayError, Refusal};
 use goatty_net::pairing::{KnownHost, PairToken, spaced};
@@ -449,6 +450,25 @@ pub fn pair_ssh_host(cx: &mut App, ssh_host: String) {
     .detach();
 }
 
+/// A host paired over SSH keeps the color its tabs had (#616): tab groups
+/// are colored by the name they show, and over the tailnet that's its
+/// Tailscale name, not the SSH host. A color already chosen for the
+/// tailnet name stays.
+fn inherit_host_color(cx: &mut App, ssh_host: &str, tailnet_name: &str) {
+    if let Some(color) = inherited_host_color(&cx.global::<AppSettings>().client.tabs, ssh_host, tailnet_name) {
+        AppSettings::update(cx, |s| s.tabs.set_host_color(tailnet_name, Some(color)));
+    }
+}
+
+/// The color to save for `tailnet_name` so its tabs look like `ssh_host`'s, if any.
+fn inherited_host_color(tabs: &TabSettings, ssh_host: &str, tailnet_name: &str) -> Option<HostColor> {
+    if ssh_host == tailnet_name || tabs.host_color(tailnet_name).is_some() {
+        return None;
+    }
+    let color = tabs.host_color(ssh_host).unwrap_or_else(|| HostColor::automatic(ssh_host));
+    (color != HostColor::automatic(tailnet_name)).then_some(color)
+}
+
 /// Enable Tailscale Serve on the remote host behind `conn`, authorize this
 /// computer's device key there, and pin the host locally — all in one step.
 pub fn pair_ssh_connection(conn: Arc<Connection>, cx: &mut App) {
@@ -489,6 +509,7 @@ fn pair_ssh_connection_in(conn: Arc<Connection>, existing_toast: Option<toast::T
         cx.update(|cx| match result {
             Ok(DirectPairOutcome::Paired { host, reachability }) => {
                 let (dns, name) = (host.dns.clone(), host.name.clone());
+                inherit_host_color(cx, &label, &name);
                 let body = match reachability {
                     Ok(via) => format!(
                         "Reachable over Tailscale ({via}). You can connect without SSH from the host switcher{}.",
@@ -728,6 +749,25 @@ mod tests {
     use goatty_net::tailscale::{Node, State, Status};
 
     use super::*;
+
+    #[test]
+    fn paired_over_ssh_keeps_the_ssh_hosts_color() {
+        let mut tabs = TabSettings::default();
+        // A chosen color carries over to the Tailscale name.
+        tabs.set_host_color("prod", Some(HostColor::Ansi(1)));
+        assert_eq!(inherited_host_color(&tabs, "prod", "prod-vm"), Some(HostColor::Ansi(1)));
+        // The automatic one too, unless the Tailscale name gets that one anyway.
+        let auto = HostColor::automatic("dev");
+        let names: Vec<String> = (0..100).map(|i| format!("host{i}")).collect();
+        let other = names.iter().find(|n| HostColor::automatic(n) != auto).unwrap();
+        assert_eq!(inherited_host_color(&tabs, "dev", other), Some(auto));
+        let same = names.iter().find(|n| HostColor::automatic(n) == auto).unwrap();
+        assert_eq!(inherited_host_color(&tabs, "dev", same), None);
+        // A color chosen for the Tailscale name stays, and the same name needs nothing.
+        tabs.set_host_color("prod-vm", Some(HostColor::Ansi(2)));
+        assert_eq!(inherited_host_color(&tabs, "prod", "prod-vm"), None);
+        assert_eq!(inherited_host_color(&tabs, "prod", "prod"), None);
+    }
 
     fn node(name: &str, online: bool, direct: bool) -> Node {
         Node {

@@ -902,6 +902,11 @@ impl SettingsWindow {
         for (i, p) in peers.into_iter().enumerate() {
             let desc = Self::peer_desc(&p, "this computer", sharing);
             let mut controls = div().flex().items_center().gap(px(6.));
+            // A paired host's tabs are grouped under its Tailscale name: its color is chosen here (#616).
+            let colored = p.out && p.dns.is_some();
+            if colored {
+                controls = controls.child(self.host_color_button(ui, &p.name, &p.name, cx));
+            }
             if p.out
                 && let Some(dns) = p.dns.clone()
             {
@@ -949,7 +954,9 @@ impl SettingsWindow {
                 }));
             }
             let icon = if p.out || p.inbound.is_some() { Icon::Monitor } else { Icon::Globe };
-            sec = sec.child(row(ui, p.name).icon(icon).desc(desc).control(controls));
+            let editor =
+                (colored && self.hosts.editing.as_deref() == Some(p.name.as_str())).then(|| self.host_color_editor(ui, &p.name, cx));
+            sec = sec.child(row(ui, p.name).icon(icon).desc(desc).control(controls)).children(editor);
         }
         sec.footer(format!(
             "Computers you can open are also in the host switcher{}.",
