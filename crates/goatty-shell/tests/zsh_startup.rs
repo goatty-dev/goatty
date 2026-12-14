@@ -1026,6 +1026,76 @@ fn builtin_plugins_load_in_their_slots() {
     assert!(!out.contains("atuin"), "{out}");
 }
 
+/// #615: fzf-tab adds the keys typed after Tab to fzf's query with
+/// `dd iflag=nonblock < /dev/tty`. uutils' dd ignores nonblock and waits for
+/// a key, so Tab hung and the key that woke it became a query matching
+/// nothing. The fzf-tab plugin reads those keys itself, without blocking and
+/// whatever dd the host has. The stand-in fzf-tab loads and reads typeahead
+/// the way fzf-tab 1.3.0 does (`lib/-ftb-fzf`, autoloaded, run in `$(…)`);
+/// the stand-in dd waits for a key.
+#[test]
+fn fzf_tab_does_not_wait_for_a_key() {
+    let Some(zsh) = zsh() else { return };
+    if has_system_copy("fzf-tab") {
+        return; // The host's fzf-tab would load instead of the stand-in.
+    }
+    let sb = Sandbox::new(zsh);
+    let sysbin = sb.home.join("sysbin");
+    exe(&sysbin.join("fzf"), "#!/bin/sh\n[ \"$1\" = --version ] && { echo '0.74.5'; exit 0; }\nexit 0\n");
+    // Waits for a key and prints it, like uutils' dd with iflag=nonblock.
+    exe(&sysbin.join("dd"), "#!/bin/sh\nexec head -c 1\n");
+    let root = sb.dirs.tools_dir().join("fzf-tab/1.3.0/fzf-tab-1.3.0");
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(
+        root.join("fzf-tab.plugin.zsh"),
+        "FZF_TAB_HOME=${0:A:h}\n\
+         fpath+=($FZF_TAB_HOME/lib)\n\
+         autoload -Uz -- -ftb-fzf\n\
+         ftb_w() {\n\
+         \x20 local _ftb_query=q got\n\
+         \x20 got=$(print -rl -- a b | -ftb-fzf)\n\
+         \x20 BUFFER=\"print -r -- ftb:$got:done\"\n\
+         \x20 zle accept-line\n\
+         }\n\
+         zle -N ftb_w; bindkey '^I' ftb_w\n",
+    )
+    .unwrap();
+    // fzf-tab 1.3.0's typeahead read, as it is.
+    std::fs::write(
+        root.join("lib/-ftb-fzf"),
+        "local dd='gdd'\n\
+         if (( ${+commands[$dd]} == 0 )) ; then\n  dd='dd'\nfi\n\
+         if (( ${+commands[$dd]} == 0 )) ; then\n  dd='true'\nfi\n\
+         _ftb_query=\"${_ftb_query}$(command \"$dd\" bs=1G count=1 status=none iflag=nonblock < /dev/tty 2>/dev/null)\" || true\n\
+         print -rn -- $_ftb_query\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(sb.dirs.plugins_dir()).unwrap();
+    std::os::unix::fs::symlink(&root, sb.dirs.plugins_dir().join("fzf-tab")).unwrap();
+
+    let launch = sb.launch_with(no_highlighting(), None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    sh.run("bindkey '^I'; whence -w -- -ftb-fzf");
+    assert!(sh.text().contains("\"^I\" ftb_w"), "the stand-in fzf-tab has Tab: {}", sh.text());
+    // Nothing typed after Tab: fzf opens right away (the stand-in dd would
+    // wait for the next key).
+    let (start, n) = (sh.out.len(), sh.prompts() + 1);
+    sh.input.write(b"\t").unwrap();
+    sh.wait_for_from(start, b"ftb:q:done");
+    sh.wait_for_prompts(n);
+    sh.wait_for_idle();
+    // A key typed right after Tab still reaches the query.
+    let (start, n) = (sh.out.len(), sh.prompts() + 1);
+    sh.input.write(b"\tz").unwrap();
+    sh.wait_for_from(start, b"ftb:qz:done");
+    sh.wait_for_prompts(n);
+    sh.wait_for_idle();
+    // Only fzf-tab's subshell sees the swapped dd.
+    sh.run("print -r -- gdd=${+commands[gdd]} ftb=$(whence -w -- -ftb-fzf)");
+    assert!(sh.text().contains("gdd=0 ftb=-ftb-fzf: function"), "{}", sh.text());
+    let _ = sh.input.write(b"exit\r");
+}
+
 /// #599: a system fzf older than goatty's plugin needs (0.48: `fzf --zsh`,
 /// --walker; Ubuntu 24.04 ships 0.44) gives way to goatty's own copy, put
 /// first on PATH; without one, the fzf plugin stays off.
