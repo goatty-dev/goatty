@@ -157,6 +157,15 @@ pub fn open_everywhere(cx: &mut App) {
     }
 }
 
+/// Open Settings → Sync with the dialog that asks before trusting
+/// `device`: what would change, and whose settings win.
+pub fn open_trust_review(cx: &mut App, device: String) {
+    open_at(cx, Some(Page::Sync));
+    if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
+        let _ = handle.update(cx, |view, window, cx| view.open_trust_review(device, window, cx));
+    }
+}
+
 /// Open the Plugins page's list of installed plugins on `link`'s host,
 /// fresh from it (the "Review" on a plugin update toast). The window
 /// follows the active tab's host; when that's another one now (or it
@@ -1022,7 +1031,7 @@ impl SettingsWindow {
             expansions: expansions::ExpansionsPage::new(cx),
             prompt: prompt::PromptPage::new(cx),
             hosts: hosts::HostsPage::new(cx),
-            sync: sync::SyncPage::default(),
+            sync: sync::SyncPage::new(cx),
             net,
             shortcuts: shortcuts::ShortcutsPage::new(cx),
             highlight: None,
@@ -1147,6 +1156,7 @@ impl SettingsWindow {
             self.prompt.dialog = None;
             self.everywhere.dialog = false;
             self.agent_skill.dialog = false;
+            self.sync.trust_review = None;
             self.close_path_edit_modal(cx);
         }
         // Also on Appearance itself: its sidebar item and search hits lead to the page.
@@ -1314,6 +1324,8 @@ impl SettingsWindow {
             Some(self.everywhere.modal_focus.clone())
         } else if self.agent_skill_modal_open() {
             Some(self.agent_skill.modal_focus.clone())
+        } else if self.trust_modal_open() {
+            Some(self.sync.modal_focus.clone())
         } else if self.path_modal_open() {
             Some(self.path.modal_focus.clone())
         } else if self.drawer && f32::from(window.viewport_size().width) < chrome::RAIL_BELOW {
@@ -1355,6 +1367,7 @@ impl SettingsWindow {
             || self.shortcuts_modal_open()
             || self.everywhere_modal_open()
             || self.agent_skill_modal_open()
+            || self.trust_modal_open()
             || self.path_modal_open()
     }
 
