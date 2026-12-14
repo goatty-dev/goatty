@@ -203,10 +203,13 @@ pub fn open_create_custom_theme(cx: &mut App) {
     }
 }
 
-/// Open the Hosts page with the color editor under `host`'s row (the
-/// "Custom color…" of a host group's menu, #257).
+/// Open the color editor under `host`'s row (the "Custom color…" of a host
+/// group's menu, #257): on the Hosts page, or on the Network page for a
+/// paired tailnet host (#616).
 pub fn open_host_color(cx: &mut App, host: &str) {
-    open_at(cx, Some(Page::Hosts));
+    let listed = crate::hosts::current(cx).iter().any(|e| e.host == host);
+    let tailnet = !listed && crate::tailnet::current(cx).iter().any(|e| e.paired && e.name == host);
+    open_at(cx, Some(if tailnet { Page::Network } else { Page::Hosts }));
     if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
         let _ = handle.update(cx, |view, _, cx| {
             view.search.update(cx, |i, cx| i.set_text("", cx));
