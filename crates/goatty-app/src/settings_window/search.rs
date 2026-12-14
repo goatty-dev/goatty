@@ -177,8 +177,6 @@ pub const INDEX: &[Entry] = &[
     // The row exists only on macOS.
     #[cfg(target_os = "macos")]
     e(Page::Keyboard, "How keys behave", "Use Option as Meta", "option alt meta esc word mac terminal").keys(&["keyboard.option_as_meta"]),
-    e(Page::Keyboard, "Shortcuts", "Plugin command placement", "open in split tab current pane plugin command shortcuts")
-        .keys(&["commands.open_in"]),
     e(Page::Mouse, "Copying", "Copy when you select", "auto copy on select clipboard toast selection terminal")
         .keys(&["selection.auto_copy"]),
     e(Page::Mouse, "Copying", "Unselect after copying", "auto copy clear deselect highlight keep selection terminal")
@@ -286,6 +284,8 @@ pub const INDEX: &[Entry] = &[
         .keys(&["tailnet.discover"]),
     e(Page::Network, "Advanced", "Include tagged and shared devices", "tailscale tailnet tagged shared devices vps server other users")
         .keys(&["tailnet.all_devices"]),
+    e(Page::Commands, "Plugin commands", "Where plugin commands open", "open in split tab current pane plugin command placement")
+        .keys(&["commands.open_in"]),
     e(Page::Commands, "Your commands", "Custom commands", "custom command shortcut lazygit split tab send keys palette run program")
         .keys(&["commands.custom"]),
     e(Page::Shell, "Your shell", "Use goatty's setup for zsh", "zsh managed goatty's managed zsh plugins prompt history dotfiles")
