@@ -380,6 +380,48 @@ pub struct Conflict {
     pub entries: Vec<Entry>,
 }
 
+/// What trusting a device would change ([`SharedDoc::trust_preview`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustPreview {
+    /// The trust there would be afterwards.
+    pub trust: Trust,
+    /// The devices that would start to count (the device and those it vouched for).
+    pub devices: BTreeSet<String>,
+    pub changes: Vec<TrustChange>,
+}
+
+/// One key whose value would change once a device's entries count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustChange {
+    pub key: String,
+    /// The value now (`None`: not set, or reset).
+    pub here: Option<Value>,
+    /// The device's value.
+    pub theirs: Option<Value>,
+    /// Both were changed independently: without a choice this becomes a
+    /// conflict to resolve, and each host keeps its value until then.
+    pub conflict: bool,
+}
+
+/// Which side wins when a device is trusted ([`SharedDoc::trust_entries`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustSide {
+    /// The trusted device's settings replace the current ones.
+    Theirs,
+    /// The current settings stay; the device's differences are replaced.
+    Here,
+}
+
+/// Whether `key` is a setting people edit (a shared setting, an override of
+/// one, a plugin): what conflicts and trust previews are about.
+fn is_user_key(key: &str) -> bool {
+    match Key::parse(key) {
+        Some(Key::Setting(p)) | Some(Key::Override { path: p, .. }) => HostSettings::scope(&p) == Scope::Shared,
+        Some(Key::Plugin(_)) | Some(Key::Personal(_)) => true,
+        _ => false,
+    }
+}
+
 /// Undominated (maximal) entries among `accepted` for one key, ordered newest
 /// `(hlc, device)` first.
 ///
@@ -718,12 +760,7 @@ impl SharedDoc {
     pub fn conflicts(&self, trust: &Trust) -> Vec<Conflict> {
         let mut out = Vec::new();
         for (key, per_device) in &self.entries {
-            let user_key = match Key::parse(key) {
-                Some(Key::Setting(p)) | Some(Key::Override { path: p, .. }) => HostSettings::scope(&p) == Scope::Shared,
-                Some(Key::Plugin(_)) | Some(Key::Personal(_)) => true,
-                _ => false,
-            };
-            if !user_key {
+            if !is_user_key(key) {
                 continue;
             }
             let accepted: Vec<&Entry> = per_device.values().filter(|e| trust.accepts(e)).collect();
@@ -734,6 +771,58 @@ impl SharedDoc {
                     out.push(Conflict { key: key.clone(), entries: front.into_iter().cloned().collect() });
                 }
             }
+        }
+        out
+    }
+
+    /// What trusting `device` would change on a machine that trusts `trust`
+    /// now: the trust it would have then (`device` and every device it
+    /// vouched for), and each setting, override or plugin whose value would
+    /// change because entries of those devices start to count.
+    pub fn trust_preview(&self, trust: &Trust, device: &str) -> TrustPreview {
+        let mut roots = trust.devices.clone();
+        roots.insert(device.to_owned());
+        let after = self.trust(&roots);
+        let newly: BTreeSet<String> = after.devices.difference(&trust.devices).cloned().collect();
+        let mut changes = Vec::new();
+        for (key, per_device) in &self.entries {
+            if !is_user_key(key) || !per_device.keys().any(|d| newly.contains(d)) {
+                continue;
+            }
+            let here = self.winner(key, trust).and_then(Entry::value).cloned();
+            let front = self.frontier_for(key, &after);
+            let Some(theirs) = front.iter().find(|e| newly.contains(&e.device)) else { continue };
+            let theirs = theirs.value().cloned();
+            if theirs == here {
+                continue;
+            }
+            let first = front[0].value();
+            let conflict = front.len() > 1 && front.iter().skip(1).any(|e| e.value() != first);
+            changes.push(TrustChange { key: key.clone(), here, theirs, conflict });
+        }
+        TrustPreview { trust: after, devices: newly, changes }
+    }
+
+    /// The entries that trust `device` from `signer` and settle every change
+    /// [`trust_preview`](Self::trust_preview) lists in one direction:
+    /// [`TrustSide::Theirs`] makes the device's values win (also where they
+    /// conflict with this config), [`TrustSide::Here`] keeps the values this
+    /// config has now (superseding the device's), so neither side leaves a
+    /// conflict behind. Either way, later changes from the device count.
+    pub fn trust_entries(&self, trust: &Trust, device: &str, side: TrustSide, signer: &dyn Signer) -> Vec<Entry> {
+        let mut t = self.next_hlc();
+        let mut out = vec![self.sign_entry(&Key::Trust(device.to_owned()), Some(true.into()), t, trust, signer)];
+        let preview = self.trust_preview(trust, device);
+        for c in preview.changes {
+            let value = match side {
+                TrustSide::Here => c.here,
+                // Without a conflict their value wins already.
+                TrustSide::Theirs if c.conflict => c.theirs,
+                TrustSide::Theirs => continue,
+            };
+            let Some(key) = Key::parse(&c.key) else { continue };
+            t = bump(t, 1);
+            out.push(self.sign_entry(&key, value, t, &preview.trust, signer));
         }
         out
     }
@@ -2037,5 +2126,66 @@ mod tests {
             CausalRef { hlc: Hlc { ms: 5, n: 0 }, device: b.device() },
         ]);
         assert!(!unsorted.verify(), "unsorted parents rejected");
+    }
+
+    /// A doc where `me` (trusted) and `them` (not yet) both set things.
+    fn trust_doc() -> (SharedDoc, Trust, KeySigner, KeySigner) {
+        let (me, them) = (signer(1), signer(2));
+        let trust = trust_of(&[&me]);
+        let mut d = SharedDoc::default();
+        let none = Trust::default();
+        // Only they changed it.
+        d.insert(d.sign_entry(&Key::Setting("prompt.style".into()), Some("minimal".into()), Hlc { ms: 1, n: 0 }, &none, &them));
+        // Both changed it independently.
+        d.insert(d.sign_entry(&Key::Setting("history.size".into()), Some(5000.into()), Hlc { ms: 2, n: 0 }, &trust, &me));
+        d.insert(d.sign_entry(&Key::Setting("history.size".into()), Some(9000.into()), Hlc { ms: 3, n: 0 }, &none, &them));
+        // Both, to the same value: nothing changes.
+        d.insert(d.sign_entry(&Key::Setting("aliases.gs".into()), Some("git status".into()), Hlc { ms: 4, n: 0 }, &trust, &me));
+        d.insert(d.sign_entry(&Key::Setting("aliases.gs".into()), Some("git status".into()), Hlc { ms: 5, n: 0 }, &none, &them));
+        // Only here: stays.
+        d.insert(d.sign_entry(&Key::Setting("aliases.ll".into()), Some("ls -l".into()), Hlc { ms: 6, n: 0 }, &trust, &me));
+        (d, trust, me, them)
+    }
+
+    #[test]
+    fn trust_preview_lists_what_would_change() {
+        let (d, trust, _me, them) = trust_doc();
+        let p = d.trust_preview(&trust, &them.device());
+        assert!(p.trust.contains(&them.device()));
+        assert_eq!(p.devices, [them.device()].into());
+        let keys: Vec<(&str, bool)> = p.changes.iter().map(|c| (c.key.as_str(), c.conflict)).collect();
+        assert_eq!(keys, [("set/history.size", true), ("set/prompt.style", false)]);
+        let style = &p.changes[1];
+        assert_eq!((style.here.clone(), style.theirs.clone()), (None, Some("minimal".into())));
+    }
+
+    #[test]
+    fn trusting_with_their_side_takes_their_values() {
+        let (mut d, trust, me, them) = trust_doc();
+        let entries = d.trust_entries(&trust, &them.device(), TrustSide::Theirs, &me);
+        d.merge(entries);
+        let after = d.trust(&trust.devices);
+        assert!(after.contains(&them.device()));
+        assert!(d.conflicts(&after).is_empty());
+        let s = d.settings(&after);
+        assert_eq!(s["history.size"], 9000);
+        assert_eq!(s["prompt.style"], "minimal");
+        assert_eq!(s["aliases.ll"], "ls -l");
+    }
+
+    #[test]
+    fn trusting_with_this_side_keeps_current_values() {
+        let (mut d, trust, me, them) = trust_doc();
+        let before = d.settings(&trust);
+        let entries = d.trust_entries(&trust, &them.device(), TrustSide::Here, &me);
+        d.merge(entries);
+        let after = d.trust(&trust.devices);
+        assert!(after.contains(&them.device()));
+        assert!(d.conflicts(&after).is_empty());
+        assert_eq!(d.settings(&after), before);
+        assert!(d.trust_preview(&after, &them.device()).changes.is_empty());
+        // A later change of theirs counts now.
+        d.insert(d.sign_entry(&Key::Setting("prompt.style".into()), Some("full".into()), Hlc { ms: 100, n: 0 }, &after, &them));
+        assert_eq!(d.settings(&after)["prompt.style"], "full");
     }
 }

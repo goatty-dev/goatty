@@ -718,6 +718,12 @@ pub fn modal(ui: Ui, id: &str, title: impl Into<SharedString>, body: impl IntoEl
     crate::ui::dialog::overlay(ui, id.to_string(), card)
 }
 
+/// A modal dialog built by the caller (a tone, a description, a size),
+/// over the settings window's scrim, scrolling with the modal's scroll.
+pub fn modal_dialog(ui: Ui, id: &str, dialog: crate::ui::dialog::Dialog) -> Stateful<Div> {
+    crate::ui::dialog::overlay(ui, id.to_string(), dialog.scroll(modal_scroll()).card(ui))
+}
+
 /// A visual choice: a preview over a label, ringed when selected (cursor
 /// shapes, tab styles). The caller adds `on_click`.
 pub fn choice_card(ui: Ui, id: impl Into<ElementId>, label: &'static str, selected: bool, preview: impl IntoElement) -> Stateful<Div> {

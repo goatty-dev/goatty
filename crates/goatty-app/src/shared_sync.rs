@@ -1793,40 +1793,45 @@ fn prompt_trust(o: &Outcome, cx: &mut App) {
             cx,
             Toast::info(format!("Shell config changes from {name}"))
                 .body(format!(
-                    "{} change(s) signed by goatty on {name} ({}). Trust it if it's one of your computers; until then they don't apply here.",
+                    "{} change(s) signed by goatty on {name} ({}) don't apply here until you trust it. Review shows what would change \
+                     and lets you pick whose settings win.",
                     u.entries,
                     shared::short_id(&u.device)
                 ))
                 .key(format!("shared.trust:{}", u.device))
                 .sticky()
-                .action("Trust", move |_, cx| trust_device(d1.clone(), true, cx))
+                .action("Review", move |_, cx| settings_window::open_trust_review(cx, d1.clone()))
                 .action("Ignore", move |_, cx| ignore_device(d2.clone(), cx)),
         );
     }
 }
 
-/// Trust `device` (or stop trusting it) from this device.
-pub fn trust_device(device: String, trusted: bool, cx: &mut App) {
+/// Trust `device` from this device, settling every setting where it and
+/// the shared config differ in favor of `side` ([`SharedDoc::trust_entries`]).
+pub fn trust_device(device: String, side: shared::TrustSide, cx: &mut App) {
     if state(cx).and_then(|s| s.me.as_deref()) == Some(device.as_str()) {
-        if trusted {
-            // Local trust for this computer's own key is granted directly via
-            // Request::Trust on local goattyd, not a self-signed `trust/<me>` entry (#379).
-            let hint = cx.try_global::<settings_window::HostLinkGlobal>().and_then(|g| g.0.clone());
-            run_exchange(
-                Vec::new(),
-                SyncMode::Explicit { trust_and_sync: BTreeSet::new(), push_only: BTreeSet::new() },
-                hint,
-                cx,
-                |_, _| {},
-            );
-        }
+        // Local trust for this computer's own key is granted directly via
+        // Request::Trust on local goattyd, not a self-signed `trust/<me>` entry (#379).
+        let hint = cx.try_global::<settings_window::HostLinkGlobal>().and_then(|g| g.0.clone());
+        run_exchange(Vec::new(), SyncMode::Explicit { trust_and_sync: BTreeSet::new(), push_only: BTreeSet::new() }, hint, cx, |_, _| {});
         return;
     }
-    let (doc, trust) = state(cx).map(|s| (s.doc.clone(), s.trust.clone())).unwrap_or_default();
-    match device_entries(|me| host_shared::trust_entries(&doc, &trust, &device, trusted, me)) {
-        Ok(entries) => publish(entries, cx, |_, _| {}),
+    let Some(s) = state(cx) else { return };
+    let (doc, trust, name) = (s.doc.clone(), s.trust.clone(), s.label(&device));
+    let key = format!("shared.trust:{device}");
+    match device_entries(|me| doc.trust_entries(&trust, &device, side, me)) {
+        Ok(entries) => publish(entries, cx, move |r, cx| {
+            let t = match r {
+                Ok(_) => Toast::success(match side {
+                    shared::TrustSide::Theirs => format!("Trusted {name} and took its settings"),
+                    shared::TrustSide::Here => format!("Trusted {name} and kept your settings"),
+                }),
+                Err(e) => Toast::error(format!("Couldn't trust {name}")).body(format!("{e:#}")),
+            };
+            toast::show(cx, t.key(key));
+        }),
         Err(e) => {
-            toast::show(cx, Toast::error("Couldn't change the trusted devices").body(format!("{e:#}")));
+            toast::show(cx, Toast::error("Couldn't change the trusted devices").body(format!("{e:#}")).key(key));
         }
     }
 }
@@ -1921,6 +1926,7 @@ pub fn conflict_key_label(key: &str) -> String {
         Some(shared::Key::Setting(p)) => shared::display_path(&p),
         Some(shared::Key::Override { path, .. }) => format!("{} (override)", shared::display_path(&path)),
         Some(shared::Key::Plugin(id)) => format!("plugin {id}"),
+        Some(shared::Key::Personal(id)) => format!("personal plugin {id}"),
         _ => key.to_owned(),
     }
 }

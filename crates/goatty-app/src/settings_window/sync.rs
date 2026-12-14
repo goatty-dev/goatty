@@ -5,18 +5,19 @@
 //! GUI). Which hosts a shell page edits is the "Applies to" picker in its
 //! header (`scope.rs`).
 
-use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use goatty_config::shared::{Key, TrustChange, TrustSide};
+use gpui::{AnyElement, Context, FocusHandle, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window, div, prelude::*, px};
 
 use super::SettingsWindow;
 use super::hosts::hash;
 use super::kit::{self, row, section};
-use crate::ui::controls::{ButtonKind, Tone, badge, button_with, toggle};
+use crate::ui::controls::{ButtonKind, Tone, badge, button, button_with, toggle};
+use crate::ui::dialog::{Dialog, Size as DialogSize};
 use crate::ui::focus;
 use crate::ui::icons::Icon;
-use crate::ui::style::{Ui, text};
+use crate::ui::style::{Ui, radius, text};
 
 /// The Sync page's own state.
-#[derive(Default)]
 pub struct SyncPage {
     /// Inline direction prompt expanded under a host row when opting into sync (#382).
     pub pending_direction: Option<crate::shared_sync::DirectionChoice>,
@@ -26,7 +27,30 @@ pub struct SyncPage {
     /// (Keep separate, turning sync off): a completion whose token is stale
     /// neither shows its panel nor starts a sync.
     pub direction_seq: u64,
+    /// The device whose changes are being reviewed before trusting it (the dialog is open).
+    pub trust_review: Option<String>,
+    pub(super) modal_focus: FocusHandle,
+    /// Where focus goes back to when the dialog closes.
+    opener: Option<FocusHandle>,
+    pub(super) restore: Option<FocusHandle>,
 }
+
+impl SyncPage {
+    pub fn new(cx: &mut Context<'_, SettingsWindow>) -> Self {
+        Self {
+            pending_direction: None,
+            checking_direction: None,
+            direction_seq: 0,
+            trust_review: None,
+            modal_focus: cx.focus_handle(),
+            opener: None,
+            restore: None,
+        }
+    }
+}
+
+/// The width of each value column in the trust dialog's table.
+const TRUST_VALUE_W: f32 = 168.;
 
 impl SettingsWindow {
     pub(super) fn sync_page(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
@@ -127,7 +151,7 @@ impl SettingsWindow {
                 row(ui, format!("Changes from {name}"))
                     .icon(Icon::TriangleAlert)
                     .desc(format!(
-                        "{} change(s) signed by {} ({}) don't apply until you trust it{}",
+                        "{} change(s) signed by {} ({}) don't apply until you trust it; review shows what would change{}",
                         u.entries,
                         name,
                         goatty_config::shared::short_id(&u.device),
@@ -140,13 +164,10 @@ impl SettingsWindow {
                             .child(button_with(
                                 ("shared-trust", hash(&u.device)),
                                 None,
-                                "Trust",
+                                "Review…",
                                 ButtonKind::Primary,
                                 ui,
-                                self.act_window(cx, move |v, window, cx| {
-                                    focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
-                                    shared_sync::trust_device(d1.clone(), true, cx)
-                                }),
+                                self.act_window(cx, move |v, window, cx| v.open_trust_review(d1.clone(), window, cx)),
                             ))
                             .children((!ignored).then(|| {
                                 let trust_id = ("shared-trust", hash(&u.device));
@@ -168,6 +189,87 @@ impl SettingsWindow {
         }
         (!rows.is_empty())
             .then(|| section(ui, "Waiting for you").desc("Changes that only count once you share or trust them").children(rows))
+    }
+
+    pub(super) fn trust_modal_open(&self) -> bool {
+        self.sync.trust_review.is_some()
+    }
+
+    /// Ask before trusting `device`: what would change, and whose settings win.
+    pub(super) fn open_trust_review(&mut self, device: String, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync.opener = window.focused(cx);
+        window.focus(&self.sync.modal_focus, cx);
+        self.sync.trust_review = Some(device);
+        cx.notify();
+    }
+
+    pub(super) fn close_trust_review(&mut self, cx: &mut Context<'_, Self>) {
+        if self.sync.trust_review.take().is_none() {
+            return;
+        }
+        self.sync.restore = Some(self.sync.opener.take().unwrap_or_else(|| self.focus.clone()));
+        cx.notify();
+    }
+
+    /// Trust the reviewed device with `side` winning, and close the dialog.
+    fn confirm_trust(&mut self, side: TrustSide, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(device) = self.sync.trust_review.take() else { return };
+        // The row that opened the dialog goes away once the device is trusted.
+        self.sync.opener = None;
+        focus::hand_over(&self.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+        crate::shared_sync::trust_device(device, side, cx);
+        cx.notify();
+    }
+
+    /// The trust dialog for the device under review ([`trust_dialog`]).
+    pub(super) fn trust_modal(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let device = self.sync.trust_review.as_ref()?;
+        let state = crate::shared_sync::state(cx)?;
+        let name = state.label(device);
+        let preview = state.doc.trust_preview(&state.trust, device);
+        let others: Vec<String> =
+            preview.devices.iter().filter(|d| *d != device && state.me.as_ref() != Some(*d)).map(|d| state.label(d)).collect();
+        let cancel = button("trust-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_trust_review(cx)));
+        let mut actions = vec![cancel.into_any_element()];
+        if preview.changes.is_empty() {
+            actions.push(
+                button(
+                    "trust-confirm",
+                    "Trust",
+                    ButtonKind::Primary,
+                    ui,
+                    self.act_window(cx, |v, w, cx| v.confirm_trust(TrustSide::Theirs, w, cx)),
+                )
+                .into_any_element(),
+            );
+        } else {
+            actions.push(
+                button(
+                    "trust-keep",
+                    "Keep current settings",
+                    ButtonKind::Normal,
+                    ui,
+                    self.act_window(cx, |v, w, cx| v.confirm_trust(TrustSide::Here, w, cx)),
+                )
+                .into_any_element(),
+            );
+            actions.push(
+                button(
+                    "trust-theirs",
+                    format!("Use {name}'s settings"),
+                    ButtonKind::Primary,
+                    ui,
+                    self.act_window(cx, |v, w, cx| v.confirm_trust(TrustSide::Theirs, w, cx)),
+                )
+                .into_any_element(),
+            );
+        }
+        Some(
+            kit::modal_dialog(ui, "trust-modal", trust_dialog(ui, &name, &others, &preview.changes, actions))
+                .track_focus(&self.sync.modal_focus)
+                .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| v.close_trust_review(cx)))
+                .into_any_element(),
+        )
     }
 
     /// Start opting `host` into sync: inspects whether both sides differ and
@@ -218,8 +320,6 @@ impl SettingsWindow {
 
     /// Conflict resolution rows for the Conflicts section (#382).
     fn conflict_rows(&self, ui: Ui, state: &crate::shared_sync::Shared, now: u64, cx: &Context<'_, Self>) -> Vec<AnyElement> {
-        use goatty_config::shared::Key;
-
         let conflicts = state.conflicts();
         if conflicts.is_empty() {
             return Vec::new();
@@ -659,21 +759,27 @@ const SHARED_FOOTER: &str = "Hosts that follow apply changes themselves. To set 
 
 /// Short display text for one side of a causal conflict (#382).
 fn format_conflict_value(entry: &goatty_config::shared::Entry) -> String {
-    match entry.value() {
+    format_value(entry.value(), 28)
+}
+
+/// Display text for a shared value (`None`: reset to the default), at
+/// most `max` characters of it.
+fn format_value(value: Option<&serde_json::Value>, max: usize) -> String {
+    match value {
         None => "default".into(),
         Some(serde_json::Value::Bool(b)) => if *b { "on" } else { "off" }.into(),
         Some(serde_json::Value::Number(n)) => n.to_string(),
-        Some(serde_json::Value::String(s)) => truncate_label(s, 28),
+        Some(serde_json::Value::String(s)) => truncate_label(s, max),
         Some(serde_json::Value::Object(m)) => {
             if let Some(cmd) = m.get("command").and_then(serde_json::Value::as_str) {
-                truncate_label(cmd, 28)
+                truncate_label(cmd, max)
             } else if let Some(ver) = m.get("version").and_then(serde_json::Value::as_str) {
                 ver.to_owned()
             } else {
-                truncate_label(&serde_json::Value::Object(m.clone()).to_string(), 28)
+                truncate_label(&serde_json::Value::Object(m.clone()).to_string(), max)
             }
         }
-        Some(v) => truncate_label(&v.to_string(), 28),
+        Some(v) => truncate_label(&v.to_string(), max),
     }
 }
 
@@ -697,6 +803,129 @@ fn ago(secs: u64) -> String {
     }
 }
 
+/// The dialog that asks before trusting device `name`: every setting
+/// whose value would change (those changed on both sides first), as
+/// setting / now / theirs, and `actions` (whose side wins). The body
+/// scrolls when the list is taller than the window.
+pub(crate) fn trust_dialog(ui: Ui, name: &str, others: &[String], changes: &[TrustChange], actions: Vec<AnyElement>) -> Dialog {
+    let n = changes.len();
+    let conflicts = changes.iter().filter(|c| c.conflict).count();
+    let description = if n == 0 {
+        "Its changes would then count here and on every host that follows your shared shell config.".to_string()
+    } else {
+        let what = if n == 1 { "1 setting differs".to_string() } else { format!("{n} settings differ") };
+        format!(
+            "{what}. Pick whose settings win, here and on every host that follows your shared shell config. Either way, \
+             later changes from {name} apply too."
+        )
+    };
+    let mut body = div().flex().flex_col().gap(px(14.));
+    if !others.is_empty() {
+        body = body.child(crate::ui::dialog::callout(
+            ui,
+            Tone::Neutral,
+            Icon::Info,
+            format!("{name} vouches for {}: they're trusted along with it.", others.join(", ")),
+            None,
+            false,
+        ));
+    }
+    if n == 0 {
+        body = body.child(crate::ui::dialog::callout(
+            ui,
+            Tone::Success,
+            Icon::Check,
+            "Nothing changes now",
+            Some(format!("{name}'s settings match yours.").into()),
+            true,
+        ));
+        return Dialog::new("trust-modal", format!("Trust {name}?"))
+            .icon(Icon::ArrowLeftRight)
+            .description(description)
+            .size(DialogSize::Medium)
+            .body(body)
+            .actions(actions);
+    }
+    let warn = ui.tone(Tone::Warning).icon;
+    let value = |t: String, color| {
+        div().w(px(TRUST_VALUE_W)).flex_none().min_w_0().text_size(px(text::SMALL)).text_color(color).child(SharedString::from(t))
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .pb(px(8.))
+        .text_size(px(text::SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(ui.muted)
+        .child(div().flex_1().min_w_0().child("Setting"))
+        .child(div().w(px(TRUST_VALUE_W)).flex_none().child("Now"))
+        .child(div().w(px(TRUST_VALUE_W)).flex_none().truncate().child(SharedString::from(name.to_owned())));
+    let mut ordered: Vec<&TrustChange> = changes.iter().collect();
+    ordered.sort_by_key(|c| !c.conflict);
+    let rows = ordered.into_iter().map(|c| {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .py(px(7.))
+            .border_t_1()
+            .border_color(ui.divider)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(c.conflict, |d| d.child(Icon::TriangleAlert.svg().flex_none().size(px(13.)).text_color(warn)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(text::SMALL))
+                            .child(SharedString::from(crate::shared_sync::conflict_key_label(&c.key))),
+                    ),
+            )
+            .child(value(shown_value(&c.key, c.here.as_ref()), ui.muted))
+            .child(value(shown_value(&c.key, c.theirs.as_ref()), ui.text))
+    });
+    if conflicts > 0 {
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(text::SMALL))
+                .text_color(ui.muted)
+                .child(Icon::TriangleAlert.svg().flex_none().size(px(13.)).text_color(warn))
+                .child(SharedString::from(if conflicts == 1 {
+                    "1 setting was changed on both sides".to_string()
+                } else {
+                    format!("{conflicts} settings were changed on both sides")
+                })),
+        );
+    }
+    let table = div().rounded(px(radius::of(radius::CONTROL))).bg(ui.inset).px(px(14.)).py(px(10.)).child(head).children(rows);
+    body = body.child(table);
+    Dialog::new("trust-modal", format!("Trust {name}?"))
+        .icon(Icon::ArrowLeftRight)
+        .description(description)
+        .size(DialogSize::Large)
+        .body(body)
+        .actions(actions)
+}
+
+/// A value in the trust dialog: like a conflict's, and "not installed"
+/// for a plugin that isn't.
+fn shown_value(key: &str, v: Option<&serde_json::Value>) -> String {
+    match (v, Key::parse(key)) {
+        (None, Some(Key::Plugin(_) | Key::Personal(_))) => "not installed".into(),
+        (Some(_), Some(Key::Personal(_))) => "installed".into(),
+        _ => format_value(v, 120),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,5 +940,14 @@ mod tests {
         assert_eq!(format_conflict_value(&goatty_config::shared::Entry::new(&k, Some(true.into()), hlc, &s)), "on");
         let alias = goatty_config::shared::Entry::new(&k, Some(serde_json::json!({"command": "git status"})), hlc, &s);
         assert_eq!(format_conflict_value(&alias), "git status");
+    }
+
+    #[test]
+    fn trust_dialog_values_stay_short() {
+        assert_eq!(shown_value("set/prompt.style", Some(&"minimal".into())), "minimal");
+        assert_eq!(shown_value("set/history.size", None), "default");
+        assert_eq!(shown_value("plugin/fzf", None), "not installed");
+        assert_eq!(shown_value("plugin/fzf", Some(&serde_json::json!({"version": "1.2.0"}))), "1.2.0");
+        assert_eq!(shown_value("personal/mine", Some(&serde_json::json!({"files": {}}))), "installed");
     }
 }

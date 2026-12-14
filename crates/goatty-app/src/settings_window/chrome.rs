@@ -791,6 +791,8 @@ impl SettingsWindow {
                 self.close_everywhere_dialog(cx);
             } else if self.agent_skill_modal_open() {
                 self.close_agent_skill_dialog(cx);
+            } else if self.trust_modal_open() {
+                self.close_trust_review(cx);
             } else if self.path_modal_open() {
                 self.close_path_edit_modal(cx);
             } else if !self.search.read(cx).text().is_empty() {
@@ -866,6 +868,7 @@ impl SettingsWindow {
             .or_else(|| self.shortcuts.restore.take())
             .or_else(|| self.everywhere.restore.take())
             .or_else(|| self.agent_skill.restore.take())
+            .or_else(|| self.sync.restore.take())
             .or_else(|| self.path.restore.take());
         if !opened_snippet && let Some(back) = restore {
             window.focus(&back, cx);
@@ -943,6 +946,7 @@ impl SettingsWindow {
             .or_else(|| self.custom_command_modal(ui, window, cx))
             .or_else(|| self.everywhere_modal(ui, cx))
             .or_else(|| self.agent_skill_modal(ui, cx))
+            .or_else(|| self.trust_modal(ui, cx))
             .or_else(|| self.path_edit_modal(ui, cx));
         kit::set_modal_scroll(None);
         if modal.is_none() {

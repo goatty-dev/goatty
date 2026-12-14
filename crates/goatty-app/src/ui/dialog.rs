@@ -8,7 +8,8 @@
 //!   fill) on its own line, then the title at [`text::DIALOG`] with one
 //!   muted sentence tight under it, so the two read as one block;
 //! - the body (optional), which scrolls only when the window is too short
-//!   for it;
+//!   for it, with a scrollbar in its right padding when the dialog has a
+//!   [`Dialog::scroll`] handle (the settings window's modals do);
 //! - an optional note or switch ("Don't ask again") on its own line, then
 //!   the actions, right-aligned (the main one last).
 //!
@@ -202,17 +203,21 @@ impl Dialog {
             )
             .when_some(self.description, |d, t| d.child(div().mt(px(6.)).text_color(ui.muted).child(t)));
         let body = self.body.map(|body| {
-            div()
+            let content = div()
                 .id(SharedString::from(format!("{}-body", self.id)))
                 // Takes its natural height; shrinks (and scrolls) only when
                 // the window is too short for the whole card.
                 .flex_shrink(1.)
                 .min_h_0()
                 .overflow_y_scroll()
-                .when_some(self.scroll, |d, scroll| d.smooth_scroll(&scroll))
+                .when_some(self.scroll.as_ref(), |d, scroll| d.smooth_scroll(scroll))
                 .px(px(PAD))
                 .pt(px(20.))
-                .child(body)
+                .child(body);
+            // The scrollbar sits in the body's right padding, so a list cut
+            // off by the window shows that it goes on.
+            let bar = self.scroll.map(|scroll| scroll.scrollbar(ui.faint.opacity(0.6), ui.muted));
+            div().relative().flex().flex_col().flex_shrink(1.).min_h_0().child(content).children(bar)
         });
         // The note on its own line (a switch with two lines of text never
         // fits beside three buttons), then the buttons, right-aligned.
