@@ -786,17 +786,12 @@ impl SettingsWindow {
         match &s.route {
             RouteStatus::Permission(p) => {
                 // The advice comes from the host: it may run another OS than this window.
-                let mut body = body.child(banner(
+                let body = body.child(banner(
                     ui,
                     Tone::Warning,
                     "Other computers can't reach this one yet: Tailscale needs your permission",
                     vec![p.advice().to_string()],
                 ));
-                if !p.operator.is_empty() {
-                    body = body
-                        .child(copyable("net-copy-operator", p.operator.clone(), "Copied", ui, cx))
-                        .child(kit::hint(ui, "Or add goatty's route yourself:"));
-                }
                 Some(body.child(copyable("net-copy-direct", p.direct.clone(), "Copied", ui, cx)).into_any_element())
             }
             RouteStatus::PortTaken { .. } | RouteStatus::Failed { .. } => Some(

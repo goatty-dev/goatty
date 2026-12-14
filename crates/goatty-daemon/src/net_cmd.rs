@@ -78,10 +78,6 @@ fn enable(c: &mut Control, port: Option<u16>) -> Result<NetStatus> {
                 && let RouteStatus::Permission(p) = &s.route
             {
                 eprintln!("{} Tailscale doesn't let goatty add its Serve route yet. {}", st::warn_mark(), st::rich(p.advice()));
-                if !p.operator.is_empty() {
-                    eprintln!("    {}", st::literal(&p.operator));
-                    eprintln!("Or add the route yourself:");
-                }
                 eprintln!("    {}", st::literal(&p.direct));
                 std::process::exit(1);
             }

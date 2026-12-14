@@ -331,8 +331,8 @@ pub enum DirectPairOutcome {
         /// pairing succeeded but the tailnet link couldn't be verified yet.
         reachability: std::result::Result<String, String>,
     },
-    /// Tailscale on the remote host denied adding the Serve route until the
-    /// user grants operator permission (or adds the route manually).
+    /// Tailscale on the remote host denied adding the Serve route: the user
+    /// adds it once with `sudo tailscale serve …` (`permission.direct`).
     NeedsPermission { host_name: String, permission: Permission },
 }
 
