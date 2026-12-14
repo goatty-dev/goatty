@@ -637,6 +637,7 @@ mod tests {
 
     fn installed(id: &str) -> Installed {
         Installed {
+            secrets: Vec::new(),
             id: id.into(),
             version: "1.0.0".into(),
             source: "test".into(),

@@ -729,6 +729,14 @@ impl SettingsWindow {
                 section(ui, "Adds to your shell").children(adds.into_iter().map(|(t, v)| row(ui, t).below(chips(v)))).into_any_element(),
             );
         }
+        if !plan.secrets.is_empty() {
+            page.push(
+                section(ui, "Asks for secrets")
+                    .desc("You enter them on the plugin's page. Each stays on this computer, in a file only you can read.")
+                    .children(plan.secrets.iter().map(|s| row(ui, SharedString::from(s.clone()))))
+                    .into_any_element(),
+            );
+        }
         if let Some((file, code)) = &plan.shell_code {
             let open = self.plugins.show_code;
             let mut s = section(ui, "Shell code").child(

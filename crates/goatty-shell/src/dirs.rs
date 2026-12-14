@@ -22,6 +22,7 @@
 //!   import/                       what the user's own shell sets up (harvest.json, import.zsh)
 //!   shell-refreshed               when the configuration and the import were last brought up to date
 //!   zshenv-backups/               the user's .zshenv before goatty added or removed its line
+//!   secrets/<plugin>/<setting>    plugins' secret settings (0700 folders, 0600 files; `plugins::secrets`)
 //! ```
 
 use std::path::{Path, PathBuf};

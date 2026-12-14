@@ -550,6 +550,7 @@ mod tests {
         )
         .unwrap();
         Installed {
+            secrets: Vec::new(),
             id: id.into(),
             version: version.into(),
             source: "official".into(),
@@ -702,6 +703,7 @@ mod tests {
         let step =
             PluginStep { id: "eza".into(), name: "eza".into(), version: "1.0.0".into(), registry: "official".into(), replaces: None };
         let mut p = api::Plan {
+            secrets: Vec::new(),
             id: "eza".into(),
             name: "eza".into(),
             version: "1.0.0".into(),

@@ -97,7 +97,7 @@ description = "Upload a file"
 [[setting]]                        # shown on the plugin's page in Settings → Plugins
 id = "server"
 label = "Server URL"
-type = "string"                    # bool | string | integer | path | list | choice
+type = "string"                    # bool | string | integer | path | list | choice | secret
 default = "https://cloud.example.org"
 
 [[setting]]
@@ -108,28 +108,27 @@ default = 7                        # numbers and bools without quotes
 min = 0
 
 [[setting]]
-id = "key_file"
-label = "Password file"
-help = "A file holding the app password (chmod 600)."
-type = "path"
-default = "~/.config/my-tools/key" # ~ becomes the home folder
+id = "password"
+label = "App password"
+help = "Create one in your cloud's security settings."
+type = "secret"                    # entered on the plugin's page; {password} is the FILE holding it
 
 [[env]]                            # exported in goatty shells, so the scripts read it
 name = "MY_TOOLS_SERVER"
 value = "{server}"
 
 [[env]]
-name = "MY_TOOLS_KEY_FILE"
-value = "{key_file}"
+name = "MY_TOOLS_PASSWORD_FILE"
+value = "{password}"
 
 [permissions]                      # one reason for each kind of thing the plugin does
 binaries = "My own scripts, put on PATH in goatty shells so I can run them by name."
 env = "Tells the upload scripts which server and password file to use."
 ```
 
-- **Secrets never go into a setting.** Setting values are stored in plain text in `host.json`, and they travel to the user's other hosts when the plugin is shared. Use a `path` setting that points at a file with mode 600 (as `key_file` above does), and have the script read that file.
+- **Secrets go into a `type = "secret"` setting, never another kind.** Other setting values are stored in plain text in `host.json`, and they travel to the user's other hosts when the plugin is shared. A secret is kept on each host in its own file (mode 600) and never leaves it: in templates `{password}` is that file's path, so export the path (as `MY_TOOLS_PASSWORD_FILE` above) and have the script read the file (`cat "$MY_TOOLS_PASSWORD_FILE"`), with a clear message when it's missing. The user enters it on the plugin's page in goatty, or with `goattyd plugin set ID KEY -` (the value on stdin). **Never ask the user to paste a secret into the chat**, and never put one on a command line. Secret settings need goatty 0.4.6 or newer (`[compat] goatty = ">=0.4.6"`); for older hosts use a `path` setting that points at a file with mode 600.
 - **Scripts are per OS, and personal plugins sync to the user's other hosts, which may run Windows or macOS.** On Windows a script is `name.ps1` (or `.cmd`/`.bat`); Unix files (no extension or `.sh`) never run there. When you write a script, **ask the user whether their Windows or macOS machines should get a working version too**, and if so add one `[[script]]` per OS with the same `name`, and every OS in `[compat] os`. Keep macOS in mind for Unix scripts: BSD `sed`/`date`/`readlink` differ from GNU ones.
-- Palette commands (`[[command]]`) and snippets (`[[snippet]]`) can run the plugin's scripts by name. A snippet input with `multiple = true` needs `type = "choice"` or a `source`, so a snippet can't ask for several files: let the script take several arguments instead, and run it from the shell.
+- Palette commands (`[[command]]`) and snippets (`[[snippet]]`) can run the plugin's scripts by name. A snippet input with `multiple = true` takes several values, each its own quoted word: it works on `choice`, `path` and `folder` inputs and on inputs with a `source`, so `upload {files}` can ask for several files (path/folder need goatty 0.4.6 or newer: set `[compat] goatty = ">=0.4.6"`).
 - `docs/plugins.md` in goatty's repository documents every manifest field, and so does the template that the comment at the top of the generated `plugin.toml` links to.
 
 ## Create toggleable snippets (rich typed blanks)

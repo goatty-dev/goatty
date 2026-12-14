@@ -324,7 +324,8 @@ impl SettingsWindow {
                     _ if extra.is_empty() => {
                         i.source = None;
                         i.strict = false;
-                        i.multiple = false;
+                        // Several files or folders need no source (#624).
+                        i.multiple &= matches!(r.kind, InputKind::Path | InputKind::Folder);
                     }
                     _ => {
                         // A typed command runs in a shell (it's the user's own).

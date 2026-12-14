@@ -1132,6 +1132,18 @@ impl CommandPalette {
             // Enter adds the selected suggestion (or the text); on an empty
             // field it goes on with the values so far.
             let typed = !self.query.trim().is_empty();
+            // Several paths (#624): a folder picked from the list opens, so
+            // its files are listed next; what's typed is added as it is
+            // (Enter again adds the folder just opened).
+            if field.is_path()
+                && let Some(dir) = picked.as_ref().filter(|v| a.moved && v.ends_with(['/', '\\']))
+            {
+                let dir = dir.clone();
+                a.moved = false;
+                self.input.update(cx, |input, cx| input.set_text(dir.clone(), cx));
+                self.ask_changed(&dir, cx);
+                return;
+            }
             let candidate = match picked {
                 Some(v) if a.moved || typed => Some(v),
                 _ if typed && !field.strict() => Some(self.query.clone()),
@@ -1144,15 +1156,36 @@ impl CommandPalette {
                 _ => None,
             };
             if let Some(v) = candidate {
+                let v = if field.is_path() { input::trim_completed(&v).to_string() } else { v };
                 match field.validate(&v) {
                     Ok(v) if !v.is_empty() => {
-                        if !a.chosen.contains(&v) {
-                            a.chosen.push(v);
+                        if field.is_path() && a.local && field.spec.must_exist {
+                            // Each value is checked like a single one, in the pane's folder.
+                            let (home, base, step, spec) = (a.home.clone(), a.base.clone(), a.step, field.spec.clone());
+                            a._work = Some(cx.spawn(async move |this, cx| {
+                                let p = v.clone();
+                                let missing = cx
+                                    .background_executor()
+                                    .spawn(async move { input::missing_path(&spec, &p, home.as_deref(), base.as_deref()) })
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    let Some(a) = &mut this.asking else { return };
+                                    if a.step != step {
+                                        return;
+                                    }
+                                    match missing {
+                                        Some(m) => {
+                                            a.tried = true;
+                                            a.message = Some((format!("{v}: {m}").into(), true));
+                                            cx.notify();
+                                        }
+                                        None => this.choose(v, cx),
+                                    }
+                                });
+                            }));
+                        } else {
+                            self.choose(v, cx);
                         }
-                        a.moved = false;
-                        a.tried = false;
-                        self.input.update(cx, |input, cx| input.set_text("", cx));
-                        self.ask_changed("", cx);
                     }
                     Ok(_) => {}
                     Err(e) => {
@@ -1217,6 +1250,18 @@ impl CommandPalette {
                 }
             });
         }));
+    }
+
+    /// Add `value` to a `multiple` field's values and empty the field.
+    fn choose(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        let Some(a) = &mut self.asking else { return };
+        if !a.chosen.contains(&value) {
+            a.chosen.push(value);
+        }
+        a.moved = false;
+        a.tried = false;
+        self.input.update(cx, |input, cx| input.set_text("", cx));
+        self.ask_changed("", cx);
     }
 
     /// Remove a `multiple` field's value (its chip was clicked).
@@ -1431,9 +1476,11 @@ impl CommandPalette {
     }
 
     fn run_hit(&mut self, ix: usize, other_place: bool, cx: &mut Context<'_, Self>) {
-        // A suggestion: a folder completes, anything else is the answer.
+        // A suggestion: a folder completes, anything else is the answer
+        // (a file in a field of several paths is added).
+        let file = self.hits.get(ix).is_some_and(|h| !self.commands[h.index].id.ends_with(['/', '\\']));
         if let Some(a) = &mut self.asking {
-            if a.field().is_path() {
+            if a.field().is_path() && !(a.field().multiple && file) {
                 self.fill_suggestion(ix, cx);
             } else {
                 a.picked = true;
@@ -1704,7 +1751,9 @@ impl Render for CommandPalette {
                 let done = a.done_label.clone().unwrap_or_else(|| "done".into());
                 let next: SharedString = if last { done } else { "next".into() };
                 let back = if a.step > 0 || a.back.is_some() { "back" } else { "cancel" };
-                let mut hint = if a.field().multiple {
+                let mut hint = if a.field().multiple && a.field().is_path() {
+                    format!("Enter: add · Enter on a listed folder: open it · Enter on an empty field: {next} · Esc: {back}")
+                } else if a.field().multiple {
                     format!("Enter: add · Enter on an empty field: {next} · Esc: {back}")
                 } else {
                     format!("Enter: {next} · Esc: {back}")

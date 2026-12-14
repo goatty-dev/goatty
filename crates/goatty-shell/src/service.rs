@@ -318,7 +318,23 @@ impl HostService {
                 }
             }
             api::Request::Bundle { id } => self.plugins(|p| Ok(api::Reply::Bundle { bundle: p.bundle(&id)? })),
+            api::Request::SetSecret { id, key, value } => self.set_secret(&id, &key, value.as_ref().map(|v| v.0.as_str())),
         }
+    }
+
+    /// Keep (or with `None` clear) secret setting `key` of installed plugin
+    /// `id` on this host (#625). The shell configuration doesn't change: it
+    /// only ever names the secret's file.
+    pub fn set_secret(&self, id: &str, key: &str, value: Option<&str>) -> Result<api::Reply> {
+        self.plugins(|p| {
+            let m = crate::plugins::cmd::installed_manifest_in(p.dirs, id)?;
+            match value {
+                Some(v) => crate::plugins::secrets::store(p.dirs, &m, key, v)?,
+                None => crate::plugins::secrets::clear(p.dirs, &m, key)?,
+            }
+            log::info!("plugin {id}: secret {key} {}", if value.is_some() { "set" } else { "cleared" });
+            Ok(api::Reply::Secret { set: crate::plugins::secrets::is_set(p.dirs, id, key) })
+        })
     }
 
     /// Fetch the plugin registries that are older than a day, when a
@@ -371,6 +387,12 @@ impl HostService {
     /// Remove a plugin and its settings, and build the shell configuration.
     pub fn uninstall_plugin(&self, id: &str) -> Result<Changed> {
         let (entry, unneeded) = self.plugins(|p| p.uninstall(id))?;
+        // Its secrets go with it (#625).
+        if let Some(dirs) = self.launcher.dirs()
+            && let Err(e) = crate::plugins::secrets::remove_plugin(dirs, id)
+        {
+            log::warn!("uninstalled {id} but kept its secrets: {e:#}");
+        }
         let id = id.to_owned();
         let outcome = self.edit(|h| {
             h.plugins.remove(&id);
@@ -650,5 +672,71 @@ mod tests {
         // Without a folder, the error says where it looked.
         let e = svc.plugin_request(api::Request::Reload { id: "nothing".into(), approved: None }).unwrap_err();
         assert!(e.to_string().contains("isn't installed, and"), "{e}");
+    }
+
+    /// A `secret` setting (#625): the plan lists it, it's set and cleared
+    /// through the plugin API into a private file, the shell only gets the
+    /// file's path, `host.json` never holds it, and uninstalling removes it.
+    #[cfg(unix)]
+    #[test]
+    fn secret_settings_stay_in_their_own_file() {
+        use goatty_plugin::personal::{NewScript, scaffold};
+        let w = crate::plugins::tests::world();
+        let file = w.tmp.path().join("config/host.json");
+        let svc = HostService::new(Launcher::new(Some(w.dirs.clone()), None), Some(file.clone()))
+            .with_plugin_sources(Arc::new(w.fetch.clone()), w.sources.clone());
+        let dir = w.dirs.personal_plugins_dir().join("up");
+        let script = NewScript { name: "up".into(), file: "up".into(), text: "#!/bin/sh\ncat \"$UP_TOKEN_FILE\"\n".into() };
+        for (rel, mut text) in scaffold("up", "Upload", "me", &[script]).unwrap() {
+            if rel == "plugin.toml" {
+                text.push_str("\n[[setting]]\nid = \"token\"\nlabel = \"App password\"\ntype = \"secret\"\n");
+                text.push_str("\n[[env]]\nname = \"UP_TOKEN_FILE\"\nvalue = \"{token}\"\n");
+                text = text.replacen("[permissions]", "[permissions]\nenv = \"where the password is\"", 1);
+            }
+            let to = dir.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, text).unwrap();
+        }
+        let api::Reply::Plan(plan) = svc.plugin_request(api::Request::Reload { id: "up".into(), approved: None }).unwrap() else {
+            panic!("expected a plan")
+        };
+        assert_eq!(plan.secrets, ["App password"]);
+        let req = api::Request::Reload { id: "up".into(), approved: Some(plan.digest.clone()) };
+        svc.plugin_request(req).unwrap();
+
+        let path = crate::plugins::secrets::path(&w.dirs, "up", "token");
+        let early = std::fs::read_to_string(w.dirs.zsh_dir().join("plugins-early.zsh")).unwrap();
+        assert!(
+            early.contains(&format!("builtin export UP_TOKEN_FILE={}", goatty_plugin::zsh::quote(&path.display().to_string()))),
+            "{early}"
+        );
+        let status = |svc: &HostService| {
+            let api::Reply::Installed { installed, .. } = svc.plugin_request(api::Request::Installed).unwrap() else { panic!() };
+            // As a client gets it: the manifest leaves the secret out, `secrets` has it.
+            let up: api::Installed =
+                serde_json::from_str(&serde_json::to_string(installed.iter().find(|i| i.id == "up").unwrap()).unwrap()).unwrap();
+            assert!(up.manifest.settings.is_empty(), "{:?}", up.manifest.settings);
+            up.secrets[0].set
+        };
+        assert!(!status(&svc));
+
+        let set = |value: Option<&str>| api::Request::SetSecret {
+            id: "up".into(),
+            key: "token".into(),
+            value: value.map(|v| api::SecretValue(v.into())),
+        };
+        assert_eq!(svc.plugin_request(set(Some("hunter2"))).unwrap(), api::Reply::Secret { set: true });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hunter2");
+        assert!(status(&svc));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("hunter2"));
+        // Only settings that are secrets, of installed plugins.
+        let e = svc.plugin_request(api::Request::SetSecret { id: "nope".into(), key: "token".into(), value: None }).unwrap_err();
+        assert!(e.to_string().contains("isn't installed"), "{e}");
+        assert_eq!(svc.plugin_request(set(None)).unwrap(), api::Reply::Secret { set: false });
+        assert!(!path.exists());
+
+        svc.plugin_request(set(Some("again"))).unwrap();
+        svc.plugin_request(api::Request::Uninstall { id: "up".into() }).unwrap();
+        assert!(!path.parent().unwrap().exists(), "its secrets go with it");
     }
 }

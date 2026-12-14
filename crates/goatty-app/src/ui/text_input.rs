@@ -101,7 +101,13 @@ pub struct TextInput {
     disabled: bool,
     /// What the field is for, for screen readers (default: the placeholder).
     label: Option<SharedString>,
+    /// A password: shown as dots, never copied, and hidden from screen
+    /// readers' value.
+    masked: bool,
 }
+
+/// What a masked field shows for each character.
+const MASK: char = '•';
 
 impl EventEmitter<TextInputEvent> for TextInput {}
 
@@ -123,7 +129,28 @@ impl TextInput {
             bare: false,
             disabled: false,
             label: None,
+            masked: false,
         }
+    }
+
+    /// A password field (see the `masked` field).
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    /// Where content offset `offset` is in the text shown.
+    fn shown_index(&self, offset: usize) -> usize {
+        if self.masked { self.content[..offset.min(self.content.len())].chars().count() * MASK.len_utf8() } else { offset }
+    }
+
+    /// The content offset of index `shown` in the text shown.
+    fn content_index(&self, shown: usize) -> usize {
+        if !self.masked {
+            return shown;
+        }
+        let n = shown / MASK.len_utf8();
+        self.content.char_indices().nth(n).map_or(self.content.len(), |(i, _)| i)
     }
 
     /// What the field is for, for screen readers. A placeholder is only a
@@ -355,13 +382,13 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.disabled {
+        if self.disabled || self.masked {
             return;
         }
         if !self.selected_range.is_empty() {
@@ -392,7 +419,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        self.content_index(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<'_, Self>) {
@@ -704,11 +731,17 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let selected_range = input.shown_index(input.selected_range.start)..input.shown_index(input.selected_range.end);
+        let cursor = input.shown_index(input.cursor_offset());
+        let marked = input.marked_range.as_ref().map(|r| input.shown_index(r.start)..input.shown_index(r.end));
         let style = window.text_style();
-        let (display_text, text_color) =
-            if content.is_empty() { (input.placeholder.clone(), self.placeholder) } else { (content, self.text) };
+        let (display_text, text_color) = if content.is_empty() {
+            (input.placeholder.clone(), self.placeholder)
+        } else if input.masked {
+            (SharedString::from(MASK.to_string().repeat(content.chars().count())), self.text)
+        } else {
+            (content, self.text)
+        };
         let run = TextRun {
             len: display_text.len(),
             font: style.font(),
@@ -717,7 +750,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = marked.as_ref() {
             vec![
                 TextRun { len: marked_range.start, ..run.clone() },
                 TextRun {
@@ -809,7 +842,7 @@ impl Render for TextInput {
             .flex()
             .role(Role::TextInput)
             .aria_label(label)
-            .aria_value(self.content.clone())
+            .aria_value(if self.masked { SharedString::default() } else { self.content.clone() })
             .aria_placeholder(self.placeholder.clone())
             .when(!self.disabled, |d| d.key_context(CONTEXT).track_focus(&self.focus_handle))
             .cursor(if self.disabled { CursorStyle::Arrow } else { CursorStyle::IBeam })

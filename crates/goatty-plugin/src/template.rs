@@ -2,7 +2,7 @@
 //! variables and config files.
 //!
 //! * `{id}`: the value of setting `id` as text (bools `true`/`false`,
-//!   lists joined with the setting's `separator`).
+//!   lists joined with the setting's `separator`; a `secret`'s file path).
 //! * `{id.arg}`, as a whole list item: the setting's command-line
 //!   argument(s) (see `Setting::arg`); may expand to nothing.
 //! * `{args}`, as a whole list item: every setting's arguments, in manifest order.
@@ -179,7 +179,7 @@ pub fn setting_args(s: &Setting, m: &Manifest, values: &Values) -> Vec<String> {
             Some(t) => v.as_array().into_iter().flatten().map(|i| fill(t, &plain_string(i))).collect(),
             None => Vec::new(),
         },
-        SettingKind::String | SettingKind::Path | SettingKind::Integer => {
+        SettingKind::String | SettingKind::Path | SettingKind::Integer | SettingKind::Secret => {
             let value = plain_string(v);
             match &s.arg {
                 Some(t) if !value.is_empty() => vec![fill(t, &value)],
