@@ -328,6 +328,15 @@ enum CloseTarget {
     Tabs(Vec<u64>),
 }
 
+/// The question from ssh on screen: the dialog, where its answer goes, and
+/// the watch that closes it when ssh stops asking.
+struct SshAsk {
+    dialog: Entity<crate::askpass::Askpass>,
+    reply: std::sync::mpsc::SyncSender<crate::askpass::Answer>,
+    _subscription: Subscription,
+    _watch: Task<()>,
+}
+
 /// Dragging a divider (a GPUI drag; see `on_drag_move`).
 #[derive(Debug, Clone)]
 struct DividerDrag {
@@ -368,6 +377,10 @@ pub struct Workspace {
     recent: Option<(Entity<RecentNotifications>, Subscription)>,
     paste: Option<(Entity<PasteConfirm>, PaneId, Subscription)>,
     close: Option<(Entity<CloseConfirm>, CloseTarget, Subscription)>,
+    /// A question from ssh shown over the window (`crate::askpass`), and the
+    /// ones waiting behind it.
+    ssh_ask: Option<SshAsk>,
+    ssh_asks: std::collections::VecDeque<crate::askpass::PendingAsk>,
     /// A dialog that was just answered, playing its exit (`dialog::leaving`)
     /// until the task drops it.
     leaving_dialog: Option<(gpui::AnyView, &'static str, Task<()>)>,
@@ -609,6 +622,8 @@ impl Workspace {
             paste: None,
             leaving_dialog: None,
             close: None,
+            ssh_ask: None,
+            ssh_asks: std::collections::VecDeque::new(),
             welcome: None,
             welcome_first_run: false,
             toasts,
@@ -1478,6 +1493,60 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Whether a tab of this window is connecting to a host.
+    pub fn is_connecting(&self) -> bool {
+        self.tabs.iter().any(|t| t.connecting.is_some())
+    }
+
+    /// Show a question from ssh (a password, a host key) over this window,
+    /// after the one already shown.
+    pub fn ask_ssh(&mut self, pending: crate::askpass::PendingAsk, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.ssh_asks.push_back(pending);
+        if self.ssh_ask.is_none() {
+            self.next_ssh_ask(window, cx);
+        }
+    }
+
+    fn next_ssh_ask(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        use std::sync::atomic::Ordering;
+        let Some(pending) = std::iter::from_fn(|| self.ssh_asks.pop_front()).find(|p| !p.gone.load(Ordering::Acquire)) else {
+            return;
+        };
+        self.close_palette(window, cx);
+        self.close_recent(window, cx);
+        let dialog = cx.new(|cx| crate::askpass::Askpass::embedded(&pending.question, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &crate::askpass::AskEvent, window, cx| {
+            let crate::askpass::AskEvent::Done(answer) = ev;
+            let Some(ask) = this.ssh_ask.take() else { return };
+            let _ = ask.reply.send(answer.clone());
+            this.ssh_ask_closed(ask, window, cx);
+        });
+        // ssh gave up asking (timed out, or the connect was cancelled).
+        let gone = pending.gone.clone();
+        let watch = cx.spawn_in(window, async move |this, cx| {
+            while !gone.load(Ordering::Acquire) {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(ask) = this.ssh_ask.take() {
+                    this.ssh_ask_closed(ask, window, cx);
+                }
+            });
+        });
+        self.ssh_ask = Some(SshAsk { dialog, reply: pending.reply, _subscription: sub, _watch: watch });
+        cx.notify();
+    }
+
+    fn ssh_ask_closed(&mut self, ask: SshAsk, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.dialog_leaves(ask.dialog.into(), "ssh-ask-overlay", cx);
+        if self.ssh_asks.is_empty() {
+            self.focus_active(window, cx);
+        } else {
+            self.next_ssh_ask(window, cx);
+        }
+        cx.notify();
     }
 
     /// Whether any pane in this window currently shows daemon session `sid`.
@@ -4962,6 +5031,7 @@ impl Render for Workspace {
             .when_some(self.close.as_ref(), |d, (dialog, _, _)| {
                 d.child(crate::ui::dialog::overlay(ui, "close-confirm-overlay", dialog.clone()))
             })
+            .when_some(self.ssh_ask.as_ref(), |d, ask| d.child(crate::ui::dialog::overlay(ui, "ssh-ask-overlay", ask.dialog.clone())))
             .when_some(self.leaving_dialog.as_ref(), |d, (view, id, _)| d.child(crate::ui::dialog::leaving(ui, *id, view.clone())))
             .into_any_element();
         chrome::window_frame(self, root, window, cx)

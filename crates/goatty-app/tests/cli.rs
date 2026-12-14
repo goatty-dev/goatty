@@ -451,6 +451,8 @@ fn profile_export_import_via_remote_connection() {
     let fake_ssh = bin_dir.join("ssh");
     let script = format!(
         r#"#!/bin/sh
+# `ssh -G host` prints the config and connects nowhere.
+[ "$1" = -G ] && exit 0
 while [ $# -gt 0 ]; do
   case "$1" in --) shift; break;; -e|-o) shift 2;; -*) shift;; *) break;; esac
 done

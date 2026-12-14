@@ -96,7 +96,16 @@ pub struct SshTarget {
     /// Cached `AF_VSOCK` endpoint for a WSL2 distribution, learned from
     /// `goattyd wsl-keep` and shared across clones for fast reconnects (#574).
     pub wsl_vsock: Arc<Mutex<Option<crate::wsl::VsockEndpoint>>>,
+    /// The `ControlPath` goatty's ssh runs to this host share a login
+    /// through ([`SshTarget::shared_login`]), decided on the first run and
+    /// shared by clones; `None` inside: they don't share one.
+    pub shared_login: Arc<std::sync::OnceLock<Option<String>>>,
 }
+
+/// How long a shared ssh login stays open after goatty's last ssh run to
+/// the host ended (`ControlPersist`): long enough for an install, a restart
+/// and the reconnects after it, and for opening another window soon after.
+pub const SHARED_LOGIN_PERSIST: &str = "300";
 
 /// The OpenSSH client to run: `ssh` from `PATH`. On Windows, when it isn't
 /// on `PATH`, the one Windows ships (`%SystemRoot%\System32\OpenSSH\ssh.exe`,
@@ -125,6 +134,7 @@ impl SshTarget {
             windows: Arc::default(),
             via: Via::Ssh,
             wsl_vsock: Arc::default(),
+            shared_login: Arc::default(),
         }
     }
 
@@ -170,10 +180,16 @@ impl SshTarget {
             c.args(["-o", "BatchMode=yes"]);
         }
         c.args(["-T", "-e", "none", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10"]);
+        if let Some(path) = self.shared_login() {
+            c.args(["-o", "ControlMaster=auto", "-o"]).arg(format!("ControlPath=\"{path}\""));
+            c.args(["-o", &format!("ControlPersist={SHARED_LOGIN_PERSIST}")]);
+        }
         // `--`: a host that starts with `-` is a host, not an option.
         c.arg("--").arg(&self.host).arg(remote);
         if let Some(askpass) = &self.askpass {
-            c.env("SSH_ASKPASS", askpass_path(askpass)).env("SSH_ASKPASS_REQUIRE", "force").env(crate::askpass::ENV, "1");
+            c.env("SSH_ASKPASS", askpass_path(askpass))
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env(crate::askpass::ENV, crate::askpass::value());
             // Win32-OpenSSH before 8.4 ignores SSH_ASKPASS_REQUIRE and only
             // uses askpass when DISPLAY is set (and there's no console).
             #[cfg(windows)]
@@ -184,6 +200,91 @@ impl SshTarget {
         goatty_proto::process::hide_console(&mut c);
         c
     }
+}
+
+impl SshTarget {
+    /// The `ControlPath` through which goatty's ssh runs to this host share
+    /// one login (OpenSSH connection sharing), so connecting, an install, a
+    /// restart and the reconnects after it ask for a password once, not once
+    /// each. The first run becomes the master; it stays
+    /// [`SHARED_LOGIN_PERSIST`] seconds after the last run ended.
+    ///
+    /// `None` (each run logs in by itself) when the user's ssh config sets
+    /// its own `ControlPath` for the host (theirs is used then), on Windows
+    /// (Win32-OpenSSH has no connection sharing), or when goatty's runtime
+    /// directory isn't private to the user or too long for a socket path.
+    pub fn shared_login(&self) -> Option<&str> {
+        self.shared_login.get_or_init(|| self.decide_shared_login()).as_deref()
+    }
+
+    #[cfg(windows)]
+    fn decide_shared_login(&self) -> Option<String> {
+        None
+    }
+
+    #[cfg(unix)]
+    fn decide_shared_login(&self) -> Option<String> {
+        if self.is_wsl() || user_control_path(&self.program, &self.host) {
+            return None;
+        }
+        let dir = goatty_proto::runtime_dir();
+        if let Err(e) = private_dir(&dir) {
+            log::info!("ssh runs to {} won't share a login: {e}", self.host);
+            return None;
+        }
+        shared_login_path(&dir)
+    }
+}
+
+/// `ControlPath` for goatty's shared ssh logins in `dir`: `ssh-%C` (`%C`:
+/// a hash of the user, host and port). `None` when the path can't be one
+/// (a socket path's limit, 104 bytes on macOS, counting the 17-byte suffix
+/// ssh adds while it creates the socket; a `"` can't be quoted).
+#[cfg(unix)]
+fn shared_login_path(dir: &std::path::Path) -> Option<String> {
+    let dir = dir.to_str()?;
+    if dir.contains('"') || dir.len() + "/ssh-".len() + 40 + 17 >= 100 {
+        return None;
+    }
+    Some(format!("{}/ssh-%C", dir.replace('%', "%%")))
+}
+
+/// `dir` exists, belongs to this user and only they can enter it (created
+/// 0700 when missing), so nobody else can use a shared login's socket.
+#[cfg(unix)]
+fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let meta = std::fs::metadata(dir)?;
+    // SAFETY: getuid has no preconditions and can't fail.
+    let me = unsafe { libc::getuid() };
+    if meta.uid() != me || meta.mode() & 0o077 != 0 {
+        return Err(std::io::Error::other(format!("{} isn't private to this user", dir.display())));
+    }
+    Ok(())
+}
+
+/// Whether the user's ssh config sets a `ControlPath` for `host` (`ssh -G`
+/// prints the options that apply, without connecting): then their own
+/// connection sharing applies, as configured.
+#[cfg(unix)]
+fn user_control_path(program: &str, host: &str) -> bool {
+    let mut c = Command::new(program);
+    c.args(["-G", "--", host]).stdin(Stdio::null()).stderr(Stdio::null());
+    match c.output() {
+        Ok(out) if out.status.success() => sets_control_path(&String::from_utf8_lossy(&out.stdout)),
+        _ => false,
+    }
+}
+
+/// `ssh -G` output names a `ControlPath` (it prints `none`, or nothing,
+/// when there's none).
+#[cfg(any(unix, test))]
+fn sets_control_path(config: &str) -> bool {
+    config.lines().any(|l| {
+        let mut words = l.split_whitespace();
+        words.next().is_some_and(|k| k.eq_ignore_ascii_case("controlpath")) && words.next().is_some_and(|v| v != "none")
+    })
 }
 
 /// `SSH_ASKPASS` for `path`. On Windows a path with spaces
@@ -662,6 +763,7 @@ mod tests {
     fn ssh_command_is_safe() {
         let mut t = SshTarget::new("-oProxyCommand=evil");
         t.askpass = Some("/opt/goatty".into());
+        t.shared_login = Arc::new(std::sync::OnceLock::from(None));
         let c = t.command("true");
         let args: Vec<_> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let host = args.iter().position(|a| a == "-oProxyCommand=evil").unwrap();
@@ -670,11 +772,51 @@ mod tests {
         let envs: Vec<_> =
             c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
         assert!(envs.contains(&("SSH_ASKPASS_REQUIRE".into(), Some("force".into()))));
+        assert!(envs.contains(&("GOATTY_ASKPASS".into(), Some(std::process::id().to_string()))));
         assert!(envs.contains(&("SSH_ASKPASS".into(), Some("/opt/goatty".into()))));
         assert!(!args.contains(&"BatchMode=yes".to_string()));
         let batch: Vec<_> = t.command_with("true", false).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(batch.contains(&"BatchMode=yes".to_string()));
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn the_users_own_control_path_is_noticed() {
+        assert!(sets_control_path("user me\ncontrolmaster auto\ncontrolpath ~/.ssh/cm-%C\n"));
+        assert!(!sets_control_path("user me\ncontrolmaster false\ncontrolpath none\n"));
+        assert!(!sets_control_path("user me\nport 22\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_logins_live_in_the_runtime_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        private_dir(&run).unwrap();
+        let p = shared_login_path(std::path::Path::new("/run/user/1000/goatty")).unwrap();
+        assert_eq!(p, "/run/user/1000/goatty/ssh-%C");
+        assert_eq!(shared_login_path(std::path::Path::new("/tmp/a%b")).unwrap(), "/tmp/a%%b/ssh-%C");
+        assert!(shared_login_path(&std::path::Path::new("/").join("x".repeat(60))).is_none(), "too long for a socket");
+        // A directory others can enter is no place for a login.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_dir(&run).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_runs_share_a_login() {
+        let mut t = SshTarget::new("box");
+        t.shared_login = Arc::new(std::sync::OnceLock::from(Some("/run/user/1000/goatty/ssh-%C".to_string())));
+        let args: Vec<_> = t.command("true").get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let host = args.iter().position(|a| a == "box").unwrap();
+        for opt in ["ControlMaster=auto", "ControlPath=\"/run/user/1000/goatty/ssh-%C\"", "ControlPersist=300"] {
+            let at = args.iter().position(|a| a == opt).unwrap_or_else(|| panic!("{opt} missing in {args:?}"));
+            assert!(at < host && args[at - 1] == "-o", "{args:?}");
+        }
+        t.shared_login = Arc::new(std::sync::OnceLock::from(None));
+        let args: Vec<_> = t.command("true").get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!args.iter().any(|a| a.starts_with("Control")), "{args:?}");
     }
 
     #[cfg(unix)]

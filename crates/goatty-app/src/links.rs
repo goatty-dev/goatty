@@ -16,6 +16,10 @@
 //!   `app-*.sock` (cleaning up stale sockets), and falls back to launching the
 //!   GUI with the link as an initial link.
 //! - On macOS, `Application::on_open_urls` feeds the exact same [`LinkInbox`].
+//!
+//! The same socket takes ssh's questions from goatty's askpass program
+//! ([`ask_running`], `crate::askpass`): the ssh that goatty started names
+//! this process, which shows the question as a dialog in its window.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -32,6 +36,7 @@ use gpui::{App, Global};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::askpass::{Answer, PendingAsk, Question};
 use crate::session::{WakeListener, Waker};
 use crate::settings_window::{self, Page};
 use crate::toast::{self, Toast};
@@ -319,6 +324,7 @@ pub struct LinkInbox {
     queue: Mutex<VecDeque<Link>>,
     windows: Mutex<VecDeque<WindowLaunch>>,
     panes: Mutex<VecDeque<PendingPaneLaunch>>,
+    asks: Mutex<VecDeque<PendingAsk>>,
     standby_exit: AtomicBool,
     waker: Waker,
 }
@@ -329,6 +335,7 @@ impl LinkInbox {
             queue: Mutex::new(VecDeque::new()),
             windows: Mutex::new(VecDeque::new()),
             panes: Mutex::new(VecDeque::new()),
+            asks: Mutex::new(VecDeque::new()),
             standby_exit: AtomicBool::new(false),
             waker: Waker::default(),
         })
@@ -351,6 +358,17 @@ impl LinkInbox {
     pub fn push_pane(&self, req: PendingPaneLaunch) {
         self.panes.lock().push_back(req);
         self.waker.wake();
+    }
+
+    /// Push a question from ssh (goatty's askpass program) and wake the UI thread.
+    pub fn push_ask(&self, ask: PendingAsk) {
+        self.asks.lock().push_back(ask);
+        self.waker.wake();
+    }
+
+    /// Take every queued ssh question in arrival order.
+    pub fn drain_asks(&self) -> Vec<PendingAsk> {
+        self.asks.lock().drain(..).collect()
     }
 
     /// Ask a zero-window standby GUI process to exit cleanly (for example,
@@ -631,9 +649,30 @@ pub struct PendingPaneLaunch {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum IpcRequest {
-    OpenWindow { open_window: WindowLaunch, identity: AppIdentity },
-    RunPane { run_pane: PaneLaunch, identity: AppIdentity },
-    Open { open: String },
+    OpenWindow {
+        open_window: WindowLaunch,
+        identity: AppIdentity,
+    },
+    RunPane {
+        run_pane: PaneLaunch,
+        identity: AppIdentity,
+    },
+    Open {
+        open: String,
+    },
+    /// A question from ssh, from the askpass program of an ssh this process started.
+    Ask {
+        ask: Question,
+    },
+}
+
+/// The reply to [`IpcRequest::Ask`]: `ok` false when this process couldn't
+/// show the question (the askpass program shows it itself).
+#[derive(Debug, Serialize, Deserialize)]
+struct AskReply {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<Answer>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -835,7 +874,7 @@ fn accept_loop(listener: LocalListener, inbox: Arc<LinkInbox>, identity: AppIden
     }
 }
 
-fn handle_client(mut stream: LocalStream, inbox: &LinkInbox, server_identity: &AppIdentity) -> Result<()> {
+fn handle_client(mut stream: LocalStream, inbox: &Arc<LinkInbox>, server_identity: &AppIdentity) -> Result<()> {
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
     let mut line = String::new();
@@ -844,6 +883,19 @@ fn handle_client(mut stream: LocalStream, inbox: &LinkInbox, server_identity: &A
         return Ok(());
     }
     let reply = match serde_json::from_str::<IpcRequest>(line.trim_end_matches(['\r', '\n'])) {
+        Ok(IpcRequest::Ask { ask }) => {
+            // The answer takes as long as the user does: off the accept loop.
+            let inbox = inbox.clone();
+            std::thread::Builder::new()
+                .name("askpass".into())
+                .spawn(move || {
+                    if let Err(e) = serve_ask(stream, ask, &inbox) {
+                        log::debug!("ssh question: {e:#}");
+                    }
+                })
+                .context("spawn askpass thread")?;
+            return Ok(());
+        }
         Ok(IpcRequest::Open { open }) => match parse(&open) {
             Ok(link) => {
                 inbox.push(link);
@@ -891,6 +943,67 @@ fn handle_client(mut stream: LocalStream, inbox: &LinkInbox, server_identity: &A
     stream.write_all(encoded.as_bytes())?;
     stream.flush()?;
     Ok(())
+}
+
+/// Show `ask` in a window of this process and send back the answer, or
+/// `ok: false` when no window took it.
+fn serve_ask(mut stream: LocalStream, ask: Question, inbox: &LinkInbox) -> Result<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let gone = Arc::new(AtomicBool::new(false));
+    // The askpass program sends nothing more: its end of the socket closing
+    // means ssh ended it (gave up, or the connect was cancelled), and the
+    // dialog closes. Not on Windows, where a blocking read on the pipe
+    // would hold up the reply.
+    #[cfg(unix)]
+    if let Ok(mut watch) = stream.try_clone() {
+        let gone = gone.clone();
+        let _ = watch.set_read_timeout(None);
+        let _ = std::thread::Builder::new().name("askpass-watch".into()).spawn(move || {
+            let mut b = [0u8; 64];
+            while matches!(watch.read(&mut b), Ok(n) if n > 0) {}
+            gone.store(true, Ordering::Release);
+        });
+    }
+    inbox.push_ask(PendingAsk { question: ask, reply: tx, gone });
+    let reply = match rx.recv() {
+        Ok(answer) => AskReply { ok: true, answer: Some(answer) },
+        Err(_) => AskReply { ok: false, answer: None },
+    };
+    let mut encoded = serde_json::to_string(&reply)?;
+    encoded.push('\n');
+    stream.write_all(encoded.as_bytes())?;
+    stream.flush()?;
+    Ok(())
+}
+
+/// From goatty's askpass program: show `q` in a window of the goatty
+/// process `pid` (the one that started ssh) and wait for the answer. `None`
+/// when that process can't show it: gone, no terminal window, or a build
+/// that doesn't take questions.
+pub fn ask_running(pid: u32, q: &Question) -> Option<Answer> {
+    ask_running_in(&goatty_proto::runtime_dir(), pid, q)
+}
+
+/// [`ask_running`] scoped to `dir` (for sandboxed tests).
+pub fn ask_running_in(dir: &Path, pid: u32, q: &Question) -> Option<Answer> {
+    let path = socket_path_in(dir, pid);
+    let mut stream = LocalStream::connect(&path).ok()?;
+    // Only the process ssh named, never whoever took over its socket path.
+    if stream.peer_owner_pid(&path).ok()? != pid {
+        return None;
+    }
+    let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
+    let mut payload = serde_json::to_string(&IpcRequest::Ask { ask: q.clone() }).ok()?;
+    payload.push('\n');
+    stream.write_all(payload.as_bytes()).and_then(|()| stream.flush()).ok()?;
+    // As long as the user takes; ssh ends this process if it gives up.
+    let _ = stream.set_read_timeout(None);
+    let mut line = String::new();
+    BufReader::new((&mut stream).take(MAX_IPC_LINE)).read_line(&mut line).ok()?;
+    match serde_json::from_str::<AskReply>(line.trim_end_matches(['\r', '\n'])) {
+        Ok(AskReply { ok: true, answer }) => answer,
+        _ => None,
+    }
 }
 
 // ---- Sending a link or window request to a running GUI process --------------
@@ -1551,6 +1664,52 @@ mod tests {
         assert!(!socket_path_in(dir.path(), 1001).exists());
         assert_eq!(send_to_running_in(dir.path(), "goatty://settings", 9999).unwrap(), SendOutcome::Delivered);
         assert_eq!(inbox2.drain(), vec![Link::Settings { page: None, setting: None }]);
+    }
+
+    #[test]
+    fn ssh_questions_are_answered_through_the_app_socket() {
+        use crate::askpass::WireKind;
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = LinkInbox::new();
+        let me = std::process::id();
+        let _l = AppListener::bind_in(dir.path(), me, inbox.clone()).unwrap();
+        let q = Question { prompt: "me@box's password: ".into(), kind: WireKind::Secret };
+
+        // A window shows it and the user answers.
+        let ui = {
+            let inbox = inbox.clone();
+            std::thread::spawn(move || {
+                loop {
+                    if let Some(p) = inbox.drain_asks().pop() {
+                        assert_eq!(p.question.prompt, "me@box's password: ");
+                        p.reply.send(Answer { accepted: true, secret: Some("hunter2".into()) }).unwrap();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        };
+        assert_eq!(ask_running_in(dir.path(), me, &q), Some(Answer { accepted: true, secret: Some("hunter2".into()) }));
+        ui.join().unwrap();
+
+        // No window took it: the askpass program asks by itself.
+        let ui = {
+            let inbox = inbox.clone();
+            std::thread::spawn(move || {
+                loop {
+                    if let Some(p) = inbox.drain_asks().pop() {
+                        drop(p);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        };
+        assert_eq!(ask_running_in(dir.path(), me, &q), None);
+        ui.join().unwrap();
+
+        // Only the process ssh named answers.
+        assert_eq!(ask_running_in(dir.path(), me + 1, &q), None);
     }
 
     #[test]
