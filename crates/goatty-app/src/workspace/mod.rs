@@ -226,6 +226,20 @@ struct Tab {
     activity: Option<Activity>,
 }
 
+/// Whether two endpoints target the same goattyd transport.
+fn same_endpoint(a: &goatty_client::Endpoint, b: &goatty_client::Endpoint) -> bool {
+    use goatty_client::Endpoint;
+    match (a, b) {
+        (Endpoint::Local, Endpoint::Local) => true,
+        (Endpoint::Ssh(a), Endpoint::Ssh(b)) | (Endpoint::Wsl(a), Endpoint::Wsl(b)) => a.host == b.host,
+        (Endpoint::Tailnet(a), Endpoint::Tailnet(b)) => a.dns == b.dns,
+        (Endpoint::Command { label: a, program: pa, args: aa }, Endpoint::Command { label: b, program: pb, args: ab }) => {
+            a == b && pa == pb && aa == ab
+        }
+        _ => false,
+    }
+}
+
 /// Do the tab settings show this kind of activity?
 fn marks(tabs: &TabSettings, activity: Activity) -> bool {
     match activity {
@@ -447,6 +461,9 @@ pub struct Workspace {
     /// "Restore tabs" in the sessions picker): their host stays in the
     /// `reopen` record meanwhile, so quitting before they connect loses nothing.
     restoring: Vec<(u64, reopen::HostRecord)>,
+    /// Connecting tabs that will replace an existing connection to the same
+    /// daemon once joined (e.g. switching an SSH tab to Tailscale, #614).
+    replacing: Vec<(u64, Arc<goatty_client::Connection>)>,
     /// Hosts (and plain SSH hosts on them) tabs were detached from, newest
     /// last: where Ctrl+Shift+R looks first.
     recently_detached: Vec<(HostRef, Option<String>)>,
@@ -643,6 +660,7 @@ impl Workspace {
             window_id: window.window_handle().window_id(),
             reopen_key,
             restoring: Vec::new(),
+            replacing: Vec::new(),
             recently_detached: Vec::new(),
             show_when_attached: None,
             early_events: Vec::new(),
@@ -1005,6 +1023,119 @@ impl Workspace {
         self.open_connect_tab_at(plan, at, window, cx);
     }
 
+    /// Whether this window currently shows a workspace on `conn`.
+    pub fn shows_connection(&self, conn: &Arc<goatty_client::Connection>) -> bool {
+        self.shown_index(conn).is_some()
+    }
+
+    /// Switch an already-shown connection (`old`) to `endpoint` (e.g. SSH to
+    /// Tailscale for the same remote daemon, #614): connects to the same
+    /// workspace and replaces `old`'s tabs in-place once connected, leaving
+    /// `old` untouched if the new connection fails or is cancelled.
+    pub fn replace_connection(
+        &mut self,
+        old: Arc<goatty_client::Connection>,
+        endpoint: goatty_client::Endpoint,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(old_i) = self.shown_index(&old) else { return };
+        if let Some(live) = crate::hosts::pool::live(&endpoint)
+            && self.shown_index(&live).is_some()
+        {
+            if !Arc::ptr_eq(&live, &old) {
+                let ws_id = self.shown[old_i].id;
+                let (_, old_active_tab, old_was_active) =
+                    self.leave_replaced_connection(&old, Some(Spawner::Daemon(live.clone())), window, cx);
+                if let Some(new_i) = self.shown_index(&live) {
+                    if self.shown[new_i].id != ws_id {
+                        self.switch_workspace(&live, ws_id, window, cx);
+                    } else if old_was_active
+                        && let Some(at) = old_active_tab
+                            .and_then(|id| self.tab_index(id))
+                            .or_else(|| self.tabs.iter().position(|t| sync::on_conn(t, &live)))
+                    {
+                        self.activate(at, window, cx);
+                    } else {
+                        self.regroup();
+                        self.save_layout(cx);
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+        // Already switching `old` to `endpoint`: focus that connecting tab.
+        if let Some(existing) = self.replacing.iter().find_map(|(tab_id, c)| {
+            Arc::ptr_eq(c, &old)
+                .then(|| self.tab_index(*tab_id))
+                .flatten()
+                .filter(|&idx| self.tabs[idx].connecting.as_ref().is_some_and(|(v, _)| same_endpoint(v.read(cx).endpoint(), &endpoint)))
+        }) {
+            self.activate(existing, window, cx);
+            return;
+        }
+        let ws_id = self.shown[old_i].id;
+        let active_tab = self.active_tab_for_conn(&old);
+        let at = self.tabs.iter().rposition(|t| sync::on_conn(t, &old)).map_or(self.tabs.len(), |p| p + 1);
+        let plan = ConnectPlan {
+            endpoint,
+            mode: AttachMode::Join(Some(ws_id)),
+            initial_links: Vec::new(),
+            plain: false,
+            conn: None,
+            join: None,
+            active_tab,
+            run: None,
+        };
+        if let Some(tab_id) = self.open_connect_tab_with_preconnect(plan, None, at, window, cx) {
+            self.replacing.push((tab_id, old));
+        }
+    }
+
+    /// The active tab on `conn` (if `self.active` is one), else the last
+    /// focused tab in `conn`'s host group.
+    fn active_tab_for_conn(&self, conn: &Arc<goatty_client::Connection>) -> Option<u64> {
+        if let Some(tab) = self.active_tab()
+            && sync::on_conn(tab, conn)
+        {
+            return Some(tab.id);
+        }
+        self.tabs.iter().filter(|t| sync::on_conn(t, conn)).find(|t| self.group_focus.iter().any(|(_, id)| *id == t.id)).map(|t| t.id)
+    }
+
+    /// Remove `old` from this window without ending its remote sessions or
+    /// closing the window, so its replacement connection can take its place.
+    /// Returns `(first_tab_pos, active_tab_id, was_active)`.
+    fn leave_replaced_connection(
+        &mut self,
+        old: &Arc<goatty_client::Connection>,
+        replacement: Option<Spawner>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> (Option<usize>, Option<u64>, bool) {
+        let old_was_active = self.active_tab().is_some_and(|t| sync::on_conn(t, old));
+        let old_active_tab = self.active_tab_for_conn(old);
+        let pos = self.tabs.iter().position(|t| sync::on_conn(t, old));
+        if let Some(i) = self.shown_index(old) {
+            let sh = self.shown.remove(i);
+            sh.conn.leave_workspace(self.join.view);
+        }
+        self.release_parked_of(old, cx);
+        let old_ids: Vec<u64> = self.tabs.iter().filter(|t| sync::on_conn(t, old)).map(|t| t.id).collect();
+        let mut old_tabs = Vec::with_capacity(old_ids.len());
+        for id in old_ids {
+            if let Some(index) = self.tab_index(id) {
+                old_tabs.push(self.take_tab(index, window, cx));
+            }
+        }
+        self.release_tabs(old_tabs, cx);
+        if self.home.as_ref().and_then(Spawner::connection).is_some_and(|c| Arc::ptr_eq(c, old)) {
+            self.home = replacement.or_else(|| self.tabs.get(self.active).or_else(|| self.tabs.first()).and_then(|t| t.host.clone()));
+        }
+        (pos, old_active_tab, old_was_active)
+    }
+
     /// [`Self::open_connect_tab`] at position `at`.
     fn open_connect_tab_at(&mut self, plan: ConnectPlan, at: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.open_connect_tab_with_preconnect(plan, None, at, window, cx);
@@ -1267,6 +1398,7 @@ impl Workspace {
         crate::shared_sync::on_connect(spawner.host_link(), install_sync, cx);
         let was_active = index == self.active;
         let tab_id = self.tabs[index].id;
+        let replace_conn = self.replacing.iter().position(|(id, _)| *id == tab_id).map(|p| self.replacing.remove(p).1);
         self.restoring.retain(|(id, _)| *id != tab_id);
         match startup {
             Startup::Session(session) => self.fill_connecting_tab(index, session, spawner, window, cx),
@@ -1280,7 +1412,15 @@ impl Workspace {
                     Spawner::Plain { base, .. } => (**base).clone(),
                     other => other.clone(),
                 };
-                self.show_joined(index, j, base, active_tab, was_active, window, cx);
+                let (insert_at, active_tab, focus) = if let Some(old) = replace_conn
+                    && !base.connection().is_some_and(|c| Arc::ptr_eq(c, &old))
+                {
+                    let (pos, old_active_tab, old_was_active) = self.leave_replaced_connection(&old, Some(base.clone()), window, cx);
+                    (pos.unwrap_or(index), active_tab.or(old_active_tab), was_active || old_was_active)
+                } else {
+                    (index, active_tab, was_active)
+                };
+                self.show_joined(insert_at, j, base, active_tab, focus, window, cx);
             }
         }
     }
@@ -2009,6 +2149,7 @@ impl Workspace {
         }
         let tab = self.tabs.remove(index);
         self.restoring.retain(|(id, _)| *id != tab.id);
+        self.replacing.retain(|(id, _)| *id != tab.id);
         let key = self.host_key(&tab);
         if !self.tabs.iter().any(|t| self.host_key(t) == key) {
             self.bump_host_epoch(&key);

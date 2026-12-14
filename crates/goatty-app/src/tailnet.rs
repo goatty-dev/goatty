@@ -247,6 +247,45 @@ pub fn connect(cx: &mut App, dns: &str, name: &str) {
     );
 }
 
+/// Switch an existing SSH connection (`replace`) to its paired tailnet host
+/// (`dns`, `name`), replacing its tabs in-place in any window that shows it
+/// (#614). Falls back to [`connect`] if no window currently shows `replace`.
+pub fn switch_from_ssh(cx: &mut App, replace: Arc<Connection>, dns: &str, name: &str) {
+    let endpoint = HostRef::Tailnet { dns: dns.to_string(), name: name.to_string() }.endpoint();
+    let dns = dns.to_string();
+    let name = name.to_string();
+    cx.defer(move |cx| {
+        let last = cx.try_global::<crate::hosts::LastWorkspace>().map(|w| w.0);
+        let mut windows = cx.windows();
+        if let Some(last) = last
+            && let Some(pos) = windows.iter().position(|w| *w == last)
+        {
+            let w = windows.remove(pos);
+            windows.insert(0, w);
+        }
+        let mut replaced_any = false;
+        for handle in windows {
+            let replaced = handle.update(cx, |root, window, cx| {
+                let Ok(ws) = root.downcast::<crate::workspace::Workspace>() else { return false };
+                if !ws.read(cx).shows_connection(&replace) {
+                    return false;
+                }
+                if !replaced_any {
+                    window.activate_window();
+                }
+                ws.update(cx, |ws, cx| ws.replace_connection(replace.clone(), endpoint.clone(), window, cx));
+                true
+            });
+            if matches!(replaced, Ok(true)) {
+                replaced_any = true;
+            }
+        }
+        if !replaced_any {
+            connect(cx, &dns, &name);
+        }
+    });
+}
+
 /// Pair with a user-provided string: either a one-time `goatty-pair:…` code
 /// from `goattyd net pair` or a Tailscale hostname / MagicDNS / IP (optional
 /// `:port`).
@@ -509,6 +548,7 @@ fn pair_ssh_connection_in(conn: Arc<Connection>, existing_toast: Option<toast::T
         cx.update(|cx| match result {
             Ok(DirectPairOutcome::Paired { host, reachability }) => {
                 let (dns, name) = (host.dns.clone(), host.name.clone());
+                let switch_conn = conn.clone();
                 inherit_host_color(cx, &label, &name);
                 let body = match reachability {
                     Ok(via) => format!(
@@ -520,7 +560,7 @@ fn pair_ssh_connection_in(conn: Arc<Connection>, existing_toast: Option<toast::T
                 let t = Toast::success(format!("Paired {} over Tailscale", host.name))
                     .body(body)
                     .key(key)
-                    .action("Connect over Tailnet", move |_, cx| connect(cx, &dns, &name));
+                    .action("Connect over Tailnet", move |_, cx| switch_from_ssh(cx, switch_conn.clone(), &dns, &name));
                 toast::update(cx, id, t);
                 refresh_now(cx);
             }
