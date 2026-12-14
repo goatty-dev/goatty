@@ -18,7 +18,6 @@ use super::kit::{self, card, chip, divider, field, modal, opt, search_field};
 use super::{Page, SettingsWindow};
 use crate::command_palette::registry::{CommandRegistry, Source};
 use crate::custom_commands::{command_detail, format_key_steps, parse_key_steps, pretty_step};
-use crate::plugin_commands;
 use crate::settings::AppSettings;
 use crate::ui::controls::{
     ButtonKind, Tone, badge, banner, button, button_with, icon_button, icon_button_tinted, keycaps, pretty_keys, segmented, tooltip,
@@ -165,9 +164,6 @@ struct Line {
     detail: Option<String>,
     /// Raw id inside `commands.custom`, for Edit / Delete buttons.
     custom_id: Option<String>,
-    /// For plugin commands: `Some(user_override)` (so the row can show its
-    /// placement picker).
-    plugin_open_in: Option<Option<CommandOpenIn>>,
 }
 
 /// `query` typed as keys: `Ctrl+Shift+T`, `ctrl t` → `ctrl-shift-t`, `ctrl-t`.
@@ -254,7 +250,6 @@ fn lines_with_commands(
             available: true,
             detail: (!detail.is_empty()).then_some(detail),
             custom_id: Some(id.clone()),
-            plugin_open_in: None,
         });
     }
 
@@ -268,7 +263,6 @@ fn lines_with_commands(
         available: true,
         detail: None,
         custom_id: None,
-        plugin_open_in: None,
     }));
 
     // Active plugin commands on the current host.
@@ -283,35 +277,28 @@ fn lines_with_commands(
                 continue;
             }
             let keys = keys_by_action.remove(action).unwrap_or_default();
-            let open_in = commands.open_in.get(action).copied();
             out.push(Line {
                 name: Cow::Owned(action.to_string()),
                 label: Cow::Owned(c.label()),
                 group: PLUGINS_GROUP,
-                changed: !keys.is_empty() || open_in.is_some(),
+                changed: !keys.is_empty(),
                 keys,
                 available: true,
                 detail: None,
                 custom_id: None,
-                plugin_open_in: Some(open_in),
             });
         }
     }
 
-    // Inactive plugin commands that still have a keybinding or placement override.
-    let mut extra: Vec<String> = overrides
-        .values()
-        .flatten()
-        .chain(commands.open_in.keys())
-        .filter(|a| keys::parse_plugin_action(a).is_some() && seen.insert((*a).clone()))
-        .cloned()
-        .collect();
+    // Inactive plugin commands that still have a keybinding. Placement
+    // overrides are on the Custom commands page.
+    let mut extra: Vec<String> =
+        overrides.values().flatten().filter(|a| keys::parse_plugin_action(a).is_some() && seen.insert((*a).clone())).cloned().collect();
     extra.sort();
     for action in extra {
         let Some((plugin, cmd)) = keys::parse_plugin_action(&action) else { continue };
         let keys = keys_by_action.remove(&action).unwrap_or_default();
-        let open_in = commands.open_in.get(&action).copied();
-        let changed = !keys.is_empty() || open_in.is_some();
+        let changed = !keys.is_empty();
         out.push(Line {
             label: Cow::Owned(format!("{plugin}: {cmd}")),
             name: Cow::Owned(action),
@@ -321,7 +308,6 @@ fn lines_with_commands(
             available: false,
             detail: None,
             custom_id: None,
-            plugin_open_in: Some(open_in),
         });
     }
     out
@@ -876,10 +862,7 @@ impl SettingsWindow {
                             .unwrap_or_else(|_| row_elem.clone());
                         focus::hand_over(&page_focus, focus::Handover::Control(target), window, cx);
                     }
-                    AppSettings::update(cx, |s| {
-                        keys::reset_action(&mut s.keybindings, &reset_name);
-                        s.commands.open_in.remove(&reset_name);
-                    });
+                    AppSettings::update(cx, |s| keys::reset_action(&mut s.keybindings, &reset_name));
                 }))
             })
             .child(
@@ -900,58 +883,6 @@ impl SettingsWindow {
                     d.opacity(0.).group_hover(group_id.clone(), |s| s.opacity(1.)).in_focus(|s| s.opacity(1.))
                 }),
             );
-        // Optional placement override picker for `run` plugin commands (#241);
-        // `keys` commands always send to the focused pane.
-        let plugin_placement = line
-            .plugin_open_in
-            .filter(|ov| ov.is_some() || (line.available && !plugin_commands::is_keys_command(&name, cx)))
-            .map(|override_val| {
-                let default_open = plugin_commands::plugin_default_open_in(&name, cx);
-                let default_label = match default_open {
-                    Some(p) => format!("Plugin default ({})", p.label()),
-                    None => "Plugin default".to_string(),
-                };
-                let mut opts = vec![opt(None, default_label).desc("Use what the plugin specifies")];
-                for p in CommandOpenIn::ALL {
-                    opts.push(opt(Some(p), p.label()).desc(p.description()));
-                }
-                let action_key = name.clone();
-                let select_id = format!("sc-open-in-{name}");
-                let select_name = format!("Where {} opens", line.label);
-                let picker_survives_clear = line.available && !plugin_commands::is_keys_command(&name, cx);
-                let (this, page_focus) = (this.clone(), page_focus.clone());
-                let picker = self.select(&select_id, &select_name, opts, &override_val, cx, move |choice, window, cx| {
-                    if choice.is_none()
-                        && let Ok((target, hand_over)) = this.update(cx, |v, cx| {
-                            let target = v.shortcut_focus_target(&action_key, ShortcutEdit::ClearPlacement, cx);
-                            let hand_over = !picker_survives_clear || target != row_elem_id(&action_key);
-                            if hand_over {
-                                // Either the row or the picker trigger is leaving: don't restore focus to the removed trigger.
-                                v.menu_opener = None;
-                            }
-                            (target, hand_over)
-                        })
-                        && hand_over
-                    {
-                        focus::hand_over(&page_focus, focus::Handover::Control(target), window, cx);
-                    }
-                    AppSettings::update(cx, |s| match choice {
-                        Some(p) => {
-                            s.commands.open_in.insert(action_key.clone(), p);
-                        }
-                        None => {
-                            s.commands.open_in.remove(&action_key);
-                        }
-                    });
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pt(px(4.))
-                    .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child("Opens in"))
-                    .child(picker)
-            });
         // The row is a tab stop: Enter records a new shortcut, Delete removes the last one.
         let row_id = row_elem;
         let last_key = line.keys.last().cloned();
@@ -1027,7 +958,6 @@ impl SettingsWindow {
                             .when_some(line.detail.clone(), |d, detail| {
                                 d.child(div().min_w_0().truncate().text_size(px(text::SMALL)).text_color(ui.muted).child(detail))
                             })
-                            .children(plugin_placement)
                             .when(!line.available, |d| {
                                 d.child(
                                     div()
@@ -1166,20 +1096,15 @@ impl SettingsWindow {
                     .child(div().flex_1())
                     .when(changed_n > 0, |d| {
                         let confirming = st.confirm_reset;
-                        let has_placements = !app.file.value.commands.open_in.is_empty();
-                        let confirm_label = if has_placements { "Reset shortcuts & placements?" } else { "Reset every shortcut?" };
                         d.child(button_with(
                             "sc-reset-all",
                             Some(Icon::RotateCcw),
-                            if confirming { confirm_label } else { "Reset all" },
+                            if confirming { "Reset every shortcut?" } else { "Reset all" },
                             if confirming { ButtonKind::Danger } else { ButtonKind::Ghost },
                             ui,
                             self.act(cx, |v, cx| {
                                 if v.shortcuts.confirm_reset {
-                                    AppSettings::update(cx, |s| {
-                                        s.keybindings.clear();
-                                        s.commands.open_in.clear();
-                                    });
+                                    AppSettings::update(cx, |s| s.keybindings.clear());
                                 }
                                 v.shortcuts.confirm_reset = !v.shortcuts.confirm_reset;
                                 cx.notify();
@@ -1505,7 +1430,6 @@ impl SettingsWindow {
 enum ShortcutEdit<'a> {
     Remove(&'a str),
     Reset,
-    ClearPlacement,
 }
 
 fn row_elem_id(name: &str) -> gpui::ElementId {
@@ -1582,18 +1506,11 @@ fn focus_target_after_edit(
     let pre_shown = visible_rows(&pre_all, filter, sort, query, pressed);
 
     let mut after_keys = overrides.clone();
-    let mut after_cmds = commands.clone();
     match edit {
         ShortcutEdit::Remove(key) => keys::set_binding(&mut after_keys, key, None),
-        ShortcutEdit::Reset => {
-            keys::reset_action(&mut after_keys, action);
-            after_cmds.open_in.remove(action);
-        }
-        ShortcutEdit::ClearPlacement => {
-            after_cmds.open_in.remove(action);
-        }
+        ShortcutEdit::Reset => keys::reset_action(&mut after_keys, action),
     }
-    let post_all = lines_with_commands(&after_keys, &after_cmds, registry);
+    let post_all = lines_with_commands(&after_keys, commands, registry);
     let post_shown = visible_rows(&post_all, filter, sort, query, pressed);
     if post_shown.iter().any(|l| l.name == action) {
         return row_elem_id(action);
@@ -1707,7 +1624,6 @@ mod tests {
             available: true,
             detail: None,
             custom_id: None,
-            plugin_open_in: None,
         };
         for q in ["", "new tab", "tab new", "TAB", "ctrl+shift+t", "Ctrl+Shift+T", "shift-t", "tabs"] {
             assert!(matches(q, &l), "{q:?}");
@@ -2097,7 +2013,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_commands_and_plugin_open_in_overrides_appear_in_table() {
+    fn custom_commands_appear_in_table_and_placements_do_not() {
         let mut commands = CommandSettings::default();
         commands.custom.insert(
             "lazygit".into(),
@@ -2117,10 +2033,8 @@ mod tests {
         let groups = grouped_rows(&all.iter().collect::<Vec<_>>(), &HashSet::new(), false);
         assert_eq!(groups[0].0, CUSTOM_GROUP);
 
-        let git = all.iter().find(|l| l.name == "plugin.git.status").unwrap();
-        assert_eq!(git.group, PLUGINS_GROUP);
-        assert!(git.changed);
-        assert_eq!(git.plugin_open_in, Some(Some(CommandOpenIn::Tab)));
+        // A placement alone (set on the Custom commands page) adds no row here.
+        assert!(all.iter().all(|l| l.name != "plugin.git.status"));
     }
 
     #[test]
@@ -2182,26 +2096,5 @@ mod tests {
         let (title, desc) = empty_state_message(&all, Filter::All, "", Some("ctrl-alt-q"));
         assert!(title.contains(&format!("Nothing uses Ctrl+{alt}+Q")), "{title}");
         assert!(desc.contains("goes to the shell"), "{desc}");
-    }
-
-    #[test]
-    fn clear_placement_on_inactive_plugin_row_hands_focus_to_neighbor() {
-        let overrides = BTreeMap::new();
-        let mut commands = CommandSettings::default();
-        commands.open_in.insert("plugin.alpha.run".into(), CommandOpenIn::SplitRight);
-        commands.open_in.insert("plugin.beta.run".into(), CommandOpenIn::Tab);
-        let target = focus_target_after_edit(
-            "plugin.alpha.run",
-            ShortcutEdit::ClearPlacement,
-            &overrides,
-            &commands,
-            None,
-            Filter::All,
-            Sort::Group,
-            &HashSet::new(),
-            "",
-            None,
-        );
-        assert_eq!(target, row_elem_id("plugin.beta.run"));
     }
 }
