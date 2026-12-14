@@ -98,6 +98,33 @@ pub enum Request {
     Bundle {
         id: String,
     },
+    /// Keep `value` as secret setting `key` of installed plugin `id` on
+    /// this host, or clear it (`None`) (#625). The value only ever goes from
+    /// a client to the host; nothing sends it back. Reply: [`Reply::Secret`].
+    SetSecret {
+        id: String,
+        key: String,
+        value: Option<SecretValue>,
+    },
+}
+
+/// A secret on its way to the host: its `Debug` doesn't show it, so a
+/// logged request can't leak it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(pub String);
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue(…)")
+    }
+}
+
+/// A plugin's `secret` setting and whether it's set on this host (#625).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretStatus {
+    pub setting: crate::manifest::Setting,
+    pub set: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +148,10 @@ pub enum Reply {
     },
     Bundle {
         bundle: crate::personal::Bundle,
+    },
+    /// After [`Request::SetSecret`]: whether it's set now.
+    Secret {
+        set: bool,
     },
 }
 
@@ -308,6 +339,10 @@ pub struct Installed {
     /// fields). Read them with [`Self::suffix_aliases`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suffix_aliases: Vec<crate::manifest::SuffixAlias>,
+    /// The manifest's `secret` settings and whether each is set on this
+    /// host (#625). `manifest` never carries them over the wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<SecretStatus>,
     /// The manifest's `[[script]]`s on this host (#564), which `manifest`
     /// never carries over the wire. Read them with [`Self::scripts`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -462,6 +497,9 @@ pub struct Plan {
     /// Commands the plugin needs that goatty won't install.
     pub requires: Vec<String>,
     pub warnings: Vec<String>,
+    /// The secrets it asks for (#625), by label: kept only on this host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
     /// Plugins this one needs (`requires.plugins`, and theirs) that aren't
     /// on the host yet, each with its own plan, in the order they're
     /// installed (before this one). The one approval covers them all: their
@@ -674,6 +712,7 @@ publisher = "tests"
             builtin: false,
             packages: vec![],
             unavailable_commands: vec![],
+            secrets: vec![],
             command_open_in: BTreeMap::new(),
             suffix_aliases: vec![],
             scripts: vec![],
@@ -729,6 +768,7 @@ open_in = "split-right"
             builtin: false,
             packages: vec![],
             unavailable_commands: vec![],
+            secrets: vec![],
             suffix_aliases: vec![],
             scripts: vec![],
             path: None,

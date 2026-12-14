@@ -28,6 +28,7 @@ pub mod jobs;
 pub mod lock;
 pub mod personal;
 pub mod registry;
+pub mod secrets;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -590,7 +591,7 @@ impl Plugins<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let (aliases, env) = shell_additions(&view, settings);
+        let (aliases, env) = shell_additions(self.dirs, &view, settings);
         let files = view.files.iter().map(|f| f.name.clone()).collect();
         let init_file = if cfg!(windows) { &view.powershell.init } else { &view.zsh.init };
         let shell_code = match init_file {
@@ -712,6 +713,12 @@ impl Plugins<'_> {
             shell_code,
             requires,
             warnings,
+            secrets: view
+                .settings
+                .iter()
+                .filter(|s| s.kind == manifest::SettingKind::Secret)
+                .map(|s| if s.help.is_empty() { s.label.clone() } else { format!("{}: {}", s.label, s.help) })
+                .collect(),
             dependencies: Vec::new(),
             digest: String::new(),
             previous: None,
@@ -740,7 +747,7 @@ impl Plugins<'_> {
             }
             None => None,
         };
-        let (aliases, env) = shell_additions(&m, settings);
+        let (aliases, env) = shell_additions(self.dirs, &m, settings);
         Some(Previous {
             version: e.version.clone(),
             source: e.source.clone(),
@@ -1392,6 +1399,7 @@ impl Plugins<'_> {
                 incompatible: None,
                 packages: package_status(&m),
                 unavailable_commands: unavailable_of(&m),
+                secrets: secrets::status(self.dirs, &m),
                 command_open_in: Installed::command_open_in_map(&m),
                 suffix_aliases: m.suffix_aliases.clone(),
                 scripts: Vec::new(),
@@ -1436,6 +1444,7 @@ impl Plugins<'_> {
                 incompatible,
                 packages: package_status(&m),
                 unavailable_commands: unavailable_of(&m),
+                secrets: secrets::status(self.dirs, &m),
                 command_open_in: Installed::command_open_in_map(&m),
                 suffix_aliases: m.suffix_aliases.clone(),
                 scripts: m.scripts.clone(),
@@ -1534,9 +1543,10 @@ pub fn missing_plugin_issue(issue: &str) -> Option<&str> {
 
 /// A plugin's aliases (suffix aliases as `*.md → bat <file>`) and
 /// variables as the plan shows them, with the current settings.
-fn shell_additions(m: &Manifest, settings: &HostSettings) -> (Vec<String>, Vec<String>) {
+fn shell_additions(dirs: &Dirs, m: &Manifest, settings: &HostSettings) -> (Vec<String>, Vec<String>) {
     let stored = settings.plugins.get(&m.id).map(|c| c.settings.clone()).unwrap_or_default();
     let (mut values, _) = schema::resolve(m, &stored);
+    secrets::fill(dirs, m, &mut values);
     // `~` in path settings as the shell gets it: the home folder.
     let home = Dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
     if cfg!(windows) {
@@ -1737,7 +1747,9 @@ pub fn active(dirs: &Dirs, settings: &HostSettings) -> (Vec<Active>, Vec<String>
     let resolve = |full: &Manifest, m: &mut Manifest, issues: &mut Vec<String>| {
         let config = settings.plugins.get(&m.id);
         let stored = config.map(|c| c.settings.clone()).unwrap_or_default();
-        let (values, problems) = schema::resolve(m, &stored);
+        let (mut values, problems) = schema::resolve(m, &stored);
+        // Secrets: where their files are (#625).
+        secrets::fill(dirs, m, &mut values);
         // A value for a setting of another OS or shell stays for the hosts that use it.
         for (k, msg) in problems.into_iter().filter(|(k, _)| m.setting(k).is_some() || full.setting(k).is_none()) {
             issues.push(format!("plugins.{}.settings.{k}: {msg}", m.id));

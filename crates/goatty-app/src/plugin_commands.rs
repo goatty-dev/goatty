@@ -858,6 +858,7 @@ icon = "search"
         )
         .unwrap();
         let inst = Installed {
+            secrets: Vec::new(),
             id: "docker".into(),
             version: "1.0.0".into(),
             source: "test".into(),
@@ -934,6 +935,7 @@ run = ["docker", "ps"]
         .unwrap();
         let orig_cmd = m.commands[0].clone();
         let inst = Installed {
+            secrets: Vec::new(),
             id: "docker".into(),
             version: "1.0.0".into(),
             source: "test".into(),
@@ -1068,6 +1070,7 @@ open_in = "split-right"
         )
         .unwrap();
         let inst = Installed {
+            secrets: Vec::new(),
             id: "git".into(),
             version: "1.0.0".into(),
             source: "test".into(),

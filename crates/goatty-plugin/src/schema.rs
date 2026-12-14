@@ -4,6 +4,10 @@
 //! Stored values are checked against the definition like the rest of the
 //! settings: a bad one falls back to the default and is reported, the
 //! others are kept.
+//!
+//! A `secret` setting (#625) is never among the stored values: the host
+//! keeps it in a file of its own, and its value in templates is that
+//! file's path ([`fill_secrets`]).
 
 use std::collections::BTreeMap;
 
@@ -64,6 +68,12 @@ pub(crate) fn check_definition(s: &Setting) -> Vec<(&'static str, String)> {
     if kind == SettingKind::Bool && s.arg.as_deref().is_some_and(|a| a.contains("{value}")) {
         out.push(("arg", "a bool's arg is added as is when on; {value} has no meaning".into()));
     }
+    if kind == SettingKind::Secret {
+        if s.default.is_some() {
+            out.push(("default", "a secret has no default: the user enters it on each host".into()));
+        }
+        return out;
+    }
     match &s.default {
         None if matches!(kind, SettingKind::Bool | SettingKind::Choice | SettingKind::Integer) => {
             out.push(("default", format!("a {} needs a default", kind.label())));
@@ -110,6 +120,7 @@ pub fn check_value(s: &Setting, v: &Value) -> Result<(), String> {
             }
             Ok(())
         }
+        (SettingKind::Secret, _) => Err(SECRET_NOT_STORED.into()),
         (SettingKind::List, Value::Array(items)) => {
             if items.len() > MAX_LIST {
                 return Err(format!("more than {MAX_LIST} entries"));
@@ -151,6 +162,37 @@ fn wrong_type(kind: SettingKind, got: &Value) -> String {
     format!("expected {article} {label}, got {got_text}{hint}")
 }
 
+/// Why a stored value for a `secret` setting is ignored.
+pub const SECRET_NOT_STORED: &str =
+    "a secret is never kept in the settings; enter it on the plugin's page or with `goattyd plugin set PLUGIN KEY -` (reads it from stdin)";
+
+/// Most bytes a secret holds.
+pub const MAX_SECRET: usize = 16 * 1024;
+
+/// Whether `v` can be kept as a secret; why not. Any text without NUL
+/// bytes, up to [`MAX_SECRET`].
+pub fn check_secret(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err("empty (clear it instead)".into());
+    }
+    if v.len() > MAX_SECRET {
+        return Err(format!("longer than {MAX_SECRET} bytes"));
+    }
+    if v.contains('\0') {
+        return Err("contains a NUL byte".into());
+    }
+    Ok(())
+}
+
+/// Give every `secret` setting of `m` its file's path as the value
+/// (`path_of(setting id)`), whether or not the user entered it yet: a
+/// template only ever sees where it is, never the secret itself.
+pub fn fill_secrets(m: &Manifest, values: &mut Values, path_of: impl Fn(&str) -> String) {
+    for s in m.settings.iter().filter(|s| s.kind == SettingKind::Secret) {
+        values.insert(s.id.clone(), Value::String(path_of(&s.id)));
+    }
+}
+
 /// The value a setting has when the user didn't set one.
 pub fn default_value(s: &Setting) -> Value {
     s.default.clone().unwrap_or(match s.kind {
@@ -158,7 +200,7 @@ pub fn default_value(s: &Setting) -> Value {
         SettingKind::Integer => Value::from(s.min.unwrap_or(0)),
         SettingKind::List => Value::Array(Vec::new()),
         SettingKind::Choice => Value::String(s.choices.first().map(|c| c.value.clone()).unwrap_or_default()),
-        SettingKind::String | SettingKind::Path => Value::String(String::new()),
+        SettingKind::String | SettingKind::Path | SettingKind::Secret => Value::String(String::new()),
     })
 }
 
@@ -215,6 +257,7 @@ pub fn parse_input(s: &Setting, text: &str) -> Result<Value, String> {
             _ => Value::Array(text.split(',').map(str::trim).filter(|t| !t.is_empty()).map(|t| Value::String(t.to_owned())).collect()),
         },
         SettingKind::Choice | SettingKind::String | SettingKind::Path => Value::String(text.to_owned()),
+        SettingKind::Secret => return Err(SECRET_NOT_STORED.into()),
     };
     check_value(s, &v)?;
     Ok(v)
@@ -282,5 +325,31 @@ mod tests {
         let problems = check_definition(&bad);
         assert!(problems.iter().any(|p| p.0 == "default"), "{problems:?}");
         assert!(problems.iter().any(|p| p.0 == "min"), "{problems:?}");
+    }
+
+    #[test]
+    fn secrets_are_never_values() {
+        let secret = "\n[[setting]]\nid = \"token\"\nlabel = \"API token\"\ntype = \"secret\"\n\n[[env]]\nname = \"EZA_TOKEN_FILE\"\nvalue = \"{token}\"\n";
+        let m = parse(&format!("{EXAMPLE}{secret}"), None).unwrap_or_else(|e| panic!("{e}"));
+        // A value someone put into host.json (or the shared config) is ignored.
+        let stored: BTreeMap<String, Value> = serde_json::from_str(r#"{"token": "hunter2"}"#).unwrap();
+        let (mut values, issues) = resolve(&m, &stored);
+        assert_eq!(values["token"], "");
+        assert!(issues.iter().any(|(k, msg)| k == "token" && msg.contains("never kept in the settings")), "{issues:?}");
+        // Templates see the file's path, never the value.
+        fill_secrets(&m, &mut values, |id| format!("/state/secrets/eza/{id}"));
+        assert_eq!(crate::template::expand_inline("{token}", &m, &values, None), "/state/secrets/eza/token");
+        let s = m.setting("token").unwrap();
+        assert!(parse_input(s, "hunter2").is_err(), "not through `plugin set KEY VALUE`");
+        assert!(check_secret("").is_err() && check_secret("a\0b").is_err() && check_secret("tok en\n").is_ok());
+        // Older clients don't know the kind: the wire manifest leaves it out.
+        let wire = serde_json::to_value(&m).unwrap();
+        assert!(wire["setting"].as_array().unwrap().iter().all(|s| s["type"] != "secret"), "{wire}");
+        assert_eq!(format!("{:?}", crate::api::SecretValue("hunter2".into())), "SecretValue(…)");
+
+        let with_default = secret.replace("type = \"secret\"", "type = \"secret\"\ndefault = \"x\"");
+        assert!(parse(&format!("{EXAMPLE}{with_default}"), None).unwrap_err().to_string().contains("a secret has no default"));
+        let condition = secret.replace("value = \"{token}\"", "value = \"x\"\nwhen = \"token=x\"");
+        assert!(parse(&format!("{EXAMPLE}{condition}"), None).unwrap_err().to_string().contains("can't be compared"));
     }
 }

@@ -173,8 +173,8 @@ pub struct SnippetInput {
     /// With a source: only its suggestions are answers.
     #[serde(default, skip_serializing_if = "is_false")]
     pub strict: bool,
-    /// A choice or source input that takes several values; each becomes
-    /// its own quoted word (`git add {files}`).
+    /// A choice, path, folder or source input that takes several values;
+    /// each becomes its own quoted word (`git add {files}`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub multiple: bool,
     /// `flag`: what "yes" inserts (`-r`); "no" inserts nothing.
@@ -1369,8 +1369,8 @@ pub fn check_snippet(s: &Snippet, at: &str, owner: Owner<'_>) -> Vec<Problem> {
         if input.kind == InputKind::Flag && input.optional {
             err(format!("{at}.optional"), "a flag is always answered (yes or no)".into());
         }
-        if input.multiple && input.source.is_none() && input.kind != InputKind::Choice {
-            err(format!("{at}.multiple"), "only for choice inputs and inputs with a source".into());
+        if input.multiple && input.source.is_none() && !matches!(input.kind, InputKind::Choice | InputKind::Path | InputKind::Folder) {
+            err(format!("{at}.multiple"), "only for choice, path and folder inputs and inputs with a source".into());
         }
         if input.strict && input.source.is_none() {
             err(format!("{at}.strict"), "only for inputs with a source".into());

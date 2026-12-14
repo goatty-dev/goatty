@@ -174,7 +174,14 @@ pub fn info(svc: &HostService, id: &str) -> Result<()> {
     if !m.settings.is_empty() {
         cs::println!("\n{} {}", cs::heading("Settings"), cs::rich(&format!("(`goattyd plugin set {id} KEY VALUE`):")));
         for s in &m.settings {
-            let v = values.get(&s.id).map(schema::plain_string).unwrap_or_default();
+            let v = match s.kind {
+                // Never the value, and the file only matters to the plugin.
+                SettingKind::Secret => {
+                    let set = svc.launcher.dirs().is_some_and(|d| super::secrets::is_set(d, id, &s.id));
+                    (if set { "set" } else { "not set" }).to_owned()
+                }
+                _ => values.get(&s.id).map(schema::plain_string).unwrap_or_default(),
+            };
             let kind = match s.kind {
                 SettingKind::Choice => s.choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>().join("|"),
                 k => k.label().to_owned(),
@@ -317,6 +324,12 @@ fn print_one(plan: &Plan) {
     if !plan.env.is_empty() {
         cs::println!("\n{}", cs::heading("Environment:"));
         for e in &plan.env {
+            println!("  {}", safe(e));
+        }
+    }
+    if !plan.secrets.is_empty() {
+        cs::println!("\n{}", cs::heading("Asks for secrets (kept only on this computer, in a file only you can read):"));
+        for e in &plan.secrets {
             println!("  {}", safe(e));
         }
     }
@@ -790,11 +803,16 @@ pub fn list(svc: &HostService) -> Result<()> {
 
 /// The installed plugin `id` as this host uses it ([`Manifest::for_platform`](goatty_plugin::manifest::Manifest::for_platform)).
 fn installed_manifest(svc: &HostService, id: &str) -> Result<goatty_plugin::Manifest> {
+    let dirs = svc.launcher.dirs().context("$HOME is not set")?;
+    installed_manifest_in(dirs, id)
+}
+
+/// Installed plugin `id`'s manifest, as it applies on this host.
+pub(crate) fn installed_manifest_in(dirs: &crate::dirs::Dirs, id: &str) -> Result<goatty_plugin::Manifest> {
     let here = goatty_plugin::manifest::Platform::host();
     if let Some(b) = crate::builtins::get(id) {
         return Ok(b.manifest().for_platform(&here));
     }
-    let dirs = svc.launcher.dirs().context("$HOME is not set")?;
     let lock = super::lock::Lock::load(dirs)?;
     let e = lock.plugins.get(id).with_context(|| format!("{id} isn't installed"))?;
     Ok(super::lock::manifest_of(dirs, id, e)?.for_platform(&here))
@@ -826,6 +844,9 @@ pub fn set(svc: &HostService, id: &str, key: &str, value: Option<&str>) -> Resul
         let keys: Vec<&str> = m.settings.iter().map(|s| s.id.as_str()).collect();
         bail!("{} has no setting {key:?}; it has: {}", m.name, keys.join(", "));
     };
+    if s.kind == SettingKind::Secret {
+        return set_secret(svc, id, key, value);
+    }
     let v = value.map(|t| schema::parse_input(s, t).map_err(anyhow::Error::msg)).transpose()?;
     let (id, key) = (id.to_owned(), key.to_owned());
     print_outcome(&svc.edit(|h| {
@@ -836,6 +857,49 @@ pub fn set(svc: &HostService, id: &str, key: &str, value: Option<&str>) -> Resul
             };
         })
     })?);
+    Ok(())
+}
+
+/// `goattyd plugin set ID KEY -` for a secret (#625): the value comes from
+/// stdin, never the command line (which `ps` shows); `unset` clears it.
+fn set_secret(svc: &HostService, id: &str, key: &str, value: Option<&str>) -> Result<()> {
+    let secret = match value {
+        None => None,
+        Some("-") => {
+            use std::io::{IsTerminal, Read};
+            let stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                eprintln!("Type the value and press Enter (it isn't shown):");
+                let mut line = String::new();
+                // No echo where the terminal allows it.
+                let echo_off = cfg!(unix) && std::process::Command::new("stty").arg("-echo").status().is_ok_and(|s| s.success());
+                let read = stdin.read_line(&mut line);
+                if echo_off {
+                    let _ = std::process::Command::new("stty").arg("echo").status();
+                    eprintln!();
+                }
+                read.context("reading the secret")?;
+                Some(line)
+            } else {
+                let mut text = String::new();
+                stdin
+                    .lock()
+                    .take(goatty_plugin::schema::MAX_SECRET as u64 + 2)
+                    .read_to_string(&mut text)
+                    .context("reading the secret from stdin")?;
+                Some(text)
+            }
+        }
+        Some(_) => bail!(
+            "{key} is a secret: pass - and give the value on stdin (`goattyd plugin set {id} {key} - < file`), so it doesn't show up in `ps` or your shell history"
+        ),
+    };
+    // One trailing line break is from `echo` or a file, not part of it.
+    let secret = secret.map(|s| s.strip_suffix('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).unwrap_or(&s).to_owned());
+    match svc.set_secret(id, key, secret.as_deref())? {
+        goatty_plugin::api::Reply::Secret { set: true } => goatty_config::say!("✓ Kept {key} for {id}, only on this computer."),
+        _ => goatty_config::say!("✓ Cleared {key} for {id}."),
+    }
     Ok(())
 }
 
@@ -912,6 +976,7 @@ mod tests {
         )
         .unwrap();
         Installed {
+            secrets: Vec::new(),
             id: id.into(),
             version: "1.0.0".into(),
             source: if builtin { "goatty".into() } else { "official".into() },
@@ -1019,6 +1084,7 @@ mod tests {
     #[test]
     fn question_uses_reinstall_for_same_version() {
         let mut p = Plan {
+            secrets: Vec::new(),
             id: "eza".into(),
             name: "eza".into(),
             version: "1.0.0".into(),

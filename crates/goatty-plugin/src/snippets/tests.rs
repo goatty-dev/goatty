@@ -220,6 +220,16 @@ label = "Later"
     let p: Vec<String> = with_snippets(glued).unwrap_err().0.iter().map(ToString::to_string).collect();
     assert!(p.iter().any(|x| x.contains("word of its own")), "{p:?}");
 
+    // Several files (#624): each its own word, `~/` still expanding.
+    let files = "[[snippet]]\nid = \"x\"\ntitle = \"X\"\nline = \"tar -czf {out} {files}\"\n[[snippet.input]]\nid = \"out\"\nlabel = \"Out\"\ntype = \"path\"\n[[snippet.input]]\nid = \"files\"\nlabel = \"Files\"\ntype = \"path\"\nmultiple = true\nmust_exist = true\n";
+    let m = with_snippets(files).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(m.snippets[0].render(&values(&[("out", "a.tgz"), ("files", "~/my notes.md\nsrc/")])), "tar -czf a.tgz ~/'my notes.md' src/");
+    let folders = files.replace("type = \"path\"\nmultiple", "type = \"folder\"\nmultiple");
+    assert!(with_snippets(&folders).is_ok());
+    let text = files.replace("type = \"path\"\nmultiple", "multiple");
+    let p: Vec<String> = with_snippets(&text).unwrap_err().0.iter().map(ToString::to_string).collect();
+    assert!(p.iter().any(|x| x.contains("input[1].multiple: only for choice, path and folder")), "{p:?}");
+
     // An input only a later source uses is fine (it narrows the suggestions).
     let narrow = "[[snippet]]\nid = \"x\"\ntitle = \"X\"\nline = \"eza {f}\"\n[[snippet.input]]\nid = \"d\"\nlabel = \"D\"\n[[snippet.input]]\nid = \"f\"\nlabel = \"F\"\n[snippet.input.source]\nrun = [\"eza\", \"{d}\"]\n";
     let m = with_snippets(narrow).unwrap_or_else(|e| panic!("{e}"));

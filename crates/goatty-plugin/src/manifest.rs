@@ -65,7 +65,10 @@ pub struct Manifest {
     /// so wire replies carry these on `api::Installed::scripts` instead.
     #[serde(default, rename = "script", skip_serializing)]
     pub scripts: Vec<Script>,
-    #[serde(default, rename = "setting")]
+    /// Serialized without its `secret` settings (#625): older clients'
+    /// `SettingKind` doesn't know the kind, so wire replies carry those on
+    /// `api::Installed::secrets` instead.
+    #[serde(default, rename = "setting", serialize_with = "settings_for_wire")]
     pub settings: Vec<Setting>,
     #[serde(default, rename = "alias")]
     pub aliases: Vec<Alias>,
@@ -427,6 +430,10 @@ pub struct Setting {
     pub shells: Vec<String>,
 }
 
+fn settings_for_wire<S: serde::Serializer>(settings: &[Setting], ser: S) -> Result<S::Ok, S::Error> {
+    ser.collect_seq(settings.iter().filter(|s| s.kind != SettingKind::Secret))
+}
+
 /// [`Setting::separator`] that means the host's path-list separator.
 pub const PATH_SEPARATOR: &str = "path";
 
@@ -439,6 +446,10 @@ pub enum SettingKind {
     Integer,
     Path,
     List,
+    /// A password or token (#625): never stored in `host.json` or the
+    /// shared config, but in a file of its own on each host (mode 600). In
+    /// templates `{id}` is that file's path, never the value.
+    Secret,
 }
 
 impl SettingKind {
@@ -450,6 +461,7 @@ impl SettingKind {
             SettingKind::Integer => "integer",
             SettingKind::Path => "path",
             SettingKind::List => "list",
+            SettingKind::Secret => "secret",
         }
     }
 }
@@ -1599,7 +1611,7 @@ impl Condition {
         match (self, s.kind) {
             (Condition::On(_) | Condition::Off(_), SettingKind::Bool) => Ok(()),
             (Condition::On(_) | Condition::Off(_), _) => Err(format!("{} is not a bool: compare it (`{}=value`)", s.id, s.id)),
-            (_, SettingKind::Bool | SettingKind::List) => Err(format!("{} can't be compared to a value", s.id)),
+            (_, SettingKind::Bool | SettingKind::List | SettingKind::Secret) => Err(format!("{} can't be compared to a value", s.id)),
             (Condition::Is(_, v) | Condition::IsNot(_, v), SettingKind::Choice) if !s.choices.iter().any(|c| c.value == *v) => {
                 Err(format!("{v:?} is not one of {}'s choices", s.id))
             }

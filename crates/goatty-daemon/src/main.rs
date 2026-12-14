@@ -523,9 +523,10 @@ enum PluginCmd {
     Enable { id: String },
     /// Keep a plugin installed but out of the shell.
     Disable { id: String },
-    /// Change a plugin setting (checked against the plugin's settings).
+    /// Change a plugin setting (checked against the plugin's settings). For a
+    /// secret, VALUE is `-` and the value comes from stdin.
     Set { id: String, key: String, value: String },
-    /// Reset a plugin setting to its default.
+    /// Reset a plugin setting to its default (a secret: forget it).
     Unset { id: String, key: String },
     /// Write a personal plugin (your own scripts and helpers) into goatty's
     /// personal plugins folder and install it.

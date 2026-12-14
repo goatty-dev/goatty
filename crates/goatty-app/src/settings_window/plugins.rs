@@ -163,6 +163,9 @@ pub struct PluginsPage {
     pub show_full_plan: bool,
     /// Text fields for string/path/list settings: `"<plugin>.<setting>"`.
     inputs: HashMap<String, Entity<TextInput>>,
+    /// Password fields for secret settings (#625): `"<plugin>.<setting>"`.
+    /// They start empty: the host never sends a secret back.
+    secret_inputs: HashMap<String, Entity<TextInput>>,
     filter: Option<Entity<TextInput>>,
     _subs: Vec<Subscription>,
 }
@@ -1458,6 +1461,52 @@ impl SettingsWindow {
         });
     }
 
+    /// Keep (or with `None` clear) secret `key` of plugin `id` on the host
+    /// (#625). It never goes into the draft or `host.json`.
+    fn set_plugin_secret(&mut self, id: String, key: String, value: Option<String>, cx: &mut Context<'_, Self>) {
+        let req = api::Request::SetSecret { id: id.clone(), key: key.clone(), value: value.map(api::SecretValue) };
+        self.plugin_call(
+            req,
+            |r| match r {
+                api::Reply::Secret { set } => Some(set),
+                _ => None,
+            },
+            Box::new(move |view, result, cx| {
+                let label = view
+                    .plugins
+                    .catalog
+                    .as_ref()
+                    .and_then(|c| c.installed.iter().find(|i| i.id == id))
+                    .and_then(|i| i.secrets.iter().find(|s| s.setting.id == key))
+                    .map_or_else(|| key.clone(), |s| s.setting.label.clone());
+                match result {
+                    Ok(set) => {
+                        if let Some(s) = view
+                            .plugins
+                            .catalog
+                            .as_mut()
+                            .and_then(|c| c.installed.iter_mut().find(|i| i.id == id))
+                            .and_then(|i| i.secrets.iter_mut().find(|s| s.setting.id == key))
+                        {
+                            s.set = set;
+                        }
+                        if let Some(input) = view.plugins.secret_inputs.get(&format!("{id}.{key}")) {
+                            input.update(cx, |i, cx| i.set_text("", cx));
+                        }
+                        view.sync_plugin_inputs(cx);
+                        let msg = if set { format!("Saved {label}") } else { format!("Cleared {label}") };
+                        toast::show(cx, Toast::success(msg).key(format!("plugin-secret-{id}-{key}")));
+                    }
+                    Err(e) => {
+                        let first = format!("{e:#}");
+                        toast::show(cx, Toast::error(format!("{label} wasn't saved")).body(first).key(format!("plugin-secret-{id}-{key}")));
+                    }
+                }
+            }),
+            cx,
+        );
+    }
+
     /// Text fields for the installed plugins' string, path and list
     /// settings, showing the current values.
     pub fn sync_plugin_inputs(&mut self, cx: &mut Context<'_, Self>) {
@@ -1468,6 +1517,25 @@ impl SettingsWindow {
         }
         let Some(cat) = self.plugins.catalog.clone() else { return };
         for inst in &cat.installed {
+            for s in &inst.secrets {
+                let key = format!("{}.{}", inst.id, s.setting.id);
+                let placeholder = if s.set { "Type a new one to replace it, then Enter" } else { "Type it, then Enter" };
+                match self.plugins.secret_inputs.get(&key) {
+                    Some(input) => input.update(cx, |i, cx| i.set_placeholder(placeholder, cx)),
+                    None => {
+                        let input = cx.new(|cx| TextInput::new(placeholder, "", cx).masked().label(s.setting.label.clone()));
+                        let (id, setting) = (inst.id.clone(), s.setting.id.clone());
+                        self.plugins._subs.push(cx.subscribe(&input, move |view, _, ev: &TextInputEvent, cx| {
+                            if let TextInputEvent::Submitted(text) = ev
+                                && !text.is_empty()
+                            {
+                                view.set_plugin_secret(id.clone(), setting.clone(), Some(text.clone()), cx);
+                            }
+                        }));
+                        self.plugins.secret_inputs.insert(key, input);
+                    }
+                }
+            }
             let values = self.plugin_values(inst);
             for s in inst.manifest.settings.iter().filter(|s| matches!(s.kind, SettingKind::String | SettingKind::Path | SettingKind::List))
             {
@@ -2600,7 +2668,8 @@ impl SettingsWindow {
         }
 
         // Settings, in the manifest's groups; advanced ones behind an expander.
-        let settings: Vec<&Setting> = inst.manifest.settings.iter().collect();
+        // Secrets have their own section (a manifest read on this computer has them).
+        let settings: Vec<&Setting> = inst.manifest.settings.iter().filter(|s| s.kind != SettingKind::Secret).collect();
         if !settings.is_empty() {
             let values = self.plugin_values(inst);
             let mut groups: Vec<(Option<String>, Vec<&Setting>)> = Vec::new();
@@ -2637,6 +2706,18 @@ impl SettingsWindow {
             if !enabled {
                 page = page.child(kit::hint(ui, "Turn the plugin on to use these settings.").px(px(4.)));
             }
+        }
+
+        // Secrets (#625): entered here, kept only on the host.
+        if !inst.secrets.is_empty() {
+            let host = self.link.as_ref().map_or_else(|| "this computer".to_string(), |l| l.label().to_string());
+            page = page.child(
+                section(ui, "Secrets")
+                    .desc(format!(
+                        "Kept only on {host}, in a file only you can read. Never in the settings, a backup or the shared config."
+                    ))
+                    .children(inst.secrets.iter().map(|s| self.secret_row(ui, inst, s, cx))),
+            );
         }
 
         // The programs it needs.
@@ -2689,6 +2770,35 @@ impl SettingsWindow {
             );
         }
         page.into_any_element()
+    }
+
+    /// A secret setting: whether it's set, Clear, and a password field.
+    fn secret_row(&self, ui: Ui, inst: &Installed, s: &api::SecretStatus, cx: &Context<'_, Self>) -> AnyElement {
+        let (id, key) = (inst.id.clone(), s.setting.id.clone());
+        let status = if s.set { badge("Set", Tone::Success, ui) } else { badge("Not set", Tone::Warning, ui) };
+        let control = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .when(s.set, |d| {
+                d.child(
+                    button(
+                        SharedString::from(format!("secret-clear-{id}-{key}")),
+                        "Clear",
+                        ButtonKind::Ghost,
+                        ui,
+                        self.act(cx, move |v, cx| v.set_plugin_secret(id.clone(), key.clone(), None, cx)),
+                    )
+                    .aria_label(SharedString::from(format!("Clear {}", s.setting.label))),
+                )
+            })
+            .child(status);
+        let r = row(ui, s.setting.label.clone()).desc_opt((!s.setting.help.is_empty()).then(|| s.setting.help.clone())).control(control);
+        let r = match self.plugins.secret_inputs.get(&format!("{}.{}", inst.id, s.setting.id)) {
+            Some(input) => r.below(input.clone()),
+            None => r,
+        };
+        r.into_any_element()
     }
 
     /// One schema-driven control.
@@ -2755,6 +2865,8 @@ impl SettingsWindow {
                     set(Some(Value::from(clamp(n + step)))),
                 ))
             }
+            // Shown by `secret_row`, never with a value.
+            SettingKind::Secret => r,
             SettingKind::String | SettingKind::Path | SettingKind::List => {
                 match self.plugins.inputs.get(&format!("{}.{}", inst.id, s.id)) {
                     Some(input) => r.below(input.clone()),
@@ -2854,6 +2966,7 @@ mod tests {
 
     fn test_plan(id: &str) -> Box<Plan> {
         Box::new(Plan {
+            secrets: Vec::new(),
             id: id.into(),
             name: id.into(),
             version: "1.0.0".into(),
@@ -3015,6 +3128,7 @@ mod tests {
     fn prune_reviews_keeps_same_version_repair_while_package_is_missing() {
         let mut cat = Catalog::default();
         cat.installed.push(Installed {
+            secrets: Vec::new(),
             id: "eza".into(),
             version: "1.0.0".into(),
             source: "local".into(),
@@ -3116,6 +3230,7 @@ mod tests {
             keys: Vec::new(),
         });
         cat.installed.push(Installed {
+            secrets: Vec::new(),
             id: "eza".into(),
             version: "1.0.0".into(),
             source: "official".into(),

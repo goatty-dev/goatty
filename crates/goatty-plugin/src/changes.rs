@@ -471,6 +471,7 @@ mod tests {
             shell_code: None,
             requires: Vec::new(),
             warnings: Vec::new(),
+            secrets: Vec::new(),
             dependencies: Vec::new(),
             digest: "d".into(),
             previous: Some(Box::new(previous())),
