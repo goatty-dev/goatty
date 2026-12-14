@@ -3,7 +3,7 @@
 schema = 1
 id = "fzf-tab"
 name = "fzf-tab"
-version = "1.0.0"
+version = "1.0.1"
 summary = "Tab completion in fzf, with previews"
 description = """
 Replaces the shell's Tab completion menu with fzf: press Tab, type to filter, Enter to pick, / to accept a directory and go on into it. Next to the list it previews what's selected (directory contents with eza, files with bat, git diffs and more) using fzf's colors from goatty's theme. Needs fzf; in zsh goatty uses your distribution's copy of fzf-tab when installed and downloads its own otherwise."""

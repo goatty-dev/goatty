@@ -588,12 +588,17 @@ impl Workspace {
         }
         entries.push(Entry::Separator);
         if !g.local {
-            // The Hosts page lists the hosts of the list (plain ones too), not tailnet ones or typed-in ones.
+            // The Hosts page lists the hosts of the list (plain ones too), the
+            // Network page the paired tailnet ones; typed-in hosts are on neither.
             let host = self.tabs.get(g.tabs[0]).and_then(|t| t.host.as_ref());
-            let ssh = (matches!(host, Some(crate::session::Spawner::Plain { .. }))
-                || matches!(host.and_then(super::host_ref_of), Some(crate::hosts::HostRef::Ssh(_))))
-                && crate::hosts::current(cx).iter().any(|e| e.host == *g.label);
-            entries.push(Self::group_color_menu(&g.label, ssh, cx).into());
+            let editable = match host.and_then(super::host_ref_of) {
+                Some(crate::hosts::HostRef::Tailnet { .. }) => crate::tailnet::current(cx).iter().any(|e| e.paired && e.name == *g.label),
+                r => {
+                    (matches!(host, Some(crate::session::Spawner::Plain { .. })) || matches!(r, Some(crate::hosts::HostRef::Ssh(_))))
+                        && crate::hosts::current(cx).iter().any(|e| e.host == *g.label)
+                }
+            };
+            entries.push(Self::group_color_menu(&g.label, editable, cx).into());
             if let Some(crate::session::Spawner::Daemon(conn)) = host
                 && matches!(conn.endpoint(), goatty_client::Endpoint::Ssh(_))
             {
@@ -668,7 +673,7 @@ impl Workspace {
 
     /// "Color" in a host group's menu (#257): the theme's colors by name,
     /// back to automatic, and the Hosts page for any other color.
-    fn group_color_menu(host: &str, ssh: bool, cx: &gpui::App) -> Item {
+    fn group_color_menu(host: &str, editable: bool, cx: &gpui::App) -> Item {
         use goatty_config::HostColor;
         let chosen = cx.global::<AppSettings>().client.tabs.host_color(host);
         let set = |color: Option<HostColor>| {
@@ -702,7 +707,7 @@ impl Workspace {
         if matches!(chosen, Some(HostColor::Custom(_))) {
             custom = custom.icon(Icon::Check);
         }
-        custom = custom.disabled((!ssh).then_some("Add this host in Settings → Hosts first"));
+        custom = custom.disabled((!editable).then_some("Add this host in Settings → Hosts first"));
         entries.push(custom.into());
         Item::submenu("Color", entries).icon(Icon::Palette)
     }

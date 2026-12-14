@@ -29,7 +29,7 @@ pub struct HostsPage {
     /// Picks a custom color for the host in `editing` (#257).
     picker: Entity<ColorPicker>,
     /// The host whose color is being edited, under its row.
-    editing: Option<String>,
+    pub(super) editing: Option<String>,
     /// A custom color shown but not saved yet (the picker is being dragged).
     pending: Option<(String, Color)>,
     _subs: Vec<Subscription>,
@@ -151,16 +151,17 @@ impl SettingsWindow {
         }
     }
 
-    /// The round button that shows a host's color and opens its editor.
-    fn host_color_button(&self, ui: Ui, e: &HostEntry, cx: &Context<'_, Self>) -> AnyElement {
-        let host = e.host.clone();
-        let open = self.hosts.editing.as_deref() == Some(e.host.as_str());
-        let color = crate::workspace::groups::host_color(&e.host, cx.global::<AppSettings>());
-        let id: gpui::ElementId = SharedString::from(format!("host-color-{}", hash(&e.host))).into();
+    /// The round button that shows the color of `host`'s tab group (as the
+    /// group names it) and opens its editor; `label` is how the page shows it.
+    pub(super) fn host_color_button(&self, ui: Ui, host: &str, label: &str, cx: &Context<'_, Self>) -> AnyElement {
+        let open = self.hosts.editing.as_deref() == Some(host);
+        let color = crate::workspace::groups::host_color(host, cx.global::<AppSettings>());
+        let id: gpui::ElementId = SharedString::from(format!("host-color-{}", hash(host))).into();
+        let host = host.to_string();
         let el = div()
             .id(id.clone())
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(format!("Color of {}'s tabs", e.label)))
+            .aria_label(SharedString::from(format!("Color of {label}'s tabs")))
             .flex_shrink_0()
             .size(px(22.))
             .rounded(px(radius::pill()))
@@ -168,14 +169,14 @@ impl SettingsWindow {
             .border_color(if open { ui.accent } else { ui.divider })
             .bg(color)
             .cursor_pointer()
-            .tooltip(tooltip(format!("Color of {}'s tabs", e.label)))
+            .tooltip(tooltip(format!("Color of {label}'s tabs")))
             .on_click(cx.listener(move |v, _, _, cx| v.toggle_host_color(&host, cx)));
         focus::tab(el, &id, ui, Ring::Outer, Scroller::Page).into_any_element()
     }
 
     /// Under a host's row while its color is edited: the theme's colors, back
     /// to automatic, and the picker for any other color.
-    fn host_color_editor(&self, ui: Ui, host: &str, cx: &Context<'_, Self>) -> AnyElement {
+    pub(super) fn host_color_editor(&self, ui: Ui, host: &str, cx: &Context<'_, Self>) -> AnyElement {
         let app = cx.global::<AppSettings>();
         let chosen = app.client.tabs.host_color(host);
         let key = hash(host);
@@ -259,7 +260,7 @@ impl SettingsWindow {
                 hosts::connect(cx, &host)
             })
         };
-        let color_button = self.host_color_button(ui, e, cx);
+        let color_button = self.host_color_button(ui, &e.host, &e.label, cx);
         let row = div()
             .id(gid.clone())
             .group(gid.clone())
@@ -397,7 +398,7 @@ impl SettingsWindow {
                     )
                     .child(div().text_size(px(text::SMALL)).text_color(ui.muted).truncate().child(SharedString::from(detail.join(" · ")))),
             )
-            .child(self.host_color_button(ui, &entry, cx))
+            .child(self.host_color_button(ui, &entry.host, &entry.label, cx))
             .children(configure)
             .child(open);
         let editor = (self.hosts.editing.as_deref() == Some(d.name.as_str())).then(|| self.host_color_editor(ui, &d.name, cx));
