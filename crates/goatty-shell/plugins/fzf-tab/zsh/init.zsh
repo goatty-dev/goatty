@@ -16,6 +16,34 @@ zstyle ':fzf-tab:*' continuous-trigger '/'
 # Your own FZF_DEFAULT_OPTS apply here too.
 zstyle ':fzf-tab:*' use-fzf-default-opts yes
 
+# Keys typed after Tab, read without blocking (#615). Before opening fzf,
+# fzf-tab adds what's waiting on the terminal to the query with
+# `dd iflag=nonblock < /dev/tty`, but not every dd honors nonblock: uutils
+# coreutils' (CachyOS, Ubuntu 25.10) waits for the next key instead, so Tab
+# hangs, and the key that wakes it (a second Tab, a focus report) becomes
+# the query, which matches nothing: fzf opens with no matches. This wraps
+# fzf-tab's `-ftb-fzf` (autoload skips a function that's already defined):
+# it reads the waiting keys itself with zselect/sysread (no process) and
+# points fzf-tab's dd at `true`. fzf-tab calls `-ftb-fzf` inside `$(…)`, so
+# the swap below only lasts that subshell. Without zselect, or with a
+# fzf-tab that no longer autoloads `-ftb-fzf`, it's fzf-tab as it ships.
+if zmodload zsh/zselect zsh/system 2>/dev/null; then
+  -ftb-fzf() {
+    builtin unfunction -- -ftb-fzf
+    builtin autoload -Uz +X -- -ftb-fzf 2>/dev/null || return 1
+    local _goatty_chunk
+    integer _goatty_fd
+    if { exec {_goatty_fd}</dev/tty } 2>/dev/null; then
+      while zselect -t 0 -r $_goatty_fd && sysread -i $_goatty_fd -s 4096 _goatty_chunk; do
+        _ftb_query+=$_goatty_chunk
+      done
+      exec {_goatty_fd}<&-
+      builtin hash gdd=${commands[true]:-/usr/bin/true}
+    fi
+    -ftb-fzf "$@"
+  }
+fi
+
 if [[ $goatty_settings[previews] == true ]]; then
   () {
     # Directories with eza, files with bat (batcat on Debian and Ubuntu), in
