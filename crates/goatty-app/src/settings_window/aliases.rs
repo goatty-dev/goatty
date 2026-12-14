@@ -809,7 +809,7 @@ impl SettingsWindow {
                 .text_size(px(text::SMALL))
                 .font_family(mono.clone())
                 .child(div().font_weight(FontWeight::BOLD).child(name))
-                .child(div().text_color(ui.faint).child("→"))
+                .child(Icon::ArrowRight.svg().size(px(12.)).text_color(ui.faint))
                 .child(div().text_color(ui.muted).child(command))
                 .on_click({
                     let f = self

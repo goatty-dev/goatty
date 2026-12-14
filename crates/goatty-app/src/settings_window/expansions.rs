@@ -697,7 +697,7 @@ impl SettingsWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().text_color(ui.faint).child("→"))
+                    .child(Icon::ArrowRight.svg().size(px(14.)).text_color(ui.faint))
                     .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).child(expanded_line(ui, kept, x)))
                     .child(badge(format!("{from} · {}", e.say), Tone::Neutral, ui))
                     .into_any_element()
@@ -761,7 +761,7 @@ impl SettingsWindow {
                 .text_size(px(text::SMALL))
                 .font_family(mono.clone())
                 .child(div().font_weight(FontWeight::BOLD).child(code(say, ui, false)))
-                .child(div().text_color(ui.faint).child("→"))
+                .child(Icon::ArrowRight.svg().size(px(12.)).text_color(ui.faint))
                 .child(div().text_color(ui.muted).child(code(to, ui, false)))
                 .on_click({
                     let f = self.act_window(cx, move |v, window, cx| {

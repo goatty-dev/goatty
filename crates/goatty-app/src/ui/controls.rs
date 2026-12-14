@@ -345,8 +345,44 @@ pub fn progress_bar(id: impl Into<ElementId>, value: Option<f32>, label: impl In
     }
 }
 
+/// One line under a [`banner`]'s title: plain, or a warning drawn with a
+/// warning icon in front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannerLine {
+    pub text: String,
+    pub warn: bool,
+}
+
+impl BannerLine {
+    pub fn warn(text: impl Into<String>) -> Self {
+        Self { text: text.into(), warn: true }
+    }
+}
+
+/// Plain text. A leading "⚠ " (how goattyd marks a warning in the lines
+/// it reports) becomes the warning icon.
+impl From<String> for BannerLine {
+    fn from(text: String) -> Self {
+        match text.strip_prefix('⚠') {
+            Some(rest) => Self::warn(rest.trim_start()),
+            None => Self { text, warn: false },
+        }
+    }
+}
+
+impl From<&str> for BannerLine {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
 /// A colored banner: an icon, a title and lines (warnings, errors, results).
 pub fn banner(ui: Ui, tone: Tone, title: impl Into<SharedString>, lines: Vec<String>) -> Div {
+    banner_lines(ui, tone, title, lines.into_iter().map(BannerLine::from).collect())
+}
+
+/// [`banner`] with lines that may be warnings.
+pub fn banner_lines(ui: Ui, tone: Tone, title: impl Into<SharedString>, lines: Vec<BannerLine>) -> Div {
     let c = tone.color(ui);
     let icon = match tone {
         Tone::Success => Icon::CircleCheck,
@@ -370,8 +406,30 @@ pub fn banner(ui: Ui, tone: Tone, title: impl Into<SharedString>, lines: Vec<Str
                 .flex_1()
                 .min_w_0()
                 .child(div().text_size(px(text::BODY)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text).child(title.into()))
-                .children(lines.into_iter().map(|l| div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(l)))),
+                .children(lines.into_iter().map(|l| banner_line(ui, l))),
         )
+}
+
+fn banner_line(ui: Ui, l: BannerLine) -> Div {
+    const LINE: f32 = 18.;
+    let text = div().text_size(px(text::SMALL)).line_height(px(LINE)).text_color(ui.muted).child(SharedString::from(l.text));
+    if !l.warn {
+        return text;
+    }
+    div()
+        .flex()
+        .items_start()
+        .gap(px(6.))
+        // As tall as the first line, so the icon sits on it.
+        .child(
+            div()
+                .flex_none()
+                .h(px(LINE))
+                .flex()
+                .items_center()
+                .child(Icon::TriangleAlert.svg().size(px(13.)).text_color(ui.tone(Tone::Warning).icon)),
+        )
+        .child(text.flex_1().min_w_0())
 }
 
 /// A keyboard shortcut as keycaps: `ctrl-shift-t` → [Ctrl] [Shift] [T].
@@ -642,5 +700,12 @@ mod tests {
         assert_eq!(key_parts_for("super-c", false, false), ["Super", "C"]);
         assert_eq!(key_parts_for("super-c", false, true), ["Win", "C"]);
         assert_eq!(key_parts_for("cmd-=", true, false), ["Cmd", "="]);
+    }
+
+    #[test]
+    fn banner_lines_turn_goattyd_warning_marks_into_icons() {
+        let l = BannerLine::from("⚠ aliases.x: skipped for PowerShell".to_owned());
+        assert_eq!(l, BannerLine::warn("aliases.x: skipped for PowerShell"));
+        assert_eq!(BannerLine::from("Applied."), BannerLine { text: "Applied.".into(), warn: false });
     }
 }

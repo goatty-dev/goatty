@@ -12,7 +12,7 @@ use super::kit::{self, search_field};
 use super::{Group, Page, SettingsWindow, prompt};
 use crate::settings::AppSettings;
 use crate::ui::brand;
-use crate::ui::controls::{ButtonKind, Tone, banner, button, button_with, icon_button, keycap, spinner};
+use crate::ui::controls::{ButtonKind, Tone, banner_lines, button, button_with, icon_button, keycap, spinner};
 use crate::ui::focus::{self, Ring};
 use crate::ui::icons::Icon;
 use crate::ui::smooth_scroll::SmoothScrollExt;
@@ -572,7 +572,7 @@ impl SettingsWindow {
                 (false, _) => Tone::Danger,
             };
             let mut lines = o.lines.clone();
-            let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
+            let title = if lines.is_empty() { String::new() } else { lines.remove(0).text };
             let offer_reload = self.draft.is_none() && o.reload;
             let mut card = div()
                 .flex()
@@ -582,7 +582,7 @@ impl SettingsWindow {
                 .rounded(px(crate::ui::style::Elevation::Popover.radius()))
                 .bg(ui.popover)
                 .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
-                .child(banner(ui, tone, title, lines));
+                .child(banner_lines(ui, tone, title, lines));
             let mut actions = div().flex().items_center().justify_end().gap(px(8.)).px(px(8.)).pb(px(6.));
             if !o.diff.is_empty() {
                 actions = actions.child(button_with(

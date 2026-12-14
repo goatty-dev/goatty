@@ -30,6 +30,8 @@ const COPIED: Duration = Duration::from_millis(1500);
 const RECENT_GENERATIONS: usize = 5;
 /// Changes listed in an open generation before "and N more".
 const CHANGE_LINES: usize = 12;
+/// Line height of a generation's change list (the bullets sit on it).
+const CHANGE_LINE: f32 = 18.;
 
 fn missing_profile_plugins(imported: &[String], host: Option<&HostSettings>, catalog: Option<&Catalog>) -> Vec<String> {
     let Some(host) = host else { return Vec::new() };
@@ -281,14 +283,30 @@ impl SettingsWindow {
     /// Under an open generation: every change, its name, its file changes.
     fn generation_details(&self, ui: Ui, g: &GenRow, cx: &Context<'_, Self>) -> AnyElement {
         let n = g.entry.number;
-        let line = |t: String| div().text_size(px(text::SMALL)).text_color(ui.text).child(SharedString::from(t));
+        let line =
+            |t: String| div().text_size(px(text::SMALL)).line_height(px(CHANGE_LINE)).text_color(ui.text).child(SharedString::from(t));
         let mut changes = div().flex().flex_col().gap(px(4.));
         match &g.entry.changes {
             Some(c) if c.base.is_none() => changes = changes.child(line("The first configuration built on this host".into())),
             Some(c) => {
                 let lines = c.lines();
                 let total = lines.len();
-                changes = changes.children(lines.into_iter().take(CHANGE_LINES).map(|l| line(format!("• {l}"))));
+                // A list: a dot (drawn, not a glyph) on each item's first line.
+                changes = changes.children(lines.into_iter().take(CHANGE_LINES).map(|l| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .h(px(CHANGE_LINE))
+                                .flex()
+                                .items_center()
+                                .child(div().size(px(4.)).rounded(px(radius::pill())).bg(ui.faint)),
+                        )
+                        .child(line(l).flex_1().min_w_0())
+                }));
                 if total > CHANGE_LINES {
                     changes = changes.child(line(format!("and {} more", total - CHANGE_LINES)));
                 }
