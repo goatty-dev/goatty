@@ -54,7 +54,7 @@ pub enum Reply {
 impl Reply {
     pub fn into_result(self) -> anyhow::Result<NetStatus> {
         match self {
-            Reply::Status(s) => Ok(*s),
+            Reply::Status(s) => Ok(s.with_current_advice()),
             Reply::Error { message } => Err(anyhow::anyhow!(message)),
         }
     }
@@ -74,6 +74,17 @@ pub struct NetStatus {
     pub devices: Vec<Device>,
     /// This host's public key (hex), for comparing by eye.
     pub key: String,
+}
+
+impl NetStatus {
+    /// The permission advice fit for the host's Tailscale
+    /// ([`Permission::for_tailscale`]), whichever goattyd wrote it.
+    fn with_current_advice(mut self) -> Self {
+        if let (RouteStatus::Permission(p), Some(ts)) = (&mut self.route, self.tailscale.running()) {
+            *p = p.clone().for_tailscale(&ts.version);
+        }
+        self
+    }
 }
 
 /// goatty's Serve route.
@@ -110,5 +121,53 @@ impl RouteStatus {
             RouteStatus::Permission(p) => format!("Tailscale doesn't let goatty add its route: {}", p.summary()),
             RouteStatus::Failed { message } => message.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tailscale::{Node, Status};
+
+    fn status(version: &str) -> NetStatus {
+        let me = Node {
+            name: "host".into(),
+            dns: "host.tail.ts.net".into(),
+            addrs: vec!["100.64.0.1".into()],
+            os: "linux".into(),
+            user_id: 1,
+            user: None,
+            online: true,
+            tagged: false,
+            direct: true,
+            relay: String::new(),
+        };
+        NetStatus {
+            tailscale: State::Running(Status { version: version.into(), tun: true, me, peers: Vec::new() }),
+            available: false,
+            port: 7422,
+            route: RouteStatus::Permission(Permission {
+                operator: "sudo tailscale set --operator=u".into(),
+                direct: "sudo tailscale serve --bg --tcp=7422 unix:/run/x.sock".into(),
+                advice: String::new(),
+            }),
+            listening: false,
+            pairing: None,
+            devices: Vec::new(),
+            key: String::new(),
+        }
+    }
+
+    /// A goattyd from before 0.4.5 offers the operator even where Tailscale
+    /// lets only root serve a Unix socket: every client gets the root advice.
+    #[test]
+    fn an_old_goattyds_operator_advice_is_corrected() {
+        let reply = serde_json::to_string(&Reply::Status(Box::new(status("1.106.4")))).unwrap();
+        let s = serde_json::from_str::<Reply>(&reply).unwrap().into_result().unwrap();
+        let RouteStatus::Permission(p) = &s.route else { panic!("{:?}", s.route) };
+        assert!(p.operator.is_empty(), "{p:?}");
+        assert!(!s.route.describe(7422).contains("--operator"), "{}", s.route.describe(7422));
+        let older = Reply::Status(Box::new(status("1.104.0"))).into_result().unwrap();
+        assert_eq!(older.route, status("1.104.0").route);
     }
 }
