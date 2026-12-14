@@ -602,7 +602,7 @@ impl SettingsWindow {
                             "Open",
                             ButtonKind::Primary,
                             ui,
-                            move |_, cx| tailnet::connect(cx, &h.dns, &h.name),
+                            move |_, cx| tailnet::switch_from_ssh(cx, conn.clone(), &h.dns, &h.name),
                         )),
                 ),
             );
@@ -897,6 +897,15 @@ impl SettingsWindow {
                 "Set up Tailscale above first."
             }));
         }
+        // If this Settings window is viewing a remote SSH host, opening that
+        // same host over Tailscale should replace its SSH tab(s) in-place.
+        let ssh_self = (!local)
+            .then(|| {
+                let conn = self.link.as_ref()?.ssh_connection()?;
+                let id = s?.tailscale.running()?.me.host_id().to_string();
+                Some((conn, id))
+            })
+            .flatten();
         // Where keyboard focus goes when a row's Unpair removes it: the next row's, else the list's Refresh.
         let ids: Vec<String> = peers.iter().map(|p| format!("net-unpair-{}", p.dns.clone().unwrap_or_else(|| p.name.clone()))).collect();
         for (i, p) in peers.into_iter().enumerate() {
@@ -906,13 +915,17 @@ impl SettingsWindow {
                 && let Some(dns) = p.dns.clone()
             {
                 let name = p.name.clone();
+                let replace = ssh_self.as_ref().filter(|(_, id)| *id == dns).map(|(c, _)| c.clone());
                 controls = controls.child(button_with(
                     SharedString::from(format!("net-connect-{dns}")),
                     Some(Icon::Terminal),
                     "Open",
                     ButtonKind::Normal,
                     ui,
-                    move |_, cx| tailnet::connect(cx, &dns, &name),
+                    move |_, cx| match &replace {
+                        Some(conn) => tailnet::switch_from_ssh(cx, conn.clone(), &dns, &name),
+                        None => tailnet::connect(cx, &dns, &name),
+                    },
                 ));
             } else if let Some(f) = p.found.clone() {
                 let again = f.key_changed;

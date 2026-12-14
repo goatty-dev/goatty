@@ -817,6 +817,11 @@ impl ConnectView {
         view
     }
 
+    /// The endpoint being connected to.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.plan.endpoint
+    }
+
     /// The host, for the tab's label.
     /// Connecting to this computer's goattyd.
     pub fn is_local(&self) -> bool {
