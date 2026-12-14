@@ -543,12 +543,20 @@ enum PluginCmd {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Install a personal plugin again from its folder, after you changed it.
+    /// Install a personal plugin again from its folder, after you changed it
+    /// (or for the first time, when `create` wasn't approved).
     Reload {
         id: String,
         /// Approve the plan without asking (it's still printed).
         #[arg(short, long)]
         yes: bool,
+    },
+    /// Check a plugin folder (or a personal plugin by id) against this
+    /// goattyd and print the plan its install would show. Installs nothing.
+    Validate {
+        /// A plugin folder, or the id of a personal plugin in goatty's plugins folder.
+        #[arg(default_value = ".")]
+        target: String,
     },
     /// Put a personal plugin into the shared shell config, so every host
     /// that follows it gets it (after a review there).
@@ -907,6 +915,7 @@ fn main() -> Result<()> {
                 PluginCmd::Unset { id, key } => cmd::set(&svc, &id, &key, None),
                 PluginCmd::Create { id, scripts, summary, yes } => cmd::create(&svc, &id, &scripts, summary.as_deref(), yes),
                 PluginCmd::Reload { id, yes } => cmd::reload(&svc, &id, yes),
+                PluginCmd::Validate { target } => cmd::validate(&svc, &target),
                 PluginCmd::Share { id, remove } => cmd::share(&svc, &id, remove),
                 PluginCmd::Registry(r) => match r {
                     RegistryCmd::List { refresh } => cmd::registries(&svc, refresh),

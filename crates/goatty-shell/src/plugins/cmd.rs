@@ -38,12 +38,20 @@ fn mark(runs_code: bool) -> String {
     if runs_code { cs::warn("⚠").to_string() } else { cs::dim("•").to_string() }
 }
 
-/// Ask; anything but y/yes is no. Without a terminal, `--yes` is required.
-fn approve(prompt: &str) -> Result<bool> {
-    let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
-        bail!("not asking without a terminal; review the plan above and pass --yes to approve it");
+/// Ask; anything but y/yes is no. Without a terminal, `--yes` is required:
+/// the error says how the user can approve `id` in goatty instead.
+fn approve(prompt: &str, id: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "not asking without a terminal: the user approves plugins. Show them the review in goatty \
+             (`goatty open goatty://plugins/{id}`), or ask them to run this in a terminal (`--yes` approves it unseen)"
+        );
     }
+    ask(prompt)
+}
+
+fn ask(prompt: &str) -> Result<bool> {
+    let stdin = std::io::stdin();
     print!("{prompt} [y/N] ");
     std::io::stdout().flush()?;
     let mut line = String::new();
@@ -191,6 +199,30 @@ fn details(d: &[String]) -> String {
     if d.is_empty() { String::new() } else { format!(": {}", d.join(", ")) }
 }
 
+/// Without a terminal (a coding agent runs the command), a personal
+/// plugin's install waits for the user's approval in goatty's review, where
+/// `goatty://plugins/<id>` opens it. Not an error: the folder is written and
+/// nothing else needs doing until the user approves.
+fn awaiting_review(id: &str, what: &str) {
+    goatty_config::say!("{what}: plugins run code, so the user approves them. Nothing changed in the shell yet.");
+    goatty_config::say!("  Show them the review in goatty: `goatty open goatty://plugins/{id}` (they approve it there),");
+    goatty_config::say!("  or they run `goattyd plugin reload {id}` in a terminal.");
+    goatty_config::say!("  `goattyd plugin list` shows it once it's installed.");
+}
+
+/// Whether to go on with a personal plugin's install: yes with `--yes` or
+/// when the user says so; without a terminal it waits ([`awaiting_review`]).
+fn approve_personal(prompt: &str, id: &str, yes: bool, waiting: &str) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        awaiting_review(id, waiting);
+        return Ok(false);
+    }
+    ask(prompt)
+}
+
 /// Print an install plan the way the user approves it: the plugins it
 /// needs first, then the plugin.
 pub fn print_plan(plan: &Plan) {
@@ -312,8 +344,16 @@ fn print_one(plan: &Plan) {
 /// `goattyd plugin install ID[@VERSION]… | --path DIR`.
 pub fn install(svc: &HostService, targets: &[String], path: Option<&Path>, yes: bool) -> Result<()> {
     let mut candidates = Vec::new();
+    // A folder in goatty's plugins folder is a personal plugin: without a
+    // terminal it waits for the user's review in goatty.
+    let mut personal = None;
     if let Some(dir) = path {
-        candidates.push(Candidate::local(dir)?);
+        let c = Candidate::local(dir)?;
+        let home = svc.plugins(|p| Ok(p.dirs.personal_plugins_dir().join(&c.manifest.id)))?;
+        if home.canonicalize().is_ok_and(|h| h == c.dir) {
+            personal = Some(c.manifest.id.clone());
+        }
+        candidates.push(c);
     }
     for t in targets {
         let (id, version) = match t.split_once('@') {
@@ -329,12 +369,53 @@ pub fn install(svc: &HostService, targets: &[String], path: Option<&Path>, yes: 
     for c in candidates {
         let plan = svc.plugins(|p| p.plan(&c, &settings))?;
         print_plan(&plan);
-        if !yes && !approve(&question(&plan))? {
-            goatty_config::say!("Not installed.");
+        let ok = if personal.as_deref() == Some(c.manifest.id.as_str()) {
+            approve_personal(&question(&plan), &c.manifest.id, yes, "Not installed yet")?
+        } else if c.is_local() && !yes && !std::io::stdin().is_terminal() {
+            let home = svc.plugins(|p| Ok(p.dirs.personal_plugins_dir()))?;
+            bail!(
+                "not asking without a terminal: the user approves plugins. goatty can show them the review of a plugin in {}: \
+                 move this folder to {} and run `goatty open goatty://plugins/{id}`, or ask them to run this in a terminal",
+                home.display(),
+                home.join(&c.manifest.id).display(),
+                id = c.manifest.id
+            );
+        } else {
+            yes || approve(&question(&plan), &c.manifest.id)?
+        };
+        if !ok {
+            if std::io::stdin().is_terminal() {
+                goatty_config::say!("Not installed.");
+            }
             continue;
         }
         print_changed(&svc.install_plugin(&c, &plan.digest)?);
     }
+    Ok(())
+}
+
+/// `goattyd plugin validate [DIR|ID]`: check a plugin against this goattyd
+/// (the same checks and the same plan an install shows) without installing
+/// anything, so an author (or an agent) sees every problem first.
+pub fn validate(svc: &HostService, target: &str) -> Result<()> {
+    let dir = Path::new(target);
+    let c = if dir.join(goatty_plugin::manifest::FILE).is_file() {
+        Candidate::local(dir)?
+    } else if let Some(c) = svc.plugins(|p| p.personal_folder(target))? {
+        c
+    } else if dir.is_dir() {
+        bail!("{} has no {}", dir.display(), goatty_plugin::manifest::FILE);
+    } else {
+        bail!("{target:?} is neither a plugin folder nor a personal plugin in goatty's plugins folder");
+    };
+    let plan = svc.plugins(|p| p.plan(&c, &svc.settings().value))?;
+    print_plan(&plan);
+    goatty_config::say!(
+        "✓ {} {} checks out with this goattyd ({}). Nothing was installed; read the warnings above, if any.",
+        safe(&plan.name),
+        safe(&plan.version),
+        goatty_plugin::GOATTY_VERSION
+    );
     Ok(())
 }
 
@@ -362,14 +443,19 @@ pub fn create(svc: &HostService, id: &str, scripts: &[std::path::PathBuf], summa
             NewScript { name: id.into(), file: id.into(), text: format!("#!/bin/sh\necho \"hello from {id}: $*\"\n") }
         });
     }
+    check_shadowed(&dirs, scripts, &new)?;
     let files = personal::scaffold(id, summary.unwrap_or_default(), "me", &new)?;
     write_new_plugin(&dir, &files)?;
     goatty_config::say!("Wrote {} ({} file(s)).\n", dir.display(), files.len());
     let c = Candidate::local(&dir)?;
-    let plan = svc.plugins(|p| p.plan(&c, &svc.settings().value))?;
+    let plan = svc.plugins(|p| p.plan(&c, &svc.settings().value)).with_context(|| {
+        format!("{id} was written but can't be installed: fix it in {}, then `goattyd plugin reload {id}`", dir.display())
+    })?;
     print_plan(&plan);
-    if !yes && !approve(&question(&plan))? {
-        goatty_config::say!("Not installed. To install it later: goattyd plugin install --path {}", dir.display());
+    if !approve_personal(&question(&plan), id, yes, &format!("Wrote {id}, not installed yet"))? {
+        if std::io::stdin().is_terminal() {
+            goatty_config::say!("Not installed. To install it later: goattyd plugin reload {id}");
+        }
         return Ok(());
     }
     print_changed(&svc.install_plugin(&c, &plan.digest)?);
@@ -377,6 +463,41 @@ pub fn create(svc: &HostService, id: &str, scripts: &[std::path::PathBuf], summa
         "Edit it in {}, then `goattyd plugin reload {id}`. `goattyd plugin share {id}` sends it to your other hosts.",
         dir.display()
     );
+    Ok(())
+}
+
+/// Refuse scripts that would never run by their name: another program by
+/// that name comes first on PATH. When that program is the very file given
+/// with `--script` (moving a script into a plugin), only warn: it has to go
+/// once the plugin works.
+fn check_shadowed(dirs: &crate::Dirs, given: &[std::path::PathBuf], new: &[goatty_plugin::personal::NewScript]) -> Result<()> {
+    let path = std::env::var("PATH").ok();
+    for (i, sc) in new.iter().enumerate() {
+        let ext = Path::new(&sc.file).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if cfg!(windows) != matches!(ext.as_str(), "ps1" | "cmd" | "bat") {
+            continue; // a script for another OS
+        }
+        let Some(found) = crate::packages::which(&sc.name, path.as_deref(), &dirs.bin_dir()).filter(|p| !p.starts_with(dirs.shell_dir()))
+        else {
+            continue;
+        };
+        let same = given.get(i).and_then(|g| g.canonicalize().ok()).is_some_and(|g| found.canonicalize().is_ok_and(|f| f == g));
+        if same {
+            cs::eprintln!(
+                "{} `{}` is on PATH already as {}, before goatty's scripts: once the plugin works, remove or rename that copy, or it keeps running instead.\n",
+                cs::warn_mark(),
+                sc.name,
+                found.display()
+            );
+        } else {
+            bail!(
+                "`{}` is already {}, which comes first on PATH, so the plugin's script would never run by that name. \
+                 Rename the script file (its name without the extension is the command), or move that program out of the way first",
+                sc.name,
+                found.display()
+            );
+        }
+    }
     Ok(())
 }
 
@@ -422,8 +543,13 @@ pub fn reload(svc: &HostService, id: &str, yes: bool) -> Result<()> {
         }
     }
     print_plan(&plan);
-    if !yes && !approve(&format!("Reload {}?", plan.name))? {
-        goatty_config::say!("Not reloaded.");
+    let installed = current.is_some();
+    let (prompt, waiting) =
+        if installed { (format!("Reload {}?", plan.name), "Not reloaded yet") } else { (question(&plan), "Not installed yet") };
+    if !approve_personal(&prompt, id, yes, waiting)? {
+        if std::io::stdin().is_terminal() {
+            goatty_config::say!("{}", if installed { "Not reloaded." } else { "Not installed." });
+        }
         return Ok(());
     }
     match svc.plugin_request(Request::Reload { id: id.into(), approved: Some(plan.digest) })? {
@@ -472,7 +598,7 @@ pub fn update(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
         let c = svc.plugins(|p| p.find(&i.id, i.update.as_deref()))?;
         let plan = svc.plugins(|p| p.plan(&c, &settings))?;
         print_plan(&plan);
-        if !yes && !approve(&question(&plan))? {
+        if !yes && !approve(&question(&plan), &i.id)? {
             goatty_config::say!("Not updated.");
             continue;
         }
@@ -504,7 +630,7 @@ pub fn uninstall(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
         goatty_config::say!("Remove them with: goattyd plugin uninstall {}", unneeded.join(" "));
         return Ok(());
     }
-    if ask && !approve(&format!("Also uninstall {}?", unneeded.join(", ")))? {
+    if ask && !self::ask(&format!("Also uninstall {}?", unneeded.join(", ")))? {
         return Ok(());
     }
     for id in &unneeded {
@@ -557,7 +683,7 @@ pub fn repair(svc: &HostService, ids: &[String], yes: bool) -> Result<()> {
             continue;
         }
         print_plan(&plan);
-        if !yes && !approve(&question(&plan))? {
+        if !yes && !approve(&question(&plan), &i.id)? {
             goatty_config::say!("Not installed.");
             continue;
         }
@@ -802,6 +928,7 @@ mod tests {
             suffix_aliases: Vec::new(),
             scripts: Vec::new(),
             path: None,
+            folder_changed: false,
         }
     }
 

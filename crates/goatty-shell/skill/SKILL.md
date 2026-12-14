@@ -21,7 +21,7 @@ Goatty splits configuration into two CLIs:
 1. **Never hand-edit `host.json`.** Always use `goattyd` subcommands so configs are validated, versioned as rollbackable generations, and signed for shared sync.
 2. On synced hosts, host edits default to this host only (`--host`); pass **`--shared`** when the user wants the change across all synced hosts.
 3. After changing aliases, expansions, or shell/plugin settings, run `goattyd shell reload` (snippets and client settings apply immediately).
-4. **Never pass `--yes` to `goattyd plugin install`** for third-party registry plugins unless the user explicitly asked—open `goatty open goatty://plugins/<id>` so the user reviews permissions first.
+4. **Never pass `--yes` to `goattyd plugin install|create|reload|update`** unless the user explicitly asked: plugins run code, so the user approves them. Run `goatty open goatty://plugins/<id>` instead: it shows the user the review in goatty, where they approve it with one click.
 
 ## Run persistent commands in visible panes
 
@@ -54,18 +54,83 @@ Don't cram multi-line logic into an alias or snippet: put it in a script of a pe
 
 ## Personal plugins (scripts on PATH, synced)
 
-```sh
-# Write the script somewhere temporary, then:
-goattyd plugin create my-tools --script ./upload --summary "My upload helpers"
-#   → ~/.config/goatty/plugins/my-tools/ (Windows: %APPDATA%\goatty\plugins\my-tools\), installed
-# Later: edit scripts/ or plugin.toml there, bump `version`, then
-goattyd plugin reload my-tools        # shows the diff and asks; the user approves
-goattyd plugin share my-tools         # every synced host gets it (each reviews it once)
+You can do all of this yourself. The user only approves the result in goatty, and never has to type a command.
+
+1. **Write the scripts** somewhere temporary. The file name without its extension is the command, so first check that the name is free: `command -v NAME` must print nothing. `create` refuses a name that another program already has on PATH, because the script would never run by that name.
+2. **Create the plugin:**
+   ```sh
+   goattyd plugin create my-tools --script ./upload --script ./upload-link --summary "My upload helpers"
+   ```
+   This writes `~/.config/goatty/plugins/my-tools/` (Windows: `%APPDATA%\goatty\plugins\my-tools\`): `plugin.toml` and `scripts/`. Without a terminal it prints the plan and stops before the install with "not installed yet". That is expected, not an error.
+3. **Add settings, variables, commands and snippets** by editing `plugin.toml` there (example below). After each edit, check it:
+   ```sh
+   goattyd plugin validate my-tools     # the daemon's own checks and the plan the user will see; installs nothing
+   ```
+   Use this, not `goatty-plugin validate`: that is a separate build, which may be older than the user's goattyd. Read the ⚠ warnings in the plan (a name hidden on PATH, a missing `#!` line).
+4. **Let the user approve it:**
+   ```sh
+   goatty open goatty://plugins/my-tools  # opens the review in goatty: the user clicks Install (or Reload after changes)
+   goattyd plugin list                    # shows the plugin once it's installed
+   ```
+   Later edits work the same way: bump `version`, run `goattyd plugin validate my-tools`, then `goatty open goatty://plugins/my-tools`, which opens the review of what changed. In a terminal, the user can approve with `goattyd plugin reload my-tools` instead.
+5. **Share it** only if the user asks: `goattyd plugin share my-tools` sends it to their other hosts, and each one reviews it once.
+
+```toml
+schema = 1
+id = "my-tools"
+name = "my-tools"
+version = "0.2.0"                  # bump it on every change
+summary = "My upload helpers"
+publisher = "me"
+
+[compat]
+shells = ["zsh", "powershell"]
+os = ["linux", "macos"]            # every OS that one of the scripts below runs on
+
+[[script]]                         # put on PATH in goatty shells
+name = "upload"                    # the command name
+file = "scripts/upload"            # the file in the plugin (Unix: no extension, needs a #! line)
+os = ["linux", "macos"]            # Windows: a second [[script]] with the same name,
+                                   # file = "scripts/upload.ps1", os = ["windows"]
+description = "Upload a file"
+
+[[setting]]                        # shown on the plugin's page in Settings → Plugins
+id = "server"
+label = "Server URL"
+type = "string"                    # bool | string | integer | path | list | choice
+default = "https://cloud.example.org"
+
+[[setting]]
+id = "expire_days"
+label = "Link expires after (days)"
+type = "integer"
+default = 7                        # numbers and bools without quotes
+min = 0
+
+[[setting]]
+id = "key_file"
+label = "Password file"
+help = "A file holding the app password (chmod 600)."
+type = "path"
+default = "~/.config/my-tools/key" # ~ becomes the home folder
+
+[[env]]                            # exported in goatty shells, so the scripts read it
+name = "MY_TOOLS_SERVER"
+value = "{server}"
+
+[[env]]
+name = "MY_TOOLS_KEY_FILE"
+value = "{key_file}"
+
+[permissions]                      # one reason for each kind of thing the plugin does
+binaries = "My own scripts, put on PATH in goatty shells so I can run them by name."
+env = "Tells the upload scripts which server and password file to use."
 ```
 
-- The script's file name (without extension) is the command name. Unix scripts need a `#!` line (`#!/bin/sh`, `#!/usr/bin/env python3`).
-- **Scripts are per OS, and personal plugins sync to the user's other hosts, which may run Windows or macOS.** On Windows a script is `name.ps1` (or `.cmd`/`.bat`); Unix files (no extension or `.sh`) never run there. When you write a script, **ask the user whether their Windows or macOS machines should get a working version too**, and if so add one `[[script]]` per OS with the same `name` (`scripts/upload` with `os = ["linux", "macos"]`, `scripts/upload.ps1` with `os = ["windows"]`, and every OS in `[compat] os`). Keep macOS in mind for Unix scripts: BSD `sed`/`date`/`readlink` differ from GNU ones.
-- Let the user approve `create`/`reload` themselves (don't pass `--yes` unless they asked): the review shows each script in full.
+- **Secrets never go into a setting.** Setting values are stored in plain text in `host.json`, and they travel to the user's other hosts when the plugin is shared. Use a `path` setting that points at a file with mode 600 (as `key_file` above does), and have the script read that file.
+- **Scripts are per OS, and personal plugins sync to the user's other hosts, which may run Windows or macOS.** On Windows a script is `name.ps1` (or `.cmd`/`.bat`); Unix files (no extension or `.sh`) never run there. When you write a script, **ask the user whether their Windows or macOS machines should get a working version too**, and if so add one `[[script]]` per OS with the same `name`, and every OS in `[compat] os`. Keep macOS in mind for Unix scripts: BSD `sed`/`date`/`readlink` differ from GNU ones.
+- Palette commands (`[[command]]`) and snippets (`[[snippet]]`) can run the plugin's scripts by name. A snippet input with `multiple = true` needs `type = "choice"` or a `source`, so a snippet can't ask for several files: let the script take several arguments instead, and run it from the shell.
+- `docs/plugins.md` in goatty's repository documents every manifest field, and so does the template that the comment at the top of the generated `plugin.toml` links to.
 
 ## Create toggleable snippets (rich typed blanks)
 
@@ -153,7 +218,8 @@ goattyd sync status                    # shared config status across hosts
 
 goattyd plugin list
 goattyd plugin search <query>
-goattyd plugin install --path ./my-plugin   # a plugin folder you didn't create with `plugin create`
+goattyd plugin validate ./my-plugin  # check a plugin folder against this goattyd (installs nothing)
+goattyd plugin install --path ./my-plugin   # a plugin folder you didn't create with `plugin create` (needs a terminal)
 ```
 
 ## Show results in the Goatty UI

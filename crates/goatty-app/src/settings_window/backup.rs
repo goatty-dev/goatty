@@ -680,6 +680,7 @@ mod tests {
             suffix_aliases: Vec::new(),
             scripts: Vec::new(),
             path: None,
+            folder_changed: false,
         }
     }
 

@@ -99,7 +99,7 @@ impl Candidate {
         Ok(Candidate { manifest, files, source: dir.display().to_string(), dir, verified: false, builtin: None })
     }
 
-    fn is_local(&self) -> bool {
+    pub(crate) fn is_local(&self) -> bool {
         !self.verified && Path::new(&self.source).is_absolute()
     }
 }
@@ -285,6 +285,15 @@ impl Plugins<'_> {
         {
             return Ok(c);
         }
+        // A personal plugin written into goatty's plugins folder
+        // (`goattyd plugin create`) and not installed yet: installing it
+        // by id (`goatty://plugins/<id>`, Browse) installs that folder.
+        if !lock.plugins.contains_key(id)
+            && let Some(c) = self.personal_folder(id)?
+            && version.is_none_or(|v| v == c.manifest.version)
+        {
+            return Ok(c);
+        }
         let (snaps, status, _) = self.snapshots(false, false);
         let mut version_error = None;
         for snap in &snaps {
@@ -333,10 +342,17 @@ impl Plugins<'_> {
     /// A personal plugin installed from a folder on this host
     /// (`goattyd plugin install --path`, `goattyd plugin create`), read
     /// again from that folder: what `goattyd plugin reload` plans and installs.
+    /// A personal plugin that was written but never installed (a `create`
+    /// nobody approved yet) installs from goatty's plugins folder the same way.
     pub fn reload_candidate(&self, id: &str) -> Result<Candidate> {
         let lock = Lock::load(self.dirs)?;
         let Some(e) = lock.plugins.get(id) else {
-            bail!("{id} isn't installed");
+            return match self.personal_folder(id)? {
+                Some(c) => Ok(c),
+                None => {
+                    bail!("{id} isn't installed, and {} has no plugin by that name", self.dirs.personal_plugins_dir().join(id).display())
+                }
+            };
         };
         let Some(path) = e.path.as_deref().filter(|_| e.source == goatty_plugin::api::LOCAL_SOURCE) else {
             bail!("{id} wasn't installed from a folder on this host: only personal plugins can be reloaded (install it with --path first)");
@@ -346,6 +362,31 @@ impl Plugins<'_> {
             bail!("{path} now holds plugin {:?}, not {id}", c.manifest.id);
         }
         Ok(c)
+    }
+
+    /// The personal plugin in goatty's plugins folder
+    /// (`$XDG_CONFIG_HOME/goatty/plugins/<id>/`, where `goattyd plugin
+    /// create` writes), if there is one by that id.
+    pub fn personal_folder(&self, id: &str) -> Result<Option<Candidate>> {
+        if !manifest::is_id(id) || builtins::get(id).is_some() {
+            return Ok(None);
+        }
+        let dir = self.dirs.personal_plugins_dir().join(id);
+        if !dir.join(manifest::FILE).is_file() {
+            return Ok(None);
+        }
+        let c = Candidate::local(&dir)?;
+        if c.manifest.id != id {
+            bail!("{} holds plugin {:?}, not {id}: a plugin's folder is named after its id", dir.display(), c.manifest.id);
+        }
+        Ok(Some(c))
+    }
+
+    /// Whether an installed personal plugin's folder holds other files
+    /// than the ones installed: edited since, waiting for a reload.
+    fn folder_changed(e: &lock::Entry) -> bool {
+        e.source == goatty_plugin::api::LOCAL_SOURCE
+            && e.path.as_deref().is_some_and(|p| goatty_plugin::bundle::list_files(Path::new(p)).is_ok_and(|files| files != e.files))
     }
 
     /// A personal plugin's installed files as one text bundle, checked
@@ -1087,6 +1128,7 @@ impl Plugins<'_> {
             }
         }
         self.shared_available(&lock, &target, &mut available);
+        self.personal_available(&lock, &target, &mut available, &mut issues);
         available.sort_by_key(|a| a.name.to_lowercase());
         // Settings of a plugin that isn't for this host (the shared shell
         // config carries them from the hosts that use it) aren't a problem here.
@@ -1130,6 +1172,46 @@ impl Plugins<'_> {
                 permissions: permissions::all(m),
                 incompatible: m.compatible(GOATTY_VERSION, target).err(),
                 installed: installed.map(|e| e.version.clone()),
+                group: None,
+                showcase: None,
+            });
+        }
+    }
+
+    /// Personal plugins in goatty's plugins folder that aren't installed
+    /// (written by `goattyd plugin create` and not approved yet): offered
+    /// from registry [`goatty_plugin::api::LOCAL_SOURCE`], so
+    /// `goatty://plugins/<id>` opens their install review.
+    fn personal_available(&self, lock: &Lock, target: &str, available: &mut Vec<Available>, issues: &mut Vec<String>) {
+        let Ok(read) = std::fs::read_dir(self.dirs.personal_plugins_dir()) else { return };
+        for e in read.flatten() {
+            let id = e.file_name().to_string_lossy().into_owned();
+            if lock.plugins.contains_key(&id) || !e.path().join(manifest::FILE).is_file() {
+                continue;
+            }
+            let c = match self.personal_folder(&id) {
+                Ok(Some(c)) => c,
+                Ok(None) => continue,
+                Err(err) => {
+                    issues.push(format!("personal plugin {id}: {err:#}"));
+                    continue;
+                }
+            };
+            available.retain(|a| a.id != id);
+            let m = &c.manifest;
+            available.push(Available {
+                id: id.clone(),
+                name: m.name.clone(),
+                summary: m.summary.clone(),
+                publisher: m.publisher.clone(),
+                category: m.category,
+                keywords: m.keywords.clone(),
+                homepage: m.homepage.clone(),
+                registry: goatty_plugin::api::LOCAL_SOURCE.into(),
+                version: m.version.clone(),
+                permissions: permissions::all(m),
+                incompatible: m.compatible(GOATTY_VERSION, target).err(),
+                installed: None,
                 group: None,
                 showcase: None,
             });
@@ -1314,6 +1396,7 @@ impl Plugins<'_> {
                 suffix_aliases: m.suffix_aliases.clone(),
                 scripts: Vec::new(),
                 path: None,
+                folder_changed: false,
                 builtin: true,
                 manifest: for_clients(m),
                 update: None,
@@ -1357,6 +1440,7 @@ impl Plugins<'_> {
                 suffix_aliases: m.suffix_aliases.clone(),
                 scripts: m.scripts.clone(),
                 path: e.path.clone(),
+                folder_changed: Self::folder_changed(e),
                 builtin: false,
                 manifest: for_clients(m),
                 update,
@@ -1452,7 +1536,14 @@ pub fn missing_plugin_issue(issue: &str) -> Option<&str> {
 /// variables as the plan shows them, with the current settings.
 fn shell_additions(m: &Manifest, settings: &HostSettings) -> (Vec<String>, Vec<String>) {
     let stored = settings.plugins.get(&m.id).map(|c| c.settings.clone()).unwrap_or_default();
-    let (values, _) = schema::resolve(m, &stored);
+    let (mut values, _) = schema::resolve(m, &stored);
+    // `~` in path settings as the shell gets it: the home folder.
+    let home = Dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+    if cfg!(windows) {
+        goatty_plugin::powershell::expand_home(m, &mut values, home.as_deref());
+    } else {
+        goatty_plugin::zsh::expand_home(m, &mut values, home.as_deref());
+    }
     let aliases = m
         .aliases
         .iter()

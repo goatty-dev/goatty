@@ -51,6 +51,9 @@ pub(super) struct PluginLink {
 pub(super) enum PluginLinkResolution {
     /// Open the installed plugin's detail page (canonical id).
     Detail(String),
+    /// An installed personal plugin whose folder changed since: open the
+    /// review of its reload (what changed), like its Reload button.
+    Reload(String),
     /// Open the install/update review for `(id, version)`, verifying
     /// `registry` if requested, and landing on `fallback_detail` if the plan fails.
     Review { id: String, version: Option<String>, registry: Option<String>, fallback_detail: Option<String> },
@@ -75,6 +78,9 @@ pub(super) fn resolve_plugin_link(cat: &Catalog, link: &PluginLink) -> PluginLin
 
     if let Some(inst) = cat.installed.iter().find(|i| i.id.eq_ignore_ascii_case(&link.id)) {
         let same_version = link.version.as_deref().is_none_or(|v| v == inst.version);
+        if inst.folder_changed && inst.source == api::LOCAL_SOURCE && link.version.is_none() {
+            return PluginLinkResolution::Reload(inst.id.clone());
+        }
         if same_version || inst.builtin {
             return PluginLinkResolution::Detail(inst.id.clone());
         }
@@ -820,6 +826,15 @@ impl SettingsWindow {
                 self.plugins.confirm_uninstall = None;
                 self.plugins.show_advanced = false;
                 self.scroll.reset();
+            }
+            PluginLinkResolution::Reload(id) => {
+                self.plugins.clear_review();
+                self.plugins.tab = Tab::Installed;
+                self.plugins.detail = Some(id.clone());
+                self.plugins.browse_detail = None;
+                self.plugins.confirm_uninstall = None;
+                self.plugins.show_advanced = false;
+                self.review_reload(id, cx);
             }
             PluginLinkResolution::Review { id, version, registry, fallback_detail } => {
                 self.plugins.detail = None;
@@ -2466,7 +2481,8 @@ impl SettingsWindow {
                 SharedString::from(format!("reload-{id}")),
                 Some(Icon::RotateCw),
                 "Reload",
-                ButtonKind::Normal,
+                // Its folder was edited since: reloading is what's left to do.
+                if inst.folder_changed { ButtonKind::Primary } else { ButtonKind::Normal },
                 ui,
                 self.act_and_focus(cx, None, move |view, cx| view.review_reload(rid.clone(), cx)),
             ));
@@ -3024,6 +3040,7 @@ mod tests {
             suffix_aliases: Vec::new(),
             scripts: Vec::new(),
             path: None,
+            folder_changed: false,
         });
         let mut repair_plan = test_plan("eza");
         repair_plan.replaces = Some("1.0.0".into());
@@ -3119,6 +3136,7 @@ mod tests {
             suffix_aliases: Vec::new(),
             scripts: Vec::new(),
             path: None,
+            folder_changed: false,
         });
         cat.available.push(api::Available {
             id: "eza".into(),
@@ -3198,6 +3216,34 @@ mod tests {
         assert_eq!(
             resolve_plugin_link(&cat, &PluginLink { id: "does-not-exist".into(), version: None, registry: None }),
             PluginLinkResolution::UnknownPlugin
+        );
+
+        // A personal plugin edited in its folder since it was installed → its reload review.
+        let mut mine = cat.installed[0].clone();
+        mine.id = "my-tools".into();
+        mine.source = api::LOCAL_SOURCE.into();
+        mine.verified = false;
+        mine.path = Some("/home/u/.config/goatty/plugins/my-tools".into());
+        mine.folder_changed = true;
+        cat.installed.push(mine);
+        assert_eq!(
+            resolve_plugin_link(&cat, &PluginLink { id: "my-tools".into(), version: None, registry: None }),
+            PluginLinkResolution::Reload("my-tools".into())
+        );
+        cat.installed.last_mut().unwrap().folder_changed = false;
+        assert_eq!(
+            resolve_plugin_link(&cat, &PluginLink { id: "my-tools".into(), version: None, registry: None }),
+            PluginLinkResolution::Detail("my-tools".into())
+        );
+
+        // A personal plugin written but not installed yet is offered from "local" → its install review.
+        let mut new = cat.available[1].clone();
+        new.id = "notes".into();
+        new.registry = api::LOCAL_SOURCE.into();
+        cat.available.push(new);
+        assert_eq!(
+            resolve_plugin_link(&cat, &PluginLink { id: "notes".into(), version: None, registry: None }),
+            PluginLinkResolution::Review { id: "notes".into(), version: None, registry: None, fallback_detail: None }
         );
     }
 
