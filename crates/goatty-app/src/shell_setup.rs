@@ -8,6 +8,11 @@
 //! The offer is a sticky toast, once per host per run, unless the user
 //! chose "Don't ask again" (the host's `goatty-setup --dismiss` marker).
 //! Showing it also tells the host, so the hint in new shells stays quiet.
+//!
+//! Only missing tools are offered. goatty's own copies that are older than
+//! the versions this goatty pins (after goatty or a host's goattyd was
+//! updated) are updated without asking, like goattyd itself: the user
+//! chose those tools already, and only a failure shows a toast.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -146,7 +151,14 @@ pub fn offer(link: HostLink, cx: &mut App) {
         if !status.should_offer() {
             return;
         }
-        if !status.offered && status.offer().next().is_some() {
+        let updates: Vec<Tool> = status.updates().cloned().collect();
+        if !updates.is_empty() {
+            cx.update(|cx| update_quietly(link.clone(), updates, cx));
+        }
+        if status.offer().next().is_none() {
+            return;
+        }
+        if !status.offered {
             let l = link.clone();
             cx.background_executor()
                 .spawn(async move {
@@ -161,61 +173,43 @@ pub fn offer(link: HostLink, cx: &mut App) {
     .detach();
 }
 
+/// Bring goatty's outdated copies of `tools` to the pinned versions in the
+/// background (and reload the host's shells). Quiet unless it fails.
+fn update_quietly(link: HostLink, tools: Vec<Tool>, cx: &mut App) {
+    let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
+    log::info!("updating goatty's shell tools on {}: {}", link.label(), ids.join(", "));
+    cx.spawn(async move |cx| {
+        let p = install(link.clone(), Progress::new(&tools), cx, |_, _| {}).await;
+        cx.update(|cx| {
+            if p.done() > 0 {
+                refresh_if_active(&link, cx);
+            }
+            if p.failures().is_empty() {
+                log::info!("updated goatty's shell tools on {}", link.label());
+            } else {
+                toast::show(cx, finish_install_toast(link, &tools, true, &p));
+            }
+        });
+    })
+    .detach();
+}
+
 fn show_offer(link: HostLink, status: &Status, cx: &mut App) {
-    let missing: Vec<Tool> = status.offer().cloned().collect();
-    let updates: Vec<Tool> = status.updates().cloned().collect();
-    let mut tools = missing.clone();
-    for u in &updates {
-        if !tools.iter().any(|t| t.id == u.id) {
-            tools.push(u.clone());
-        }
+    let tools: Vec<Tool> = status.offer().cloned().collect();
+    if tools.is_empty() {
+        return;
     }
-    let missing_names: Vec<&str> = missing.iter().map(|t| t.name.as_str()).collect();
-    let update_names: Vec<&str> = updates.iter().map(|t| t.name.as_str()).collect();
+    let missing_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let bytes: u64 = tools.iter().map(|t| t.download).sum();
     let priv_note = if link.is_windows() { "no administrator rights needed" } else { "no sudo" };
-    let (title, body, action) = match (missing.is_empty(), updates.is_empty()) {
-        (false, true) => {
-            let title =
-                if link.is_local() { "Finish setting up your shell".to_string() } else { format!("Set up the shell on {}", link.label()) };
-            let verb = if missing.len() == 1 { "isn't" } else { "aren't" };
-            let body = format!(
-                "{} {verb} installed yet. goatty can add them: {}, {priv_note}, nothing outside goatty's folder.",
-                names(&missing_names),
-                setup::size(bytes)
-            );
-            (title, body, "Install")
-        }
-        (true, false) => {
-            let title = if link.is_local() {
-                "Update goatty's shell tools".to_string()
-            } else {
-                format!("Update the shell tools on {}", link.label())
-            };
-            let verb = if updates.len() == 1 { "has" } else { "have" };
-            let obj = if updates.len() == 1 { "it" } else { "them" };
-            let body = format!(
-                "{} {verb} an update in goatty. goatty can update {obj}: {}, {priv_note}, nothing outside goatty's folder.",
-                names(&update_names),
-                setup::size(bytes)
-            );
-            (title, body, "Update")
-        }
-        (false, false) => {
-            let title =
-                if link.is_local() { "Finish setting up your shell".to_string() } else { format!("Set up the shell on {}", link.label()) };
-            let miss_verb = if missing.len() == 1 { "isn't" } else { "aren't" };
-            let upd_verb = if updates.len() == 1 { "has" } else { "have" };
-            let body = format!(
-                "{} {miss_verb} installed yet, and {} {upd_verb} an update: {}, {priv_note}, nothing outside goatty's folder.",
-                names(&missing_names),
-                names(&update_names),
-                setup::size(bytes)
-            );
-            (title, body, "Install & update")
-        }
-        (true, true) => return,
-    };
+    let title = if link.is_local() { "Finish setting up your shell".to_string() } else { format!("Set up the shell on {}", link.label()) };
+    let verb = if tools.len() == 1 { "isn't" } else { "aren't" };
+    let body = format!(
+        "{} {verb} installed yet. goatty can add them: {}, {priv_note}, nothing outside goatty's folder.",
+        names(&missing_names),
+        setup::size(bytes)
+    );
+    let action = "Install";
     let (install_link, dismiss_link) = (link.clone(), link.clone());
     let t = Toast::info(title)
         .body(body)

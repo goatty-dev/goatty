@@ -58,6 +58,7 @@ Each goatty GUI process is its own process with its own windows, so link handoff
 - `goatty open` tries the `app-active` PID first, then any other live `app-*.sock` (newest first), removing stale sockets along the way. Peer ownership is verified via `LocalStream::peer_owner_pid`.
 - On the receiving process, a listener thread parses incoming links into `LinkInbox` and wakes the UI thread through the coalescing `Waker` so the UI thread never blocks on I/O.
 - On **macOS**, `gpui::Application::on_open_urls` feeds the exact same `LinkInbox`, and the OS handles single-instance URL delivery.
+- The same socket takes ssh's questions from goatty's askpass program: `{"ask":{"prompt":…,"kind":"secret"|"host_key"|"confirm"}}\n`, sent only to the pid the ssh goatty started names (`GOATTY_ASKPASS`), answered once the user did with `{"ok":true,"answer":{"accepted":…,"secret":…}}\n`, or `{"ok":false}` when no terminal window could show it ([`remote-architecture.md`](remote-architecture.md) §5b). Each question gets its own thread, so the listener stays free while the dialog is open.
 
 ### Scheme registration
 

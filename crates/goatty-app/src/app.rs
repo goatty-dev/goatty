@@ -145,10 +145,19 @@ pub fn run(
                 let incoming_links = drain_inbox.drain();
                 let incoming_windows = drain_inbox.drain_windows();
                 let incoming_panes = drain_inbox.drain_panes();
-                if !standby_exit && incoming_links.is_empty() && incoming_windows.is_empty() && incoming_panes.is_empty() {
+                let incoming_asks = drain_inbox.drain_asks();
+                if !standby_exit
+                    && incoming_links.is_empty()
+                    && incoming_windows.is_empty()
+                    && incoming_panes.is_empty()
+                    && incoming_asks.is_empty()
+                {
                     continue;
                 }
                 cx.update(|cx| {
+                    for ask in incoming_asks {
+                        crate::askpass::show(cx, ask);
+                    }
                     if standby_exit
                         && cx.windows().is_empty()
                         && incoming_windows.is_empty()
