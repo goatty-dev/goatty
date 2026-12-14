@@ -5,7 +5,7 @@
 //! GUI). Which hosts a shell page edits is the "Applies to" picker in its
 //! header (`scope.rs`).
 
-use goatty_config::shared::{Key, TrustSide};
+use goatty_config::shared::{Key, TrustChange, TrustSide};
 use gpui::{AnyElement, Context, FocusHandle, IntoElement, MouseButton, ParentElement, SharedString, Styled, Window, div, prelude::*, px};
 
 use super::SettingsWindow;
@@ -49,8 +49,8 @@ impl SyncPage {
     }
 }
 
-/// How many differences the trust dialog lists before "and N more".
-const TRUST_SHOWN: usize = 8;
+/// The width of each value column in the trust dialog's table.
+const TRUST_VALUE_W: f32 = 168.;
 
 impl SettingsWindow {
     pub(super) fn sync_page(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
@@ -221,8 +221,7 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// The trust dialog: what trusting the device changes here, and a
-    /// choice of whose settings win where they differ.
+    /// The trust dialog for the device under review ([`trust_dialog`]).
     pub(super) fn trust_modal(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let device = self.sync.trust_review.as_ref()?;
         let state = crate::shared_sync::state(cx)?;
@@ -230,77 +229,9 @@ impl SettingsWindow {
         let preview = state.doc.trust_preview(&state.trust, device);
         let others: Vec<String> =
             preview.devices.iter().filter(|d| *d != device && state.me.as_ref() != Some(*d)).map(|d| state.label(d)).collect();
-        let n = preview.changes.len();
-        let conflicts = preview.changes.iter().filter(|c| c.conflict).count();
-
-        let mut body = div().flex().flex_col().gap(px(14.));
-        if !others.is_empty() {
-            body = body.child(kit::hint(ui, format!("{name} also vouches for {}; trusting it trusts them too.", others.join(", "))));
-        }
-        if n == 0 {
-            body = body.child(crate::ui::dialog::callout(
-                ui,
-                Tone::Success,
-                Icon::Check,
-                "Nothing changes now",
-                Some(format!("{name}'s settings match yours. Later changes from {name} apply here once you trust it.").into()),
-                true,
-            ));
-        } else {
-            let mut list = div().flex().flex_col().gap(px(10.));
-            for c in preview.changes.iter().take(TRUST_SHOWN) {
-                let (here, theirs) = (shown_value(&c.key, c.here.as_ref()), shown_value(&c.key, c.theirs.as_ref()));
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(text::SMALL))
-                                        .text_color(ui.text)
-                                        .child(SharedString::from(crate::shared_sync::conflict_key_label(&c.key))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(text::SMALL))
-                                        .text_color(ui.muted)
-                                        .child(SharedString::from(format!("Now: {here}  ·  {name}: {theirs}"))),
-                                ),
-                        )
-                        .children(c.conflict.then(|| badge("Changed on both", Tone::Warning, ui))),
-                );
-            }
-            if n > TRUST_SHOWN {
-                list = list.child(kit::hint(ui, format!("and {} more", n - TRUST_SHOWN)));
-            }
-            body = body.child(div().rounded(px(radius::of(radius::CONTROL))).bg(ui.inset).p(px(12.)).child(list));
-        }
-
-        let description = if n == 0 {
-            "Its changes would then count on this computer and every host that follows your shared shell config.".to_string()
-        } else {
-            let what = if n == 1 { "1 setting differs".to_string() } else { format!("{n} settings differ") };
-            let both = match conflicts {
-                0 => String::new(),
-                1 => ", 1 changed on both sides".to_string(),
-                c => format!(", {c} changed on both sides"),
-            };
-            format!(
-                "{what}{both}. Pick whose settings win: the choice applies to this computer and every host that follows your \
-                 shared shell config. Either way, later changes from {name} apply too."
-            )
-        };
         let cancel = button("trust-cancel", "Cancel", ButtonKind::Ghost, ui, self.act(cx, |v, cx| v.close_trust_review(cx)));
         let mut actions = vec![cancel.into_any_element()];
-        if n == 0 {
+        if preview.changes.is_empty() {
             actions.push(
                 button(
                     "trust-confirm",
@@ -333,14 +264,8 @@ impl SettingsWindow {
                 .into_any_element(),
             );
         }
-        let dialog = Dialog::new("trust-modal", format!("Trust {name}?"))
-            .icon(Icon::ArrowLeftRight)
-            .description(description)
-            .size(DialogSize::Large)
-            .body(body)
-            .actions(actions);
         Some(
-            kit::modal_dialog(ui, "trust-modal", dialog)
+            kit::modal_dialog(ui, "trust-modal", trust_dialog(ui, &name, &others, &preview.changes, actions))
                 .track_focus(&self.sync.modal_focus)
                 .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| v.close_trust_review(cx)))
                 .into_any_element(),
@@ -834,26 +759,27 @@ const SHARED_FOOTER: &str = "Hosts that follow apply changes themselves. To set 
 
 /// Short display text for one side of a causal conflict (#382).
 fn format_conflict_value(entry: &goatty_config::shared::Entry) -> String {
-    format_value(entry.value())
+    format_value(entry.value(), 28)
 }
 
-/// Short display text for a shared value (`None`: reset to the default).
-fn format_value(value: Option<&serde_json::Value>) -> String {
+/// Display text for a shared value (`None`: reset to the default), at
+/// most `max` characters of it.
+fn format_value(value: Option<&serde_json::Value>, max: usize) -> String {
     match value {
         None => "default".into(),
         Some(serde_json::Value::Bool(b)) => if *b { "on" } else { "off" }.into(),
         Some(serde_json::Value::Number(n)) => n.to_string(),
-        Some(serde_json::Value::String(s)) => truncate_label(s, 28),
+        Some(serde_json::Value::String(s)) => truncate_label(s, max),
         Some(serde_json::Value::Object(m)) => {
             if let Some(cmd) = m.get("command").and_then(serde_json::Value::as_str) {
-                truncate_label(cmd, 28)
+                truncate_label(cmd, max)
             } else if let Some(ver) = m.get("version").and_then(serde_json::Value::as_str) {
                 ver.to_owned()
             } else {
-                truncate_label(&serde_json::Value::Object(m.clone()).to_string(), 28)
+                truncate_label(&serde_json::Value::Object(m.clone()).to_string(), max)
             }
         }
-        Some(v) => truncate_label(&v.to_string(), 28),
+        Some(v) => truncate_label(&v.to_string(), max),
     }
 }
 
@@ -877,13 +803,126 @@ fn ago(secs: u64) -> String {
     }
 }
 
+/// The dialog that asks before trusting device `name`: every setting
+/// whose value would change (those changed on both sides first), as
+/// setting / now / theirs, and `actions` (whose side wins). The body
+/// scrolls when the list is taller than the window.
+pub(crate) fn trust_dialog(ui: Ui, name: &str, others: &[String], changes: &[TrustChange], actions: Vec<AnyElement>) -> Dialog {
+    let n = changes.len();
+    let conflicts = changes.iter().filter(|c| c.conflict).count();
+    let description = if n == 0 {
+        "Its changes would then count here and on every host that follows your shared shell config.".to_string()
+    } else {
+        let what = if n == 1 { "1 setting differs".to_string() } else { format!("{n} settings differ") };
+        format!(
+            "{what}. Pick whose settings win, here and on every host that follows your shared shell config. Either way, \
+             later changes from {name} apply too."
+        )
+    };
+    let mut body = div().flex().flex_col().gap(px(14.));
+    if !others.is_empty() {
+        body = body.child(crate::ui::dialog::callout(
+            ui,
+            Tone::Neutral,
+            Icon::Info,
+            format!("{name} vouches for {}: they're trusted along with it.", others.join(", ")),
+            None,
+            false,
+        ));
+    }
+    if n == 0 {
+        body = body.child(crate::ui::dialog::callout(
+            ui,
+            Tone::Success,
+            Icon::Check,
+            "Nothing changes now",
+            Some(format!("{name}'s settings match yours.").into()),
+            true,
+        ));
+        return Dialog::new("trust-modal", format!("Trust {name}?"))
+            .icon(Icon::ArrowLeftRight)
+            .description(description)
+            .size(DialogSize::Medium)
+            .body(body)
+            .actions(actions);
+    }
+    let warn = ui.tone(Tone::Warning).icon;
+    let value = |t: String, color| {
+        div().w(px(TRUST_VALUE_W)).flex_none().min_w_0().text_size(px(text::SMALL)).text_color(color).child(SharedString::from(t))
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .pb(px(8.))
+        .text_size(px(text::SMALL))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(ui.muted)
+        .child(div().flex_1().min_w_0().child("Setting"))
+        .child(div().w(px(TRUST_VALUE_W)).flex_none().child("Now"))
+        .child(div().w(px(TRUST_VALUE_W)).flex_none().truncate().child(SharedString::from(name.to_owned())));
+    let mut ordered: Vec<&TrustChange> = changes.iter().collect();
+    ordered.sort_by_key(|c| !c.conflict);
+    let rows = ordered.into_iter().map(|c| {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .py(px(7.))
+            .border_t_1()
+            .border_color(ui.divider)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(c.conflict, |d| d.child(Icon::TriangleAlert.svg().flex_none().size(px(13.)).text_color(warn)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(text::SMALL))
+                            .child(SharedString::from(crate::shared_sync::conflict_key_label(&c.key))),
+                    ),
+            )
+            .child(value(shown_value(&c.key, c.here.as_ref()), ui.muted))
+            .child(value(shown_value(&c.key, c.theirs.as_ref()), ui.text))
+    });
+    if conflicts > 0 {
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(text::SMALL))
+                .text_color(ui.muted)
+                .child(Icon::TriangleAlert.svg().flex_none().size(px(13.)).text_color(warn))
+                .child(SharedString::from(if conflicts == 1 {
+                    "1 setting was changed on both sides".to_string()
+                } else {
+                    format!("{conflicts} settings were changed on both sides")
+                })),
+        );
+    }
+    let table = div().rounded(px(radius::of(radius::CONTROL))).bg(ui.inset).px(px(14.)).py(px(10.)).child(head).children(rows);
+    body = body.child(table);
+    Dialog::new("trust-modal", format!("Trust {name}?"))
+        .icon(Icon::ArrowLeftRight)
+        .description(description)
+        .size(DialogSize::Large)
+        .body(body)
+        .actions(actions)
+}
+
 /// A value in the trust dialog: like a conflict's, and "not installed"
 /// for a plugin that isn't.
 fn shown_value(key: &str, v: Option<&serde_json::Value>) -> String {
     match (v, Key::parse(key)) {
         (None, Some(Key::Plugin(_) | Key::Personal(_))) => "not installed".into(),
         (Some(_), Some(Key::Personal(_))) => "installed".into(),
-        _ => format_value(v),
+        _ => format_value(v, 120),
     }
 }
 

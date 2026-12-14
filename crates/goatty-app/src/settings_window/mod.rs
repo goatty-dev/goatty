@@ -41,6 +41,7 @@ mod shortcuts;
 mod showcase;
 pub mod snippets;
 mod sync;
+pub(crate) use sync::trust_dialog;
 mod tabs;
 mod troubleshooting;
 mod works_as;

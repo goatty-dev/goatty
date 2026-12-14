@@ -32,7 +32,7 @@ const TONES: [Tone; 5] = [Tone::Neutral, Tone::Accent, Tone::Success, Tone::Warn
 const LEVELS: [(Elevation, &str); 4] =
     [(Elevation::Menu, "Menu"), (Elevation::Popover, "Popover"), (Elevation::Toast, "Toast"), (Elevation::Dialog, "Dialog")];
 /// The page's size: the snapshots render it at this size.
-pub const PAGE: (f32, f32) = (1240., 1640.);
+pub const PAGE: (f32, f32) = (1240., 2240.);
 
 pub fn run() -> ! {
     gpui_platform::application().with_assets(crate::ui::icons::Assets).run(|cx: &mut App| {
@@ -72,6 +72,8 @@ pub struct Gallery {
     close: Entity<CloseConfirm>,
     close_detach: Entity<CloseConfirm>,
     paste: Entity<PasteConfirm>,
+    /// The trust dialog's body, so it scrolls and shows its scrollbar.
+    trust_scroll: super::smooth_scroll::SmoothScroll,
 }
 
 impl Gallery {
@@ -86,7 +88,7 @@ impl Gallery {
             };
             PasteConfirm::new(request, window, cx)
         });
-        Self { theme: 0, close, close_detach, paste }
+        Self { theme: 0, close, close_detach, paste, trust_scroll: super::smooth_scroll::SmoothScroll::new() }
     }
 
     /// Show the `i`th theme.
@@ -128,7 +130,9 @@ impl Render for Gallery {
             .child(label(ui, "A remote host's question, with a warning (Medium)"))
             .child(stage(ui, 420., connect_ask(ui)))
             .child(label(ui, "A settings modal (Medium, no badge)"))
-            .child(stage(ui, 340., settings_modal(ui)));
+            .child(stage(ui, 340., settings_modal(ui)))
+            .child(label(ui, "Trusting a device: many changes, the body scrolls (Large)"))
+            .child(stage(ui, 560., trust_review(ui, &self.trust_scroll)));
         let right = div()
             .flex_1()
             .min_w_0()
@@ -262,6 +266,54 @@ fn settings_modal(ui: Ui) -> gpui::AnyElement {
         .body(div().flex().flex_col().gap(px(14.)).child(field("Name", "gst")).child(field("Expands to", "git status --short")))
         .actions([footer])
         .card(ui)
+        .into_any_element()
+}
+
+fn trust_review(ui: Ui, scroll: &super::smooth_scroll::SmoothScroll) -> gpui::AnyElement {
+    use goatty_config::shared::TrustChange;
+    let change = |key: &str, here: Option<serde_json::Value>, theirs: Option<serde_json::Value>, conflict: bool| TrustChange {
+        key: key.to_owned(),
+        here,
+        theirs,
+        conflict,
+    };
+    let alias = |c: &str| Some(serde_json::json!({ "command": c }));
+    let changes = vec![
+        change("set/prompt.style", Some("minimal".into()), Some("powerline".into()), false),
+        change("set/history.size", Some(5000.into()), Some(50000.into()), true),
+        change("set/aliases.gst", None, alias("git status --short --branch"), false),
+        change("set/aliases.ll", alias("ls -l"), alias("eza -la --git --icons --group-directories-first"), true),
+        change("set/aliases.k", None, alias("kubectl"), false),
+        change("set/shell.autosuggest", Some(true.into()), Some(false.into()), false),
+        change("plugin/fzf-tab", None, Some(serde_json::json!({ "version": "1.2.0" })), false),
+        change("set/snippets.deploy", None, Some("ssh prod ./deploy.sh --verbose --no-cache".into()), false),
+        change("set/env.EDITOR", Some("nvim".into()), Some("hx".into()), false),
+        change("set/prompt.right", None, Some("time".into()), false),
+        change("set/history.share", Some(false.into()), Some(true.into()), false),
+        change("plugin/zoxide", Some(serde_json::json!({ "version": "0.9.4" })), None, false),
+    ];
+    let actions = [
+        button("gallery-trust-cancel", "Cancel", ButtonKind::Ghost, ui, |_, _| {}),
+        button("gallery-trust-keep", "Keep current settings", ButtonKind::Normal, ui, |_, _| {}),
+        button("gallery-trust-theirs", "Use workstation's settings", ButtonKind::Primary, ui, |_, _| {}),
+    ];
+    let card = crate::settings_window::trust_dialog(
+        ui,
+        "workstation",
+        &[],
+        &changes,
+        actions.into_iter().map(IntoElement::into_any_element).collect(),
+    )
+    .scroll(Some(scroll.clone()))
+    .card(ui);
+    // Held to the stage's height like `dialog::overlay` holds it to the window's.
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .child(div().w_full().flex().flex_col().items_center().max_h_full().min_h_0().child(card))
         .into_any_element()
 }
 

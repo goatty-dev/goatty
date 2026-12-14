@@ -11,14 +11,20 @@
 //! [`ScrollDelta::Pixels`] with OS inertia and pass straight through to GPUI's
 //! built-in listener without added lag, cancelling any in-flight wheel glide.
 //! Users with [`App::reduce_motion`] enabled likewise get immediate scrolling.
+//!
+//! [`SmoothScroll::scrollbar`] draws the container's scrollbar: a thin thumb
+//! at its right edge, shown whenever there's more to scroll (so a list cut
+//! off by the window says it goes on), wider under the pointer. Dragging
+//! the thumb, or pressing anywhere on its track, scrolls there.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, DispatchPhase, Div, EntityId, Hitbox, HitboxBehavior, IntoElement, ParentElement, Pixels, Point, ScrollEvent,
-    ScrollHandle, ScrollSource, Stateful, StatefulInteractiveElement, Styled, Window, canvas, point, px,
+    App, Bounds, CursorStyle, DispatchPhase, Div, EntityId, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, Stateful,
+    StatefulInteractiveElement, Styled, Window, canvas, fill, point, px, size,
 };
 
 /// Exponential decay rate (1/s): time constant `1 / 16 ≈ 62.5 ms`.
@@ -42,6 +48,8 @@ const EPSILON: f32 = 0.5;
 pub struct SmoothScroll {
     handle: ScrollHandle,
     state: Rc<RefCell<SmoothState>>,
+    /// While the scrollbar's thumb is dragged: where it's held, from its top.
+    grab: Rc<Cell<Option<Pixels>>>,
 }
 
 impl Default for SmoothScroll {
@@ -63,7 +71,7 @@ struct SmoothState {
 impl SmoothScroll {
     /// Create a new smooth scroll handle starting at `(0, 0)`.
     pub fn new() -> Self {
-        Self { handle: ScrollHandle::new(), state: Rc::new(RefCell::new(SmoothState::default())) }
+        Self { handle: ScrollHandle::new(), state: Rc::new(RefCell::new(SmoothState::default())), grab: Rc::default() }
     }
 
     /// The underlying GPUI [`ScrollHandle`].
@@ -266,6 +274,145 @@ impl SmoothScroll {
     }
 }
 
+impl SmoothScroll {
+    /// The container's scrollbar, `idle` and `active` (under the pointer or
+    /// dragged) the thumb's colors. Put it after the scrolling container in
+    /// a `relative` parent of the same size: it's drawn over the
+    /// container's right edge, so give the content some right padding.
+    pub fn scrollbar(&self, idle: Hsla, active: Hsla) -> impl IntoElement + use<> {
+        let handle = self.handle.clone();
+        let scroll = self.clone();
+        canvas(
+            move |_, window, _| {
+                let layout = Bar::layout(handle.bounds(), handle.offset().y, handle.max_offset().y)?;
+                Some((layout, window.insert_hitbox(layout.hit, HitboxBehavior::Normal)))
+            },
+            move |_, bar, window, _| {
+                if let Some((bar, hitbox)) = bar {
+                    scroll.paint_bar(bar, hitbox, idle, active, window);
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn paint_bar(&self, bar: Bar, hitbox: Hitbox, idle: Hsla, active: Hsla, window: &mut Window) {
+        let hovered = hitbox.is_hovered(window);
+        let on = hovered || self.grab.get().is_some();
+        let thumb = bar.thumb(on);
+        window.paint_quad(fill(thumb, if on { active } else { idle }).corner_radii(thumb.size.width / 2.));
+        window.set_cursor_style(CursorStyle::Arrow, &hitbox);
+        let view = window.current_view();
+
+        let (scroll, hit) = (self.clone(), hitbox.clone());
+        window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hit.is_hovered(window) {
+                let grab = bar.grab(e.position.y);
+                scroll.grab.set(Some(grab));
+                scroll.jump_to(bar.offset_at(e.position.y, grab));
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify(view);
+            }
+        });
+        let (scroll, hit) = (self.clone(), hitbox);
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            match scroll.grab.get() {
+                Some(grab) if e.pressed_button == Some(MouseButton::Left) => {
+                    scroll.jump_to(bar.offset_at(e.position.y, grab));
+                    cx.notify(view);
+                }
+                // Released outside the window.
+                Some(_) => {
+                    scroll.grab.set(None);
+                    cx.notify(view);
+                }
+                None if hit.is_hovered(window) != hovered => cx.notify(view),
+                None => {}
+            }
+        });
+        let scroll = self.clone();
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && scroll.grab.take().is_some() {
+                cx.notify(view);
+            }
+        });
+    }
+}
+
+/// The strip at the container's right edge that takes the pointer.
+const BAR_HIT: f32 = 12.;
+/// The thumb's width while idle, and under the pointer or while dragged.
+const BAR_THIN: f32 = 4.;
+const BAR_WIDE: f32 = 8.;
+/// Space between the thumb and the container's right edge, and above and
+/// below the track.
+const BAR_MARGIN: f32 = 3.;
+const BAR_INSET: f32 = 4.;
+/// The thumb never gets shorter than this, however long the content.
+const BAR_MIN_THUMB: f32 = 24.;
+
+/// Where a scrollbar is, as laid out for this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bar {
+    hit: Bounds<Pixels>,
+    track_top: Pixels,
+    track_len: Pixels,
+    thumb_top: Pixels,
+    thumb_len: Pixels,
+    /// How far the content scrolls.
+    max: Pixels,
+}
+
+impl Bar {
+    /// The bar for a container at `view`, scrolled `offset` (zero or less)
+    /// of `max`. `None` when everything fits, or the container is too short
+    /// for a track.
+    fn layout(view: Bounds<Pixels>, offset: Pixels, max: Pixels) -> Option<Self> {
+        if max < px(1.) {
+            return None;
+        }
+        let track_top = view.top() + px(BAR_INSET);
+        let track_len = view.size.height - px(2. * BAR_INSET);
+        if track_len < px(BAR_MIN_THUMB) {
+            return None;
+        }
+        let thumb_len = (track_len * (view.size.height / (view.size.height + max))).max(px(BAR_MIN_THUMB)).min(track_len);
+        let t = (-offset / max).clamp(0., 1.);
+        let thumb_top = track_top + (track_len - thumb_len) * t;
+        let hit = Bounds::new(point(view.right() - px(BAR_HIT), view.top()), size(px(BAR_HIT), view.size.height));
+        Some(Self { hit, track_top, track_len, thumb_top, thumb_len, max })
+    }
+
+    /// The thumb to paint: wider under the pointer or while dragged.
+    fn thumb(&self, active: bool) -> Bounds<Pixels> {
+        let w = px(if active { BAR_WIDE } else { BAR_THIN });
+        Bounds::new(point(self.hit.right() - px(BAR_MARGIN) - w, self.thumb_top), size(w, self.thumb_len))
+    }
+
+    /// Where a press at height `y` holds the thumb, from its top: where it
+    /// landed on the thumb, or its middle for a press on the track (the
+    /// thumb then jumps there).
+    fn grab(&self, y: Pixels) -> Pixels {
+        let on_thumb = y >= self.thumb_top && y < self.thumb_top + self.thumb_len;
+        if on_thumb { y - self.thumb_top } else { self.thumb_len / 2. }
+    }
+
+    /// The scroll offset when the thumb, held `grab` from its top, is
+    /// dragged to height `y`.
+    fn offset_at(&self, y: Pixels, grab: Pixels) -> Pixels {
+        let travel = self.track_len - self.thumb_len;
+        if travel <= px(0.) {
+            return px(0.);
+        }
+        -(self.max * ((y - grab - self.track_top) / travel).clamp(0., 1.))
+    }
+}
+
 /// Attach a [`SmoothScroll`] to a vertically scrollable `Stateful<Div>`.
 ///
 /// Call this **before** adding children to the container so the scroll
@@ -394,6 +541,30 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn scrollbar_shows_only_when_there_is_more() {
+        let view = Bounds::new(point(px(0.), px(100.)), size(px(400.), px(208.)));
+        assert_eq!(Bar::layout(view, px(0.), px(0.)), None, "everything fits");
+        let bar = Bar::layout(view, px(0.), px(208.)).unwrap();
+        assert_eq!(bar.thumb_top, px(104.), "at the top of the track");
+        assert_eq!(bar.thumb_len, px(100.), "half the content is in view");
+        let end = Bar::layout(view, px(-208.), px(208.)).unwrap();
+        assert_eq!(end.thumb_top + end.thumb_len, px(304.), "at the bottom of the track");
+        assert_eq!(bar.thumb(false).right(), px(397.));
+    }
+
+    #[test]
+    fn dragging_the_thumb_scrolls_through_the_content() {
+        let view = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(208.)));
+        let bar = Bar::layout(view, px(0.), px(208.)).unwrap();
+        let grab = bar.grab(px(10.));
+        assert_eq!(grab, px(6.), "held where it was pressed");
+        assert_eq!(bar.offset_at(px(10.), grab), px(0.));
+        assert_eq!(bar.offset_at(px(10.) + px(50.), grab), px(-104.), "half the travel");
+        assert_eq!(bar.offset_at(px(1000.), grab), px(-208.), "clamped at the end");
+        assert_eq!(bar.grab(px(180.)), px(50.), "a press on the track centers the thumb there");
+    }
 
     fn advance_until_done(anim: &mut Animator, start_y: f32, max_y: f32, start: Instant, frame: Duration) -> (f32, usize) {
         let mut y = start_y;

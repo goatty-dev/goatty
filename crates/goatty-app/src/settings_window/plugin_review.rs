@@ -845,7 +845,17 @@ fn code_diff(ui: Ui, mono: &SharedString, plan: &Plan, key: &str, code: &CodeCha
     for (i, hunk) in code.hunks.iter().enumerate() {
         if i > 0 {
             let from = hunk.iter().find(|l| l.kind != Some(Kind::Removed)).map_or(0, |l| l.line);
-            body = body.child(div().px(px(10.)).py(px(2.)).text_color(ui.faint).child(SharedString::from(format!("⋯ line {from}"))));
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(2.))
+                    .text_color(ui.faint)
+                    .child(Icon::Ellipsis.show(|s| s.size(px(14.)).text_color(ui.faint)))
+                    .child(SharedString::from(format!("line {from}"))),
+            );
         }
         for l in hunk {
             let (sign, bg, fg) = match l.kind {
