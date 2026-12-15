@@ -58,7 +58,7 @@ use super::tab_bar::{Axis, Colors, TabView, activity_look, group_mark, is_waitin
 use super::tab_detail::Detail;
 use crate::actions::{NewTab, OpenSettings, ToggleTabSidebar};
 use crate::settings::AppSettings;
-use crate::ui::controls::tooltip;
+use crate::ui::controls::{reveal_on_group_hover, tooltip};
 use crate::ui::icons::Icon;
 use crate::ui::style::{radius, text};
 
@@ -80,6 +80,8 @@ const GROUP_INDENT: f32 = 10.0;
 const GROUP_LINE_X: f32 = 1.0;
 /// The gap between the sidebar's rows.
 const ROW_GAP: f32 = 2.0;
+/// The gap between the icon, text and buttons of a tab's row.
+const TAB_GAP: f32 = 10.0;
 /// The gap between the rail's tiles.
 const RAIL_GAP: f32 = 4.0;
 /// How far a host group's tinted box in the rail reaches past its tiles.
@@ -333,12 +335,8 @@ impl Workspace {
                 let chip = Self::ghost_peer_pill_element(idx, &g.peer.label, g.peer.tabs, g.offline, false, c, settings);
                 let dismiss = div()
                     .id(("sidebar-ghost-dismiss", idx))
-                    .flex_none()
-                    .size(px(22.))
-                    // No room taken until the row is hovered (as a group's
-                    // header buttons), so the detail isn't cut short.
-                    .hidden()
-                    .group_hover(hover_group.clone(), |s| s.flex())
+                    .h(px(22.))
+                    .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(radius::of(radius::SMALL)))
@@ -350,6 +348,9 @@ impl Workspace {
                         cx.stop_propagation();
                         this.dismiss_ghost_peer(&dismiss_key, cx);
                     }));
+                // No room taken until the row is hovered (as a group's
+                // header buttons), so the detail isn't cut short.
+                let dismiss = reveal_on_group_hover(dismiss, hover_group.clone(), Some(px(22.)), px(8.));
                 div()
                     .id(("sidebar-ghost-peer", idx))
                     .group(hover_group)
@@ -427,7 +428,7 @@ impl Workspace {
         let second = doing.unwrap_or_else(|| detail_line(&t.detail, c));
         let marker = self.tab_marker(&t, 13.0, c);
         let waiting = !t.active && is_waiting(&t);
-        let close = self.close_button(&t, 22.0, false, c, cx);
+        let close = self.close_button(&t, 22.0, Some(TAB_GAP), c, cx);
         let panes = (t.panes > 1).then(|| pane_count(t.panes, c));
         // Always two lines, so every row looks the same.
         let text = div()
@@ -443,7 +444,7 @@ impl Workspace {
             .py(px(5.))
             .pl(px(10.))
             .pr(px(6.))
-            .gap(px(10.))
+            .gap(px(TAB_GAP))
             .rounded(px(radius::of(radius::CONTROL)))
             // Raised in the terminal's color.
             // (A shadow would show through it when see-through.)
@@ -522,17 +523,14 @@ impl Workspace {
             // The buttons take no room until the row is hovered, so the
             // detail keeps the whole width; on hover it gives way to both.
             .when(can_new || can_detach, |d| {
-                d.child(
-                    div()
-                        .id(gpui::ElementId::NamedInteger("tab-group-actions".into(), id))
-                        .flex_none()
-                        .hidden()
-                        .group_hover(hover_group.clone(), |s| s.flex())
-                        .items_center()
-                        .gap(px(1.))
-                        .when(can_new, |d| d.child(plus))
-                        .when(can_detach, |d| d.child(detach)),
-                )
+                let actions = div()
+                    .id(gpui::ElementId::NamedInteger("tab-group-actions".into(), id))
+                    .flex()
+                    .items_center()
+                    .gap(px(1.))
+                    .when(can_new, |d| d.child(plus))
+                    .when(can_detach, |d| d.child(detach));
+                d.child(reveal_on_group_hover(actions, hover_group.clone(), None, px(8.)))
             })
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.modifiers().shift {
