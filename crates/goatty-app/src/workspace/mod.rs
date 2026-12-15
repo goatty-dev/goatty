@@ -57,6 +57,7 @@
 //! active, the settings window and "reload shells" act on its active tab's
 //! host (`settings_window::set_host_link`).
 
+mod across;
 mod arrange;
 mod backdrop;
 mod chrome;
@@ -492,6 +493,15 @@ pub struct Workspace {
     /// Hosts with a `new_workspace` creation in flight (by connection key), so
     /// overlapping requests from action, menu, or switcher don't race.
     creating_workspace: std::collections::HashSet<usize>,
+    /// Every host's workspaces as last heard, also of hosts this window
+    /// shows nothing of right now (`across::HostList`).
+    host_lists: Vec<across::HostList>,
+    /// Hosts whose workspace is being joined in the background to follow
+    /// the window's workspace (by connection key, `across::align_host`).
+    joining: std::collections::HashSet<usize>,
+    /// The next joined workspace doesn't become the window's workspace (a
+    /// tab moved in from another window brought its own).
+    keep_name_once: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -519,7 +529,7 @@ impl PrestartedWindow {
                 }
                 let reopen_key = reopen::new_key();
                 let (events_tx, events_rx) = flume::unbounded();
-                let join = saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) };
+                let join = saved::Join::new(reopen_key, Arc::new(sync::WindowSink(events_tx)));
                 let pre = Preconnect::start(plan.endpoint.clone(), plan.mode, Some(join.clone()));
                 Some(Self { reopen_key, join, events_rx, preconnects: vec![Some(pre)] })
             }
@@ -529,7 +539,7 @@ impl PrestartedWindow {
                 }
                 let reopen_key = record.key;
                 let (events_tx, events_rx) = flume::unbounded();
-                let join = saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) };
+                let join = saved::Join::new(reopen_key, Arc::new(sync::WindowSink(events_tx)));
                 let single_host = record.hosts.len() == 1;
                 let preconnects = record
                     .hosts
@@ -615,7 +625,7 @@ impl Workspace {
             None => {
                 let (events_tx, events_rx) = flume::unbounded::<(usize, goatty_client::WorkspaceEvent)>();
                 let key = reopen::new_key();
-                (key, saved::Join { view: key, sink: Arc::new(sync::WindowSink(events_tx)) }, events_rx, Vec::new())
+                (key, saved::Join::new(key, Arc::new(sync::WindowSink(events_tx))), events_rx, Vec::new())
             }
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -681,6 +691,9 @@ impl Workspace {
             early_events: Vec::new(),
             move_closes: Vec::new(),
             creating_workspace: std::collections::HashSet::new(),
+            host_lists: Vec::new(),
+            joining: std::collections::HashSet::new(),
+            keep_name_once: false,
             _subscriptions: vec![appearance, button_layout, settings, window_effects, activation, bounds],
         };
         reopen::window_opened(cx, this.window_id);
@@ -2254,41 +2267,36 @@ impl Workspace {
             self.home = self.tabs.get(self.active).or_else(|| self.tabs.first()).and_then(|t| t.host.clone());
         }
         // A host whose workspace lost its last tab here: the workspace ends
-        // (unless it's the host's only one) and the window shows the host's
-        // most recently active other workspace, else it's done with the host.
+        // (unless it's the host's only one) and the window shows nothing
+        // more there; its other workspaces stay parked for switching back.
+        // When that leaves the window without tabs, its most recently
+        // active other workspace takes over (across hosts), else it's done.
         // (One still attaching its tabs isn't empty.)
         let emptied: Vec<usize> = (0..self.shown.len())
             .filter(|&i| self.shown[i].attaching.is_empty() && !self.tabs.iter().any(|t| sync::on_conn(t, &self.shown[i].conn)))
             .collect();
-        let mut next = Vec::new();
+        let mut left = Vec::new();
+        let mut ended = None;
         for &i in emptied.iter().rev() {
             self.save_shown_now(i, cx);
             let sh = self.shown.remove(i);
-            let other = sh.list.iter().filter(|w| w.id != sh.id).max_by_key(|w| w.active).map(|w| w.id);
-            match other {
-                Some(id) => {
-                    // Its parked tabs stay for the next one to take back.
-                    next.push((sh.conn.clone(), id));
-                }
+            let list: Vec<goatty_proto::WorkspaceInfo> = sh.list.iter().filter(|w| w.id != sh.id).cloned().collect();
+            self.note_list(&sh.conn, sh.seq, &list);
+            ended = Some(sh.name());
+            sh.conn.leave_workspace(self.join.view);
+            left.push(sh.conn);
+        }
+        if self.tabs.is_empty()
+            && let Some(name) = ended
+        {
+            match self.next_group(Some(&name)) {
+                Some(next) => self.switch_group(&next, window, cx),
                 None => {
-                    sh.conn.leave_workspace(self.join.view);
-                    self.release_parked_of(&sh.conn, cx);
+                    for conn in &left {
+                        self.release_parked_of(conn, cx);
+                    }
                 }
             }
-        }
-        for (conn, id) in next {
-            let plan = ConnectPlan {
-                endpoint: conn.endpoint().clone(),
-                mode: AttachMode::Join(Some(id)),
-                initial_links: Vec::new(),
-                plain: false,
-                conn: Some(conn),
-                join: None,
-                active_tab: None,
-                run: None,
-            };
-            let at = (self.active + 1).min(self.tabs.len());
-            self.open_connect_tab_at(plan, at, window, cx);
         }
         if self.tabs.is_empty() {
             log::info!("last session ended");
@@ -2415,7 +2423,7 @@ impl Workspace {
         let kill = self.kill_sessions(sessions, cx);
         // Closing the window's last tab may quit the app: the kills' replies
         // come first, so goattyd heard everything.
-        let last = last && !self.shown.iter().any(|s| s.list.iter().any(|w| w.id != s.id));
+        let last = last && self.next_group(self.current_name().as_deref()).is_none();
         if !last {
             kill.detach();
             self.remove_target(target, window, cx);
@@ -3297,18 +3305,17 @@ impl Workspace {
     }
 
     fn on_rename_workspace(&mut self, _: &RenameWorkspace, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let id = self.active_shown().map(|i| self.shown[i].id);
-        self.open_switcher(id, window, cx);
+        let key = self.current_name().map(|n| across::group_key(&n));
+        self.open_switcher(key, window, cx);
     }
 
     fn on_close_workspace(&mut self, _: &CloseWorkspace, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(i) = self.active_shown() else {
+        let Some(name) = self.current_name() else {
             let toast = Toast::info("No workspace here").body("This tab isn't kept by a goattyd (or is still connecting).");
             toast::show_in(window, cx, toast.key("workspace.close"));
             return;
         };
-        let (conn, id) = (self.shown[i].conn.clone(), self.shown[i].id);
-        self.close_workspace(&conn, id, window, cx);
+        self.close_workspace(&name, window, cx);
     }
 
     /// Ctrl+Shift+B: fold or unfold the vertical sidebar. With horizontal

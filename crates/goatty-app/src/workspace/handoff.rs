@@ -39,7 +39,7 @@ use gpui::{App, Bounds, Context, MouseUpEvent, Pixels, Point, Size, Window, Wind
 use super::gestures::{TabSpan, drop_slot};
 use super::groups::HostKey;
 use super::layout::{Node, PaneId};
-use super::saved::{Joined, Layout};
+use super::saved::{self, Joined, Layout};
 use super::tab_bar::Axis;
 use super::{FloatingSlot, Tab, Workspace, sync};
 use crate::session::{Session, Spawner};
@@ -367,10 +367,17 @@ impl Workspace {
         let task = cx.background_executor().spawn({
             let (conn, join_as) = (conn.clone(), self.join.clone());
             async move {
+                let name = join_as.name();
                 let (view, sink) = (join_as.view, join_as.sink);
-                let made = match join {
+                // The window's workspace spans hosts: it takes the tab in on
+                // this one too, when it's there already.
+                let existing = match (join, &name) {
+                    (None, Some(name)) => conn.list_workspaces().ok().and_then(|l| saved::named(&l, name).map(|w| w.id)),
+                    _ => None,
+                };
+                let made = match join.or(existing) {
                     Some(id) => conn.join_workspace(view, Some(id), sink.clone()).map(|p| (p, false)),
-                    None => match conn.create_workspace_if_unchanged(view, conn.view_gen(view), None, sink.clone()) {
+                    None => match conn.create_workspace_if_unchanged(view, conn.view_gen(view), name, sink.clone()) {
                         (_, Ok(Some(pair))) => Ok((pair, true)),
                         (_, Ok(None)) => Err(anyhow::anyhow!("the window joined a workspace there meanwhile")),
                         (_, Err(e)) => Err(e),
@@ -452,6 +459,10 @@ impl Workspace {
             extra: Vec::new(),
             restored_empty: false,
         };
+        // The tab's own workspace (its old window's, which it was the last
+        // tab of there) stays as it's called: this window's workspace
+        // doesn't change for it.
+        self.keep_name_once = self.join.name().is_some();
         self.show_joined(pos, Box::new(j), Spawner::Daemon(conn.clone()), first, true, window, cx);
     }
 }

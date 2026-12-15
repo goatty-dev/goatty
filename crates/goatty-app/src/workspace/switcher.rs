@@ -1,9 +1,12 @@
 //! The workspace switcher (#215): the chip at the start of the tab bar (at
-//! the top of the sidebar with vertical tabs) that names the workspace the
-//! active tab's host shows, and the popover it opens. Both only exist once
-//! that host has two or more workspaces.
+//! the top of the sidebar with vertical tabs) that names the window's
+//! workspace, and the popover it opens. Both only exist once there are two
+//! or more workspaces.
 //!
-//! The popover lists the host's workspaces with their tab counts, a mark
+//! A workspace spans hosts (`across`): each row is a name, with its
+//! workspace on every host this window has tabs on.
+//!
+//! The popover lists the workspaces with their tab counts, a mark
 //! for what happened in the ones this window keeps in the background
 //! (bell, a command finished or failed, new output: the tabs' marks rolled
 //! up), and whether another window shows one. Arrows and Enter switch, F2
@@ -28,9 +31,12 @@ use crate::ui::text_input::{TextInput, TextInputEvent};
 /// One workspace in the list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    /// Its name's key (`across::group_key`).
     pub id: WorkspaceId,
     pub name: String,
     pub tabs: u32,
+    /// The hosts it has tabs on, when the window spans several.
+    pub hosts: Option<String>,
     /// The one this window shows.
     pub current: bool,
     /// Another window shows it.
@@ -48,10 +54,9 @@ pub enum SwitcherEvent {
     Dismiss,
 }
 
-/// The open switcher, for the host it was opened for.
+/// The open switcher.
 pub(super) struct OpenSwitcher {
     pub view: Entity<Switcher>,
-    pub conn: std::sync::Arc<goatty_client::Connection>,
     /// A second click this soon after the chip opened it renames (a
     /// double-click on the chip lands on the backdrop).
     opened: std::time::Instant,
@@ -61,7 +66,7 @@ pub(super) struct OpenSwitcher {
 pub struct Switcher {
     focus: FocusHandle,
     rows: Vec<Row>,
-    host: SharedString,
+    title: SharedString,
     /// The selected row; `rows.len()` is "New workspace".
     selected: usize,
     renaming: Option<(WorkspaceId, Entity<TextInput>, [Subscription; 2])>,
@@ -82,9 +87,9 @@ impl Focusable for Switcher {
 
 impl Switcher {
     /// `rename`: start with that workspace's name being edited (a new one).
-    pub fn new(rows: Vec<Row>, host: SharedString, rename: Option<WorkspaceId>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(rows: Vec<Row>, title: SharedString, rename: Option<WorkspaceId>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let selected = rows.iter().position(|r| r.current).unwrap_or(0);
-        let mut this = Self { focus: cx.focus_handle(), rows, host, selected, renaming: None, scroll: gpui::ScrollHandle::new() };
+        let mut this = Self { focus: cx.focus_handle(), rows, title, selected, renaming: None, scroll: gpui::ScrollHandle::new() };
         match rename {
             Some(id) => this.start_rename(id, window, cx),
             None => {
@@ -101,7 +106,7 @@ impl Switcher {
         }
     }
 
-    /// The host's workspaces changed while it's open.
+    /// The workspaces changed while it's open.
     pub fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<'_, Self>) {
         let before = self.selected;
         let selected = self.rows.get(self.selected).map(|r| r.id);
@@ -231,6 +236,17 @@ impl Switcher {
             .child(div().w(px(14.)).flex_none().when(r.current, |d| d.child(Icon::Check.svg().size(px(13.)).text_color(ui.accent_text))))
             .child(name)
             .children(mark)
+            .children(r.hosts.clone().map(|h| {
+                div()
+                    .flex_none()
+                    .max_w(px(110.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(text::CAPTION))
+                    .text_color(ui.faint)
+                    .child(h)
+            }))
             .when(r.elsewhere, |d| {
                 d.child(
                     div()
@@ -308,7 +324,7 @@ impl Render for Switcher {
                     .pb(px(4.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(ui.muted)
-                    .child(format!("Workspaces on {}", self.host)),
+                    .child(self.title.clone()),
             )
             .child(div().id("ws-rows").flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.scroll).children(rows))
             .child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(ui.divider))
@@ -326,48 +342,75 @@ impl Render for Switcher {
 }
 
 impl Workspace {
-    /// The rows for host `conn`'s workspaces.
-    fn switcher_rows(&self, conn: &std::sync::Arc<goatty_client::Connection>) -> Option<(Vec<Row>, SharedString)> {
-        let i = self.shown_index(conn)?;
-        let sh = &self.shown[i];
-        let rows = sh
-            .list
-            .iter()
-            .map(|w| {
-                let current = w.id == sh.id;
+    /// The rows for the window's workspaces, and the switcher's title.
+    fn switcher_rows(&self) -> (Vec<Row>, SharedString) {
+        let current = self.current_name();
+        let conns = self.known_conns();
+        let label = |c: &std::sync::Arc<goatty_client::Connection>| super::groups::host_label(&crate::session::Spawner::Daemon(c.clone()));
+        let rows = self
+            .named_workspaces()
+            .into_iter()
+            .map(|g| {
+                let is_current = current.as_deref() == Some(g.name.as_str());
+                let shown_here = |c: &std::sync::Arc<goatty_client::Connection>, id: WorkspaceId| {
+                    self.shown_index(c).is_some_and(|i| self.shown[i].id == id)
+                };
+                let tabs =
+                    g.members
+                        .iter()
+                        .map(|(c, w)| {
+                            if shown_here(c, w.id) {
+                                self.tabs.iter().filter(|t| super::sync::on_conn(t, c)).count() as u32
+                            } else {
+                                w.tabs
+                            }
+                        })
+                        .sum();
+                let hosts = (conns.len() > 1).then(|| {
+                    let names: Vec<String> =
+                        g.members.iter().filter(|(c, w)| w.tabs > 0 || shown_here(c, w.id)).map(|(c, _)| label(c)).collect();
+                    names.join(", ")
+                });
                 Row {
-                    id: w.id,
-                    name: w.name.clone(),
-                    tabs: if current { self.tabs.iter().filter(|t| super::sync::on_conn(t, &sh.conn)).count() as u32 } else { w.tabs },
-                    current,
-                    elsewhere: w.views > u32::from(current),
-                    mark: if current { None } else { self.parked_activity(&sh.conn, w.id) },
+                    id: g.key(),
+                    name: g.name.clone(),
+                    tabs,
+                    hosts: hosts.filter(|h| !h.is_empty()),
+                    current: is_current,
+                    elsewhere: g.members.iter().any(|(c, w)| w.views > u32::from(shown_here(c, w.id))),
+                    mark: if is_current { None } else { g.members.iter().filter_map(|(c, w)| self.parked_activity(c, w.id)).max() },
                 }
             })
             .collect();
-        let host = super::groups::host_label(&crate::session::Spawner::Daemon(conn.clone()));
-        Some((rows, host.into()))
+        let title = match conns.as_slice() {
+            [one] => format!("Workspaces on {}", label(one)),
+            _ => "Workspaces".to_string(),
+        };
+        (rows, title.into())
     }
 
-    /// Whether the chip shows: the active tab's host has more than one
-    /// workspace.
+    /// The workspace named by switcher row `key`.
+    fn group_name(&self, key: WorkspaceId) -> Option<String> {
+        self.named_workspaces().into_iter().find(|g| g.key() == key).map(|g| g.name)
+    }
+
+    /// Whether the chip shows: there's more than one workspace.
     pub(super) fn shows_workspaces(&self) -> bool {
-        self.active_shown().is_some_and(|i| self.shown[i].list.len() > 1)
+        self.active_shown().is_some() && self.named_workspaces().len() > 1
     }
 
     /// Open the switcher (`rename`: with that workspace's name being edited).
     pub(super) fn open_switcher(&mut self, rename: Option<WorkspaceId>, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let conn = self.active_shown().map(|i| self.shown[i].conn.clone());
-        let Some((rows, host)) = conn.as_ref().and_then(|c| self.switcher_rows(c)) else {
+        if self.known_conns().is_empty() {
             let toast = crate::toast::Toast::info("No workspaces here").body("This tab isn't kept by a goattyd (or is still connecting).");
             crate::toast::show_in(window, cx, toast.key("workspace.switch"));
             return;
-        };
+        }
+        let (rows, title) = self.switcher_rows();
         self.close_palette(window, cx);
-        let Some(conn) = conn else { return };
-        let view = cx.new(|cx| Switcher::new(rows, host, rename, window, cx));
+        let view = cx.new(|cx| Switcher::new(rows, title, rename, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, ev: &SwitcherEvent, window, cx| this.on_switcher_event(ev, window, cx));
-        self.switcher = Some(OpenSwitcher { view, conn, opened: std::time::Instant::now(), _subscription: sub });
+        self.switcher = Some(OpenSwitcher { view, opened: std::time::Instant::now(), _subscription: sub });
         cx.notify();
     }
 
@@ -378,55 +421,86 @@ impl Workspace {
         }
     }
 
-    /// The host's workspaces changed: an open switcher follows.
+    /// The workspaces changed: an open switcher follows.
     pub(super) fn refresh_switcher(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(open) = &self.switcher else { return };
-        match self.switcher_rows(&open.conn) {
-            Some((rows, _)) => open.view.clone().update(cx, |s, cx| s.set_rows(rows, cx)),
-            None => self.switcher = None,
+        if self.switcher.is_none() {
+            return;
+        }
+        if self.known_conns().is_empty() {
+            self.switcher = None;
+            return;
+        }
+        let (rows, _) = self.switcher_rows();
+        if let Some(open) = &self.switcher {
+            open.view.clone().update(cx, |s, cx| s.set_rows(rows, cx));
         }
     }
 
     fn on_switcher_event(&mut self, ev: &SwitcherEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(conn) = self.switcher.as_ref().map(|s| s.conn.clone()) else { return };
+        let named = |this: &Self, key: WorkspaceId| this.group_name(key);
         match ev {
-            SwitcherEvent::Switch(id) => {
-                let id = *id;
+            SwitcherEvent::Switch(key) => {
                 self.close_switcher(window, cx);
-                self.switch_workspace(&conn, id, window, cx);
+                if let Some(name) = named(self, *key) {
+                    self.switch_group(&name, window, cx);
+                }
             }
             SwitcherEvent::New => {
                 self.close_switcher(window, cx);
                 self.new_workspace(window, cx);
             }
-            SwitcherEvent::Rename(id, name) => self.rename_workspace(&conn, *id, name.clone(), cx),
-            SwitcherEvent::Close(id) => {
-                let id = *id;
-                self.close_workspace(&conn, id, window, cx);
+            SwitcherEvent::Rename(key, new) => {
+                if let Some(name) = named(self, *key) {
+                    self.rename_group(&name, new.clone(), window, cx);
+                }
             }
-            SwitcherEvent::Menu(id, at) => self.open_workspace_menu(conn, *id, *at, window, cx),
+            SwitcherEvent::Close(key) => {
+                if let Some(name) = named(self, *key) {
+                    self.close_workspace(&name, window, cx);
+                }
+            }
+            SwitcherEvent::Menu(key, at) => {
+                if let Some(name) = named(self, *key) {
+                    self.open_workspace_menu(name, *at, window, cx);
+                }
+            }
             SwitcherEvent::Dismiss => self.close_switcher(window, cx),
         }
     }
 
-    /// Open workspace `id` on `conn` in a new window (another window showing it).
-    pub(super) fn open_workspace_in_new_window(
-        &mut self,
-        conn: &std::sync::Arc<goatty_client::Connection>,
-        id: WorkspaceId,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let plan = crate::connect::ConnectPlan {
-            endpoint: conn.endpoint().clone(),
-            mode: crate::session::AttachMode::Join(Some(id)),
-            initial_links: Vec::new(),
-            plain: false,
-            conn: Some(conn.clone()),
-            join: None,
-            active_tab: None,
-            run: None,
+    /// Open workspace `name` in a new window (another window showing it),
+    /// with its tabs on every host.
+    pub(super) fn open_workspace_in_new_window(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        use super::reopen::{HostRecord, SavedHost, WindowRecord};
+        let Some(g) = self.named_workspaces().into_iter().find(|g| g.name == name) else { return };
+        let active = self.active_tab().and_then(|t| t.host.as_ref()).and_then(crate::session::Spawner::connection).cloned();
+        let mut members: Vec<_> = g.members.iter().filter(|(_, w)| w.tabs > 0).collect();
+        if members.is_empty() {
+            members = g.members.iter().take(1).collect();
+        }
+        let hosts: Vec<HostRecord> = members
+            .iter()
+            .filter_map(|(c, w)| Some(HostRecord { host: SavedHost::of(c.endpoint())?, workspace: w.id, active_tab: None }))
+            .collect();
+        let initial = if hosts.len() == members.len() && !hosts.is_empty() {
+            let at = members.iter().position(|(c, _)| active.as_ref().is_some_and(|a| std::sync::Arc::ptr_eq(a, c))).unwrap_or(0);
+            let record = WindowRecord { pid: std::process::id(), key: super::reopen::new_key(), hosts, active: at, window: None };
+            crate::app::Initial::Reopen(record, Vec::new())
+        } else {
+            // A host a window record can't name: the workspace there alone.
+            let Some((conn, w)) = members.first() else { return };
+            crate::app::Initial::Connect(crate::connect::ConnectPlan {
+                endpoint: conn.endpoint().clone(),
+                mode: crate::session::AttachMode::Join(Some(w.id)),
+                initial_links: Vec::new(),
+                plain: false,
+                conn: Some(conn.clone()),
+                join: None,
+                active_tab: None,
+                run: None,
+            })
         };
-        cx.defer(move |cx| crate::app::open_terminal_window(cx, crate::app::Initial::Connect(plan), Vec::new()));
+        cx.defer(move |cx| crate::app::open_terminal_window(cx, initial, Vec::new()));
     }
 
     /// The chip that names the active host's workspace and opens the
@@ -435,12 +509,15 @@ impl Workspace {
         if !self.shows_workspaces() {
             return None;
         }
-        let i = self.active_shown()?;
-        let sh = &self.shown[i];
         let c = Colors::get(cx);
-        let name = sh.name();
+        let name = self.current_name()?;
         // Something happened in a workspace this window keeps in the background.
-        let mark = sh.list.iter().filter(|w| w.id != sh.id).filter_map(|w| self.parked_activity(&sh.conn, w.id)).max();
+        let mark = self
+            .named_workspaces()
+            .iter()
+            .filter(|g| g.name != name)
+            .flat_map(|g| g.members.iter().filter_map(|(conn, w)| self.parked_activity(conn, w.id)))
+            .max();
         let open = self.switcher.is_some();
         let chip = div()
             .id("workspace-chip")
@@ -465,8 +542,8 @@ impl Workspace {
             .child(Icon::ChevronsUpDown.svg().size(px(12.)).text_color(c.ui.muted))
             .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.click_count() == 2 {
-                    let id = this.active_shown().map(|i| this.shown[i].id);
-                    this.open_switcher(id, window, cx);
+                    let key = this.current_name().map(|n| super::across::group_key(&n));
+                    this.open_switcher(key, window, cx);
                 } else if this.switcher.is_some() {
                     this.close_switcher(window, cx);
                 } else {
@@ -477,9 +554,8 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    if let Some(i) = this.active_shown() {
-                        let (conn, id) = (this.shown[i].conn.clone(), this.shown[i].id);
-                        this.open_workspace_menu(conn, id, ev.position, window, cx);
+                    if let Some(name) = this.current_name() {
+                        this.open_workspace_menu(name, ev.position, window, cx);
                     }
                 }),
             );
@@ -500,7 +576,7 @@ impl Workspace {
         if !self.shows_workspaces() {
             return 0.0;
         }
-        let name = self.active_shown().map(|i| self.shown[i].name()).unwrap_or_default();
+        let name = self.current_name().unwrap_or_default();
         // Icon, gaps, padding and the chevron around the (cut) name.
         (name.chars().count().min(24) as f32 * 7.5).min(160.0) + 64.0
     }
@@ -515,9 +591,8 @@ impl Workspace {
                 ev.click_count >= 2 && this.switcher.as_ref().is_some_and(|s| s.opened.elapsed() < std::time::Duration::from_millis(600));
             match this.switcher.as_ref() {
                 Some(s) if double => {
-                    let id = this.shown_index(&s.conn).map(|i| this.shown[i].id);
-                    if let Some(id) = id {
-                        s.view.clone().update(cx, |v, cx| v.start_rename(id, window, cx));
+                    if let Some(key) = this.current_name().map(|n| super::across::group_key(&n)) {
+                        s.view.clone().update(cx, |v, cx| v.start_rename(key, window, cx));
                     }
                 }
                 _ => this.close_switcher(window, cx),

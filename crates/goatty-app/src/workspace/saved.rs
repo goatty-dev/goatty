@@ -458,11 +458,33 @@ impl SavedWindow {
     }
 }
 
-/// How a window joins workspaces: its view id and where it hears about them.
+/// How a window joins workspaces: its view id, where it hears about them,
+/// and the name of the workspace it shows (shared with connecting tabs).
 #[derive(Clone)]
 pub struct Join {
     pub view: ViewId,
     pub sink: Arc<dyn WorkspaceSink>,
+    /// The window's workspace: a workspace is a name that spans hosts, so a
+    /// host this window connects to without a workspace asked for shows (or
+    /// makes) the one with this name. `None` until the window shows one.
+    pub name: Arc<parking_lot::Mutex<Option<String>>>,
+}
+
+impl Join {
+    pub fn new(view: ViewId, sink: Arc<dyn WorkspaceSink>) -> Self {
+        Self { view, sink, name: Arc::default() }
+    }
+
+    /// The name of the workspace the window shows.
+    pub fn name(&self) -> Option<String> {
+        self.name.lock().clone()
+    }
+}
+
+/// The workspace on a host that belongs to the window's workspace `name`:
+/// the most recently active one with that name.
+pub fn named<'a>(list: &'a [WorkspaceInfo], name: &str) -> Option<&'a WorkspaceInfo> {
+    list.iter().filter(|w| w.name == name).max_by_key(|w| w.active)
 }
 
 /// A workspace a window just joined, with its sessions attached.
@@ -566,7 +588,20 @@ pub fn startup(
         AttachMode::Id(session) => conn.list_workspaces()?.iter().find(|w| w.sessions.contains(&session)).map(|w| w.id),
         AttachMode::New | AttachMode::AllDetached => None,
     };
-    let (info, wl) = conn.join_workspace(join.view, target, join.sink.clone())?;
+    // Nothing asked for: the window's workspace spans hosts, so this host
+    // shows its workspace with the window's name, made when it has none.
+    let by_name = match (target, join.name()) {
+        (None, Some(name)) => Some(match named(&conn.list_workspaces()?, &name) {
+            Some(w) => Ok(w.id),
+            None => Err(name),
+        }),
+        _ => None,
+    };
+    let (info, wl) = match by_name {
+        Some(Ok(id)) => conn.join_workspace(join.view, Some(id), join.sink.clone())?,
+        Some(Err(name)) => conn.create_workspace(join.view, Some(name), join.sink.clone())?,
+        None => conn.join_workspace(join.view, target, join.sink.clone())?,
+    };
     match joined(conn, size, mode, info, wl, made, &mut held) {
         Ok(j) => {
             held.take();

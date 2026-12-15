@@ -1,35 +1,40 @@
 # Workspaces
 
-A workspace is a named set of tabs (each with its split tree) that a goattyd keeps, shared by every client window that shows it (#215). It's goatty's version of a tmux session. tmux's "window" is a goatty **tab**, and goatty uses "workspace" so the name doesn't clash with OS windows or with tmux's windows.
+A workspace is a named set of tabs (each with its split tree), shared by every client window that shows it (#215). It's goatty's version of a tmux session, except that it spans hosts: one workspace holds the window's tabs on every host it has tabs on. tmux's "window" is a goatty **tab**, and goatty uses "workspace" so the name doesn't clash with OS windows or with tmux's windows.
 
 ```
-goattyd
- └─ workspace   (named, lives on the daemon, joinable by any client)
-     └─ tab
-         └─ pane (split tree)
+workspace "api"            (a name: the window shows it on every host)
+ ├─ goattyd (this computer) └─ workspace "api"  (lives on that daemon, joinable by any client)
+ │                              └─ tab
+ │                                  └─ pane (split tree)
+ └─ goattyd (devbox)        └─ workspace "api"
+                                └─ tab …
 ```
 
-Not to be confused with `crates/goatty-app/src/workspace/`, the GUI window's root view (`Workspace`). That module shows workspaces: `sync.rs` is the window's side of them, and `switcher.rs` is their UI.
+Each goattyd keeps its own workspaces; the ones with the same name on the hosts a window knows are one workspace to the user. If you only ever open tabs on one host, that's exactly one daemon workspace, as before.
+
+Not to be confused with `crates/goatty-app/src/workspace/`, the GUI window's root view (`Workspace`). That module shows workspaces: `sync.rs` is the window's side of one host's workspace, `across.rs` makes them one workspace across hosts, and `switcher.rs` is their UI.
 
 ## The model
 
 - Every goattyd has at least one workspace. A fresh daemon makes one named **Main** the first time a client asks. People who never make a second workspace never see any workspace UI.
 - Extra workspaces are only made on purpose ("New workspace"). Nothing else makes one: not `--new`, not a second window, not a reconnect.
-- A workspace ends with its last tab. If the window has other workspaces on that host, it shows the most recently active one instead. If it was the host's only workspace, closing its last tab works as before (the window closes with its last tab). A workspace whose tabs are all detached keeps existing, and so does one no window shows while it still has running sessions. One whose sessions all ended while no window showed it is dropped.
+- A workspace ends with its last tab. Closing a host's last tab in a window just takes that host out of the window's workspace (its daemon workspace ends unless it's the host's only one). When that leaves the window without tabs, it shows its most recently active other workspace instead; with none, the window closes with its last tab. A workspace whose tabs are all detached keeps existing, and so does one no window shows while it still has running sessions. One whose sessions all ended while no window showed it is dropped.
 - **Shared** between every window that shows a workspace: its tabs (order, names, which session is where), each tab's split tree, and its detached tabs.
-- **Each window's own**, never shared: the active tab, the focused pane, zoom, scroll position, the window's size, which workspace it shows on each host, and activity marks.
-- A window can hold tabs from several hosts. It shows **one workspace per host**. The switcher lists the workspaces of the active tab's host, and switching swaps only that host's tabs.
-- **Which workspace a window joins:** the one it last showed on that host (from `windows.json`) if it still exists, else the host's most recently active one. A first-time client lands in Main. Connecting never asks which one.
+- **Each window's own**, never shared: the active tab, the focused pane, zoom, scroll position, the window's size, which workspace it shows, and activity marks.
+- **A workspace spans hosts** (`across.rs`). A window shows one workspace, by name, on every host it has tabs on. Switching swaps the tabs of every host: a host that has a workspace with that name (with tabs) shows it, and a host without one goes **dormant**. Its tabs are parked like a background workspace's, and the window shows nothing there until it switches to a workspace the host has, or a tab is opened there.
+- **Which workspace a host joins:** a tab opened on a host (a new host, or a dormant one) lands in the window's workspace there: the host's workspace with that name, made (empty, with the new tab) when it has none. Otherwise a reopened window joins the one it last showed on that host (from `windows.json`) if it still exists, else the host's most recently active one. A first-time client lands in Main. Connecting never asks which one.
+- Two daemon workspaces belong together only by their name, so renaming one renames it on every host the window knows, and a name that another workspace there already uses is refused.
 
 ## Lifecycle and windows
 
 | Action | What happens |
 |---|---|
-| New window (`new_window`, Ctrl+Shift+N) | Another window on the **same workspace** (the active tab's host), at the same tab. It doesn't make a workspace. |
+| New window (`new_window`, Ctrl+Shift+N) | Another window on the **same workspace** (the active tab's host; tabs opened on other hosts there join the workspace of the same name), at the same tab. It doesn't make a workspace. |
 | `--new`, `workspace.on_launch = new` | A window on the most recently active workspace, with a fresh tab added to it. |
-| New workspace | An empty workspace with one fresh shell in the focused pane's directory. This window switches to it, and other windows stay where they are. It's named "Workspace 2", "Workspace 3", …, and the name is editable right away in the switcher. |
-| Open in new window (switcher menu) | That workspace in a new window, so two workspaces are on screen at once. |
-| Close a workspace | An empty or detached one goes without asking. One with running shells asks once: **Move N tabs to *other*** (the default) or **Close them (ends N shells)**. Nothing is killed without that second choice. The host's only workspace can't be closed. Closing never ends sessions on the daemon side: the client moves or ends them first, then `CloseWorkspace` forgets the workspace. |
+| New workspace | An empty workspace on the active tab's host with one fresh shell in the focused pane's directory. This window switches to it (its other hosts go dormant until a tab is opened there), and other windows stay where they are. It's named "Workspace 2", "Workspace 3", … (a name none of the window's hosts uses), and the name is editable right away in the switcher. |
+| Open in new window (switcher menu) | That workspace in a new window, with its tabs on every host, so two workspaces are on screen at once. |
+| Close a workspace | Closes it on every host the window knows. An empty or detached one goes without asking. One with running shells asks once: **Move N tabs to *other*** (the default) or **Close them (ends N shells)**. Nothing is killed without that second choice. *Other* is the window's workspace, or the most recently active other one when closing the window's own. On a host without *other*, moving just renames the workspace to *other* there. The window's only workspace can't be closed. Closing never ends sessions on the daemon side: the client moves or ends them first, then `CloseWorkspace` forgets the workspace. |
 | Detach some of a host's tabs | They become **detached tabs** of the workspace (every window showing it loses them) and their shells keep running. Ctrl+Shift+R, the "Undo" toast and the sessions picker bring them back (`AttachMode::Undetach`). Tabs detached together come back together. |
 | Detach all of a host's tabs (detach host, last tab) | The window stops showing that workspace (`LeaveWorkspace`). The workspace stays on the host as it is, for any window to show. |
 | Close a window | Like detaching all of its hosts: its workspaces stay. |
@@ -39,9 +44,9 @@ Not to be confused with `crates/goatty-app/src/workspace/`, the GUI window's roo
 ## UI
 
 - **One workspace:** no chip. "New workspace" and "Switch workspace…" are in the command palette and in the new-tab menu's "Workspace" submenu. There's no tutorial popup.
-- **Two or more:** a chip at the left of the tab bar (at the top of the sidebar with vertical tabs) names the active tab's host's workspace. With two workspaces the tab bar shows even with one tab. The chip carries a dot when something happened in a workspace this window keeps in the background (the tabs' bell and activity marks rolled up, #122). Clicking it opens the switcher, and double-clicking renames.
-- **The switcher** lists the host's workspaces with their tab counts, the rolled-up activity mark, a window icon when another window shows one, and a "New workspace" row. Arrows and Enter switch, F2 (or a double-click on the current workspace's row or on the chip) renames in place, Delete closes, and right-click opens Switch / Rename / Open in new window / Close.
-- **Keys:** `next_workspace` / `previous_workspace` (Ctrl+Alt+PageDown / PageUp), `switch_workspace` (Ctrl+Alt+W), and `new_workspace`, `rename_workspace`, `close_workspace` (unbound). All of them can be rebound on the Keyboard page ("Workspaces" group). Next/previous pass the key through to the shell when the host has only one workspace.
+- **Two or more:** a chip at the left of the tab bar (at the top of the sidebar with vertical tabs) names the window's workspace. With two workspaces the tab bar shows even with one tab. The chip carries a dot when something happened in a workspace this window keeps in the background (the tabs' bell and activity marks rolled up, #122). Clicking it opens the switcher, and double-clicking renames.
+- **The switcher** lists the window's workspaces (each name once, over all its hosts; workspaces with nothing in them are left out) with their tab counts, the hosts they have tabs on (when the window spans several), the rolled-up activity mark, a window icon when another window shows one, and a "New workspace" row. Arrows and Enter switch, F2 (or a double-click on the current workspace's row or on the chip) renames in place, Delete closes, and right-click opens Switch / Rename / Open in new window / Close.
+- **Keys:** `next_workspace` / `previous_workspace` (Ctrl+Alt+PageDown / PageUp), `switch_workspace` (Ctrl+Alt+W), and `new_workspace`, `rename_workspace`, `close_workspace` (unbound). All of them can be rebound on the Keyboard page ("Workspaces" group). Next/previous pass the key through to the shell when there's only one workspace.
 - **Settings → Tabs & panes → When goatty starts** (`workspace.on_launch`): "Restore every window" (each window joins its last workspaces on every host), "Restore this computer's tabs" (this computer's most recently active workspace), "Start a new session" (a new window on the most recently active workspace, with a fresh tab).
 - **Sessions picker** (`list_sessions`): each workspace on the host (show it), its detached tabs ("Reattach N tabs detached from …"), then a new session, every detached session that no workspace shows, and the sessions one by one.
 - **CLI:** `goattyd workspaces` lists the daemon's workspaces with their tabs, sessions and the windows showing them.
