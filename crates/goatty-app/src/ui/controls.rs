@@ -614,6 +614,34 @@ fn hash_id(id: &ElementId) -> u64 {
     h.finish()
 }
 
+/// Show `el` only while the element marked `.group(group)` is hovered, and
+/// take no room otherwise: no width (`width` on hover, else its own) and a
+/// negative margin that gives back the parent's `gap`, so the room goes to
+/// its neighbours (a title) until the hover.
+///
+/// Never toggle `display` from a hover style (`.hidden().group_hover(…, |s|
+/// s.flex())`) on an element with children. gpui decides the style once in
+/// prepaint, from the hover state mouse moves last stored, and again in
+/// paint, from a fresh hit test. When what's under a still pointer changes
+/// (a workspace switch replacing the tabs) the two disagree: prepaint skips
+/// the children of a `display: none` element, paint then paints them, and
+/// gpui panics ("must call prepaint before paint"). Width, margin and
+/// visibility are safe: `invisible()` only skips painting.
+pub fn reveal_on_group_hover<E: Styled + InteractiveElement>(
+    el: E,
+    group: impl Into<SharedString>,
+    width: Option<Pixels>,
+    gap: Pixels,
+) -> E {
+    el.flex_none().overflow_hidden().invisible().w(px(0.)).ml(-gap).group_hover(group, move |s| {
+        let s = s.visible().ml(px(0.));
+        match width {
+            Some(w) => s.w(w),
+            None => s.w_auto(),
+        }
+    })
+}
+
 /// A tooltip builder for `.tooltip(…)`.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
