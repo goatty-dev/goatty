@@ -543,10 +543,11 @@ pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
                     reply(ServerMsg::Joined { req, info, layout });
                     daemon.announce(Changes { list: true, layout: None });
                 }
-                ClientMsg::CreateWorkspace { req, view, name } => {
+                ClientMsg::CreateWorkspace { req, view, uid, name, name_updated_at } => {
                     live.watching.store(true, Ordering::Relaxed);
-                    let (info, layout) = daemon.with_workspaces(|w, alive| w.create(conn, view, name.as_deref(), alive));
-                    log::info!("connection {conn}: made workspace {:?}", info.name);
+                    let (info, layout) =
+                        daemon.with_workspaces(|w, alive| w.create(conn, view, uid, name.as_deref(), name_updated_at, alive));
+                    log::info!("connection {conn}: workspace {:?} ({})", info.name, info.uid.short());
                     reply(ServerMsg::Joined { req, info, layout });
                     daemon.announce(Changes { list: true, layout: None });
                 }
@@ -565,13 +566,27 @@ pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
                         Err(message) => reply(ServerMsg::Error { req: Some(req), message }),
                     }
                 }
-                ClientMsg::RenameWorkspace { req, id, name } => {
+                ClientMsg::RenameWorkspace { req, id, name, updated_at } => {
                     // Not in the match: `announce` takes the lock again.
-                    let renamed = daemon.workspaces.lock().rename(id, &name);
+                    let renamed = daemon.workspaces.lock().rename(id, &name, updated_at);
                     match renamed {
-                        Ok(()) => {
+                        Ok(changed) => {
                             reply(ServerMsg::Ok { req });
-                            daemon.announce(Changes { list: true, layout: None });
+                            if changed {
+                                daemon.announce(Changes { list: true, layout: None });
+                            }
+                        }
+                        Err(message) => reply(ServerMsg::Error { req: Some(req), message }),
+                    }
+                }
+                ClientMsg::SetWorkspacePeers { req, id, peers } => {
+                    let updated = daemon.workspaces.lock().set_peers(id, peers);
+                    match updated {
+                        Ok(changed) => {
+                            reply(ServerMsg::Ok { req });
+                            if changed {
+                                daemon.announce(Changes { list: true, layout: None });
+                            }
                         }
                         Err(message) => reply(ServerMsg::Error { req: Some(req), message }),
                     }

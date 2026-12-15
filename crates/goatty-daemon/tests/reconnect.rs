@@ -623,9 +623,9 @@ fn windows_share_a_workspace_and_hear_each_others_saves() {
     });
 
     // A second workspace: listed, renamed, the others hear it.
-    let (ops, empty) = b.create_workspace(2, None, hb.clone()).unwrap();
+    let (ops, empty) = b.create_workspace(2, None, None, 0, hb.clone()).unwrap();
     assert_eq!((ops.name.as_str(), empty.revision), ("Workspace 2", 0));
-    b.rename_workspace(ops.id, "ops".into()).unwrap();
+    b.rename_workspace(ops.id, "ops".into(), 0).unwrap();
     eventually("window a hears the new name", || {
         ha.0.lock().iter().any(|e| matches!(e, goatty_client::WorkspaceEvent::List { list, .. } if list.iter().any(|w| w.name == "ops")))
     });
@@ -657,10 +657,10 @@ fn workspaces_end_with_their_sessions_and_closing_keeps_them() {
     let (main, _) = a.join_workspace(1, None, heard.clone()).unwrap();
     let s0 = a.create(SIZE, None, Arc::new(TestSink::default())).unwrap();
     a.save_workspace(1, main.id, 0, 1, vec![s0], "main".into()).unwrap();
-    let (ops, _) = a.create_workspace(1, Some("ops".into()), heard.clone()).unwrap();
+    let (ops, _) = a.create_workspace(1, None, Some("ops".into()), 0, heard.clone()).unwrap();
     let s1 = a.create(SIZE, None, Arc::new(TestSink::default())).unwrap();
     a.save_workspace(1, ops.id, 0, 1, vec![s1], "ops".into()).unwrap();
-    let (logs, _) = a.create_workspace(1, Some("logs".into()), heard.clone()).unwrap();
+    let (logs, _) = a.create_workspace(1, None, Some("logs".into()), 0, heard.clone()).unwrap();
     let s2 = a.create(SIZE, None, Arc::new(TestSink::default())).unwrap();
     a.save_workspace(1, logs.id, 0, 1, vec![s2], "logs".into()).unwrap();
     // The window shows "logs" now; "ops" ends with its shell.
@@ -774,4 +774,65 @@ fn attach_many_restores_multiple_panes_over_proxy() {
         let marker = format!("LIVE-{i}-4");
         eventually(&format!("pane {i} live echo"), || sink.screen().contains(&marker));
     }
+}
+
+/// Protocol v20: workspaces carry a stable cross-host `WorkspaceUid`, converge
+/// names by LWW timestamp, and publish `WorkspacePeer` hints to other clients.
+#[test]
+fn multi_host_workspace_uid_lww_and_peers() {
+    use goatty_proto::{WorkspacePeer, WorkspaceUid};
+
+    let d = start_daemon();
+    let a = Connection::open(proxy_endpoint(&d), "laptop").unwrap();
+    let b = Connection::open(proxy_endpoint(&d), "desktop").unwrap();
+    let (ha, hb) = (Arc::new(Heard::default()), Arc::new(Heard::default()));
+
+    // Default Main always has canonical WorkspaceUid::MAIN.
+    let (main, _) = a.join_workspace(1, None, ha.clone()).unwrap();
+    assert_eq!(main.uid, WorkspaceUid::MAIN);
+
+    // Laptop creates a project workspace with a shared random UID.
+    let api_uid = WorkspaceUid::random();
+    let (api_a, _) = a.create_workspace(1, Some(api_uid), Some("api".into()), 1_000, ha.clone()).unwrap();
+    assert_eq!(api_a.uid, api_uid);
+    assert_eq!(api_a.name, "api");
+    let s1 = a.create(SIZE, None, Arc::new(TestSink::default())).unwrap();
+    a.save_workspace(1, api_a.id, 0, 1, vec![s1], "api-layout".into()).unwrap();
+
+    // Laptop publishes peer host hints (e.g. prod over Tailnet + devbox over SSH).
+    let peers = vec![
+        WorkspacePeer {
+            host_id: "prod-key".into(),
+            label: "prod".into(),
+            tailnet_dns: Some("prod.tail.ts.net".into()),
+            ssh_host: None,
+            tabs: 2,
+        },
+        WorkspacePeer { host_id: String::new(), label: "devbox".into(), tailnet_dns: None, ssh_host: Some("devbox".into()), tabs: 1 },
+    ];
+    a.set_workspace_peers(api_a.id, peers.clone()).unwrap();
+
+    // Desktop joins by the same UID with a stale name: gets the exact same
+    // workspace slice, keeps the newer name, and discovers both peers.
+    let (api_b, layout_b) = b.create_workspace(2, Some(api_uid), Some("stale".into()), 500, hb.clone()).unwrap();
+    assert_eq!(api_b.id, api_a.id);
+    assert_eq!(api_b.name, "api");
+    assert_eq!(layout_b.json, "api-layout");
+    assert_eq!(api_b.peers, peers);
+
+    // Desktop renames with a newer LWW timestamp; laptop hears it.
+    b.rename_workspace(api_b.id, "billing".into(), 2_000).unwrap();
+    eventually("laptop hears billing rename", || {
+        ha.0.lock().iter().any(|e| {
+            matches!(
+                e,
+                goatty_client::WorkspaceEvent::List { list, .. }
+                    if list.iter().any(|w| w.uid == api_uid && w.name == "billing" && w.name_updated_at == 2_000)
+            )
+        })
+    });
+    // An older rename timestamp is ignored.
+    a.rename_workspace(api_a.id, "old-api".into(), 1_500).unwrap();
+    let list = b.list_workspaces().unwrap();
+    assert_eq!(list.iter().find(|w| w.uid == api_uid).unwrap().name, "billing");
 }

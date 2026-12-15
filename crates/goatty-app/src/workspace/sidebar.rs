@@ -224,6 +224,7 @@ impl Workspace {
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
                         .children(tiles)
+                        .children(self.rail_ghost_peers(cx))
                         .child(new_tab)
                         .child(rest.w_full().flex_1().min_h(px(TILE))),
                 )
@@ -305,12 +306,109 @@ impl Workspace {
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
                         .children(rows)
+                        .children(self.sidebar_ghost_peers(c, cx))
                         .child(new_tab)
                         .child(rest.flex_1().min_h(px(24.))),
                 )
                 .child(footer)
                 .into_any_element()
         }
+    }
+
+    /// Click-to-connect rows in the unfolded sidebar for unconnected peer hosts
+    /// in this workspace, matching `sidebar_group`'s sleek 30px pill-header row.
+    fn sidebar_ghost_peers(&self, c: Colors, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+        if self.ghost_peers.is_empty() {
+            return Vec::new();
+        }
+        let settings = cx.global::<AppSettings>();
+        self.ghost_peers
+            .iter()
+            .enumerate()
+            .map(|(idx, g)| {
+                let hover_group = SharedString::from(format!("sidebar-ghost-grp-{idx}"));
+                let key = g.key.clone();
+                let dismiss_key = g.key.clone();
+                let detail = if g.offline { "Offline · retry" } else { "Click to connect" };
+                let chip = Self::ghost_peer_pill_element(idx, &g.peer.label, g.peer.tabs, g.offline, false, c, settings);
+                let dismiss = div()
+                    .id(("sidebar-ghost-dismiss", idx))
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(radius::of(radius::SMALL)))
+                    .invisible()
+                    .group_hover(hover_group.clone(), |s| s.visible())
+                    .hover(|s| s.bg(c.ui.text.opacity(0.1)))
+                    .tooltip(tooltip("Hide from this workspace"))
+                    .child(Icon::Close.svg().size(px(12.)).text_color(c.ui.muted))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss_ghost_peer(&dismiss_key, cx);
+                    }));
+                div()
+                    .id(("sidebar-ghost-peer", idx))
+                    .group(hover_group)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(30.))
+                    .mt(px(if idx == 0 { 10. } else { 2. }))
+                    .pr(px(4.))
+                    .cursor_pointer()
+                    .child(chip)
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(c.ui.muted.opacity(0.75)).child(detail))
+                    .child(dismiss)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.connect_ghost_peer(&key, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Click-to-connect tiles in the collapsed rail for unconnected peer hosts.
+    fn rail_ghost_peers(&self, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+        if self.ghost_peers.is_empty() {
+            return Vec::new();
+        }
+        let settings = cx.global::<AppSettings>();
+        self.ghost_peers
+            .iter()
+            .enumerate()
+            .map(|(idx, g)| {
+                let color = super::groups::host_color(&g.peer.label, settings);
+                let key = g.key.clone();
+                let tip = if g.offline {
+                    format!("{} is offline — click to retry", g.peer.label)
+                } else {
+                    format!("Connect {} in this workspace", g.peer.label)
+                };
+                div()
+                    .id(("rail-ghost-peer", idx))
+                    .flex_none()
+                    .size(px(TILE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(radius::of(radius::CONTROL)))
+                    .border_1()
+                    .border_color(color.opacity(0.4))
+                    .bg(color.opacity(0.08))
+                    .hover(|s| s.bg(color.opacity(0.18)).border_color(color.opacity(0.7)))
+                    .cursor_pointer()
+                    .tooltip(tooltip(tip))
+                    .child(Icon::Server.svg().size(px(16.)).text_color(color.opacity(if g.offline { 0.55 } else { 0.9 })))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.connect_ghost_peer(&key, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// A tab in the unfolded sidebar.

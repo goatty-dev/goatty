@@ -905,7 +905,7 @@ impl Workspace {
             Item::action("Switch workspace…", "switch_workspace", cx).icon(Icon::Rows2).disabled(no_workspace).into(),
             Item::action("New workspace", "new_workspace", cx).icon(Icon::Plus).disabled(no_workspace).into(),
         ];
-        if self.shows_workspaces() {
+        if self.shows_workspaces(cx) {
             workspace.push(Entry::Separator);
             workspace.push(Item::action("Rename the workspace…", "rename_workspace", cx).icon(Icon::Pencil).into());
             workspace.push(Item::action("Close the workspace…", "close_workspace", cx).icon(Icon::Trash).into());
@@ -916,45 +916,38 @@ impl Workspace {
 
     // ---- a workspace's menu ---------------------------------------------------
 
-    /// The menu of workspace `id` on `conn` (the chip's, a switcher row's).
+    /// The menu of workspace `uid` (the chip's, a switcher row's).
     pub(super) fn open_workspace_menu(
         &mut self,
-        conn: std::sync::Arc<goatty_client::Connection>,
-        id: goatty_proto::WorkspaceId,
+        uid: goatty_proto::WorkspaceUid,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let me = cx.entity().downgrade();
-        let current = self.shown_index(&conn).is_some_and(|i| self.shown[i].id == id);
-        let only = self.shown_index(&conn).is_some_and(|i| self.shown[i].list.len() < 2);
-        let on = |f: fn(
-            &mut Workspace,
-            &std::sync::Arc<goatty_client::Connection>,
-            goatty_proto::WorkspaceId,
-            &mut Window,
-            &mut Context<'_, Workspace>,
-        )| {
-            let (me, conn) = (me.clone(), conn.clone());
+        let current = self.current_uid() == Some(uid);
+        let only = self.next_workspace_uid(Some(uid), cx).is_none() && current;
+        let on = |f: fn(&mut Workspace, goatty_proto::WorkspaceUid, &mut Window, &mut Context<'_, Workspace>)| {
+            let me = me.clone();
             move |window: &mut Window, cx: &mut gpui::App| {
-                let _ = me.update(cx, |this, cx| f(this, &conn, id, window, cx));
+                let _ = me.update(cx, |this, cx| f(this, uid, window, cx));
             }
         };
         let mut entries: Vec<Entry> = Vec::new();
         if !current {
-            entries.push(Item::new("Switch to it", on(|this, c, id, w, cx| this.switch_workspace(c, id, w, cx))).icon(Icon::Check).into());
+            entries.push(Item::new("Switch to it", on(|this, u, w, cx| this.switch_workspace_uid(u, w, cx))).icon(Icon::Check).into());
         }
-        entries.push(Item::new("Rename…", on(|this, _, id, w, cx| this.open_switcher(Some(id), w, cx))).icon(Icon::Pencil).into());
+        entries.push(Item::new("Rename…", on(|this, u, w, cx| this.open_switcher(Some(u), w, cx))).icon(Icon::Pencil).into());
         entries.push(
-            Item::new("Open in new window", on(|this, c, id, _, cx| this.open_workspace_in_new_window(c, id, cx)))
+            Item::new("Open in new window", on(|this, u, _, cx| this.open_workspace_in_new_window(u, None, cx)))
                 .icon(Icon::SquareArrowOutUpRight)
                 .into(),
         );
         entries.push(Entry::Separator);
         entries.push(
-            Item::new("Close…", on(|this, c, id, w, cx| this.close_workspace(c, id, w, cx)))
+            Item::new("Close…", on(|this, u, w, cx| this.close_workspace_uid(u, w, cx)))
                 .icon(Icon::Trash)
-                .disabled(only.then_some("A host always keeps one workspace"))
+                .disabled(only.then_some("There's always one workspace"))
                 .into(),
         );
         self.open_menu(MenuOwner::Workspace, entries, at, false, window, cx);

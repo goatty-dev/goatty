@@ -463,4 +463,333 @@ mod snapshots {
             eprintln!("wrote {}", path.display());
         }
     }
+
+    struct GhostPeerPreview {
+        theme: &'static str,
+    }
+
+    impl Render for GhostPeerPreview {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            let settings = cx.global::<AppSettings>();
+            let c = crate::workspace::tab_bar::Colors::get(cx);
+            let ui = c.ui;
+            let font = settings.ui_font.clone();
+            let devbox_color = crate::workspace::groups::host_color("devbox", settings);
+
+            let ws_chip = |full: bool| {
+                div()
+                    .flex_none()
+                    .when(full, |d| d.w_full())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .h(px(if full { 28. } else { 26. }))
+                    .rounded(px(radius::of(radius::CONTROL)))
+                    .border_1()
+                    .border_color(c.edge)
+                    .text_size(px(text::LABEL))
+                    .text_color(ui.text)
+                    .child(Icon::Rows2.svg().size(px(13.)).text_color(ui.muted))
+                    .child(div().flex_1().child("api"))
+                    .child(div().size(px(6.)).rounded(px(radius::pill())).bg(ui.accent))
+                    .child(Icon::ChevronsUpDown.svg().size(px(12.)).text_color(ui.muted))
+            };
+
+            let local_chip = || {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(22.))
+                    .pl(px(7.))
+                    .pr(px(9.))
+                    .rounded(px(radius::pill()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(text::CAPTION))
+                    .text_color(ui.text.opacity(0.85))
+                    .bg(c.bar.blend(ui.text.opacity(0.08)))
+                    .border_1()
+                    .border_color(c.bar.blend(ui.text.opacity(0.14)))
+                    .child(Icon::Monitor.svg().size(px(11.)).text_color(ui.muted))
+                    .child("Local")
+            };
+
+            let devbox_chip = || {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(22.))
+                    .px(px(9.))
+                    .rounded(px(radius::pill()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(text::CAPTION))
+                    .text_color(if devbox_color.l > 0.55 { gpui::rgb(0x111116) } else { gpui::rgb(0xffffff) })
+                    .bg(devbox_color)
+                    .child("devbox")
+            };
+
+            let dismiss_btn = || {
+                div()
+                    .flex_none()
+                    .size(px(15.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(radius::pill()))
+                    .opacity(0.55)
+                    .child(Icon::Close.svg().size(px(10.)).text_color(ui.muted))
+            };
+
+            let h_ghost_prod = crate::workspace::Workspace::ghost_peer_pill_element(0, "prod", 2, false, false, c, settings)
+                .pr(px(4.))
+                .child(dismiss_btn());
+            let h_ghost_staging = crate::workspace::Workspace::ghost_peer_pill_element(1, "staging", 1, true, false, c, settings)
+                .pr(px(4.))
+                .child(dismiss_btn());
+
+            // Horizontal tab bar (modern)
+            let horizontal = div()
+                .w_full()
+                .rounded(px(10.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(c.edge)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(40.))
+                        .w_full()
+                        .bg(c.bar)
+                        .px(px(8.))
+                        .flex()
+                        .items_end()
+                        .gap(px(6.))
+                        .child(div().h(px(34.)).flex().items_center().child(ws_chip(false)))
+                        .child(div().h(px(28.)).mb(px(4.)).flex().items_center().child(local_chip()))
+                        .child(
+                            div()
+                                .h(px(34.))
+                                .px(px(12.))
+                                .rounded_t(px(10.))
+                                .bg(c.terminal)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(text::LABEL))
+                                .text_color(ui.text)
+                                .child(Icon::Terminal.svg().size(px(14.)).text_color(ui.text))
+                                .child("api-server"),
+                        )
+                        .child(div().h(px(28.)).mb(px(4.)).ml(px(6.)).flex().items_center().child(devbox_chip()))
+                        .child(
+                            div()
+                                .h(px(28.))
+                                .mb(px(4.))
+                                .px(px(10.))
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .text_size(px(text::LABEL))
+                                .text_color(ui.muted)
+                                .child(Icon::Terminal.svg().size(px(14.)).text_color(ui.muted))
+                                .child("cargo watch"),
+                        )
+                        .child(div().h(px(28.)).mb(px(4.)).ml(px(6.)).flex().items_center().child(h_ghost_prod))
+                        .child(div().h(px(28.)).mb(px(4.)).ml(px(2.)).flex().items_center().child(h_ghost_staging))
+                        .child(
+                            div()
+                                .h(px(28.))
+                                .mb(px(4.))
+                                .ml(px(4.))
+                                .w(px(26.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::Plus.svg().size(px(15.)).text_color(ui.muted)),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(64.))
+                        .w_full()
+                        .bg(c.terminal)
+                        .px(px(14.))
+                        .py(px(12.))
+                        .text_size(px(12.))
+                        .text_color(ui.muted)
+                        .child("~/projects/api  $ cargo run --release"),
+                );
+
+            // Vertical sidebar + panes card
+            let s_ghost_prod = crate::workspace::Workspace::ghost_peer_pill_element(2, "prod", 2, false, false, c, settings);
+            let s_ghost_staging = crate::workspace::Workspace::ghost_peer_pill_element(3, "staging", 1, true, false, c, settings);
+
+            let vertical = div()
+                .w_full()
+                .h(px(290.))
+                .rounded(px(10.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(c.edge)
+                .bg(c.bar)
+                .flex()
+                .child(
+                    div()
+                        .w(px(260.))
+                        .h_full()
+                        .p(px(8.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().pb(px(6.)).child(ws_chip(true)))
+                        .child(
+                            div()
+                                .h(px(30.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(local_chip())
+                                .child(div().flex_1().text_size(px(11.)).text_color(ui.muted.opacity(0.75)).child("this computer")),
+                        )
+                        .child(
+                            div()
+                                .pl(px(16.))
+                                .h(px(36.))
+                                .px(px(10.))
+                                .rounded(px(radius::of(radius::CONTROL)))
+                                .bg(c.terminal)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(text::LABEL))
+                                .text_color(ui.text)
+                                .child(Icon::Terminal.svg().size(px(14.)).text_color(ui.text))
+                                .child("api-server"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .h(px(30.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(devbox_chip())
+                                .child(div().flex_1().text_size(px(11.)).text_color(ui.muted.opacity(0.75)).child("lenox@devbox")),
+                        )
+                        .child(
+                            div()
+                                .pl(px(16.))
+                                .h(px(32.))
+                                .px(px(10.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(text::LABEL))
+                                .text_color(ui.muted)
+                                .child(Icon::Terminal.svg().size(px(14.)).text_color(ui.muted))
+                                .child("cargo watch"),
+                        )
+                        // Ghost peer rows (exact sidebar_ghost_peers layout)
+                        .child(
+                            div()
+                                .mt(px(10.))
+                                .h(px(30.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(s_ghost_prod)
+                                .child(div().flex_1().text_size(px(11.)).text_color(ui.muted.opacity(0.75)).child("Click to connect")),
+                        )
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .h(px(30.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(s_ghost_staging)
+                                .child(div().flex_1().text_size(px(11.)).text_color(ui.muted.opacity(0.75)).child("Offline · retry")),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .h(px(32.))
+                                .px(px(10.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(text::LABEL))
+                                .text_color(ui.muted)
+                                .child(Icon::Plus.svg().size(px(15.)).text_color(ui.muted))
+                                .child("New tab"),
+                        ),
+                )
+                .child(
+                    div().flex_1().h_full().p(px(8.)).child(
+                        div()
+                            .size_full()
+                            .rounded(px(10.))
+                            .bg(c.terminal)
+                            .border_1()
+                            .border_color(c.edge)
+                            .p(px(16.))
+                            .text_size(px(12.))
+                            .text_color(ui.muted)
+                            .child("~/projects/api  $ cargo run --release"),
+                    ),
+                );
+
+            div()
+                .size_full()
+                .bg(ui.bg)
+                .p(px(20.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .font_family(font)
+                .text_color(ui.text)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ui.muted)
+                        .child(format!("Horizontal tab bar (modern) — {}", self.theme)),
+                )
+                .child(horizontal)
+                .child(
+                    div()
+                        .pt(px(4.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ui.muted)
+                        .child(format!("Vertical sidebar — {}", self.theme)),
+                )
+                .child(vertical)
+        }
+    }
+
+    #[test]
+    #[ignore = "renders PNGs; run with --features ui-snapshots ghost_peer_pills_preview -- --ignored"]
+    fn ghost_peer_pills_preview() {
+        let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::ui::icons::Assets), gpui_platform::current_headless_renderer);
+        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default()))));
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery");
+        std::fs::create_dir_all(&out).unwrap();
+        for theme in ["goatty-night", "goatty-day"] {
+            cx.update(|cx| set_theme(theme, cx));
+            let w = cx.open_window(size(px(900.), px(495.)), |_, cx| cx.new(|_| GhostPeerPreview { theme })).unwrap();
+            cx.run_until_parked();
+            cx.update_window(w.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            let img = cx.capture_screenshot(w.into()).unwrap();
+            let path = out.join(format!("ghost-peer-pills-{theme}.png"));
+            img.save(&path).unwrap();
+            eprintln!("wrote {}", path.display());
+        }
+    }
 }

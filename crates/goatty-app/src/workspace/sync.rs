@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use goatty_client::{Connection, ReplyLost, WorkspaceEvent};
-use goatty_proto::{SaveOutcome, SessionId, WorkspaceId, WorkspaceInfo, WorkspaceLayout};
+use goatty_proto::{SaveOutcome, SessionId, WorkspaceId, WorkspaceInfo, WorkspaceLayout, WorkspacePeer, WorkspaceUid};
 use goatty_term::TermSize;
 use gpui::{Context, Window};
 
@@ -39,6 +39,8 @@ use crate::toast::{self, Toast};
 pub(super) struct Shown {
     pub conn: Arc<Connection>,
     pub id: WorkspaceId,
+    /// Stable cross-host workspace identity.
+    pub uid: WorkspaceUid,
     pub revision: u64,
     /// The layout as the daemon has it at `revision`: what the next save is
     /// made from, and the base a change from elsewhere is merged with.
@@ -73,6 +75,8 @@ pub(super) struct Shown {
     /// in flight, so overlapping failed renames never roll back to an
     /// unconfirmed attempt.
     pub pending_renames: HashMap<WorkspaceId, String>,
+    /// Last peer list published to this daemon for `id` (avoids redundant RPCs).
+    pub published_peers: Vec<WorkspacePeer>,
 }
 
 /// Tabs this window moved out of `workspace` into `into` on `conn`:
@@ -106,6 +110,7 @@ impl Shown {
         Self {
             conn,
             id: info.id,
+            uid: info.uid,
             revision,
             detached: base.detached.clone(),
             target: base.clone(),
@@ -114,6 +119,7 @@ impl Shown {
             rejected: None,
             detach_after_save: false,
             pending_renames: HashMap::new(),
+            published_peers: info.peers.clone(),
             base,
             attaching: HashSet::new(),
             saving: false,
@@ -247,6 +253,7 @@ impl Workspace {
         for i in 0..self.shown.len() {
             self.save_shown(i, cx);
         }
+        self.publish_peers(cx);
         self.record_window(cx);
     }
 
@@ -639,6 +646,21 @@ impl Workspace {
         // Before this window shows the host's workspace (it's still
         // attaching its sessions): kept for when it does (`show_joined`).
         if self.shown_by_key(key).is_none() {
+            // A dormant host still sends live workspace lists: keep Store and
+            // parked workspaces up to date.
+            if let WorkspaceEvent::List { seq, list } = &event
+                && let Some(conn) = self
+                    .parked
+                    .iter()
+                    .map(|p| p.conn.clone())
+                    .chain(cx.try_global::<super::store::Store>().map(|s| s.live_conns()).into_iter().flatten())
+                    .find(|c| c.key() == key)
+            {
+                self.ingest_host_list(&conn, *seq, list, cx);
+                self.release_parked(&conn, cx);
+                self.refresh_switcher(cx);
+                cx.notify();
+            }
             let newer = |a: &WorkspaceEvent, b: &WorkspaceEvent| match (a, b) {
                 (WorkspaceEvent::Changed(x), WorkspaceEvent::Changed(y)) => x.id == y.id,
                 (WorkspaceEvent::List { .. }, WorkspaceEvent::List { .. }) => true,
@@ -667,6 +689,8 @@ impl Workspace {
                     let mine = self.mine(i, cx);
                     let sh = &mut self.shown[i];
                     sh.id = info.id;
+                    sh.uid = info.uid;
+                    sh.published_peers = info.peers.clone();
                     sh.base = mine.clone();
                     sh.target = mine.clone();
                     sh.target_shown = mine;
@@ -698,9 +722,15 @@ impl Workspace {
             let parked = self.parked.remove(p);
             self.release_tabs(parked.tabs, cx);
         }
+        self.ingest_host_list(&conn, seq, &list, cx);
+        if let Some(w) = list.iter().find(|w| w.id == self.shown[i].id) {
+            self.shown[i].published_peers = w.peers.clone();
+        }
         self.shown[i].take_list(seq, list);
         if gone {
             self.workspace_gone(i, cx);
+        } else {
+            self.later(cx, |this, window, cx| this.refresh_peers(window, cx));
         }
         self.refresh_switcher(cx);
         cx.notify();
@@ -1026,8 +1056,64 @@ impl Workspace {
     /// Show workspace `j` (just joined on `spawner`'s host) at `index`.
     /// `active`: the tab to show (a reopened window's); `focus`: show the
     /// joined workspace (else it opens in the background).
+    ///
+    /// A window shows one multi-host workspace (by [`WorkspaceUid`]): a slice
+    /// shown in front (or the window's first) becomes the window's active
+    /// workspace, and every other host aligns to it (joining its slice for that
+    /// UID, or parking as dormant).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn show_joined(
+        &mut self,
+        index: usize,
+        j: Box<Joined>,
+        spawner: Spawner,
+        active: Option<u64>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(conn) = spawner.connection().cloned() else { return };
+        let uid = j.info.uid;
+        let name = j.info.name.clone();
+        let name_updated_at = j.info.name_updated_at;
+        let active_ms = j.info.active;
+        self.ingest_host_list(&conn, j.seq, &j.list, cx);
+        // Ensure the joined host is recorded on `uid` in `Store` even before
+        // the first `SaveWorkspace` (e.g. a brand-new slice with a fresh tab).
+        let (canonical_name, canonical_updated_at) = cx
+            .try_global::<super::store::Store>()
+            .and_then(|s| s.record(uid))
+            .map(|r| (r.name.clone(), r.name_updated_at))
+            .unwrap_or((name.clone(), name_updated_at));
+        cx.default_global::<super::store::Store>().ensure(
+            uid,
+            &canonical_name,
+            canonical_updated_at,
+            active_ms,
+            super::reopen::SavedHost::of(conn.endpoint()),
+        );
+        let before = self.current_uid();
+        let lead = before.is_none() || focus;
+        if lead {
+            self.set_current_workspace(uid, canonical_name, canonical_updated_at);
+        }
+        self.show_joined_here(index, j, spawner, active, focus, window, cx);
+        if before != Some(uid) {
+            if lead {
+                self.align_hosts_to_current(Some(&conn), window, cx);
+            } else if let Some(cur) = before {
+                self.align_host_to_uid(&conn, cur, window, cx);
+            }
+        }
+        self.publish_peers(cx);
+        self.refresh_peers(window, cx);
+        self.refresh_switcher(cx);
+        self.record_window(cx);
+    }
+
+    /// [`Self::show_joined`] on `spawner`'s host alone.
+    #[allow(clippy::too_many_arguments)]
+    fn show_joined_here(
         &mut self,
         index: usize,
         j: Box<Joined>,
@@ -1179,7 +1265,7 @@ impl Workspace {
         self.park_shown(i, true, cx)
     }
 
-    fn park_shown(&mut self, i: usize, save: bool, cx: &mut Context<'_, Self>) -> usize {
+    pub(super) fn park_shown(&mut self, i: usize, save: bool, cx: &mut Context<'_, Self>) -> usize {
         if save {
             // Its last edit first (a parked workspace saves nothing more).
             self.save_shown(i, cx);
@@ -1255,31 +1341,16 @@ impl Workspace {
         self.open_connect_tab_at(plan, pos, window, cx);
     }
 
-    /// The next (or previous) workspace on the active tab's host.
-    pub(super) fn cycle_workspace(&mut self, forward: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(i) = self.active_shown() else {
-            cx.propagate();
-            return;
-        };
-        let sh = &self.shown[i];
-        if sh.list.len() < 2 {
-            cx.propagate();
-            return;
-        }
-        let at = sh.list.iter().position(|w| w.id == sh.id).unwrap_or(0);
-        let n = sh.list.len();
-        let next = if forward { (at + 1) % n } else { (at + n - 1) % n };
-        let (conn, id) = (sh.conn.clone(), sh.list[next].id);
-        self.switch_workspace(&conn, id, window, cx);
-    }
-
     /// The workspace this window showed on host `i` doesn't exist any more
-    /// (closed elsewhere): the most recently active other one takes its
-    /// place, else its tabs go (the window closes with its last tab).
+    /// (closed elsewhere). When other hosts still show the window's workspace,
+    /// this host simply drops out of it; otherwise the window switches to its
+    /// most recently active other workspace, and without one its tabs go (the
+    /// window closes with its last tab).
     pub(super) fn workspace_gone(&mut self, i: usize, cx: &mut Context<'_, Self>) {
         let sh = self.shown.remove(i);
-        let others: Vec<&WorkspaceInfo> = sh.list.iter().filter(|w| w.id != sh.id).collect();
-        let pos = self.tabs.iter().position(|t| on_conn(t, &sh.conn)).unwrap_or(self.tabs.len());
+        let list: Vec<WorkspaceInfo> = sh.list.iter().filter(|w| w.id != sh.id).cloned().collect();
+        self.ingest_host_list(&sh.conn, sh.seq, &list, cx);
+        let gone_uid = sh.uid;
         let (tabs, rest): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs).into_iter().partition(|t| on_conn(t, &sh.conn));
         self.tabs = rest;
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
@@ -1296,53 +1367,51 @@ impl Workspace {
             active: None,
         });
         let conn = sh.conn.clone();
-        let rejoin = !others.is_empty();
         self.later(cx, move |this, window, cx| {
-            if rejoin {
-                let plan = ConnectPlan {
-                    endpoint: conn.endpoint().clone(),
-                    mode: AttachMode::Join(None),
-                    initial_links: Vec::new(),
-                    plain: false,
-                    conn: Some(conn.clone()),
-                    join: None,
-                    active_tab: None,
-                    run: None,
-                };
-                this.open_connect_tab_at(plan, pos, window, cx);
+            let cur_uid = this.current_uid().unwrap_or(gone_uid);
+            let elsewhere = this.shown.iter().any(|s| s.uid == cur_uid);
+            conn.leave_workspace(this.join.view);
+            if elsewhere {
+                if !this.tabs.is_empty() {
+                    let at = this.active.min(this.tabs.len() - 1);
+                    this.activate(at, window, cx);
+                }
+                this.publish_peers(cx);
+            } else if let Some(next) = this.next_workspace_uid(Some(cur_uid), cx) {
+                this.switch_workspace_uid(next, window, cx);
             } else {
-                conn.leave_workspace(this.join.view);
                 this.release_parked_of(&conn, cx);
                 this.finish_removing_tabs(window, cx);
             }
             // The gone workspace's parked panes, unless the new one took them.
             this.release_parked(&conn, cx);
+            this.record_window(cx);
         });
     }
 
-    /// This window closed the last tab of host `i`'s workspace (saved
-    /// empty, so it ended unless it's the host's only one): the most
-    /// recently active other workspace there takes its place, else the
-    /// host is done in this window.
+    /// This window closed the last tab of host `i`'s workspace (saved empty,
+    /// so it ended unless it's the host's only one). With tabs left on other
+    /// hosts, the window just shows nothing more on this host; otherwise its
+    /// other workspaces take over (`workspace_gone`).
     fn ended_here(&mut self, i: usize, cx: &mut Context<'_, Self>) {
         if self.tabs.iter().any(|t| on_conn(t, &self.shown[i].conn)) {
             // Tabs came back meanwhile (a new tab): they save as usual.
             self.save_layout(cx);
             return;
         }
-        let sh = &self.shown[i];
-        let others = sh.list.iter().any(|w| w.id != sh.id);
-        if others {
+        if self.tabs.is_empty() {
             self.workspace_gone(i, cx);
-        } else {
-            let sh = self.shown.remove(i);
-            sh.conn.leave_workspace(self.join.view);
-            if self.tabs.is_empty() {
-                // Nothing left in the window: it closes, as with its last tab.
-                self.later(cx, |this, window, cx| this.finish_removing_tabs(window, cx));
-            }
-            self.record_window(cx);
+            return;
         }
+        let sh = self.shown.remove(i);
+        let list: Vec<WorkspaceInfo> = sh.list.iter().filter(|w| w.id != sh.id).cloned().collect();
+        self.ingest_host_list(&sh.conn, sh.seq, &list, cx);
+        if let Some(saved) = super::reopen::SavedHost::of(sh.conn.endpoint()) {
+            cx.default_global::<super::store::Store>().remove_host(sh.uid, &saved);
+        }
+        sh.conn.leave_workspace(self.join.view);
+        self.publish_peers(cx);
+        self.record_window(cx);
     }
 
     /// Let go of `tabs`' sessions (detach them unless another window shows them).
@@ -1357,9 +1426,15 @@ impl Workspace {
 
     /// Parked workspaces on `conn` that have nothing left (their panes were
     /// taken back) or no longer exist on the host let go of their sessions.
-    fn release_parked(&mut self, conn: &Arc<Connection>, cx: &mut Context<'_, Self>) {
-        let known: Option<HashSet<WorkspaceId>> =
-            self.shown.iter().find(|s| Arc::ptr_eq(&s.conn, conn)).map(|s| s.list.iter().map(|w| w.id).collect());
+    pub(super) fn release_parked(&mut self, conn: &Arc<Connection>, cx: &mut Context<'_, Self>) {
+        let known: Option<HashSet<WorkspaceId>> = match self.shown.iter().find(|s| Arc::ptr_eq(&s.conn, conn)) {
+            Some(s) => Some(s.list.iter().map(|w| w.id).collect()),
+            None => cx
+                .try_global::<super::store::Store>()
+                .map(|s| s.host_list(conn))
+                .filter(|l| !l.is_empty())
+                .map(|l| l.iter().map(|w| w.id).collect()),
+        };
         let (gone, stay): (Vec<Parked>, Vec<Parked>) = std::mem::take(&mut self.parked).into_iter().partition(|p| {
             Arc::ptr_eq(&p.conn, conn) && (p.tabs.iter().all(|t| t.panes.is_empty()) || known.as_ref().is_some_and(|k| !k.contains(&p.id)))
         });
@@ -1407,11 +1482,15 @@ impl Workspace {
         let before = self.shown_index(&conn).map(|i| (self.shown[i].id, self.shown[i].epoch));
         let current = before.map(|(id, _)| id);
         let before_gen = conn.view_gen(join.view);
+        let uid = WorkspaceUid::random();
+        let name = cx.default_global::<super::store::Store>().next_workspace_name();
+        let now = saved::now_ms();
         let task = cx.background_executor().spawn({
             let conn = conn.clone();
             let join = join.clone();
             async move {
-                let (create_gen, created) = conn.create_workspace_if_unchanged(join.view, before_gen, None, join.sink.clone());
+                let (create_gen, created) =
+                    conn.create_workspace_if_unchanged(join.view, before_gen, Some(uid), Some(name), now, join.sink.clone());
                 let (info, layout) = match created {
                     Ok(Some(pair)) => pair,
                     Ok(None) => return Ok(None),
@@ -1492,13 +1571,13 @@ impl Workspace {
                                 .detach();
                             return;
                         }
-                        let id = j.info.id;
+                        let uid = j.info.uid;
                         let pos = match this.shown_index(&conn) {
                             Some(i) => this.park(i, cx),
                             None => this.tabs.len(),
                         };
                         this.show_joined(pos, j, Spawner::Daemon(conn.clone()), None, true, window, cx);
-                        this.open_switcher(Some(id), window, cx);
+                        this.open_switcher(Some(uid), window, cx);
                     }
                     Ok(None) => {}
                     Err((e, restored)) => {
@@ -1537,7 +1616,14 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn rename_workspace(&mut self, conn: &Arc<Connection>, id: WorkspaceId, name: String, cx: &mut Context<'_, Self>) {
+    pub(super) fn rename_workspace(
+        &mut self,
+        conn: &Arc<Connection>,
+        id: WorkspaceId,
+        name: String,
+        updated_at: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
         let name = name.trim().to_string();
         if name.is_empty() {
             return;
@@ -1548,8 +1634,10 @@ impl Workspace {
             if let Some(w) = sh.list.iter_mut().find(|w| w.id == id) {
                 sh.pending_renames.entry(id).or_insert_with(|| w.name.clone());
                 w.name = name.clone();
+                w.name_updated_at = updated_at;
             }
         }
+        cx.default_global::<super::store::Store>().note_local_rename(conn, id, &name, updated_at);
         cx.notify();
         let attempted = name.clone();
         let conn = conn.clone();
@@ -1557,7 +1645,7 @@ impl Workspace {
             let conn = conn.clone();
             async move {
                 // Failed: what the daemon calls it, to show again.
-                conn.rename_workspace(id, name).map_err(|e| (e, conn.list_workspaces_seq().ok()))
+                conn.rename_workspace(id, name, updated_at).map_err(|e| (e, conn.list_workspaces_seq().ok()))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -1579,6 +1667,9 @@ impl Workspace {
                 }
                 Err((e, list)) => {
                     toast::show(cx, Toast::error("Couldn't rename the workspace").body(format!("{e:#}")).key("workspace.rename"));
+                    if let Some((seq, list)) = &list {
+                        this.ingest_host_list(&conn, *seq, list, cx);
+                    }
                     let mut changed = false;
                     for sh in this.shown.iter_mut().filter(|s| Arc::ptr_eq(&s.conn, &conn)) {
                         let applied = list.as_ref().is_some_and(|(seq, list)| sh.take_list(*seq, list.clone()));
@@ -1601,82 +1692,10 @@ impl Workspace {
         .detach();
     }
 
-    /// Close workspace `id` on `conn`: an empty one right away; one with
-    /// running shells (including detached tabs) asks first whether to move its
-    /// tabs to another workspace or end them.
-    pub(super) fn close_workspace(&mut self, conn: &Arc<Connection>, id: WorkspaceId, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(i) = self.shown_index(conn) else { return };
-        let list = self.shown[i].list.clone();
-        if list.len() < 2 {
-            let toast = Toast::info("This is the host's only workspace").body("Close its tabs instead; a host always keeps one workspace.");
-            toast::show_in(window, cx, toast.key("workspace.close"));
-            return;
-        }
-        let Some(info) = list.iter().find(|w| w.id == id).cloned() else { return };
-        let here = self.shown[i].id == id;
-        // Where its tabs would go: the workspace shown here, or (closing
-        // that one) the most recently active other one.
-        let Some(into) = (if here {
-            list.iter().filter(|w| w.id != id).max_by_key(|w| w.active)
-        } else {
-            list.iter().find(|w| w.id == self.shown[i].id)
-        })
-        .cloned() else {
-            return;
-        };
-        let (tabs, shells) = if here {
-            let local = self.local_target(i, cx);
-            (local.tabs.len(), local.sessions())
-        } else {
-            (info.tabs as usize, info.sessions.clone())
-        };
-        self.close_switcher(window, cx);
-        if shells.is_empty() {
-            self.finish_close(conn, id, Some(into.id), false, Vec::new(), window, cx);
-            return;
-        }
-        let me = cx.entity().downgrade();
-        let shells_text = if shells.len() == 1 { "1 shell".to_string() } else { format!("{} shells", shells.len()) };
-        let (move_label, move_help, question) = if tabs == 0 {
-            (
-                format!("Move detached tabs to {}", into.name),
-                "Nothing ends; they stay detached there".to_string(),
-                format!("Close “{}”: what about its detached tabs?", info.name),
-            )
-        } else {
-            let tabs_text = if tabs == 1 { "1 tab".to_string() } else { format!("{tabs} tabs") };
-            (
-                format!("Move {tabs_text} to {}", into.name),
-                "Nothing ends; they show up there".to_string(),
-                format!("Close “{}”: what about its tabs?", info.name),
-            )
-        };
-        let choices = vec![
-            ("move".to_string(), move_label, move_help),
-            ("close".to_string(), format!("Close them (ends {shells_text})"), "Whatever runs in them stops".to_string()),
-        ];
-        let mut field = crate::command_palette::Field::choice("what", &question, choices);
-        field.spec.default = Some("move".into());
-        let conn = conn.clone();
-        let ask = crate::command_palette::Ask::new("Close workspace", vec![field], move |answers, window, cx| {
-            let kill = answers.get("what").is_some_and(|a| a == "close");
-            let shells = shells.clone();
-            let _ = me.update(cx, |this, cx| this.finish_close(&conn, id, Some(into.id), kill, shells, window, cx));
-        });
-        self.open_ask(ask, window, cx);
-    }
-
     /// The shells host `i`'s workspace has in this window: its panes',
     /// still-attaching tabs', and detached tabs'.
     fn shells_here(&self, i: usize, cx: &gpui::App) -> Vec<SessionId> {
         self.local_target(i, cx).sessions()
-    }
-
-    /// The workspace changed while its close was asked about: ask again.
-    fn ask_close_again(&mut self, conn: &Arc<Connection>, id: WorkspaceId, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let toast = Toast::info("The workspace changed meanwhile").body("Nothing ended; here's the question again.");
-        toast::show_in(window, cx, toast.key("workspace.close"));
-        self.close_workspace(conn, id, window, cx);
     }
 
     /// Close workspace `id`: its tabs move into workspace `into` (closing
@@ -1684,7 +1703,7 @@ impl Workspace {
     /// was asked about (`confirmed`) end. When there are others by now,
     /// the question comes again.
     #[allow(clippy::too_many_arguments)]
-    fn finish_close(
+    pub(super) fn finish_close(
         &mut self,
         conn: &Arc<Connection>,
         id: WorkspaceId,
@@ -1694,10 +1713,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(i) = self.shown_index(conn) else { return };
-        let here = self.shown[i].id == id;
+        let here = self.shown_index(conn).filter(|&i| self.shown[i].id == id);
         let conn = conn.clone();
-        if here {
+        if let Some(i) = here {
             if kill && self.shells_here(i, cx).iter().any(|s| !confirmed.contains(s)) {
                 self.ask_close_again(&conn, id, window, cx);
                 return;

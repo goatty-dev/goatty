@@ -11,7 +11,8 @@ use anyhow::{Result, anyhow, bail};
 use goatty_proto::{
     ClientMsg, FLOW_CONTROL_SINCE, FileDiff, Frame, GenerationInfo, HISTORY_SINCE, HostInfo, INSTALL_CHUNK, INSTALL_SINCE, NET_SINCE,
     PROTOCOL_VERSION, REMOTE_FILES_SINCE, RUN_SINCE, RemotePathInfo, ReqId, SHARED_SINCE, SHELL_SINCE, SIZE_CONTROL_SINCE, SaveOutcome,
-    ServerMsg, SessionId, SessionInfo, StreamOpts, ViewId, WinSize, WorkspaceId, WorkspaceInfo, WorkspaceLayout, encode, read_msg,
+    ServerMsg, SessionId, SessionInfo, StreamOpts, ViewId, WinSize, WorkspaceId, WorkspaceInfo, WorkspaceLayout, WorkspacePeer,
+    WorkspaceUid, encode, read_msg,
 };
 use parking_lot::Mutex;
 
@@ -1041,15 +1042,18 @@ impl Connection {
         self.request_join(view, sink, |req| ClientMsg::JoinWorkspace { req, view, id })
     }
 
-    /// A new workspace (`name`, else "Workspace N"), which window `view`
-    /// shows from now on (as [`Self::join_workspace`]). Blocks.
+    /// Create a workspace with `uid` (or a fresh random UID when `None`), or
+    /// join the existing workspace on this host that already has `uid`, which
+    /// window `view` shows from now on (as [`Self::join_workspace`]). Blocks.
     pub fn create_workspace(
         &self,
         view: ViewId,
+        uid: Option<WorkspaceUid>,
         name: Option<String>,
+        name_updated_at: u64,
         sink: Arc<dyn WorkspaceSink>,
     ) -> Result<(WorkspaceInfo, WorkspaceLayout)> {
-        self.request_join(view, sink, |req| ClientMsg::CreateWorkspace { req, view, name })
+        self.request_join(view, sink, |req| ClientMsg::CreateWorkspace { req, view, uid, name, name_updated_at })
     }
 
     /// Like [`Self::create_workspace`], but only proceeds if `view`'s
@@ -1059,10 +1063,12 @@ impl Connection {
         &self,
         view: ViewId,
         expected_gen: u64,
+        uid: Option<WorkspaceUid>,
         name: Option<String>,
+        name_updated_at: u64,
         sink: Arc<dyn WorkspaceSink>,
     ) -> (u64, Result<Option<(WorkspaceInfo, WorkspaceLayout)>>) {
-        self.request_join_at(view, sink, Some(expected_gen), |req| ClientMsg::CreateWorkspace { req, view, name })
+        self.request_join_at(view, sink, Some(expected_gen), |req| ClientMsg::CreateWorkspace { req, view, uid, name, name_updated_at })
     }
 
     /// Restore `view`'s membership to `id` (`None` leaves) only if no newer
@@ -1155,8 +1161,13 @@ impl Connection {
         }
     }
 
-    pub fn rename_workspace(&self, id: WorkspaceId, name: String) -> Result<()> {
-        self.request(Pending::Reply, |req| ClientMsg::RenameWorkspace { req, id, name }).map(drop)
+    pub fn rename_workspace(&self, id: WorkspaceId, name: String, updated_at: u64) -> Result<()> {
+        self.request(Pending::Reply, |req| ClientMsg::RenameWorkspace { req, id, name, updated_at }).map(drop)
+    }
+
+    /// Publish the other hosts participating in workspace `id` on this daemon.
+    pub fn set_workspace_peers(&self, id: WorkspaceId, peers: Vec<WorkspacePeer>) -> Result<()> {
+        self.request(Pending::Reply, |req| ClientMsg::SetWorkspacePeers { req, id, peers }).map(drop)
     }
 
     /// Forget workspace `id` on the host; its sessions keep running (move
@@ -2324,7 +2335,18 @@ mod tests {
                 self.0.lock().push((conn, what));
             }
         }
-        let info = |id| WorkspaceInfo { id, name: "Main".into(), revision: 1, tabs: 1, sessions: vec![1], views: 2, active: 1 };
+        let info = |id| WorkspaceInfo {
+            id,
+            uid: WorkspaceUid::MAIN,
+            name: "Main".into(),
+            name_updated_at: 0,
+            revision: 1,
+            tabs: 1,
+            sessions: vec![1],
+            views: 2,
+            active: 1,
+            peers: vec![],
+        };
         let layout = |id, json: &str| WorkspaceLayout { id, revision: 2, json: json.into(), sessions: vec![1] };
         let (tx_drop, rx_drop) = flume::bounded::<()>(1);
         let (conn, reader_h, server_h) = mock_connection(move |mut r, mut w| {
@@ -2394,7 +2416,18 @@ mod tests {
             // The window leaves before the answer comes.
             assert!(matches!(read_msg::<_, ClientMsg>(&mut r).unwrap(), ClientMsg::LeaveWorkspace { view: 4 }));
             let _ = go_rx.recv_timeout(Duration::from_secs(5));
-            let info = WorkspaceInfo { id: 7, name: "Main".into(), revision: 0, tabs: 0, sessions: vec![], views: 1, active: 1 };
+            let info = WorkspaceInfo {
+                id: 7,
+                uid: WorkspaceUid::MAIN,
+                name: "Main".into(),
+                name_updated_at: 0,
+                revision: 0,
+                tabs: 0,
+                sessions: vec![],
+                views: 1,
+                active: 1,
+                peers: vec![],
+            };
             let layout = WorkspaceLayout { id: 7, revision: 0, json: String::new(), sessions: vec![] };
             w.write_all(&encode(&ServerMsg::Joined { req, info, layout }).unwrap()).unwrap();
             w.flush().unwrap();
@@ -2562,15 +2595,36 @@ mod tests {
                     ClientMsg::JoinWorkspace { req, id, .. } => {
                         let ws = id.unwrap_or(1);
                         let _ = seen_tx.send(format!("join:{ws}"));
-                        let info =
-                            WorkspaceInfo { id: ws, name: format!("W{ws}"), revision: 0, tabs: 0, sessions: vec![], views: 1, active: 1 };
+                        let info = WorkspaceInfo {
+                            id: ws,
+                            uid: WorkspaceUid(ws as u128),
+                            name: format!("W{ws}"),
+                            name_updated_at: 0,
+                            revision: 0,
+                            tabs: 0,
+                            sessions: vec![],
+                            views: 1,
+                            active: 1,
+                            peers: vec![],
+                        };
                         let layout = WorkspaceLayout { id: ws, revision: 0, json: String::new(), sessions: vec![] };
                         w.write_all(&encode(&ServerMsg::Joined { req, info, layout }).unwrap()).unwrap();
                         w.flush().unwrap();
                     }
                     ClientMsg::CreateWorkspace { req, .. } => {
                         let _ = seen_tx.send("create".into());
-                        let info = WorkspaceInfo { id: 9, name: "New".into(), revision: 0, tabs: 0, sessions: vec![], views: 1, active: 1 };
+                        let info = WorkspaceInfo {
+                            id: 9,
+                            uid: WorkspaceUid(9),
+                            name: "New".into(),
+                            name_updated_at: 0,
+                            revision: 0,
+                            tabs: 0,
+                            sessions: vec![],
+                            views: 1,
+                            active: 1,
+                            peers: vec![],
+                        };
                         let layout = WorkspaceLayout { id: 9, revision: 0, json: String::new(), sessions: vec![] };
                         w.write_all(&encode(&ServerMsg::Joined { req, info, layout }).unwrap()).unwrap();
                         w.flush().unwrap();
@@ -2590,13 +2644,13 @@ mod tests {
         let gen1 = conn.view_gen(4);
 
         // Create succeeds and bumps generation to gen2.
-        let (gen2, created) = conn.create_workspace_if_unchanged(4, gen1, None, sink.clone());
+        let (gen2, created) = conn.create_workspace_if_unchanged(4, gen1, None, None, 0, sink.clone());
         assert_eq!(created.unwrap().unwrap().0.id, 9);
         assert_eq!(seen_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "create");
         assert!(gen2 > gen1);
 
         // Stale create with old `gen1` is skipped without hitting the wire.
-        let (_, skipped) = conn.create_workspace_if_unchanged(4, gen1, None, sink.clone());
+        let (_, skipped) = conn.create_workspace_if_unchanged(4, gen1, None, None, 0, sink.clone());
         assert!(skipped.unwrap().is_none());
         assert!(seen_rx.try_recv().is_err());
 

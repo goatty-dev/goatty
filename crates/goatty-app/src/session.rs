@@ -149,12 +149,25 @@ pub enum AttachMode {
     AllDetached,
     /// Workspace `id` with its detached tabs brought back.
     Undetach(goatty_proto::WorkspaceId),
+    /// Join the host's slice for multi-host workspace `uid` (creating it with
+    /// the window's current workspace name when absent; a fresh tab when empty).
+    JoinUid(goatty_proto::WorkspaceUid),
+    /// Restore the host's existing slice for multi-host workspace `uid` if it
+    /// has tabs; otherwise return `Startup::Nothing` (never creates a new tab).
+    RestoreUid(goatty_proto::WorkspaceUid),
 }
 
 impl AttachMode {
     /// Restoring something that was there (the connect screen says so).
     pub fn restores(&self) -> bool {
-        matches!(self, AttachMode::Restore(_) | AttachMode::RestoreOrNew(_) | AttachMode::AllDetached | AttachMode::Undetach(_))
+        matches!(
+            self,
+            AttachMode::Restore(_)
+                | AttachMode::RestoreOrNew(_)
+                | AttachMode::RestoreUid(_)
+                | AttachMode::AllDetached
+                | AttachMode::Undetach(_)
+        )
     }
 }
 

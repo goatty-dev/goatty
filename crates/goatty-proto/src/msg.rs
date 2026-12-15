@@ -26,11 +26,12 @@
 use serde::{Deserialize, Serialize};
 
 /// The newest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
 
-/// The oldest protocol version this build still speaks. v17 replaced the
-/// exclusive window layouts with shared workspaces, which can't be appended.
-pub const MIN_PROTOCOL_VERSION: u32 = 17;
+/// The oldest protocol version this build still speaks. v20 makes workspaces
+/// multi-host (`WorkspaceUid`, LWW rename timestamps, wall-clock activity,
+/// and cross-host `peers` metadata on `WorkspaceInfo`).
+pub const MIN_PROTOCOL_VERSION: u32 = 20;
 
 /// The oldest daemon a client may still ask to restart or stop
 /// (`goatty_client::local`): `Hello`, `ListSessions`, `Restart`, `Shutdown`
@@ -92,6 +93,11 @@ pub const SHARED_SINCE: u32 = 18;
 /// client uploads its build and then sends `Restart`.
 pub const INSTALL_SINCE: u32 = 19;
 
+/// v20: multi-host workspaces: stable cross-host [`WorkspaceUid`],
+/// LWW rename timestamps, comparable wall-clock activity timestamps, and
+/// [`WorkspacePeer`] hints (`SetWorkspacePeers`).
+pub const MULTI_HOST_WORKSPACES_SINCE: u32 = 20;
+
 /// The size of each `InstallDaemon` part a client sends: small enough that
 /// the upload doesn't hold up a session's input on the same link.
 pub const INSTALL_CHUNK: usize = 1 << 20;
@@ -112,6 +118,160 @@ pub type SessionId = u64;
 pub type ReqId = u32;
 /// v17: a workspace's id (random, chosen by the daemon).
 pub type WorkspaceId = u64;
+/// v20: stable cross-host identity for a multi-host workspace.
+///
+/// A fresh daemon's default "Main" workspace uses [`WorkspaceUid::MAIN`], so
+/// connecting to a new host naturally joins its default workspace into Main
+/// (when the window is on Main). Every user-created workspace gets a fresh
+/// random 128-bit id, so two hosts' "Workspace 2" never collide and offline
+/// renames converge cleanly instead of splitting.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct WorkspaceUid(pub u128);
+
+impl WorkspaceUid {
+    /// Canonical UID for a fresh daemon's untouched default "Main" workspace.
+    pub const MAIN: Self = Self(1);
+
+    /// Whether this is the canonical default Main workspace UID.
+    pub const fn is_main(self) -> bool {
+        self.0 == Self::MAIN.0
+    }
+
+    /// Whether this UID is unset (`0`, e.g. deserialized from a pre-v20 state).
+    pub const fn is_unset(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Generate a fresh random non-reserved UID (never `0` or [`Self::MAIN`]).
+    pub fn random() -> Self {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let pid = std::process::id();
+        loop {
+            let mut h1 = RandomState::new().build_hasher();
+            h1.write_u128(nanos);
+            h1.write_u32(pid);
+            h1.write_u64(seq);
+            let hi = h1.finish();
+
+            let mut h2 = RandomState::new().build_hasher();
+            h2.write_u64(seq.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            h2.write_u128(nanos.rotate_left(17));
+            h2.write_u32(pid);
+            let lo = h2.finish();
+
+            let v = (u128::from(hi) << 64) | u128::from(lo);
+            if v > Self::MAIN.0 {
+                return Self(v);
+            }
+        }
+    }
+
+    /// Short human-readable identifier for logs and CLI output.
+    pub fn short(self) -> String {
+        if self.is_main() {
+            "main".into()
+        } else if self.is_unset() {
+            "unset".into()
+        } else {
+            format!("{:08x}", (self.0 >> 96) as u32)
+        }
+    }
+}
+
+impl std::fmt::Display for WorkspaceUid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_main() {
+            f.write_str("main")
+        } else if self.is_unset() {
+            f.write_str("")
+        } else {
+            write!(f, "{:032x}", self.0)
+        }
+    }
+}
+
+impl std::fmt::Debug for WorkspaceUid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WorkspaceUid({})", self.short())
+    }
+}
+
+impl std::str::FromStr for WorkspaceUid {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        if s.is_empty() {
+            return Ok(Self(0));
+        }
+        if s.eq_ignore_ascii_case("main") {
+            return Ok(Self::MAIN);
+        }
+        u128::from_str_radix(s, 16).map(Self).map_err(|e| format!("invalid workspace uid {s:?}: {e}"))
+    }
+}
+
+impl Serialize for WorkspaceUid {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() { serializer.serialize_str(&self.to_string()) } else { serializer.serialize_u128(self.0) }
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspaceUid {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let s = String::deserialize(deserializer)?;
+            s.parse().map_err(serde::de::Error::custom)
+        } else {
+            u128::deserialize(deserializer).map(Self)
+        }
+    }
+}
+
+/// v20: another host that participates in the same multi-host workspace.
+///
+/// Stored on each participating daemon so another goatty instance connecting
+/// to one host discovers the workspace's other hosts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspacePeer {
+    /// Stable host identity (the daemon's shared-config / tailnet device key
+    /// hex when known, else empty).
+    #[serde(default)]
+    pub host_id: String,
+    /// Human label as the client knew this host ("prod", "devbox", "laptop").
+    pub label: String,
+    /// Tailnet MagicDNS name without trailing dot, when reachable on Tailscale.
+    #[serde(default)]
+    pub tailnet_dns: Option<String>,
+    /// SSH host alias hint (never auto-connected blindly; shown as click-to-connect).
+    #[serde(default)]
+    pub ssh_host: Option<String>,
+    /// Last known tab count on this peer (best-effort UI hint).
+    #[serde(default)]
+    pub tabs: u32,
+}
+
+impl WorkspacePeer {
+    /// Whether `self` and `other` identify the same host.
+    pub fn same_host(&self, other: &Self) -> bool {
+        if !self.host_id.is_empty() && !other.host_id.is_empty() {
+            return self.host_id == other.host_id;
+        }
+        if let (Some(a), Some(b)) = (&self.tailnet_dns, &other.tailnet_dns) {
+            return a == b;
+        }
+        if let (Some(a), Some(b)) = (&self.ssh_host, &other.ssh_host) {
+            return a == b;
+        }
+        self.label == other.label && self.tailnet_dns == other.tailnet_dns && self.ssh_host == other.ssh_host
+    }
+}
 /// v17: a client window, as a connection's workspace requests name it: the
 /// windows of one client process share one connection per host, and each
 /// shows its own workspace there.
@@ -392,12 +552,17 @@ pub enum ClientMsg {
     LeaveWorkspace {
         view: ViewId,
     },
-    /// v17: a new, empty workspace, joined by `view` (as `JoinWorkspace`).
-    /// `name`: else "Workspace N". Reply: `Joined`.
+    /// v20: create (or join if `uid` already exists on this daemon) a workspace,
+    /// joined by `view` (as `JoinWorkspace`).
+    /// `uid`: `None` generates a fresh random UID. `name`: else "Workspace N".
+    /// `name_updated_at`: unix ms when `name` was last set (used for LWW when
+    /// joining an existing workspace with `uid`). Reply: `Joined`.
     CreateWorkspace {
         req: ReqId,
         view: ViewId,
+        uid: Option<WorkspaceUid>,
         name: Option<String>,
+        name_updated_at: u64,
     },
     /// v17: replace workspace `id`'s layout with `json` (the client's own
     /// format, opaque to the daemon), edited from revision `base`.
@@ -415,11 +580,14 @@ pub enum ClientMsg {
         sessions: Vec<SessionId>,
         json: String,
     },
-    /// v17: Reply: `Ok`, or `Error` for an unknown workspace or a bad name.
+    /// v20: rename workspace `id`. `updated_at` (unix ms) provides LWW ordering
+    /// across hosts (`0` always applies, using the daemon's clock).
+    /// Reply: `Ok`, or `Error` for an unknown workspace or a bad name.
     RenameWorkspace {
         req: ReqId,
         id: WorkspaceId,
         name: String,
+        updated_at: u64,
     },
     /// v17: forget workspace `id` (its sessions keep running, detached; the
     /// client moves or ends them first). Reply: `Ok`, or `Error` for the
@@ -464,6 +632,14 @@ pub enum ClientMsg {
         total: u64,
         data: Vec<u8>,
     },
+    /// v20: publish the other hosts participating in workspace `id`, so another
+    /// goatty instance connecting to this daemon discovers the full multi-host
+    /// workspace. Reply: `Ok`, or `Error` for an unknown workspace.
+    SetWorkspacePeers {
+        req: ReqId,
+        id: WorkspaceId,
+        peers: Vec<WorkspacePeer>,
+    },
 }
 
 /// Why the daemon sent `ServerMsg::TopLine`.
@@ -479,11 +655,15 @@ pub enum TopLineCause {
     Resize,
 }
 
-/// v17: a workspace as lists show it (without its layout).
+/// v20: a workspace as lists show it (without its layout).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkspaceInfo {
     pub id: WorkspaceId,
+    /// Stable cross-host workspace identity (`WorkspaceUid::MAIN` for default Main).
+    pub uid: WorkspaceUid,
     pub name: String,
+    /// Unix timestamp in ms when `name` was last changed (LWW across hosts).
+    pub name_updated_at: u64,
     /// Bumped by every accepted save.
     pub revision: u64,
     /// Tabs in its layout, as its last save counted them.
@@ -492,8 +672,10 @@ pub struct WorkspaceInfo {
     pub sessions: Vec<SessionId>,
     /// How many client windows show it now.
     pub views: u32,
-    /// Larger is more recently active (joined, created or saved).
+    /// Unix timestamp in ms when last active (comparable across hosts).
     pub active: u64,
+    /// Other hosts known to participate in this workspace.
+    pub peers: Vec<WorkspacePeer>,
 }
 
 /// v17: a workspace's layout (see `ClientMsg::SaveWorkspace`).
@@ -930,6 +1112,39 @@ mod tests {
         assert_eq!(postcard::to_allocvec(&part).unwrap()[0], 44);
         assert_eq!(postcard::to_allocvec(&ServerMsg::Platform { req: 1, target: String::new() }).unwrap()[0], 34);
         assert_eq!(postcard::to_allocvec(&ServerMsg::Installed { req: 1, path: String::new() }).unwrap()[0], 35);
+        // v20 additions come after v19's.
+        assert_eq!(postcard::to_allocvec(&ClientMsg::SetWorkspacePeers { req: 1, id: 1, peers: vec![] }).unwrap()[0], 45);
+    }
+
+    #[test]
+    fn workspace_uid_round_trips_string_and_binary() {
+        let uids = [WorkspaceUid(0), WorkspaceUid::MAIN, WorkspaceUid::random(), WorkspaceUid::random()];
+        assert_ne!(uids[2], uids[3]);
+        assert!(!uids[2].is_main() && !uids[2].is_unset());
+        for uid in uids {
+            let text = uid.to_string();
+            assert_eq!(text.parse::<WorkspaceUid>().unwrap(), uid);
+            let bin = postcard::to_allocvec(&uid).unwrap();
+            assert_eq!(postcard::from_bytes::<WorkspaceUid>(&bin).unwrap(), uid);
+        }
+        assert_eq!(WorkspaceUid::MAIN.to_string(), "main");
+        // Wire round-trip for WorkspacePeer with empty/None fields (postcard is positional).
+        let msg = ClientMsg::SetWorkspacePeers {
+            req: 7,
+            id: 42,
+            peers: vec![WorkspacePeer {
+                host_id: String::new(),
+                label: "devbox".into(),
+                tailnet_dns: None,
+                ssh_host: Some("devbox".into()),
+                tabs: 2,
+            }],
+        };
+        let bytes = postcard::to_allocvec(&msg).unwrap();
+        let decoded: ClientMsg = postcard::from_bytes(&bytes).unwrap();
+        assert!(
+            matches!(decoded, ClientMsg::SetWorkspacePeers { req: 7, id: 42, peers } if peers.len() == 1 && peers[0].label == "devbox")
+        );
     }
 
     #[test]

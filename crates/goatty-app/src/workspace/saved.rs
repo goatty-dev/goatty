@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use goatty_client::{Connection, ReplyLost, WorkspaceSink};
-use goatty_proto::{SessionId, ViewId, WorkspaceInfo};
+use goatty_proto::{SessionId, ViewId, WorkspaceInfo, WorkspaceUid};
 use goatty_term::TermSize;
 use gpui::{WindowBounds, px, size};
 use serde::{Deserialize, Serialize};
@@ -458,11 +458,45 @@ impl SavedWindow {
     }
 }
 
-/// How a window joins workspaces: its view id and where it hears about them.
+/// The multi-host workspace a window currently shows, shared with connecting
+/// tabs and background joins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceTarget {
+    pub uid: WorkspaceUid,
+    pub name: String,
+    pub name_updated_at: u64,
+}
+
+/// How a window joins workspaces: its view id, where it hears about them, and
+/// the multi-host workspace it currently shows.
 #[derive(Clone)]
 pub struct Join {
     pub view: ViewId,
     pub sink: Arc<dyn WorkspaceSink>,
+    /// The window's active multi-host workspace. `None` until the window shows
+    /// its first workspace (or initialized from a reopened `WindowRecord`).
+    pub current: Arc<parking_lot::Mutex<Option<WorkspaceTarget>>>,
+}
+
+impl Join {
+    pub fn new(view: ViewId, sink: Arc<dyn WorkspaceSink>) -> Self {
+        Self { view, sink, current: Arc::default() }
+    }
+
+    /// The window's current workspace target.
+    pub fn target(&self) -> Option<WorkspaceTarget> {
+        self.current.lock().clone()
+    }
+
+    /// The UID of the workspace the window currently shows.
+    pub fn uid(&self) -> Option<WorkspaceUid> {
+        self.current.lock().as_ref().map(|t| t.uid)
+    }
+
+    /// Update the window's current workspace target.
+    pub fn set(&self, target: Option<WorkspaceTarget>) {
+        *self.current.lock() = target;
+    }
 }
 
 /// A workspace a window just joined, with its sessions attached.
@@ -500,6 +534,9 @@ pub enum Startup {
     Session(Arc<Session>),
     /// A workspace on the host.
     Joined(Box<Joined>),
+    /// Nothing to restore on this host (`AttachMode::RestoreUid` when the host
+    /// has no slice or no tabs for that workspace).
+    Nothing,
 }
 
 /// A tree of one pane showing session `s`.
@@ -560,13 +597,55 @@ pub fn startup(
     made: Option<(Arc<Session>, Option<String>)>,
 ) -> Result<Startup> {
     let mut held = Held(made.iter().map(|(s, _)| s.clone()).collect());
-    let target = match mode {
-        AttachMode::Join(id) => id,
-        AttachMode::Restore(id) | AttachMode::RestoreOrNew(id) | AttachMode::Undetach(id) => Some(id),
-        AttachMode::Id(session) => conn.list_workspaces()?.iter().find(|w| w.sessions.contains(&session)).map(|w| w.id),
-        AttachMode::New | AttachMode::AllDetached => None,
+    // RestoreUid: only join if this host actually has a slice with tabs/sessions
+    // for `uid`; never create an empty slice or fresh shell.
+    if let AttachMode::RestoreUid(uid) = mode {
+        let list = conn.list_workspaces()?;
+        let Some(w) = list.iter().find(|w| w.uid == uid && (w.tabs > 0 || !w.sessions.is_empty())) else {
+            return Ok(Startup::Nothing);
+        };
+        let (info, wl) = conn.join_workspace(join.view, Some(w.id), join.sink.clone())?;
+        return match joined(conn, size, mode, info, wl, made, &mut held) {
+            Ok(j) if j.is_empty() => {
+                conn.leave_workspace(join.view);
+                Ok(Startup::Nothing)
+            }
+            Ok(j) => {
+                held.take();
+                Ok(Startup::Joined(Box::new(j)))
+            }
+            Err(e) => {
+                conn.leave_workspace(join.view);
+                Err(e)
+            }
+        };
+    }
+
+    // JoinUid(uid): join existing slice for `uid`, or create one with the
+    // window's current name when absent.
+    let (info, wl) = if let AttachMode::JoinUid(uid) = mode {
+        let target = join.target().filter(|t| t.uid == uid);
+        let (name, updated_at) = target.map_or((None, 0), |t| (Some(t.name), t.name_updated_at));
+        conn.create_workspace(join.view, Some(uid), name, updated_at, join.sink.clone())?
+    } else {
+        let target = match mode {
+            AttachMode::Join(id) => id,
+            AttachMode::Restore(id) | AttachMode::RestoreOrNew(id) | AttachMode::Undetach(id) => Some(id),
+            AttachMode::Id(session) => conn.list_workspaces()?.iter().find(|w| w.sessions.contains(&session)).map(|w| w.id),
+            AttachMode::New | AttachMode::AllDetached => None,
+            AttachMode::JoinUid(_) | AttachMode::RestoreUid(_) => unreachable!(),
+        };
+        // When opening a host in an existing window without targeting a specific
+        // daemon workspace id (`Join(None)` / `New`), join or create the window's
+        // current multi-host workspace on that host so a fresh daemon lands in
+        // the user's active workspace rather than silently in Main.
+        match (target, join.target()) {
+            (None, Some(ws)) if matches!(mode, AttachMode::Join(None) | AttachMode::New) => {
+                conn.create_workspace(join.view, Some(ws.uid), Some(ws.name), ws.name_updated_at, join.sink.clone())?
+            }
+            _ => conn.join_workspace(join.view, target, join.sink.clone())?,
+        }
     };
-    let (info, wl) = conn.join_workspace(join.view, target, join.sink.clone())?;
     match joined(conn, size, mode, info, wl, made, &mut held) {
         Ok(j) => {
             held.take();
@@ -634,7 +713,7 @@ fn joined(
     }
     let restored_empty = matches!(mode, AttachMode::RestoreOrNew(_)) && show.tabs.is_empty() && extra.is_empty();
     let fresh = matches!(mode, AttachMode::New)
-        || (matches!(mode, AttachMode::Join(_)) && show.tabs.is_empty() && extra.is_empty())
+        || (matches!(mode, AttachMode::Join(_) | AttachMode::JoinUid(_)) && show.tabs.is_empty() && extra.is_empty())
         || restored_empty;
     if fresh {
         let s = Session::daemon(conn.clone(), size, None, None)?;

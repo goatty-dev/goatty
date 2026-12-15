@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use goatty_proto::{SaveOutcome, SessionId, ViewId, WorkspaceId, WorkspaceInfo, WorkspaceLayout};
+use goatty_proto::{SaveOutcome, SessionId, ViewId, WorkspaceId, WorkspaceInfo, WorkspaceLayout, WorkspacePeer, WorkspaceUid};
 use serde::{Deserialize, Serialize};
 
 /// Larger layouts are refused (a window with hundreds of panes is still far
@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) const MAX_JSON: usize = 256 << 10;
 /// Longer names are cut.
 const MAX_NAME: usize = 64;
+/// Maximum number of peer host hints stored per workspace.
+const MAX_PEERS: usize = 32;
 /// The first workspace's name.
 pub(crate) const MAIN: &str = "Main";
 
@@ -33,23 +35,29 @@ pub(crate) const MAIN: &str = "Main";
 type Viewer = (u64, ViewId);
 
 struct Record {
+    uid: WorkspaceUid,
     name: String,
+    name_updated_at: u64,
     json: String,
     sessions: Vec<SessionId>,
     tabs: u32,
     revision: u64,
     /// Order of making: lists show workspaces in it.
     created: u64,
-    /// Larger is more recently active.
+    /// Unix ms when last active (monotonic within this daemon, comparable across hosts).
     active: u64,
+    /// Other hosts known to participate in this workspace.
+    peers: Vec<WorkspacePeer>,
     views: HashSet<Viewer>,
 }
 
 #[derive(Default)]
 pub(crate) struct Workspaces {
     map: HashMap<WorkspaceId, Record>,
-    /// For `created` and `active`.
+    /// For `created` ordering.
     seq: u64,
+    /// Monotonic floor for wall-clock ms (`active` / default `name_updated_at`).
+    last_ms: u64,
     /// Grows with every change to what [`Self::list`] says (`ServerMsg::Workspaces::seq`).
     version: u64,
 }
@@ -58,13 +66,19 @@ pub(crate) struct Workspaces {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SavedWorkspace {
     pub id: WorkspaceId,
+    #[serde(default)]
+    pub uid: WorkspaceUid,
     pub name: String,
+    #[serde(default)]
+    pub name_updated_at: u64,
     pub json: String,
     pub sessions: Vec<SessionId>,
     pub tabs: u32,
     pub revision: u64,
     pub created: u64,
     pub active: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<WorkspacePeer>,
 }
 
 /// What a request changed, for `crate::client` to tell the windows.
@@ -93,20 +107,68 @@ pub(crate) fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+fn clean_opt(s: Option<String>, max: usize) -> Option<String> {
+    s.and_then(|raw| {
+        let cleaned: String = raw.trim().chars().filter(|c| !c.is_control()).take(max).collect();
+        let cleaned = cleaned.trim().to_string();
+        (!cleaned.is_empty()).then_some(cleaned)
+    })
+}
+
+fn clean_peers(peers: Vec<WorkspacePeer>) -> Vec<WorkspacePeer> {
+    let mut out: Vec<WorkspacePeer> = Vec::new();
+    for p in peers {
+        if out.len() >= MAX_PEERS {
+            break;
+        }
+        let Some(label) = clean_name(&p.label) else { continue };
+        let peer = WorkspacePeer {
+            host_id: clean_opt(Some(p.host_id), 128).unwrap_or_default(),
+            label,
+            tailnet_dns: clean_opt(p.tailnet_dns, 255),
+            ssh_host: clean_opt(p.ssh_host, 255),
+            tabs: p.tabs,
+        };
+        if !out.iter().any(|existing| existing.same_host(&peer)) {
+            out.push(peer);
+        }
+    }
+    out
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1)
+}
+
 impl Record {
-    fn new(name: String, seq: u64) -> Self {
-        Self { name, json: String::new(), sessions: Vec::new(), tabs: 0, revision: 0, created: seq, active: seq, views: HashSet::new() }
+    fn new(uid: WorkspaceUid, name: String, name_updated_at: u64, created: u64, active: u64) -> Self {
+        Self {
+            uid,
+            name,
+            name_updated_at,
+            json: String::new(),
+            sessions: Vec::new(),
+            tabs: 0,
+            revision: 0,
+            created,
+            active,
+            peers: Vec::new(),
+            views: HashSet::new(),
+        }
     }
 
     fn info(&self, id: WorkspaceId, alive: &impl Fn(SessionId) -> bool) -> WorkspaceInfo {
         WorkspaceInfo {
             id,
+            uid: self.uid,
             name: self.name.clone(),
+            name_updated_at: self.name_updated_at,
             revision: self.revision,
             tabs: self.tabs,
             sessions: self.sessions.iter().copied().filter(|&s| alive(s)).collect(),
             views: u32::try_from(self.views.len()).unwrap_or(u32::MAX),
             active: self.active,
+            peers: self.peers.clone(),
         }
     }
 
@@ -126,6 +188,12 @@ impl Workspaces {
         self.seq
     }
 
+    fn now_ms(&mut self) -> u64 {
+        let ms = wall_ms().max(self.last_ms.saturating_add(1));
+        self.last_ms = ms;
+        ms
+    }
+
     /// The list's version: larger is newer.
     pub(crate) fn version(&self) -> u64 {
         self.version
@@ -135,13 +203,15 @@ impl Workspaces {
         self.version += 1;
     }
 
-    /// Make "Main" when there's no workspace at all. True when it did.
+    /// Make "Main" (with canonical [`WorkspaceUid::MAIN`]) when there's no
+    /// workspace at all. True when it did.
     fn ensure_one(&mut self) -> bool {
         if !self.map.is_empty() {
             return false;
         }
-        let seq = self.tick();
-        self.map.insert(new_id(), Record::new(MAIN.into(), seq));
+        let created = self.tick();
+        let active = self.now_ms();
+        self.map.insert(new_id(), Record::new(WorkspaceUid::MAIN, MAIN.into(), 0, created, active));
         self.changed();
         true
     }
@@ -221,28 +291,66 @@ impl Workspaces {
     }
 
     fn show(&mut self, conn: u64, view: ViewId, id: WorkspaceId, alive: impl Fn(SessionId) -> bool) -> (WorkspaceInfo, WorkspaceLayout) {
-        let seq = self.tick();
+        let active = self.now_ms();
         self.changed();
         let r = self.map.get_mut(&id).expect("shown workspaces exist");
         r.views.insert((conn, view));
-        r.active = seq;
+        r.active = active;
         (r.info(id, &alive), r.layout(id, &alive))
     }
 
-    /// A new workspace (`name`, else the first free "Workspace N"), shown by
-    /// `(conn, view)`.
+    /// Create a workspace with `uid` (or a fresh random UID when `None`),
+    /// or join the existing workspace on this daemon that already has `uid`,
+    /// shown by `(conn, view)`.
     pub(crate) fn create(
         &mut self,
         conn: u64,
         view: ViewId,
+        uid: Option<WorkspaceUid>,
         name: Option<&str>,
+        name_updated_at: u64,
         alive: impl Fn(SessionId) -> bool,
     ) -> (WorkspaceInfo, WorkspaceLayout) {
+        let uid = uid.filter(|u| !u.is_unset());
+        // If `uid` already exists on this daemon, join it idempotently (and
+        // converge its name if the caller's LWW timestamp is newer).
+        if let Some(target_uid) = uid
+            && let Some((&existing_id, _)) = self.map.iter().find(|(_, r)| r.uid == target_uid)
+        {
+            self.leave(conn, view);
+            if let Some(cleaned) = name.and_then(clean_name)
+                && let Some(r) = self.map.get_mut(&existing_id)
+                && name_updated_at > r.name_updated_at
+            {
+                r.name = cleaned;
+                r.name_updated_at = name_updated_at;
+            }
+            return self.show(conn, view, existing_id, alive);
+        }
         self.leave(conn, view);
         self.ensure_one();
-        let name = name.and_then(clean_name).unwrap_or_else(|| self.next_name());
-        let (id, seq) = (new_id(), self.tick());
-        self.map.insert(id, Record::new(name, seq));
+        // If creating MAIN on a fresh daemon that just ensured MAIN above,
+        // join it instead of making a duplicate.
+        if let Some(target_uid) = uid
+            && let Some((&existing_id, _)) = self.map.iter().find(|(_, r)| r.uid == target_uid)
+        {
+            if let Some(cleaned) = name.and_then(clean_name)
+                && let Some(r) = self.map.get_mut(&existing_id)
+                && name_updated_at > r.name_updated_at
+            {
+                r.name = cleaned;
+                r.name_updated_at = name_updated_at;
+            }
+            return self.show(conn, view, existing_id, alive);
+        }
+        let explicit = name.and_then(clean_name);
+        let (final_name, updated_at) = match explicit {
+            Some(n) => (n, if name_updated_at > 0 { name_updated_at } else { self.now_ms() }),
+            None => (self.next_name(), self.now_ms()),
+        };
+        let final_uid = uid.unwrap_or_else(WorkspaceUid::random);
+        let (id, created, active) = (new_id(), self.tick(), self.now_ms());
+        self.map.insert(id, Record::new(final_uid, final_name, updated_at, created, active));
         self.show(conn, view, id, alive)
     }
 
@@ -290,7 +398,7 @@ impl Workspaces {
         if json.len() > MAX_JSON {
             return Err(format!("a workspace layout of {} bytes is too large", json.len()));
         }
-        let seq = self.tick();
+        let active = self.now_ms();
         let only = self.map.len() == 1;
         let Some(r) = self.map.get_mut(&id) else { return Ok((SaveOutcome::Gone, Changes::default())) };
         if r.revision != base {
@@ -307,7 +415,7 @@ impl Workspaces {
         }
         // Lists show tab counts and sessions (how many shells closing it ends).
         let list = r.tabs != tabs || r.sessions != sessions;
-        (r.json, r.sessions, r.tabs, r.active) = (json, sessions, tabs, seq);
+        (r.json, r.sessions, r.tabs, r.active) = (json, sessions, tabs, active);
         let conns: Vec<u64> = {
             let mut c: Vec<u64> = r.views.iter().filter(|&&v| v != (conn, view)).map(|(c, _)| *c).collect();
             c.sort_unstable();
@@ -321,12 +429,33 @@ impl Workspaces {
         Ok((SaveOutcome::Saved { revision }, Changes { list, layout: Some((view, layout, conns)) }))
     }
 
-    pub(crate) fn rename(&mut self, id: WorkspaceId, name: &str) -> Result<(), String> {
+    pub(crate) fn rename(&mut self, id: WorkspaceId, name: &str, updated_at: u64) -> Result<bool, String> {
         let name = clean_name(name).ok_or("a workspace needs a name")?;
+        let now = if updated_at == 0 { self.now_ms() } else { updated_at };
         let r = self.map.get_mut(&id).ok_or("that workspace is gone")?;
+        if updated_at > 0 && updated_at < r.name_updated_at {
+            return Ok(false);
+        }
+        if r.name == name && r.name_updated_at == now {
+            return Ok(false);
+        }
         r.name = name;
+        r.name_updated_at = now;
         self.changed();
-        Ok(())
+        Ok(true)
+    }
+
+    /// Update the peer hosts recorded on workspace `id`. Returns `Ok(true)`
+    /// when the peer list actually changed.
+    pub(crate) fn set_peers(&mut self, id: WorkspaceId, peers: Vec<WorkspacePeer>) -> Result<bool, String> {
+        let peers = clean_peers(peers);
+        let r = self.map.get_mut(&id).ok_or("that workspace is gone")?;
+        if r.peers == peers {
+            return Ok(false);
+        }
+        r.peers = peers;
+        self.changed();
+        Ok(true)
     }
 
     /// Forget workspace `id` (its sessions keep running). Never the last one.
@@ -361,13 +490,16 @@ impl Workspaces {
             .iter()
             .map(|(&id, r)| SavedWorkspace {
                 id,
+                uid: r.uid,
                 name: r.name.clone(),
+                name_updated_at: r.name_updated_at,
                 json: r.json.clone(),
                 sessions: r.sessions.clone(),
                 tabs: r.tabs,
                 revision: r.revision,
                 created: r.created,
                 active: r.active,
+                peers: r.peers.clone(),
             })
             .collect();
         list.sort_by_key(|w| w.created);
@@ -377,16 +509,26 @@ impl Workspaces {
     /// The previous goattyd's workspaces, without windows: its connections
     /// are gone. Ones whose sessions all ended go (see [`Self::prune`]).
     pub(crate) fn import(list: Vec<SavedWorkspace>, alive: impl Fn(SessionId) -> bool) -> Self {
-        let seq = list.iter().map(|w| w.created.max(w.active)).max().unwrap_or(0);
+        let seq = list.iter().map(|w| w.created).max().unwrap_or(0);
+        let last_ms = list.iter().map(|w| w.active.max(w.name_updated_at)).max().unwrap_or(0);
+        let mut has_main = list.iter().any(|w| w.uid == WorkspaceUid::MAIN);
         let map = list
             .into_iter()
             .map(|w| {
-                let mut r = Record::new(w.name, w.created);
-                (r.json, r.sessions, r.tabs, r.revision, r.active) = (w.json, w.sessions, w.tabs, w.revision, w.active);
+                let uid = if !w.uid.is_unset() {
+                    w.uid
+                } else if !has_main && w.name == MAIN {
+                    has_main = true;
+                    WorkspaceUid::MAIN
+                } else {
+                    WorkspaceUid::random()
+                };
+                let mut r = Record::new(uid, w.name, w.name_updated_at, w.created, w.active);
+                (r.json, r.sessions, r.tabs, r.revision, r.peers) = (w.json, w.sessions, w.tabs, w.revision, clean_peers(w.peers));
                 (w.id, r)
             })
             .collect();
-        let mut this = Self { map, seq, version: 0 };
+        let mut this = Self { map, seq, last_ms, version: 0 };
         this.prune(alive);
         this
     }
@@ -445,9 +587,11 @@ mod tests {
     fn dead_sessions_are_pruned_and_a_workspace_ends_with_its_last_one() {
         let mut w = Workspaces::default();
         let (main, _) = w.join(1, 10, None, all);
+        assert_eq!(main.uid, WorkspaceUid::MAIN);
         save(&mut w, (1, 10), main.id, 0, &[1, 2], "main");
-        let (ops, _) = w.create(1, 10, None, all);
+        let (ops, _) = w.create(1, 10, None, None, 0, all);
         assert_eq!(ops.name, "Workspace 2");
+        assert!(!ops.uid.is_main() && !ops.uid.is_unset());
         save(&mut w, (1, 10), ops.id, 0, &[3, 4], "ops");
         // Listed with only the running sessions.
         assert_eq!(w.get(main.id, |s| s != 2).unwrap().sessions, [1]);
@@ -459,7 +603,7 @@ mod tests {
         // The daemon's only workspace stays, even empty.
         assert_eq!(w.list(|_| false).iter().map(|i| i.id).collect::<Vec<_>>(), [main.id]);
         // Closing the last tab ends a workspace (not the only one).
-        let (third, _) = w.create(1, 10, Some("  logs\n "), all);
+        let (third, _) = w.create(1, 10, None, Some("  logs\n "), 0, all);
         assert_eq!(third.name, "logs");
         save(&mut w, (1, 10), third.id, 0, &[5], "logs");
         let (out, changes) = w.save((1, 10), third.id, 1, 0, Vec::new(), String::new(), all).unwrap();
@@ -474,12 +618,12 @@ mod tests {
     fn an_empty_workspace_nobody_shows_goes() {
         let mut w = Workspaces::default();
         let (main, _) = w.join(1, 10, None, all);
-        let (ops, _) = w.create(1, 10, None, all);
+        let (ops, _) = w.create(1, 10, None, None, 0, all);
         save(&mut w, (1, 10), ops.id, 0, &[1], "ops");
         // Main never got a tab and nobody shows it now.
         assert_eq!(w.list(all).iter().map(|i| i.id).collect::<Vec<_>>(), [ops.id]);
         // Joining an empty workspace keeps it, though.
-        let (third, _) = w.create(2, 20, None, all);
+        let (third, _) = w.create(2, 20, None, None, 0, all);
         w.leave(2, 20);
         assert_eq!(w.join(2, 20, Some(third.id), all).0.id, third.id);
         assert!(w.get(main.id, all).is_none());
@@ -489,7 +633,7 @@ mod tests {
     fn joining_falls_back_to_the_most_recently_active() {
         let mut w = Workspaces::default();
         let (main, _) = w.join(1, 10, None, all);
-        let (ops, _) = w.create(2, 20, None, all);
+        let (ops, _) = w.create(2, 20, None, None, 0, all);
         // A gone id: the newest active one (ops, made last).
         assert_eq!(w.join(3, 30, Some(12345), all).0.id, ops.id);
         w.join(1, 10, Some(main.id), all);
@@ -514,9 +658,9 @@ mod tests {
         moved(&w, "join");
         save(&mut w, (1, 10), main.id, 0, &[1], "main");
         moved(&w, "a save with new tabs");
-        let (ops, _) = w.create(1, 10, None, all);
+        let (ops, _) = w.create(1, 10, None, None, 0, all);
         moved(&w, "create");
-        w.rename(ops.id, "ops").unwrap();
+        w.rename(ops.id, "ops", 0).unwrap();
         moved(&w, "rename");
         w.leave(1, 10);
         moved(&w, "leave");
@@ -547,12 +691,12 @@ mod tests {
         let (main, _) = w.join(1, 10, None, all);
         save(&mut w, (1, 10), main.id, 0, &[1], "main");
         assert!(w.close(main.id).is_err(), "the only one");
-        let (two, _) = w.create(1, 10, None, all);
-        w.rename(two.id, "Workspace 3").unwrap();
+        let (two, _) = w.create(1, 10, None, None, 0, all);
+        w.rename(two.id, "Workspace 3", 0).unwrap();
         // Names fill the first gap.
-        assert_eq!(w.create(1, 10, None, all).0.name, "Workspace 2");
-        assert!(w.rename(two.id, "   ").is_err());
-        assert!(w.rename(999, "x").is_err());
+        assert_eq!(w.create(1, 10, None, None, 0, all).0.name, "Workspace 2");
+        assert!(w.rename(two.id, "   ", 0).is_err());
+        assert!(w.rename(999, "x", 0).is_err());
         w.close(two.id).unwrap();
         assert!(w.close(two.id).is_err());
         assert_eq!(w.list(all).iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), [MAIN, "Workspace 2"]);
@@ -564,18 +708,108 @@ mod tests {
         let mut w = Workspaces::default();
         let (main, _) = w.join(1, 10, None, all);
         save(&mut w, (1, 10), main.id, 0, &[1], "main");
-        let (ops, _) = w.create(1, 10, Some("ops"), all);
+        let (ops, _) = w.create(1, 10, None, Some("ops"), 100, all);
         save(&mut w, (1, 10), ops.id, 0, &[2], "ops");
-        let (gone, _) = w.create(1, 10, Some("gone"), all);
+        let (gone, _) = w.create(1, 10, None, Some("gone"), 100, all);
         save(&mut w, (1, 10), gone.id, 0, &[3], "gone");
         let mut next = Workspaces::import(w.export(), |s| s != 3);
         let list = next.list(all);
-        assert_eq!(list.iter().map(|i| (i.name.as_str(), i.views, i.revision)).collect::<Vec<_>>(), [("Main", 0, 1), ("ops", 0, 1)]);
+        assert_eq!(
+            list.iter().map(|i| (i.uid, i.name.as_str(), i.views, i.revision)).collect::<Vec<_>>(),
+            [(WorkspaceUid::MAIN, "Main", 0, 1), (ops.uid, "ops", 0, 1)]
+        );
         // The most recently active one is still the one a window lands in.
         assert_eq!(next.join(5, 50, None, all).0.id, ops.id);
         assert_eq!(next.get(main.id, all).unwrap().json, "main");
         // Making more continues the order.
-        let (later, _) = next.create(5, 50, None, all);
+        let (later, _) = next.create(5, 50, None, None, 0, all);
         assert_eq!(next.list(all).last().unwrap().id, later.id);
+    }
+
+    #[test]
+    fn create_by_uid_joins_idempotently_and_converges_name_lww() {
+        let mut w = Workspaces::default();
+        let uid = WorkspaceUid::random();
+        let (a, _) = w.create(1, 10, Some(uid), Some("api"), 1000, all);
+        save(&mut w, (1, 10), a.id, 0, &[1], "layout-a");
+        // Calling create again with the same uid joins the existing slice.
+        let (b, layout) = w.create(2, 20, Some(uid), Some("old-name"), 500, all);
+        assert_eq!(b.id, a.id);
+        assert_eq!(b.name, "api", "older timestamp must not overwrite newer name");
+        assert_eq!(layout.json, "layout-a");
+        // Newer timestamp updates the name cleanly.
+        let (c, _) = w.create(2, 20, Some(uid), Some("billing"), 2000, all);
+        assert_eq!(c.id, a.id);
+        assert_eq!(c.name, "billing");
+        assert_eq!(c.name_updated_at, 2000);
+        // Rename with older timestamp is ignored; newer wins.
+        assert!(!w.rename(a.id, "stale", 1500).unwrap());
+        assert_eq!(w.list(all).iter().find(|i| i.id == a.id).unwrap().name, "billing");
+        assert!(w.rename(a.id, "payments", 3000).unwrap());
+        assert_eq!(w.list(all).iter().find(|i| i.id == a.id).unwrap().name, "payments");
+    }
+
+    #[test]
+    fn peers_deduplicate_and_noop_does_not_bump_version() {
+        let mut w = Workspaces::default();
+        let (main, _) = w.join(1, 10, None, all);
+        let p1 = WorkspacePeer {
+            host_id: "abc".into(),
+            label: "devbox".into(),
+            tailnet_dns: Some("devbox.ts.net".into()),
+            ssh_host: None,
+            tabs: 2,
+        };
+        let p1_dup = WorkspacePeer {
+            host_id: "abc".into(),
+            label: "devbox-ssh".into(),
+            tailnet_dns: None,
+            ssh_host: Some("devbox".into()),
+            tabs: 1,
+        };
+        let v0 = w.version();
+        assert!(w.set_peers(main.id, vec![p1.clone(), p1_dup]).unwrap());
+        let v1 = w.version();
+        assert!(v1 > v0);
+        assert_eq!(w.list(all)[0].peers, vec![p1.clone()]);
+        // Same peers again: no-op, version unchanged.
+        assert!(!w.set_peers(main.id, vec![p1]).unwrap());
+        assert_eq!(w.version(), v1);
+    }
+
+    #[test]
+    fn import_upgrades_legacy_workspaces_without_uids() {
+        let legacy = vec![
+            SavedWorkspace {
+                id: 1,
+                uid: WorkspaceUid(0),
+                name: MAIN.into(),
+                name_updated_at: 0,
+                json: "m".into(),
+                sessions: vec![1],
+                tabs: 1,
+                revision: 1,
+                created: 1,
+                active: 10,
+                peers: Vec::new(),
+            },
+            SavedWorkspace {
+                id: 2,
+                uid: WorkspaceUid(0),
+                name: "ops".into(),
+                name_updated_at: 0,
+                json: "o".into(),
+                sessions: vec![2],
+                tabs: 1,
+                revision: 1,
+                created: 2,
+                active: 20,
+                peers: Vec::new(),
+            },
+        ];
+        let mut w = Workspaces::import(legacy, all);
+        let list = w.list(all);
+        assert_eq!(list[0].uid, WorkspaceUid::MAIN);
+        assert!(!list[1].uid.is_main() && !list[1].uid.is_unset());
     }
 }

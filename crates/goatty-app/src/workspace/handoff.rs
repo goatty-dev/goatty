@@ -367,10 +367,26 @@ impl Workspace {
         let task = cx.background_executor().spawn({
             let (conn, join_as) = (conn.clone(), self.join.clone());
             async move {
+                let target = join_as.target();
                 let (view, sink) = (join_as.view, join_as.sink);
-                let made = match join {
-                    Some(id) => conn.join_workspace(view, Some(id), sink.clone()).map(|p| (p, false)),
-                    None => match conn.create_workspace_if_unchanged(view, conn.view_gen(view), None, sink.clone()) {
+                // When this window already shows a multi-host workspace `target`,
+                // the dropped tab joins (or creates) `target.uid` on `conn` so
+                // the window always shows one workspace across every host.
+                let made = match (&target, join) {
+                    (Some(ws), _) => match conn.create_workspace_if_unchanged(
+                        view,
+                        conn.view_gen(view),
+                        Some(ws.uid),
+                        Some(ws.name.clone()),
+                        ws.name_updated_at,
+                        sink.clone(),
+                    ) {
+                        (_, Ok(Some(pair))) => Ok((pair, true)),
+                        (_, Ok(None)) => Err(anyhow::anyhow!("the window joined a workspace there meanwhile")),
+                        (_, Err(e)) => Err(e),
+                    },
+                    (None, Some(id)) => conn.join_workspace(view, Some(id), sink.clone()).map(|p| (p, false)),
+                    (None, None) => match conn.create_workspace_if_unchanged(view, conn.view_gen(view), None, None, 0, sink.clone()) {
                         (_, Ok(Some(pair))) => Ok((pair, true)),
                         (_, Ok(None)) => Err(anyhow::anyhow!("the window joined a workspace there meanwhile")),
                         (_, Err(e)) => Err(e),

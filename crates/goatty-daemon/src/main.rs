@@ -869,12 +869,19 @@ fn main() -> Result<()> {
             let newest = list.iter().map(|w| w.active).max();
             for w in list {
                 let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+                let peers = if w.peers.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<&str> = w.peers.iter().map(|p| p.label.as_str()).collect();
+                    format!("  [+{}]", names.join(", "))
+                };
                 println!(
-                    "{:<width$}  {:<8} {:<12} {:<10}{}",
+                    "{:<width$}  {:<8} {:<12} {:<10}{}{}",
                     w.name,
                     count(w.tabs as usize, "tab", "tabs"),
                     count(w.sessions.len(), "session", "sessions"),
                     count(w.views as usize, "window", "windows"),
+                    peers,
                     if Some(w.active) == newest { "  (most recent)" } else { "" },
                 );
             }
