@@ -335,12 +335,13 @@ impl Workspace {
                     .id(("sidebar-ghost-dismiss", idx))
                     .flex_none()
                     .size(px(22.))
-                    .flex()
+                    // No room taken until the row is hovered (as a group's
+                    // header buttons), so the detail isn't cut short.
+                    .hidden()
+                    .group_hover(hover_group.clone(), |s| s.flex())
                     .items_center()
                     .justify_center()
                     .rounded(px(radius::of(radius::SMALL)))
-                    .invisible()
-                    .group_hover(hover_group.clone(), |s| s.visible())
                     .hover(|s| s.bg(c.ui.text.opacity(0.1)))
                     .tooltip(tooltip("Hide from this workspace"))
                     .child(Icon::Close.svg().size(px(12.)).text_color(c.ui.muted))
@@ -426,7 +427,7 @@ impl Workspace {
         let second = doing.unwrap_or_else(|| detail_line(&t.detail, c));
         let marker = self.tab_marker(&t, 13.0, c);
         let waiting = !t.active && is_waiting(&t);
-        let close = self.close_button(&t, 22.0, c, cx);
+        let close = self.close_button(&t, 22.0, false, c, cx);
         let panes = (t.panes > 1).then(|| pane_count(t.panes, c));
         // Always two lines, so every row looks the same.
         let text = div()
@@ -484,8 +485,6 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .rounded(px(radius::of(radius::SMALL)))
-                .invisible()
-                .group_hover(hover_group.clone(), |s| s.visible())
                 .hover(|s| s.bg(c.ui.text.opacity(0.1)))
                 .tooltip(tooltip(tip))
                 .child(icon.svg().size(px(size)).text_color(c.ui.muted))
@@ -504,9 +503,11 @@ impl Workspace {
         ));
         let detail = g.detail.clone().filter(|_| !folded);
         let chip = self.group_chip(&g, false, c, cx);
+        // A connecting tab has no host to open another tab on yet.
+        let can_new = !matches!(g.key, super::groups::HostKey::Connecting(_));
         div()
             .id(gpui::ElementId::NamedInteger("tab-group-row".into(), id))
-            .group(hover_group)
+            .group(hover_group.clone())
             .relative()
             .flex_none()
             .flex()
@@ -518,9 +519,21 @@ impl Workspace {
             .cursor_pointer()
             .child(chip)
             .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(c.ui.muted.opacity(0.75)).children(detail))
-            // A connecting tab has no host to open another tab on yet.
-            .when(!matches!(g.key, super::groups::HostKey::Connecting(_)), |d| d.child(plus))
-            .when(can_detach, |d| d.child(detach))
+            // The buttons take no room until the row is hovered, so the
+            // detail keeps the whole width; on hover it gives way to both.
+            .when(can_new || can_detach, |d| {
+                d.child(
+                    div()
+                        .id(gpui::ElementId::NamedInteger("tab-group-actions".into(), id))
+                        .flex_none()
+                        .hidden()
+                        .group_hover(hover_group.clone(), |s| s.flex())
+                        .items_center()
+                        .gap(px(1.))
+                        .when(can_new, |d| d.child(plus))
+                        .when(can_detach, |d| d.child(detach)),
+                )
+            })
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.modifiers().shift {
                     this.detach_group(&key, window, cx);
