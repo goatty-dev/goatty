@@ -28,16 +28,17 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use goatty_client::Endpoint;
-use goatty_proto::WorkspaceId;
+use goatty_proto::{WorkspaceId, WorkspaceUid};
 use gpui::{App, Global, WindowId};
 use serde::{Deserialize, Serialize};
 
 use super::saved::SavedWindow;
 use crate::hosts::HostRef;
 
-/// v1 recorded window layouts from before workspaces; such a file is
-/// dropped (#215: no migration).
-pub const VERSION: u32 = 2;
+/// v1 recorded window layouts from before workspaces; v2 recorded per-host
+/// workspaces without a cross-host `WorkspaceUid`. v3 adds `workspace: WorkspaceUid`
+/// so reopened windows know their multi-host workspace before connecting.
+pub const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenWindows {
@@ -54,7 +55,10 @@ pub struct WindowRecord {
     pub pid: u32,
     /// Which of that process's windows (random).
     pub key: u64,
-    /// The hosts it has tabs on, in the order of their tabs.
+    /// v3: the multi-host workspace this window shows.
+    #[serde(default)]
+    pub workspace: WorkspaceUid,
+    /// The hosts it has tabs on in this workspace, in the order of their tabs.
     pub hosts: Vec<HostRecord>,
     /// Index into `hosts` of the active tab's host.
     #[serde(default)]
@@ -497,6 +501,7 @@ mod tests {
         WindowRecord {
             pid,
             key: pid as u64 * 10,
+            workspace: WorkspaceUid::MAIN,
             hosts: hosts.iter().map(|(h, w)| HostRecord { host: h.clone(), workspace: *w, active_tab: None }).collect(),
             active: 0,
             window: None,

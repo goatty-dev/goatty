@@ -1011,7 +1011,7 @@ impl ConnectView {
         }
         let (endpoint, mode, conn, join) = (self.plan.endpoint.clone(), self.plan.mode, self.plan.conn.take(), self.plan.join.clone());
         // A workspace this window switches to: the host is there already.
-        let switching = conn.is_some() && matches!(mode, AttachMode::Join(Some(_)));
+        let switching = conn.is_some() && matches!(mode, AttachMode::Join(Some(_)) | AttachMode::JoinUid(_));
         let label = self.connect_label(switching);
         let check = endpoint.is_local() && self.check_local;
         let restarted = self.restarted.clone();
@@ -1135,6 +1135,7 @@ fn discard((startup, spawner): Ready, view: Option<goatty_proto::ViewId>) {
                 conn.leave_workspace(view);
             }
         }
+        Startup::Nothing => {}
     }
 }
 

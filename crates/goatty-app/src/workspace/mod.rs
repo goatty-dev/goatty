@@ -67,9 +67,11 @@ mod handoff;
 pub(crate) mod icons;
 pub(crate) mod layout;
 mod menu;
+mod multi;
 mod notices;
 pub mod reopen;
 pub mod saved;
+pub mod store;
 pub(crate) use chrome::observe as observe_chrome;
 pub use chrome::requested as requested_decorations;
 pub use chrome::titlebar_options;
@@ -80,7 +82,7 @@ pub(crate) use chrome::{
 mod sidebar;
 mod switcher;
 mod sync;
-mod tab_bar;
+pub(crate) mod tab_bar;
 mod tab_detail;
 
 pub use handoff::MovedTab;
@@ -492,6 +494,18 @@ pub struct Workspace {
     /// Hosts with a `new_workspace` creation in flight (by connection key), so
     /// overlapping requests from action, menu, or switcher don't race.
     creating_workspace: std::collections::HashSet<usize>,
+    /// Hosts whose workspace is being joined in the background to follow this
+    /// window's active workspace (by connection key, `multi::align_host_to_uid`).
+    joining: std::collections::HashSet<usize>,
+    /// Peer hosts advertised on the current workspace that aren't connected
+    /// here yet (rendered as click-to-connect ghost chips in the tab bar / sidebar).
+    ghost_peers: Vec<multi::GhostPeer>,
+    /// `(workspace_uid, peer_key)` pairs for which we already attempted an
+    /// automatic background connect (Local / paired Tailnet), preventing retry loops.
+    auto_tried_peers: std::collections::HashSet<(goatty_proto::WorkspaceUid, String)>,
+    /// `(workspace_uid, peer_key)` pairs whose automatic Tailnet connect failed
+    /// or timed out (shown as "Offline · click to retry" ghost pills).
+    offline_peers: std::collections::HashSet<(goatty_proto::WorkspaceUid, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -519,7 +533,7 @@ impl PrestartedWindow {
                 }
                 let reopen_key = reopen::new_key();
                 let (events_tx, events_rx) = flume::unbounded();
-                let join = saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) };
+                let join = saved::Join::new(reopen_key, Arc::new(sync::WindowSink(events_tx)));
                 let pre = Preconnect::start(plan.endpoint.clone(), plan.mode, Some(join.clone()));
                 Some(Self { reopen_key, join, events_rx, preconnects: vec![Some(pre)] })
             }
@@ -529,13 +543,22 @@ impl PrestartedWindow {
                 }
                 let reopen_key = record.key;
                 let (events_tx, events_rx) = flume::unbounded();
-                let join = saved::Join { view: reopen_key, sink: Arc::new(sync::WindowSink(events_tx)) };
+                let join = saved::Join::new(reopen_key, Arc::new(sync::WindowSink(events_tx)));
+                if !record.workspace.is_unset() {
+                    join.set(Some(saved::WorkspaceTarget { uid: record.workspace, name: String::new(), name_updated_at: 0 }));
+                }
                 let single_host = record.hosts.len() == 1;
                 let preconnects = record
                     .hosts
                     .iter()
                     .map(|h| {
-                        let mode = if single_host { AttachMode::RestoreOrNew(h.workspace) } else { AttachMode::Restore(h.workspace) };
+                        let mode = if h.workspace == 0 && !record.workspace.is_unset() {
+                            if single_host { AttachMode::JoinUid(record.workspace) } else { AttachMode::RestoreUid(record.workspace) }
+                        } else if single_host {
+                            AttachMode::RestoreOrNew(h.workspace)
+                        } else {
+                            AttachMode::Restore(h.workspace)
+                        };
                         Some(Preconnect::start(h.host.host_ref().endpoint(), mode, Some(join.clone())))
                     })
                     .collect();
@@ -615,7 +638,7 @@ impl Workspace {
             None => {
                 let (events_tx, events_rx) = flume::unbounded::<(usize, goatty_client::WorkspaceEvent)>();
                 let key = reopen::new_key();
-                (key, saved::Join { view: key, sink: Arc::new(sync::WindowSink(events_tx)) }, events_rx, Vec::new())
+                (key, saved::Join::new(key, Arc::new(sync::WindowSink(events_tx))), events_rx, Vec::new())
             }
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -681,8 +704,20 @@ impl Workspace {
             early_events: Vec::new(),
             move_closes: Vec::new(),
             creating_workspace: std::collections::HashSet::new(),
+            joining: std::collections::HashSet::new(),
+            ghost_peers: Vec::new(),
+            auto_tried_peers: std::collections::HashSet::new(),
+            offline_peers: std::collections::HashSet::new(),
             _subscriptions: vec![appearance, button_layout, settings, window_effects, activation, bounds],
         };
+        this._subscriptions.push(cx.observe_global_in::<store::Store>(window, |this, _window, cx| {
+            this.refresh_switcher(cx);
+            cx.notify();
+        }));
+        this._subscriptions.push(cx.observe_global_in::<crate::tailnet::TailnetList>(window, |this, window, cx| {
+            this.publish_peers(cx);
+            this.refresh_peers(window, cx);
+        }));
         reopen::window_opened(cx, this.window_id);
         this._subscriptions.push(cx.on_release(|this: &mut Self, cx| this.released(cx)));
         if show_welcome {
@@ -695,6 +730,7 @@ impl Workspace {
                 match startup {
                     Startup::Session(session) => this.insert_pane(session, Placement::NewTab, spawner, None, window, cx),
                     Startup::Joined(j) => this.show_joined(0, j, spawner, None, true, window, cx),
+                    Startup::Nothing => {}
                 }
             }
             Initial::Connect(plan) => {
@@ -789,12 +825,26 @@ impl Workspace {
         }
         self.reopen_key = record.key;
         self.join.view = record.key;
+        if !record.workspace.is_unset() {
+            let (name, updated_at) = cx
+                .try_global::<store::Store>()
+                .and_then(|s| s.record(record.workspace))
+                .map(|r| (r.name.clone(), r.name_updated_at))
+                .unwrap_or_default();
+            self.set_current_workspace(record.workspace, name, updated_at);
+        }
         let mut active = None;
         let single_host = record.hosts.len() == 1;
         let active_host = record.active.min(record.hosts.len().saturating_sub(1));
         for (i, h) in record.hosts.into_iter().enumerate() {
             let pre = preconnects.get_mut(i).and_then(Option::take);
-            let mode = if single_host { AttachMode::RestoreOrNew(h.workspace) } else { AttachMode::Restore(h.workspace) };
+            let mode = if h.workspace == 0 && !record.workspace.is_unset() {
+                if single_host { AttachMode::JoinUid(record.workspace) } else { AttachMode::RestoreUid(record.workspace) }
+            } else if single_host {
+                AttachMode::RestoreOrNew(h.workspace)
+            } else {
+                AttachMode::Restore(h.workspace)
+            };
             let plan = ConnectPlan {
                 endpoint: h.host.host_ref().endpoint(),
                 mode,
@@ -857,6 +907,7 @@ impl Workspace {
         let record = (!hosts.is_empty()).then(|| reopen::WindowRecord {
             pid: std::process::id(),
             key: self.reopen_key,
+            workspace: self.current_uid().unwrap_or(goatty_proto::WorkspaceUid::MAIN),
             hosts,
             active,
             window: Some(self.window),
@@ -1206,6 +1257,7 @@ impl Workspace {
                             };
                             self.show_joined(at, j, base, plan.active_tab, true, window, cx);
                         }
+                        Startup::Nothing => {}
                     }
                     for link in plan.initial_links {
                         crate::links::apply(cx, link);
@@ -1258,9 +1310,16 @@ impl Workspace {
             AttachMode::Join(Some(id)) | AttachMode::Restore(id) | AttachMode::RestoreOrNew(id) if id != current => {
                 self.switch_workspace(&conn, id, window, cx)
             }
+            AttachMode::JoinUid(uid) | AttachMode::RestoreUid(uid) if uid != self.shown[i].uid => {
+                self.switch_workspace_uid(uid, window, cx)
+            }
             // Another workspace's detached tabs: show it, with them back.
             AttachMode::Undetach(id) if id != current => self.switch_workspace_with(&conn, AttachMode::Undetach(id), window, cx),
-            AttachMode::Join(_) | AttachMode::Restore(_) | AttachMode::RestoreOrNew(_) => show_host(self, window, cx),
+            AttachMode::Join(_)
+            | AttachMode::Restore(_)
+            | AttachMode::RestoreOrNew(_)
+            | AttachMode::JoinUid(_)
+            | AttachMode::RestoreUid(_) => show_host(self, window, cx),
             AttachMode::Undetach(_) => {
                 let all: Vec<u64> = self.shown[i].detached.iter().map(|t| t.id).collect();
                 self.undetach_tabs(i, Some(all), window, cx);
@@ -1417,6 +1476,7 @@ impl Workspace {
         self.restoring.retain(|(id, _)| *id != tab_id);
         match startup {
             Startup::Session(session) => self.fill_connecting_tab(index, session, spawner, window, cx),
+            Startup::Nothing => self.remove_tab(index, window, cx),
             Startup::Joined(j) if j.is_empty() => self.nothing_to_restore(index, j, spawner, window, cx),
             Startup::Joined(j) => {
                 self.tabs.remove(index);
@@ -2254,41 +2314,42 @@ impl Workspace {
             self.home = self.tabs.get(self.active).or_else(|| self.tabs.first()).and_then(|t| t.host.clone());
         }
         // A host whose workspace lost its last tab here: the workspace ends
-        // (unless it's the host's only one) and the window shows the host's
-        // most recently active other workspace, else it's done with the host.
+        // (unless it's the host's only one) and the window shows nothing more
+        // on that host; its other workspaces stay parked and recorded in Store.
+        // When that leaves the window without tabs, the most recently active
+        // other workspace takes over (across hosts), else the window closes.
         // (One still attaching its tabs isn't empty.)
         let emptied: Vec<usize> = (0..self.shown.len())
             .filter(|&i| self.shown[i].attaching.is_empty() && !self.tabs.iter().any(|t| sync::on_conn(t, &self.shown[i].conn)))
             .collect();
-        let mut next = Vec::new();
+        let mut left = Vec::new();
+        let mut ended_uid = None;
         for &i in emptied.iter().rev() {
             self.save_shown_now(i, cx);
             let sh = self.shown.remove(i);
-            let other = sh.list.iter().filter(|w| w.id != sh.id).max_by_key(|w| w.active).map(|w| w.id);
-            match other {
-                Some(id) => {
-                    // Its parked tabs stay for the next one to take back.
-                    next.push((sh.conn.clone(), id));
-                }
+            let list: Vec<goatty_proto::WorkspaceInfo> = sh.list.iter().filter(|w| w.id != sh.id).cloned().collect();
+            self.ingest_host_list(&sh.conn, sh.seq, &list, cx);
+            if let Some(saved) = reopen::SavedHost::of(sh.conn.endpoint()) {
+                cx.default_global::<store::Store>().remove_host(sh.uid, &saved);
+            }
+            ended_uid = Some(sh.uid);
+            sh.conn.leave_workspace(self.join.view);
+            left.push(sh.conn);
+        }
+        if !left.is_empty() {
+            self.publish_peers(cx);
+        }
+        if self.tabs.is_empty()
+            && let Some(uid) = ended_uid
+        {
+            match self.next_workspace_uid(Some(uid), cx) {
+                Some(next) => self.switch_workspace_uid(next, window, cx),
                 None => {
-                    sh.conn.leave_workspace(self.join.view);
-                    self.release_parked_of(&sh.conn, cx);
+                    for conn in &left {
+                        self.release_parked_of(conn, cx);
+                    }
                 }
             }
-        }
-        for (conn, id) in next {
-            let plan = ConnectPlan {
-                endpoint: conn.endpoint().clone(),
-                mode: AttachMode::Join(Some(id)),
-                initial_links: Vec::new(),
-                plain: false,
-                conn: Some(conn),
-                join: None,
-                active_tab: None,
-                run: None,
-            };
-            let at = (self.active + 1).min(self.tabs.len());
-            self.open_connect_tab_at(plan, at, window, cx);
         }
         if self.tabs.is_empty() {
             log::info!("last session ended");
@@ -2415,7 +2476,7 @@ impl Workspace {
         let kill = self.kill_sessions(sessions, cx);
         // Closing the window's last tab may quit the app: the kills' replies
         // come first, so goattyd heard everything.
-        let last = last && !self.shown.iter().any(|s| s.list.iter().any(|w| w.id != s.id));
+        let last = last && self.next_workspace_uid(self.current_uid(), cx).is_none();
         if !last {
             kill.detach();
             self.remove_target(target, window, cx);
@@ -3172,23 +3233,12 @@ impl Workspace {
         .detach();
     }
 
-    /// A new window on the same workspace as this one's active tab's host
-    /// (another view of it, #215): it opens at the active tab. Tabs that
-    /// aren't on a goattyd: a new shell there, as before.
+    /// A new window on the same multi-host workspace as this one (another view
+    /// of it, #215), with all of its hosts. Tabs that aren't on a goattyd: a
+    /// new shell there, as before.
     fn new_window(&mut self, _: &NewWindow, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(i) = self.active_shown() {
-            let sh = &self.shown[i];
-            let plan = ConnectPlan {
-                endpoint: sh.conn.endpoint().clone(),
-                mode: AttachMode::Join(Some(sh.id)),
-                initial_links: Vec::new(),
-                plain: false,
-                conn: Some(sh.conn.clone()),
-                join: None,
-                active_tab: self.active_tab().map(|t| t.id),
-                run: None,
-            };
-            cx.defer(move |cx| crate::app::open_terminal_window(cx, Initial::Connect(plan), Vec::new()));
+        if let Some(uid) = self.current_uid() {
+            self.open_workspace_in_new_window(uid, self.active_tab().map(|t| t.id), cx);
             return;
         }
         self.new_window_with_shell(window, cx);
@@ -3297,18 +3347,17 @@ impl Workspace {
     }
 
     fn on_rename_workspace(&mut self, _: &RenameWorkspace, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let id = self.active_shown().map(|i| self.shown[i].id);
-        self.open_switcher(id, window, cx);
+        let uid = self.current_uid();
+        self.open_switcher(uid, window, cx);
     }
 
     fn on_close_workspace(&mut self, _: &CloseWorkspace, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(i) = self.active_shown() else {
+        let Some(uid) = self.current_uid() else {
             let toast = Toast::info("No workspace here").body("This tab isn't kept by a goattyd (or is still connecting).");
             toast::show_in(window, cx, toast.key("workspace.close"));
             return;
         };
-        let (conn, id) = (self.shown[i].conn.clone(), self.shown[i].id);
-        self.close_workspace(&conn, id, window, cx);
+        self.close_workspace_uid(uid, window, cx);
     }
 
     /// Ctrl+Shift+B: fold or unfold the vertical sidebar. With horizontal
@@ -5006,8 +5055,9 @@ impl Render for Workspace {
         }
         let ui = Ui::get(cx);
         let tabs = &cx.global::<AppSettings>().client.tabs;
-        // The workspace chip lives in the tab bar: it shows with two workspaces.
-        let show_bar = tabs.show == TabBarShow::Always || self.tabs.len() > 1 || self.shows_workspaces();
+        // The workspace chip and ghost peer pills live in the tab bar: show it
+        // whenever there are two+ workspaces or unconnected peer hosts to click.
+        let show_bar = tabs.show == TabBarShow::Always || self.tabs.len() > 1 || self.shows_workspaces(cx) || !self.ghost_peers.is_empty();
         let vertical = show_bar && tabs.style == TabStyle::Vertical;
         let custom = self.has_custom_title_bar(window);
         // Vertical tabs run to the top, their window buttons floating (#445);

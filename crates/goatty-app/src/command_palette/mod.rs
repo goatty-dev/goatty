@@ -289,6 +289,10 @@ fn session_commands(mut list: Vec<SessionInfo>, workspaces: Option<&[HostWorkspa
 fn sole_choice(list: &[SessionInfo], workspaces: &[HostWorkspace]) -> Option<AttachMode> {
     match workspaces {
         [] if list.is_empty() => Some(AttachMode::New),
+        // A fresh/empty daemon (only its empty Main workspace, zero running
+        // sessions): don't pin Main's id, so the window's active multi-host
+        // workspace takes the new tab.
+        [w] if list.is_empty() && w.info.views == 0 && w.detached.is_empty() && w.info.sessions.is_empty() => Some(AttachMode::Join(None)),
         [w] if w.info.views == 0 && w.detached.is_empty() && list.iter().all(|s| w.info.sessions.contains(&s.id)) => {
             Some(AttachMode::Join(Some(w.info.id)))
         }
@@ -2034,12 +2038,15 @@ mod tests {
         let workspaces = [HostWorkspace {
             info: goatty_proto::WorkspaceInfo {
                 id: 5,
+                uid: goatty_proto::WorkspaceUid::MAIN,
                 name: "Main".into(),
+                name_updated_at: 0,
                 revision: 3,
                 tabs: 1,
                 sessions: vec![7, 3, 11],
                 views: 1,
                 active: 1,
+                peers: Vec::new(),
             },
             detached: vec![tab(1, 3), tab(2, 11)],
         }];
@@ -2089,7 +2096,18 @@ mod tests {
             process: None,
         };
         let ws = |sessions: Vec<u64>, views: u32, detached: bool| HostWorkspace {
-            info: goatty_proto::WorkspaceInfo { id: 5, name: "Main".into(), revision: 1, tabs: 1, sessions, views, active: 1 },
+            info: goatty_proto::WorkspaceInfo {
+                id: 5,
+                uid: goatty_proto::WorkspaceUid::MAIN,
+                name: "Main".into(),
+                name_updated_at: 0,
+                revision: 1,
+                tabs: 1,
+                sessions,
+                views,
+                active: 1,
+                peers: Vec::new(),
+            },
             detached: if detached {
                 vec![crate::workspace::saved::SavedTab {
                     id: 1,
@@ -2106,7 +2124,10 @@ mod tests {
         assert!(matches!(sole_choice(&[], &[]), Some(AttachMode::New)), "nothing there");
         assert!(sole_choice(&[s(1)], &[]).is_none(), "a loose session");
         assert!(matches!(sole_choice(&[s(1), s(2)], &[ws(vec![1, 2], 0, false)]), Some(AttachMode::Join(Some(5)))));
-        assert!(matches!(sole_choice(&[], &[ws(vec![], 0, false)]), Some(AttachMode::Join(Some(5)))));
+        assert!(
+            matches!(sole_choice(&[], &[ws(vec![], 0, false)]), Some(AttachMode::Join(None))),
+            "empty fresh daemon joins active workspace"
+        );
         assert!(sole_choice(&[s(1), s(2)], &[ws(vec![1], 0, false)]).is_none(), "a session outside it");
         assert!(sole_choice(&[s(1)], &[ws(vec![1], 1, false)]).is_none(), "a window shows it");
         assert!(sole_choice(&[s(1)], &[ws(vec![1], 0, true)]).is_none(), "detached tabs to choose about");

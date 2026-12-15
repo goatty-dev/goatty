@@ -108,6 +108,7 @@ pub fn run(
         crate::window_effects::init(cx);
         crate::agent::notify::init(cx);
         crate::workspace::reopen::init(cx);
+        crate::workspace::store::init(cx);
         links::init_active_writer(cx);
         let has_listener = match AppListener::bind(inbox.clone()) {
             Ok(listener) => {
@@ -525,7 +526,14 @@ mod tests {
         assert!(!allow_auto_onboarding(&plain, &[], &url_link));
 
         let reopen = Initial::Reopen(
-            crate::workspace::reopen::WindowRecord { pid: 1, key: 1, hosts: Vec::new(), active: 0, window: None },
+            crate::workspace::reopen::WindowRecord {
+                pid: 1,
+                key: 1,
+                workspace: goatty_proto::WorkspaceUid::MAIN,
+                hosts: Vec::new(),
+                active: 0,
+                window: None,
+            },
             Vec::new(),
         );
         assert!(!allow_auto_onboarding(&reopen, &[], &[]));

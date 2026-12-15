@@ -254,7 +254,7 @@ fn bench_restore(
         let marker = format!("PANE-{i}-READY-2");
         anyhow::ensure!(sink.wait_tail(marker.as_bytes(), Duration::from_secs(30)), "pane {i} did not finish setup");
     }
-    let (ws_info, _) = setup.create_workspace(1, Some("netbench".into()), Arc::new(NoSink))?;
+    let (ws_info, _) = setup.create_workspace(1, None, Some("netbench".into()), 0, Arc::new(NoSink))?;
     cleanup.workspace = Some(ws_info.id);
     let tabs = u32::try_from(panes).unwrap_or(u32::MAX);
     setup.save_workspace(1, ws_info.id, 0, tabs, cleanup.ids.clone(), r#"{"version":2,"tabs":[]}"#.into())?;
@@ -378,7 +378,7 @@ fn bench_sync(endpoint: &Endpoint, tabs: usize) -> anyhow::Result<SyncMetrics> {
     let a = Connection::open(endpoint.clone(), "netbench-sync-a")?;
     let b = Connection::open(endpoint.clone(), "netbench-sync-b")?;
     let (heard_a, heard_b) = (Arc::new(Heard::default()), Arc::new(Heard::default()));
-    let (ws, _) = a.create_workspace(1, Some("netbench-sync".into()), heard_a)?;
+    let (ws, _) = a.create_workspace(1, None, Some("netbench-sync".into()), 0, heard_a)?;
     // Gone again however this ends (on ssh and tailnet hosts it would stay).
     struct Cleanup<'a>(&'a Connection, goatty_proto::WorkspaceId, Option<SessionId>);
     impl Drop for Cleanup<'_> {

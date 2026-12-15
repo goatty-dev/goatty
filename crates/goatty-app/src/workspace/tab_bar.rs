@@ -355,7 +355,7 @@ impl Workspace {
         let right = chrome::window_buttons(chrome::Side::Right, control, bar, c, window, cx);
         // The settings button, the new-tab menu's chevron, and the window
         // buttons when goatty draws them.
-        let chrome_room = 32.0 + 12.0 + chrome::buttons_width(control, bar, window, cx) + self.chip_width();
+        let chrome_room = 32.0 + 12.0 + chrome::buttons_width(control, bar, window, cx) + self.chip_width(cx);
         let room = f32::from(window.viewport_size().width) - chrome::frame_width(window) - labels - chrome_room;
         let width = modern_tab_width(room, tabs);
         let height = if modern { MODERN_HEIGHT } else { COMPACT_HEIGHT };
@@ -502,7 +502,8 @@ impl Workspace {
                             .track_scroll(&self.tab_scroll)
                             // Room for the active tab's flared corners.
                             .when(modern, |d| d.items_end().gap(px(2.)).px(px(FLARE)))
-                            .children(items),
+                            .children(items)
+                            .children(self.ghost_peer_chips(modern, c, cx)),
                     )
                     // More tabs this way.
                     .when(overflow.back, |d| d.child(edge_fade(Scroll::Back, c)))
@@ -517,6 +518,127 @@ impl Workspace {
             .child(settings)
             .children(right);
         chrome::round_top(bar, window).into_any_element()
+    }
+
+    /// Build the pill chip for an unconnected/offline peer host, matching
+    /// `group_chip`'s exact pill geometry and typography with ghost styling
+    /// (tinted outline + link icon + optional tab count badge).
+    pub(crate) fn ghost_peer_pill_element(
+        idx: usize,
+        label: &str,
+        tabs: u32,
+        offline: bool,
+        small: bool,
+        c: Colors,
+        settings: &AppSettings,
+    ) -> gpui::Stateful<gpui::Div> {
+        let color = super::groups::host_color(label, settings);
+        let tip = if offline {
+            format!("{label} is offline — click to retry")
+        } else if tabs == 1 {
+            format!("{label} (1 tab in this workspace) — click to connect")
+        } else if tabs > 1 {
+            format!("{label} ({tabs} tabs in this workspace) — click to connect")
+        } else {
+            format!("{label} — click to connect")
+        };
+        let badge_size = if small { 13. } else { 16. };
+        let count = (tabs > 0).then(|| {
+            div()
+                .flex_none()
+                .min_w(px(badge_size))
+                .h(px(badge_size))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::pill()))
+                .bg(color.opacity(if offline { 0.12 } else { 0.18 }))
+                .text_size(px(if small { 9.5 } else { 10.5 }))
+                .text_color(if offline { c.ui.muted } else { c.ui.text.opacity(0.85) })
+                .child(SharedString::from(tabs.to_string()))
+        });
+        let icon = if offline { Icon::Server } else { Icon::Link2 };
+        let chip = div()
+            .id(("ghost-peer", idx))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .max_w(px(160.))
+            .rounded(px(radius::pill()))
+            .cursor_pointer()
+            .font_family(settings.ui_font.clone())
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(if offline { c.ui.muted } else { c.ui.text.opacity(0.85) })
+            .bg(color.opacity(if offline { 0.04 } else { 0.08 }))
+            .border_1()
+            .border_color(color.opacity(if offline { 0.24 } else { 0.38 }))
+            .hover(move |s| s.bg(color.opacity(0.18)).border_color(color.opacity(0.65)))
+            .tooltip(tooltip(tip))
+            .child(icon.svg().flex_none().size(px(if small { 10. } else { 11. })).text_color(color.opacity(if offline {
+                0.55
+            } else {
+                0.9
+            })))
+            .child(div().min_w_0().truncate().child(SharedString::from(label.to_string())))
+            .children(count);
+        if small {
+            chip.h(px(19.)).pl(px(6.)).pr(px(if tabs > 0 { 4. } else { 7. })).text_size(px(10.5))
+        } else {
+            chip.h(px(22.)).pl(px(7.)).pr(px(if tabs > 0 { 4. } else { 9. })).text_size(px(text::CAPTION))
+        }
+    }
+
+    /// Click-to-connect pills for peer hosts advertised on this workspace that
+    /// aren't connected yet (unconnected SSH hosts or offline Tailnet hosts).
+    fn ghost_peer_chips(&self, modern: bool, c: Colors, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+        if self.ghost_peers.is_empty() {
+            return Vec::new();
+        }
+        let settings = cx.global::<AppSettings>();
+        self.ghost_peers
+            .iter()
+            .enumerate()
+            .map(|(idx, g)| {
+                let hover_group = SharedString::from(format!("ghost-peer-grp-{idx}"));
+                let key = g.key.clone();
+                let dismiss_key = g.key.clone();
+                let dismiss = div()
+                    .id(("ghost-peer-dismiss", idx))
+                    .flex_none()
+                    .size(px(15.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(radius::pill()))
+                    .opacity(0.5)
+                    .group_hover(hover_group.clone(), |s| s.opacity(1.0))
+                    .hover(|s| s.bg(c.ui.text.opacity(0.12)))
+                    .tooltip(tooltip("Hide from this workspace"))
+                    .child(Icon::Close.svg().size(px(10.)).text_color(c.ui.muted))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss_ghost_peer(&dismiss_key, cx);
+                    }));
+                let pill = Self::ghost_peer_pill_element(idx, &g.peer.label, g.peer.tabs, g.offline, !modern, c, settings)
+                    .group(hover_group)
+                    .pr(px(4.))
+                    .child(dismiss)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.connect_ghost_peer(&key, window, cx);
+                    }));
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .when(modern, |d| d.h(px(MODERN_BACK_HEIGHT)).mb(px(MODERN_LIFT)).ml(px(6.)))
+                    .when(!modern, |d| d.h_full().ml(px(6.)))
+                    .child(pill)
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// The empty space after the tabs: double-click for a new tab (with
