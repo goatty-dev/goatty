@@ -25,9 +25,9 @@
 //!   about the host, and on hover a + for a new tab there and a detach
 //!   button. The host's tabs are indented under it, and a line in its color
 //!   runs beside them, from just below the chip's left edge to the bottom of
-//!   the group's last tab. In the rail, a
-//!   flag in the host's color whose line runs down beside its tiles, or one
-//!   tile for a folded host.
+//!   the group's last tab. In the rail, a softly tinted box around the
+//!   host's tiles, topped by a short bar in its color, or one tile for a
+//!   folded host.
 //! - **Card**: the panes get a margin and rounded corners. The terminal
 //!   draws square, so a ring in the sidebar's color is drawn over its
 //!   corners: a border as wide as the margin whose outer radius is the
@@ -78,6 +78,14 @@ const GROUP_INDENT: f32 = 10.0;
 /// Where a host group's line runs (its center), from the list's left edge:
 /// flush with the chip's left edge.
 const GROUP_LINE_X: f32 = 1.0;
+/// The gap between the sidebar's rows.
+const ROW_GAP: f32 = 2.0;
+/// The gap between the rail's tiles.
+const RAIL_GAP: f32 = 4.0;
+/// How far a host group's tinted box in the rail reaches past its tiles.
+const RAIL_PAD: f32 = 4.0;
+/// How tall a host group's header is in the rail (the top of its box).
+const RAIL_HEADER: f32 = 14.0;
 /// How tall the strip that moves the window is at the sidebar's top, when
 /// it's the title bar (#445).
 const DRAG_STRIP: f32 = 12.0;
@@ -202,17 +210,17 @@ impl Workspace {
                     div()
                         .id("tab-list")
                         // The padding is inside the scrolling list, so the
-                        // host groups' lines beside the tiles aren't clipped.
-                        // The card's corner ring reaches MARGIN px over the
-                        // rail: the tiles keep clear of it.
-                        .pl(px(RAIL_WIDTH - TILE - MARGIN))
-                        .pr(px(MARGIN))
+                        // host groups' tinted boxes around the tiles aren't
+                        // clipped. The card's corner ring reaches MARGIN px
+                        // over the rail: the boxes keep clear of it.
+                        .pl(px(RAIL_WIDTH - TILE - MARGIN - RAIL_PAD))
+                        .pr(px(MARGIN + RAIL_PAD))
                         .flex_1()
                         .min_h_0()
                         .flex()
                         .flex_col()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(px(RAIL_GAP))
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
                         .children(tiles)
@@ -293,7 +301,7 @@ impl Workspace {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(px(ROW_GAP))
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
                         .children(rows)
@@ -351,7 +359,7 @@ impl Workspace {
             .children(panes)
             .child(close)
             .when_some(t.group, |d, color| {
-                d.ml(px(GROUP_INDENT)).child(group_line(color, GROUP_INDENT - GROUP_LINE_X, t.group_start, t.group_end, 2., 0.))
+                d.ml(px(GROUP_INDENT)).child(group_line(color, GROUP_INDENT - GROUP_LINE_X, t.group_start, t.group_end))
             })
             .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 10.0, c)))
             .into_any_element()
@@ -432,8 +440,9 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A host group in the rail: a short line in its color over its tiles,
-    /// or, folded, one tile with the host's icon and how many tabs it holds.
+    /// A host group in the rail: a short bar in its color atop a softly
+    /// tinted box around its tiles, or, folded, one tile with the host's
+    /// icon and how many tabs it holds.
     fn rail_group(&self, g: Group, first: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let (key, menu_key) = (g.key.clone(), g.key.clone());
         let folded = g.folded;
@@ -464,25 +473,20 @@ impl Workspace {
                 }),
             );
         if !folded {
-            // A flag in the host's color, its line dropping down beside the
-            // group's tiles.
-            let rail_x = (RAIL_WIDTH - TILE - MARGIN) / 2.;
-            return base
+            // The top of the group's tinted box (`rail_tint`), with a short
+            // bar in the host's color.
+            return div()
                 .relative()
-                .h(px(12.))
-                .hover(|s| s.bg(c.hover))
+                .flex_none()
+                .when(!first, |d| d.mt(px(6.)))
+                .child(rail_tint(g.color, true, false))
                 .child(
-                    div()
-                        .absolute()
-                        .left(px(-rail_x - 1.))
-                        .top(px(5.))
-                        .w(px(16.))
-                        .h(px(3.))
-                        .rounded_r(px(radius::of(1.5)))
-                        .rounded_tl(px(radius::of(1.5)))
-                        .bg(g.color),
+                    base.mt_0()
+                        .h(px(RAIL_HEADER))
+                        .rounded_t(px(radius::of(radius::CONTROL)))
+                        .hover(|s| s.bg(c.hover))
+                        .child(div().w(px(16.)).h(px(4.)).rounded(px(radius::pill())).bg(g.color)),
                 )
-                .child(div().absolute().left(px(-rail_x - 1.)).top(px(6.)).bottom(px(-4.)).w(px(2.)).bg(g.color))
                 .into_any_element();
         }
         let dot = group_mark(&g, c).map(|color| {
@@ -549,7 +553,9 @@ impl Workspace {
             Some(s) => format!("{tip}\n{}", s.tooltip()),
             None => tip,
         };
-        self.tab_shell(&t, Axis::Column, cx)
+        let group = t.group.map(|color| (color, t.group_end));
+        let tile = self
+            .tab_shell(&t, Axis::Column, cx)
             .flex_none()
             .size(px(TILE))
             .justify_center()
@@ -561,9 +567,13 @@ impl Workspace {
             .child(icon)
             .children(dot)
             .children(badge)
-            .when_some(t.group, |d, color| d.child(group_line(color, (RAIL_WIDTH - TILE - MARGIN) / 2., false, t.group_end, 4., 10.)))
-            .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 7.0, c)))
-            .into_any_element()
+            .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 7.0, c)));
+        // In a host group, on its tinted box: drawn first, under the tile's
+        // own background.
+        match group {
+            Some((color, end)) => div().relative().flex_none().child(rail_tint(color, false, end)).child(tile).into_any_element(),
+            None => tile.into_any_element(),
+        }
     }
 
     /// The panes beside the sidebar, as a rounded card. `title`: the strip
@@ -690,11 +700,11 @@ fn detail_line(d: &Detail, c: Colors) -> AnyElement {
     line.children(branch).children(path).children(host).into_any_element()
 }
 
-/// A stretch of a host group's line beside one of its tabs, `offset` px
-/// left of the tab. It bridges the `gap` to the next row, and ends with
-/// the group, `inset` px above its last tab's bottom. `start`: the group's
-/// first tab, where the line's top is rounded.
-fn group_line(color: gpui::Hsla, offset: f32, start: bool, end: bool, gap: f32, inset: f32) -> impl IntoElement {
+/// A stretch of a host group's line beside one of its rows in the
+/// sidebar, `offset` px left of the row. It bridges the gap to the next
+/// row and ends flush with the group's last row; `start` and `end` round
+/// its ends.
+fn group_line(color: gpui::Hsla, offset: f32, start: bool, end: bool) -> impl IntoElement {
     div()
         .absolute()
         .left(px(-offset - 1.))
@@ -702,8 +712,26 @@ fn group_line(color: gpui::Hsla, offset: f32, start: bool, end: bool, gap: f32, 
         .w(px(2.))
         .bg(color)
         .when(start, |d| d.rounded_t(px(radius::pill())))
-        .when(end, |d| d.bottom(px(inset)).rounded_b(px(radius::pill())))
-        .when(!end, |d| d.bottom(px(-gap)))
+        .when(end, |d| d.bottom_0().rounded_b(px(radius::pill())))
+        .when(!end, |d| d.bottom(px(-ROW_GAP)))
+}
+
+/// A stretch of a host group's tinted box in the rail, behind its header
+/// (`top`) or one of its tiles: `RAIL_PAD` px wider than the tile on each
+/// side, bridging the gap to the next tile, and past the group's last tile
+/// (`end`) by `RAIL_PAD`. The stretches meet without overlapping, so the
+/// tint is even.
+fn rail_tint(color: gpui::Hsla, top: bool, end: bool) -> impl IntoElement {
+    let r = px(radius::of(radius::CONTROL) + RAIL_PAD);
+    div()
+        .absolute()
+        .left(px(-RAIL_PAD))
+        .right(px(-RAIL_PAD))
+        .top_0()
+        .bottom(px(if end { -RAIL_PAD } else { -RAIL_GAP }))
+        .bg(color.opacity(0.13))
+        .when(top, |d| d.rounded_t(r))
+        .when(end, |d| d.rounded_b(r))
 }
 
 /// An agent's state on a rail tile's corner: its icon on a disc in the
