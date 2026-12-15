@@ -26,8 +26,8 @@
 //!   button. The host's tabs are indented under it, and a line in its color
 //!   runs beside them, from just below the chip's left edge to the bottom of
 //!   the group's last tab. In the rail, a softly tinted box around the
-//!   host's tiles, topped by a short bar in its color, or one tile for a
-//!   folded host.
+//!   host's tiles, topped by a short bar in its color; a folded host's box
+//!   holds one tile for all its tabs.
 //! - **Card**: the panes get a margin and rounded corners. The terminal
 //!   draws square, so a ring in the sidebar's color is drawn over its
 //!   corners: a border as wide as the margin whose outer radius is the
@@ -441,22 +441,64 @@ impl Workspace {
     }
 
     /// A host group in the rail: a short bar in its color atop a softly
-    /// tinted box around its tiles, or, folded, one tile with the host's
-    /// icon and how many tabs it holds.
+    /// tinted box around its tiles. Folded, the same box holds one tile with
+    /// the host's icon and how many tabs it holds.
     fn rail_group(&self, g: Group, first: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let (key, menu_key) = (g.key.clone(), g.key.clone());
         let folded = g.folded;
-        let base = div()
+        // The top of the group's tinted box (`rail_tint`): a short bar in the
+        // host's color.
+        let header = div()
+            .flex_none()
+            .w(px(TILE))
+            .h(px(RAIL_HEADER))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(px(16.)).h(px(4.)).rounded(px(radius::pill())).bg(g.color));
+        // Folded: the box holds one tile-sized summary instead of the tabs,
+        // the host's icon and how many tabs it holds.
+        let summary = folded.then(|| {
+            let dot = group_mark(&g, c).map(|color| {
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .right(px(3.))
+                    .size(px(9.))
+                    .rounded(px(radius::pill()))
+                    .border_2()
+                    .border_color(Colors::solid(c.bar))
+                    .bg(color)
+            });
+            div()
+                .relative()
+                .flex_none()
+                .size(px(TILE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child((if g.local { Icon::Monitor } else { Icon::Server }).svg().size(px(16.)).text_color(g.color))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(2.))
+                        .right(px(4.))
+                        .text_size(px(10.))
+                        .text_color(c.ui.muted)
+                        .child(SharedString::from(g.tabs.len().to_string())),
+                )
+                .children(dot)
+        });
+        let r = px(radius::of(radius::CONTROL));
+        let group = div()
             .id(gpui::ElementId::NamedInteger("tab-group".into(), g.ids[0]))
             .flex_none()
             .w(px(TILE))
             .flex()
-            .items_center()
-            .justify_center()
+            .flex_col()
             .cursor_pointer()
-            .rounded(px(radius::of(radius::CONTROL)))
-            // Groups keep a little apart from each other.
-            .when(!first, |d| d.mt(px(6.)))
+            .map(|d| if folded { d.rounded(r) } else { d.rounded_t(r) })
+            .hover(|s| s.bg(c.hover))
             .tooltip(tooltip(super::tab_bar::group_tooltip(&g)))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.modifiers().shift {
@@ -471,52 +513,16 @@ impl Workspace {
                     this.open_group_menu(menu_key.clone(), ev.position, window, cx);
                     cx.stop_propagation();
                 }),
-            );
-        if !folded {
-            // The top of the group's tinted box (`rail_tint`), with a short
-            // bar in the host's color.
-            return div()
-                .relative()
-                .flex_none()
-                .when(!first, |d| d.mt(px(6.)))
-                .child(rail_tint(g.color, true, false))
-                .child(
-                    base.mt_0()
-                        .h(px(RAIL_HEADER))
-                        .rounded_t(px(radius::of(radius::CONTROL)))
-                        .hover(|s| s.bg(c.hover))
-                        .child(div().w(px(16.)).h(px(4.)).rounded(px(radius::pill())).bg(g.color)),
-                )
-                .into_any_element();
-        }
-        let dot = group_mark(&g, c).map(|color| {
-            div()
-                .absolute()
-                .top(px(3.))
-                .right(px(3.))
-                .size(px(9.))
-                .rounded(px(radius::pill()))
-                .border_2()
-                .border_color(Colors::solid(c.bar))
-                .bg(color)
-        });
-        base.relative()
-            .h(px(TILE))
-            .bg(g.color.opacity(0.14))
-            .border_1()
-            .border_color(g.color.opacity(0.45))
-            .hover(|s| s.bg(g.color.opacity(0.28)))
-            .child((if g.local { Icon::Monitor } else { Icon::Server }).svg().size(px(16.)).text_color(g.color))
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(2.))
-                    .right(px(4.))
-                    .text_size(px(10.))
-                    .text_color(c.ui.muted)
-                    .child(SharedString::from(g.tabs.len().to_string())),
             )
-            .children(dot)
+            .child(header)
+            .children(summary);
+        div()
+            .relative()
+            .flex_none()
+            // Groups keep a little apart from each other.
+            .when(!first, |d| d.mt(px(6.)))
+            .child(rail_tint(g.color, true, folded))
+            .child(group)
             .into_any_element()
     }
 
