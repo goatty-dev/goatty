@@ -24,7 +24,8 @@
 //!   per host with the same chip as the tab strip (`group_chip`), more
 //!   about the host, and on hover a + for a new tab there and a detach
 //!   button. The host's tabs are indented under it, and a line in its color
-//!   runs down from under the chip beside them, like a tree. In the rail, a
+//!   runs beside them, from just below the chip's left edge to the bottom of
+//!   the group's last tab. In the rail, a
 //!   flag in the host's color whose line runs down beside its tiles, or one
 //!   tile for a folded host.
 //! - **Card**: the panes get a margin and rounded corners. The terminal
@@ -73,10 +74,10 @@ const HANDLE: f32 = 8.0;
 const TILE: f32 = 38.0;
 /// How far a host group's tabs are indented, to make room for the
 /// group's line beside them.
-const GROUP_INDENT: f32 = 16.0;
-/// Where a host group's line runs, from the list's left edge (under the
-/// chip, past its rounded start).
-const GROUP_LINE_X: f32 = 9.0;
+const GROUP_INDENT: f32 = 10.0;
+/// Where a host group's line runs (its center), from the list's left edge:
+/// flush with the chip's left edge.
+const GROUP_LINE_X: f32 = 1.0;
 /// How tall the strip that moves the window is at the sidebar's top, when
 /// it's the title bar (#445).
 const DRAG_STRIP: f32 = 12.0;
@@ -349,7 +350,9 @@ impl Workspace {
             .children(marker)
             .children(panes)
             .child(close)
-            .when_some(t.group, |d, color| d.ml(px(GROUP_INDENT)).child(group_line(color, GROUP_INDENT - GROUP_LINE_X, t.group_end, 2.)))
+            .when_some(t.group, |d, color| {
+                d.ml(px(GROUP_INDENT)).child(group_line(color, GROUP_INDENT - GROUP_LINE_X, t.group_start, t.group_end, 2., 0.))
+            })
             .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 10.0, c)))
             .into_any_element()
     }
@@ -357,7 +360,8 @@ impl Workspace {
     /// A host group's header in the unfolded sidebar: the group's chip (as
     /// in the strip, `group_chip`), more about the host, and on hover a +
     /// for a new tab there and a button to detach it. The group's line runs
-    /// down from under the chip beside its tabs. Click: fold or unfold;
+    /// beside its tabs (`group_line`), not from here: it starts a little
+    /// below the chip. Click: fold or unfold;
     /// right-click: the group's menu.
     fn sidebar_group(&self, g: Group, first: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let (key, menu_key, new_key, detach_key) = (g.key.clone(), g.key.clone(), g.key.clone(), g.key.clone());
@@ -393,7 +397,6 @@ impl Workspace {
             },
         ));
         let detail = g.detail.clone().filter(|_| !folded);
-        let color = g.color;
         let chip = self.group_chip(&g, false, c, cx);
         div()
             .id(gpui::ElementId::NamedInteger("tab-group-row".into(), id))
@@ -412,19 +415,6 @@ impl Workspace {
             // A connecting tab has no host to open another tab on yet.
             .when(!matches!(g.key, super::groups::HostKey::Connecting(_)), |d| d.child(plus))
             .when(can_detach, |d| d.child(detach))
-            // The group's line starts under the chip.
-            .when(!folded, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(GROUP_LINE_X - 1.))
-                        .top(px(27.))
-                        .bottom(px(-2.))
-                        .w(px(2.))
-                        .rounded_t(px(radius::of(1.)))
-                        .bg(color),
-                )
-            })
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.modifiers().shift {
                     this.detach_group(&key, window, cx);
@@ -571,7 +561,7 @@ impl Workspace {
             .child(icon)
             .children(dot)
             .children(badge)
-            .when_some(t.group, |d, color| d.child(group_line(color, (RAIL_WIDTH - TILE - MARGIN) / 2., t.group_end, 4.)))
+            .when_some(t.group, |d, color| d.child(group_line(color, (RAIL_WIDTH - TILE - MARGIN) / 2., false, t.group_end, 4., 10.)))
             .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 7.0, c)))
             .into_any_element()
     }
@@ -702,15 +692,17 @@ fn detail_line(d: &Detail, c: Colors) -> AnyElement {
 
 /// A stretch of a host group's line beside one of its tabs, `offset` px
 /// left of the tab. It bridges the `gap` to the next row, and ends with
-/// the group.
-fn group_line(color: gpui::Hsla, offset: f32, end: bool, gap: f32) -> impl IntoElement {
+/// the group, `inset` px above its last tab's bottom. `start`: the group's
+/// first tab, where the line's top is rounded.
+fn group_line(color: gpui::Hsla, offset: f32, start: bool, end: bool, gap: f32, inset: f32) -> impl IntoElement {
     div()
         .absolute()
         .left(px(-offset - 1.))
         .top_0()
         .w(px(2.))
         .bg(color)
-        .when(end, |d| d.bottom(px(10.)).rounded_b(px(radius::of(1.))))
+        .when(start, |d| d.rounded_t(px(radius::pill())))
+        .when(end, |d| d.bottom(px(inset)).rounded_b(px(radius::pill())))
         .when(!end, |d| d.bottom(px(-gap)))
 }
 
