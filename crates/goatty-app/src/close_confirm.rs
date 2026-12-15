@@ -3,11 +3,14 @@
 //! an SSH session doesn't end by accident.
 //!
 //! The [`Workspace`](crate::workspace::Workspace) decides when to ask (the
-//! `panes.confirm_close` setting, and a foreground program that isn't a
+//! `panes.close_running` setting, and a foreground program that isn't a
 //! shell) and shows a [`CloseConfirm`] over the window. It emits
-//! [`CloseConfirmEvent::Done`]; "Don't ask again" turns the setting off.
+//! [`CloseConfirmEvent::Done`]; "Don't ask again" makes the button picked
+//! (Close or Detach) the setting.
 
 use gpui::{App, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Window, actions, div, prelude::*, px};
+
+use goatty_config::CloseRunning;
 
 use crate::settings::AppSettings;
 use crate::ui::controls::{ButtonKind, button, toggle};
@@ -109,8 +112,13 @@ impl CloseConfirm {
     }
 
     fn finish(&mut self, choice: CloseChoice, cx: &mut Context<'_, Self>) {
-        if choice == CloseChoice::Close && self.dont_ask {
-            AppSettings::update(cx, |s| s.panes.confirm_close = false);
+        let remember = match choice {
+            CloseChoice::Close => Some(CloseRunning::Close),
+            CloseChoice::Detach => Some(CloseRunning::Detach),
+            CloseChoice::Cancel => None,
+        };
+        if let Some(v) = remember.filter(|_| self.dont_ask) {
+            AppSettings::update(cx, |s| s.panes.close_running = v);
         }
         cx.emit(CloseConfirmEvent::Done(choice));
     }
@@ -186,13 +194,13 @@ impl Render for CloseConfirm {
             .gap(px(10.))
             .child(self.stops.wrap(0, toggle("close-dont-ask", self.dont_ask, ui, flip).aria_label("Don't ask again"), ui, bar))
             // Where to turn it back on, so ticking it isn't a one-way door.
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_color(ui.text).child("Don't ask again"))
-                    .child(div().text_size(px(text::CAPTION)).text_color(ui.muted).child("Turn it back on in Settings → Tabs & panes")),
-            );
+            .child(div().flex().flex_col().child(div().text_color(ui.text).child("Don't ask again")).child(
+                div().text_size(px(text::CAPTION)).text_color(ui.muted).child(if self.can_detach {
+                    "Close or Detach becomes the default. Change it in Settings → Tabs & panes"
+                } else {
+                    "Change it in Settings → Tabs & panes"
+                }),
+            ));
         let mut actions =
             vec![self.stops.wrap(1, button("close-cancel", "Cancel", ButtonKind::Ghost, ui, self.done(cx, CloseChoice::Cancel)), ui, bar)];
         if self.can_detach {

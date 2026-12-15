@@ -7,7 +7,7 @@
 //! ([`SettingsWindow::host_chip`]), and its edits go into the host draft
 //! and the apply bar like a host page's.
 
-use goatty_config::{OnLaunch, PaneSettings, TabActivity};
+use goatty_config::{CloseRunning, OnLaunch, PaneSettings, TabActivity};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 use super::appearance::opts;
@@ -100,13 +100,23 @@ impl SettingsWindow {
                 ),
             )
             .child(
-                row(ui, "Ask before closing a running program")
-                    .desc("When a pane still runs something besides its shell: a build, an editor, ssh")
-                    .control(toggle(
-                        "panes-confirm-close",
-                        s.panes.confirm_close,
-                        ui,
-                        client(|s| s.panes.confirm_close = !s.panes.confirm_close),
+                row(ui, "Closing a running program")
+                    .desc("A pane or tab that still runs something besides its shell: a build, an editor, ssh")
+                    .control(self.select(
+                        "panes-close-running",
+                        "Closing a running program",
+                        opts(&[
+                            (CloseRunning::Ask, "Ask every time", "Close it, detach it or cancel"),
+                            (
+                                CloseRunning::Detach,
+                                "Detach it",
+                                "It keeps running in a detached tab you can reattach. Local shells still ask",
+                            ),
+                            (CloseRunning::Close, "Close it", "Ends the program"),
+                        ]),
+                        &s.panes.close_running,
+                        cx,
+                        |v, _, cx| AppSettings::update(cx, |s| s.panes.close_running = v),
                     )),
             )
             .child(

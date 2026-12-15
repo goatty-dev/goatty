@@ -89,7 +89,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use goatty_client::Connection;
-use goatty_config::{TabActivity, TabBarShow, TabSettings, TabStyle};
+use goatty_config::{CloseRunning, TabActivity, TabBarShow, TabSettings, TabStyle};
 use goatty_term::TermSize;
 use gpui::{
     AppContext, Context, DragMoveEvent, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, Styled,
@@ -2349,11 +2349,7 @@ impl Workspace {
     fn close_pane_by_id(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some((_, pane)) = self.find_pane(id) else { return };
         let busy = busy_programs(std::iter::once(pane), cx);
-        if self.should_confirm(&busy, cx) {
-            self.confirm_close(CloseTarget::Pane(id), Closing::Pane, busy, window, cx);
-        } else {
-            self.force_close(CloseTarget::Pane(id), window, cx);
-        }
+        self.close_running(CloseTarget::Pane(id), Closing::Pane, busy, window, cx);
     }
 
     /// Close the tab at `index`, asking first when a program runs in it.
@@ -2361,11 +2357,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else { return };
         let (id, panes) = (tab.id, tab.panes.len());
         let busy = busy_programs(tab.panes.iter(), cx);
-        if self.should_confirm(&busy, cx) {
-            self.confirm_close(CloseTarget::Tab(id), Closing::Tab { panes }, busy, window, cx);
-        } else {
-            self.force_close(CloseTarget::Tab(id), window, cx);
-        }
+        self.close_running(CloseTarget::Tab(id), Closing::Tab { panes }, busy, window, cx);
     }
 
     /// Close the tabs `ids` (by id), asking once first when programs run
@@ -2382,17 +2374,23 @@ impl Workspace {
                 let panes = self.tabs.iter().filter(|t| ids.contains(&t.id)).flat_map(|t| t.panes.iter());
                 let busy = busy_programs(panes, cx);
                 let closing = Closing::Tabs { tabs: ids.len() };
-                if self.should_confirm(&busy, cx) {
-                    self.confirm_close(CloseTarget::Tabs(ids), closing, busy, window, cx);
-                } else {
-                    self.force_close(CloseTarget::Tabs(ids), window, cx);
-                }
+                self.close_running(CloseTarget::Tabs(ids), closing, busy, window, cx);
             }
         }
     }
 
-    fn should_confirm(&self, busy: &[String], cx: &gpui::App) -> bool {
-        !busy.is_empty() && cx.global::<AppSettings>().client.panes.confirm_close
+    /// Close `target`, whose busy panes run `busy`, as `panes.close_running`
+    /// says: ask, detach or close. Idle shells just close. Detaching what
+    /// can't be detached (a local shell) asks instead of ending it.
+    fn close_running(&mut self, target: CloseTarget, closing: Closing, busy: Vec<String>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if busy.is_empty() {
+            return self.force_close(target, window, cx);
+        }
+        match cx.global::<AppSettings>().client.panes.close_running {
+            CloseRunning::Close => self.force_close(target, window, cx),
+            CloseRunning::Detach if self.can_detach_target(&target, cx) => self.detach_target(target, window, cx),
+            CloseRunning::Ask | CloseRunning::Detach => self.confirm_close(target, closing, busy, window, cx),
+        }
     }
 
     /// End the shells of `target` and take it out.
@@ -4330,6 +4328,8 @@ impl Workspace {
                 let moving_this =
                     self.floating_drag.as_ref().is_some_and(|d| d.pane == pane_id && matches!(d.kind, FloatingDragKind::Move));
                 let waiting = view_ref.agent_status(u64::MAX).filter(|s| s.state == goatty_term::StatusState::Blocked);
+                let close_tip =
+                    if view_ref.session().can_detach() { "Close floating pane (Shift+click: detach)" } else { "Close floating pane" };
 
                 let header_bg = if translucent { ui.surface.opacity((opacity + 0.06).min(0.96)) } else { ui.surface };
                 let border_color = if is_focused { ui.accent.opacity(if ui.dark { 0.55 } else { 0.65 }) } else { ui.border.opacity(0.85) };
@@ -4460,12 +4460,18 @@ impl Workspace {
                             floating_header_button(
                                 gpui::ElementId::NamedInteger("floating-close".into(), id_key),
                                 crate::ui::icons::Icon::Close,
-                                "Close floating pane",
+                                close_tip,
                                 ui,
                                 true,
                             )
-                            .on_click(move |_, window, cx| {
-                                let _ = ws_close.update(cx, |this, cx| this.close_pane_by_id(pane_id, window, cx));
+                            .on_click(move |ev: &gpui::ClickEvent, window, cx| {
+                                let _ = ws_close.update(cx, |this, cx| {
+                                    if ev.modifiers().shift {
+                                        this.detach_pane_by_id(pane_id, window, cx);
+                                    } else {
+                                        this.close_pane_by_id(pane_id, window, cx);
+                                    }
+                                });
                             }),
                         );
 
@@ -4608,7 +4614,9 @@ impl Workspace {
                         .text_size(px(crate::ui::style::text::CAPTION))
                         .text_color(ui.muted)
                         .hover(|s| s.bg(ui.surface_hover).text_color(ui.text).border_color(ui.accent.opacity(0.5)))
-                        .tooltip(crate::ui::controls::tooltip(format!("{label} · click to open, middle-click to close")))
+                        .tooltip(crate::ui::controls::tooltip(format!(
+                            "{label} · click to open, middle-click to close, right-click for more"
+                        )))
                         .occlude()
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| this.show_floating_pane(tab_id, pane_id, window, cx)))
