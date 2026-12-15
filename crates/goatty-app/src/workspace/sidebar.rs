@@ -26,8 +26,8 @@
 //!   button. The host's tabs are indented under it, and a line in its color
 //!   runs beside them, from just below the chip's left edge to the bottom of
 //!   the group's last tab. In the rail, a softly tinted box around the
-//!   host's tiles, topped by a short bar in its color; a folded host's box
-//!   holds one tile for all its tabs.
+//!   host's tiles, topped by a short bar in its color; a folded host is a
+//!   square box with one tile for all its tabs.
 //! - **Card**: the panes get a margin and rounded corners. The terminal
 //!   draws square, so a ring in the sidebar's color is drawn over its
 //!   corners: a border as wide as the margin whose outer radius is the
@@ -441,23 +441,26 @@ impl Workspace {
     }
 
     /// A host group in the rail: a short bar in its color atop a softly
-    /// tinted box around its tiles. Folded, the same box holds one tile with
-    /// the host's icon and how many tabs it holds.
+    /// tinted box around its tiles. Folded, a square box of the same tint
+    /// holds one tile with the host's icon and how many tabs it holds.
     fn rail_group(&self, g: Group, first: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let (key, menu_key) = (g.key.clone(), g.key.clone());
         let folded = g.folded;
         // The top of the group's tinted box (`rail_tint`): a short bar in the
-        // host's color.
-        let header = div()
-            .flex_none()
-            .w(px(TILE))
-            .h(px(RAIL_HEADER))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().w(px(16.)).h(px(4.)).rounded(px(radius::pill())).bg(g.color));
+        // host's color. Folded, there's none: the box is one square tile.
+        let header = (!folded).then(|| {
+            div()
+                .flex_none()
+                .w(px(TILE))
+                .h(px(RAIL_HEADER))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(px(16.)).h(px(4.)).rounded(px(radius::pill())).bg(g.color))
+        });
         // Folded: the box holds one tile-sized summary instead of the tabs,
-        // the host's icon and how many tabs it holds.
+        // the host's icon and how many tabs it holds, padded as evenly on
+        // top as on its other sides.
         let summary = folded.then(|| {
             let dot = group_mark(&g, c).map(|color| {
                 div()
@@ -514,13 +517,14 @@ impl Workspace {
                     cx.stop_propagation();
                 }),
             )
-            .child(header)
+            .children(header)
             .children(summary);
         div()
             .relative()
             .flex_none()
             // Groups keep a little apart from each other.
             .when(!first, |d| d.mt(px(6.)))
+            .when(folded, |d| d.pt(px(RAIL_PAD)))
             .child(rail_tint(g.color, true, folded))
             .child(group)
             .into_any_element()
