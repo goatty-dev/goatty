@@ -650,6 +650,20 @@ pub enum TabBarShow {
     Multiple,
 }
 
+/// What closing a pane or tab that still runs a program does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseRunning {
+    /// Ask: close, detach (when goattyd keeps the session) or cancel.
+    #[default]
+    Ask,
+    /// Detach it: the program keeps running in a detached tab. Asks
+    /// instead when it can't be detached (a local shell).
+    Detach,
+    /// Close it and end the program.
+    Close,
+}
+
 /// What marks a background tab as having new activity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -802,9 +816,9 @@ impl Default for TabSettings {
 pub struct PaneSettings {
     /// How much panes without focus fade (0 = not at all), when a tab is split.
     pub dim_inactive: f32,
-    /// Ask before closing a pane or tab whose shell is running a program
-    /// (a build, an editor, an SSH session).
-    pub confirm_close: bool,
+    /// What closing a pane or tab whose shell is running a program (a
+    /// build, an editor, an SSH session) does: ask, detach it, or end it.
+    pub close_running: CloseRunning,
     /// Remembered width of a floating pane as a share of the panes area
     /// (`0.2`–`0.98`). Updated whenever you resize a floating pane.
     pub floating_width: f32,
@@ -825,7 +839,7 @@ impl Default for PaneSettings {
     fn default() -> Self {
         Self {
             dim_inactive: 0.2,
-            confirm_close: true,
+            close_running: CloseRunning::Ask,
             floating_width: Self::DEFAULT_FLOATING_WIDTH,
             floating_height: Self::DEFAULT_FLOATING_HEIGHT,
         }
@@ -1336,13 +1350,18 @@ pub struct DebugSettings {
 
 impl Document for ClientSettings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
     const OPEN_MAPS: &'static [&'static str] =
         &["keybindings", "commands.custom", "commands.open_in", "theme.overrides", "tabs.host_colors"];
     const LITERAL_KEY_MAPS: &'static [&'static str] = &["commands.open_in"];
 
     fn migrations() -> &'static [Migration] {
-        &[(1, global_theme_overrides_became_per_theme), (2, copy_on_select_became_auto_copy), (3, push_sync_became_shared_config)]
+        &[
+            (1, global_theme_overrides_became_per_theme),
+            (2, copy_on_select_became_auto_copy),
+            (3, push_sync_became_shared_config),
+            (4, confirm_close_became_close_running),
+        ]
     }
 
     fn default_version(user: &serde_json::Value) -> u32 {
@@ -1355,6 +1374,8 @@ impl Document for ClientSettings {
             || user.pointer("/ssh/hosts").and_then(serde_json::Value::as_array).is_some_and(|h| h.iter().any(|h| h.get("sync").is_some()))
         {
             3
+        } else if user.pointer("/panes/confirm_close").is_some() {
+            4
         } else {
             Self::VERSION
         }
@@ -1567,6 +1588,23 @@ fn copy_on_select_became_auto_copy(doc: &mut serde_json::Value) {
     };
     selection.remove("copy_on_select");
     selection.entry(key).or_insert(Value::Bool(value));
+}
+
+/// Version 4 → 5: `panes.confirm_close` (ask, or close without asking)
+/// became `panes.close_running`, which can also detach without asking.
+fn confirm_close_became_close_running(doc: &mut serde_json::Value) {
+    use serde_json::Value;
+    let Some(panes) = doc.as_object_mut().and_then(|m| m.get_mut("panes")).and_then(Value::as_object_mut) else {
+        return;
+    };
+    // An unknown value stays, so loading reports it.
+    let value = match panes.get("confirm_close") {
+        Some(Value::Bool(true)) => "ask",
+        Some(Value::Bool(false)) => "close",
+        _ => return,
+    };
+    panes.remove("confirm_close");
+    panes.entry("close_running").or_insert(Value::from(value));
 }
 
 /// Version 3 → 4 (#313): the push sync's `ssh.sync` (Ask / Always /
@@ -1892,6 +1930,20 @@ mod tests {
                 .unwrap();
         assert!(edited.issues.is_empty(), "{:?}", edited.issues);
         assert_eq!(edited.value.selection, SelectionSettings { auto_copy: true, clear_after_copy: true, primary: false });
+    }
+
+    #[test]
+    fn version_4_confirm_close_migrates_to_close_running() {
+        let close = |text: &str| {
+            let loaded = crate::store::parse::<ClientSettings>(text);
+            assert!(loaded.issues.is_empty() && loaded.unknown.is_empty(), "{text}: {:?} {:?}", loaded.issues, loaded.unknown);
+            loaded.value.panes.close_running
+        };
+        assert_eq!(close(r#"{"version": 4, "panes": {"confirm_close": false}}"#), CloseRunning::Close);
+        assert_eq!(close(r#"{"version": 4, "panes": {"confirm_close": true}}"#), CloseRunning::Ask);
+        // Unversioned files with the old key take the migration too.
+        assert_eq!(close(r#"{"panes": {"confirm_close": false}}"#), CloseRunning::Close);
+        assert_eq!(close(r#"{"panes": {"close_running": "detach"}}"#), CloseRunning::Detach);
     }
 
     #[test]

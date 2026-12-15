@@ -215,7 +215,7 @@ pub const INDEX: &[Entry] = &[
     e(Page::Tabs, "Tabs", "Mark tabs with activity", "activity output command finished done notify background osc 133 workspace")
         .keys(&["tabs.mark_activity"]),
     e(Page::Tabs, "Panes", "Fade inactive panes", "dim split focus workspace").keys(&["panes.dim_inactive"]),
-    e(Page::Tabs, "Panes", "Ask before closing a running program", "confirm close quit workspace").keys(&["panes.confirm_close"]),
+    e(Page::Tabs, "Panes", "Closing a running program", "confirm ask close detach quit workspace").keys(&["panes.close_running"]),
     e(Page::Tabs, "After a reboot", "Reopen tabs", "restore resurrect reboot restart crash sessions come back shell")
         .keys(&["restore.sessions"])
         .host(),
