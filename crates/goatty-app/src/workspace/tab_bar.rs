@@ -209,6 +209,8 @@ pub(super) struct TabView {
     pub dragged: bool,
     /// Its host group's color, when tabs are grouped by host.
     pub group: Option<Hsla>,
+    /// The first tab of its host group (the group's line starts here).
+    pub group_start: bool,
     /// The last tab of its host group (the group's line ends here).
     pub group_end: bool,
     /// Drawn after another background tab: a faint divider between them.
@@ -611,6 +613,7 @@ impl Workspace {
             connecting,
             dragged: self.dragging == Some(tab.id),
             group: None,
+            group_start: false,
             group_end: false,
             divider: false,
             prev_active: false,

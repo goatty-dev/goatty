@@ -90,8 +90,10 @@ impl WheelSwitch {
     }
 }
 
-/// Width of the folded sidebar: a rail of icons.
-pub const RAIL_WIDTH: f32 = 56.0;
+/// Width of the folded sidebar: a rail of icons. Wide enough that a host
+/// group's tinted box around a tile (`sidebar::rail_tint`) has as much room
+/// on its left as on its right, where the card's corner ring takes 8 px.
+pub const RAIL_WIDTH: f32 = 62.0;
 /// Dragging the edge further left than this folds the sidebar.
 const FOLD_BELOW: f32 = 96.0;
 /// Dragging a folded sidebar's edge past this unfolds it (the gap to
