@@ -460,6 +460,8 @@ pub struct Workspace {
     /// Where the active tab was laid out this frame, for the see-through
     /// tab bar's fill (`backdrop`).
     active_tab_slot: backdrop::TabSlot,
+    /// Where the workspace chip was laid out, for placing the switcher under it.
+    chip_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The host groups folded down to their label.
     folded: Vec<groups::HostKey>,
     /// The tab last active in each host's group (by id).
@@ -691,6 +693,7 @@ impl Workspace {
             menu: None,
             panes_bounds: Rc::default(),
             active_tab_slot: Rc::default(),
+            chip_bounds: Rc::default(),
             folded: Vec::new(),
             group_focus: Vec::new(),
             host_epochs: Vec::new(),

@@ -288,13 +288,13 @@ impl Workspace {
                         .on_click(dispatch(ToggleTabSidebar)),
                 )
                 .child(sidebar_button("tab-sidebar-settings", Icon::Sliders, "Settings", c).size(px(30.)).on_click(dispatch(OpenSettings)));
-            let chip = self.workspace_chip(true, cx);
+            let chip = self.workspace_chip(super::switcher::ChipPlace::Sidebar, cx);
             let rest = rest(self, "tab-sidebar-rest", window, cx);
             frame
                 .px(px(PAD))
                 .pb(px(PAD))
                 .when(!title, |d| d.pt(px(PAD)))
-                .children(chip.map(|chip| div().flex_none().pb(px(6.)).child(chip)))
+                .children(chip)
                 .child(
                     div()
                         .id("tab-list")

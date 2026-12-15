@@ -506,9 +506,12 @@ impl Workspace {
         }
     }
 
-    /// The chip that names the window's workspace and opens the switcher
-    /// (`vertical`: at the top of the sidebar).
-    pub(super) fn workspace_chip(&self, vertical: bool, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+    /// The chip that names the window's workspace and opens the switcher,
+    /// shaped for where it sits: in the modern tab bar a borderless button
+    /// as tall as the background tabs, in the compact bar a full-height
+    /// cell closed off by a line, and at the top of the sidebar a row lined
+    /// up with the tab rows under it (`ChipPlace`).
+    pub(super) fn workspace_chip(&self, place: ChipPlace, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         if !self.shows_workspaces(cx) {
             return None;
         }
@@ -523,27 +526,63 @@ impl Workspace {
             .flat_map(|s| s.live_members.iter().filter_map(|(conn, w)| self.parked_activity(conn, w.id)))
             .max();
         let open = self.switcher.is_some();
+        let slot = self.chip_bounds.clone();
+        let (icon, chevron) = match place {
+            ChipPlace::Modern => (14., 12.),
+            ChipPlace::Compact => (12., 11.),
+            ChipPlace::Sidebar => (16., 12.),
+        };
+        let label = div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .when(place != ChipPlace::Sidebar, |d| d.max_w(px(160.)))
+            .when(place == ChipPlace::Sidebar, |d| d.flex_1())
+            .child(name);
+        let chevron = Icon::ChevronsUpDown.svg().flex_none().size(px(chevron)).text_color(c.ui.muted);
         let chip = div()
             .id("workspace-chip")
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .h(px(if vertical { 28. } else { 26. }))
-            .rounded(px(radius::of(radius::CONTROL)))
             .cursor_pointer()
-            .border_1()
-            .border_color(c.edge)
-            .text_size(px(text::LABEL))
             .text_color(c.ui.text)
             .when(open, |d| d.bg(c.hover))
             .hover(|s| s.bg(c.hover))
             .tooltip(tooltip("Workspace: click to switch, double-click to rename"))
-            .child(Icon::Rows2.svg().size(px(13.)).text_color(c.ui.muted))
-            .child(div().max_w(px(160.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-            .children(mark.map(|m| div().size(px(6.)).rounded(px(radius::pill())).bg(activity_look(m, c).1)))
-            .child(Icon::ChevronsUpDown.svg().size(px(12.)).text_color(c.ui.muted))
+            // Where it is, for the switcher that opens under it.
+            .child(gpui::canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
+            .child(Icon::Rows2.svg().flex_none().size(px(icon)).text_color(c.ui.muted))
+            .child(label)
+            .children(mark.map(|m| div().flex_none().size(px(6.)).rounded(px(radius::pill())).bg(activity_look(m, c).1)));
+        let chip = match place {
+            // Like the + button beside the tabs: as tall as a background
+            // tab, on the same line, with a rounded hover.
+            ChipPlace::Modern => chip
+                .h(px(super::tab_bar::MODERN_BACK_HEIGHT))
+                .pl(px(8.))
+                .pr(px(6.))
+                .gap(px(6.))
+                .rounded(px(radius::of(6.)))
+                .text_size(px(text::LABEL))
+                .child(chevron),
+            // A cell of the bar, like a compact tab, closed off by a line.
+            ChipPlace::Compact => chip.h_full().pl(px(10.)).pr(px(8.)).gap(px(6.)).text_size(px(12.)).child(chevron),
+            // A row like the tabs and "New tab" under it: the icon in the
+            // tabs' icon column, the chevron where the new-tab menu's is.
+            ChipPlace::Sidebar => chip
+                .w_full()
+                .h(px(34.))
+                .pl(px(10.))
+                .pr(px(6.))
+                .gap(px(10.))
+                .rounded(px(radius::of(radius::CONTROL)))
+                .text_size(px(text::LABEL))
+                .child(div().flex_none().size(px(22.)).flex().items_center().justify_center().child(chevron)),
+        };
+        let chip = chip
             .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.click_count() == 2 {
                     let uid = this.current_uid();
@@ -563,15 +602,27 @@ impl Workspace {
                     }
                 }),
             );
-        let wrap = div().flex_none().flex().items_center();
-        Some(
-            if vertical {
-                wrap.px(px(8.)).pt(px(8.)).pb(px(2.)).child(chip.w_full())
-            } else {
-                wrap.h_full().pl(px(6.)).pr(px(2.)).child(chip)
-            }
-            .into_any_element(),
-        )
+        let line = super::tab_bar::seam(c);
+        Some(match place {
+            // A short line apart from the tabs, like the ones between them.
+            ChipPlace::Modern => div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(super::tab_bar::MODERN_BACK_HEIGHT))
+                .mb(px(super::tab_bar::MODERN_LIFT))
+                .child(chip)
+                .child(div().flex_none().ml(px(6.)).mr(px(2.)).w(px(1.)).h(px(16.)).bg(c.ui.text.opacity(0.12)))
+                .into_any_element(),
+            ChipPlace::Compact => div().flex_none().flex().h_full().border_r_1().border_color(line).child(chip).into_any_element(),
+            ChipPlace::Sidebar => div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(chip)
+                .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(6.)).bg(line))
+                .into_any_element(),
+        })
     }
 
     /// About how wide the chip is in the tab bar (0 without one), for
@@ -588,7 +639,13 @@ impl Workspace {
     /// The open switcher, under the chip, over a backdrop that closes it.
     pub(super) fn render_switcher(&self, vertical: bool, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let view = &self.switcher.as_ref()?.view;
-        let top = if vertical { 48. } else { 42. };
+        // Under the chip, lined up with its left edge (the switcher only
+        // opens from a chip or a shortcut; without a chip, at the top left).
+        let at = self.chip_bounds.get().map_or_else(
+            || gpui::point(px(8.), px(if vertical { 48. } else { 42. })),
+            // Never flush against the window's edge (the compact bar's chip starts at 0).
+            |b| gpui::point(b.left().max(px(6.)), b.bottom() + px(4.)),
+        );
         let close = |this: &mut Self, ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>| {
             // The chip's double-click: its second click lands here.
             let double =
@@ -614,8 +671,21 @@ impl Workspace {
                 .absolute()
                 .inset_0()
                 .child(gpui::deferred(backdrop).with_priority(1))
-                .child(gpui::deferred(div().absolute().top(px(top)).left(px(8.)).child(view.clone())).with_priority(2))
+                .child(
+                    gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(view.clone())).with_priority(2),
+                )
                 .into_any_element(),
         )
     }
+}
+
+/// Where the workspace chip sits, which decides its shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChipPlace {
+    /// In the modern tab bar.
+    Modern,
+    /// In the compact tab bar.
+    Compact,
+    /// At the top of the unfolded tab sidebar.
+    Sidebar,
 }

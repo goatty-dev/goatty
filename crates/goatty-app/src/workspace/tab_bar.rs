@@ -55,6 +55,7 @@ use goatty_term::{ProgressState, StatusState};
 use super::gestures::{Wheel, reorder_target};
 use super::groups::{Group, StripItem};
 use super::icons::{IconColor, icon_for};
+use super::switcher::ChipPlace;
 use super::tab_detail::{self, Detail, Facts};
 use super::{DraggedTab, Tab, Workspace, marks};
 use super::{backdrop, chrome};
@@ -70,7 +71,7 @@ const MODERN_HEIGHT: f32 = 40.0;
 /// The active modern tab, which reaches down into the panes.
 const MODERN_TAB_HEIGHT: f32 = 34.0;
 /// Background modern tabs, which float above the bar's bottom edge.
-const MODERN_BACK_HEIGHT: f32 = 28.0;
+pub(super) const MODERN_BACK_HEIGHT: f32 = 28.0;
 /// How far the active modern tab's bottom corners curve out.
 const FLARE: f32 = 8.0;
 /// The flares' curve at the current roundness: never wider than the room
@@ -86,7 +87,7 @@ fn active_compact() -> backdrop::TabShape {
     backdrop::TabShape { radius: px(radius::of(4.)), flare: px(0.) }
 }
 /// How far background modern tabs float above the bar's bottom edge.
-const MODERN_LIFT: f32 = MODERN_TAB_HEIGHT - MODERN_BACK_HEIGHT - 2.0;
+pub(super) const MODERN_LIFT: f32 = MODERN_TAB_HEIGHT - MODERN_BACK_HEIGHT - 2.0;
 const COMPACT_HEIGHT: f32 = 26.0;
 /// Modern tabs share the strip down to this width; then it scrolls.
 const MIN_TAB: f32 = 96.0;
@@ -480,10 +481,7 @@ impl Workspace {
             })
             .children(chrome::traffic_light_room(bar, window, cx))
             .children(left)
-            .children(
-                self.workspace_chip(false, cx)
-                    .map(|chip| div().flex_none().h_full().flex().items_center().when(modern, |d| d.mb(px(MODERN_LIFT))).child(chip)),
-            )
+            .children(self.workspace_chip(if modern { ChipPlace::Modern } else { ChipPlace::Compact }, cx))
             .when(overflow.any(), |d| d.child(self.strip_arrow(Scroll::Back, overflow.back, modern, c, cx)))
             .child(
                 div()
