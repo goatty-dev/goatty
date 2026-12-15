@@ -496,6 +496,10 @@ enum PluginCmd {
         /// Approve the plan without asking (it's still printed).
         #[arg(short, long)]
         yes: bool,
+        /// Keep a personal plugin on this host. Without it, a host that
+        /// follows the shared config shares it with your other hosts.
+        #[arg(long = "host")]
+        this_host_only: bool,
     },
     /// Install newer versions from the registries (default: all plugins).
     Update {
@@ -529,7 +533,7 @@ enum PluginCmd {
     /// Reset a plugin setting to its default (a secret: forget it).
     Unset { id: String, key: String },
     /// Write a personal plugin (your own scripts and helpers) into goatty's
-    /// personal plugins folder and install it.
+    /// personal plugins folder, install it and share it with your other hosts.
     Create {
         /// The plugin's id (lowercase letters, digits and '-').
         id: String,
@@ -543,6 +547,10 @@ enum PluginCmd {
         /// Approve the plan without asking (it's still printed).
         #[arg(short, long)]
         yes: bool,
+        /// Keep a personal plugin on this host. Without it, a host that
+        /// follows the shared config shares it with your other hosts.
+        #[arg(long = "host")]
+        this_host_only: bool,
     },
     /// Install a personal plugin again from its folder, after you changed it
     /// (or for the first time, when `create` wasn't approved).
@@ -551,6 +559,10 @@ enum PluginCmd {
         /// Approve the plan without asking (it's still printed).
         #[arg(short, long)]
         yes: bool,
+        /// Keep a personal plugin on this host. Without it, a host that
+        /// follows the shared config shares it with your other hosts.
+        #[arg(long = "host")]
+        this_host_only: bool,
     },
     /// Check a plugin folder (or a personal plugin by id) against this
     /// goattyd and print the plan its install would show. Installs nothing.
@@ -905,7 +917,9 @@ fn main() -> Result<()> {
             match cmd {
                 PluginCmd::Search { query, refresh } => cmd::search(&svc, query.as_deref(), refresh),
                 PluginCmd::Info { id } => cmd::info(&svc, &id),
-                PluginCmd::Install { plugins, path, yes } => cmd::install(&svc, &plugins, path.as_deref(), yes),
+                PluginCmd::Install { plugins, path, yes, this_host_only } => {
+                    cmd::install(&svc, &plugins, path.as_deref(), yes, this_host_only)
+                }
                 PluginCmd::Update { plugins, yes } => cmd::update(&svc, &plugins, yes),
                 PluginCmd::Repair { plugins, yes } => cmd::repair(&svc, &plugins, yes),
                 PluginCmd::Uninstall { plugins, yes } => cmd::uninstall(&svc, &plugins, yes),
@@ -914,8 +928,10 @@ fn main() -> Result<()> {
                 PluginCmd::Disable { id } => cmd::set_enabled(&svc, &id, false),
                 PluginCmd::Set { id, key, value } => cmd::set(&svc, &id, &key, Some(&value)),
                 PluginCmd::Unset { id, key } => cmd::set(&svc, &id, &key, None),
-                PluginCmd::Create { id, scripts, summary, yes } => cmd::create(&svc, &id, &scripts, summary.as_deref(), yes),
-                PluginCmd::Reload { id, yes } => cmd::reload(&svc, &id, yes),
+                PluginCmd::Create { id, scripts, summary, yes, this_host_only } => {
+                    cmd::create(&svc, &id, &scripts, summary.as_deref(), yes, this_host_only)
+                }
+                PluginCmd::Reload { id, yes, this_host_only } => cmd::reload(&svc, &id, yes, this_host_only),
                 PluginCmd::Validate { target } => cmd::validate(&svc, &target),
                 PluginCmd::Share { id, remove } => cmd::share(&svc, &id, remove),
                 PluginCmd::Registry(r) => match r {

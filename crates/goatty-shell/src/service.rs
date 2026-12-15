@@ -186,9 +186,13 @@ impl HostService {
             // Settings the shared shell config brings for a plugin that isn't
             // for this host (another OS or shell) aren't a problem here.
             if found.iter().any(|i| crate::plugins::missing_plugin_issue(i).is_some())
-                && let Ok(foreign) = self.plugins(|p| Ok(p.not_for_this_host()))
+                && let Ok(mut foreign) = self.plugins(|p| Ok(p.not_for_this_host()))
             {
+                let shared = self.shared_personal();
+                foreign.extend(shared.iter().filter(|(_, here)| !**here).map(|(id, _)| id.clone()));
                 found.retain(|i| crate::plugins::missing_plugin_issue(i).is_none_or(|id| !foreign.contains(id)));
+                let offered = |id: &str| shared.contains_key(id) || self.plugins(|p| Ok(p.offers(id))).unwrap_or(true);
+                found = found.into_iter().map(|i| crate::plugins::explain_missing(i, offered)).collect();
             }
             issues.extend(found);
         }
@@ -283,7 +287,19 @@ impl HostService {
     pub fn plugin_request(&self, req: api::Request) -> Result<api::Reply> {
         let settings = self.settings().value;
         match req {
-            api::Request::Catalog { refresh } => self.plugins(|p| Ok(api::Reply::Catalog(p.catalog(refresh, &settings)))),
+            api::Request::Catalog { refresh } => {
+                let mut cat = self.plugins(|p| Ok(p.catalog(refresh, &settings)))?;
+                if cat.issues.iter().any(|i| crate::plugins::missing_plugin_issue(i).is_some()) {
+                    // A shared personal plugin for another OS or shell isn't written out here.
+                    let shared = self.shared_personal();
+                    cat.issues.retain(|i| crate::plugins::missing_plugin_issue(i).is_none_or(|id| shared.get(id) != Some(&false)));
+                    let offered: BTreeSet<&str> =
+                        cat.available.iter().map(|a| a.id.as_str()).chain(shared.keys().map(String::as_str)).collect();
+                    let issues = std::mem::take(&mut cat.issues);
+                    cat.issues = issues.into_iter().map(|i| crate::plugins::explain_missing(i, |id| offered.contains(id))).collect();
+                }
+                Ok(api::Reply::Catalog(cat))
+            }
             api::Request::Installed => self.plugins(|p| {
                 let (installed, issues) = p.installed(&settings);
                 Ok(api::Reply::Installed { installed, issues })

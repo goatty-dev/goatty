@@ -232,6 +232,24 @@ impl HostService {
         Device::load(dirs)
     }
 
+    /// The personal plugins the shared config carries, each with whether
+    /// it's for this host (OS, shell, goatty version): the ones that
+    /// aren't are never written out here (`reconcile_personal`).
+    pub(crate) fn shared_personal(&self) -> BTreeMap<String, bool> {
+        let Ok((doc, _, trust)) = self.shared_doc() else { return BTreeMap::new() };
+        let target = goatty_plugin::current_target();
+        doc.personal(&trust)
+            .into_iter()
+            .map(|(id, (value, _))| {
+                let here = serde_json::from_value::<goatty_plugin::personal::Bundle>(value)
+                    .ok()
+                    .and_then(|b| b.manifest().ok())
+                    .is_none_or(|m| m.compatible(goatty_plugin::GOATTY_VERSION, &target).is_ok());
+                (id, here)
+            })
+            .collect()
+    }
+
     /// The document, the trust roots and what they make trusted.
     pub fn shared_doc(&self) -> Result<(SharedDoc, Roots, Trust)> {
         let files = self.shared_files()?;
@@ -1586,6 +1604,69 @@ mod tests {
         let st = status(&server.svc).unwrap();
         assert_eq!(st.member, Some(true));
         assert!(st.last_apply.is_some());
+    }
+
+    /// A personal plugin installed from a terminal on a host that follows
+    /// the shared config goes to the other hosts too, unless `--host` or
+    /// the user took it out; and settings for a plugin nothing offers
+    /// don't send the user to `goattyd plugin install`.
+    #[test]
+    fn personal_plugins_installed_from_a_terminal_are_shared_by_default() {
+        use crate::plugins::cmd::{share, share_installed};
+        use goatty_plugin::personal::{NewScript, scaffold};
+        let (laptop, server) = (host(), host());
+        let me = device_of(&laptop);
+        let seed = seed_entries(&HostSettings::default(), &BTreeMap::new(), &me.device(), &me, Hlc { ms: 1, n: 0 });
+        exchange(&[&laptop.svc], &me, seed);
+        let x = exchange(&[&laptop.svc, &server.svc], &me, Vec::new());
+        let join = join_entries(&x.doc, &x.trust_of(0), &device_of(&server).device(), "server", None, &me);
+        exchange(&[&laptop.svc, &server.svc], &me, join);
+
+        let folder = laptop.svc.plugins(|p| Ok(p.dirs.personal_plugins_dir().join("notes"))).unwrap();
+        let script = if cfg!(windows) {
+            NewScript { name: "note".into(), file: "note.ps1".into(), text: "Write-Output 'hi'\r\n".into() }
+        } else {
+            NewScript { name: "note".into(), file: "note".into(), text: "#!/bin/sh\necho hi\n".into() }
+        };
+        for (rel, text) in scaffold("notes", "My notes", "me", &[script]).unwrap() {
+            let to = folder.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, text).unwrap();
+        }
+        let c = crate::plugins::Candidate::local(&folder).unwrap();
+        let plan = laptop.svc.plugins(|p| p.plan(&c, &laptop.svc.settings().value)).unwrap();
+        laptop.svc.install_plugin(&c, &plan.digest).unwrap();
+        let shared = |svc: &HostService| {
+            let (doc, _, trust) = svc.shared_doc().unwrap();
+            doc.personal(&trust).contains_key("notes")
+        };
+
+        // `--host` keeps it here.
+        share_installed(&laptop.svc, "notes", true);
+        assert!(!shared(&laptop.svc));
+        // The default shares it, and the server offers it for a review.
+        share_installed(&laptop.svc, "notes", false);
+        assert!(shared(&laptop.svc));
+        exchange(&[&laptop.svc, &server.svc], &me, Vec::new());
+        assert!(server.svc.shared_status().unwrap().needs_review.iter().any(|r| r.id == "notes"));
+        // Its settings there point at the install, which works.
+        server.svc.edit(|h| h.edit_plugin("notes", |p| p.enabled = false)).unwrap();
+        let issues = server.svc.snapshot().issues;
+        assert!(issues.iter().all(|i| !i.starts_with("plugins.notes:") || i.contains("goattyd plugin install notes")), "{issues:?}");
+
+        // Taken out of the shared config, a reload doesn't put it back.
+        share(&laptop.svc, "notes", true).unwrap();
+        share_installed(&laptop.svc, "notes", false);
+        assert!(!shared(&laptop.svc));
+        share(&laptop.svc, "notes", false).unwrap();
+        assert!(shared(&laptop.svc));
+
+        // Settings for a plugin no registry and no shared config has.
+        server.svc.edit(|h| h.edit_plugin("ghost", |p| p.enabled = false)).unwrap();
+        let issues = server.svc.snapshot().issues;
+        let ghost = issues.iter().find(|i| i.starts_with("plugins.ghost:")).expect("reported");
+        assert!(!ghost.contains("goattyd plugin install"), "{ghost}");
+        assert!(ghost.contains("goattyd plugin share ghost"), "{ghost}");
     }
 
     /// A Linux-only plugin shared to a Windows host (or the other way) is

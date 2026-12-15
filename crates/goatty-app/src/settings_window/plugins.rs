@@ -2440,6 +2440,49 @@ impl SettingsWindow {
 
     // ---- A plugin's page ----------------------------------------------------
 
+    /// Whether a personal plugin written on this host goes to the user's
+    /// other hosts (the shared config's `personal/<id>`), with a switch.
+    /// Only where the host follows the shared config.
+    fn personal_sync(&self, ui: Ui, inst: &Installed, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        if inst.source != api::LOCAL_SOURCE || !self.link_follows(cx) {
+            return None;
+        }
+        let link = self.link.clone()?;
+        let shared = crate::shared_sync::state(cx)?.shared_personal_version(&inst.id);
+        let id = inst.id.clone();
+        let on = shared.is_some();
+        let desc = match &shared {
+            None => "Only on this host. Turn it on to share it with every host that follows the shared config: each one installs it after a review there.".to_string(),
+            Some(v) if *v == inst.version => {
+                "Every host that follows the shared config gets it: each one reviews it once. Turning this off uninstalls it there and keeps it here."
+                    .to_string()
+            }
+            Some(v) => format!("Your other hosts get version {v}. Share {} to update them.", inst.version),
+        };
+        let toggle_link = link.clone();
+        let toggle_id = id.clone();
+        let switch = toggle(SharedString::from(format!("share-{id}")), on, ui, move |_, cx| {
+            if on {
+                crate::shared_sync::unshare_personal(toggle_id.clone(), cx);
+            } else {
+                crate::shared_sync::share_plugins(toggle_link.clone(), vec![toggle_id.clone()], true, cx);
+            }
+        })
+        .aria_label(SharedString::from(format!("Share {} with your other hosts", inst.manifest.name)));
+        let mut control = div().flex().items_center().gap(px(8.));
+        if shared.as_ref().is_some_and(|v| *v != inst.version) {
+            control = control.child(button(
+                SharedString::from(format!("share-update-{id}")),
+                format!("Share {}", inst.version),
+                ButtonKind::Primary,
+                ui,
+                move |_, cx| crate::shared_sync::share_plugins(link.clone(), vec![id.clone()], true, cx),
+            ));
+        }
+        let r = row(ui, "Share with your other hosts").icon(Icon::ArrowLeftRight).desc(desc).control(control.child(switch));
+        Some(section(ui, "Sync").child(r).into_any_element())
+    }
+
     fn plugin_detail(&self, ui: Ui, inst: &Installed, cx: &Context<'_, Self>) -> AnyElement {
         let id = inst.id.clone();
         let enabled = self.enabled(&id);
@@ -2663,6 +2706,9 @@ impl SettingsWindow {
             .child(actions);
 
         let mut page = div().flex().flex_col().gap(px(28.)).child(hero);
+        if let Some(sync) = self.personal_sync(ui, inst, cx) {
+            page = page.child(sync);
+        }
         if let Some(s) = self.showcase_of(&inst.id) {
             page = page.child(section(ui, "Examples").plain().child(super::showcase::sample(ui, s, usize::MAX, cx)));
         }

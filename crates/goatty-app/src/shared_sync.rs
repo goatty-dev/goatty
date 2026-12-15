@@ -189,6 +189,13 @@ impl Shared {
         self.local_member_state() == Some(true)
     }
 
+    /// The version of personal plugin `id` the shared config carries
+    /// (`None`: it doesn't carry it).
+    pub fn shared_personal_version(&self, id: &str) -> Option<String> {
+        let (value, _) = self.doc.personal(&self.trust).remove(id)?;
+        Some(value.get("version").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())
+    }
+
     /// Whether `id` follows THIS computer's trusted shared config.
     /// Never reports a remote host as following when `This computer` isn't a
     /// member or doesn't trust that host's signers (#382).
@@ -2086,6 +2093,25 @@ pub fn share_plugins(link: HostLink, ids: Vec<String>, installed: bool, cx: &mut
         });
     })
     .detach();
+}
+
+/// Take personal plugin `id` out of the shared config (its page's switch):
+/// hosts that got it from there uninstall it, and it stays installed on
+/// the host it was written on.
+pub fn unshare_personal(id: String, cx: &mut App) {
+    let Some(s) = state(cx) else { return };
+    let (doc, trust) = (s.doc.clone(), s.trust.clone());
+    let failed = |cx: &mut App, why: String| {
+        toast::show(cx, Toast::error("Couldn't take the plugin out of the shared config").body(why).key("shared.plugins"));
+    };
+    match device_entries(|me| host_shared::personal_entries(&doc, &trust, &id, None, me)) {
+        Ok(entries) => publish(entries, cx, move |r, cx| match r {
+            Ok(o) if o.saved_anywhere() => {}
+            Ok(o) => failed(cx, o.x.errors.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>().join("\n")),
+            Err(e) => failed(cx, format!("{e:#}")),
+        }),
+        Err(e) => failed(cx, format!("{e:#}")),
+    }
 }
 
 /// Share (`share`) or keep on that host the changes made on `host` without a GUI.
