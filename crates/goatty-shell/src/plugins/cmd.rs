@@ -355,7 +355,7 @@ fn print_one(plan: &Plan) {
 }
 
 /// `goattyd plugin install ID[@VERSION]… | --path DIR`.
-pub fn install(svc: &HostService, targets: &[String], path: Option<&Path>, yes: bool) -> Result<()> {
+pub fn install(svc: &HostService, targets: &[String], path: Option<&Path>, yes: bool, this_host_only: bool) -> Result<()> {
     let mut candidates = Vec::new();
     // A folder in goatty's plugins folder is a personal plugin: without a
     // terminal it waits for the user's review in goatty.
@@ -403,6 +403,9 @@ pub fn install(svc: &HostService, targets: &[String], path: Option<&Path>, yes: 
             continue;
         }
         print_changed(&svc.install_plugin(&c, &plan.digest)?);
+        if personal.as_deref() == Some(c.manifest.id.as_str()) {
+            share_installed(svc, &c.manifest.id, this_host_only);
+        }
     }
     Ok(())
 }
@@ -434,7 +437,14 @@ pub fn validate(svc: &HostService, target: &str) -> Result<()> {
 
 /// `goattyd plugin create ID [--script FILE]…`: write a personal plugin
 /// into goatty's personal plugins folder and install it (#564).
-pub fn create(svc: &HostService, id: &str, scripts: &[std::path::PathBuf], summary: Option<&str>, yes: bool) -> Result<()> {
+pub fn create(
+    svc: &HostService,
+    id: &str,
+    scripts: &[std::path::PathBuf],
+    summary: Option<&str>,
+    yes: bool,
+    this_host_only: bool,
+) -> Result<()> {
     use goatty_plugin::personal::{self, NewScript};
     let dirs = svc.plugins(|p| Ok(p.dirs.clone()))?;
     let dir = dirs.personal_plugins_dir().join(id);
@@ -472,10 +482,8 @@ pub fn create(svc: &HostService, id: &str, scripts: &[std::path::PathBuf], summa
         return Ok(());
     }
     print_changed(&svc.install_plugin(&c, &plan.digest)?);
-    goatty_config::say!(
-        "Edit it in {}, then `goattyd plugin reload {id}`. `goattyd plugin share {id}` sends it to your other hosts.",
-        dir.display()
-    );
+    share_installed(svc, id, this_host_only);
+    goatty_config::say!("Edit it in {}, then `goattyd plugin reload {id}`.", dir.display());
     Ok(())
 }
 
@@ -534,7 +542,7 @@ fn write_new_plugin(dir: &Path, files: &std::collections::BTreeMap<String, Strin
 
 /// `goattyd plugin reload ID`: install a personal plugin again from its
 /// folder, after a review of what changed.
-pub fn reload(svc: &HostService, id: &str, yes: bool) -> Result<()> {
+pub fn reload(svc: &HostService, id: &str, yes: bool, this_host_only: bool) -> Result<()> {
     use goatty_plugin::api::{Reply, Request};
     let plan = match svc.plugin_request(Request::Reload { id: id.into(), approved: None })? {
         Reply::Plan(p) => *p,
@@ -543,6 +551,8 @@ pub fn reload(svc: &HostService, id: &str, yes: bool) -> Result<()> {
     let current = svc.plugins(|p| Ok(super::lock::Lock::load(p.dirs)?.plugins.get(id).map(|e| e.digest.clone())))?;
     if current.as_deref() == Some(plan.digest.as_str()) {
         goatty_config::say!("{} {} is up to date: nothing in its folder changed.", safe(&plan.name), safe(&plan.version));
+        // Installed before sharing was the default (or the share failed): share it now.
+        share_installed(svc, id, this_host_only);
         return Ok(());
     }
     if let Some(changes) = plan.changes() {
@@ -569,7 +579,87 @@ pub fn reload(svc: &HostService, id: &str, yes: bool) -> Result<()> {
         Reply::Changed(c) => print_changed(&c),
         other => bail!("unexpected reply {other:?}"),
     }
+    share_installed(svc, id, this_host_only);
     Ok(())
+}
+
+/// Whether a personal plugin just installed or reloaded here goes into the
+/// shared config, as the Plugins page does with "Applies to" on all synced
+/// hosts: [`Sharing::Share`] on a host that follows the shared config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sharing {
+    /// Put this version into the shared config.
+    Share,
+    /// The shared config has these files already.
+    Current,
+    /// Keep it here, and why (empty: nothing worth saying).
+    Keep(String),
+}
+
+fn sharing(
+    doc: &goatty_config::shared::SharedDoc,
+    trust: &goatty_config::shared::Trust,
+    me: &str,
+    id: &str,
+    value: Option<&serde_json::Value>,
+    this_host_only: bool,
+) -> Sharing {
+    if this_host_only {
+        return Sharing::Keep(String::new());
+    }
+    if doc.member(me, trust) != Some(true) {
+        // No other hosts to share it with from here.
+        return Sharing::Keep(String::new());
+    }
+    if doc.removed_personal(trust).iter().any(|r| r == id) {
+        return Sharing::Keep(format!(
+            "{id} stays on this host: you took it out of the shared config. `goattyd plugin share {id}` puts it back."
+        ));
+    }
+    match value {
+        Some(v) if doc.personal(trust).get(id).is_some_and(|(shared, _)| shared == v) => Sharing::Current,
+        _ => Sharing::Share,
+    }
+}
+
+/// Share a personal plugin installed (or reloaded) from its folder with the
+/// user's other hosts, unless `this_host_only` (`--host`), this host
+/// doesn't follow the shared config, or the user took it out of it
+/// (`share --remove`). One the shared config can't carry (a download,
+/// files that aren't text, too big) stays here, with a note why. Never
+/// fails the install, which happened already.
+pub(crate) fn share_installed(svc: &HostService, id: &str, this_host_only: bool) {
+    use goatty_config::shared::Signer;
+    let run = || -> Result<()> {
+        let (doc, _, trust) = svc.shared_doc()?;
+        let me = svc.device()?.device();
+        // What would be shared; an error here only matters when it would be.
+        let value = svc.plugins(|p| p.bundle(id)).and_then(|b| crate::shared::personal_value(&b));
+        match sharing(&doc, &trust, &me, id, value.as_ref().ok(), this_host_only) {
+            Sharing::Keep(why) => {
+                if !why.is_empty() {
+                    goatty_config::say!("{why}");
+                }
+                Ok(())
+            }
+            Sharing::Current => Ok(()),
+            Sharing::Share => {
+                let value = value.with_context(|| format!("{id} can't go into the shared config, so it stays on this host"))?;
+                svc.publish(|doc, trust, _, device| crate::shared::personal_entries(doc, trust, id, Some(value), device))?;
+                goatty_config::say!(
+                    "Shared {id} with your other hosts: each one installs it after a review there (Settings → Sync). \
+                     `goattyd plugin share {id} --remove` keeps it on this host only."
+                );
+                if !svc.shared_doc()?.2.contains(&me) {
+                    goatty_config::say!("This host isn't trusted yet: it counts once a trusted goatty approves it (Settings → Sync).");
+                }
+                Ok(())
+            }
+        }
+    };
+    if let Err(e) = run() {
+        cs::eprintln!("{} not shared with your other hosts: {e:#}", cs::warn_mark());
+    }
 }
 
 /// `goattyd plugin share ID [--remove]`: put a personal plugin into the

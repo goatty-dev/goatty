@@ -73,7 +73,10 @@ You can do all of this yourself. The user only approves the result in goatty, an
    goattyd plugin list                    # shows the plugin once it's installed
    ```
    Later edits work the same way: bump `version`, run `goattyd plugin validate my-tools`, then `goatty open goatty://plugins/my-tools`, which opens the review of what changed. In a terminal, the user can approve with `goattyd plugin reload my-tools` instead.
-5. **Share it** only if the user asks: `goattyd plugin share my-tools` sends it to their other hosts, and each one reviews it once.
+5. **It syncs by default.** On a host that follows the shared config, the install shares the plugin with the user's other hosts. That happens whether the user clicks Install in goatty (with "Applies to" on all synced hosts) or runs `create`/`reload`/`install --path` in a terminal. Each other host reviews it once. Don't turn that off on your own:
+   - Keep it on this host only when the user asks for that, or when it can't work elsewhere (it drives hardware or paths only this machine has). In a terminal that is `--host` on `create`/`reload`/`install --path`. For a plugin that's already shared, use `goattyd plugin share my-tools --remove`, or the "Share with your other hosts" switch on the plugin's page. Tell the user you did it and how to undo it.
+   - The shared config only carries text files, at most 48 KiB together, and no `[[package]]` downloads. If the plugin needs more, the install says it stays on this host: tell the user.
+   - If it was installed without sharing (an older goattyd, or `--host`), `goattyd plugin share my-tools` shares it, and so does the switch on the plugin's page. `goattyd plugin reload my-tools` also shares it when nothing changed, unless the user took it out of the shared config.
 
 ```toml
 schema = 1

@@ -1225,6 +1225,21 @@ impl Plugins<'_> {
         }
     }
 
+    /// Whether something here offers plugin `id` to install, as the
+    /// catalog would: a stored registry snapshot (nothing is fetched), the
+    /// shared config's copy written out here, or a folder in the personal
+    /// plugins folder.
+    pub fn offers(&self, id: &str) -> bool {
+        self.dirs.shared_plugins_dir().join(id).join(manifest::FILE).is_file()
+            || self.dirs.personal_plugins_dir().join(id).join(manifest::FILE).is_file()
+            || self
+                .sources()
+                .0
+                .iter()
+                .filter_map(|s| registry::load(self.dirs, s).ok().flatten())
+                .any(|snap| snap.index.plugins.contains_key(id))
+    }
+
     /// The registry plugins that, by the stored registry snapshots (nothing
     /// is fetched), can't be installed here: another OS or shell, no build.
     pub fn not_for_this_host(&self) -> BTreeSet<String> {
@@ -1539,6 +1554,22 @@ fn rosetta_installed() -> bool {
 pub fn missing_plugin_issue(issue: &str) -> Option<&str> {
     let (id, msg) = issue.strip_prefix("plugins.")?.split_once(": ")?;
     msg.starts_with("not installed on this host").then_some(id)
+}
+
+/// [`active`]'s issue about settings of a plugin that isn't installed
+/// here, with what to do about it: its install command when something
+/// here (`offered`) has it, else where it has to come from. A personal
+/// plugin of another host that was never shared has its settings in the
+/// shared config but nothing to install here, and `goattyd plugin install`
+/// would only fail. Other issues pass unchanged.
+pub fn explain_missing(issue: String, offered: impl Fn(&str) -> bool) -> String {
+    match missing_plugin_issue(&issue) {
+        Some(id) if !offered(id) => format!(
+            "plugins.{id}: not installed on this host; ignored. No registry here has it and the shared config doesn't carry it: \
+             if it's a personal plugin on another host, share it from there (its page in goatty, or `goattyd plugin share {id}`)"
+        ),
+        _ => issue,
+    }
 }
 
 /// A plugin's aliases (suffix aliases as `*.md → bat <file>`) and

@@ -350,7 +350,9 @@ goattyd plugin share notes [--remove]             # put it into (or take it out 
 
 `create` writes a minimal valid `plugin.toml` (`goatty_plugin::personal::scaffold`: `compat.shells` zsh and PowerShell, each script limited to the OSes its file type runs on, the `binaries` reason) and the scripts under `scripts/`, into `$XDG_CONFIG_HOME/goatty/plugins/<id>/` (`%APPDATA%\goatty\plugins\` on Windows). Without `--script` it writes a starter script for this host's shell. goatty only ever creates new folders there; the user edits them.
 
-**Sync.** A personal plugin travels inside the shared shell config: `personal/<id>` holds the whole plugin as text (`goatty_plugin::personal::Bundle`: the manifest and its files, at most 48 KiB, no `[[package]]` and nothing that isn't UTF-8 text, so no compiled programs), signed like every entry. Installing, reloading or removing one on the Plugins page with "Applies to" on all synced hosts shares it (or removes it); `goattyd plugin share` does it from a host, counting once a trusted device approves that host. Hosts older than this ignore `personal/` entries (they can't parse the key).
+**Sync.** A personal plugin travels inside the shared shell config: `personal/<id>` holds the whole plugin as text (`goatty_plugin::personal::Bundle`: the manifest and its files, at most 48 KiB, no `[[package]]` and nothing that isn't UTF-8 text, so no compiled programs), signed like every entry. Personal plugins sync by default, like everything else on a host that follows the shared config. Installing, reloading or removing one on the Plugins page with "Applies to" on all synced hosts shares it (or removes it). On the host it was written on, its page has a **Share with your other hosts** switch (and **Share <version>** when the shared copy is older): `shared_sync::share_plugins` and `unshare_personal`. From a terminal, `create`, `reload` and `install --path` of a personal plugin share it when the host follows the shared config (`share_installed` in `plugins/cmd.rs`). They don't share it with `--host`, when the shared config holds a removal marker for it (the user took it out with `share --remove` or the switch: only `share` puts it back), or when it can't travel (a `[[package]]`, a file that isn't text, too big: the command says so and it stays on this host). A `reload` with nothing changed still shares it, which catches up a plugin installed before this. `goattyd plugin share` does it by hand. A host's entries count once a trusted device approves that host. Hosts older than this ignore `personal/` entries (they can't parse the key).
+
+Its settings (`plugins.<id>.settings`) travel like other shared settings, so a host can get settings for a plugin it doesn't have. The problem it reports (`plugins.<id>: not installed on this host; ignored`) names `goattyd plugin install <id>` only when something there offers the plugin: a stored registry snapshot, the shared config, or a folder in the personal plugins folder (`plugins::explain_missing`, `Plugins::offers`). Otherwise it says to share it from the host that has it. A shared personal plugin for another OS or shell is no problem there (`HostService::shared_personal`).
 
 A host that follows the shared config (`reconcile_personal` in `goatty-shell/src/shared.rs`):
 
@@ -502,14 +504,16 @@ fzf, fzf-tab, autosuggestions, syntax-highlighting, starship and basics (snippet
 search [QUERY] [--refresh]        what the registries offer
 info ID                           details, settings with help, permissions
 install ID[@VERSION]… [--yes]     print the plan, ask [y/N] (no terminal: needs --yes)
-install --path DIR                a local plugin (marked "local, unverified")
+install --path DIR [--host]       a local plugin (marked "local, unverified"); a personal one is shared
+                                  like `create`'s
 validate [DIR|ID]                 check a plugin folder (or a personal plugin) against this goattyd,
                                   print the plan; installs nothing
-create ID [--script FILE]… [--summary TEXT] [--yes]
+create ID [--script FILE]… [--summary TEXT] [--yes] [--host]
                                   a personal plugin in ~/.config/goatty/plugins/ID, installed
-                                  (no terminal: written, the user approves it in goatty)
-reload ID [--yes]                 install a personal plugin again from its folder (or for the
-                                  first time), after a review
+                                  and shared (no terminal: written, the user approves it in
+                                  goatty; --host: not shared)
+reload ID [--yes] [--host]        install a personal plugin again from its folder (or for the
+                                  first time), after a review, and share that version
 share ID [--remove]               put a personal plugin into (or out of) the shared config
 update [ID…] [--yes]              newer versions, same review
 uninstall ID… [--yes]             --yes: also the plugins only they needed, without asking
