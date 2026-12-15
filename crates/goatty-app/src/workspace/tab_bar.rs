@@ -999,7 +999,9 @@ impl Workspace {
 
     /// The close button, `size` px: always on the active tab, on hover on
     /// the others. Shift+click detaches the tab instead of closing it.
-    pub(super) fn close_button(&self, t: &TabView, size: f32, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// `keep_room`: a hidden button still takes its room (a strip tab keeps
+    /// its layout); without it, the title has the room until the hover.
+    pub(super) fn close_button(&self, t: &TabView, size: f32, keep_room: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let index = t.index;
         let group = SharedString::from(format!("tab-{}", t.id));
         let tip = if self.cannot_detach_tab(index, cx).is_none() { "Close tab (Shift+click: detach)" } else { "Close tab" };
@@ -1014,7 +1016,8 @@ impl Workspace {
             .hover(|s| s.bg(c.ui.text.opacity(0.1)))
             .tooltip(tooltip(tip))
             .child(Icon::Close.svg().size(px(size * 0.66)).text_color(c.ui.muted))
-            .when(!t.active, |d| d.invisible().group_hover(group, |s| s.visible()))
+            .when(!t.active && keep_room, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .when(!t.active && !keep_room, |d| d.hidden().group_hover(group, |s| s.flex()))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 if ev.modifiers().shift {
                     this.detach_tab_at(index, window, cx);
@@ -1031,7 +1034,7 @@ impl Workspace {
         let icon = quiet_icon(icon, t.active, hover_group.clone());
         // Narrow background tabs leave the room to the title (middle-click
         // or the menu still close them).
-        let close = (t.active || width >= NARROW_TAB).then(|| self.close_button(&t, 18.0, c, cx));
+        let close = (t.active || width >= NARROW_TAB).then(|| self.close_button(&t, 18.0, true, c, cx));
         let title = self.tab_title(&t);
         let marker = self.tab_marker(&t, 13.0, c);
         let waiting = !t.active && is_waiting(&t);

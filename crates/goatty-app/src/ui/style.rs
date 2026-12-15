@@ -437,7 +437,7 @@ const CONTROL_STEP: f32 = 0.075;
 const ICON_CONTRAST: f32 = 3.0;
 
 /// Black-ish or white, whichever reads better on `c` (a filled button).
-fn on_color(c: Color) -> Color {
+pub fn on_color(c: Color) -> Color {
     let (dark, light) = (Color(0x101010), Color(0xffffff));
     if contrast_ratio(c, dark) >= contrast_ratio(c, light) { dark } else { light }
 }
