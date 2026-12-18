@@ -34,13 +34,18 @@
   --accent-orange-press: #e85000;
   --ink-on-accent: #160800;
 
-  --term-green: #5fd38d;
-  --term-red: #ff6b5e;
-  --term-cyan: #6cc7e0;
-  --term-purple: #b99cff;
-  --term-yellow: #f2c66d;
-  --term-blue: #7aa6ff;
-  --term-ghost: #555560;
+  /* goatty's default theme, goatty night: what a fresh install looks like */
+  --term-bg: #0c0c0f;
+  --term-fg: #ecece8;
+  --term-accent: #e08558;
+  --term-green: #82b384;
+  --term-red: #d6655c;
+  --term-cyan: #68b0ad;
+  --term-purple: #b688c9;
+  --term-yellow: #e0a958;
+  --term-blue: #6e9fd4;
+  --term-white: #c8c8c6;
+  --term-ghost: #6b6b76;
 
   --radius-pill: 999px;
   --radius-surface: 14px;
@@ -182,7 +187,15 @@ ol {
   font-size: 0.875rem;
 }
 
-/* Terminal ink, shared by the hero demo and the feature samples */
+/*
+ * Terminal ink, shared by the hero demo and the feature samples. The
+ * prompt is Starship as goatty themes it: the accent on the directory and
+ * the prompt character, the theme's ANSI hues on everything else.
+ */
+.t-b {
+  font-weight: 700;
+}
+
 .t-ok {
   color: var(--term-green);
 }
@@ -199,8 +212,12 @@ ol {
   color: var(--ink-muted);
 }
 
+.t-os {
+  color: var(--term-white);
+}
+
 .t-dir {
-  color: var(--term-cyan);
+  color: var(--term-accent);
   font-weight: 700;
 }
 
@@ -213,7 +230,15 @@ ol {
 }
 
 .t-lang {
-  color: var(--accent-orange);
+  color: var(--term-red);
+}
+
+.t-pkg {
+  color: var(--term-accent);
+}
+
+.t-time {
+  color: var(--term-yellow);
 }
 
 .t-flag {
@@ -227,7 +252,7 @@ ol {
 }
 
 .t-caret {
-  color: var(--term-green);
+  color: var(--term-accent);
   font-weight: 700;
 }
 
@@ -270,7 +295,7 @@ ol {
 }
 
 .ansi-c7 {
-  color: var(--ink-secondary);
+  color: var(--term-white);
 }
 
 .ansi-c8 {

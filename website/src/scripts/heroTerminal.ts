@@ -37,22 +37,42 @@ export interface TermState {
 const KNOWN_COMMANDS = new Set(["git", "cargo", "journalctl", "head"]);
 const PLAIN_ENGLISH = new Set(["top"]);
 
-/** Nerd Font glyphs, as Starship draws them with a patched font. */
+/** Nerd Font glyphs, as Starship and goatty's tabs draw them. */
 export const ICONS = {
   folder: "\uF07C",
   branch: "\uE0A0",
   rust: "\uE7A8",
   clock: "\uF017",
+  linux: "\uF17C",
+  pkg: "\uF487",
+  /** nf-dev-terminal: goatty's tab icon for a shell. */
+  terminal: "\uE795",
 } as const;
 
-const PROMPT_INFO: Line = [
-  { text: `${ICONS.folder}  ~/code/api`, cls: "t-dir" },
+/**
+ * Starship's first line, in the theme's colors as goatty syncs them: the
+ * accent on the directory, the theme's ANSI hues on the rest. The left side
+ * says where you are, the right side what the project runs on.
+ */
+const PROMPT_LEFT: Line = [
+  { text: ICONS.linux, cls: "t-os" },
+  { text: "  " },
+  { text: "~/code/api", cls: "t-dir" },
   { text: "  " },
   { text: `${ICONS.branch} main`, cls: "t-git" },
   { text: " !1", cls: "t-warn" },
-  { text: "  " },
-  { text: `${ICONS.rust} 1.83`, cls: "t-lang" },
 ];
+
+const PROMPT_RIGHT: Line = [
+  { text: `${ICONS.pkg} v0.4.2`, cls: "t-pkg" },
+  { text: "  " },
+  { text: `${ICONS.rust} v1.83.0`, cls: "t-lang" },
+  { text: "  " },
+  { text: "14:40", cls: "t-time" },
+];
+
+/** Marks the prompt's info line in the history. */
+const INFO: Line = [];
 
 const SCRIPT: readonly Op[] = [
   { op: "pause", ms: 900 },
@@ -79,11 +99,11 @@ const SCRIPT: readonly Op[] = [
     op: "run",
     output: [
       [
-        { text: "   Compiling", cls: "t-ok" },
+        { text: "   Compiling", cls: "t-ok t-b" },
         { text: " api v0.4.2 (~/code/api)" },
       ],
       [
-        { text: "    Finished", cls: "t-ok" },
+        { text: "    Finished", cls: "t-ok t-b" },
         { text: " test profile in 3.18s" },
       ],
       [
@@ -120,15 +140,21 @@ function escapeHtml(text: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function renderLine(line: Line): string {
-  const inner = line
+function renderSegs(line: Line): string {
+  return line
     .map((seg) =>
       seg.cls
         ? `<span class="${seg.cls}">${escapeHtml(seg.text)}</span>`
         : escapeHtml(seg.text),
     )
     .join("");
-  return `<div class="t-line">${inner || "&nbsp;"}</div>`;
+}
+
+function renderLine(line: Line): string {
+  if (line === INFO) {
+    return `<div class="t-line t-info"><span>${renderSegs(PROMPT_LEFT)}</span><span class="t-right">${renderSegs(PROMPT_RIGHT)}</span></div>`;
+  }
+  return `<div class="t-line">${renderSegs(line) || "&nbsp;"}</div>`;
 }
 
 /** Colors a command line the way goatty's syntax highlighting would. */
@@ -165,7 +191,7 @@ function highlight(input: string): Line {
 }
 
 function promptLines(input: string): Line[] {
-  return [PROMPT_INFO, [{ text: "❯ ", cls: "t-caret" }, ...highlight(input)]];
+  return [INFO, [{ text: "❯ ", cls: "t-caret" }, ...highlight(input)]];
 }
 
 export function renderScreen(state: TermState): string {

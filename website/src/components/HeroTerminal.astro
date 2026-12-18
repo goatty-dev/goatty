@@ -1,8 +1,43 @@
 ---
-import Icon from "@/components/Icon.astro";
-import { finalState, renderScreen } from "@/scripts/heroTerminal";
+import { finalState, ICONS, renderScreen } from "@/scripts/heroTerminal";
 
 const final = finalState();
+
+/*
+ * goatty's own icons (Lucide, as the app bundles them) and the Claude Code
+ * logo the app shows on an agent's tab. Inline, so they take currentColor.
+ */
+const lucide = (paths: string, size: number) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+
+const icon = {
+  monitor: lucide(
+    '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/>',
+    11,
+  ),
+  close: lucide('<path d="M6 6l12 12M18 6 6 18"/>', 12),
+  plus: lucide('<path d="M12 5v14M5 12h14"/>', 15),
+  chevron: lucide('<path d="m6 9 6 6 6-6"/>', 12),
+  sliders: lucide(
+    '<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>',
+    15,
+  ),
+  minimize: lucide('<path d="M6 12h12"/>', 15),
+  maximize: lucide('<rect width="12" height="12" x="6" y="6" rx="1.5"/>', 15),
+  windowClose: lucide('<path d="M6 6l12 12M18 6 6 18"/>', 15),
+  loader: lucide('<path d="M21 12a9 9 0 1 1-6.2-8.56"/>', 13),
+  shield: lucide(
+    '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+    12,
+  ),
+  alert: lucide(
+    '<path d="M10.3 4.2 2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/><path d="M12 9.5v4M12 17h.01"/>',
+    18,
+  ),
+  toastClose: lucide('<path d="M6 6l12 12M18 6 6 18"/>', 14),
+  claude:
+    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="#D97757" fill-rule="evenodd" d="M2 3h12v4h2v2h-2v2H2V9H0V7h2zm2 2v2h1V5zm7 0v2h1V5zM2 11h1v2H2zm2 0h1v2H4zm6 0h1v2h-1zm2 0h1v2h-1z"/></svg>',
+};
 ---
 
 <div class="term-stage">
@@ -10,43 +45,86 @@ const final = finalState();
 
   <figure class="term" data-term data-agent={final.agent}>
     <figcaption class="sr-only">
-      A goatty window with a Starship prompt drawn in JetBrains Mono Nerd Font.
-      A typo in a command shows in red, then a suggestion from history completes
-      a cargo test command, and the expansion “| top 20” expands to | head -n
-      20. Meanwhile a Claude Code session in another tab asks for permission.
+      A goatty window. Its tabs are grouped by host: a shell and a Claude Code
+      session on this computer, and a shell on prod-eu. In the shell, a Starship
+      prompt in the theme's colors; a typo in a command shows in red, a
+      suggestion from history completes a cargo test command, and the expansion
+      “| top 20” expands to | head -n 20. Meanwhile Claude Code asks for
+      permission: its tab turns amber and a notification slides in.
     </figcaption>
 
     <div class="term-bar" aria-hidden="true">
-      <div class="term-tabs">
-        <span class="term-tab is-active">
-          <Icon name="terminal" size={14} />
-          api
+      <div class="tb-group" style="--group: var(--t-local)">
+        <span class="tb-slot tb-slot-local">
+          <span class="tb-chip tb-chip-local">
+            <Fragment set:html={icon.monitor} />
+            Local
+          </span>
         </span>
-        <span class="term-tab term-tab-agent">
-          <span class="agent-mark"></span>
-          claude
+        <span class="tb-tab is-active">
+          <span class="tb-icon tb-glyph">{ICONS.terminal}</span>
+          <span class="tb-title">api</span>
+          <span class="tb-close"><Fragment set:html={icon.close} /></span>
         </span>
-        <span class="term-tab">
-          <Icon name="server-connection" size={14} />
-          prod-eu
+        <span class="tb-tab tb-agent">
+          <span class="tb-icon tb-quiet"
+            ><Fragment set:html={icon.claude} /></span
+          >
+          <span class="tb-title">Claude Code</span>
+          <span class="tb-status">
+            <span class="tb-spinner"><Fragment set:html={icon.loader} /></span>
+            <span class="tb-badge"><Fragment set:html={icon.shield} /></span>
+          </span>
         </span>
       </div>
-      <span class="term-plus">+</span>
+
+      <div class="tb-group tb-group-remote" style="--group: var(--t-remote)">
+        <span class="tb-slot">
+          <span class="tb-chip tb-chip-remote">prod-eu</span>
+        </span>
+        <span class="tb-tab">
+          <span class="tb-icon tb-glyph tb-quiet">{ICONS.terminal}</span>
+          <span class="tb-title">deploy</span>
+        </span>
+      </div>
+
+      <span class="tb-new">
+        <span class="tb-plus"><Fragment set:html={icon.plus} /></span>
+        <span class="tb-more"><Fragment set:html={icon.chevron} /></span>
+      </span>
+
+      <span class="tb-rest"></span>
+
+      <span class="tb-settings"><Fragment set:html={icon.sliders} /></span>
+      <span class="tb-window">
+        <span><Fragment set:html={icon.minimize} /></span>
+        <span><Fragment set:html={icon.maximize} /></span>
+        <span><Fragment set:html={icon.windowClose} /></span>
+      </span>
     </div>
 
     <div class="term-body" aria-hidden="true">
-      <div
-        class="term-screen"
-        data-term-screen
-        set:html={renderScreen(final)}
-      />
+      <div class="term-screen">
+        <div
+          class="term-lines"
+          data-term-screen
+          set:html={renderScreen(final)}
+        />
+        <div class="term-fill"></div>
+      </div>
 
       <div class="term-toast">
-        <span class="toast-mark"></span>
+        <span class="toast-icon"><Fragment set:html={icon.alert} /></span>
         <span class="toast-copy">
-          <strong>claude is waiting for permission</strong>
-          <span>Bash: cargo test --workspace</span>
+          <strong>Claude Code needs your permission</strong>
+          <span class="toast-body">
+            Bash: cargo test --workspace<br />In Claude Code
+          </span>
+          <span class="toast-actions">
+            <span class="toast-show">Show</span>
+          </span>
         </span>
+        <span class="toast-close"><Fragment set:html={icon.toastClose} /></span>
       </div>
     </div>
   </figure>
@@ -72,7 +150,7 @@ const screen = term?.querySelector<HTMLElement>("[data-term-screen]");
 
 /** How long the finished session stays up before it clears and replays. */
 const HOLD_MS = 4000;
-/** The blank prompt between loops, long enough for the toast to fade out. */
+/** The blank prompt between loops, long enough for the toast to leave. */
 const CLEAR_MS = 700;
 
 if (term && screen && !reducedMotion) {
@@ -130,9 +208,28 @@ if (term && screen && !reducedMotion) {
 </script>
 
 <style>
+/*
+ * The window as goatty draws it in its default theme, goatty night
+ * (goatty-app: workspace/tab_bar.rs, toast/layer.rs, ui/style.rs): the bar
+ * is the terminal's background lifted a step, hosts get a group color, and
+ * floating surfaces are a lighter tone with a hairline ring, not a border.
+ */
 .term-stage {
   position: relative;
   isolation: isolate;
+  --t-bg: var(--term-bg);
+  --t-bar: #18181e;
+  --t-hover: #1f1f26;
+  --t-seam: #2d2d32;
+  --t-text: var(--term-fg);
+  --t-muted: #a0a09e;
+  --t-toast-muted: #9f9f9c;
+  --t-accent: var(--term-accent);
+  --t-warning: var(--term-yellow);
+  --t-local: #5b5b5d;
+  --t-remote: var(--term-cyan);
+  --t-toast: #1e1e21;
+  --t-ui: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 
 .term-glow {
@@ -150,14 +247,23 @@ if (term && screen && !reducedMotion) {
   mask-image: linear-gradient(to bottom, transparent, #000 30%);
 }
 
+/*
+ * Sized like a real window: 16:10, and never taller than the viewport
+ * below the navbar, so the whole window fits on screen once scrolled to.
+ */
 .term {
-  margin: 0;
-  border-radius: var(--radius-surface);
-  border: 1px solid var(--border-strong);
-  background-color: #0b0b0d;
+  display: flex;
+  flex-direction: column;
+  width: clamp(min(100%, 560px), (100svh - 150px) * 1.6, min(100%, 1000px));
+  aspect-ratio: 16 / 10;
+  margin: 0 auto;
+  border-radius: 12px;
+  background-color: var(--t-bg);
   box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.6),
-    0 40px 80px -30px rgba(0, 0, 0, 0.9);
+    0 0 0 1px rgba(236, 236, 232, 0.1),
+    0 2px 0 -1px rgba(255, 255, 255, 0.04) inset,
+    0 30px 60px -20px rgba(0, 0, 0, 0.85),
+    0 60px 120px -40px rgba(0, 0, 0, 0.7);
   overflow: hidden;
 }
 
@@ -166,124 +272,383 @@ if (term && screen && !reducedMotion) {
  * before the replay starts, so the screen stays blank until it does.
  */
 @media (prefers-reduced-motion: no-preference) {
-  :global(html.js) .term:not(.is-playing, .is-done) .term-body {
+  :global(html.js) .term:not(.is-playing, .is-done) .term-body,
+  :global(html.js) .term:not(.is-playing, .is-done) .tb-status {
     visibility: hidden;
   }
-
-  :global(html.js) .term:not(.is-playing, .is-done) .agent-mark {
-    animation: none;
-    background: none;
-  }
 }
 
-/* Tabs */
+/* Tab bar ------------------------------------------------------------- */
+
 .term-bar {
+  position: relative;
+  flex: none;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px 0;
-  background-color: #08080a;
-  border-bottom: 1px solid var(--border-hairline);
-}
-
-.term-tabs {
-  display: flex;
+  align-items: flex-end;
   gap: 2px;
-  min-width: 0;
+  height: 40px;
+  padding-inline: 14px 6px;
+  background-color: var(--t-bar);
+  font-family: var(--t-ui);
+  font-size: 13px;
+  line-height: 1;
+  color: var(--t-muted);
   overflow: hidden;
 }
 
-.term-tab {
+/* The seam to the panes, which the active tab opens. */
+.term-bar::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background-color: var(--t-seam);
+}
+
+/* A host's tabs, joined by a line in its color along the bar's edge. */
+.tb-group {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tb-group::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  left: 6px;
+  right: 2px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background-color: var(--group);
+}
+
+.tb-group + .tb-group {
+  margin-left: 8px;
+}
+
+.tb-slot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  margin-bottom: 4px;
+  padding-inline: 6px 4px;
+}
+
+.tb-chip {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding-inline: 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tb-chip-local {
+  padding-left: 7px;
+  background-color: #27272d;
+  box-shadow: inset 0 0 0 1px #35353b;
+  color: rgba(236, 236, 232, 0.85);
+}
+
+.tb-chip-local :global(svg) {
+  color: var(--t-muted);
+}
+
+.tb-chip-remote {
+  background-color: var(--group);
+  color: #13201f;
+}
+
+.tb-tab {
+  position: relative;
+  z-index: 1;
+  flex: 0 1 196px;
+  min-width: 72px;
+  display: flex;
+  align-items: center;
   gap: 8px;
-  height: 34px;
-  padding-inline: 14px 18px;
-  border-radius: 8px 8px 0 0;
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  color: var(--ink-muted);
+  height: 28px;
+  margin-bottom: 4px;
+  padding-inline: 10px 6px;
+  border-radius: 8px;
   white-space: nowrap;
   transition:
     background-color 300ms ease,
     color 300ms ease;
 }
 
-.term-tab.is-active {
-  background-color: #0b0b0d;
-  color: var(--ink-primary);
-  box-shadow:
-    1px 0 0 var(--border-hairline),
-    -1px 0 0 var(--border-hairline),
-    0 1px 0 #0b0b0d;
-  position: relative;
-  top: 1px;
+.tb-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
 }
 
-.term-plus {
-  padding-inline: 10px;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 0.95rem;
+.tb-glyph {
+  font-family: var(--font-term);
+  font-size: 14px;
+  color: var(--t-text);
 }
 
-/* Agent tab: spinner while working, a steady dot once it waits for you */
-.agent-mark {
-  position: relative;
+/* Background tabs' icons sit back until hovered, as in the app. */
+.tb-quiet {
+  opacity: 0.65;
+}
+
+.tb-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/*
+ * The active tab has the terminal's background, a 2px outline in its
+ * group's color and flared bottom corners, so it merges into the panes.
+ */
+.tb-tab.is-active {
+  z-index: 2;
+  height: 34px;
+  margin-bottom: 0;
+  padding: 0 4px 4px 8px;
+  border: 2px solid var(--group);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background-color: var(--t-bg);
+  color: var(--t-text);
+  font-weight: 500;
+}
+
+.tb-tab.is-active::before,
+.tb-tab.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
   width: 10px;
   height: 10px;
+}
+
+.tb-tab.is-active::before {
+  left: -10px;
+  background: radial-gradient(
+    circle at 0 0,
+    transparent 7.6px,
+    var(--group) 8.2px,
+    var(--group) 9.8px,
+    var(--t-bg) 10.4px
+  );
+}
+
+.tb-tab.is-active::after {
+  right: -10px;
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent 7.6px,
+    var(--group) 8.2px,
+    var(--group) 9.8px,
+    var(--t-bg) 10.4px
+  );
+}
+
+/* Room for the active tab's flares. */
+.tb-tab.is-active + .tb-tab {
+  margin-left: 6px;
+}
+
+.tb-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  color: var(--t-muted);
+}
+
+/* An agent's state, in place of the activity mark. */
+.tb-status {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+}
+
+.tb-spinner,
+.tb-badge {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 240ms ease;
+}
+
+.tb-spinner {
+  color: var(--t-accent);
+}
+
+.tb-spinner :global(svg) {
+  animation: tb-spin 0.9s linear infinite;
+}
+
+.tb-badge {
+  opacity: 0;
   border-radius: 999px;
-  border: 1.5px solid var(--border-strong);
-  border-top-color: var(--ink-secondary);
-  animation: agent-spin 0.9s linear infinite;
+  background-color: rgba(224, 169, 88, 0.2);
+  color: var(--t-warning);
 }
 
-[data-agent="waiting"] .term-tab-agent {
-  background-color: rgba(255, 90, 0, 0.12);
-  color: var(--ink-primary);
+[data-agent="waiting"] .tb-agent {
+  background-color: rgba(224, 169, 88, 0.14);
+  color: var(--t-text);
 }
 
-[data-agent="waiting"] .agent-mark {
-  border: none;
-  background-color: var(--accent-orange);
-  animation: none;
+[data-agent="waiting"] .tb-spinner {
+  opacity: 0;
 }
 
-@keyframes agent-spin {
+[data-agent="waiting"] .tb-badge {
+  opacity: 1;
+  animation: tb-pulse 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes tb-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-/* Screen */
-.term-body {
-  position: relative;
+@keyframes tb-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
 }
 
+/* + and the new-tab menu's chevron as one split button. */
+.tb-new {
+  flex: none;
+  display: flex;
+  height: 28px;
+  margin: 0 0 4px 6px;
+}
+
+.tb-plus,
+.tb-more,
+.tb-settings {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--t-muted);
+}
+
+.tb-plus {
+  width: 26px;
+}
+
+.tb-more {
+  width: 16px;
+}
+
+.tb-rest {
+  flex: 1;
+  min-width: 12px;
+}
+
+.tb-settings {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
+}
+
+.tb-window {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-inline: 8px 4px;
+  color: var(--t-text);
+}
+
+.tb-window > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background-color: rgba(236, 236, 232, 0.08);
+}
+
+/* Screen -------------------------------------------------------------- */
+
+.term-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/*
+ * Lines start at the top like a fresh terminal; once they outgrow the
+ * window the filler collapses and the oldest scroll off the top.
+ */
 .term-screen {
-  height: 23.5rem;
-  padding: 18px 22px 22px;
+  height: 100%;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   overflow: hidden;
+  padding: 12px 16px;
   font-family: var(--font-term);
-  font-size: 0.875rem;
-  line-height: 1.68;
-  color: var(--ink-secondary);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--t-text);
+}
+
+.term-lines {
+  flex: none;
+}
+
+.term-fill {
+  flex: 1 1 auto;
 }
 
 .term-screen :global(.t-line) {
   white-space: pre;
-  min-height: 1.68em;
+  min-height: 1.6em;
+  overflow: hidden;
+}
+
+.term-screen :global(.t-info) {
+  display: flex;
+  justify-content: space-between;
+  gap: 2ch;
 }
 
 .term-screen :global(.t-cursor) {
   display: inline-block;
   width: 2px;
-  height: 1.15em;
-  margin-bottom: -0.2em;
-  background-color: var(--ink-primary);
+  height: 1.2em;
+  margin-bottom: -0.25em;
+  background-color: var(--t-accent);
   animation: cursor-blink 1.1s steps(1) infinite;
 }
 
@@ -295,15 +660,14 @@ if (term && screen && !reducedMotion) {
   margin-left: 12px;
   height: 20px;
   vertical-align: 1px;
-  border-color: var(--accent-orange);
-  color: var(--accent-orange);
+  border-color: var(--t-accent);
+  color: var(--t-accent);
 }
 
 .term-screen :global(.t-hint) {
-  margin-left: 16px;
-  color: var(--term-yellow);
-  opacity: 0.75;
-  font-size: 0.8em;
+  margin-left: 2ch;
+  color: var(--term-ghost);
+  font-style: italic;
 }
 
 @keyframes cursor-blink {
@@ -312,25 +676,30 @@ if (term && screen && !reducedMotion) {
   }
 }
 
-/* Notification toast, shown once the agent asks for permission */
+/* Notification -------------------------------------------------------- */
+
 .term-toast {
   position: absolute;
-  right: 18px;
-  top: 18px;
+  right: 16px;
+  bottom: 16px;
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 12px 18px 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--border-strong);
-  background-color: rgba(20, 20, 24, 0.94);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.8);
+  width: min(372px, calc(100% - 32px));
+  padding: 14px 44px 14px 16px;
+  border-radius: 16px;
+  background-color: var(--t-toast);
+  box-shadow:
+    0 0 0 1px rgba(236, 236, 232, 0.09),
+    0 6px 14px -2px rgba(0, 0, 0, 0.36),
+    0 16px 36px -6px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  font-family: var(--t-ui);
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(12px);
   transition:
-    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 520ms cubic-bezier(0.34, 1.4, 0.64, 1);
 }
 
 [data-agent="waiting"] .term-toast {
@@ -338,62 +707,133 @@ if (term && screen && !reducedMotion) {
   transform: none;
 }
 
-.toast-mark {
-  margin-top: 6px;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background-color: var(--accent-orange);
-  flex-shrink: 0;
+.toast-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 20px;
+  color: var(--t-warning);
 }
 
 .toast-copy {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 0.8125rem;
-  line-height: 1.35;
 }
 
 .toast-copy strong {
-  font-weight: 600;
-  color: var(--ink-primary);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--t-text);
 }
 
-.toast-copy span {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  color: var(--ink-muted);
+.toast-body {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--t-toast-muted);
+}
+
+.toast-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.toast-show {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding-inline: 12px;
+  border-radius: 999px;
+  background-color: var(--t-accent);
+  color: #101010;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.toast-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: var(--t-toast-muted);
+}
+
+/* Smaller screens ----------------------------------------------------- */
+
+@media (max-width: 900px) {
+  .tb-window {
+    display: none;
+  }
 }
 
 @media (max-width: 720px) {
-  .term-screen {
-    height: 19rem;
-    padding: 14px 16px 18px;
-    font-size: 0.75rem;
+  .term {
+    width: 100%;
+    aspect-ratio: auto;
+    height: min(30rem, calc(100svh - 120px));
+    min-height: 22rem;
   }
 
-  .term-tab {
-    padding-inline: 10px 12px;
-    gap: 6px;
-    font-size: 0.72rem;
+  .term-screen {
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+
+  .term-screen :global(.t-right),
+  .term-screen :global(.t-hint) {
+    display: none;
+  }
+
+  .tb-settings {
+    display: none;
+  }
+
+  .term-bar {
+    padding-left: 6px;
+  }
+
+  .tb-tab {
+    min-width: 56px;
   }
 
   .term-toast {
-    left: 12px;
-    right: 12px;
-    top: 12px;
+    right: 10px;
+    bottom: 10px;
+    width: calc(100% - 20px);
+  }
+}
+
+@media (max-width: 520px) {
+  .tb-group-remote,
+  .tb-slot-local {
+    display: none;
+  }
+
+  .tb-group::after {
+    left: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-mark,
-  .term-screen :global(.t-cursor) {
+  .term .tb-spinner :global(svg),
+  .term[data-agent] .tb-badge,
+  .term .term-screen :global(.t-cursor) {
     animation: none;
   }
 
-  .term-toast,
-  .term-tab {
+  .term .term-toast,
+  .term .tb-tab,
+  .term .tb-spinner,
+  .term[data-agent] .tb-badge {
     transition: none;
   }
 }
