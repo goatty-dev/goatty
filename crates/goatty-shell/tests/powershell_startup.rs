@@ -1050,3 +1050,42 @@ fn editor_setting_sets_editor_and_visual() {
         }
     }
 }
+
+/// #602: a system fzf older than goatty's plugin needs (0.48) gives way to
+/// goatty's own copy, whose folder goes first on PATH; without one, the fzf
+/// plugin stays off. The version is asked once, then read from the cache.
+#[test]
+fn a_too_old_system_fzf_gives_way_to_goattys_copy() {
+    let Some(ps) = pwsh() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::under(tmp.path());
+    let sys = tmp.path().join("sysbin");
+    std::fs::create_dir_all(&sys).unwrap();
+    let calls = tmp.path().join("fzf-calls");
+    std::fs::write(sys.join("fzf.cmd"), format!("@echo %*>>\"{}\"\r\n@echo 0.44.1 (scoop)\r\n", calls.display())).unwrap();
+
+    let mut host = HostSettings::default();
+    host.shell.program = Some(ps);
+    let eff = Effective::plain(host);
+    let mut launch = Launcher::new(Some(dirs.clone()), None).launch(&eff);
+    assert!(launch.managed, "{launch:?}");
+    launch.env.push(("PATH".into(), format!("{};{}", sys.display(), std::env::var("PATH").unwrap_or_default())));
+    let probe = "Write-Output \"fzf=[$(_goatty_which 'fzf')] old=[$($_goatty_too_old['fzf'])] state=[$($_goatty_state['fzf'])]\"";
+
+    let ran = doctor::run(&launch, probe, Duration::from_secs(30)).expect("run probe");
+    assert!(ran.report.contains("old=[0.44.1] state=[missing]"), "{:?}", ran.report);
+    let ran = doctor::run(&launch, probe, Duration::from_secs(30)).expect("run probe");
+    assert!(ran.report.contains("old=[0.44.1]"), "{:?}", ran.report);
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().trim(), "--version", "asked once, then read from the versions file");
+
+    // goatty's copy: tools\fzf\<version>\fzf.exe, hard-linked as bin\fzf.exe with its owner file.
+    let own = dirs.tools_dir().join("fzf").join("0.74.5");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("fzf.exe"), b"managed").unwrap();
+    std::fs::create_dir_all(dirs.bin_dir()).unwrap();
+    std::fs::hard_link(own.join("fzf.exe"), dirs.bin_dir().join("fzf.exe")).unwrap();
+    std::fs::write(dirs.bin_dir().join(".fzf.exe.goatty"), "fzf\n0.74.5\n").unwrap();
+    let ran = doctor::run(&launch, probe, Duration::from_secs(30)).expect("run probe");
+    let want = own.join("fzf.exe");
+    assert!(ran.report.contains(&format!("fzf=[{}] old=[] state=[ok", want.display())), "{:?}", ran.report);
+}

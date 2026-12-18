@@ -490,14 +490,22 @@ pub fn render(m: &Manifest, values: &Values, ctx: &Ctx<'_>) -> Rendered {
     body.push(format!("if (-not $_goatty_state.Contains({feature_q})) {{ $_goatty_state[{feature_q}] = \"ok`t\" + ({detail}) }}"));
 
     let mut main = format!("# --- {} ---\n", ctx.label);
+    // A program older than the plugin needs counts as missing: goatty's own
+    // copy goes in front on PATH, or the command is marked too old
+    // (`$_goatty_too_old`, which every plugin using it checks).
+    for p in m.packages.iter().filter(|p| p.prefer_system && p.applies_to_shell("powershell")) {
+        if let (Some(min), Some(exe)) = (&p.min_system_version, p.bin.first()) {
+            main.push_str(&format!("_goatty_min_version {} {}\n", quote(command_name(exe)), quote(min)));
+        }
+    }
     let tests: Vec<String> = commands
         .iter()
         .enumerate()
-        .map(
-            |(i, c)| {
-                if i == 0 { format!("($_goatty_c0 = _goatty_cmd_src {})", quote(c)) } else { format!("(_goatty_cmd_src {})", quote(c)) }
-            },
-        )
+        .map(|(i, c)| {
+            let q = quote(c);
+            let src = if i == 0 { format!("($_goatty_c0 = _goatty_cmd_src {q})") } else { format!("(_goatty_cmd_src {q})") };
+            format!("{src} -and -not $_goatty_too_old.ContainsKey({q})")
+        })
         .chain(sources.iter().map(|(path, _)| format!("[System.IO.File]::Exists({path})")))
         .collect();
     if tests.is_empty() {
@@ -560,13 +568,35 @@ mod tests {
         let (v, _) = resolve(&m, &BTreeMap::new());
         let r = render(&m, &v, &ctx());
         assert_eq!(r.early, "# eza 1.0.0\n[System.Environment]::SetEnvironmentVariable('EZA_ICON_SPACING', '2')\n");
-        assert!(r.main.contains("if (($_goatty_c0 = _goatty_cmd_src 'eza')) {"), "{}", r.main);
+        assert!(
+            r.main.contains("if (($_goatty_c0 = _goatty_cmd_src 'eza') -and -not $_goatty_too_old.ContainsKey('eza')) {"),
+            "{}",
+            r.main
+        );
+        assert!(!r.main.contains("_goatty_min_version"), "{}", r.main);
         assert!(r.main.contains("_goatty_rm_alias 'ls'"), "{}", r.main);
         assert!(r.main.contains("function global:ls { & (Get-Command -Name 'eza' -CommandType Application,ExternalScript"), "{}", r.main);
         assert!(r.main.contains("--icons=auto @args"), "{}", r.main);
         assert!(r.main.contains(". ([System.IO.Path]::Combine($goatty_plugin_dir, 'pwsh/init.ps1'))"), "{}", r.main);
         assert!(r.main.contains("$_goatty_state['plugin:eza'] = 'missing'"), "{}", r.main);
         assert_eq!(r.uses_init.as_deref(), Some("pwsh/init.ps1"));
+    }
+
+    #[test]
+    fn checks_the_system_copys_version_first() {
+        let text = EXAMPLE
+            .replace("bin = [\"eza\"]", "bin = [\"eza\"]\nmin_system_version = \"0.15.0\"")
+            .replace("[permissions]", "[compat]\nos = [\"linux\", \"windows\"]\nshells = [\"zsh\", \"powershell\"]\n\n[permissions]");
+        let m = parse(&text, None).unwrap();
+        let (v, _) = resolve(&m, &BTreeMap::new());
+        let r = render(&m, &v, &ctx());
+        assert!(
+            r.main.contains(
+                "_goatty_min_version 'eza' '0.15.0'\nif (($_goatty_c0 = _goatty_cmd_src 'eza') -and -not $_goatty_too_old.ContainsKey('eza')) {"
+            ),
+            "{}",
+            r.main
+        );
     }
 
     #[test]

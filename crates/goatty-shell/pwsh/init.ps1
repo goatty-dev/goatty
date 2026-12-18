@@ -273,6 +273,136 @@ function global:_goatty_cached_init {
     }
 }
 
+# --- Tool versions ([[package]] min_system_version, #602) -------------------
+# command -> the version of a copy too old for goatty's plugins, when goatty
+# has none of its own (_goatty_min_version). Plugins that run it stay off.
+$global:_goatty_too_old = @{}
+
+# _goatty_version_ge A B: whether dotted version A is at least B.
+function global:_goatty_version_ge([string]$a, [string]$b) {
+    $x = $a.Split('.')
+    $y = $b.Split('.')
+    $n = [System.Math]::Max($x.Length, $y.Length)
+    for ($i = 0; $i -lt $n; $i++) {
+        [long]$p = 0
+        [long]$q = 0
+        if ($i -lt $x.Length) { [void][long]::TryParse($x[$i], [ref]$p) }
+        if ($i -lt $y.Length) { [void][long]::TryParse($y[$i], [ref]$q) }
+        if ($p -gt $q) { return $true }
+        if ($p -lt $q) { return $false }
+    }
+    return $true
+}
+
+# _goatty_version NAME: the version of the first NAME on PATH ('' when it
+# prints none). The versions seen before are in $_goatty_cache\versions-ps
+# (binary<TAB>size:mtime:version, read once per shell, only ever as data),
+# and only a new or changed binary is asked for --version.
+$global:_goatty_versions = $null
+function global:_goatty_version([string]$name) {
+    $bin = _goatty_which $name
+    if (-not $bin) { return '' }
+    $fi = [System.IO.FileInfo]::new($bin)
+    if (-not $fi.Exists) { return '' }
+    $stamp = "$($fi.Length):$($fi.LastWriteTimeUtc.Ticks)"
+    $file = [System.IO.Path]::Combine($global:_goatty_cache, 'versions-ps')
+    if ($null -eq $global:_goatty_versions) {
+        $global:_goatty_versions = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        try {
+            if ([System.IO.File]::Exists($file)) {
+                foreach ($line in [System.IO.File]::ReadAllLines($file)) {
+                    $t = $line.IndexOf("`t")
+                    if ($t -gt 0) { $global:_goatty_versions[$line.Substring(0, $t)] = $line.Substring($t + 1) }
+                }
+            }
+        } catch {}
+    }
+    $seen = $null
+    if ($global:_goatty_versions.TryGetValue($bin, [ref]$seen) -and $seen.StartsWith("${stamp}:")) {
+        return $seen.Substring($stamp.Length + 1)
+    }
+    $version = ''
+    $exit = $global:LASTEXITCODE
+    try {
+        $text = @(& $bin --version 2>$null) -join "`n"
+        $m = [regex]::Match($text, '(?:^|[^0-9A-Za-z]|v)([0-9]+(?:\.[0-9]+)+)')
+        if ($m.Success) { $version = $m.Groups[1].Value }
+    } catch {}
+    $global:LASTEXITCODE = $exit
+    if ($bin.IndexOfAny([char[]]@("`t", "`r", "`n")) -ge 0) { return $version }
+    $global:_goatty_versions[$bin] = "${stamp}:$version"
+    # Rewrite the whole file: a shell starting meanwhile reads the old one.
+    try {
+        if (-not [System.IO.Directory]::Exists($global:_goatty_cache)) {
+            [void][System.IO.Directory]::CreateDirectory($global:_goatty_cache)
+        }
+        $lines = [System.Collections.Generic.List[string]]::new()
+        foreach ($kv in $global:_goatty_versions.GetEnumerator()) { $lines.Add("$($kv.Key)`t$($kv.Value)") }
+        $tmp = "$file.$PID"
+        [System.IO.File]::WriteAllLines($tmp, $lines.ToArray())
+        if ([System.IO.File]::Exists($file)) {
+            [System.IO.File]::Replace($tmp, $file, [NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tmp, $file)
+        }
+    } catch {
+        try { [System.IO.File]::Delete("$file.$PID") } catch {}
+    }
+    return $version
+}
+
+# Whether path is inside dir.
+function global:_goatty_under([string]$path, [string]$dir) {
+    if ([string]::IsNullOrEmpty($dir)) { return $false }
+    $d = $dir.TrimEnd('\', '/')
+    return ($path.Length -gt $d.Length -and $path.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase) -and ('\', '/' -contains $path[$d.Length]))
+}
+
+# _goatty_own_dir NAME: the folder of goatty's own copy of NAME
+# (tools\<id>\<version>\...), from bin\NAME.exe's owner file; $null without one.
+# bin\ holds hard links, so the folder goes on PATH rather than bin\, which
+# would put every one of goatty's tools ahead of the system's.
+function global:_goatty_own_dir([string]$name) {
+    if ([string]::IsNullOrEmpty($global:_goatty_bin) -or [string]::IsNullOrEmpty($global:_goatty_tools)) { return $null }
+    $exe = if ([System.IO.Path]::HasExtension($name)) { $name } else { "$name.exe" }
+    $link = [System.IO.FileInfo]::new([System.IO.Path]::Combine($global:_goatty_bin, $exe))
+    $owner = [System.IO.Path]::Combine($global:_goatty_bin, ".$exe.goatty")
+    if (-not $link.Exists -or -not [System.IO.File]::Exists($owner)) { return $null }
+    try {
+        $o = [System.IO.File]::ReadAllLines($owner)
+        if ($o.Length -lt 2) { return $null }
+        $id = $o[0].Trim()
+        $ver = $o[1].Trim()
+        if ($id.Length -eq 0 -or $ver.Length -eq 0 -or ($id + $ver).IndexOfAny([char[]]@('\', '/')) -ge 0 -or $id.StartsWith('.') -or $ver.StartsWith('.')) { return $null }
+        $root = [System.IO.Path]::Combine([System.IO.Path]::Combine($global:_goatty_tools, $id), $ver)
+        if (-not [System.IO.Directory]::Exists($root)) { return $null }
+        foreach ($f in [System.IO.Directory]::EnumerateFiles($root, $exe, [System.IO.SearchOption]::AllDirectories)) {
+            if ([System.IO.FileInfo]::new($f).Length -eq $link.Length) { return [System.IO.Path]::GetDirectoryName($f) }
+        }
+    } catch {}
+    return $null
+}
+
+# _goatty_min_version NAME MIN: a plugin needs NAME at version MIN or newer.
+# An older copy on PATH gives way to goatty's own, whose folder goes first on
+# PATH; without one, NAME is marked too old and the plugins that need it stay off.
+function global:_goatty_min_version([string]$name, [string]$min) {
+    $bin = _goatty_which $name
+    if (-not $bin) { return }
+    # goatty's own copy: the pinned version.
+    if ((_goatty_under $bin $global:_goatty_bin) -or (_goatty_under $bin $global:_goatty_tools)) { return }
+    $version = _goatty_version $name
+    if ($version -and (_goatty_version_ge $version $min)) { return }
+    $own = _goatty_own_dir $name
+    if ($own) {
+        $env:PATH = "$own;$env:PATH"
+    } elseif ($version) {
+        $global:_goatty_too_old[$name] = $version
+    } else {
+        $global:_goatty_too_old[$name] = 'unknown'
+    }
+}
+
 # --- PATH -------------------------------------------------------------------
 # Folders added in goatty's settings (shell.path), then goatty's managed bin/.
 function global:_goatty_append_path([string]$dir) {
