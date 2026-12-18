@@ -740,7 +740,13 @@ fn reload_preserves_prompt_plugin() {
     let bin_dir = tmp.path().join("mock-bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let mock_src = tmp.path().join("mock_starship.rs");
-    std::fs::write(&mock_src, "fn main() { println!(\"function global:prompt {{ 'STARSHIP_MOCK> ' }}\"); }\n").unwrap();
+    // It says its version: an older Starship (or one that doesn't say) turns the prompt plugin off (#602).
+    std::fs::write(
+        &mock_src,
+        "fn main() { if std::env::args().nth(1).as_deref() == Some(\"--version\") { println!(\"starship 1.24.0\"); return; } \
+         println!(\"function global:prompt {{ 'STARSHIP_MOCK> ' }}\"); }\n",
+    )
+    .unwrap();
     let mock_exe = bin_dir.join("starship.exe");
     let compile = Command::new("rustc").arg(&mock_src).arg("-o").arg(&mock_exe).output().expect("run rustc");
     assert!(compile.status.success(), "rustc failed: {}", String::from_utf8_lossy(&compile.stderr));
@@ -1086,6 +1092,7 @@ fn a_too_old_system_fzf_gives_way_to_goattys_copy() {
     std::fs::hard_link(own.join("fzf.exe"), dirs.bin_dir().join("fzf.exe")).unwrap();
     std::fs::write(dirs.bin_dir().join(".fzf.exe.goatty"), "fzf\n0.74.5\n").unwrap();
     let ran = doctor::run(&launch, probe, Duration::from_secs(30)).expect("run probe");
-    let want = own.join("fzf.exe");
-    assert!(ran.report.contains(&format!("fzf=[{}] old=[] state=[ok", want.display())), "{:?}", ran.report);
+    // PATHEXT's case: `fzf.EXE`.
+    let want = format!("fzf=[{}] old=[] state=[ok", own.join("fzf.exe").display()).to_lowercase();
+    assert!(ran.report.to_lowercase().contains(&want), "{:?}", ran.report);
 }
