@@ -5,16 +5,18 @@ description: Opt in to share one shell setup across any machines you connect to,
 
 import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 
-goatty can keep your prompt, aliases, snippets, expansions, history settings, and [plugins](/docs/customize/plugins) in sync across every [host](/docs/using/remote-hosts) you choose. Change a setting once and it follows you everywhere.
+goatty can keep your prompt, aliases, snippets, expansions, history settings, and [plugins](/docs/customize/plugins) in sync across every [host](/docs/using/remote-hosts) you choose — servers, other computers, and WSL distributions alike. Change a setting once and it follows you everywhere.
+
+Everything about it lives on [Settings → Sync](goatty://settings/sync).
 
 ## What syncs vs. stays local
 
 <CardGrid>
   <Card title="Shared across synced hosts" icon="random">
-    Prompt, aliases, snippets & expansions, history settings, [PATH folders](goatty://settings/path), managed-shell options, and registry plugins with their settings.
+    Prompt, aliases, snippets & expansions, history settings, managed-shell options, registry plugins with their settings, and your own [personal plugins](/docs/customize/plugins#personal-plugins).
   </Card>
   <Card title="Stays per machine" icon="laptop">
-    [Shell program](goatty://settings/shell?setting=shell.program), dotfile/profile imports for that host, and window settings (theme, fonts, shortcuts — move those with [profiles](/docs/customize/settings#export--import-profiles)).
+    What names files or programs of one machine: its [shell program](goatty://settings/shell?setting=shell.program), editor, [PATH folders](goatty://settings/environment), and which startup files run. Plus this computer's own settings (theme, fonts, keys) — move those with [profiles](/docs/customize/settings#export-import--reset).
   </Card>
 </CardGrid>
 
@@ -24,37 +26,39 @@ Sync is **opt-in** — fresh installs start local-only and never silently overwr
 
 - **Connecting to a host:** goatty asks once whether to **Sync shell config** (choosing which side to start from or keeping differences as overrides) or **Keep separate**.
 - **Installing `goattyd` on a new host:** if this computer already syncs, the install prompt offers a single opt-in toggle to include the new host.
-- **Managing hosts:** view every host's live status (**Synced**, **Shared config available**, **Waiting to sync**, **Separate**, **Offline**), join or leave, or click **Sync now** under [Settings → Hosts](goatty://settings/hosts).
+- **Managing hosts:** [Settings → Sync](goatty://settings/sync) lists every host with its live status (**Synced**, **Shared config available**, **Waiting to sync**, **Separate**, **Offline**), lets you join or leave, and has **Sync now**.
 
 ## Edit once, or override per host
 
-Once this computer follows a shared config, shell pages show a **scope picker** in the header:
+Once a host follows the shared config, shell pages show an **Applies to** picker in the header:
 
-- **All synced hosts:** edits the shared config; every following host receives the change. Installing or removing a registry plugin here updates every host (skipping platforms a plugin doesn't support).
-- **A single host:** sets a per-host override. Rows clearly show whether a value is shared or overridden on that host.
+- **All synced hosts:** edits the shared config; every following host receives the change. Installing or removing a plugin here updates every host (skipping platforms a plugin doesn't support).
+- **Only one host:** sets an override for that host — the active tab's host or any other synced host, online or not. Rows clearly show whether a value is shared or overridden.
 
-Edits made directly on a host (via `goattyd settings set` or a rollback) stay as that host's override until you choose **Share** or **Keep** on [Settings → Hosts](goatty://settings/hosts).
+Edits made directly on a host (via `goattyd settings set` or going back to an earlier version) stay as that host's override until you choose **Share** or **Keep** on [Settings → Sync](goatty://settings/sync).
 
 ## Safe conflict resolution
 
 Changes to different settings merge automatically. If two devices concurrently edit the **same** setting to different values, goatty **never silently overwrites either side**:
 
 - Each host safely keeps its current value.
-- A non-blocking toast points you to [Settings → Hosts](goatty://settings/hosts), which shows the conflicting values side by side.
+- A non-blocking toast points you to [Settings → Sync](goatty://settings/sync), which shows the conflicting values side by side.
 - Pick **Keep X**, **Keep Y**, or keep one shared and the other as a host override in one click.
 
 ## How & when it syncs
 
 Hosts never talk to each other directly — your goatty window carries signed updates whenever you connect, reconnect, apply an edit, or click **Sync now**. Offline hosts catch up on next connect.
 
-Shared plugins install automatically on a following host only if they come from a trusted registry on that host and match your approved plan; anything else waits on [Settings → Hosts](goatty://settings/hosts) for review.
+Plugins install on their own only when it's safe: registry plugins from a registry that host trusts, and personal plugins whose exact files you already approved there. Anything else waits on [Settings → Sync](goatty://settings/sync) for a review.
 
 ## Device trust
 
 Every edit is cryptographically signed by the device that made it. A machine only accepts changes from itself, clients that have connected to its `goattyd`, and devices those vouch for.
 
+When another computer of yours shows up that this machine doesn't know yet, goatty asks once. Before you click **Trust**, it shows which settings would change and any conflicts, and lets you pick which side wins for each — so trusting never leaves a conflict behind. **Ignore** keeps everything as it is.
+
 <Aside type="tip" title="Servers can't push onto your laptop">
-  Even if someone edits files on a remote server you connect to, it cannot push settings back onto your laptop. Changes from another computer of yours that this machine doesn't recognize yet prompt once: **Trust** (or **Trust & merge** if both already sync) or **Ignore**.
+  Even if someone edits files on a remote server you connect to, it cannot push settings back onto your laptop.
 </Aside>
 
 ## From the command line

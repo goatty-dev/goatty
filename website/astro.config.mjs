@@ -189,7 +189,7 @@ export default defineConfig({
             { label: "Sessions & resuming", slug: "docs/using/sessions" },
             { label: "Coding agents", slug: "docs/using/coding-agents" },
             { label: "Managed shell", slug: "docs/using/managed-zsh" },
-            { label: "Snippets & expansions", slug: "docs/using/snippets" },
+            { label: "Snippets & commands", slug: "docs/using/snippets" },
             { label: "Remote hosts", slug: "docs/using/remote-hosts" },
           ],
         },

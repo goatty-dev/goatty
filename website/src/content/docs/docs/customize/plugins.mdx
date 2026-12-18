@@ -1,6 +1,6 @@
 ---
 title: Plugins
-description: One-click setups for CLI tools on Linux, macOS, and Windows with plain-English settings, explicit permission reviews, and automatic tool repair.
+description: One-click setups for CLI tools on Linux, macOS, and Windows with plain-English settings, permission reviews, and personal plugins for your own scripts.
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components";
@@ -30,7 +30,7 @@ Each has its own settings page under [Settings → Plugins](goatty://settings/pl
 4. Click **Install** (cancellable right up until activation).
 </Steps>
 
-Plugin settings stage through the same [Preview → Apply](/docs/customize/settings#preview-apply--roll-back) workflow as other shell settings, and sync across hosts when edited under *All synced hosts*.
+Plugin settings stage through the same [Preview → Apply](/docs/customize/settings#preview-apply--go-back) workflow as other shell settings, and sync across hosts when edited under *All synced hosts*.
 
 ### Popular plugins
 
@@ -43,12 +43,12 @@ Plugin settings stage through the same [Preview → Apply](/docs/customize/setti
 
 See every plugin, what it adds and which systems it runs on in the [plugin gallery](/plugins).
 
-Plugins can also add entries to the command palette, right-click menu, and [Shortcuts](goatty://settings/shortcuts?setting=commands.open_in) — including commands that open in a split/tab or send keystrokes to a running program. Commands that let you pick from a list — like a recipe from the [**just**](goatty://plugins/just) plugin — run as soon as you pick, asking only for the values they can't run without. Press <kbd>Shift</kbd>+<kbd>Enter</kbd> instead to put the line on your prompt and edit it first.
+Plugins can also add entries to the command palette, right-click menu, and shortcuts — including commands that open in a split, tab, or floating pane, or send keystrokes to a running program. Choose where each one opens under [Custom commands → Plugin commands](goatty://settings/commands?setting=commands.open_in). Commands that let you pick from a list — like a recipe from the [**just**](goatty://plugins/just) plugin — run as soon as you pick, asking only for the values they can't run without. Press <kbd>Shift</kbd>+<kbd>Enter</kbd> instead to put the line on your prompt and edit it first.
 
 ## Updates & repairing missing tools
 
-- **Updates:** goatty checks registries in the background and notifies you — never auto-installing. Minor bumps install in one click; updates that add permissions or change shell code open a changes-only review ([Tell me about plugin updates](goatty://settings/plugins?setting=plugins.notify_updates)).
-- **Missing tools:** if an installed plugin's binary goes missing or becomes outdated, [Settings → Plugins](goatty://settings/plugins) and [Diagnostics](goatty://settings/diagnostics) flag it and offer **Install missing tool** — or run `goattyd plugin repair` on that host.
+- **Updates:** goatty checks registries in the background and notifies you — never auto-installing. Minor bumps install in one click; updates that add permissions or change shell code open a changes-only review ([Tell me about plugin updates](goatty://settings/notifications?setting=plugins.notify_updates)).
+- **Missing tools:** if an installed plugin's binary goes missing or becomes outdated, [Settings → Plugins](goatty://settings/plugins) and [Troubleshooting](goatty://settings/troubleshooting) flag it and offer **Install missing tool** — or run `goattyd plugin repair` on that host.
 
 ## Linux, macOS & Windows support
 
@@ -56,9 +56,35 @@ One plugin manifest can serve Linux (zsh), macOS (zsh), and Windows (PowerShell)
 
 - **macOS notes:** Apple silicon Macs can also run Intel-only plugin builds under Rosetta 2 (goatty checks and tells you if Rosetta is needed). Plugins without a standalone macOS download (such as `eza`) use your Homebrew copy (`brew install eza`) — `goattyd` adds Homebrew to `PATH` automatically, even for launchd and SSH sessions.
 
+## Personal plugins
+
+Have a few scripts or helpers you use everywhere? Wrap them in a **personal plugin** — no registry, nothing to publish. goatty puts its scripts on `PATH` in every goatty shell and gives its settings a page, just like any other plugin.
+
+<Steps>
+1. Create one from scripts you already have (or start from a template script):
+
+   ```bash
+   goattyd plugin create notes --script ~/bin/note
+   ```
+
+   It lands in `~/.config/goatty/plugins/notes/` (`%APPDATA%\goatty\plugins\` on Windows), and you review it before it installs.
+
+2. Edit it there — **Open folder** on its page in [Settings → Plugins](goatty://settings/plugins) takes you to it.
+
+3. Click **Reload** (or run `goattyd plugin reload notes`) to review what changed and install the new version.
+</Steps>
+
+Personal plugins [sync](/docs/customize/sync) to your other hosts with the rest of your shell setup. Another host installs one on its own only once you've approved those exact files there; otherwise it waits for your review. Scripts are per OS, so a Windows host needs its own `.ps1` version.
+
+<Aside type="tip" title="Let your coding agent write it">
+  Install goatty's agent skill from the **Let your coding agent write your tools** card on [Settings → Plugins](goatty://settings/plugins), then ask your agent for the helper you want. It builds the plugin, and goatty opens the review for you — the agent never installs code on its own. See [Coding agents](/docs/using/coding-agents#let-agents-drive-goatty).
+</Aside>
+
 ## Permissions & trust
 
 Plugins declare concrete permissions (`binaries`, `shell-code`, `aliases`, `env`, `config-files`, `commands`, `snippets`, `snippet-sources`, `network`) derived directly from their manifest — those that run code must explain why.
+
+**Passwords and tokens** a plugin needs are entered once on its page and kept in a private file on that host. They never sync, never show up in exports or `settings show`, and the plugin only ever learns where the file is.
 
 <Aside type="caution" title="Signatures verify origin, not safety">
   The official registry is signed and verified against goatty's pinned public key, and goatty refuses to install if a plan changes after you review it. Still, read the plan — especially any shell code — before approving. Extra registries require an explicit public key (`goattyd plugin registry add`).
@@ -77,9 +103,11 @@ goattyd plugin update                # install newer versions (same review)
 goattyd plugin repair                # download missing/outdated tools
 goattyd plugin set eza KEY VALUE     # change a plugin setting
 goattyd plugin disable eza           # keep installed, exclude from shell
+goattyd plugin create notes          # start a personal plugin
+goattyd plugin reload notes          # review and install your edits
 ```
 
-## Write your own
+## Publish to the registry
 
 Plugins are plain TOML manifests. Start from the [plugin template](https://github.com/goatty-dev/goatty-plugin-template) (includes a Claude Code skill), test locally with `goattyd plugin install --path ./my-plugin`, and submit to [goatty-registry](https://github.com/goatty-dev/goatty-registry). Full reference: [plugins technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/plugins.md).
 

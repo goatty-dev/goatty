@@ -5,30 +5,30 @@ description: Quick fixes for missing commands, missing plugin tools, macOS & Win
 
 import { Aside } from "@astrojs/starlight/components";
 
-**First stop:** open [Settings → Diagnostics](goatty://settings/diagnostics) to see every tool, where it comes from, startup time, and errors — **Copy report** puts it on your clipboard. [About](goatty://settings/about) shows a short version and connection summary.
+**First stop:** open [Settings → Troubleshooting](goatty://settings/troubleshooting) for a one-line summary, every problem in your settings files (with a **Show** button that jumps to the setting), and the active host's shell: tools, startup time, and errors. **Copy report** puts it all on your clipboard. [About](goatty://settings/about) shows a short version and connection summary.
 
 ## A command isn't found
 
 A program works in your old terminal but not in goatty:
 
-1. Open [Settings → PATH](goatty://settings/path) to inspect the exact `PATH` new shells get and where each folder comes from. You can add, edit, or remove folders right there (including dotfile and Windows Registry entries).
-2. Make sure [Use what your shell sets up](goatty://settings/dotfiles?setting=shell.import.enabled) is on and click **Check again**.
-3. Shell functions (`nvm`, `conda activate`) aren't imported. Install a matching [plugin](/docs/customize/plugins) or enable [Also run ~/.zshrc](goatty://settings/dotfiles?setting=shell.zsh.user_rc).
+1. Open [Settings → Environment](goatty://settings/environment) to inspect the exact `PATH` new shells get and where each folder comes from. You can add, edit, or remove folders right there (including dotfile and Windows Registry entries).
+2. Make sure [Bring in what your startup files set up](goatty://settings/shell?setting=shell.import.enabled) is on and click **Check again**.
+3. Shell functions (`nvm`, `conda activate`) aren't imported. Install a matching [plugin](/docs/customize/plugins) or enable [Also run ~/.zshrc](goatty://settings/shell?setting=shell.zsh.user_rc).
 
 Remember to [reload running shells](/docs/using/managed-zsh#applying-changes--diagnostics) (`goatty-reload`) after applying shell edits.
 
 ## An installed plugin says its tool is missing
 
-- Open [Settings → Plugins](goatty://settings/plugins) and click **Install missing tool** (or check [Diagnostics](goatty://settings/diagnostics)).
+- Open [Settings → Plugins](goatty://settings/plugins) and click **Install missing tool** (or check [Troubleshooting](goatty://settings/troubleshooting)).
 - Or run `goattyd plugin repair` (or `goattyd plugin repair <id>`) on that host.
 - **macOS:** if a plugin has no standalone macOS download (like `eza`), install it with Homebrew (`brew install eza`) and goatty picks it up automatically. On Apple silicon, plugins with only an Intel build prompt if Rosetta 2 isn't installed yet.
 
 ## Tabs or coding agents didn't resume after a reboot
 
-- Check that [Reopen tabs](goatty://settings/shell?setting=restore.sessions) and [Resume coding agents](goatty://settings/shell?setting=restore.agents) are enabled on that host.
-- If a coding agent resumed the *wrong* conversation (or you had two tabs in the same repo), install its [agent session hook](/docs/using/coding-agents#agent-session-hooks) under [Settings → Shell → After a restart](goatty://settings/shell?setting=restore.agents) or run `goattyd agent-hooks install`.
+- Check that [Reopen tabs](goatty://settings/tabs?setting=restore.sessions) and [Resume coding agents](goatty://settings/tabs?setting=restore.agents) are enabled on that host.
+- If a coding agent resumed the *wrong* conversation (or you had two tabs in the same repo), install its [agent session hook](/docs/using/coding-agents#agent-session-hooks) under [Settings → Tabs & panes → After a reboot](goatty://settings/tabs?setting=restore.agents) or run `goattyd agent-hooks install`.
 - If a hook row says **Update hook** (after moving or reinstalling `goattyd`), click it or re-run `goattyd agent-hooks install`.
-- Interactive programs only restart if listed under [Programs to start again](goatty://settings/shell?setting=restore.programs) — builds and arbitrary commands are skipped on purpose.
+- Interactive programs only restart if listed under [Programs to start again](goatty://settings/tabs?setting=restore.programs) — builds and arbitrary commands are skipped on purpose.
 
 ## Prompt icons show as boxes
 
@@ -42,13 +42,13 @@ Launch one plain shell without goatty's configuration to isolate the issue:
 GOATTY_SHELL_MANAGED=0 zsh
 ```
 
-If that resolves it, disable [plugins](goatty://settings/plugins) one by one or [roll back](/docs/customize/settings#preview-apply--roll-back) to an earlier generation on [Profile](goatty://settings/profile).
+If that resolves it, disable [plugins](goatty://settings/plugins) one by one or [roll back](/docs/customize/settings#preview-apply--go-back) to an earlier generation on [Backup & reset](goatty://settings/backup).
 
 ## A setting doesn't take effect
 
 - Shell settings stay in a draft until you click **Apply** (and reload open shells).
 - Rows labeled *Set by GOATTY_…* are temporarily overridden by an environment variable.
-- Invalid entries in `settings.json` or `host.json` fall back to defaults and are listed on [Profile](goatty://settings/profile).
+- Invalid entries in `settings.json` or `host.json` fall back to defaults and are listed on [Backup & reset](goatty://settings/backup).
 
 ## Connecting to a remote host fails
 
@@ -59,12 +59,12 @@ goatty displays the exact error in the tab and offers a fix (**Install goattyd**
 
 ## Outdated `goattyd`
 
-On Linux and macOS hosts, goatty updates and restarts an older `goattyd` automatically without interrupting your shells. If prompted (for very old daemons or Windows), use **Update and restart** or run `goattyd restart`. On Windows, upgrading stops `goattyd` during install, and your tabs/agents resume when it starts back up.
+On Linux and macOS hosts — over SSH, WSL, or Tailscale — goatty updates and restarts an older `goattyd` automatically without interrupting your shells. If prompted (for very old daemons or Windows), use **Update and restart** or run `goattyd restart`. On Windows, upgrading stops `goattyd` during install, and your tabs/agents resume when it starts back up.
 
 ## Tailscale pairing issues
 
 - Tailscale must already be installed and logged in on both computers.
-- If Tailscale denies adding the `tailscale serve` route, run the single command goatty displays (on Linux: `sudo tailscale set --operator=$USER`).
+- Sharing a computer needs one `tailscale serve` route, which Tailscale only lets root add. goatty shows the exact `sudo tailscale serve …` command to run once — it never runs `sudo` itself.
 - Host missing from discovery? Pair directly by hostname, MagicDNS name, or IP in [Settings → Network](goatty://settings/network) (or enable [Include tagged and shared devices](goatty://settings/network?setting=tailnet.all_devices)).
 
 ## macOS Gatekeeper / Windows SmartScreen
@@ -73,5 +73,5 @@ On Linux and macOS hosts, goatty updates and restarts an older `goattyd` automat
 - **macOS:** if you copied a locally built or unsigned `goatty.app` and Gatekeeper blocks it, clear the quarantine attribute with `xattr -dr com.apple.quarantine /Applications/goatty.app`.
 
 <Aside type="tip">
-  Still stuck? Open an issue on [GitHub](https://github.com/goatty-dev/goatty/issues) and paste your Diagnostics report.
+  Still stuck? Open an issue on [GitHub](https://github.com/goatty-dev/goatty/issues) and paste your Troubleshooting report.
 </Aside>

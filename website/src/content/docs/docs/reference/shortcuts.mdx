@@ -5,11 +5,11 @@ description: Default shortcuts on Linux, Windows, and macOS for copying, tabs, s
 
 import { Aside } from "@astrojs/starlight/components";
 
-Every shortcut can be rebound on [Settings → Shortcuts](goatty://settings/shortcuts): search an action, press new keys, or reset. Actions without a default key are always reachable from the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
+Every shortcut can be rebound on [Settings → Keyboard](goatty://settings/keyboard): search an action, press new keys, or reset. Actions without a default key are always reachable from the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
 
 <Aside type="tip" title="Keeping terminal apps happy">
   - **Linux & Windows:** <kbd>Alt</kbd>+digit and <kbd>Alt</kbd>+arrow only trigger when that tab or pane exists, and workspace next/previous keys pass through when a host has only one workspace.
-  - **macOS:** shortcuts use <kbd>Cmd</kbd> so <kbd>Ctrl</kbd> and <kbd>Option</kbd> keep reaching your shell (<kbd>Ctrl</kbd>+<kbd>C</kbd> interrupts, <kbd>Ctrl</kbd>+<kbd>R</kbd> searches history). <kbd>Option</kbd> types characters by default; enable [Use Option as Meta](goatty://settings/terminal?setting=keyboard.option_as_meta) for Emacs/readline. <kbd>Option</kbd>+arrows move by word and <kbd>Cmd</kbd>+arrows/Backspace jump to line ends either way.
+  - **macOS:** shortcuts use <kbd>Cmd</kbd> so <kbd>Ctrl</kbd> and <kbd>Option</kbd> keep reaching your shell (<kbd>Ctrl</kbd>+<kbd>C</kbd> interrupts, <kbd>Ctrl</kbd>+<kbd>R</kbd> searches history). <kbd>Option</kbd> types characters by default; enable [Use Option as Meta](goatty://settings/keyboard?setting=keyboard.option_as_meta) for Emacs/readline. <kbd>Option</kbd>+arrows move by word and <kbd>Cmd</kbd>+arrows/Backspace jump to line ends either way.
 </Aside>
 
 ## Everyday
@@ -81,11 +81,11 @@ Every shortcut can be rebound on [Settings → Shortcuts](goatty://settings/shor
 
 ## More bindable actions
 
-Bind any of these on [Settings → Shortcuts](goatty://settings/shortcuts) if you use them often:
+Bind any of these on [Settings → Keyboard](goatty://settings/keyboard) if you use them often:
 
 - **Tabs & hosts:** detach pane/tab/other tabs/host, rename or duplicate tab, move tab to a new window, toggle vertical tabs, switch between host groups.
 - **Panes:** split left or up, swap, rotate, equalize, move pane to a new or existing tab, merge tab, float/dock pane, minimize floating pane, take session size.
 - **Workspaces:** new, rename, or close workspace.
 - **Command line:** toggle `sudo`, copy/clear/save prompt line, open prompt in `$EDITOR`.
 - **Files:** open the pane's folder in your file manager.
-- **Notifications & custom commands:** dismiss or act on notifications, plus [your own custom commands](goatty://settings/shortcuts?setting=commands.custom) and plugin commands.
+- **Notifications & custom commands:** dismiss or act on notifications, plus [your own custom commands](goatty://settings/commands?setting=commands.custom) and plugin commands.

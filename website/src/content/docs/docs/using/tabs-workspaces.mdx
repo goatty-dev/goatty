@@ -1,16 +1,15 @@
 ---
 title: Tabs, panes & workspaces
-description: Split tabs into panes, pop open floating scratchpad panes, pick a tab layout, and organize work into named workspaces.
+description: Split tabs into panes, pop open floating scratchpad panes, pick a tab layout, and organize work into workspaces that span hosts.
 ---
 
 import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 
 ```text
-goattyd
- └─ workspace   named set of tabs, shared live across windows
-     └─ tab
-         ├─ tiled panes     split layout
-         └─ floating panes  resizable overlays above the tab
+workspace           named set of tabs, shared live across windows
+ └─ tab             on any host: this computer, SSH, WSL, or Tailscale
+     ├─ tiled panes     split layout
+     └─ floating panes  resizable overlays above the tab
 ```
 
 ## Tabs
@@ -28,9 +27,11 @@ goattyd
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>W</kbd> (pane), <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> (tab) | Close pane / tab |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | <kbd>Cmd</kbd>+<kbd>N</kbd> | New window (same workspace) |
 
-Background tabs mark finished or failed commands ([Mark tabs with activity](goatty://settings/workspace?setting=tabs.mark_activity)), bells ([Mark tabs that ring the bell](goatty://settings/workspace?setting=tabs.mark_bell)), and live [coding agent](/docs/using/coding-agents) status.
+Background tabs mark finished or failed commands ([Mark tabs with activity](goatty://settings/tabs?setting=tabs.mark_activity)), bells ([Mark tabs that ring the bell](goatty://settings/tabs?setting=tabs.mark_bell)), and live [coding agent](/docs/using/coding-agents) status.
 
-Pick your tab bar under [Workspace → Style](goatty://settings/workspace?setting=tabs.style): **modern** browser tabs, a **compact** one-line bar, or a **vertical** sidebar that folds to icons with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>). Remote tabs group by host with optional [host colors](goatty://settings/hosts?setting=ssh.hosts).
+Pick your tab bar under [Appearance → Tabs](goatty://settings/appearance?setting=tabs.style): **modern** browser tabs, a **compact** one-line bar, or a **vertical** sidebar that folds to icons with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>). Vertical tabs also show each tab's git branch and folder. Remote tabs group by host with optional [host colors](goatty://settings/hosts?setting=ssh.hosts).
+
+**Lots of tabs?** When they don't fit, scroll the tab bar with <kbd>Shift</kbd>+wheel or a sideways swipe, page through it with the arrows at either end, or open the list of every tab.
 
 <Aside type="tip">
   On Linux and Windows, <kbd>Alt</kbd>+digit and <kbd>Alt</kbd>+arrow only trigger when that tab or pane exists — otherwise the key passes through to your shell or editor.
@@ -46,7 +47,7 @@ Pick your tab bar under [Workspace → Style](goatty://settings/workspace?settin
 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>←↑↓→</kbd> | Resize pane |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Zoom pane, and back |
 
-New panes open in the focused pane's folder on the same host. The palette also has split left/up, swap, rotate, equalize, move pane to another tab, and merge tab. Dim unfocused splits with [Fade inactive panes](goatty://settings/workspace?setting=panes.dim_inactive).
+New panes open in the focused pane's folder on the same host. The palette also has split left/up, swap, rotate, equalize, move pane to another tab, and merge tab. Dim unfocused splits with [Fade inactive panes](goatty://settings/tabs?setting=panes.dim_inactive).
 
 Closing a pane with a running program asks first and offers **Detach** to keep it alive. See [Sessions & resuming](/docs/using/sessions).
 
@@ -65,7 +66,7 @@ Floating panes sit above your split layout — handy for a quick shell, logs, or
 
 ## Workspaces
 
-A workspace is a named set of tabs on a host's `goattyd` (like a tmux *session*). You start with one (**Main**) and see zero workspace UI until you create a second one.
+A workspace is a named set of tabs (like a tmux *session*) — for example one per project. You start with one (**Main**) and see zero workspace UI until you create a second one.
 
 <CardGrid>
   <Card title="Shared live" icon="random">
@@ -76,19 +77,23 @@ A workspace is a named set of tabs on a host's `goattyd` (like a tmux *session*)
   </Card>
 </CardGrid>
 
-One window can hold tabs from several hosts — one workspace per host. Switching workspaces swaps only that host's tabs.
-
 | Linux & Windows | macOS | Does |
 | --- | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>W</kbd> | Workspace switcher |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | <kbd>Ctrl</kbd>+<kbd>Option</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous workspace |
 
-Create, rename, or close workspaces from the palette (**New workspace**, **Switch workspace…**) or the **+** menu's **Workspace** submenu. With two or more workspaces, a chip appears on the tab bar (click to switch, double-click to rename, or pick **Open in new window** to view two side by side).
+Create, rename, or close workspaces from the palette (**New workspace**, **Switch workspace…**) or the **+** menu's **Workspace** submenu. With two or more workspaces, a chip appears on the tab bar (click to switch, double-click to rename, or pick **Open in new window** to view two side by side). Renaming or closing a workspace applies on every host, and hosts that were offline catch up when they reconnect.
+
+### One workspace, many hosts
+
+A workspace can hold tabs from several hosts at once — say your laptop, a dev server, and a WSL distribution for one project. Connect another host and its tab joins the workspace you're in. Switching workspaces swaps every host's tabs together, and a new workspace starts clean.
+
+Open the workspace on another computer and goatty brings its other hosts along: paired Tailscale and already-connected hosts join in the background, and the rest appear as faded **click-to-connect** host pills in the tab bar — goatty never opens an SSH connection you didn't ask for.
 
 ### Startup behavior
 
-Pick what happens when you launch `goatty` under [Workspace → When goatty starts](goatty://settings/workspace?setting=workspace.on_launch):
+Pick what happens when you launch `goatty` under [Tabs & panes → When goatty starts](goatty://settings/tabs?setting=workspace.on_launch):
 
-- **Restore every window** *(default)* — reopens every window and workspace on local and remote hosts.
+- **Restore every window** *(default)* — reopens every window and its workspace, on local and remote hosts.
 - **Restore this computer's tabs** — restores only this machine's latest workspace; remote hosts wait until you connect.
 - **Start a new session** — opens a fresh tab in your latest workspace (`goatty --new` for one launch).

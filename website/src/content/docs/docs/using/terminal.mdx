@@ -13,13 +13,13 @@ Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</
 
 - **Linux & Windows:** <kbd>Ctrl</kbd>+<kbd>C</kbd> copies when text is selected (keeping your selection and showing a quick toast) and interrupts otherwise. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> always copies; <kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> paste.
 - **macOS:** <kbd>Cmd</kbd>+<kbd>C</kbd> copies and <kbd>Cmd</kbd>+<kbd>V</kbd> pastes, so <kbd>Ctrl</kbd>+<kbd>C</kbd> always interrupts your shell.
-- **Linux middle click:** selecting text fills the primary selection ([change this](goatty://settings/terminal?setting=selection.primary)).
-- **Copy on select:** turn on [Copy when you select](goatty://settings/terminal?setting=selection.auto_copy) (and optionally [Unselect after copying](goatty://settings/terminal?setting=selection.clear_after_copy)).
-- **Right click** opens goatty's menu (hold <kbd>Shift</kbd> in mouse-aware apps like vim or tmux). Prefer right-click copy/paste? [Change right click](goatty://settings/terminal?setting=mouse.right_click).
+- **Linux middle click:** selecting text fills the primary selection ([change this](goatty://settings/mouse?setting=selection.primary)).
+- **Copy on select:** turn on [Copy when you select](goatty://settings/mouse?setting=selection.auto_copy) (and optionally [Unselect after copying](goatty://settings/mouse?setting=selection.clear_after_copy)).
+- **Right click** opens goatty's menu (hold <kbd>Shift</kbd> in mouse-aware apps like vim or tmux). Prefer right-click copy/paste? [Change right click](goatty://settings/mouse?setting=mouse.right_click).
 
 ### Paste protection
 
-goatty asks before pasting risky text: multi-line commands that would run immediately, hidden control characters, `curl … | sh`, or huge pastes. Adjust this under [Ask before pasting](goatty://settings/terminal?setting=paste.confirm).
+goatty asks before pasting risky text: multi-line commands that would run immediately, hidden control characters, `curl … | sh`, or huge pastes. Adjust this under [Ask before pasting](goatty://settings/mouse?setting=paste.confirm).
 
 ### Copy from any host
 
@@ -31,7 +31,7 @@ copy notes.txt
 copy -p notes.txt   # Linux primary selection
 ```
 
-Programs like vim and tmux can also copy via OSC 52. goatty shows a toast when one does, and **never** lets programs read your clipboard ([When a program copies](goatty://settings/terminal?setting=clipboard.programs)).
+Programs like vim and tmux can also copy via OSC 52. goatty shows a toast when one does, and **never** lets programs read your clipboard ([When a program copies](goatty://settings/mouse?setting=clipboard.programs)).
 
 ### Drop files into the terminal
 
@@ -55,9 +55,9 @@ Supports PNG, JPEG, GIF (first frame), WebP, BMP, TIFF, ICO, and PNM, with autom
 
 <kbd>Ctrl</kbd>+click (<kbd>Cmd</kbd>+click on macOS) opens URLs, files, and folders printed in the terminal.
 
-- Switch to plain click under [Open links](goatty://settings/terminal?setting=links.open_on).
-- Pick your editor with [Open files with](goatty://settings/terminal?setting=links.file_opener), e.g. `code --goto {path}:{line}:{column}`.
-- Files on a [remote host](/docs/using/remote-hosts) open as a read-only local copy by default, or in your remote editor via [Remote files](goatty://settings/terminal?setting=links.remote_files).
+- Switch to plain click under [Open links](goatty://settings/mouse?setting=links.open_on).
+- Pick your editor with [Open files with](goatty://settings/mouse?setting=links.file_opener), e.g. `code --goto {path}:{line}:{column}`.
+- Files on a [remote host](/docs/using/remote-hosts) open as a read-only local copy by default, or in your remote editor via [Remote files](goatty://settings/mouse?setting=links.remote_files).
 - Right-click a pane and choose **Open this folder in the file manager** to jump to the folder you're working in (local and WSL tabs).
 
 ## Search, navigate & clear
@@ -89,11 +89,11 @@ In the managed shell, the right-click menu and command palette can act on your c
 ## Text size, scrolling & keyboard tweaks
 
 - **Zoom:** <kbd>Ctrl</kbd>+<kbd>+</kbd>, <kbd>Ctrl</kbd>+<kbd>-</kbd>, and <kbd>Ctrl</kbd>+<kbd>0</kbd> reset (<kbd>Cmd</kbd> on macOS). Change the default under [Appearance → Size](goatty://settings/appearance?setting=font.size).
-- **Scroll speed:** set lines per wheel notch under [Wheel scrolls](goatty://settings/terminal?setting=mouse.scroll_lines).
-- **macOS Option key:** <kbd>Option</kbd> types characters by default (like Terminal.app). Turn on [Use Option as Meta](goatty://settings/terminal?setting=keyboard.option_as_meta) if you want Emacs/readline Meta shortcuts. <kbd>Option</kbd>+arrows move by word and <kbd>Cmd</kbd>+arrows/Backspace jump to line ends either way.
-- **Word deletion:** tune what [Ctrl+Backspace](goatty://settings/terminal?setting=keyboard.ctrl_backspace) and [Ctrl+Delete](goatty://settings/terminal?setting=keyboard.ctrl_delete) send.
-- **Custom commands:** add your own actions (like `lazygit` in a split or tab) under [Settings → Shortcuts → Custom commands](goatty://settings/shortcuts?setting=commands.custom).
+- **Scroll speed:** set lines per wheel notch under [Wheel scrolls](goatty://settings/mouse?setting=mouse.scroll_lines).
+- **macOS Option key:** <kbd>Option</kbd> types characters by default (like Terminal.app). Turn on [Use Option as Meta](goatty://settings/keyboard?setting=keyboard.option_as_meta) if you want Emacs/readline Meta shortcuts. <kbd>Option</kbd>+arrows move by word and <kbd>Cmd</kbd>+arrows/Backspace jump to line ends either way.
+- **Word deletion:** tune what [Ctrl+Backspace](goatty://settings/keyboard?setting=keyboard.ctrl_backspace) and [Ctrl+Delete](goatty://settings/keyboard?setting=keyboard.ctrl_delete) send.
+- **Custom commands:** put tools like `lazygit` on a shortcut that opens them in a split or floating pane — see [Custom commands](/docs/using/snippets#custom-commands).
 
 <Aside type="note">
-  Links like [Open links](goatty://settings/terminal?setting=links.open_on) jump straight to that setting in your running goatty. See [goatty:// links](/docs/reference/links).
+  Links like [Open links](goatty://settings/mouse?setting=links.open_on) jump straight to that setting in your running goatty. See [goatty:// links](/docs/reference/links).
 </Aside>
