@@ -1198,6 +1198,156 @@ impl Workspace {
         self.publish_peers(cx);
         cx.notify();
     }
+
+    // ---- moving a tab to another workspace ----------------------------------
+
+    /// Why tab `index` cannot be moved to another workspace, if any.
+    pub(super) fn cannot_move_tab_to_workspace(&self, index: usize) -> Option<&'static str> {
+        let tab = self.tabs.get(index)?;
+        if tab.connecting.is_some() {
+            Some("This tab is still connecting")
+        } else if tab.host.as_ref().and_then(Spawner::connection).is_none() {
+            Some("This tab isn't kept by a goattyd")
+        } else {
+            None
+        }
+    }
+
+    /// Move tab `tab_id` into workspace `dst_uid` (`None`: create a brand-new
+    /// workspace for it) on its goattyd, keeping its splits, floating panes,
+    /// and live sessions running.
+    pub(super) fn move_tab_to_workspace_uid(
+        &mut self,
+        tab_id: u64,
+        dst_uid: Option<WorkspaceUid>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(index) = self.tab_index(tab_id) else { return };
+        if let Some(why) = self.cannot_move_tab_to_workspace(index) {
+            toast::show_in(window, cx, Toast::info("Can't move tab to another workspace").body(why).key("tab.move_workspace"));
+            return;
+        }
+        if dst_uid.is_some() && dst_uid == self.current_uid() {
+            return;
+        }
+        let Some(conn) = self.tabs[index].host.as_ref().and_then(Spawner::connection).cloned() else { return };
+        let Some(saved_tab) = super::saved_tab(&self.tabs[index], cx) else { return };
+        let tab_label = self.tab_label(&self.tabs[index], cx);
+        let src_id = self.shown_index(&conn).map(|i| self.shown[i].id);
+
+        let (target_uid, target_name, target_updated_at) = match dst_uid {
+            Some(uid) => {
+                let rec = cx.try_global::<Store>().and_then(|s| s.summary(uid));
+                let (name, updated) = rec.map(|r| (r.name, r.name_updated_at)).unwrap_or_else(|| ("Workspace".into(), 0));
+                (uid, name, updated)
+            }
+            None => {
+                let uid = WorkspaceUid::random();
+                let name = cx.default_global::<Store>().next_workspace_name();
+                (uid, name, saved::now_ms())
+            }
+        };
+
+        // Keep session view claims alive until the destination workspace owns
+        // them on the daemon so no session is detached in transit.
+        let was_only_tab = self.tabs.len() == 1;
+        let held_sessions: Vec<Arc<crate::session::Session>> = if !was_only_tab {
+            let tab = self.take_tab(index, window, cx);
+            let sessions = tab.panes.iter().map(|p| p.view.read(cx).session().clone()).collect();
+            self.finish_removing_tabs(window, cx);
+            sessions
+        } else {
+            Vec::new()
+        };
+
+        let saved_host = super::reopen::SavedHost::of(conn.endpoint());
+        let task = cx.background_executor().spawn({
+            let conn = conn.clone();
+            let target_name = target_name.clone();
+            async move {
+                let list = conn.list_workspaces()?;
+                let (dst_id, mut dst_wl) = match list.iter().find(|w| w.uid == target_uid && Some(w.id) != src_id) {
+                    Some(w) => {
+                        let wl = conn.get_workspace(w.id)?.ok_or_else(|| anyhow::anyhow!("destination workspace vanished"))?;
+                        (w.id, wl)
+                    }
+                    None => {
+                        let temp_view = saved::new_id();
+                        let (info, wl) =
+                            conn.create_workspace(temp_view, Some(target_uid), Some(target_name), target_updated_at, Arc::new(NoopSink))?;
+                        conn.leave_workspace(temp_view);
+                        (info.id, wl)
+                    }
+                };
+
+                let empty = Layout::new(Vec::new(), Vec::new());
+                let addition = Layout::new(vec![saved_tab], Vec::new());
+                for _ in 0..8 {
+                    let dst_alive: HashSet<SessionId> = dst_wl.sessions.iter().copied().collect();
+                    let dst_layout = Layout::parse(&dst_wl.json, &dst_alive);
+                    let merged = saved::merge(&empty, &addition, &dst_layout);
+                    let json = merged.to_json();
+                    let tabs = u32::try_from(merged.tabs.len()).unwrap_or(u32::MAX);
+                    let sessions = merged.sessions();
+                    match conn.save_workspace(0, dst_id, dst_wl.revision, tabs, sessions, json)? {
+                        goatty_proto::SaveOutcome::Saved { .. } => break,
+                        goatty_proto::SaveOutcome::Conflict(latest) => dst_wl = latest,
+                        goatty_proto::SaveOutcome::Gone => anyhow::bail!("destination workspace was closed"),
+                    }
+                }
+                conn.list_workspaces_seq()
+            }
+        });
+
+        let me = cx.entity().downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            for s in held_sessions {
+                s.release_view();
+            }
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((seq, list)) => {
+                    cx.default_global::<Store>().ensure(target_uid, &target_name, target_updated_at, saved::now_ms(), saved_host);
+                    this.ingest_host_list(&conn, seq, &list, cx);
+                    if was_only_tab {
+                        // Remove the moved tab from the old workspace before switching
+                        // so the old workspace doesn't keep a duplicate copy.
+                        if let Some(i) = this.tab_index(tab_id) {
+                            let tab = this.take_tab(i, window, cx);
+                            this.release_tabs(vec![tab], cx);
+                        }
+                        if let Some(i) = this.shown_index(&conn) {
+                            this.save_shown_now(i, cx);
+                            let sh = this.shown.remove(i);
+                            if let Some(saved) = super::reopen::SavedHost::of(sh.conn.endpoint()) {
+                                cx.default_global::<Store>().remove_host(sh.uid, &saved);
+                            }
+                            sh.conn.leave_workspace(this.join.view);
+                        }
+                        this.switch_workspace_uid(target_uid, window, cx);
+                    } else {
+                        let me = me.clone();
+                        let toast = Toast::success(format!("Moved “{tab_label}” to {target_name}"))
+                            .action("Switch", move |window, cx| {
+                                let _ = me.update(cx, |this, cx| this.switch_workspace_uid(target_uid, window, cx));
+                            })
+                            .key("tab.move_workspace");
+                        toast::show_in(window, cx, toast);
+                    }
+                    this.refresh_switcher(cx);
+                    cx.notify();
+                }
+                Err(e) => {
+                    let toast = Toast::error(format!("Couldn't move “{tab_label}” to {target_name}"))
+                        .body(format!("{e:#}"))
+                        .key("tab.move_workspace");
+                    toast::show_in(window, cx, toast);
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 /// Let go of what a join attached that the window won't show.

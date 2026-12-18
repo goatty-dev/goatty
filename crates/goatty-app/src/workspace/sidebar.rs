@@ -43,7 +43,7 @@
 //!   (`chrome::title_bar_area`), and the window buttons float in only when
 //!   wanted (`Workspace::render_floating_caption`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goatty_term::StatusState;
 use gpui::{
@@ -71,7 +71,7 @@ const CARD_RADIUS: f32 = 10.0;
 /// The resize handle's width, centered on the sidebar's edge.
 const HANDLE: f32 = 8.0;
 /// A rail tile's size.
-const TILE: f32 = 38.0;
+pub(super) const TILE: f32 = 38.0;
 /// How far a host group's tabs are indented, to make room for the
 /// group's line beside them.
 const GROUP_INDENT: f32 = 10.0;
@@ -79,11 +79,11 @@ const GROUP_INDENT: f32 = 10.0;
 /// flush with the chip's left edge.
 const GROUP_LINE_X: f32 = 1.0;
 /// The gap between the sidebar's rows.
-const ROW_GAP: f32 = 2.0;
+pub(super) const ROW_GAP: f32 = 2.0;
 /// The gap between the icon, text and buttons of a tab's row.
-const TAB_GAP: f32 = 10.0;
+pub(super) const TAB_GAP: f32 = 10.0;
 /// The gap between the rail's tiles.
-const RAIL_GAP: f32 = 4.0;
+pub(super) const RAIL_GAP: f32 = 4.0;
 /// How far a host group's tinted box in the rail reaches past its tiles.
 const RAIL_PAD: f32 = 4.0;
 /// How tall a host group's header is in the rail (the top of its box).
@@ -191,15 +191,31 @@ impl Workspace {
             let rest = this.tabs_rest(id, true, cx);
             if title { this.title_bar_area(rest, window, cx) } else { rest }
         };
+        let strip_bounds = self.tab_strip_bounds.clone();
+        let incoming = super::handoff::incoming_hover_for(self.window_id, cx);
         if sidebar.folded {
-            let tiles: Vec<_> = strip
-                .into_iter()
-                .enumerate()
-                .map(|(n, item)| match item {
-                    StripItem::Group(g) => self.rail_group(g, n == 0, c, cx),
-                    StripItem::Tab(t) => self.rail_tile(t, c, cx),
-                })
-                .collect();
+            let mut pending_drop = incoming.and_then(|h| {
+                let slot = h.slot?;
+                let progress = h.slot_entered.map_or(1.0, |t| super::gestures::drop_slot_progress(t, Instant::now()));
+                Some((slot, self.render_drop_placeholder(super::TabDragLook::Rail { size: TILE }, progress, c)))
+            });
+            let mut tiles: Vec<AnyElement> = Vec::with_capacity(strip.len() + usize::from(pending_drop.is_some()));
+            for (n, item) in strip.into_iter().enumerate() {
+                match item {
+                    StripItem::Group(g) => tiles.push(self.rail_group(g, n == 0, c, cx)),
+                    StripItem::Tab(t) => {
+                        if pending_drop.as_ref().is_some_and(|(slot, _)| *slot == t.index)
+                            && let Some((_, placeholder)) = pending_drop.take()
+                        {
+                            tiles.push(placeholder);
+                        }
+                        tiles.push(self.rail_tile(t, c, cx));
+                    }
+                }
+            }
+            if let Some((_, placeholder)) = pending_drop {
+                tiles.push(placeholder);
+            }
             let new_tab = sidebar_button("tab-rail-new", Icon::Plus, "New tab (right-click for more)", c)
                 .size(px(TILE))
                 .on_click(dispatch(NewTab))
@@ -211,6 +227,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("tab-list")
+                        .relative()
                         // The padding is inside the scrolling list, so the
                         // host groups' tinted boxes around the tiles aren't
                         // clipped. The card's corner ring reaches MARGIN px
@@ -225,6 +242,7 @@ impl Workspace {
                         .gap(px(RAIL_GAP))
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
+                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
                         .children(tiles)
                         .children(self.rail_ghost_peers(cx))
                         .child(new_tab)
@@ -239,14 +257,33 @@ impl Workspace {
                 )
                 .into_any_element()
         } else {
-            let rows: Vec<_> = strip
-                .into_iter()
-                .enumerate()
-                .map(|(n, item)| match item {
-                    StripItem::Group(g) => self.sidebar_group(g, n == 0, c, cx),
-                    StripItem::Tab(t) => self.sidebar_row(t, c, cx),
-                })
-                .collect();
+            let row_width = (width - 2.0 * PAD).max(120.0);
+            let mut pending_drop = incoming.and_then(|h| {
+                let slot = h.slot?;
+                let progress = h.slot_entered.map_or(1.0, |t| super::gestures::drop_slot_progress(t, Instant::now()));
+                let h_px = match h.dragged.look {
+                    super::TabDragLook::Sidebar { height, .. } => height,
+                    _ => 44.0,
+                };
+                Some((slot, self.render_drop_placeholder(super::TabDragLook::Sidebar { width: row_width, height: h_px }, progress, c)))
+            });
+            let mut rows: Vec<AnyElement> = Vec::with_capacity(strip.len() + usize::from(pending_drop.is_some()));
+            for (n, item) in strip.into_iter().enumerate() {
+                match item {
+                    StripItem::Group(g) => rows.push(self.sidebar_group(g, n == 0, c, cx)),
+                    StripItem::Tab(t) => {
+                        if pending_drop.as_ref().is_some_and(|(slot, _)| *slot == t.index)
+                            && let Some((_, placeholder)) = pending_drop.take()
+                        {
+                            rows.push(placeholder);
+                        }
+                        rows.push(self.sidebar_row(t, row_width, c, cx));
+                    }
+                }
+            }
+            if let Some((_, placeholder)) = pending_drop {
+                rows.push(placeholder);
+            }
             let new_tab = div()
                 .id("tab-sidebar-new")
                 .flex_none()
@@ -300,6 +337,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("tab-list")
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .flex()
@@ -307,6 +345,7 @@ impl Workspace {
                         .gap(px(ROW_GAP))
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
+                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
                         .children(rows)
                         .children(self.sidebar_ghost_peers(c, cx))
                         .child(new_tab)
@@ -414,7 +453,7 @@ impl Workspace {
     }
 
     /// A tab in the unfolded sidebar.
-    fn sidebar_row(&self, t: TabView, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn sidebar_row(&self, t: TabView, row_width: f32, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let hover_group = SharedString::from(format!("tab-{}", t.id));
         let icon = self.tab_icon(&t, 15.0, c, cx, || Icon::Terminal.svg().size(px(15.)).text_color(c.ui.muted).into_any_element());
         let icon = quiet_icon(icon, t.active, hover_group);
@@ -438,14 +477,30 @@ impl Workspace {
             .flex_col()
             .child(div().flex().min_w_0().text_size(px(text::LABEL)).child(title))
             .child(div().flex().min_w_0().text_size(px(text::CAPTION)).child(second));
-        self.tab_shell(&t, Axis::Column, cx)
+        let look = super::TabDragLook::Sidebar {
+            width: if t.group.is_some() { (row_width - GROUP_INDENT).max(100.0) } else { row_width },
+            height: 44.0,
+        };
+        let shell = self
+            .tab_shell(&t, Axis::Column, look, cx)
             .flex_none()
             .min_h(px(36.))
             .py(px(5.))
             .pl(px(10.))
             .pr(px(6.))
             .gap(px(TAB_GAP))
-            .rounded(px(radius::of(radius::CONTROL)))
+            .rounded(px(radius::of(radius::CONTROL)));
+        if t.dragged {
+            return shell
+                .bg(c.ui.text.opacity(0.04))
+                .child(div().absolute().inset_0().rounded(px(radius::of(radius::CONTROL))).border_1().border_color(c.edge))
+                .child(div().invisible().flex().items_center().flex_1().min_w_0().gap(px(TAB_GAP)).child(icon).child(text))
+                .when_some(t.group, |d, color| {
+                    d.ml(px(GROUP_INDENT)).child(group_line(color, GROUP_INDENT - GROUP_LINE_X, t.group_start, t.group_end))
+                })
+                .into_any_element();
+        }
+        shell
             // Raised in the terminal's color.
             // (A shadow would show through it when see-through.)
             .when(t.active, |d| {
@@ -673,20 +728,25 @@ impl Workspace {
             None => tip,
         };
         let group = t.group.map(|color| (color, t.group_end));
-        let tile = self
-            .tab_shell(&t, Axis::Column, cx)
+        let shell = self
+            .tab_shell(&t, Axis::Column, super::TabDragLook::Rail { size: TILE }, cx)
             .flex_none()
             .size(px(TILE))
             .justify_center()
-            .rounded(px(radius::of(radius::CONTROL)))
-            .when(t.active, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
-            .when(!t.active, |d| d.hover(|s| s.bg(c.hover)))
-            .tooltip(tooltip(tip))
-            .when(!t.active && is_waiting(&t), |d| d.bg(c.ui.warning.opacity(0.14)))
-            .child(icon)
-            .children(dot)
-            .children(badge)
-            .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 7.0, c)));
+            .rounded(px(radius::of(radius::CONTROL)));
+        let tile = if t.dragged {
+            shell.bg(c.ui.text.opacity(0.04)).border_1().border_color(c.edge)
+        } else {
+            shell
+                .when(t.active, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
+                .when(!t.active, |d| d.hover(|s| s.bg(c.hover)))
+                .tooltip(tooltip(tip))
+                .when(!t.active && is_waiting(&t), |d| d.bg(c.ui.warning.opacity(0.14)))
+                .child(icon)
+                .children(dot)
+                .children(badge)
+                .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 7.0, c)))
+        };
         // In a host group, on its tinted box: drawn first, under the tile's
         // own background.
         match group {
@@ -785,7 +845,7 @@ impl Workspace {
 
 /// A tab's second line (`tab_detail`): the branch with its icon, then the
 /// path cut at its start (its end matters), then the host.
-fn detail_line(d: &Detail, c: Colors) -> AnyElement {
+pub(super) fn detail_line(d: &Detail, c: Colors) -> AnyElement {
     let line = div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_color(c.ui.faint);
     if d.branch.is_none() && d.path.is_none() && d.host.is_none() {
         return line.child(div().min_w_0().truncate().children(d.note.clone())).into_any_element();
@@ -855,7 +915,7 @@ fn rail_tint(color: gpui::Hsla, top: bool, end: bool) -> impl IntoElement {
 
 /// An agent's state on a rail tile's corner: its icon on a disc in the
 /// state's color, ringed in the sidebar's color.
-fn rail_badge(state: StatusState, icon: Option<Icon>, c: Colors) -> AnyElement {
+pub(super) fn rail_badge(state: StatusState, icon: Option<Icon>, c: Colors) -> AnyElement {
     let color = status_color(state, c);
     let disc = div()
         .absolute()

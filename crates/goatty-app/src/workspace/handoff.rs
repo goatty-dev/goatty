@@ -1,18 +1,27 @@
-//! Moving a tab to another window (#463), the way browsers do: drag it out
-//! of its window and drop it on another goatty window's tabs (or anywhere
-//! on that window), or drop it where there's no goatty window for a window
-//! of its own. "Move to new window" (the tab's menu, the palette) does the
-//! latter without a drag.
+//! Moving a tab to another window or workspace (#463), the way browsers do:
+//! drag it out of its window and drop it on another goatty window's tabs (with
+//! live drop-slot opening and a floating tab preview), onto its panes, onto its
+//! workspace switcher, or onto empty space for a window of its own. "Move to
+//! new window" (the tab's menu, the palette) tears off without a drag.
 //!
-//! - **Where it was dropped.** GPUI keeps a drag inside its window, so the
-//!   window the drag started in sees the button come up outside itself
-//!   (`Workspace::on_mouse_up_outside`). Where the platform says where
-//!   windows are (X11, macOS, Windows), the window under the pointer is the
-//!   front-most one containing it. Wayland doesn't tell, so goatty waits a
-//!   moment for the compositor to say which window the pointer entered
-//!   (`HOVER_SETTLE`). A drop on another goatty window that isn't a terminal
-//!   window (settings) does nothing. Windows of another goatty process
-//!   don't count: the tab gets a window of its own.
+//! - **Cross-window tracking & live feedback.**
+//!   - On **Wayland**, GPUI cannot observe global window coordinates and holds
+//!     an implicit pointer grab on the source window while the button is down.
+//!     As soon as the pointer leaves the source window, we promote the drag to
+//!     a real Wayland `wl_data_device::start_drag` session via GPUI's
+//!     `external_drag_payload` using an in-memory sentinel path
+//!     (`/.goatty-tab-drag/<pid>/<token>`). Other goatty windows receive live
+//!     `Enter` / `Motion` / `Leave` / `Drop` events directly from the
+//!     compositor, render a live animated drop slot and floating tab preview,
+//!     and claim the tab on drop. If the drag ends without being claimed by a
+//!     goatty window (`FileDropEvent::Ended`), the tab tears off into a new
+//!     window.
+//!   - On **X11, macOS, and Windows**, the source window keeps receiving drag
+//!     motion outside its bounds and has global window coordinates via
+//!     `window_stack()`. Each drag move forwards the local pointer position to
+//!     whichever goatty window is under the cursor so that window renders the
+//!     exact same live drop slot, workspace-switcher hover, and floating tab
+//!     preview.
 //! - **What moves.** The tab, its splits, floating panes, name and focus,
 //!   with its sessions: the panes of the new window take over the old
 //!   panes' claims on them ([`MovedTab`]), so a goattyd session is never
@@ -29,30 +38,549 @@
 //! - A window whose last tab moves away closes, like a browser's.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goatty_client::Connection;
 use goatty_proto::{SessionId, WorkspaceId, WorkspaceInfo, WorkspaceLayout};
-use gpui::{App, Bounds, Context, MouseUpEvent, Pixels, Point, Size, Window, WindowHandle, point, px};
+use gpui::{
+    App, Bounds, Context, ExternalDragPayload, ExternalPaths, FileDragPaths, Global, MouseUpEvent, Pixels, Point, Size, Window,
+    WindowHandle, WindowId, point, px,
+};
 
-use super::gestures::{TabSpan, drop_slot};
+use super::gestures::{TabSlide, TabSpan, drop_slot_in_strip, drop_slot_slide_deltas};
 use super::groups::HostKey;
 use super::layout::{Node, PaneId};
 use super::saved::{Joined, Layout};
+use super::switcher::WorkspaceDropTarget;
 use super::tab_bar::Axis;
-use super::{FloatingSlot, Tab, Workspace, sync};
+use super::{DraggedTab, FloatingSlot, Tab, Workspace, sync};
 use crate::session::{Session, Spawner};
 use crate::terminal::Activity;
 use crate::toast::{self, Toast};
 
-/// How long a Wayland compositor gets to say which window the pointer is
-/// over after a drop outside the window (it does once the drag's implicit
-/// grab ends).
-const HOVER_SETTLE: Duration = Duration::from_millis(150);
+/// How long a Wayland compositor gets to report hover on a fallback check if
+/// `FileDropEvent::Exited` and `Ended` arrived back-to-back.
+const WAYLAND_FALLBACK_WINDOW: Duration = Duration::from_millis(45);
+const WAYLAND_FALLBACK_SETTLE: Duration = Duration::from_millis(25);
 
 /// Where a torn-off window opens, from the pointer: about over its first tab.
 const TEAR_OFF_GRIP: (f32, f32) = (80.0, 18.0);
+
+/// In-memory sentinel URI prefix used to carry an internal tab drag across
+/// Wayland `wl_data_device` without touching the filesystem.
+const SENTINEL_PREFIX: &str = "/.goatty-tab-drag/";
+
+/// True when `paths` is an internal goatty tab drag sentinel (never pasted
+/// into a terminal).
+pub(crate) fn is_tab_drag_paths(paths: &ExternalPaths) -> bool {
+    is_tab_drag_slice(paths.paths())
+}
+
+fn is_tab_drag_slice(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| p.to_string_lossy().starts_with(SENTINEL_PREFIX))
+}
+
+fn sentinel_path_for(pid: u32, token: u64) -> PathBuf {
+    PathBuf::from(format!("{SENTINEL_PREFIX}{pid}/{token}"))
+}
+
+fn parse_sentinel_token_for(paths: &[PathBuf], expected_pid: u32) -> Option<u64> {
+    let path = paths.first()?;
+    let raw = path.to_string_lossy();
+    let rest = raw.strip_prefix(SENTINEL_PREFIX)?;
+    let (pid_str, token_str) = rest.split_once('/')?;
+    if pid_str.parse::<u32>().ok()? != expected_pid {
+        return None;
+    }
+    token_str.parse::<u64>().ok()
+}
+
+fn parse_sentinel_token(paths: &ExternalPaths) -> Option<u64> {
+    parse_sentinel_token_for(paths.paths(), std::process::id())
+}
+
+/// Snapshot of an incoming cross-window tab drag hovering over a target window,
+/// read during `Workspace::render` to draw the animated drop slot, pane drop
+/// overlay, and floating dragged tab card.
+#[derive(Clone)]
+pub(super) struct IncomingHover {
+    pub dragged: DraggedTab,
+    pub cursor_offset: Point<Pixels>,
+    pub pos: Point<Pixels>,
+    /// Tab insertion slot when hovering over the target window's tab strip or
+    /// sidebar (`None` when over panes or the workspace switcher).
+    pub slot: Option<usize>,
+    /// When the drop slot opened (for smooth expansion).
+    pub slot_entered: Option<Instant>,
+    /// True when the pointer is over the workspace chip or switcher popover
+    /// (suppresses the panes drop overlay).
+    pub over_switcher: bool,
+}
+
+#[derive(Clone)]
+struct CrossWindowHover {
+    target: WindowId,
+    target_handle: WindowHandle<Workspace>,
+    pos: Point<Pixels>,
+    slot: Option<usize>,
+    slot_entered: Option<Instant>,
+    over_switcher: bool,
+}
+
+struct CrossWindowDrag {
+    token: u64,
+    source: WindowHandle<Workspace>,
+    source_window_id: WindowId,
+    source_size: Size<Pixels>,
+    tab_id: u64,
+    dragged: DraggedTab,
+    cursor_offset: Point<Pixels>,
+    platform_promoted: bool,
+    claimed: bool,
+    cancelled: bool,
+    hover: Option<CrossWindowHover>,
+    last_hover: Option<(WindowHandle<Workspace>, Point<Pixels>, Instant)>,
+}
+
+#[derive(Default)]
+struct CrossWindowDragState {
+    next_token: u64,
+    active: Option<CrossWindowDrag>,
+}
+
+impl Global for CrossWindowDragState {}
+
+/// Start tracking a tab drag when GPUI initiates `.on_drag`.
+pub(super) fn begin_drag(dragged: DraggedTab, cursor_offset: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let Some(source) = window.window_handle().downcast::<Workspace>() else { return };
+    let source_window_id = window.window_handle().window_id();
+    let source_size = window.bounds().size;
+    let tab_id = dragged.id;
+
+    let old_target = cx.try_global::<CrossWindowDragState>().and_then(|s| s.active.as_ref()?.hover.as_ref().map(|h| h.target_handle));
+    let state = cx.default_global::<CrossWindowDragState>();
+    state.next_token = state.next_token.wrapping_add(1).max(1);
+    let token = state.next_token;
+    state.active = Some(CrossWindowDrag {
+        token,
+        source,
+        source_window_id,
+        source_size,
+        tab_id,
+        dragged,
+        cursor_offset,
+        platform_promoted: false,
+        claimed: false,
+        cancelled: false,
+        hover: None,
+        last_hover: None,
+    });
+    if let Some(old) = old_target {
+        let _ = old.update(cx, |ws, window, cx| {
+            ws.clear_drag_chip_and_switcher(window, cx);
+            cx.notify();
+        });
+    }
+}
+
+/// Provide a Wayland `wl_data_device` sentinel payload when the drag leaves the
+/// source window. On X11, macOS, and Windows we return `None` so GPUI stays on
+/// its clean internal drag (no generic OS file icon) while we forward live
+/// hover coordinates via `window_stack()`.
+pub(super) fn wayland_external_payload(drag: &DraggedTab, window: &mut Window, cx: &mut App) -> Option<ExternalDragPayload> {
+    if cx.compositor_name() != "Wayland" || !drag.can_move_cross_window {
+        return None;
+    }
+    let window_id = window.window_handle().window_id();
+    let size = window.bounds().size;
+    let state = cx.default_global::<CrossWindowDragState>();
+    let active = state.active.as_mut()?;
+    if active.source_window_id != window_id || active.tab_id != drag.id {
+        return None;
+    }
+    active.platform_promoted = true;
+    active.source_size = size;
+    let path = sentinel_path_for(std::process::id(), active.token);
+    Some(ExternalDragPayload::Files(FileDragPaths::new([(path, false)])))
+}
+
+/// True while a Wayland platform drag started from `window_id` is still in
+/// flight (during which `cx.has_active_drag()` is false on the source window
+/// while the pointer is outside it).
+pub(super) fn is_platform_drag_active_for(window_id: WindowId, cx: &App) -> bool {
+    cx.try_global::<CrossWindowDragState>()
+        .and_then(|s| s.active.as_ref())
+        .is_some_and(|d| d.source_window_id == window_id && d.platform_promoted && !d.claimed && !d.cancelled)
+}
+
+/// The tab currently being dragged from `window_id`, if any.
+pub(super) fn dragged_tab_id_for(window_id: WindowId, cx: &App) -> Option<u64> {
+    let active = cx.try_global::<CrossWindowDragState>()?.active.as_ref()?;
+    if active.source_window_id != window_id || active.claimed || active.cancelled {
+        return None;
+    }
+    if cx.has_active_drag() || active.platform_promoted { Some(active.tab_id) } else { None }
+}
+
+/// If a tab from another window is currently hovering over `window_id`, return
+/// its snapshot for rendering live drop feedback.
+pub(super) fn incoming_hover_for(window_id: WindowId, cx: &App) -> Option<IncomingHover> {
+    let active = cx.try_global::<CrossWindowDragState>()?.active.as_ref()?;
+    if active.claimed || active.cancelled || active.source_window_id == window_id {
+        return None;
+    }
+    let hover = active.hover.as_ref()?;
+    if hover.target != window_id {
+        return None;
+    }
+    Some(IncomingHover {
+        dragged: active.dragged.clone(),
+        cursor_offset: active.cursor_offset,
+        pos: hover.pos,
+        slot: hover.slot,
+        slot_entered: hover.slot_entered,
+        over_switcher: hover.over_switcher,
+    })
+}
+
+/// Clear any active cross-window hover when the pointer returns inside the
+/// source window (X11 / macOS / Windows).
+pub(super) fn clear_source_hover(cx: &mut App) {
+    let old = cx.default_global::<CrossWindowDragState>().active.as_mut().and_then(|d| d.hover.take());
+    if let Some(old) = old {
+        let _ = old.target_handle.update(cx, |ws, window, cx| {
+            ws.clear_drag_chip_and_switcher(window, cx);
+            cx.notify();
+        });
+    }
+}
+
+/// Clear all drag state when a normal same-window drag ended cleanly.
+pub(super) fn clear_if_inactive_for(window_id: WindowId, cx: &mut App) {
+    let should_clear = cx
+        .try_global::<CrossWindowDragState>()
+        .and_then(|s| s.active.as_ref())
+        .is_some_and(|d| d.source_window_id == window_id && !d.platform_promoted && !cx.has_active_drag());
+    if !should_clear {
+        return;
+    }
+    let old_hover = cx.default_global::<CrossWindowDragState>().active.take().and_then(|d| d.hover);
+    if let Some(old) = old_hover {
+        let _ = old.target_handle.update(cx, |ws, window, cx| {
+            ws.clear_drag_chip_and_switcher(window, cx);
+            cx.notify();
+        });
+    }
+}
+
+/// Forward global pointer coordinates from the source window to whichever other
+/// goatty window lies underneath (X11, macOS, Windows).
+pub(super) fn update_screen_hover(source_window_id: WindowId, screen_pos: Point<Pixels>, cx: &mut App) {
+    let Some(dragged_size) = cx
+        .try_global::<CrossWindowDragState>()
+        .and_then(|s| s.active.as_ref())
+        .filter(|d| d.source_window_id == source_window_id && !d.claimed && !d.cancelled && !d.platform_promoted)
+        .map(|d| d.dragged.size())
+    else {
+        return;
+    };
+
+    let windows = cx.window_stack().unwrap_or_else(|| cx.windows());
+    let mut found: Option<(WindowHandle<Workspace>, Point<Pixels>)> = None;
+    for handle in windows.into_iter().filter(|w| w.window_id() != source_window_id) {
+        let hit = handle
+            .update(cx, |_, window, _| {
+                let b = window.bounds();
+                b.contains(&screen_pos).then(|| point(screen_pos.x - b.origin.x, screen_pos.y - b.origin.y))
+            })
+            .ok()
+            .flatten();
+        if let Some(local) = hit {
+            // Another goatty window (e.g. settings) occludes windows behind it.
+            if let Some(target) = handle.downcast::<Workspace>() {
+                found = Some((target, local));
+            }
+            break;
+        }
+    }
+
+    let prev = cx.try_global::<CrossWindowDragState>().and_then(|s| s.active.as_ref()?.hover.clone());
+    match found {
+        Some((target, local_pos)) => {
+            let target_id = target.window_id();
+            if let Some(old) = prev.as_ref().filter(|h| h.target != target_id) {
+                let _ = old.target_handle.update(cx, |ws, window, cx| {
+                    ws.clear_drag_chip_and_switcher(window, cx);
+                    cx.notify();
+                });
+            }
+            let prev_slot = prev.as_ref().filter(|h| h.target == target_id).and_then(|h| h.slot);
+            let prev_slot_entered = prev.as_ref().filter(|h| h.target == target_id).and_then(|h| h.slot_entered);
+            let Ok((slot, over_switcher)) = target.update(cx, |ws, window, cx| {
+                let res = ws.update_incoming_hover_state(local_pos, dragged_size, prev_slot, window, cx);
+                cx.notify();
+                res
+            }) else {
+                return;
+            };
+            let slot_entered = slot.map(|_| prev_slot_entered.unwrap_or_else(Instant::now));
+            if let Some(active) = cx.default_global::<CrossWindowDragState>().active.as_mut() {
+                active.hover =
+                    Some(CrossWindowHover { target: target_id, target_handle: target, pos: local_pos, slot, slot_entered, over_switcher });
+            }
+        }
+        None => {
+            if let Some(old) = cx.default_global::<CrossWindowDragState>().active.as_mut().and_then(|d| d.hover.take()) {
+                let _ = old.target_handle.update(cx, |ws, window, cx| {
+                    ws.clear_drag_chip_and_switcher(window, cx);
+                    cx.notify();
+                });
+            }
+        }
+    }
+}
+
+/// Handle live Wayland `DragMoveEvent<ExternalPaths>` on a target `Workspace`
+/// window while a tab from another goatty window hovers over it.
+pub(super) fn on_external_drag_move(
+    ws: &mut Workspace,
+    paths: &ExternalPaths,
+    pos: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut Context<'_, Workspace>,
+) {
+    let Some(token) = parse_sentinel_token(paths) else { return };
+    let target_id = window.window_handle().window_id();
+    let Some(target_handle) = window.window_handle().downcast::<Workspace>() else { return };
+    let Some((dragged_size, prev_slot, prev_slot_entered)) = cx
+        .try_global::<CrossWindowDragState>()
+        .and_then(|s| s.active.as_ref())
+        .filter(|d| d.token == token && d.source_window_id != target_id && !d.claimed && !d.cancelled)
+        .map(|d| {
+            let prev = d.hover.as_ref().filter(|h| h.target == target_id);
+            (d.dragged.size(), prev.and_then(|h| h.slot), prev.and_then(|h| h.slot_entered))
+        })
+    else {
+        return;
+    };
+
+    let (slot, over_switcher) = ws.update_incoming_hover_state(pos, dragged_size, prev_slot, window, cx);
+    let slot_entered = slot.map(|_| prev_slot_entered.unwrap_or_else(Instant::now));
+    if let Some(active) = cx.default_global::<CrossWindowDragState>().active.as_mut() {
+        active.hover = Some(CrossWindowHover { target: target_id, target_handle, pos, slot, slot_entered, over_switcher });
+    }
+    cx.notify();
+}
+
+/// Wayland `FileDropEvent::Exited` on a target window: clear its hover preview
+/// and remember the hover briefly in case a strict compositor sent Leave +
+/// Cancelled back-to-back on drop.
+pub(super) fn on_file_drop_exited(ws: &mut Workspace, window: &mut Window, cx: &mut Context<'_, Workspace>) {
+    let window_id = window.window_handle().window_id();
+    let was_hovered = cx.default_global::<CrossWindowDragState>().active.as_mut().is_some_and(|active| {
+        if active.hover.as_ref().is_some_and(|h| h.target == window_id) {
+            if let Some(h) = active.hover.take() {
+                active.last_hover = Some((h.target_handle, h.pos, Instant::now()));
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if was_hovered {
+        ws.clear_drag_chip_and_switcher(window, cx);
+        cx.notify();
+    }
+}
+
+/// Wayland `FileDropEvent::Ended` on the source window: the OS drag session
+/// finished or was cancelled. Tear off into a new window unless another goatty
+/// window claimed it or Escape cancelled it.
+pub(super) fn on_file_drop_ended(ws: &mut Workspace, window: &mut Window, cx: &mut Context<'_, Workspace>) {
+    let window_id = window.window_handle().window_id();
+    let taken = {
+        let s = cx.default_global::<CrossWindowDragState>();
+        if s.active.as_ref().is_some_and(|d| d.source_window_id == window_id) { s.active.take() } else { None }
+    };
+    let Some(drag) = taken else { return };
+    ws.dragging = None;
+    ws.drag_tab = None;
+    ws.clear_drag_chip_and_switcher(window, cx);
+    cx.notify();
+
+    if let Some(h) = drag.hover {
+        let _ = h.target_handle.update(cx, |tws, tw, tcx| {
+            tws.clear_drag_chip_and_switcher(tw, tcx);
+            tcx.notify();
+        });
+    }
+    if drag.claimed || drag.cancelled {
+        return;
+    }
+
+    let source = drag.source;
+    let tab_id = drag.tab_id;
+    let size = drag.source_size;
+
+    // Safety fallback for compositors that send Leave + Cancelled instead of
+    // Drop on the first wl_data_offer: if a goatty window was hovered right
+    // before Ended and still owns the pointer, deliver the drop there.
+    if let Some((target, pos, when)) = drag.last_hover
+        && when.elapsed() <= WAYLAND_FALLBACK_WINDOW
+    {
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(WAYLAND_FALLBACK_SETTLE).await;
+            cx.update(|cx| {
+                let hovered = target.update(cx, |_, w, _| w.is_window_hovered()).unwrap_or(false);
+                if hovered {
+                    move_to(cx, source, tab_id, target, pos);
+                } else {
+                    tear_off(cx, source, tab_id, None, size);
+                }
+            });
+        })
+        .detach();
+        return;
+    }
+
+    cx.defer(move |cx| tear_off(cx, source, tab_id, None, size));
+}
+
+/// Capture-phase `MouseUpEvent` on `Workspace` root:
+/// 1. Intercepts Wayland cross-window tab drops (`ExternalPaths` carrying our
+///    sentinel) BEFORE `TerminalView::on_drop_paths` sees them.
+/// 2. Handles dropping a tab onto a workspace row in an open switcher (both
+///    same-window and cross-window).
+/// 3. Marks same-window drops as claimed so a returned Wayland drag won't tear
+///    off when `FileDropEvent::Ended` arrives right after.
+pub(super) fn on_capture_mouse_up(ws: &mut Workspace, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<'_, Workspace>) {
+    if ev.button != gpui::MouseButton::Left || !cx.has_active_drag() {
+        return;
+    }
+    let window_id = window.window_handle().window_id();
+
+    // Case 1: Wayland cross-window drop on target Window B (previously matched
+    // via `on_external_drag_move`).
+    let wayland_target_drop = cx.default_global::<CrossWindowDragState>().active.as_mut().and_then(|active| {
+        if !active.platform_promoted
+            || active.source_window_id == window_id
+            || active.claimed
+            || active.cancelled
+            || !active.hover.as_ref().is_some_and(|h| h.target == window_id)
+        {
+            return None;
+        }
+        active.claimed = true;
+        active.hover = None;
+        Some((active.source, active.tab_id))
+    });
+    if let Some((source, tab_id)) = wayland_target_drop {
+        cx.stop_active_drag(window);
+        cx.stop_propagation();
+        let switcher_target = ws.switcher_drag_target_at(ev.position, cx);
+        let cur_uid = ws.current_uid();
+        ws.clear_drag_chip_and_switcher(window, cx);
+        cx.notify();
+        let Some(target) = window.window_handle().downcast::<Workspace>() else { return };
+        let pos = ev.position;
+        cx.defer(move |cx| match switcher_target {
+            Some(WorkspaceDropTarget::Existing(uid)) if cur_uid != Some(uid) => {
+                let _ = source.update(cx, |src, w, cx| src.move_tab_to_workspace_uid(tab_id, Some(uid), w, cx));
+            }
+            Some(WorkspaceDropTarget::New) => {
+                let _ = source.update(cx, |src, w, cx| src.move_tab_to_workspace_uid(tab_id, None, w, cx));
+            }
+            _ => move_to(cx, source, tab_id, target, pos),
+        });
+        return;
+    }
+
+    // Case 2: Same-window `DraggedTab` released inside this window's viewport
+    // (including a Wayland drag that returned to its source window).
+    if Bounds::new(Point::default(), window.viewport_size()).contains(&ev.position) {
+        let same_window = {
+            let s = cx.default_global::<CrossWindowDragState>();
+            let res = s.active.as_mut().and_then(|active| {
+                if active.source_window_id != window_id || active.claimed || active.cancelled {
+                    return None;
+                }
+                active.claimed = true;
+                let tab_id = active.tab_id;
+                let hover = active.hover.take();
+                Some((tab_id, hover, active.platform_promoted))
+            });
+            if let Some((tab_id, hover, promoted)) = res {
+                if !promoted {
+                    s.active = None;
+                }
+                Some((tab_id, hover))
+            } else {
+                None
+            }
+        };
+        if let Some((tab_id, old_hover)) = same_window {
+            if let Some(old) = old_hover {
+                let _ = old.target_handle.update(cx, |tws, tw, tcx| {
+                    tws.clear_drag_chip_and_switcher(tw, tcx);
+                    tcx.notify();
+                });
+            }
+            let switcher_target = ws.switcher_drag_target_at(ev.position, cx);
+            ws.dragging = None;
+            ws.drag_tab = None;
+            ws.clear_drag_chip_and_switcher(window, cx);
+            if let Some(target) = switcher_target {
+                cx.stop_active_drag(window);
+                cx.stop_propagation();
+                let dst = match target {
+                    WorkspaceDropTarget::Existing(uid) => Some(uid),
+                    WorkspaceDropTarget::New => None,
+                };
+                ws.move_tab_to_workspace_uid(tab_id, dst, window, cx);
+            }
+            cx.notify();
+        }
+    }
+}
+
+/// Cancel an active tab drag on Escape. Returns `true` if a drag was cancelled.
+pub(super) fn cancel_drag(ws: &mut Workspace, window: &mut Window, cx: &mut Context<'_, Workspace>) -> bool {
+    let window_id = window.window_handle().window_id();
+    let old_hover = {
+        let s = cx.default_global::<CrossWindowDragState>();
+        let res = s.active.as_mut().and_then(|active| {
+            if active.source_window_id != window_id && active.hover.as_ref().is_none_or(|h| h.target != window_id) {
+                return None;
+            }
+            active.cancelled = true;
+            let hover = active.hover.take();
+            Some((hover, active.platform_promoted))
+        });
+        if let Some((hover, promoted)) = res {
+            if !promoted {
+                s.active = None;
+            }
+            Some(hover)
+        } else {
+            None
+        }
+    };
+    let Some(old_hover) = old_hover else { return false };
+    ws.dragging = None;
+    ws.drag_tab = None;
+    ws.clear_drag_chip_and_switcher(window, cx);
+    cx.stop_active_drag(window);
+    if let Some(old) = old_hover {
+        let _ = old.target_handle.update(cx, |tws, tw, tcx| {
+            tws.clear_drag_chip_and_switcher(tw, tcx);
+            tcx.notify();
+        });
+    }
+    cx.notify();
+    true
+}
 
 /// A tab on its way from one window to another: everything about it, and its
 /// sessions, each with a view claim the new window's panes take over (or
@@ -135,14 +663,72 @@ enum Shows {
 }
 
 impl Workspace {
+    /// Update this target window's hover state (workspace chip/switcher, drop
+    /// slot, FLIP slide animations) when a tab from another window hovers at
+    /// `pos`. Returns `(tab_drop_slot, over_switcher)`.
+    pub(super) fn update_incoming_hover_state(
+        &mut self,
+        pos: Point<Pixels>,
+        dragged_size: (f32, f32),
+        prev_slot: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> (Option<usize>, bool) {
+        let over_switcher = self.update_workspace_chip_drag(pos, true, window, cx);
+        if over_switcher {
+            return (None, true);
+        }
+        let slot = self.drop_index(pos);
+        if let (Some(old), Some(new)) = (prev_slot, slot)
+            && old != new
+        {
+            let rects = self.tab_rects.borrow();
+            let axis = rects.first().map(|(_, _, a)| *a).unwrap_or(self.current_tab_axis(cx));
+            let gap = self.tab_gap(cx);
+            let extent = match axis {
+                Axis::Row => dragged_size.0,
+                Axis::Column => dragged_size.1,
+            };
+            let tab_ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+            let now = Instant::now();
+            for (id, delta) in drop_slot_slide_deltas(&tab_ids, old, new, extent + gap) {
+                let current = self.tab_slides.get(&id).map_or(0.0, |s| s.offset(now));
+                self.tab_slides.insert(id, TabSlide::new(current + delta, now));
+            }
+        }
+        (slot, false)
+    }
+
     /// The button came up outside the root view: a tab dragged out of the
-    /// window and dropped goes to the window under the pointer.
+    /// window and dropped goes to the window under the pointer (X11, macOS,
+    /// Windows, or Wayland if `start_external_drag` did not promote).
     pub(super) fn on_mouse_up_outside(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let window_id = window.window_handle().window_id();
+        if is_platform_drag_active_for(window_id, cx) {
+            return;
+        }
         let Some(id) = self.drag_tab.take() else { return };
         if !cx.has_active_drag() || Bounds::new(Point::default(), window.viewport_size()).contains(&ev.position) {
             return;
         }
+        let taken = {
+            let s = cx.default_global::<CrossWindowDragState>();
+            if s.active.as_ref().is_some_and(|d| d.source_window_id == window_id) { s.active.take() } else { None }
+        };
+        if let Some(d) = &taken
+            && (d.claimed || d.cancelled)
+        {
+            return;
+        }
+        self.dragging = None;
+        self.clear_drag_chip_and_switcher(window, cx);
         if self.move_source(id).is_none() {
+            if let Some(h) = taken.and_then(|d| d.hover) {
+                let _ = h.target_handle.update(cx, |tws, tw, tcx| {
+                    tws.clear_drag_chip_and_switcher(tw, tcx);
+                    tcx.notify();
+                });
+            }
             return;
         }
         let Some(source) = window.window_handle().downcast::<Workspace>() else { return };
@@ -150,9 +736,36 @@ impl Workspace {
         let bounds = window.bounds();
         let screen = (!wayland).then(|| point(bounds.origin.x + ev.position.x, bounds.origin.y + ev.position.y));
         let size = bounds.size;
+
+        // If live coordinate tracking already pinned a target window, check
+        // whether its workspace switcher was targeted, then execute the drop.
+        if let Some(hover) = taken.and_then(|d| d.hover) {
+            let target = hover.target_handle;
+            let local = hover.pos;
+            let switcher_drop = target
+                .update(cx, |tws, tw, tcx| {
+                    let drop_target = tws.switcher_drag_target_at(local, tcx);
+                    let cur_uid = tws.current_uid();
+                    tws.clear_drag_chip_and_switcher(tw, tcx);
+                    tcx.notify();
+                    (drop_target, cur_uid)
+                })
+                .ok();
+            cx.defer(move |cx| match switcher_drop {
+                Some((Some(WorkspaceDropTarget::Existing(uid)), cur)) if cur != Some(uid) => {
+                    let _ = source.update(cx, |src, w, cx| src.move_tab_to_workspace_uid(id, Some(uid), w, cx));
+                }
+                Some((Some(WorkspaceDropTarget::New), _)) => {
+                    let _ = source.update(cx, |src, w, cx| src.move_tab_to_workspace_uid(id, None, w, cx));
+                }
+                _ => move_to(cx, source, id, target, local),
+            });
+            return;
+        }
+
         cx.spawn(async move |_, cx| {
             if wayland {
-                cx.background_executor().timer(HOVER_SETTLE).await;
+                cx.background_executor().timer(Duration::from_millis(120)).await;
             }
             cx.update(|cx| dropped(cx, source, id, screen, size));
         })
@@ -210,10 +823,10 @@ impl Workspace {
     }
 
     /// Where among the tabs a tab dropped at `at` (in this window) goes:
-    /// `None` when it wasn't dropped on the tab strip.
-    fn drop_index(&self, at: Point<Pixels>) -> Option<usize> {
+    /// `None` when it wasn't dropped on the tab strip / sidebar.
+    pub(super) fn drop_index(&self, at: Point<Pixels>) -> Option<usize> {
         let rects = self.tab_rects.borrow();
-        let axis = rects.first()?.2;
+        let axis = rects.first().map(|(_, _, a)| *a)?;
         let spans: Vec<TabSpan> = rects
             .iter()
             .map(|(_, b, _)| match axis {
@@ -221,11 +834,15 @@ impl Workspace {
                 Axis::Column => TabSpan { start: b.top().into(), end: b.bottom().into(), across: (b.left().into(), b.right().into()) },
             })
             .collect();
+        let strip = self.tab_strip_bounds.get().map(|b| match axis {
+            Axis::Row => (b.left().into(), b.right().into(), (b.top().into(), b.bottom().into())),
+            Axis::Column => (b.top().into(), b.bottom().into(), (b.left().into(), b.right().into())),
+        });
         let (pos, across) = match axis {
             Axis::Row => (at.x, at.y),
             Axis::Column => (at.y, at.x),
         };
-        let slot = drop_slot(&spans, pos.into(), across.into())?;
+        let slot = drop_slot_in_strip(&spans, strip, pos.into(), across.into())?;
         match rects.get(slot) {
             Some((id, ..)) => self.tab_index(*id),
             None => rects.last().and_then(|(id, ..)| self.tab_index(*id)).map(|i| i + 1),
@@ -542,4 +1159,21 @@ fn tear_off(cx: &mut App, source: WindowHandle<Workspace>, id: u64, screen: Opti
         None => Bounds::centered(None, size, cx),
     };
     crate::app::open_terminal_window(cx, crate::app::Initial::Moved(Box::new(moved), bounds), Vec::new());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentinel_path_roundtrips_for_same_pid_only() {
+        let p = [sentinel_path_for(4242, 7)];
+        assert!(is_tab_drag_slice(&p));
+        assert_eq!(parse_sentinel_token_for(&p, 4242), Some(7));
+        assert_eq!(parse_sentinel_token_for(&p, 9999), None);
+
+        let normal = [PathBuf::from("/home/user/notes.txt")];
+        assert!(!is_tab_drag_slice(&normal));
+        assert_eq!(parse_sentinel_token_for(&normal, 4242), None);
+    }
 }

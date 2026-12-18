@@ -63,7 +63,7 @@ mod chrome;
 pub(crate) mod floating;
 mod gestures;
 pub(crate) mod groups;
-mod handoff;
+pub(crate) mod handoff;
 pub(crate) mod icons;
 pub(crate) mod layout;
 mod menu;
@@ -363,15 +363,36 @@ struct DividerDrag {
     split: Rect,
 }
 
-/// Dragging a tab to reorder it.
+/// Which style & exact rendered dimensions a dragged tab had when grabbed, so
+/// the floating drag card matches the tab pixel-for-pixel with zero cursor
+/// offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TabDragLook {
+    Modern { width: f32, height: f32 },
+    Compact { width: f32, height: f32 },
+    Sidebar { width: f32, height: f32 },
+    Rail { size: f32 },
+}
+
+/// Dragging a tab to reorder it or move it to another workspace / window.
 #[derive(Clone)]
-pub(super) struct DraggedTab {
+struct DraggedTab {
     id: u64,
+    index: usize,
     label: gpui::SharedString,
     /// The program's icon (glyph, color), when the tab shows one.
     icon: Option<(char, gpui::Hsla)>,
     /// The coding agent's logo instead, when it runs there.
     agent: Option<crate::agent::Identity>,
+    connecting: bool,
+    panes: usize,
+    activity: Option<crate::terminal::Activity>,
+    status: Option<crate::agent::AgentStatus>,
+    detail: tab_detail::Detail,
+    group: Option<gpui::Hsla>,
+    look: TabDragLook,
+    /// False while still connecting (cannot move to another window/workspace yet).
+    can_move_cross_window: bool,
 }
 
 pub struct Workspace {
@@ -435,14 +456,25 @@ pub struct Workspace {
     /// window: dropped there, it moves to another window, `handoff`).
     drag_tab: Option<u64>,
     /// Where the tabs were drawn this frame (`handoff`: a tab dropped in
-    /// from another window goes between them).
+    /// from another window goes between them, and FLIP slide deltas).
     tab_rects: tab_bar::TabRects,
+    /// Where the tab strip / sidebar list container was drawn this frame.
+    tab_strip_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// Active FLIP slide animations for displaced tabs (by tab id).
+    tab_slides: std::collections::HashMap<u64, gestures::TabSlide>,
     /// Tabs moved in from another window on hosts whose workspace this window
     /// is joining or making for them (by connection key, `handoff`).
     adopting: Vec<(usize, Vec<u64>)>,
     /// A dragged tab moved and the tabs haven't been laid out again: their
     /// bounds are from before the move.
     moved_unpainted: bool,
+    /// A dragged tab is hovering over the workspace chip.
+    chip_drag_hovered: bool,
+    /// Short hover timer to auto-open the workspace switcher while dragging a
+    /// tab over the workspace chip.
+    chip_drag_open: Option<Task<()>>,
+    /// Where the open workspace switcher popover was drawn this frame.
+    switcher_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// goatty's title bar and frame, when it draws them (`chrome`).
     chrome: chrome::ChromeState,
     /// goatty's title bar with the system's buttons (Windows, macOS): decided
@@ -684,8 +716,13 @@ impl Workspace {
             dragging: None,
             drag_tab: None,
             tab_rects: Rc::default(),
+            tab_strip_bounds: Rc::default(),
+            tab_slides: std::collections::HashMap::new(),
             adopting: Vec::new(),
             moved_unpainted: false,
+            chip_drag_hovered: false,
+            chip_drag_open: None,
+            switcher_bounds: Rc::default(),
             chrome: chrome::ChromeState::default(),
             caption,
             sidebar_drag: None,
@@ -2911,10 +2948,36 @@ impl Workspace {
         if from == to {
             return;
         }
+        // Snapshot current visual tab positions for smooth FLIP swap animation.
+        let before: Vec<(u64, f32, f32)> = self
+            .tab_rects
+            .borrow()
+            .iter()
+            .map(|(tid, b, axis)| match axis {
+                tab_bar::Axis::Row => (*tid, f32::from(b.left()), f32::from(b.right())),
+                tab_bar::Axis::Column => (*tid, f32::from(b.top()), f32::from(b.bottom())),
+            })
+            .collect();
         let active_id = self.tabs[self.active].id;
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = self.tab_index(active_id).unwrap_or(0);
+        if !before.is_empty() {
+            let after: Vec<u64> = self
+                .strip_items(cx)
+                .into_iter()
+                .filter_map(|item| match item {
+                    groups::StripItem::Tab(t) if before.iter().any(|(bid, _, _)| *bid == t.id) => Some(t.id),
+                    _ => None,
+                })
+                .collect();
+            let now = std::time::Instant::now();
+            let gap = self.tab_gap(cx);
+            for (tid, delta) in gestures::reorder_slide_deltas(&before, &after, id, gap) {
+                let current = self.tab_slides.get(&tid).map_or(0.0, |s| s.offset(now));
+                self.tab_slides.insert(tid, gestures::TabSlide::new(current + delta, now));
+            }
+        }
         self.activate(self.active, window, cx);
     }
 
@@ -5024,10 +5087,27 @@ impl Render for Workspace {
             }
         }
         self.tab_rects.borrow_mut().clear();
+        self.tab_strip_bounds.set(None);
+        let now = std::time::Instant::now();
+        self.tab_slides.retain(|_, s| !s.done(now));
+        let platform_drag = handoff::is_platform_drag_active_for(self.window_id, cx);
+        let incoming_hover = handoff::incoming_hover_for(self.window_id, cx);
+        let slot_animating =
+            incoming_hover.as_ref().and_then(|h| h.slot_entered).is_some_and(|t| gestures::drop_slot_progress(t, now) < 1.0);
+        if !self.tab_slides.is_empty() || slot_animating {
+            window.request_animation_frame();
+        }
         // A drag that ended anywhere (even outside the window) is over.
         if !cx.has_active_drag() {
-            self.dragging = None;
-            self.drag_tab = None;
+            if !platform_drag {
+                self.dragging = None;
+                self.drag_tab = None;
+                handoff::clear_if_inactive_for(self.window_id, cx);
+                if incoming_hover.is_none() {
+                    self.chip_drag_hovered = false;
+                    self.chip_drag_open = None;
+                }
+            }
             if self.sidebar_drag.is_some() {
                 self.save_sidebar = None;
                 cx.defer_in(window, |this, _, cx| this.save_sidebar_size(false, cx));
@@ -5045,6 +5125,9 @@ impl Render for Workspace {
                     this.save_layout(cx);
                 });
             }
+        } else if let Some(id) = handoff::dragged_tab_id_for(self.window_id, cx) {
+            self.dragging = Some(id);
+            self.drag_tab = Some(id);
         }
         self.moved_unpainted = false;
         if self.welcome.is_some() {
@@ -5100,9 +5183,38 @@ impl Render for Workspace {
                 .child(self.render_panes(None, cx))
         };
         let root = root
-            // A tab dragged out of the window and dropped: to the window
-            // under the pointer, else a new one (`handoff`).
-            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTab>, _, cx| this.drag_tab = Some(ev.drag(cx).id)))
+            // Capture-phase listeners for Wayland FileDropEvent, cross-window /
+            // workspace-switcher drops (before TerminalView sees ExternalPaths),
+            // and Escape drag cancellation.
+            .child(self.render_drag_event_hook(cx))
+            // A tab dragged within or out of this window: workspace chip hover,
+            // live cross-window hover forwarding (X11/macOS/Windows), and drop.
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTab>, window, cx| {
+                let id = ev.drag(cx).id;
+                this.drag_tab = Some(id);
+                if this.dragging != Some(id) {
+                    this.dragging = Some(id);
+                    cx.notify();
+                }
+                let pos = ev.event.position;
+                let inside = gpui::Bounds::new(gpui::Point::default(), window.viewport_size()).contains(&pos);
+                if inside {
+                    handoff::clear_source_hover(cx);
+                    this.update_workspace_chip_drag(pos, false, window, cx);
+                } else {
+                    this.clear_drag_chip_and_switcher(window, cx);
+                    if cx.compositor_name() != "Wayland" {
+                        let origin = window.bounds().origin;
+                        let screen = gpui::point(origin.x + pos.x, origin.y + pos.y);
+                        handoff::update_screen_hover(this.window_id, screen, cx);
+                    }
+                }
+            }))
+            // A tab dragged over this window from another goatty window on Wayland.
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<gpui::ExternalPaths>, window, cx| {
+                let paths = ev.drag(cx).clone();
+                handoff::on_external_drag_move(this, &paths, ev.event.position, window, cx);
+            }))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::on_mouse_up_outside))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::show_recent_notifications))
@@ -5213,6 +5325,7 @@ impl Render for Workspace {
                 });
             }))
             .children(self.render_switcher(vertical, cx))
+            .children(incoming_hover.as_ref().map(|h| self.render_incoming_drag_overlay(h, vertical, cx)))
             .children(self.render_menu())
             .child(self.toasts.clone())
             .when_some(self.palette.as_ref(), |d, (palette, _)| {
@@ -5237,6 +5350,112 @@ impl Render for Workspace {
             .when_some(self.leaving_dialog.as_ref(), |d, (view, id, _)| d.child(crate::ui::dialog::leaving(ui, *id, view.clone())))
             .into_any_element();
         chrome::window_frame(self, root, window, cx)
+    }
+}
+
+impl Workspace {
+    /// Zero-size paint hook registering capture-phase listeners for Wayland
+    /// `FileDropEvent::Exited`/`Ended`, cross-window/workspace-switcher
+    /// `MouseUpEvent` drops (before `TerminalView::on_drop_paths`), and
+    /// `Escape` drag cancellation.
+    fn render_drag_event_hook(&self, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
+        let me = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let me_drop = me.clone();
+                window.on_mouse_event(move |ev: &gpui::FileDropEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    match ev {
+                        gpui::FileDropEvent::Exited => {
+                            let _ = me_drop.update(cx, |this, cx| handoff::on_file_drop_exited(this, window, cx));
+                        }
+                        gpui::FileDropEvent::Ended => {
+                            let _ = me_drop.update(cx, |this, cx| handoff::on_file_drop_ended(this, window, cx));
+                        }
+                        _ => {}
+                    }
+                });
+                let me_up = me.clone();
+                window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = me_up.update(cx, |this, cx| handoff::on_capture_mouse_up(this, ev, window, cx));
+                });
+                let me_key = me.clone();
+                window.on_key_event(move |ev: &gpui::KeyDownEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture || ev.keystroke.key != "escape" {
+                        return;
+                    }
+                    let cancelled = me_key.update(cx, |this, cx| handoff::cancel_drag(this, window, cx)).unwrap_or(false);
+                    if cancelled {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
+    }
+
+    /// Live cross-window drop target feedback in this window while a tab from
+    /// another goatty window hovers over it:
+    /// - Subtle drop frame + hint pill over the panes when outside the tab strip
+    ///   and workspace switcher.
+    /// - The dragged tab's exact floating card following the cursor above
+    ///   everything else.
+    fn render_incoming_drag_overlay(&self, hover: &handoff::IncomingHover, vertical: bool, cx: &gpui::App) -> gpui::AnyElement {
+        let c = tab_bar::Colors::get(cx);
+        let ui_font = cx.global::<AppSettings>().ui_font.clone();
+        let pane_overlay = (hover.slot.is_none() && !hover.over_switcher).then(|| {
+            let pb = self.panes_bounds.get();
+            let has_panes = pb.size.width > px(1.) && pb.size.height > px(1.);
+            let dest = self
+                .current_name(cx)
+                .filter(|_| self.shows_workspaces(cx))
+                .map(|ws| format!("Move “{}” to {ws}", hover.dragged.label))
+                .unwrap_or_else(|| format!("Move “{}” to this window", hover.dragged.label));
+            let pill = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(8.))
+                .rounded(px(crate::ui::style::radius::pill()))
+                .bg(c.ui.menu)
+                .border_1()
+                .border_color(c.ui.accent.opacity(0.5))
+                .shadow(crate::ui::style::Elevation::Menu.shadow(c.ui))
+                .font_family(ui_font)
+                .text_size(px(crate::ui::style::text::LABEL))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(c.ui.text)
+                .child(crate::ui::icons::Icon::AppWindow.svg().size(px(14.)).text_color(c.ui.accent_text))
+                .child(dest);
+            let frame = div()
+                .absolute()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c.ui.accent.opacity(0.05))
+                .border_2()
+                .border_color(c.ui.accent.opacity(0.5))
+                .when(vertical, |d| d.rounded(px(crate::ui::style::radius::of(10.))))
+                .child(pill);
+            if has_panes {
+                frame.left(pb.origin.x).top(pb.origin.y).w(pb.size.width).h(pb.size.height)
+            } else {
+                frame.inset(px(8.)).rounded(px(crate::ui::style::radius::of(10.)))
+            }
+        });
+        let card_pos = gpui::point(hover.pos.x - hover.cursor_offset.x, hover.pos.y - hover.cursor_offset.y);
+        let floating_card =
+            gpui::deferred(div().absolute().left(card_pos.x).top(card_pos.y).child(hover.dragged.render_card(cx))).with_priority(10);
+        div().absolute().inset_0().children(pane_overlay).child(floating_card).into_any_element()
     }
 }
 

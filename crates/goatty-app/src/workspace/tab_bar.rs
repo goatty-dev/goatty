@@ -150,38 +150,287 @@ impl Colors {
     }
 }
 
-/// The tab under the pointer while dragging: its icon and title on a
-/// raised card.
-impl Render for DraggedTab {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let c = Colors::get(cx);
-        let icon = match (&self.agent, self.icon) {
-            (Some(agent), _) => agent.logo().element(14., c.ui.text),
-            (None, Some((glyph, color))) => div()
+impl DraggedTab {
+    /// Update the card's exact dimensions from the tab's painted hitbox so
+    /// GPUI's `mouse_position - cursor_offset` anchors the card pixel-exact
+    /// under the user's grab point.
+    pub(super) fn with_size(mut self, size: gpui::Size<gpui::Pixels>) -> Self {
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        if w > 1.0 && h > 1.0 {
+            self.look = match self.look {
+                super::TabDragLook::Modern { .. } => super::TabDragLook::Modern { width: w, height: h },
+                super::TabDragLook::Compact { .. } => super::TabDragLook::Compact { width: w, height: h },
+                super::TabDragLook::Sidebar { .. } => super::TabDragLook::Sidebar { width: w, height: h },
+                super::TabDragLook::Rail { .. } => super::TabDragLook::Rail { size: w.max(h) },
+            };
+        }
+        self
+    }
+
+    pub(super) fn size(&self) -> (f32, f32) {
+        match self.look {
+            super::TabDragLook::Modern { width, height }
+            | super::TabDragLook::Compact { width, height }
+            | super::TabDragLook::Sidebar { width, height } => (width, height),
+            super::TabDragLook::Rail { size } => (size, size),
+        }
+    }
+
+    fn icon_element(&self, size: f32, c: Colors, fallback: impl FnOnce() -> AnyElement) -> AnyElement {
+        if self.connecting {
+            return Icon::Loader.show(|s| s.size(px(size)).text_color(c.ui.muted));
+        }
+        if let Some(agent) = &self.agent {
+            return agent.logo().element(size, c.ui.text);
+        }
+        if let Some((glyph, color)) = self.icon {
+            return div()
+                .flex_none()
+                .w(px(size + 2.))
+                .flex()
+                .justify_center()
                 .font(crate::fonts::icons())
-                .text_size(px(14.))
+                .text_size(px(size))
+                .line_height(px(size + 2.))
                 .text_color(color)
                 .child(SharedString::from(glyph.to_string()))
-                .into_any_element(),
-            (None, None) => Icon::Terminal.svg().size(px(14.)).text_color(c.ui.muted).into_any_element(),
+                .into_any_element();
+        }
+        fallback()
+    }
+
+    fn static_marker(&self, size: f32, c: Colors) -> Option<AnyElement> {
+        if let Some(status) = &self.status {
+            let color = status_color(status.state, c);
+            let icon = status.icon().unwrap_or(Icon::Bot);
+            return Some(match status.state {
+                StatusState::Blocked => div()
+                    .flex_none()
+                    .size(px(size + 6.))
+                    .rounded(px(radius::pill()))
+                    .bg(color.opacity(0.2))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon.svg().size(px(size - 1.)).text_color(color))
+                    .into_any_element(),
+                _ => div()
+                    .flex_none()
+                    .size(px(size))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon.svg().size(px(size)).text_color(color))
+                    .into_any_element(),
+            });
+        }
+        let activity = self.activity?;
+        let (_, color) = activity_look(activity, c);
+        let mark = match activity {
+            Activity::Bell => Icon::Bell.svg().size(px(size)).text_color(color).into_any_element(),
+            _ => div().size(px(size * 0.55)).rounded(px(radius::pill())).bg(color).into_any_element(),
         };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .max_w(px(260.))
-            .h(px(32.))
-            .px(px(12.))
-            .rounded(px(radius::of(radius::CONTROL)))
-            .bg(Colors::solid(c.terminal))
-            .border_1()
-            .border_color(c.ui.accent.opacity(0.6))
-            .shadow_md()
-            .text_size(px(text::LABEL))
-            .text_color(c.ui.text)
-            .font_family(cx.global::<AppSettings>().ui_font.clone())
-            .child(icon)
-            .child(div().min_w_0().truncate().child(self.label.clone()))
+        Some(div().flex_none().size(px(size)).flex().items_center().justify_center().child(mark).into_any_element())
+    }
+
+    /// Render the dragged tab matching its exact original tab style (Sidebar,
+    /// Rail, Modern, or Compact) with soft floating elevation and zero cursor
+    /// offset. Used both inside the source window (`Render`) and as a live
+    /// cross-window cursor preview inside another goatty window.
+    pub(super) fn render_card(&self, cx: &App) -> AnyElement {
+        let c = Colors::get(cx);
+        let ui_font = cx.global::<AppSettings>().ui_font.clone();
+        let shadow = crate::ui::style::Elevation::Menu.shadow(c.ui);
+        let card_bg = Colors::solid(c.terminal);
+        let card_border = self.group.map(|g| g.opacity(0.65)).unwrap_or(c.edge);
+
+        match self.look {
+            super::TabDragLook::Sidebar { width, height } => {
+                let icon = self.icon_element(15.0, c, || Icon::Terminal.svg().size(px(15.)).text_color(c.ui.muted).into_any_element());
+                let doing = self.status.as_ref().filter(|s| matches!(s.state, StatusState::Working | StatusState::Blocked)).map(|s| {
+                    let words = s.details(60).map(|d| format!("{} · {d}", s.summary())).unwrap_or_else(|| s.summary());
+                    let color = if s.state == StatusState::Blocked { status_color(s.state, c) } else { c.ui.muted };
+                    div().min_w_0().truncate().text_color(color).child(SharedString::from(words)).into_any_element()
+                });
+                let second = doing.unwrap_or_else(|| super::sidebar::detail_line(&self.detail, c));
+                let marker = self.static_marker(13.0, c);
+                let panes = (self.panes > 1).then(|| pane_count(self.panes, c));
+                let close = div()
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::Close.svg().size(px(22. * 0.66)).text_color(c.ui.muted.opacity(0.75)));
+                let text = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .text_size(px(text::LABEL))
+                            .child(div().flex_1().min_w_0().truncate().child(self.label.clone())),
+                    )
+                    .child(div().flex().min_w_0().text_size(px(text::CAPTION)).child(second));
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(width))
+                    .h(px(height))
+                    .py(px(4.))
+                    .pl(px(9.))
+                    .pr(px(5.))
+                    .gap(px(super::sidebar::TAB_GAP))
+                    .rounded(px(radius::of(radius::CONTROL)))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
+                    .shadow(shadow)
+                    .font_family(ui_font)
+                    .text_color(c.ui.text)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(icon)
+                    .child(text)
+                    .children(marker)
+                    .children(panes)
+                    .child(close)
+                    .into_any_element()
+            }
+            super::TabDragLook::Rail { size } => {
+                let letter = self.label.chars().find(|ch| ch.is_alphanumeric()).unwrap_or('~').to_uppercase().to_string();
+                let icon = self.icon_element(17.0, c, || {
+                    div()
+                        .text_size(px(text::BODY))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(c.ui.muted)
+                        .child(SharedString::from(letter))
+                        .into_any_element()
+                });
+                let badge = self.status.as_ref().map(|s| super::sidebar::rail_badge(s.state, s.icon(), c));
+                let dot = self.activity.filter(|_| badge.is_none()).map(|a| {
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .size(px(9.))
+                        .rounded(px(radius::pill()))
+                        .border_2()
+                        .border_color(Colors::solid(c.bar))
+                        .bg(activity_look(a, c).1)
+                });
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(size))
+                    .rounded(px(radius::of(radius::CONTROL)))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
+                    .shadow(shadow)
+                    .font_family(ui_font)
+                    .child(icon)
+                    .children(dot)
+                    .children(badge)
+                    .into_any_element()
+            }
+            super::TabDragLook::Modern { width, height } => {
+                let icon = self.icon_element(14.0, c, || Icon::Terminal.svg().size(px(14.)).text_color(c.ui.muted).into_any_element());
+                let marker = self.static_marker(13.0, c);
+                let panes = (self.panes > 1).then(|| pane_count(self.panes, c));
+                let close = div()
+                    .flex_none()
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::Close.svg().size(px(18. * 0.66)).text_color(c.ui.muted.opacity(0.75)));
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(width))
+                    .h(px(height))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .gap(px(if width < NARROW_TAB { 6. } else { 8. }))
+                    .rounded(px(radius::of(radius::CONTROL)))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
+                    .shadow(shadow)
+                    .font_family(ui_font)
+                    .text_size(px(text::LABEL))
+                    .text_color(c.ui.text)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(icon)
+                    .child(div().flex_1().min_w_0().truncate().child(self.label.clone()))
+                    .children(marker)
+                    .children(panes)
+                    .child(close)
+                    .into_any_element()
+            }
+            super::TabDragLook::Compact { width, height } => {
+                let mono = cx.global::<AppSettings>().client.font.family.clone().unwrap_or_else(|| "monospace".into());
+                let icon = if self.connecting {
+                    Some(Icon::Loader.show(|s| s.size(px(12.)).text_color(c.ui.muted)))
+                } else if let Some(agent) = &self.agent {
+                    Some(agent.logo().element(12.0, c.ui.text))
+                } else {
+                    self.icon.map(|(glyph, color)| {
+                        div()
+                            .flex_none()
+                            .w(px(14.))
+                            .flex()
+                            .justify_center()
+                            .font(crate::fonts::icons())
+                            .text_size(px(12.))
+                            .line_height(px(14.))
+                            .text_color(color)
+                            .child(SharedString::from(glyph.to_string()))
+                            .into_any_element()
+                    })
+                };
+                let marker = self.static_marker(11.0, c);
+                let number = SharedString::from(format!("{}", self.index + 1));
+                let number_color = self.group.unwrap_or(c.ui.accent_text);
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(width))
+                    .h(px(height))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(radius::of(4.)))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(card_border)
+                    .shadow(shadow)
+                    .font_family(mono)
+                    .text_size(px(12.))
+                    .text_color(c.ui.text)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(div().flex_none().text_color(number_color).child(number))
+                    .children(icon)
+                    .child(div().flex_1().min_w_0().truncate().child(self.label.clone()))
+                    .children(marker)
+                    .when(self.panes > 1, |d| {
+                        d.child(div().flex_none().opacity(0.7).child(SharedString::from(format!("[{}]", self.panes))))
+                    })
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+/// The tab under the pointer while dragging: an exact floating copy of the
+/// tab in its current style, anchored pixel-exact at the cursor grab point.
+impl Render for DraggedTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.render_card(cx)
     }
 }
 
@@ -248,9 +497,22 @@ pub(super) enum Axis {
 /// drawn), for a tab dropped in from another window (`handoff`).
 pub(super) type TabRects = std::rc::Rc<std::cell::RefCell<Vec<(u64, gpui::Bounds<gpui::Pixels>, Axis)>>>;
 
-/// Put in a tab: records where it is in `rects`.
-fn record_tab(rects: TabRects, id: u64, axis: Axis) -> impl IntoElement {
-    gpui::canvas(move |bounds, _, _| rects.borrow_mut().push((id, bounds, axis)), |_, _, _, _| {}).absolute().inset_0()
+/// Put in a tab: records its un-slid layout bounds in `rects`.
+fn record_tab(rects: TabRects, id: u64, axis: Axis, slide: f32) -> impl IntoElement {
+    gpui::canvas(
+        move |mut bounds, _, _| {
+            if slide != 0.0 {
+                match axis {
+                    Axis::Row => bounds.origin.x -= px(slide),
+                    Axis::Column => bounds.origin.y -= px(slide),
+                }
+            }
+            rects.borrow_mut().push((id, bounds, axis));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// A wheel line in px when the wheel scrolls the strip (a notch is three
@@ -338,6 +600,72 @@ pub(super) fn bar_height(style: TabStyle) -> f32 {
 }
 
 impl Workspace {
+    pub(super) fn current_tab_axis(&self, cx: &App) -> Axis {
+        if cx.global::<AppSettings>().client.tabs.style == TabStyle::Vertical { Axis::Column } else { Axis::Row }
+    }
+
+    pub(super) fn tab_gap(&self, cx: &App) -> f32 {
+        let tabs = &cx.global::<AppSettings>().client.tabs;
+        match tabs.style {
+            TabStyle::Vertical if tabs.sidebar_collapsed => super::sidebar::RAIL_GAP,
+            TabStyle::Vertical => super::sidebar::ROW_GAP,
+            TabStyle::Modern => 2.0,
+            TabStyle::Compact => 0.0,
+        }
+    }
+
+    fn tab_slide_offset(&self, id: u64) -> f32 {
+        self.tab_slides.get(&id).map_or(0.0, |s| s.offset(Instant::now()))
+    }
+
+    /// Animated drop-target slot shown in a target window when a tab from
+    /// another window hovers over its tab bar or sidebar.
+    pub(super) fn render_drop_placeholder(&self, look: super::TabDragLook, progress: f32, c: Colors) -> AnyElement {
+        let p = progress.clamp(0.0, 1.0);
+        let fill = c.ui.accent.opacity(0.11 * p);
+        let border = c.ui.accent.opacity(0.45 * p);
+        match look {
+            super::TabDragLook::Sidebar { height, .. } => div()
+                .flex_none()
+                .w_full()
+                .h(px((height * p).max(2.0)))
+                .rounded(px(radius::of(radius::CONTROL)))
+                .bg(fill)
+                .border_1()
+                .border_color(border)
+                .into_any_element(),
+            super::TabDragLook::Rail { size } => div()
+                .flex_none()
+                .w(px(size))
+                .h(px((size * p).max(2.0)))
+                .rounded(px(radius::of(radius::CONTROL)))
+                .bg(fill)
+                .border_1()
+                .border_color(border)
+                .into_any_element(),
+            super::TabDragLook::Modern { width, .. } => div()
+                .flex_none()
+                .w(px((width * p).max(4.0)))
+                .h(px(MODERN_BACK_HEIGHT))
+                .mb(px(MODERN_LIFT))
+                .rounded(px(radius::of(radius::CONTROL - 2.)))
+                .bg(fill)
+                .border_1()
+                .border_color(border)
+                .into_any_element(),
+            super::TabDragLook::Compact { width, .. } => div()
+                .flex_none()
+                .w(px((width * p).max(4.0)))
+                .h(px(COMPACT_HEIGHT - 4.0))
+                .my(px(2.0))
+                .rounded(px(radius::of(4.)))
+                .bg(fill)
+                .border_1()
+                .border_color(border)
+                .into_any_element(),
+        }
+    }
+
     pub(super) fn render_tab_bar(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let strip = self.strip_items(cx);
         let c = Colors::get(cx);
@@ -363,29 +691,45 @@ impl Workspace {
         let width = modern_tab_width(room, tabs);
         let height = if modern { MODERN_HEIGHT } else { COMPACT_HEIGHT };
         let overflow = Overflow::of(&self.tab_scroll);
+        let incoming_drop = super::handoff::incoming_hover_for(self.window_id, cx).and_then(|h| {
+            let slot = h.slot?;
+            let progress = h.slot_entered.map_or(1.0, |t| super::gestures::drop_slot_progress(t, Instant::now()));
+            let look = if modern {
+                super::TabDragLook::Modern { width, height: MODERN_BACK_HEIGHT }
+            } else {
+                super::TabDragLook::Compact { width: h.dragged.size().0.clamp(80.0, 220.0), height: COMPACT_HEIGHT }
+            };
+            Some((slot, self.render_drop_placeholder(look, progress, c)))
+        });
         // A divider goes between two background tabs, never next to the
         // active one or a group's label.
         let mut after_tab = false;
-        let items: Vec<AnyElement> = strip
-            .into_iter()
-            .enumerate()
-            .map(|(at, item)| {
-                let next_active = active_at == Some(at + 1);
-                match item {
-                    StripItem::Group(g) => {
-                        after_tab = false;
-                        self.group_label(g, modern, at == 0, next_active, c, cx)
-                    }
-                    StripItem::Tab(mut t) => {
-                        t.divider = after_tab && !t.active;
-                        t.prev_active = at > 0 && active_at == Some(at - 1);
-                        t.next_active = next_active;
-                        after_tab = !t.active;
-                        if modern { self.modern_tab(t, width, c, cx) } else { self.compact_tab(t, c, cx) }
-                    }
+        let mut items: Vec<AnyElement> = Vec::with_capacity(strip.len() + usize::from(incoming_drop.is_some()));
+        let mut pending_drop = incoming_drop;
+        for (at, item) in strip.into_iter().enumerate() {
+            let next_active = active_at == Some(at + 1);
+            match item {
+                StripItem::Group(g) => {
+                    after_tab = false;
+                    items.push(self.group_label(g, modern, at == 0, next_active, c, cx));
                 }
-            })
-            .collect();
+                StripItem::Tab(mut t) => {
+                    if pending_drop.as_ref().is_some_and(|(slot, _)| *slot == t.index)
+                        && let Some((_, placeholder)) = pending_drop.take()
+                    {
+                        items.push(placeholder);
+                    }
+                    t.divider = after_tab && !t.active;
+                    t.prev_active = at > 0 && active_at == Some(at - 1);
+                    t.next_active = next_active;
+                    after_tab = !t.active;
+                    items.push(if modern { self.modern_tab(t, width, c, cx) } else { self.compact_tab(t, c, cx) });
+                }
+            }
+        }
+        if let Some((_, placeholder)) = pending_drop {
+            items.push(placeholder);
+        }
         let new_tab = div()
             .id("tab-new")
             .flex_none()
@@ -459,6 +803,7 @@ impl Workspace {
         let rest = self.tabs_rest("tab-bar-rest", !csd, cx).flex_1().h_full();
         // Some room to grab even when the tabs overflow and scroll.
         let rest = if csd { self.title_bar_area(rest.min_w(px(48.)), window, cx) } else { rest };
+        let strip_bounds = self.tab_strip_bounds.clone();
         let bar = div()
             .id("tab-bar")
             .flex_none()
@@ -468,6 +813,7 @@ impl Workspace {
             .flex()
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .on_scroll(cx.listener(Self::on_tabs_scroll))
+            .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
             .when(modern, |d| d.items_end().pl(px(6.)).when(!win_bar, |d| d.pr(px(6.))).gap(px(2.)))
             .when(!modern, |d| d.items_stretch().text_size(px(12.)))
             .map(|d| {
@@ -654,6 +1000,11 @@ impl Workspace {
                 })
             })
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedTab>, window, cx| {
+                if this.chip_drag_hovered
+                    || (this.switcher.is_some() && this.switcher_bounds.get().is_some_and(|b| b.contains(&ev.event.position)))
+                {
+                    return;
+                }
                 if !this.moved_unpainted && ev.bounds.contains(&ev.event.position) {
                     let id = ev.drag(cx).id;
                     this.dragging = Some(id);
@@ -731,7 +1082,7 @@ impl Workspace {
             progress,
             detail,
             connecting,
-            dragged: self.dragging == Some(tab.id),
+            dragged: self.dragging == Some(tab.id) || super::handoff::dragged_tab_id_for(self.window_id, cx) == Some(tab.id),
             group: None,
             group_start: false,
             group_end: false,
@@ -925,16 +1276,33 @@ impl Workspace {
 
     /// What every style's tab does: switch, close, rename, open its menu,
     /// move while dragged (along `axis`), switch with the wheel.
-    pub(super) fn tab_shell(&self, t: &TabView, axis: Axis, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn tab_shell(
+        &self,
+        t: &TabView,
+        axis: Axis,
+        look: super::TabDragLook,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let (index, id) = (t.index, t.id);
         let c = Colors::get(cx);
         let icons = cx.global::<AppSettings>().client.tabs.icons;
         let drag = DraggedTab {
             id,
+            index,
             label: t.label.clone(),
             icon: self.process_glyph(t.process.as_deref(), c, cx),
             agent: t.agent.clone().filter(|_| icons),
+            connecting: t.connecting,
+            panes: t.panes,
+            activity: t.activity,
+            status: t.status.clone(),
+            detail: t.detail.clone(),
+            group: t.group,
+            look,
+            can_move_cross_window: !t.connecting,
         };
+        let slide = if t.dragged { 0.0 } else { self.tab_slide_offset(id) };
+        let rects_for_drag = self.tab_rects.clone();
         div()
             .id(gpui::ElementId::NamedInteger("tab".into(), id))
             .group(SharedString::from(format!("tab-{id}")))
@@ -943,7 +1311,10 @@ impl Workspace {
             .items_center()
             .min_w_0()
             .cursor_pointer()
-            .when(t.dragged, |d| d.opacity(0.45))
+            .when(slide != 0.0, |d| match axis {
+                Axis::Row => d.left(px(slide)),
+                Axis::Column => d.top(px(slide)),
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -966,10 +1337,24 @@ impl Workspace {
                 }
             }))
             .on_scroll(cx.listener(Self::on_tabs_scroll))
-            // Where it's drawn, for a tab dropped in from another window.
-            .child(record_tab(self.tab_rects.clone(), id, axis))
-            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+            // Where it's drawn (un-slid), for cross-window drops and FLIP deltas.
+            .child(record_tab(self.tab_rects.clone(), id, axis, slide))
+            .on_drag(drag, move |d, cursor_offset, window, cx| {
+                let exact = rects_for_drag.borrow().iter().find(|(tid, _, _)| *tid == d.id).map(|(_, b, _)| b.size);
+                let d = match exact {
+                    Some(sz) => d.clone().with_size(sz),
+                    None => d.clone(),
+                };
+                super::handoff::begin_drag(d.clone(), cursor_offset, window, cx);
+                cx.new(|_| d)
+            })
+            .external_drag_payload(|d: &DraggedTab, window, cx| super::handoff::wayland_external_payload(d, window, cx))
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedTab>, window, cx| {
+                if this.chip_drag_hovered
+                    || (this.switcher.is_some() && this.switcher_bounds.get().is_some_and(|b| b.contains(&ev.event.position)))
+                {
+                    return;
+                }
                 // Every tab hears every move: only the one under the pointer
                 // acts, and only on bounds from after the last move.
                 if this.moved_unpainted || !ev.bounds.contains(&ev.event.position) {
@@ -1043,8 +1428,22 @@ impl Workspace {
         let marker = self.tab_marker(&t, 13.0, c);
         let waiting = !t.active && is_waiting(&t);
         let panes = (t.panes > 1).then(|| pane_count(t.panes, c));
+        let look = super::TabDragLook::Modern { width, height: if t.active { MODERN_TAB_HEIGHT } else { MODERN_BACK_HEIGHT } };
+        if t.dragged {
+            return self
+                .tab_shell(&t, Axis::Row, look, cx)
+                .flex_none()
+                .w(px(width))
+                .h(px(MODERN_BACK_HEIGHT))
+                .mb(px(MODERN_LIFT))
+                .rounded(px(radius::of(radius::CONTROL - 2.)))
+                .bg(c.ui.text.opacity(0.04))
+                .border_1()
+                .border_color(c.edge)
+                .into_any_element();
+        }
         let shell = self
-            .tab_shell(&t, Axis::Row, cx)
+            .tab_shell(&t, Axis::Row, look, cx)
             .flex_none()
             .w(px(width))
             .gap(px(if width < NARROW_TAB { 6. } else { 8. }))
@@ -1117,12 +1516,18 @@ impl Workspace {
         let number = SharedString::from(format!("{}", t.index + 1));
         let number_color = if t.active { t.group.unwrap_or(c.ui.accent_text) } else { c.ui.muted.opacity(0.75) };
         let (w, line) = outline(&t, c);
-        self.tab_shell(&t, Axis::Row, cx)
-            .flex_none()
-            .max_w(px(220.))
-            .gap(px(6.))
-            .font_family(mono)
-            .text_color(fg)
+        let look = super::TabDragLook::Compact { width: 160.0, height: COMPACT_HEIGHT };
+        let shell = self.tab_shell(&t, Axis::Row, look, cx).flex_none().max_w(px(220.)).gap(px(6.)).font_family(mono).text_color(fg);
+        if t.dragged {
+            return shell
+                .px(px(10.))
+                .rounded(px(radius::of(4.)))
+                .bg(c.ui.text.opacity(0.04))
+                .child(div().absolute().inset_0().rounded(px(radius::of(4.))).border_1().border_color(c.edge))
+                .child(div().invisible().flex().items_center().gap(px(6.)).child(number).children(icon).child(title))
+                .into_any_element();
+        }
+        shell
             .when(t.active, |d| {
                 // Like the modern tab: outlined in its group's color (or by the
                 // seam) and merging into the panes.

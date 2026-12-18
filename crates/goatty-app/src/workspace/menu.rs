@@ -176,6 +176,35 @@ impl Workspace {
             .disabled(self.cannot_move_to_new_window(index));
         new_window.shortcut = keys("move_tab_to_new_window");
         entries.push(new_window.into());
+        if self.cannot_move_tab_to_workspace(index).is_none() {
+            let cur_uid = self.current_uid();
+            let mut ws_targets: Vec<Entry> = self
+                .workspace_summaries(cx)
+                .into_iter()
+                .filter(|s| Some(s.uid) != cur_uid)
+                .map(|s| {
+                    let uid = s.uid;
+                    let me = me.clone();
+                    Item::new(s.name, move |window: &mut Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |this, cx| this.move_tab_to_workspace_uid(tab, Some(uid), window, cx));
+                    })
+                    .icon(Icon::Rows2)
+                    .into()
+                })
+                .collect();
+            if !ws_targets.is_empty() {
+                ws_targets.push(Entry::Separator);
+            }
+            let me_new = me.clone();
+            ws_targets.push(
+                Item::new("New workspace", move |window: &mut Window, cx: &mut gpui::App| {
+                    let _ = me_new.update(cx, |this, cx| this.move_tab_to_workspace_uid(tab, None, window, cx));
+                })
+                .icon(Icon::Plus)
+                .into(),
+            );
+            entries.push(Item::submenu("Move to workspace", ws_targets).icon(Icon::Rows2).into());
+        }
         entries.push(Entry::Separator);
         let mut detach_tab = Item::new("Detach tab", on(|this, i, w, cx| this.detach_tab_at(i, w, cx)))
             .icon(Icon::Unlink)
