@@ -158,6 +158,10 @@ pub struct Status {
     /// Whether the host OS is Windows.
     #[serde(default)]
     pub is_windows: bool,
+    /// The shell goatty's features need is missing or old here: what the
+    /// first-run setup asks the user to install before anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirement: Option<crate::requirement::Requirement>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,16 +470,25 @@ pub fn status(svc: &HostService) -> Result<Status> {
         s.unmanaged = Some(if !shell.managed {
             format!("Managed {managed_name} is off: sessions use your own configuration only.")
         } else if !cfg!(windows) && shell.program.as_deref().is_none_or(str::is_empty) && crate::launch::which("zsh").is_none() {
+            s.requirement = Some(crate::requirement::zsh_missing(&launch.program));
             format!("zsh isn't installed, so sessions start {} as is. {}", launch.program, crate::launch::zsh_install_hint())
         } else if crate::launch::is_managed_shell(&launch.program) {
             "goatty couldn't write its shell configuration (see goattyd's log): sessions use your own configuration only.".into()
         } else {
             format!("goatty's managed configuration is for {managed_name} only: this shell starts as is.")
         });
-    } else if cfg!(windows) && crate::launch::is_windows_powershell(&launch.program) {
-        s.settings_issues.push(
-            "Running Windows PowerShell 5.1; install PowerShell 7 (`winget install Microsoft.PowerShell`) for inline autosuggestions and faster startup.".into(),
-        );
+    } else if cfg!(windows) && crate::launch::is_powershell(&launch.program) {
+        let version = if crate::launch::is_windows_powershell(&launch.program) {
+            None
+        } else {
+            crate::requirement::powershell_version(&launch.program)
+        };
+        s.requirement = crate::requirement::powershell(&launch.program, version);
+        // A recommendation, not a blocker: it's one of the problems listed, too.
+        if let Some(r) = &s.requirement {
+            let how = r.command.as_ref().map(|c| format!(" {} with `{c}`.", r.title)).unwrap_or_default();
+            s.settings_issues.push(format!("{}{how}", r.why));
+        }
     }
     if cfg!(windows) {
         let home = Dirs::home_dir().unwrap_or_default();

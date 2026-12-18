@@ -23,6 +23,14 @@ repo=goatty-dev/goatty
 min_glibc=2.35
 
 say() { printf 'goatty: %s\n' "$*" >&2; }
+# warn: say, in yellow on a terminal (unless NO_COLOR is set).
+warn() {
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+        printf '\033[33mgoatty:\033[0m %s\n' "$*" >&2
+    else
+        say "$*"
+    fi
+}
 die() { say "$*"; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
@@ -97,6 +105,43 @@ library_hint() {
     fi
 }
 
+# The command that installs zsh here (goatty_shell::launch::zsh_install_command).
+zsh_hint() {
+    if [ "$(uname -s)" = Darwin ]; then
+        echo "brew install zsh"
+    elif [ -e /etc/NIXOS ]; then
+        echo "programs.zsh.enable = true; (in your NixOS configuration)"
+    elif has apt-get; then
+        echo "sudo apt install zsh"
+    elif has dnf; then
+        echo "sudo dnf install zsh"
+    elif has pacman; then
+        echo "sudo pacman -S zsh"
+    elif has zypper; then
+        echo "sudo zypper install zsh"
+    elif has apk; then
+        echo "sudo apk add zsh"
+    elif has xbps-install; then
+        echo "sudo xbps-install zsh"
+    elif has emerge; then
+        echo "sudo emerge app-shells/zsh"
+    fi
+}
+
+# goatty's shell runs on zsh (goatty_shell::requirement): without it, sessions
+# start the login shell as is. goatty never installs it itself.
+check_zsh() {
+    has zsh && return 0
+    warn "zsh isn't installed. Install it before you start goatty: goatty's shell runs on zsh, and its plugins, autosuggestions, syntax highlighting, fuzzy history, smart prompt, snippets and expansions all need it."
+    hint=$(zsh_hint)
+    if [ -n "$hint" ]; then
+        warn "install it with: $hint"
+    else
+        warn "install it with your package manager"
+    fi
+    say "without zsh, goatty starts your login shell as is (tabs, splits and themes still work)"
+}
+
 # Libraries goatty links, plus the ones GPUI opens at runtime.
 # (POSIX sh has no local variables: the names here must not clash with main's.)
 check_libraries() {
@@ -166,6 +211,7 @@ install_macos() {
         say "goattyd is running. To switch it to this version, run: $bin/goattyd restart (your sessions keep running)"
     fi
     say "installed $("$bin/goatty" --version 2>/dev/null || echo goatty) into $apps/goatty.app"
+    check_zsh
 }
 
 main() {
@@ -257,6 +303,7 @@ main() {
         say "goattyd is running. To switch it to this version, run: $bin/goattyd restart (your sessions keep running)"
     fi
     say "installed $("$bin/goatty" --version 2>/dev/null || echo "$name")"
+    check_zsh
 }
 
 main "$@"

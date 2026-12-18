@@ -105,6 +105,13 @@ pub fn status(svc: &crate::HostService) -> Result<()> {
     let s = setup::status(svc)?;
     cs::println!("{}", cs::heading("goatty shell"));
     goatty_config::say!("  {} {}", cs::label("program", 11), s.program);
+    // An old PowerShell is listed with the settings issues below.
+    if let Some(r) = s.requirement.as_ref().filter(|r| r.required) {
+        goatty_config::say!("  {} \u{26a0} {}: {}", cs::label("needs", 11), r.title, r.why);
+        if let Some(c) = &r.command {
+            goatty_config::say!("  {} `{c}`", cs::label("", 11));
+        }
+    }
     if let Some(why) = &s.unmanaged {
         goatty_config::say!("  {} {why}", cs::label("config", 11));
         return Ok(());

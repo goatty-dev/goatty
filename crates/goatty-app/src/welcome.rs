@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use goatty_config::prompt::Preset;
 use goatty_config::{HostSettings, PromptSettings, TabStyle, ThemeEntry, store};
+use goatty_shell::requirement::Requirement;
 use goatty_shell::setup::{self, Status, Tool, ToolLocation};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global, IntoElement,
@@ -27,6 +28,7 @@ use crate::settings::AppSettings;
 use crate::settings_window::kit::{self, choice_card as choice, row as settings_row, section as settings_section};
 use crate::settings_window::{self, HostLink, HostLinkGlobal, Page, ThemeTarget};
 use crate::shell_setup::{self, InstallTask, Progress};
+use crate::toast::{self, Toast};
 use crate::ui::brand;
 use crate::ui::controls::{
     ButtonKind, Tone, badge, banner, button, button_with, keycaps, pretty_keys, segmented, spinner, stepper, toggle,
@@ -39,7 +41,6 @@ use crate::ui::style::{Ui, radius, text};
 
 const CONTEXT: &str = "Welcome";
 pub const TITLE: &str = "Welcome to goatty";
-const POWERSHELL_7_WINGET: &str = "winget install Microsoft.PowerShell";
 
 actions!(welcome, [CloseWelcome, FocusNext, FocusPrev]);
 
@@ -185,8 +186,8 @@ pub struct Welcome {
     /// The host runs the user's shell to see what it sets up.
     import_checking: bool,
     import_error: Option<String>,
-    /// Visual feedback after copying the PowerShell 7 winget command.
-    ps7_copied: bool,
+    /// Visual feedback after copying the command that installs the shell.
+    cmd_copied: bool,
     /// Which theme slot is being edited when `theme.follow_system` is enabled.
     theme_target: ThemeTarget,
     closed: bool,
@@ -256,7 +257,7 @@ impl Welcome {
             import: None,
             import_checking: false,
             import_error: None,
-            ps7_copied: false,
+            cmd_copied: false,
             theme_target,
             closed: false,
             _subs: subs,
@@ -363,6 +364,15 @@ impl Welcome {
                 v.loading = false;
                 match result {
                     Ok((status, host)) => {
+                        let was_required = v.status.as_ref().and_then(|s| requirement(s, v.is_windows())).is_some_and(|r| r.required);
+                        if was_required && requirement(&status, status.is_windows).is_none_or(|r| !r.required) {
+                            toast::show(
+                                cx,
+                                Toast::success(format!("Found {}", status.program))
+                                    .body("New tabs start goatty's shell. Tabs open now keep the shell they started with.")
+                                    .key("welcome.requirement"),
+                            );
+                        }
                         v.chosen = status.offer().chain(status.updates()).map(|t| t.id.clone()).collect();
                         let managed = status.managed;
                         v.status = Some(status);
@@ -786,6 +796,30 @@ impl Welcome {
                     ),
             )
             .child(grid)
+            .children(self.early_requirement(ui, cx))
+    }
+
+    /// Step 1: the shell goatty's features need is missing, said as soon as
+    /// the host has answered, so it's the first thing the user fixes.
+    fn early_requirement(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
+        let r = requirement(self.status.as_ref()?, self.is_windows())?;
+        if !r.required {
+            return None;
+        }
+        let banner = banner(
+            ui,
+            Tone::Warning,
+            r.title.clone(),
+            vec!["goatty's plugins, suggestions, highlighting and prompt run on zsh. The next step shows how to install it.".into()],
+        );
+        Some(div().flex().flex_col().gap(px(10.)).child(banner).child(div().flex().child(button_with(
+            "welcome-early-requirement",
+            Some(Icon::ChevronRight),
+            "Show me how",
+            ButtonKind::Normal,
+            ui,
+            self.act_window(cx, |v, window, cx| v.go(Step::Shell, window, cx)),
+        ))))
     }
 
     // ---- Step 2: Shell --------------------------------------------------------
@@ -819,6 +853,14 @@ impl Welcome {
             };
         };
 
+        let req = requirement(status, windows);
+        if let Some(r) = req.as_ref().filter(|r| r.required) {
+            return page
+                .child(self.requirement_card(ui, r, cx))
+                .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(
+                    "You can also go on without it: tabs, splits, themes, and shortcuts work with any shell, and this step comes back in Settings → Troubleshooting.",
+                ));
+        }
         if let Some(why) = &status.unmanaged {
             return page.child(banner(
                 ui,
@@ -828,8 +870,8 @@ impl Welcome {
             ));
         }
 
-        if is_legacy_windows_powershell(status, windows) {
-            page = page.child(self.powershell_7_tip(ui, cx));
+        if let Some(r) = &req {
+            page = page.child(self.requirement_card(ui, r, cx));
         }
 
         page = page.child(self.tools_section(ui, status, windows, cx));
@@ -838,13 +880,68 @@ impl Welcome {
             page = page.child(sec);
         }
 
+        if let Some(sec) = self.wsl_note(ui, windows, cx) {
+            page = page.child(sec);
+        }
+
         page
     }
 
-    fn powershell_7_tip(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
-        let copied = self.ps7_copied;
+    /// Windows: goatty's shell also runs in WSL distributions, and there it
+    /// runs on zsh. Said only when this computer has distributions (read
+    /// from the registry, so nothing starts WSL), and never checked: that
+    /// would start each distribution.
+    fn wsl_note(&self, ui: Ui, windows: bool, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
+        if !windows || !self.link.as_ref().is_some_and(HostLink::is_local) {
+            return None;
+        }
+        let distros = crate::wsl::current(cx);
+        let first = distros.first()?;
+        let names = shell_setup::names(&distros.iter().map(|d| d.name.as_str()).collect::<Vec<_>>());
+        Some(
+            settings_section(ui, "WSL").child(
+                settings_row(ui, format!("goatty supports WSL too ({names})"))
+                    .icon(Icon::Shell)
+                    .desc(format!(
+                        "Open a distribution from the new-tab menu to get the same tabs and managed shell inside it. There it runs on zsh, so install zsh in each distribution you use (in {}: sudo apt install zsh, or your distribution's package manager).",
+                        first.name
+                    )),
+            ),
+        )
+    }
+
+    /// The shell goatty's features need, with the command that installs it
+    /// and a re-check.
+    fn requirement_card(&self, ui: Ui, r: &Requirement, cx: &Context<'_, Self>) -> impl IntoElement {
+        let mut col = div().flex().flex_col().gap(px(10.)).child(banner(
+            ui,
+            if r.required { Tone::Warning } else { Tone::Accent },
+            r.title.clone(),
+            vec![r.why.clone()],
+        ));
+        if let Some(cmd) = &r.command {
+            col = col.child(self.command_row(ui, cmd, cx));
+        }
+        col.child(div().flex().child(button_with(
+            "welcome-requirement-recheck",
+            Some(Icon::Refresh),
+            if self.loading { "Checking…" } else { "Check again" },
+            ButtonKind::Normal,
+            ui,
+            self.act(cx, |v, cx| {
+                if !v.loading {
+                    v.load(cx);
+                }
+            }),
+        )))
+    }
+
+    /// `cmd` in a field, with a button that copies it.
+    fn command_row(&self, ui: Ui, cmd: &str, cx: &Context<'_, Self>) -> impl IntoElement {
+        let copied = self.cmd_copied;
         let mono = crate_mono(cx);
-        let cmd_row = div()
+        let text = cmd.to_owned();
+        div()
             .flex()
             .items_center()
             .justify_between()
@@ -861,33 +958,28 @@ impl Welcome {
                     .font_family(mono)
                     .text_size(px(text::LABEL))
                     .text_color(ui.text)
-                    .child(POWERSHELL_7_WINGET),
+                    .child(SharedString::from(text.clone())),
             )
             .child(button_with(
-                "welcome-ps7-copy",
+                "welcome-requirement-copy",
                 Some(if copied { Icon::Check } else { Icon::Copy }),
                 if copied { "Copied" } else { "Copy" },
                 ButtonKind::Ghost,
                 ui,
-                self.act(cx, |v, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(POWERSHELL_7_WINGET.into()));
-                    v.ps7_copied = true;
+                self.act(cx, move |v, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    v.cmd_copied = true;
                     cx.notify();
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(Duration::from_millis(1500)).await;
                         let _ = this.update(cx, |v, cx| {
-                            v.ps7_copied = false;
+                            v.cmd_copied = false;
                             cx.notify();
                         });
                     })
                     .detach();
                 }),
-            ));
-        settings_section(ui, "PowerShell 7 recommended").child(
-            settings_row(ui, "Running Windows PowerShell 5.1")
-                .desc("Install PowerShell 7 for inline autosuggestions and noticeably faster startup.")
-                .below(cmd_row),
-        )
+            ))
     }
 
     fn tools_section(&self, ui: Ui, status: &Status, windows: bool, cx: &Context<'_, Self>) -> AnyElement {
@@ -1777,8 +1869,14 @@ fn tools_reassurance_footer(data_dir: &str, windows: bool) -> String {
     format!("Downloads go to {data_dir} and are verified against pinned checksums. {priv_note}")
 }
 
-fn is_legacy_windows_powershell(status: &Status, windows: bool) -> bool {
-    windows && status.managed && goatty_shell::launch::is_windows_powershell(&status.program)
+/// The shell goatty's features need on the host, when it's missing or old.
+/// An older goattyd doesn't say: then only Windows PowerShell 5.1 is noticed.
+fn requirement(status: &Status, windows: bool) -> Option<Requirement> {
+    status.requirement.clone().or_else(|| {
+        (windows && status.managed && goatty_shell::launch::is_windows_powershell(&status.program))
+            .then(|| goatty_shell::requirement::powershell(&status.program, None))
+            .flatten()
+    })
 }
 
 fn tool_feature_title(t: &Tool) -> String {
@@ -1924,13 +2022,15 @@ mod tests {
     }
 
     #[test]
-    fn legacy_powershell_detection() {
+    fn requirement_falls_back_for_older_daemons() {
         let mut status =
             Status { managed: true, program: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(), ..Status::default() };
-        assert!(is_legacy_windows_powershell(&status, true));
-        assert!(!is_legacy_windows_powershell(&status, false));
+        assert!(requirement(&status, true).is_some_and(|r| !r.required));
+        assert!(requirement(&status, false).is_none());
         status.program = r"C:\Program Files\PowerShell\7\pwsh.exe".into();
-        assert!(!is_legacy_windows_powershell(&status, true));
+        assert!(requirement(&status, true).is_none());
+        status.requirement = Some(goatty_shell::requirement::zsh_missing("/bin/bash"));
+        assert!(requirement(&status, false).is_some_and(|r| r.required), "the host's own answer wins");
     }
 
     #[test]

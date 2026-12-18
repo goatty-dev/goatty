@@ -732,17 +732,26 @@ pub fn is_managed_shell(program: &str) -> bool {
 /// "Install it with `sudo pacman -S zsh`." goatty only names the command
 /// and never runs it.
 pub fn zsh_install_hint() -> String {
-    let release = if cfg!(target_os = "linux") {
-        std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let cmd = if cfg!(target_os = "macos") { Some("brew install zsh") } else { zsh_install_command_for(&release) };
-    match cmd {
+    match zsh_install_command() {
         Some(c @ "programs.zsh.enable = true;") => format!("Enable it with `{c}` in your NixOS configuration."),
         Some(c) => format!("Install it with `{c}`."),
         None => "Install it with your package manager.".into(),
     }
+}
+
+/// The command that installs zsh on this host (on NixOS, the configuration
+/// line), for the `os-release` of this system. `None`: goatty doesn't know
+/// its package manager.
+pub fn zsh_install_command() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        return Some("brew install zsh");
+    }
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let release =
+        std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
+    zsh_install_command_for(&release)
 }
 
 /// The command that installs zsh, for the contents of an `os-release` file: `ID`

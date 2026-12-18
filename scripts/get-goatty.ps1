@@ -29,6 +29,42 @@ param(
     [switch]$Force
 )
 
+# goatty's shell is made and tested for PowerShell 7.6 or newer
+# (goatty_shell::requirement): say so when this computer has only Windows
+# PowerShell 5.1 or an older 7. And goatty runs in WSL distributions too, where
+# its shell needs zsh: say that when there are distributions, read from the
+# registry so nothing starts WSL (checking for zsh in them would).
+function Show-GoattyShellAdvice {
+    $want = [version]'7.6'
+    $pwsh = (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if (-not $pwsh) {
+        foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+            if ($root -and (Test-Path (Join-Path $root 'PowerShell\7\pwsh.exe'))) { $pwsh = Join-Path $root 'PowerShell\7\pwsh.exe'; break }
+        }
+    }
+    $have = $null
+    if ($pwsh) {
+        $text = (& $pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>$null | Out-String).Trim()
+        # "7.4.6" or "7.6.0-preview.4": [version] takes only the numbers.
+        if ($text -match '^(\d+)\.(\d+)') { $have = [version]"$($Matches[1]).$($Matches[2])" }
+    }
+    if (-not $pwsh) {
+        Write-Host 'goatty: Only Windows PowerShell 5.1 is installed. goatty''s shell is made and tested for PowerShell 7.6 or newer: install it first for inline autosuggestions and a much faster startup:' -ForegroundColor Yellow
+        Write-Host '    winget install --id Microsoft.PowerShell --source winget'
+    } elseif ($have -and $have -lt $want) {
+        Write-Host "goatty: PowerShell $have is installed. goatty's shell is made and tested for PowerShell $want or newer; update it with:" -ForegroundColor Yellow
+        Write-Host '    winget upgrade --id Microsoft.PowerShell --source winget'
+    }
+
+    $lxss = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+    $distros = @(Get-ChildItem $lxss -ErrorAction SilentlyContinue |
+        ForEach-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DistributionName } |
+        Where-Object { $_ -and $_ -notmatch '^docker-desktop' })
+    if ($distros.Count -gt 0) {
+        Write-Host "goatty: goatty supports WSL too ($($distros -join ', ')): open a distribution from goatty's new-tab menu. goatty's shell runs on zsh there, so install zsh in each distribution you use (e.g. sudo apt install zsh)."
+    }
+}
+
 function Install-Goatty {
     param([string]$Version, [bool]$Force)
     $ErrorActionPreference = 'Stop'
@@ -117,6 +153,7 @@ function Install-Goatty {
     $installed = (& (Join-Path $dir 'goatty.exe') --version 2>$null | Out-String).Trim()
     if (-not $installed) { $installed = $msiName }
     Write-Host "goatty: installed $installed. Start it from the Start Menu or run: goatty"
+    try { Show-GoattyShellAdvice } catch { }
 }
 
 Install-Goatty -Version $Version -Force $Force.IsPresent
