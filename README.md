@@ -82,7 +82,7 @@ curl -fsSL https://goatty.leon-goett.workers.dev/install.sh | sh
 irm https://goatty.leon-goett.workers.dev/install.ps1 | iex
 ```
 
-The installers download the latest [release](https://github.com/goatty-dev/goatty/releases), check it against the release's `SHA256SUMS` and install it for your user only. goatty then updates itself: it installs new releases in the background and you restart it when it suits you (on Windows it asks first, since the installer ends the sessions). `goatty update` does it right away, and **About** in the settings turns it off. Linux needs x86_64 with glibc 2.35 or newer, macOS needs version 11 or newer. Then start **goatty** from your application menu, or run `goatty`.
+The installers download the latest [release](https://github.com/goatty-dev/goatty/releases), check it against the release's `SHA256SUMS` and install it for your user only. goatty then updates itself: it installs new releases in the background and you restart it when it suits you (on Windows it asks first, since the installer ends the sessions). `goatty update` does it right away, and **About** in the settings turns it off. Linux needs x86_64 or aarch64 (64-bit ARM) with glibc 2.35 or newer, macOS needs version 11 or newer. Then start **goatty** from your application menu, or run `goatty`.
 
 <details>
 <summary><b>Arch Linux</b></summary>
@@ -97,7 +97,7 @@ paru -S goatty-bin     # or: yay -S goatty-bin
 
 For release candidates too (the **Pre-releases** channel in **About**), install `goatty-prerelease-bin` instead; it replaces `goatty-bin`.
 
-Or download the package from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) and install it with `sudo pacman -U goatty-<version>-1-x86_64.pkg.tar.zst`.
+Or download the package from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) and install it with `sudo pacman -U goatty-<version>-1-x86_64.pkg.tar.zst` (x86_64 only; on aarch64 use the installer above).
 
 </details>
 
@@ -106,7 +106,7 @@ Or download the package from the [latest release](https://github.com/goatty-dev/
 
 <br>
 
-Download `goatty_<version>-1_amd64.deb` from the [latest release](https://github.com/goatty-dev/goatty/releases/latest), then:
+Download `goatty_<version>-1_amd64.deb` (`_arm64.deb` on aarch64) from the [latest release](https://github.com/goatty-dev/goatty/releases/latest), then:
 
 ```sh
 sudo apt install ./goatty_<version>-1_amd64.deb
@@ -119,7 +119,7 @@ sudo apt install ./goatty_<version>-1_amd64.deb
 
 <br>
 
-Download `goatty-<version>-1.x86_64.rpm` from the [latest release](https://github.com/goatty-dev/goatty/releases/latest), then:
+Download `goatty-<version>-1.x86_64.rpm` (`.aarch64.rpm` on aarch64) from the [latest release](https://github.com/goatty-dev/goatty/releases/latest), then:
 
 ```sh
 sudo dnf install ./goatty-<version>-1.x86_64.rpm
@@ -132,7 +132,7 @@ sudo dnf install ./goatty-<version>-1.x86_64.rpm
 
 <br>
 
-Download and extract `goatty-<version>-x86_64-linux.tar.gz` from the [latest release](https://github.com/goatty-dev/goatty/releases/latest), then run `./install.sh` in its directory. It installs `goatty` and `goattyd` into `~/.local/bin`, the daemons goatty uploads to remote hosts into `~/.local/lib/goatty/remote`, and a launcher with an icon into your XDG data directory. Add `~/.local/bin` to your `PATH` to start goatty from a terminal.
+Download and extract `goatty-<version>-x86_64-linux.tar.gz` (`-aarch64-linux.tar.gz` on aarch64) from the [latest release](https://github.com/goatty-dev/goatty/releases/latest), then run `./install.sh` in its directory. It installs `goatty` and `goattyd` into `~/.local/bin`, the daemons goatty uploads to remote hosts into `~/.local/lib/goatty/remote`, and a launcher with an icon into your XDG data directory. Add `~/.local/bin` to your `PATH` to start goatty from a terminal.
 
 The distribution packages above install into `/usr` instead, with a launcher, an icon and shell completions.
 

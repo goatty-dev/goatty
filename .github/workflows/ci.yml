@@ -239,9 +239,15 @@ jobs:
   # The one-line installers (scripts/get-goatty.sh, get-goatty.ps1) that the
   # website links: each installs the latest published release and a pinned one.
   installer-linux:
-    name: installer (linux)
-    runs-on: ubuntu-latest
+    name: installer (linux ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v7
       - run: shellcheck -s sh scripts/get-goatty.sh scripts/gui-smoke.sh
@@ -249,12 +255,21 @@ jobs:
       - name: Install into a sandboxed HOME
         run: |
           export HOME="$RUNNER_TEMP/home" && unset XDG_DATA_HOME && mkdir -p "$HOME"
-          sh scripts/get-goatty.sh --version 0.4.0
-          test "$("$HOME/.local/bin/goattyd" --version)" = "goattyd 0.4.0"
-          sh scripts/get-goatty.sh
-          "$HOME/.local/bin/goattyd" --version
-          "$HOME/.local/lib/goatty/remote/goattyd-x86_64-linux" --version
-          test -f "$HOME/.local/share/applications/dev.goatty.goatty.desktop"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            sh scripts/get-goatty.sh --version 0.4.0
+            test "$("$HOME/.local/bin/goattyd" --version)" = "goattyd 0.4.0"
+          fi
+          # Releases before the first aarch64 Linux one have no archive for
+          # it: then the script must say so.
+          if out=$(sh scripts/get-goatty.sh 2>&1); then
+            echo "$out"
+            "$HOME/.local/bin/goattyd" --version
+            "$HOME/.local/lib/goatty/remote/goattyd-$(uname -m)-linux" --version
+            test -f "$HOME/.local/share/applications/dev.goatty.goatty.desktop"
+          else
+            echo "$out"
+            [ "${{ matrix.arch }}" = aarch64 ] && echo "$out" | grep -q "has no goatty for aarch64-linux yet"
+          fi
           if sh scripts/get-goatty.sh --version 0.0.0; then exit 1; fi
 
   installer-macos:
