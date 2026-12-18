@@ -1,6 +1,6 @@
 ---
 title: Remote hosts
-description: Open Linux, macOS, and Windows machines over SSH or Tailscale, keep sessions alive, and share one shell setup everywhere.
+description: Open Linux, macOS, and Windows machines over SSH or Tailscale, and WSL distributions on Windows — with sessions that stay alive and one shell setup everywhere.
 ---
 
 import { Aside, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
@@ -11,10 +11,10 @@ A **host** is any Linux, macOS, or Windows computer running `goattyd`. Open remo
 
 Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> on macOS) to pick a host or type `user@host` — or run `goatty --ssh myserver`. If a host has only one workspace and nothing to pick between, goatty connects straight in.
 
-goatty uses your normal `ssh`, so `~/.ssh/config`, keys, `ssh-agent`, `ProxyJump`, and Tailscale SSH all work. Passphrase and host-key prompts appear in a clean dialog.
+goatty uses your normal `ssh`, so `~/.ssh/config`, keys, `ssh-agent`, `ProxyJump`, and Tailscale SSH all work. Password, passphrase, and host-key prompts appear as a dialog in the goatty window you connected from.
 
 - **First connection (Linux, macOS & Windows):** if `goattyd` isn't installed on the host yet, goatty offers to copy its bundled daemon into `~/.local/share/goatty/bin` (`%LOCALAPPDATA%\goatty\bin` on Windows) — no `sudo`, nothing else touched. To reach another Mac over SSH, turn on *System Settings → General → Sharing → Remote Login* on that Mac.
-- **Automatic updates:** on Linux and macOS hosts, goatty updates and restarts an older `goattyd` automatically without interrupting your running shells.
+- **Automatic updates:** on Linux and macOS hosts, goatty updates and restarts an older `goattyd` automatically without interrupting your running shells — over SSH, WSL, and Tailscale alike.
 
 Manage saved hosts under [Settings → Hosts](goatty://settings/hosts):
 
@@ -33,11 +33,16 @@ goatty --via 'docker exec -i devbox goattyd proxy'
 
 ## WSL distributions (Windows)
 
-On Windows, every WSL distribution is a host of its own. Pick one from the new-tab menu beside **+** or from the command palette — or run `goatty --wsl Ubuntu`.
+On Windows, every WSL distribution is a host of its own. Pick one from the new-tab menu beside **+**, from the command palette, or from [Settings → Hosts](goatty://settings/hosts) — or run `goatty --wsl Ubuntu`.
 
-The first time, goatty asks before installing `goattyd` inside the distribution. After that, WSL tabs work like any other host: they get goatty's [managed shell](/docs/using/managed-zsh) and keep running when you close the window (goatty keeps the distribution awake while it has sessions). Prefer not to install anything? **Plain WSL** opens the distribution without it, just like Plain SSH.
+The first time, goatty asks before installing `goattyd` inside the distribution. After that, WSL tabs work like any other host:
 
-The same menu also opens **Command Prompt** and **Windows PowerShell** tabs, the way Windows Terminal does.
+- **Fast:** WSL 2 tabs connect directly to the distribution (no `wsl.exe` in between), so they open almost instantly and typing feels as quick as a local shell.
+- **Persistent:** tabs get goatty's [managed shell](/docs/using/managed-zsh) and keep running when you close the window.
+- **Configurable from anywhere:** [Settings → Hosts](goatty://settings/hosts) lists your distributions with **Configure**, **Open**, and a tab color. Once a distribution [syncs](/docs/customize/sync), it appears as *Ubuntu (WSL)* in the **Applies to** picker like any other host.
+- **Lets WSL rest:** when a distribution has no tabs left, goatty lets it stop after 5 minutes, like any idle distribution — the next tab starts it again. Change or turn this off under [Idle distributions](goatty://settings/hosts?setting=wsl.release_when_idle).
+
+Prefer not to install anything? **Plain WSL** opens the distribution without it, just like Plain SSH. The same menu also opens **Command Prompt** and **Windows PowerShell** tabs, the way Windows Terminal does.
 
 ## Connect over Tailscale
 
@@ -57,17 +62,19 @@ Pairing takes two steps, and [Settings → Network](goatty://settings/network) w
 
   <TabItem label="Headless server / VPS" icon="seti:shell">
     <Steps>
-    1. On the server, run `goattyd net pair` to print a one-time pairing code.
-    2. On your computer, paste it under [Settings → Network → Add a computer](goatty://settings/network) or run `goatty net pair <code>`.
+    1. On the server, run `goattyd net pair`. It prints a one-time pairing code and copies it to your clipboard (press <kbd>C</kbd> then <kbd>Enter</kbd> to copy it again).
+    2. On your computer, paste it under [Settings → Network → Add a computer](goatty://settings/network), or run `goatty net pair` and paste it when asked.
     </Steps>
   </TabItem>
 
   <TabItem label="Already reachable over SSH" icon="rocket">
-    No code needed: goatty sets up Tailscale Serve and pairs over your SSH connection. While a window shows that host, click **Open HOST without SSH → Pair** on [Settings → Network](goatty://settings/network) — or run:
+    No code needed: goatty sets up Tailscale Serve and pairs over your SSH connection. Click **Add a computer → Reach it with SSH instead?** on [Settings → Network](goatty://settings/network) (or **Open HOST without SSH → Pair** while a tab shows that host), or run:
 
     ```bash
     goatty net pair --ssh myserver
     ```
+
+    Tabs you already have open on that host switch over to Tailscale in place — the shells keep running.
   </TabItem>
 </Tabs>
 
@@ -75,8 +82,8 @@ Once paired, connect from the host switcher or `goatty --tailnet myserver`.
 
 **Your computers** on [Settings → Network](goatty://settings/network) lists every computer you're connected with in one place. Pairing works one way — the computer where you paste the code can open the other — so each entry says which way it works (*You can open it from here*, *It can open this computer*, or *Paired both ways*), and one **Unpair** click removes both directions. Sharing, the port, and discovery live under **Advanced** (`goatty net list` / `goattyd net status` on the command line).
 
-<Aside type="note" title="If Tailscale asks for operator permission">
-  Sharing a machine adds one `tailscale serve` route. If Tailscale doesn't allow your user to manage routes yet, goatty shows the exact command to run once (on Linux: `sudo tailscale set --operator=$USER`) without running it itself.
+<Aside type="note" title="One sudo command, once">
+  Sharing a computer adds one `tailscale serve` route, which Tailscale only lets root add. goatty shows the exact `sudo tailscale serve …` command to run once — it never runs `sudo` itself.
 </Aside>
 
 ## Working remotely
@@ -84,5 +91,5 @@ Once paired, connect from the host switcher or `goatty --tailnet myserver`.
 - **Auto-reconnect:** if your network drops, goatty reconnects automatically (*reconnecting…* in the title) while remote shells keep running.
 - **Local echo on laggy links:** [Show typing before the host echoes it](goatty://settings/hosts?setting=ssh.local_echo) is *auto* by default and kicks in on high-latency links.
 - **Context-aware settings:** shell pages (Prompt, Aliases, Expansions, Plugins…) follow the active tab's host. Window settings (theme, fonts, shortcuts) stay local.
-- **Clipboard, images & files:** `copy` writes to your local clipboard, `icat` renders remote images, and <kbd>Ctrl</kbd>+click (<kbd>Cmd</kbd>+click on macOS) opens remote files locally or in your editor ([Remote files](goatty://settings/terminal?setting=links.remote_files)).
+- **Clipboard, images & files:** `copy` writes to your local clipboard, `icat` renders remote images, and <kbd>Ctrl</kbd>+click (<kbd>Cmd</kbd>+click on macOS) opens remote files locally or in your editor ([Remote files](goatty://settings/mouse?setting=links.remote_files)).
 - **Shared shell config:** keep the same prompt, aliases, snippets, expansions, and plugins across hosts with [Sync across hosts](/docs/customize/sync).

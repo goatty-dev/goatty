@@ -1,11 +1,22 @@
 ---
-title: Snippets & expansions
-description: Search commands in plain English, fill in blanks one at a time, and expand short triggers as you type — nothing runs until you press Enter.
+title: Snippets & commands
+description: Save commands as aliases, expansions, snippets with blanks to fill in, or custom commands on a shortcut — nothing runs until you say so.
 ---
 
 import { Aside, Steps } from "@astrojs/starlight/components";
 
-Snippets and expansions help you write commands without memorizing every flag. **Nothing runs until you press Enter yourself.**
+goatty gives you four ways to save a command, so you never have to memorize every flag. Snippets and expansions only put text on your prompt: **nothing runs until you press Enter yourself.**
+
+## Which one to use
+
+| | You type | What happens | Best for |
+| --- | --- | --- | --- |
+| [**Alias**](goatty://settings/aliases) | `gs` | Runs `git status` — you never see the long command | Short names for commands you know by heart |
+| [**Expansion**](#expansions) | `gs` <kbd>Space</kbd> | Turns into `git status` on your prompt, ready to edit | Shortcuts you still want to see and tweak |
+| [**Snippet**](#snippets) | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, *"find big files"* | Asks for each blank, then puts the command on your prompt | Commands you don't remember exactly |
+| [**Custom command**](#custom-commands) | A shortcut, or the palette | Opens a program in a split, floating pane, or tab — or sends keys | Tools like `lazygit`, one keystroke away |
+
+Each one has its own page in the **Commands** group of Settings, and an alias turns into an expansion (or back) with one click.
 
 ## Snippets
 
@@ -24,7 +35,7 @@ A snippet is a reusable command with named blanks. Search by what you want to do
 
 4. Inspect the command, then run it.
 
-   The final <kbd>Enter</kbd> puts the command on your prompt (still checked by [paste protection](goatty://settings/terminal?setting=paste.confirm)).
+   The final <kbd>Enter</kbd> puts the command on your prompt (still checked by [paste protection](goatty://settings/mouse?setting=paste.confirm)).
 </Steps>
 
 Destructive snippets show a red trash icon and warning. Snippets for missing tools appear dimmed at the bottom (e.g. *"Needs docker"*).
@@ -32,8 +43,8 @@ Destructive snippets show a red trash icon and warning. Snippets for missing too
 ### Creating your own snippets
 
 - **From your last command:** run **Snippets: Save the last command as a snippet…** from the command palette, then replace variable parts with `{name}` to make them fillable blanks.
-- **In Settings:** manage, edit, or customize copies of built-in snippets on [Settings → Snippets](goatty://settings/snippets?setting=snippets).
-- **From the CLI:** `goattyd snippet list | show | add | rm | export | import`.
+- **In Settings:** manage, edit, switch off, or customize copies of built-in snippets on [Settings → Snippets](goatty://settings/snippets?setting=snippets).
+- **From the CLI:** `goattyd snippet list | show | add | enable | disable | rm | export | import`.
 
 ## Expansions
 
@@ -69,6 +80,21 @@ goattyd expansion disable top --plugin basics
 <Aside type="tip">
   Both snippets and expansions are part of your shell config and travel automatically when you [sync across hosts](/docs/customize/sync).
 </Aside>
+
+## Custom commands
+
+A custom command puts a tool one keystroke away. Add one on [Settings → Custom commands](goatty://settings/commands?setting=commands.custom): give it a name, record a shortcut, and choose what it does:
+
+- **Run a program** in a split, a [floating pane](/docs/using/tabs-workspaces#floating-panes), a new tab, or the current pane. It starts in the focused pane's folder on the same host, and its split or floating pane closes when the program exits.
+- **Send keys** to the program in the focused pane — for example <kbd>Esc</kbd> `:wq` <kbd>Enter</kbd>, only when Vim is running.
+
+Custom commands also appear in the command palette, and [plugin](/docs/customize/plugins) commands can be placed the same way under **Plugin commands** on that page.
+
+```bash
+goatty command add "Lazygit" --run lazygit --open-in floating --key ctrl-alt-g
+goatty command add "Quit Vim" --keys escape :wq enter --when-program vim --when-program nvim
+goatty command list
+```
 
 ## Built-in pack & plugins
 

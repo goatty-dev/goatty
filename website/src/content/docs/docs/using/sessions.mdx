@@ -24,7 +24,7 @@ Your shells don't live inside the window — they live in **goattyd**, a lightwe
 | Close a pane or tab (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> / <kbd>Cmd</kbd>+<kbd>W</kbd>) | **Ended.** Asks first if a program is running, with a **Detach** (<kbd>D</kbd>) option. |
 | Detach a pane, tab, or host | **Detached** on purpose and saved in its workspace. |
 
-Reopen goatty and your windows, tabs, splits, and running programs come right back (controlled by [When goatty starts](goatty://settings/workspace?setting=workspace.on_launch)). Toggle the close prompt under [Ask before closing a running program](goatty://settings/workspace?setting=panes.confirm_close).
+Reopen goatty and your windows, tabs, splits, and running programs come right back (controlled by [When goatty starts](goatty://settings/tabs?setting=workspace.on_launch)). Choose whether closing a running program asks, detaches, or just closes under [Closing a running program](goatty://settings/tabs?setting=panes.close_running).
 
 ## Detach and reattach
 
@@ -56,11 +56,11 @@ When `goattyd` starts fresh without live sessions to take over, it restores your
 
 ### What starts again — and what doesn't
 
-goatty **never** blindly re-runs arbitrary commands. Configure each category under [Settings → Shell → After a restart](goatty://settings/shell?setting=restore.sessions):
+goatty **never** blindly re-runs arbitrary commands. Configure each category under [Settings → Tabs & panes → After a reboot](goatty://settings/tabs?setting=restore.sessions):
 
-- **Tabs & folders** ([Reopen tabs](goatty://settings/shell?setting=restore.sessions), on by default): every tab and split reopens in its folder.
-- **Coding agents** ([Resume coding agents](goatty://settings/shell?setting=restore.agents), on by default): Claude Code, Codex, OpenCode, Copilot CLI, and Antigravity resume their conversation (never resuming the same conversation in two tabs). For exact tracking across every OS, install [agent session hooks](/docs/using/coding-agents#agent-session-hooks).
-- **Safe interactive tools** ([Programs to start again](goatty://settings/shell?setting=restore.programs)): defaults to `btop`, `gitui`, `htop`, `k9s`, `lazydocker`, `lazygit`, `tig`, `yazi`. Add or remove names any time.
+- **Tabs & folders** ([Reopen tabs](goatty://settings/tabs?setting=restore.sessions), on by default): every tab and split reopens in its folder.
+- **Coding agents** ([Resume coding agents](goatty://settings/tabs?setting=restore.agents), on by default): Claude Code, Codex, OpenCode, Copilot CLI, and Antigravity resume their conversation (never resuming the same conversation in two tabs). For exact tracking across every OS, install [agent session hooks](/docs/using/coding-agents#agent-session-hooks).
+- **Safe interactive tools** ([Programs to start again](goatty://settings/tabs?setting=restore.programs)): defaults to `btop`, `gitui`, `htop`, `k9s`, `lazydocker`, `lazygit`, `tig`, `yazi`. Add or remove names any time.
 - **Everything else stays stopped:** builds, deploys, migrations, and training runs never auto-restart — you just get your shell back in that folder.
 
 ## Keep `goattyd` running across logouts

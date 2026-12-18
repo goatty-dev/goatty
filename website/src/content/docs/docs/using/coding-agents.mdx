@@ -1,6 +1,6 @@
 ---
 title: Coding agents
-description: Live tab status, attention badges, notifications, reboot recovery, and opt-in session hooks for coding agents.
+description: Live tab status, attention badges, notifications, reboot recovery, opt-in session hooks, and an agent skill that lets coding agents run things in goatty.
 ---
 
 import { Aside, Badge, Card, CardGrid, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
@@ -31,7 +31,7 @@ Agents without live status still get their logo from the process name, and goatt
     Shows the agent's logo plus a spinner while working, a warning badge when blocked (permission, question, or login), and a check or cross when done or failed until you view the tab.
   </Card>
   <Card title="Background alerts" icon="warning">
-    Tabs waiting for you tint in the warning color. In [vertical tabs](goatty://settings/workspace?setting=tabs.style), a second line explains what it needs — e.g. *"Waiting for permission · Bash: cargo test"*.
+    Tabs waiting for you tint in the warning color. In [vertical tabs](goatty://settings/appearance?setting=tabs.style), a second line explains what it needs — e.g. *"Waiting for permission · Bash: cargo test"*.
   </Card>
   <Card title="Progress bar" icon="bars">
     A thin progress line along the bottom of the tab tracks the agent's reported progress.
@@ -43,18 +43,18 @@ Agents without live status still get their logo from the process name, and goatt
 
 ## Notifications
 
-Configure **in-app** (toast) and **desktop** alerts independently under [Settings → Workspace → Notifications](goatty://settings/workspace?setting=notifications.in_app):
+Configure **in-app** (toast) and **desktop** alerts independently under [Settings → Notifications](goatty://settings/notifications?setting=notifications.in_app):
 
 - **Never** — off.
 - **When not looking** — the pane isn't visible (*default in-app*).
 - **When unfocused** — only when goatty isn't focused (*default on desktop*).
 - **Always** — every time.
 
-Pick which events notify: [agent waiting](goatty://settings/workspace?setting=notifications.agent_waiting), [agent finishes](goatty://settings/workspace?setting=notifications.agent_done), and [other programs](goatty://settings/workspace?setting=notifications.programs). Clicking a desktop notification jumps straight to that window, tab, and pane.
+Pick which events notify: [agent waiting](goatty://settings/notifications?setting=notifications.agent_waiting), [agent finishes](goatty://settings/notifications?setting=notifications.agent_done), and [other programs](goatty://settings/notifications?setting=notifications.programs). Clicking a desktop notification jumps straight to that window, tab, and pane.
 
 ## Resuming conversations after a reboot
 
-Closing a window or losing SSH never stops a running agent. After a **reboot** or `goattyd stop`, goatty reopens each tab in its folder and resumes the agent automatically ([Resume coding agents](goatty://settings/shell?setting=restore.agents), on by default).
+Closing a window or losing SSH never stops a running agent. After a **reboot** or `goattyd stop`, goatty reopens each tab in its folder and resumes the agent automatically ([Resume coding agents](goatty://settings/tabs?setting=restore.agents), on by default).
 
 How goatty picks the conversation:
 
@@ -78,7 +78,7 @@ How goatty picks the conversation:
 <Tabs syncKey="ui-or-cli">
   <TabItem label="Settings (GUI)" icon="setting">
     <Steps>
-    1. Open [Settings → Shell → After a restart](goatty://settings/shell?setting=restore.agents).
+    1. Open [Settings → Tabs & panes → After a reboot](goatty://settings/tabs?setting=restore.agents).
     2. Each agent detected on this host has a row naming the exact file it will edit.
     3. Click **Install hook** (or **Update hook** if `goattyd` moved). Click **Remove** any time.
     </Steps>
@@ -99,5 +99,34 @@ How goatty picks the conversation:
 <Aside type="tip" title="Safe and reversible">
   Hooks only run inside goatty sessions (`GOATTY_AGENT_REPORT`), back up the original file before editing, preserve your existing settings, and remove cleanly.
 </Aside>
+
+## Let agents drive goatty
+
+goatty ships an **agent skill** that teaches your coding agent how to work with goatty safely — through goatty's own commands, never by hand-editing config files.
+
+<Tabs syncKey="ui-or-cli">
+  <TabItem label="Settings (GUI)" icon="setting">
+    On [Settings → Plugins](goatty://settings/plugins), open **Let your coding agent write your tools** and click **Install** next to each agent on that host.
+  </TabItem>
+
+  <TabItem label="Command line" icon="seti:shell">
+    ```bash
+    goattyd agent-skill status          # which agents have it
+    goattyd agent-skill install         # detects your agents and asks where
+    goattyd agent-skill remove
+    ```
+  </TabItem>
+</Tabs>
+
+It works with Claude Code, Codex, Copilot CLI, Antigravity, OpenCode, Cursor, Gemini CLI, Pi, and the shared `~/.agents/skills` folder. With it, you can ask your agent to:
+
+- **Run dev servers where you can see them.** Instead of a hidden background process, the agent opens a tab, split, or floating pane you can watch and stop with <kbd>Ctrl</kbd>+<kbd>C</kbd>:
+
+  ```bash
+  goatty run --float --keep-open --title "Dev server" -- npm run dev
+  ```
+
+- **Save helpers for you:** aliases, expansions, snippets, custom commands, shortcuts — on this host or all your [synced hosts](/docs/customize/sync).
+- **Write [personal plugins](/docs/customize/plugins#personal-plugins)** with scripts. Anything that runs code still opens a review in goatty for you to approve; the agent never installs it on its own.
 
 For protocol details (`OSC 7501`), see the [coding agents technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/coding-agents.md).

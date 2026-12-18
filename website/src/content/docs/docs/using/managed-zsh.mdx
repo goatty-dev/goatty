@@ -16,7 +16,7 @@ Every goatty pane starts a preconfigured shell: **zsh** on Linux and macOS, and 
 | **fzf** | Fuzzy search for history (<kbd>Ctrl</kbd>+<kbd>R</kbd>), files (<kbd>Ctrl</kbd>+<kbd>T</kbd>), and folders (<kbd>Alt</kbd>+<kbd>C</kbd>) — works inline in PowerShell too. |
 | **fzf-tab** | Searchable Tab completion with live file, folder, and git previews. |
 | **Starship** | Fast prompt showing directory, git branch, language version, and command duration. |
-| **Snippets & expansions** | Guided command templates and inline phrase expansions. See [Snippets & expansions](/docs/using/snippets). |
+| **Snippets & expansions** | Guided command templates and inline phrase expansions. See [Snippets & commands](/docs/using/snippets). |
 | **`copy` & `icat`** | Copy to your local clipboard from any host, and display inline images in the terminal. |
 
 Each shell tool is a built-in [plugin](/docs/customize/plugins) you can tweak or turn off under [Settings → Plugins](goatty://settings/plugins). Missing tools download into goatty's own folder without `sudo`.
@@ -35,9 +35,9 @@ Shell integration (`OSC 133` / `OSC 7`) tells goatty where each prompt starts an
 
 goatty brings your existing tools along without modifying your config files:
 
-- **PATH & environment variables are imported.** Folders added to `~/.zshrc`, `~/.bashrc`, or your PowerShell `$PROFILE` by installers (`rustup`, `nvm`, `bun`, `pnpm`, Homebrew, conda) are harvested, cached, and applied so tools work in your first tab. On macOS, apps launched from Finder or the Dock also get `/etc/paths`, `/etc/paths.d`, Homebrew, and a UTF-8 locale automatically. Review imported items under [Settings → Dotfiles](goatty://settings/dotfiles?setting=shell.import.enabled) (titled **Shell profile** on Windows).
+- **PATH & environment variables are imported.** Folders added to `~/.zshrc`, `~/.bashrc`, or your PowerShell `$PROFILE` by installers (`rustup`, `nvm`, `bun`, `pnpm`, Homebrew, conda) are harvested, cached, and applied so tools work in your first tab. On macOS, apps launched from Finder or the Dock also get `/etc/paths`, `/etc/paths.d`, Homebrew, and a UTF-8 locale automatically. Review imported items under [Settings → Shell → Your existing setup](goatty://settings/shell?setting=shell.import.enabled) and [Environment](goatty://settings/environment).
 - **Aliases copy over once.** [Settings → Aliases](goatty://settings/aliases) offers to import aliases from your existing shell config; your original file stays untouched.
-- **`~/.zshrc` / `$PROFILE` stay off by default** so old prompts or frameworks don't clash. Turn on [guarded `.zshrc`](goatty://settings/dotfiles?setting=shell.zsh.user_rc) to keep your custom functions and bindings while skipping conflicting frameworks like oh-my-zsh or p10k.
+- **`~/.zshrc` / `$PROFILE` stay off by default** so old prompts or frameworks don't clash. Turn on [guarded `.zshrc`](goatty://settings/shell?setting=shell.zsh.user_rc) to keep your custom functions and bindings while skipping conflicting frameworks like oh-my-zsh or p10k.
 
 <Tabs syncKey="os">
   <TabItem label="Linux & macOS (zsh)" icon="linux">
@@ -58,16 +58,16 @@ It adds **one guarded line to `~/.zshenv`** (showing the exact change first, wit
 
 ## Prompt, history & editable PATH
 
-- [**Prompt**](goatty://settings/prompt) — start from a **Look** preset (Goatty, Pills, Slanted, Bar, Pure, Minimal, …) and a **Content** preset (what shows, and on which side), then fine-tune with a live preview: styles, symbol sets, one- or two-line layout, per-module toggles, and **Arrange modules** to change their order. Colors follow your theme automatically, with a contrast check for hard-to-read segments. Prefer your own Starship file? Enable [Use my own starship.toml](goatty://settings/prompt?setting=plugins.starship.settings.prefer_user_config).
+- [**Prompt**](goatty://settings/prompt) — choose **Starship**, goatty's **Simple** prompt, or **My own starship.toml**. With Starship, start from a **Look** preset (Goatty, Pills, Slanted, Bar, Pure, Minimal, …) and a **Content** preset (what shows, and on which side), then fine-tune modules, order, symbols, layout, and colors with a live preview. Colors follow your theme automatically, with a contrast check for hard-to-read segments.
 - [**History**](goatty://settings/history) — size ([100,000 by default](goatty://settings/history?setting=history.size)), duplicate skipping, ignoring space-prefixed commands, and live sharing across tabs.
-- [**PATH**](goatty://settings/path) — inspect the exact `PATH` every new shell receives and where each folder comes from. Add, reorder, edit, or remove folders — including entries in writable dotfiles (`.zshenv`, `.zprofile`, `.zshrc`, `$PROFILE`) and the Windows User & System Registry (applied in one click, prompting once for admin rights only if Windows System PATH changes).
+- [**Environment**](goatty://settings/environment) — inspect the exact `PATH` every new shell receives and where each folder comes from. Add, reorder, edit, or remove folders — including entries in writable dotfiles (`.zshenv`, `.zprofile`, `.zshrc`, `$PROFILE`) and the Windows User & System Registry (applied in one click, prompting once for admin rights only if Windows System PATH changes).
 
 ## Applying changes & diagnostics
 
-Shell edits stage into a draft so you can [preview the diff and roll back](/docs/customize/settings#preview-apply--roll-back). Click **Reload running shells** when offered (or run `goattyd shell reload` / `goatty-reload`).
+Shell edits stage into a draft so you can [preview the diff and roll back](/docs/customize/settings#preview-apply--go-back). Click **Reload running shells** when offered (or run `goattyd shell reload` / `goatty-reload`).
 
 <Steps>
-1. Open [Settings → Diagnostics](goatty://settings/diagnostics) (or run `goatty-status`).
+1. Open [Settings → Troubleshooting](goatty://settings/troubleshooting) (or run `goatty-status`).
 2. Click **Install** or **Update** for any missing or outdated tools (or run `goatty-setup`).
 3. Use **Copy report** if you need to attach diagnostics to a bug report.
 </Steps>
