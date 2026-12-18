@@ -4,8 +4,7 @@
 //! two or more workspaces.
 //!
 //! Each row is one multi-host workspace (keyed by [`WorkspaceUid`]), showing
-//! its total tab count across hosts, the hosts it spans (when more than one),
-//! a mark for what happened in background tabs, and whether another window
+//! its total tab count across hosts, a mark for what happened in background tabs, and whether another window
 //! shows it. Arrows and Enter switch, F2 or a double-click renames in place,
 //! Delete closes, the context menu has Rename / Open in new window / Close,
 //! and the last row makes a new one.
@@ -31,8 +30,6 @@ pub struct Row {
     pub uid: WorkspaceUid,
     pub name: String,
     pub tabs: u32,
-    /// The hosts it spans, when the workspace or app spans more than one host.
-    pub hosts: Option<String>,
     /// The one this window shows.
     pub current: bool,
     /// Another window shows it.
@@ -239,17 +236,6 @@ impl Switcher {
             .child(div().w(px(14.)).flex_none().when(r.current, |d| d.child(Icon::Check.svg().size(px(13.)).text_color(ui.accent_text))))
             .child(name)
             .children(mark)
-            .children(r.hosts.clone().map(|h| {
-                div()
-                    .flex_none()
-                    .max_w(px(110.))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_size(px(text::CAPTION))
-                    .text_color(ui.faint)
-                    .child(h)
-            }))
             .when(r.elsewhere, |d| {
                 d.child(
                     div()
@@ -359,7 +345,7 @@ impl Workspace {
             super::reopen::SavedHost::Wsl { distro } => distro.clone(),
         };
 
-        // Determine whether multiple hosts exist across workspaces.
+        // The hosts across workspaces, for the title.
         let mut distinct_hosts: Vec<String> = Vec::new();
         for s in &summaries {
             for (c, _) in &s.live_members {
@@ -380,7 +366,6 @@ impl Workspace {
                 }
             }
         }
-        let multi_host = distinct_hosts.len() > 1;
 
         let rows = summaries
             .into_iter()
@@ -400,34 +385,10 @@ impl Workspace {
                             }
                         })
                         .sum();
-                let hosts = multi_host.then(|| {
-                    let mut names: Vec<String> = Vec::new();
-                    for (c, w) in &s.live_members {
-                        if w.tabs > 0 || shown_here(c, w.id) {
-                            let l = label_conn(c);
-                            if !names.contains(&l) {
-                                names.push(l);
-                            }
-                        }
-                    }
-                    for h in &s.saved_hosts {
-                        let l = label_saved(h);
-                        if !names.contains(&l) {
-                            names.push(l);
-                        }
-                    }
-                    for p in &s.peers {
-                        if !names.contains(&p.label) {
-                            names.push(p.label.clone());
-                        }
-                    }
-                    names.join(", ")
-                });
                 Row {
                     uid: s.uid,
                     name: s.name,
                     tabs,
-                    hosts: hosts.filter(|h| !h.is_empty()),
                     current: is_current,
                     elsewhere: s.live_members.iter().any(|(c, w)| w.views > u32::from(shown_here(c, w.id))),
                     mark: if is_current { None } else { s.live_members.iter().filter_map(|(c, w)| self.parked_activity(c, w.id)).max() },
