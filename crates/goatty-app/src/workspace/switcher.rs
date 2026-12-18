@@ -9,10 +9,15 @@
 //! Delete closes, the context menu has Rename / Open in new window / Close,
 //! and the last row makes a new one.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use goatty_proto::WorkspaceUid;
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use super::Workspace;
@@ -47,12 +52,23 @@ pub enum SwitcherEvent {
     Dismiss,
 }
 
+/// Which workspace row a dragged tab is targeting inside the open switcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkspaceDropTarget {
+    Existing(WorkspaceUid),
+    New,
+}
+
+type RowBounds = Rc<RefCell<Vec<(WorkspaceDropTarget, bool, Bounds<Pixels>)>>>;
+
 /// The open switcher.
 pub(super) struct OpenSwitcher {
     pub view: Entity<Switcher>,
     /// A second click this soon after the chip opened it renames (a
     /// double-click on the chip lands on the backdrop).
     opened: std::time::Instant,
+    /// Opened automatically by hovering a dragged tab over the workspace chip.
+    opened_for_drag: bool,
     _subscription: Subscription,
 }
 
@@ -65,6 +81,12 @@ pub struct Switcher {
     renaming: Option<(WorkspaceUid, Entity<TextInput>, [Subscription; 2])>,
     /// The rows scroll when there are many; the selected one stays in view.
     scroll: gpui::ScrollHandle,
+    /// Showing as a drop target for a dragged tab.
+    drag_mode: bool,
+    /// Currently hovered workspace drop target during a tab drag.
+    drag_hover: Option<WorkspaceDropTarget>,
+    /// Painted bounds of each drop-target row (cleared each render).
+    row_bounds: RowBounds,
 }
 
 impl EventEmitter<SwitcherEvent> for Switcher {}
@@ -81,16 +103,58 @@ impl Focusable for Switcher {
 impl Switcher {
     /// `rename`: start with that workspace's name being edited (a new one).
     pub fn new(rows: Vec<Row>, title: SharedString, rename: Option<WorkspaceUid>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        Self::new_inner(rows, title, rename, false, window, cx)
+    }
+
+    fn new_for_drag(rows: Vec<Row>, title: SharedString, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        Self::new_inner(rows, title, None, true, window, cx)
+    }
+
+    fn new_inner(
+        rows: Vec<Row>,
+        title: SharedString,
+        rename: Option<WorkspaceUid>,
+        drag_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let selected = rows.iter().position(|r| r.current).unwrap_or(0);
-        let mut this = Self { focus: cx.focus_handle(), rows, title, selected, renaming: None, scroll: gpui::ScrollHandle::new() };
+        let mut this = Self {
+            focus: cx.focus_handle(),
+            rows,
+            title,
+            selected,
+            renaming: None,
+            scroll: gpui::ScrollHandle::new(),
+            drag_mode,
+            drag_hover: None,
+            row_bounds: Rc::default(),
+        };
         match rename {
             Some(uid) => this.start_rename(uid, window, cx),
             None => {
                 this.scroll_selected();
-                this.focus.focus(window, cx);
+                if !drag_mode {
+                    this.focus.focus(window, cx);
+                }
             }
         }
         this
+    }
+
+    pub(super) fn set_drag_hover(&mut self, target: Option<WorkspaceDropTarget>, cx: &mut Context<'_, Self>) {
+        if self.drag_hover != target {
+            self.drag_hover = target;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn hit_drop_target(&self, pos: Point<Pixels>, allow_current: bool) -> Option<WorkspaceDropTarget> {
+        self.row_bounds
+            .borrow()
+            .iter()
+            .find(|(_, is_current, bounds)| (allow_current || !*is_current) && bounds.contains(&pos))
+            .map(|(target, _, _)| *target)
     }
 
     fn scroll_selected(&self) {
@@ -197,7 +261,10 @@ impl Switcher {
     fn row(&self, at: usize, r: &Row, ui: Ui, cx: &mut Context<'_, Self>) -> AnyElement {
         let uid = r.uid;
         let elem_id = (uid.0 as u64) ^ ((uid.0 >> 64) as u64);
-        let selected = at == self.selected;
+        let selected = at == self.selected && !self.drag_mode;
+        let drop_hovered = self.drag_hover == Some(WorkspaceDropTarget::Existing(uid));
+        let row_bounds = self.row_bounds.clone();
+        let is_current = r.current;
         let name: AnyElement = match &self.renaming {
             Some((rid, input, _)) if *rid == uid => div().flex_1().min_w_0().child(input.clone()).into_any_element(),
             _ => div()
@@ -224,6 +291,7 @@ impl Switcher {
         });
         div()
             .id(("ws-row", elem_id))
+            .relative()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -232,11 +300,20 @@ impl Switcher {
             .rounded(px(radius::of(radius::CONTROL - 2.)))
             .cursor_pointer()
             .when(selected, |d| d.bg(ui.accent_soft))
-            .hover(|s| s.bg(ui.surface_hover))
+            .when(drop_hovered, |d| d.bg(ui.accent_soft).border_1().border_color(ui.accent.opacity(0.65)))
+            .when(!drop_hovered, |d| d.hover(|s| s.bg(ui.surface_hover)))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| row_bounds.borrow_mut().push((WorkspaceDropTarget::Existing(uid), is_current, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(div().w(px(14.)).flex_none().when(r.current, |d| d.child(Icon::Check.svg().size(px(13.)).text_color(ui.accent_text))))
             .child(name)
             .children(mark)
-            .when(r.elsewhere, |d| {
+            .when(r.elsewhere && !drop_hovered, |d| {
                 d.child(
                     div()
                         .id(("ws-elsewhere", elem_id))
@@ -245,7 +322,19 @@ impl Switcher {
                         .child(Icon::AppWindow.svg().size(px(13.)).text_color(ui.muted)),
                 )
             })
-            .when(!tabs.is_empty(), |d| d.child(div().flex_none().text_size(px(text::CAPTION)).text_color(ui.muted).child(tabs)))
+            .when(drop_hovered, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(text::CAPTION))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(ui.accent_text)
+                        .child("Move here"),
+                )
+            })
+            .when(!drop_hovered && !tabs.is_empty(), |d| {
+                d.child(div().flex_none().text_size(px(text::CAPTION)).text_color(ui.muted).child(tabs))
+            })
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 let current = this.rows.get(at).is_some_and(|r| r.current);
                 if ev.click_count() == 2 {
@@ -273,11 +362,15 @@ impl Switcher {
 
 impl Render for Switcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.row_bounds.borrow_mut().clear();
         let ui = Ui::get(cx);
         let rows: Vec<AnyElement> = self.rows.clone().iter().enumerate().map(|(at, r)| self.row(at, r, ui, cx)).collect();
         let new_at = self.rows.len();
+        let new_drop_hovered = self.drag_hover == Some(WorkspaceDropTarget::New);
+        let new_bounds = self.row_bounds.clone();
         let new = div()
             .id("ws-new")
+            .relative()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -285,12 +378,34 @@ impl Render for Switcher {
             .px(px(8.))
             .rounded(px(radius::of(radius::CONTROL - 2.)))
             .cursor_pointer()
-            .text_color(ui.muted)
-            .when(self.selected == new_at, |d| d.bg(ui.accent_soft).text_color(ui.text))
-            .hover(|s| s.bg(ui.surface_hover).text_color(ui.text))
-            .child(div().w(px(14.)).flex_none().child(Icon::Plus.svg().size(px(13.)).text_color(ui.muted)))
-            .child("New workspace")
+            .text_color(if new_drop_hovered { ui.text } else { ui.muted })
+            .when(!self.drag_mode && self.selected == new_at, |d| d.bg(ui.accent_soft).text_color(ui.text))
+            .when(new_drop_hovered, |d| d.bg(ui.accent_soft).border_1().border_color(ui.accent.opacity(0.65)))
+            .when(!new_drop_hovered, |d| d.hover(|s| s.bg(ui.surface_hover).text_color(ui.text)))
+            .child(
+                gpui::canvas(move |bounds, _, _| new_bounds.borrow_mut().push((WorkspaceDropTarget::New, false, bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(div().w(px(14.)).flex_none().child(Icon::Plus.svg().size(px(13.)).text_color(if new_drop_hovered {
+                ui.accent_text
+            } else {
+                ui.muted
+            })))
+            .child(div().flex_1().child("New workspace"))
+            .when(new_drop_hovered, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(text::CAPTION))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(ui.accent_text)
+                        .child("Move here"),
+                )
+            })
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::New)));
+        let hint =
+            if self.drag_mode { "Drop on a workspace to move this tab" } else { "Enter switches · F2 renames · right-click for more" };
         div()
             .id("workspace-switcher")
             .track_focus(&self.focus)
@@ -318,15 +433,7 @@ impl Render for Switcher {
             .child(div().id("ws-rows").flex().flex_col().max_h(px(360.)).overflow_y_scroll().track_scroll(&self.scroll).children(rows))
             .child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(ui.divider))
             .child(new)
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(4.))
-                    .pb(px(4.))
-                    .text_size(px(text::CAPTION))
-                    .text_color(ui.faint)
-                    .child("Enter switches · F2 renames · right-click for more"),
-            )
+            .child(div().px(px(8.)).pt(px(4.)).pb(px(4.)).text_size(px(text::CAPTION)).text_color(ui.faint).child(hint))
     }
 }
 
@@ -420,8 +527,117 @@ impl Workspace {
         self.close_palette(window, cx);
         let view = cx.new(|cx| Switcher::new(rows, title, rename, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, ev: &SwitcherEvent, window, cx| this.on_switcher_event(ev, window, cx));
-        self.switcher = Some(OpenSwitcher { view, opened: std::time::Instant::now(), _subscription: sub });
+        self.switcher = Some(OpenSwitcher { view, opened: std::time::Instant::now(), opened_for_drag: false, _subscription: sub });
         cx.notify();
+    }
+
+    /// Open the workspace switcher as a drop target when hovering a dragged tab
+    /// over the workspace chip (doesn't steal keyboard focus).
+    pub(super) fn open_switcher_for_drag(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.switcher.is_some() || !self.shows_workspaces(cx) {
+            return;
+        }
+        let (rows, title) = self.switcher_rows(cx);
+        if rows.is_empty() {
+            return;
+        }
+        self.close_palette(window, cx);
+        let view = cx.new(|cx| Switcher::new_for_drag(rows, title, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, ev: &SwitcherEvent, window, cx| this.on_switcher_event(ev, window, cx));
+        self.switcher = Some(OpenSwitcher { view, opened: std::time::Instant::now(), opened_for_drag: true, _subscription: sub });
+        cx.notify();
+    }
+
+    /// Clear drag-hover state on the workspace chip and close a drag-opened
+    /// switcher.
+    pub(super) fn clear_drag_chip_and_switcher(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.chip_drag_open = None;
+        if self.chip_drag_hovered {
+            self.chip_drag_hovered = false;
+            cx.notify();
+        }
+        if let Some(open) = &self.switcher {
+            if open.opened_for_drag {
+                self.switcher = None;
+                self.switcher_bounds.set(None);
+                cx.notify();
+            } else {
+                open.view.clone().update(cx, |s, cx| s.set_drag_hover(None, cx));
+            }
+        }
+    }
+
+    /// Which workspace row (if any) sits under `pos` in an open switcher.
+    pub(super) fn switcher_drag_target_at(&self, pos: Point<Pixels>, cx: &App) -> Option<WorkspaceDropTarget> {
+        let open = self.switcher.as_ref()?;
+        let allow_current = super::handoff::incoming_hover_for(self.window_id, cx).is_some();
+        open.view.read(cx).hit_drop_target(pos, allow_current)
+    }
+
+    /// Track a dragged tab hovering over the workspace chip or the open
+    /// workspace switcher. Returns `true` while the pointer is over the chip or
+    /// switcher (so tab strip reordering and pane overlays stay quiet).
+    pub(super) fn update_workspace_chip_drag(
+        &mut self,
+        pos: Point<Pixels>,
+        allow_current: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.shows_workspaces(cx) {
+            self.clear_drag_chip_and_switcher(window, cx);
+            return false;
+        }
+        let in_switcher = self.switcher.is_some() && self.switcher_bounds.get().is_some_and(|b| b.contains(&pos));
+        if in_switcher {
+            self.chip_drag_open = None;
+            if self.chip_drag_hovered {
+                self.chip_drag_hovered = false;
+                cx.notify();
+            }
+            if let Some(open) = &self.switcher {
+                let target = open.view.read(cx).hit_drop_target(pos, allow_current);
+                open.view.clone().update(cx, |s, cx| s.set_drag_hover(target, cx));
+            }
+            return true;
+        }
+        let in_chip = self.chip_bounds.get().is_some_and(|b| b.contains(&pos));
+        if in_chip {
+            if !self.chip_drag_hovered {
+                self.chip_drag_hovered = true;
+                cx.notify();
+            }
+            if let Some(open) = &self.switcher {
+                open.view.clone().update(cx, |s, cx| s.set_drag_hover(None, cx));
+            } else if self.chip_drag_open.is_none() {
+                self.chip_drag_open = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(180)).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.chip_drag_open = None;
+                        if this.chip_drag_hovered {
+                            this.open_switcher_for_drag(window, cx);
+                        }
+                    });
+                }));
+            }
+            return true;
+        }
+        // Moving across the small 4px gap between the chip and the opened
+        // popover shouldn't close the popover prematurely.
+        if let (Some(open), Some(chip), Some(pop)) = (&self.switcher, self.chip_bounds.get(), self.switcher_bounds.get())
+            && open.opened_for_drag
+        {
+            let bridge = Bounds::from_corners(
+                gpui::point(chip.left().min(pop.left()), chip.top().min(pop.top())),
+                gpui::point(chip.right().max(pop.right()), chip.bottom().max(pop.bottom())),
+            );
+            if bridge.contains(&pos) {
+                open.view.clone().update(cx, |s, cx| s.set_drag_hover(None, cx));
+                return true;
+            }
+        }
+        self.clear_drag_chip_and_switcher(window, cx);
+        false
     }
 
     pub(super) fn close_switcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -487,6 +703,7 @@ impl Workspace {
             .flat_map(|s| s.live_members.iter().filter_map(|(conn, w)| self.parked_activity(conn, w.id)))
             .max();
         let open = self.switcher.is_some();
+        let drag_hovered = self.chip_drag_hovered;
         let slot = self.chip_bounds.clone();
         let (icon, chevron) = match place {
             ChipPlace::Modern => (14., 12.),
@@ -510,8 +727,9 @@ impl Workspace {
             .items_center()
             .cursor_pointer()
             .text_color(c.ui.text)
-            .when(open, |d| d.bg(c.hover))
-            .hover(|s| s.bg(c.hover))
+            .when(drag_hovered, |d| d.bg(c.ui.accent_soft).border_1().border_color(c.ui.accent.opacity(0.6)))
+            .when(open && !drag_hovered, |d| d.bg(c.hover))
+            .when(!drag_hovered, |d| d.hover(|s| s.bg(c.hover)))
             .tooltip(tooltip("Workspace: click to switch, double-click to rename"))
             // Where it is, for the switcher that opens under it.
             .child(gpui::canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
@@ -599,7 +817,10 @@ impl Workspace {
 
     /// The open switcher, under the chip, over a backdrop that closes it.
     pub(super) fn render_switcher(&self, vertical: bool, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
-        let view = &self.switcher.as_ref()?.view;
+        let open = self.switcher.as_ref()?;
+        let view = &open.view;
+        let opened_for_drag = open.opened_for_drag;
+        let sw_bounds = self.switcher_bounds.clone();
         // Under the chip, lined up with its left edge (the switcher only
         // opens from a chip or a shortcut; without a chip, at the top left).
         let at = self.chip_bounds.get().map_or_else(
@@ -620,21 +841,28 @@ impl Workspace {
                 _ => this.close_switcher(window, cx),
             }
         };
-        let backdrop = div()
-            .id("workspace-switcher-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, cx.listener(close))
-            .on_mouse_down(MouseButton::Right, cx.listener(close));
+        let backdrop = (!opened_for_drag).then(|| {
+            gpui::deferred(
+                div()
+                    .id("workspace-switcher-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, cx.listener(close))
+                    .on_mouse_down(MouseButton::Right, cx.listener(close)),
+            )
+            .with_priority(1)
+        });
+        let popover = div()
+            .relative()
+            .child(gpui::canvas(move |bounds, _, _| sw_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
+            .child(view.clone());
         Some(
             div()
                 .absolute()
                 .inset_0()
-                .child(gpui::deferred(backdrop).with_priority(1))
-                .child(
-                    gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(view.clone())).with_priority(2),
-                )
+                .children(backdrop)
+                .child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(8.)).child(popover)).with_priority(2))
                 .into_any_element(),
         )
     }

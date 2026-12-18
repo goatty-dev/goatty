@@ -1003,6 +1003,11 @@ impl TerminalView {
     /// view of a Windows path; any other remote pane gets this computer's
     /// path, and a toast says its host may not have it.
     fn on_drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Cross-window tab drags use an in-memory sentinel URI on Wayland;
+        // Workspace intercepts them in capture phase, and we guard here too.
+        if crate::workspace::handoff::is_tab_drag_paths(paths) {
+            return;
+        }
         let quoting = if self.powershell() {
             Quoting::PowerShell
         } else if self.windows_shell() {
