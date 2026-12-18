@@ -10,7 +10,12 @@ if ($_goatty_ft_previews) {
         $_goatty_ft_eza = $global:_goatty_fzf_cfg.eza
         $_goatty_ft_bat = $global:_goatty_fzf_cfg.bat
     } else {
+        # Versions: eza 0.15 has --icons=always, bat 0.18 the ansi theme.
         $_goatty_ft_eza = _goatty_which 'eza'
+        if ($_goatty_ft_eza) {
+            $_goatty_ft_v = _goatty_version 'eza'
+            if (-not ($_goatty_ft_v -and (_goatty_version_ge $_goatty_ft_v '0.15.0'))) { $_goatty_ft_eza = $null }
+        }
         if ($_goatty_ft_eza) {
             $global:_goatty_state['helper:eza'] = "ok`t$_goatty_ft_eza"
         } else {
@@ -18,7 +23,9 @@ if ($_goatty_ft_previews) {
         }
         foreach ($c in @('bat', 'batcat')) {
             $batSrc = _goatty_which $c
-            if ($batSrc) {
+            if (-not $batSrc) { continue }
+            $_goatty_ft_v = _goatty_version $c
+            if ($_goatty_ft_v -and (_goatty_version_ge $_goatty_ft_v '0.18.0')) {
                 $_goatty_ft_bat = $batSrc
                 $global:_goatty_state['helper:bat'] = "ok`t$batSrc"
                 break
@@ -110,4 +117,4 @@ if ($global:_goatty_psreadline) {
 }
 
 $global:_goatty_state['fzf-tab'] = "ok`tCommandCompletion + fzf"
-foreach ($_v in @('_goatty_ft_previews', '_goatty_ft_bat', '_goatty_ft_eza')) { $ExecutionContext.SessionState.PSVariable.Remove($_v) }
+foreach ($_v in @('_goatty_ft_previews', '_goatty_ft_bat', '_goatty_ft_eza', '_goatty_ft_v')) { $ExecutionContext.SessionState.PSVariable.Remove($_v) }

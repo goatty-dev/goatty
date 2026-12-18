@@ -13,10 +13,15 @@ function script:_goatty_fzf_export([string]$Name, [string]$Value) {
     }
 }
 
-function script:_goatty_fzf_helper([string]$Name, [string[]]$Candidates) {
+# _goatty_fzf_helper NAME MIN CANDIDATES: record in goatty-status whether an
+# optional helper is there at version MIN or newer, for the options goatty
+# passes it (returns its path, or $null). An older copy counts as missing.
+function script:_goatty_fzf_helper([string]$Name, [string]$Min, [string[]]$Candidates) {
     foreach ($c in $Candidates) {
         $src = _goatty_which $c
-        if ($src) {
+        if (-not $src) { continue }
+        $v = _goatty_version $c
+        if ($v -and (_goatty_version_ge $v $Min)) {
             $global:_goatty_state["helper:$Name"] = "ok`t$src"
             return $src
         }
@@ -29,12 +34,12 @@ _goatty_fzf_export 'FZF_DEFAULT_OPTS_FILE' ([System.IO.Path]::Combine($goatty_pl
 
 $_goatty_fzf_hidden = ($goatty_settings['hidden_files'] -eq 'true')
 $_goatty_fzf_previews = ($goatty_settings['previews'] -eq 'true')
-$_goatty_fzf_fd = _goatty_fzf_helper 'fd' @('fd', 'fdfind')
+$_goatty_fzf_fd = _goatty_fzf_helper 'fd' '8.3.0' @('fd', 'fdfind')  # --strip-cwd-prefix
 $_goatty_fzf_bat = $null
 $_goatty_fzf_eza = $null
 if ($_goatty_fzf_previews) {
-    $_goatty_fzf_bat = _goatty_fzf_helper 'bat' @('bat', 'batcat')
-    $_goatty_fzf_eza = _goatty_fzf_helper 'eza' @('eza')
+    $_goatty_fzf_bat = _goatty_fzf_helper 'bat' '0.18.0' @('bat', 'batcat')  # --theme=ansi
+    $_goatty_fzf_eza = _goatty_fzf_helper 'eza' '0.15.0' @('eza')  # --icons=always
 }
 
 $global:_goatty_fzf_cfg = @{
