@@ -154,6 +154,11 @@ impl SettingsWindow {
     /// One banner saying how things are, with the fix when there is one.
     fn diag_summary(&self, ui: Ui, s: &Status, cx: &Context<'_, Self>) -> AnyElement {
         let host = if self.link.as_ref().is_some_and(|l| l.is_local()) { "this computer".to_string() } else { self.host_label() };
+        if let Some(r) = s.requirement.as_ref().filter(|r| r.required) {
+            let mut lines = vec![r.why.clone()];
+            lines.extend(r.command.as_ref().map(|c| format!("Install it with: {c}")));
+            return banner(ui, Tone::Warning, r.title.clone(), lines).into_any_element();
+        }
         if let Some(why) = &s.unmanaged {
             return banner(ui, Tone::Neutral, format!("{} starts as is", s.program), vec![why.clone()]).into_any_element();
         }
@@ -441,6 +446,7 @@ fn mono_block(ui: Ui, t: &str, cx: &gpui::App) -> impl IntoElement {
 /// The status as text, for a bug report.
 fn report(s: &Status) -> String {
     let mut out = vec![format!("program: {}", s.program)];
+    out.extend(s.requirement.as_ref().map(|r| format!("needs: {}", r.title)));
     match &s.unmanaged {
         Some(why) => out.push(format!("config: {why}")),
         None => out.push(format!("config: {} (generation {})", s.config_dir, s.generation.map_or("none".into(), |g| g.to_string()))),

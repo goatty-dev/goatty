@@ -84,6 +84,8 @@ irm https://goatty.leon-goett.workers.dev/install.ps1 | iex
 
 The installers download the latest [release](https://github.com/goatty-dev/goatty/releases), check it against the release's `SHA256SUMS` and install it for your user only. goatty then updates itself: it installs new releases in the background and you restart it when it suits you (on Windows it asks first, since the installer ends the sessions). `goatty update` does it right away, and **About** in the settings turns it off. Linux needs x86_64 or aarch64 (64-bit ARM) with glibc 2.35 or newer, macOS needs version 11 or newer. Then start **goatty** from your application menu, or run `goatty`.
 
+goatty's shell runs on **zsh**, so install it first (`sudo apt install zsh`, `sudo dnf install zsh`, `sudo pacman -S zsh`, …; macOS has it). Without it goatty starts your login shell as is, without the plugins, suggestions, highlighting and prompt. On Windows goatty's shell is made for **PowerShell 7.6** or newer (`winget install --id Microsoft.PowerShell --source winget`); in WSL distributions it runs on zsh, so install zsh there too. The installers and the welcome window check this and tell you what to run.
+
 <details>
 <summary><b>Arch Linux</b></summary>
 

@@ -26,6 +26,7 @@
 //! * [`path_report`]: the shell's PATH and where each folder came from,
 //! * [`service`]: host settings operations (goattyd's API, `goatty --local`),
 //! * [`setup`]: diagnostics and installing the built-in tools, for the GUI,
+//! * [`requirement`]: the shell goatty's features need (zsh, PowerShell 7.6+), when it's missing or old,
 //! * [`sync`]: what bringing this computer's shell setup to another host takes,
 //! * [`cmd`]: the `goattyd shell ...` commands.
 //!
@@ -57,6 +58,7 @@ pub mod path_edit;
 pub mod path_report;
 pub mod plugins;
 pub mod powershell;
+pub mod requirement;
 pub mod service;
 pub mod setup;
 pub mod shared;

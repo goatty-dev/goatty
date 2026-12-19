@@ -7,6 +7,8 @@
 //!
 //! The offer is a sticky toast, once per host per run, unless the user
 //! chose "Don't ask again" (the host's `goatty-setup --dismiss` marker).
+//! A host without zsh, which goatty's shell runs on, gets a toast that says
+//! how to install it first, under the same rules.
 //! Showing it also tells the host, so the hint in new shells stays quiet.
 //!
 //! Only missing tools are offered. goatty's own copies that are older than
@@ -18,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use goatty_shell::requirement::Requirement;
 use goatty_shell::setup::{self, Status, Tool};
 use gpui::{App, AsyncApp, Global};
 
@@ -148,6 +151,9 @@ pub fn offer(link: HostLink, cx: &mut App) {
                 return;
             }
         };
+        if let Some(r) = status.requirement.clone().filter(|r| r.required && !status.dismissed) {
+            cx.update(|cx| show_requirement(link.clone(), r, cx));
+        }
         if !status.should_offer() {
             return;
         }
@@ -192,6 +198,25 @@ fn update_quietly(link: HostLink, tools: Vec<Tool>, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The host lacks the shell goatty's features run on: how to install it.
+fn show_requirement(link: HostLink, r: Requirement, cx: &mut App) {
+    let title = if link.is_local() { r.title.clone() } else { format!("{} on {}", r.title, link.label()) };
+    let body = match &r.command {
+        Some(c) => format!("{} Install it with: {c}", r.why),
+        None => r.why.clone(),
+    };
+    let dismiss_link = link.clone();
+    let mut t = Toast::warning(title).body(body).key(format!("shell.requirement:{}", link.label())).sticky();
+    if let Some(c) = r.command {
+        t = t.action("Copy command", move |_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(c.clone()));
+            toast::show(cx, Toast::success("Copied").body("Run it in a terminal, then open a new tab."));
+        });
+    }
+    t = t.action("Not now", |_, _| {}).action("Don't ask again", move |_, cx| dismiss(dismiss_link.clone(), cx));
+    toast::show(cx, t);
 }
 
 fn show_offer(link: HostLink, status: &Status, cx: &mut App) {
