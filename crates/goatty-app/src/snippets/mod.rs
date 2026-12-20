@@ -207,8 +207,9 @@ pub(crate) fn suggestions(reply: anyhow::Result<Reply>) -> Loaded {
                 })
                 .collect(),
             note: s.note,
+            pending: s.pending,
         },
-        Ok(_) => Loaded { items: Vec::new(), note: Some("Unexpected reply from the host".into()) },
+        Ok(_) => Loaded { items: Vec::new(), note: Some("Unexpected reply from the host".into()), pending: false },
         Err(e) => {
             let first = format!("{e:#}").lines().next().unwrap_or_default().to_string();
             let note = if first.contains("unknown plugin request") {
@@ -216,7 +217,7 @@ pub(crate) fn suggestions(reply: anyhow::Result<Reply>) -> Loaded {
             } else {
                 format!("No suggestions: {first}")
             };
-            Loaded { items: Vec::new(), note: Some(note) }
+            Loaded { items: Vec::new(), note: Some(note), pending: false }
         }
     }
 }
@@ -255,4 +256,38 @@ pub fn save_last(window: &mut Window, cx: &mut App) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goatty_plugin::api::Suggestions;
+    use goatty_plugin::snippets::Item;
+
+    #[test]
+    fn suggestions_preserves_pending_flag_and_note() {
+        let loaded = suggestions(Ok(Reply::Suggestions(Suggestions {
+            items: Vec::new(),
+            note: Some("Gradle is still listing the tasks (25 s so far)".into()),
+            truncated: false,
+            pending: true,
+        })));
+        assert!(loaded.pending);
+        assert!(loaded.items.is_empty());
+        assert_eq!(loaded.note.as_deref(), Some("Gradle is still listing the tasks (25 s so far)"));
+
+        let ready = suggestions(Ok(Reply::Suggestions(Suggestions {
+            items: vec![Item { value: "build".into(), label: None, detail: Some("Assembles the project".into()) }],
+            note: None,
+            truncated: false,
+            pending: false,
+        })));
+        assert!(!ready.pending);
+        assert_eq!(ready.items.len(), 1);
+        assert_eq!(ready.items[0].value, "build");
+
+        let failed = suggestions(Err(anyhow::anyhow!("boom")));
+        assert!(!failed.pending);
+        assert_eq!(failed.note.as_deref(), Some("No suggestions: boom"));
+    }
 }

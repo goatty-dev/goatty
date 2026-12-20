@@ -51,8 +51,12 @@ pub type Job = Box<dyn FnOnce() -> Loaded + Send>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Loaded {
     pub items: Vec<Suggestion>,
-    /// Shown under the field (why there are none, "Showing the first ones").
+    /// Shown under the field (why there are none, "Showing the first ones",
+    /// or why it's still pending).
     pub note: Option<String>,
+    /// The source isn't ready yet: keep the spinner up with `note` and ask
+    /// again shortly (#649).
+    pub pending: bool,
 }
 
 /// Runs when the selection in a list moves, with the selected value: a

@@ -285,10 +285,16 @@ impl HostExpansion {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Suggestions {
     pub items: Vec<crate::snippets::Item>,
-    /// Shown under the field: the source's `on_fail`, or what went wrong.
+    /// Shown under the field: the source's `on_fail`, what went wrong, or
+    /// why it's still pending.
     pub note: Option<String>,
     /// There were more than the cap.
     pub truncated: bool,
+    /// The source exited with [`crate::snippets::PENDING_EXIT_CODE`] (75,
+    /// `EX_TEMPFAIL`): it isn't ready yet, so the picker shows `note` with a
+    /// spinner and asks again shortly (#649).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -809,5 +815,16 @@ open_in = "split-right"
         }
         let legacy = r#"{"kind":"installed","installed":[]}"#;
         assert_eq!(serde_json::from_str::<Reply>(legacy).unwrap(), Reply::Installed { installed: vec![], issues: vec![] });
+
+        // Suggestions::pending (#649): omitted when false, defaults to false for older daemons.
+        let ready = Suggestions { items: vec![], note: Some("ok".into()), truncated: false, pending: false };
+        let ready_json = serde_json::to_string(&ready).unwrap();
+        assert!(!ready_json.contains("pending"), "{ready_json}");
+        let legacy_sg = r#"{"items":[],"note":"ok","truncated":false}"#;
+        assert_eq!(serde_json::from_str::<Suggestions>(legacy_sg).unwrap(), ready);
+        let pending = Suggestions { items: vec![], note: Some("Gradle is still listing".into()), truncated: false, pending: true };
+        let pending_json = serde_json::to_string(&pending).unwrap();
+        assert!(pending_json.contains(r#""pending":true"#), "{pending_json}");
+        assert_eq!(serde_json::from_str::<Suggestions>(&pending_json).unwrap(), pending);
     }
 }
