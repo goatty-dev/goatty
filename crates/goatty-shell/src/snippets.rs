@@ -12,14 +12,12 @@
 //! managed PATH, with a time limit and an output cap.
 
 use std::collections::BTreeSet;
-#[cfg(not(windows))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::Stdio;
-use std::time::Duration;
-#[cfg(not(windows))]
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use goatty_config::HostSettings;
@@ -418,11 +416,93 @@ struct Output {
     capped: bool,
 }
 
+/// How long to wait for a pending source's stderr pipe to hit EOF in case a
+/// surviving background child inherited the pipe (#652).
+const PENDING_PIPE_DRAIN: Duration = Duration::from_millis(50);
+
+#[derive(Default)]
+struct PipeState {
+    buf: Vec<u8>,
+    eof: bool,
+}
+
+/// Reads up to `limit` bytes from a subprocess pipe on a background thread so
+/// a pending exit can snapshot what was written without blocking forever on a
+/// surviving descendant that inherited the pipe (#652).
+struct PipeReader {
+    state: Arc<(Mutex<PipeState>, Condvar)>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl PipeReader {
+    fn spawn(mut r: impl Read + Send + 'static, limit: usize) -> Self {
+        let state = Arc::new((Mutex::new(PipeState::default()), Condvar::new()));
+        let shared = Arc::clone(&state);
+        let handle = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                let remaining = {
+                    let guard = shared.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    limit.saturating_sub(guard.buf.len())
+                };
+                if remaining == 0 {
+                    break;
+                }
+                let want = remaining.min(chunk.len());
+                match r.read(&mut chunk[..want]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut guard = shared.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.buf.extend_from_slice(&chunk[..n]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            let mut guard = shared.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.eof = true;
+            shared.1.notify_all();
+        });
+        Self { state, handle }
+    }
+
+    /// Wait for EOF and return everything read.
+    fn finish(self) -> Vec<u8> {
+        let _ = self.handle.join();
+        let mut guard = self.state.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut guard.buf)
+    }
+
+    /// Wait up to `wait` for EOF, then return whatever was read so far.
+    fn finish_within(self, wait: Duration) -> Vec<u8> {
+        let (lock, cvar) = &*self.state;
+        let deadline = Instant::now() + wait;
+        let mut guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !guard.eof {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (g, res) = cvar.wait_timeout(guard, left).unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = g;
+            if res.timed_out() {
+                break;
+            }
+        }
+        let eof = guard.eof;
+        let data = std::mem::take(&mut guard.buf);
+        drop(guard);
+        if eof {
+            let _ = self.handle.join();
+        }
+        data
+    }
+}
+
 #[cfg(windows)]
 mod win_proc {
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
-    use std::io::{self, Read};
+    use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
     use std::path::Path;
@@ -448,7 +528,7 @@ mod win_proc {
         UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
-    use super::Output;
+    use super::{Output, PENDING_PIPE_DRAIN, PipeReader};
 
     struct OwnedHandle(HANDLE);
     impl Drop for OwnedHandle {
@@ -497,6 +577,22 @@ mod win_proc {
             // SAFETY: `self.0` is a valid job handle owned by `self`.
             unsafe {
                 TerminateJobObject(self.0, 1);
+            }
+        }
+
+        /// Clear the job's limits (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so
+        /// closing the handle leaves surviving background processes running (#652).
+        fn detach(&self) {
+            // SAFETY: plain C struct; zeroed initialization sets `LimitFlags = 0`.
+            let info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: `self.0` is a valid job handle and `info` has exact size.
+            unsafe {
+                SetInformationJobObject(
+                    self.0,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
             }
         }
     }
@@ -714,13 +810,14 @@ mod win_proc {
 
     /// Spawn `program` directly into a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
     /// Job Object via `PROC_THREAD_ATTRIBUTE_JOB_LIST` (so no descendant can
-    /// escape job membership without needing `CREATE_SUSPENDED`/`ResumeThread`),
-    /// and terminate the entire job tree on both normal exit and timeout before
-    /// joining the stdout/stderr reader threads.
+    /// escape job membership without needing `CREATE_SUSPENDED`/`ResumeThread`).
+    /// On timeout or ordinary exit, terminate the entire job tree before
+    /// joining the stdout/stderr reader threads. On [`snippets::PENDING_EXIT_CODE`]
+    /// (#652), clear the job's limits so background work survives closing it.
     pub(super) fn run_in_job(program: &Path, args: &[String], dir: &Path, path_env: &str, timeout: Duration) -> Result<Output> {
         let job = JobObject::new().context("create Windows job object")?;
-        let (mut stdout, stdout_write) = create_output_pipe().context("create stdout pipe")?;
-        let (mut stderr, stderr_write) = create_output_pipe().context("create stderr pipe")?;
+        let (stdout, stdout_write) = create_output_pipe().context("create stdout pipe")?;
+        let (stderr, stderr_write) = create_output_pipe().context("create stderr pipe")?;
         let stdin_nul = open_nul_stdin().context("open NUL for stdin")?;
 
         // Restrict inheritance strictly to this child's three standard handles so
@@ -773,16 +870,8 @@ mod win_proc {
         let proc_handle = OwnedHandle(pi.hProcess);
         drop(OwnedHandle(pi.hThread));
 
-        let out_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = (&mut stdout).take(snippets::MAX_OUTPUT as u64 + 1).read_to_end(&mut buf);
-            buf
-        });
-        let err_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = (&mut stderr).take(4096).read_to_end(&mut buf);
-            buf
-        });
+        let out_reader = PipeReader::spawn(stdout, snippets::MAX_OUTPUT + 1);
+        let err_reader = PipeReader::spawn(stderr, 4096);
 
         let wait_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
         // SAFETY: `proc_handle.0` is a valid waitable process handle.
@@ -791,8 +880,8 @@ mod win_proc {
             WAIT_TIMEOUT => true,
             _ => {
                 job.terminate();
-                let _ = out_thread.join();
-                let _ = err_thread.join();
+                let _ = out_reader.finish();
+                let _ = err_reader.finish();
                 return Err(io::Error::last_os_error()).context("wait for snippet subprocess");
             }
         };
@@ -803,18 +892,29 @@ mod win_proc {
             unsafe {
                 WaitForSingleObject(proc_handle.0, 5_000);
             }
-            let _ = out_thread.join();
-            let _ = err_thread.join();
+            let _ = out_reader.finish();
+            let _ = err_reader.finish();
             bail!("it took longer than {} s", timeout.as_secs_f64());
         }
 
         let mut raw_exit_code = 1u32;
         // SAFETY: `proc_handle.0` has exited and `raw_exit_code` is a valid out-pointer.
         let exit_code = (unsafe { GetExitCodeProcess(proc_handle.0, &raw mut raw_exit_code) } != 0).then_some(raw_exit_code as i32);
-        // Terminate any lingering descendants that inherited stdout/stderr pipes
-        // before joining the reader threads.
-        job.terminate();
-        let mut out = out_thread.join().unwrap_or_default();
+        let pending = exit_code == Some(snippets::PENDING_EXIT_CODE);
+        let (mut out, err) = if pending {
+            // A pending source (#652) leaves its slow work running in the
+            // background: clear KILL_ON_JOB_CLOSE before dropping `job`, and
+            // don't hang if a surviving child inherited a pipe.
+            job.detach();
+            let err = err_reader.finish_within(PENDING_PIPE_DRAIN);
+            let out = out_reader.finish_within(Duration::from_millis(10));
+            (out, err)
+        } else {
+            // Terminate any lingering descendants that inherited stdout/stderr pipes
+            // before joining the reader threads.
+            job.terminate();
+            (out_reader.finish(), err_reader.finish())
+        };
         let capped = out.len() > snippets::MAX_OUTPUT;
         if capped {
             out.truncate(snippets::MAX_OUTPUT);
@@ -822,7 +922,6 @@ mod win_proc {
                 out.truncate(i + 1);
             }
         }
-        let err = err_thread.join().unwrap_or_default();
         Ok(Output {
             stdout: String::from_utf8_lossy(&out).into_owned(),
             stderr: String::from_utf8_lossy(&err).into_owned(),
@@ -892,18 +991,10 @@ fn run(cmd: &Command, dir: &Path, path: &str, timeout: Duration) -> Result<Outpu
         let mut child = c.spawn().context("couldn't start it")?;
         #[cfg(unix)]
         let pid = child.id();
-        let mut stdout = child.stdout.take().context("no stdout")?;
-        let mut stderr = child.stderr.take().context("no stderr")?;
-        let out_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = (&mut stdout).take(snippets::MAX_OUTPUT as u64 + 1).read_to_end(&mut buf);
-            buf
-        });
-        let err_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = (&mut stderr).take(4096).read_to_end(&mut buf);
-            buf
-        });
+        let stdout = child.stdout.take().context("no stdout")?;
+        let stderr = child.stderr.take().context("no stderr")?;
+        let out_reader = PipeReader::spawn(stdout, snippets::MAX_OUTPUT + 1);
+        let err_reader = PipeReader::spawn(stderr, 4096);
         let deadline = Instant::now() + timeout;
         let kill = |child: &mut std::process::Child| {
             #[cfg(unix)]
@@ -927,15 +1018,26 @@ fn run(cmd: &Command, dir: &Path, path: &str, timeout: Duration) -> Result<Outpu
             if Instant::now() >= deadline {
                 kill(&mut child);
                 let _ = child.wait();
-                let _ = out_thread.join();
-                let _ = err_thread.join();
+                let _ = out_reader.finish();
+                let _ = err_reader.finish();
                 bail!("it took longer than {} s", timeout.as_secs_f64());
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        // Whatever it left running in its group (a pager, a subshell) goes too.
-        kill(&mut child);
-        let mut out = out_thread.join().unwrap_or_default();
+        let exit_code = status.code();
+        let pending = exit_code == Some(snippets::PENDING_EXIT_CODE);
+        let (mut out, err) = if pending {
+            // A pending source (#652) leaves its slow work running in the
+            // background: skip the process-group kill, and don't hang if a
+            // surviving child inherited a pipe.
+            let err = err_reader.finish_within(PENDING_PIPE_DRAIN);
+            let out = out_reader.finish_within(Duration::from_millis(10));
+            (out, err)
+        } else {
+            // Whatever it left running in its group (a pager, a subshell) goes too.
+            kill(&mut child);
+            (out_reader.finish(), err_reader.finish())
+        };
         let capped = out.len() > snippets::MAX_OUTPUT;
         if capped {
             out.truncate(snippets::MAX_OUTPUT);
@@ -944,11 +1046,10 @@ fn run(cmd: &Command, dir: &Path, path: &str, timeout: Duration) -> Result<Outpu
                 out.truncate(i + 1);
             }
         }
-        let err = err_thread.join().unwrap_or_default();
         Ok(Output {
             stdout: String::from_utf8_lossy(&out).into_owned(),
             stderr: String::from_utf8_lossy(&err).into_owned(),
-            exit_code: status.code(),
+            exit_code,
             capped,
         })
     }
@@ -1046,6 +1147,46 @@ mod tests {
         assert!(suggest(&dirs, &h, MINE, "files", "nope", &none, None).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn pending_source_leaves_background_work_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let work = tmp.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        // Neither background subshell uses `setsid`, and the pending one keeps
+        // inherited stdio pipes open to verify `run` neither kills it nor hangs.
+        let h = settings(json!({
+            "pending-bg": {"title": "Pending BG", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {
+                "sh": "(sleep 0.35; echo ok > survived.txt) & echo 'Still working' >&2; exit 75"
+            }}]},
+            "normal-bg": {"title": "Normal BG", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {
+                "sh": "(sleep 0.25; echo nope > killed.txt) & echo ready"
+            }}]}
+        }));
+        let empty = snippets::Answers::new();
+        let cwd = work.to_str().unwrap();
+
+        let start = Instant::now();
+        let r = suggest(&dirs, &h, MINE, "pending-bg", "x", &empty, Some(cwd)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "pending run hung on inherited pipe: {:?}", start.elapsed());
+        assert!(r.pending);
+        assert_eq!(r.note.as_deref(), Some("Still working"));
+
+        let survived = work.join("survived.txt");
+        let wait_until = Instant::now() + Duration::from_secs(3);
+        while !survived.exists() && Instant::now() < wait_until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(survived.exists(), "background work of pending source should survive");
+
+        let r = suggest(&dirs, &h, MINE, "normal-bg", "x", &empty, Some(cwd)).unwrap();
+        assert!(!r.pending);
+        assert_eq!(r.items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["ready"]);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!work.join("killed.txt").exists(), "ordinary exit must still kill leftover descendants");
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_descendant_holding_inherited_pipe_does_not_hang_run() {
@@ -1062,7 +1203,7 @@ mod tests {
             "/C".into(),
             "start /B cmd.exe /C \"ping -n 30 127.0.0.1 >nul\" & echo SNIPPET_DESCENDANT_OK".into(),
         ]);
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let out = run(&cmd, tmp.path(), &path_env, Duration::from_secs(10)).unwrap();
         assert!(start.elapsed() < Duration::from_secs(5), "run hung waiting for descendant pipe: {:?}", start.elapsed());
         assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
@@ -1070,9 +1211,32 @@ mod tests {
 
         // Also verify timeout terminates the entire process tree promptly.
         let slow = Command::Argv(vec!["cmd.exe".into(), "/C".into(), "ping -n 30 127.0.0.1 >nul".into()]);
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let err = run(&slow, tmp.path(), &path_env, Duration::from_millis(300)).unwrap_err();
         assert!(start.elapsed() < Duration::from_secs(5), "timeout cleanup hung: {:?}", start.elapsed());
         assert!(err.to_string().contains("longer than"), "{err:#}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pending_source_leaves_background_work_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path_env = std::env::var("PATH").unwrap_or_default();
+        let marker = tmp.path().join("survived.txt");
+        std::fs::write(tmp.path().join("bg.cmd"), "@echo off\r\nping -n 2 127.0.0.1 >nul\r\necho ok > survived.txt\r\n").unwrap();
+        std::fs::write(tmp.path().join("run.cmd"), "@echo off\r\nstart /B cmd.exe /C bg.cmd\r\necho Still working 1>&2\r\nexit 75\r\n")
+            .unwrap();
+        let cmd = Command::Argv(vec!["cmd.exe".into(), "/C".into(), "run.cmd".into()]);
+        let start = Instant::now();
+        let out = run(&cmd, tmp.path(), &path_env, Duration::from_secs(10)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5), "pending run hung on descendant pipe: {:?}", start.elapsed());
+        assert_eq!(out.exit_code, Some(snippets::PENDING_EXIT_CODE));
+        assert!(out.stderr.contains("Still working"), "stderr: {:?}", out.stderr);
+
+        let wait_until = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < wait_until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(marker.exists(), "background work of pending source should survive job close");
     }
 }
