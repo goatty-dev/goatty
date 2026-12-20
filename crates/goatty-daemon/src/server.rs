@@ -554,6 +554,9 @@ pub fn serve(path: &Path, start: Start) -> Result<()> {
         let host = daemon.host.clone();
         std::thread::Builder::new().name("shell-warm".into()).spawn(move || host.launcher.warm(&host.settings()))?;
     }
+    // Agents learn this goattyd's CLI: update goatty's skill where an older
+    // goatty wrote it and nobody changed it since.
+    std::thread::Builder::new().name("agent-skill".into()).spawn(goatty_shell::agent_skills::update_outdated_here)?;
     // Plugin updates are found without the Plugins page open (#95): fetch
     // registries older than a day, but only when a plugin from one is
     // installed. Clients ask with `Updates`; nothing is installed here.
