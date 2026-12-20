@@ -162,6 +162,8 @@ pub struct TerminalElement {
     pub scrollbar_hover: bool,
     /// Its thumb is being dragged: drawn wider, and kept at the bottom.
     pub scrollbar_held: bool,
+    /// The edge drawn past a letterboxed grid: the pane borders' color.
+    pub letterbox_edge: Hsla,
 }
 
 struct GlyphDraw {
@@ -209,10 +211,9 @@ pub struct Layout {
     cursor_color: Hsla,
     line_height: Pixels,
     started: Instant,
-    /// Another client controls the session's size (#12): the grid's bounds,
-    /// which may be smaller or larger than the pane. Painting is clipped to
-    /// the pane and the space around the grid is shaded.
-    letterbox: Option<Bounds<Pixels>>,
+    /// Another client controls the session's size (#12) and it isn't the
+    /// pane's: painting is clipped to the pane, and the grid gets an edge.
+    letterbox: Option<Letterbox>,
     /// The scrollbar's thumb and color, and where it shows an arrow.
     scrollbar: Option<(Bounds<Pixels>, Hsla, Hitbox)>,
 }
@@ -330,17 +331,19 @@ impl Element for TerminalElement {
         let caret = frame.caret.unwrap_or(self.geom.get().caret);
         let caret = (caret.0.min(frame.cols.saturating_sub(1)), caret.1.min(frame.rows.saturating_sub(1)));
         // Another client sizes the session, or another window of this goatty
-        // does (`may_resize`): the grid keeps its size here.
+        // does (`may_resize`): the grid keeps its size here. Only one that
+        // isn't the pane's shows as such.
         let fixed =
-            self.session.watching() || (!self.session.may_resize(self.token) && (frame.cols, frame.rows) != (cols as usize, rows as usize));
+            (self.session.watching() || !self.session.may_resize(self.token)) && (frame.cols, frame.rows) != (cols as usize, rows as usize);
         let letterbox = fixed.then(|| {
             // A grid larger than the pane pans so the cursor's cell shows.
             let pan = |cells: usize, fits: u16, at: usize| (at + 1).saturating_sub(fits as usize).min(cells.saturating_sub(fits as usize));
             origin.x -= cell_w * pan(frame.cols, cols, caret.0) as f32;
             origin.y -= line_height * pan(frame.rows, rows, caret.1) as f32;
-            Bounds::new(origin, size(cell_w * frame.cols as f32, line_height * frame.rows as f32))
+            let grid = Bounds::new(origin, size(cell_w * frame.cols as f32, line_height * frame.rows as f32));
+            Letterbox::new(bounds, grid, pad, self.corners, (frame.cols < cols as usize, frame.rows < rows as usize))
         });
-        let visible = letterbox.map(|grid| grid.intersect(&bounds));
+        let visible = letterbox.map(|l| l.grid.intersect(&bounds));
         let scrolled = frame.display_offset > 0 || self.scrollbar_held;
         // Lines the daemon has above the mirror's count too (only asked while it shows).
         let history = frame.history + if scrolled { self.session.terminal.unfetched_history() } else { 0 };
@@ -358,8 +361,10 @@ impl Element for TerminalElement {
         // The view lays out the scrolled-up pill from the pane's size, before
         // this paint: draw again when it changed under the pill.
         let resized = self.geom.get().pane != bounds.size;
+        // The view shows the "Take over" chip only around a letterboxed grid.
+        let boxed = self.geom.get().visible.is_some() != visible.is_some();
         self.geom.set(geom);
-        if resized && frame.display_offset > 0 {
+        if (resized && frame.display_offset > 0) || boxed {
             window.refresh();
         }
         let scrollbar = scrollbar.map(|bar| {
@@ -684,8 +689,8 @@ impl Element for TerminalElement {
                         gpui::BorderStyle::default(),
                     ));
                     window.with_content_mask(mask, |window| self.paint_grid(layout, Some(strip), window, cx));
-                    if let Some(grid) = layout.letterbox {
-                        paint_letterbox(bounds, grid, window);
+                    if let Some(l) = layout.letterbox {
+                        l.paint(self.letterbox_edge, window);
                     }
                     paint_scrollbar(layout, window);
                     if let Some(dim) = self.dim_overlay {
@@ -704,8 +709,8 @@ impl Element for TerminalElement {
         } else {
             window.with_content_mask(mask, |window| self.paint_grid(layout, None, window, cx));
             self.images.borrow_mut().sweep(window, cx);
-            if let Some(grid) = layout.letterbox {
-                paint_letterbox(bounds, grid, window);
+            if let Some(l) = layout.letterbox {
+                l.paint(self.letterbox_edge, window);
             }
             paint_scrollbar(layout, window);
             if let Some(dim) = self.dim_overlay {
@@ -737,19 +742,51 @@ fn paint_scrollbar(layout: &Layout, window: &mut Window) {
     }
 }
 
-/// Shade the pane outside the grid of a session another client sizes, and
-/// draw the grid's right and bottom edges where they fall inside the pane.
-fn paint_letterbox(pane: Bounds<Pixels>, grid: Bounds<Pixels>, window: &mut Window) {
-    let shade = gpui::hsla(0., 0., 0.5, 0.12);
-    let edge = gpui::hsla(0., 0., 0.5, 0.45);
-    let (right, bottom) = (grid.right().min(pane.right()), grid.bottom().min(pane.bottom()));
-    if grid.right() < pane.right() {
-        window.paint_quad(fill(Bounds::from_corners(point(right, pane.top()), pane.bottom_right()), shade));
-        window.paint_quad(fill(Bounds::new(point(right, pane.top()), size(px(1.), bottom - pane.top())), edge));
+/// A grid another client sizes, in a pane of another size (#12).
+#[derive(Clone, Copy)]
+struct Letterbox {
+    /// The whole grid, which may be smaller or larger than the pane.
+    grid: Bounds<Pixels>,
+    /// Where the grid's edge is drawn: a box whose right and bottom sides
+    /// run past the grid's, with the terminal's padding, where it's smaller
+    /// than the pane. Elsewhere they fall past the pane, which clips them.
+    edge: Bounds<Pixels>,
+    radius: Pixels,
+    pane: Bounds<Pixels>,
+}
+
+impl Letterbox {
+    fn new(
+        pane: Bounds<Pixels>,
+        grid: Bounds<Pixels>,
+        pad: gpui::Edges<Pixels>,
+        corners: Corners<Pixels>,
+        (narrower, shorter): (bool, bool),
+    ) -> Self {
+        let far = px(10_000.);
+        let gap = |p: Pixels| p.max(px(4.));
+        let right = if narrower { grid.right() + gap(pad.right) } else { pane.right() + far };
+        let bottom = if shorter { grid.bottom() + gap(pad.bottom) } else { pane.bottom() + far };
+        // The lines start at the pane's edge, short of a rounded corner they'd cross.
+        let top = if pane.right() - right < corners.top_right { pane.top() + corners.top_right } else { pane.top() };
+        let left = if pane.bottom() - bottom < corners.bottom_left { pane.left() + corners.bottom_left } else { pane.left() };
+        let edge = Bounds::from_corners(point(left, top), point(right.max(left), bottom.max(top)));
+        Self { grid, edge, radius: px(crate::ui::style::radius::of(crate::ui::style::radius::CONTROL)), pane }
     }
-    if grid.bottom() < pane.bottom() {
-        window.paint_quad(fill(Bounds::from_corners(point(pane.left(), bottom), point(right, pane.bottom())), shade));
-        window.paint_quad(fill(Bounds::new(point(pane.left(), bottom), size(right + px(1.) - pane.left(), px(1.))), edge));
+
+    /// The grid's right and bottom edges, rounded where they meet, in the
+    /// pane borders' color; the pane around them keeps its background.
+    fn paint(&self, color: Hsla, window: &mut Window) {
+        window.with_content_mask(Some(ContentMask { bounds: self.pane }), |window| {
+            window.paint_quad(gpui::quad(
+                self.edge,
+                Corners { bottom_right: self.radius, ..Corners::default() },
+                Hsla::transparent_black(),
+                gpui::Edges { right: px(1.), bottom: px(1.), ..Default::default() },
+                color,
+                gpui::BorderStyle::default(),
+            ));
+        });
     }
 }
 
