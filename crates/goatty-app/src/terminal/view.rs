@@ -3157,6 +3157,7 @@ impl Render for TerminalView {
                 dim_overlay,
                 scrollbar_hover: self.scrollbar_hover,
                 scrollbar_held: self.scrollbar_drag.is_some(),
+                letterbox_edge: ui.border,
             })
             .child({
                 // Files dragged over the pane: outline it where they'll go.
@@ -3211,8 +3212,9 @@ impl Render for TerminalView {
                     },
                 ))
             })
-            .when(self.session.watching(), |d| {
-                // Another client sets the size: say so, and offer to take over.
+            .when(self.session.watching() && self.geom.get().visible.is_some(), |d| {
+                // Another client sets a size that isn't this pane's: say so,
+                // and offer to take over.
                 let font = cx.global::<AppSettings>().ui_font.clone();
                 d.child(
                     div()
