@@ -321,7 +321,7 @@ pub fn suggest(
     let values = expand_paths(values, |id| s.input(id).map(|i| i.kind));
     let cmd = match snippets::source_command(&s, &i, &values) {
         Ok(c) => c,
-        Err(why) => return Ok(Suggestions { items: Vec::new(), note: Some(why), truncated: false }),
+        Err(why) => return Ok(Suggestions { items: Vec::new(), note: Some(why), truncated: false, pending: false }),
     };
     // The manifest was checked when it was installed; check again what runs.
     if !user && matches!(cmd, Command::Shell(_)) {
@@ -350,7 +350,7 @@ pub fn suggest_command(
     let values = expand_paths(values, |id| c.inputs.iter().find(|i| i.id == id).map(|i| i.kind));
     let argv = match goatty_plugin::commands::source_argv(c, i, &values) {
         Ok(argv) => argv,
-        Err(why) => return Ok(Suggestions { items: Vec::new(), note: Some(why), truncated: false }),
+        Err(why) => return Ok(Suggestions { items: Vec::new(), note: Some(why), truncated: false, pending: false }),
     };
     run_source(dirs, settings, &src, &Command::Argv(argv), cwd)
 }
@@ -383,27 +383,37 @@ fn run_source(dirs: &Dirs, settings: &HostSettings, src: &snippets::Source, cmd:
         _ => home,
     };
     let path = managed_path(dirs, settings);
-    let fail = |what: String| Suggestions { items: Vec::new(), note: Some(src.on_fail.clone().unwrap_or(what)), truncated: false };
+    let fail =
+        |what: String| Suggestions { items: Vec::new(), note: Some(src.on_fail.clone().unwrap_or(what)), truncated: false, pending: false };
     let out = match run(cmd, &dir, &path, src.timeout()) {
         Ok(o) => o,
         Err(e) => return Ok(fail(format!("{e:#}"))),
     };
-    if !out.success {
+    if out.exit_code == Some(snippets::PENDING_EXIT_CODE) {
+        let note = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
+        return Ok(Suggestions { items: Vec::new(), note, truncated: false, pending: true });
+    }
+    if out.exit_code != Some(0) {
         let first = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed").to_string();
         return Ok(fail(first));
     }
     let (items, truncated) = snippets::parse_output(&out.stdout, src);
     if items.is_empty() {
-        return Ok(Suggestions { items, note: src.on_fail.clone().or(Some("Nothing to suggest".into())), truncated });
+        return Ok(Suggestions { items, note: src.on_fail.clone().or(Some("Nothing to suggest".into())), truncated, pending: false });
     }
-    Ok(Suggestions { items, note: (out.capped || truncated).then(|| "Showing the first ones".into()), truncated: truncated || out.capped })
+    Ok(Suggestions {
+        items,
+        note: (out.capped || truncated).then(|| "Showing the first ones".into()),
+        truncated: truncated || out.capped,
+        pending: false,
+    })
 }
 
 #[derive(Debug)]
 struct Output {
     stdout: String,
     stderr: String,
-    success: bool,
+    exit_code: Option<i32>,
     /// Stopped reading at [`snippets::MAX_OUTPUT`].
     capped: bool,
 }
@@ -798,9 +808,9 @@ mod win_proc {
             bail!("it took longer than {} s", timeout.as_secs_f64());
         }
 
-        let mut exit_code = 1u32;
-        // SAFETY: `proc_handle.0` has exited and `exit_code` is a valid out-pointer.
-        let success = unsafe { GetExitCodeProcess(proc_handle.0, &raw mut exit_code) } != 0 && exit_code == 0;
+        let mut raw_exit_code = 1u32;
+        // SAFETY: `proc_handle.0` has exited and `raw_exit_code` is a valid out-pointer.
+        let exit_code = (unsafe { GetExitCodeProcess(proc_handle.0, &raw mut raw_exit_code) } != 0).then_some(raw_exit_code as i32);
         // Terminate any lingering descendants that inherited stdout/stderr pipes
         // before joining the reader threads.
         job.terminate();
@@ -816,7 +826,7 @@ mod win_proc {
         Ok(Output {
             stdout: String::from_utf8_lossy(&out).into_owned(),
             stderr: String::from_utf8_lossy(&err).into_owned(),
-            success,
+            exit_code,
             capped,
         })
     }
@@ -938,7 +948,7 @@ fn run(cmd: &Command, dir: &Path, path: &str, timeout: Duration) -> Result<Outpu
         Ok(Output {
             stdout: String::from_utf8_lossy(&out).into_owned(),
             stderr: String::from_utf8_lossy(&err).into_owned(),
-            success: status.success(),
+            exit_code: status.code(),
             capped,
         })
     }
@@ -997,13 +1007,16 @@ mod tests {
             ]},
             "slow": {"title": "Slow", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "sleep 5; echo late", "timeout": 0.3}}]},
             "fails": {"title": "Fails", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "echo nope >&2; exit 3"}}]},
-            "polite": {"title": "Polite", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "exit 1", "on_fail": "Not in a git repository"}}]}
+            "polite": {"title": "Polite", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "exit 1", "on_fail": "Not in a git repository"}}]},
+            "pending": {"title": "Pending", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "echo ignored; echo 'Gradle is still listing the tasks (25 s so far)' >&2; exit 75", "on_fail": "Not a Gradle project"}}]},
+            "pending-quiet": {"title": "Pending quiet", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "exit 75", "on_fail": "Not a Gradle project"}}]}
         }));
         let s = |id: &str, input: &str, values: &[(&str, &str)]| {
             let v = values.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect();
             suggest(&dirs, &h, MINE, id, input, &v, Some(work.to_str().unwrap())).unwrap()
         };
         let r = s("files", "f", &[]);
+        assert!(!r.pending);
         assert_eq!(r.items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["a.txt", "b.txt"], "in the pane's directory");
         assert_eq!(s("dep", "b", &[]).note.as_deref(), Some("Fill in A first"));
         let r = s("dep", "b", &[("a", "x; rm -rf ~ $(id)")]);
@@ -1012,9 +1025,20 @@ mod tests {
         let t = Instant::now();
         let r = s("slow", "x", &[]);
         assert!(t.elapsed() < Duration::from_secs(3), "killed at the time limit");
-        assert!(r.items.is_empty() && r.note.unwrap().contains("longer than"));
-        assert_eq!(s("fails", "x", &[]).note.as_deref(), Some("nope"));
-        assert_eq!(s("polite", "x", &[]).note.as_deref(), Some("Not in a git repository"));
+        assert!(!r.pending && r.items.is_empty() && r.note.unwrap().contains("longer than"));
+        let r = s("fails", "x", &[]);
+        assert!(!r.pending && r.note.as_deref() == Some("nope"));
+        let r = s("polite", "x", &[]);
+        assert!(!r.pending && r.note.as_deref() == Some("Not in a git repository"));
+        // Exit 75 (EX_TEMPFAIL) reports pending with stderr's first line, never `on_fail`.
+        let r = s("pending", "x", &[]);
+        assert!(r.pending);
+        assert!(r.items.is_empty());
+        assert_eq!(r.note.as_deref(), Some("Gradle is still listing the tasks (25 s so far)"));
+        let r = s("pending-quiet", "x", &[]);
+        assert!(r.pending);
+        assert!(r.items.is_empty());
+        assert_eq!(r.note, None);
         // Only what the host has: no such snippet, owner or input.
         let none = snippets::Answers::new();
         assert!(suggest(&dirs, &h, MINE, "nope", "x", &none, None).is_err());
@@ -1041,7 +1065,7 @@ mod tests {
         let start = std::time::Instant::now();
         let out = run(&cmd, tmp.path(), &path_env, Duration::from_secs(10)).unwrap();
         assert!(start.elapsed() < Duration::from_secs(5), "run hung waiting for descendant pipe: {:?}", start.elapsed());
-        assert!(out.success, "stderr: {}", out.stderr);
+        assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
         assert!(out.stdout.contains("SNIPPET_DESCENDANT_OK"), "stdout: {:?}", out.stdout);
 
         // Also verify timeout terminates the entire process tree promptly.

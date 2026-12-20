@@ -369,7 +369,7 @@ version = "0.1.0"
 summary = "Snippets with suggestions"
 publisher = "tests"
 [requires]
-commands = ["printf"]
+commands = ["printf", "sh"]
 [[snippet]]
 id = "echo-two"
 title = "Echo two words"
@@ -398,6 +398,17 @@ strict = true
 [command.input.source]
 run = ["printf", '%s\t%s\n', "beta", "from a command", "{first}", "typed"]
 split = "\t"
+[[command]]
+id = "slow-pick"
+title = "Pick a slow task"
+run = ["printf", "%s\n", "{task}"]
+[[command.input]]
+id = "task"
+label = "Task"
+strict = true
+[command.input.source]
+run = ["sh", "-c", "if [ -f ready ]; then echo build; else echo 'Still warming up' >&2; exit 75; fi"]
+on_fail = "Not a project"
 [[expansion]]
 say = "| shout it"
 to = "| tr a-z A-Z"
@@ -468,6 +479,28 @@ snippet-sources = "lists alpha and what you typed first, to test suggestions"
     };
     let Reply::Suggestions(sg) = call(early) else { panic!() };
     assert_eq!((sg.items.len(), sg.note.as_deref()), (0, Some("Fill in First first")));
+    assert!(!sg.pending);
+
+    // Pending source (#649): exit 75 reports pending + stderr note (never `on_fail`),
+    // then a subsequent retry once ready returns the items.
+    let work = d.home.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let slow = || Request::CommandSuggest {
+        plugin: "picks".into(),
+        command: "slow-pick".into(),
+        input: "task".into(),
+        values: Default::default(),
+        cwd: Some(work.to_string_lossy().into_owned()),
+    };
+    let Reply::Suggestions(sg) = call(slow()) else { panic!() };
+    assert!(sg.pending);
+    assert!(sg.items.is_empty());
+    assert_eq!(sg.note.as_deref(), Some("Still warming up"));
+    std::fs::write(work.join("ready"), "").unwrap();
+    let Reply::Suggestions(sg) = call(slow()) else { panic!() };
+    assert!(!sg.pending);
+    assert_eq!(sg.items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["build"]);
+    assert_eq!(sg.note, None);
     for bad in [
         Request::CommandSuggest {
             plugin: "picks".into(),

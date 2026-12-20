@@ -192,11 +192,12 @@ pub fn install_tool(window: &mut Window, cx: &mut App) {
                     let items = installable(&status.tools);
                     let note = items.is_empty().then(|| "Every built-in tool is installed here".to_string());
                     *found.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status.tools;
-                    Loaded { items, note }
+                    Loaded { items, note, pending: false }
                 }
                 Err(e) => Loaded {
                     items: Vec::new(),
                     note: Some(format!("Couldn't check the tools: {}", format!("{e:#}").lines().next().unwrap_or_default())),
+                    pending: false,
                 },
             })
         }),

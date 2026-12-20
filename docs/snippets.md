@@ -50,7 +50,7 @@ column  = 1                                # the value (default 1)
 # skip = 1                                 # header lines (docker ps)
 # cwd = "home"                             # default "pane": the focused pane's directory
 on_fail = "Not in a git repository"        # under the field when it fails or prints nothing
-# timeout = 2                              # seconds (default 2, at most 10)
+# timeout = 2                              # seconds (default 2, at most 10; exit 75 + stderr note to answer "pending" and retry)
 
 [[expansion]]
 id          = "top"                        # optional: the key users switch it off by (default: the words of say)
@@ -77,12 +77,13 @@ Your own in `host.json` have the same shape without `id` (the key is the id), pl
 ```
 picker field ── Request::Suggest { owner, snippet, input, values, cwd } ──► goattyd / local HostService
                                                                           looks the snippet up in ITS lock-verified manifest
-◄── Reply::Suggestions { items: [{value, label, detail}], note, truncated }   or host.json; runs it (no shell, no stdin)
+◄── Reply::Suggestions { items: [{value, label, detail}], note, truncated, pending }   or host.json; runs it (no shell, no stdin)
 ```
 
 - **A client never sends a command**, only ids (`goatty_plugin::api::Request::Suggest`, no protocol bump; a plugin palette command's `[command.input.source]` goes the same way as `Request::CommandSuggest { plugin, command, input, values, cwd }`, `goatty_shell::snippets::suggest_command`, argv only). The host finds the source in the enabled plugin's verified manifest (`plugins::active`, which reads the lock without taking the install lock) or in the user's `host.json`, puts the earlier answers in as single argv entries, and runs it (`goatty_shell::snippets::suggest`).
 - A plugin's `run[0]` must be one of its package executables, `requires.commands` or `requires.optional` (validation), resolved on goatty's managed PATH (import folders, goattyd's PATH, `shell.path`, goatty's `bin/`). `sh` sources are refused for plugins at validation and again at run time.
 - The program runs in the pane's directory (on that host; the home directory when it's unknown or gone), in its own process group, with stdin closed, `GIT_TERMINAL_PROMPT=0` and pagers off, killed with its whole group at the timeout (2 s default, 10 s max) and when it finishes. stdout is capped at 64 KiB / 1000 items ("Showing the first ones"), stderr's first line becomes the note when it fails (or the source's `on_fail`).
+- **Pending sources** (#649): a slow source (such as a cold Gradle configuration) can keep its work running in the background and exit with status `75` (`EX_TEMPFAIL`, `snippets::PENDING_EXIT_CODE`) and a progress line on stderr. The host replies with `pending: true` and stderr's first non-empty line (never replaced by `on_fail`), and the picker keeps the field open with a spinner and that message, running the source again every 1.5 s until it returns items, fails for real, or the user leaves the field or presses Esc. Every run stays within the 10 s limit; older goatty builds see an ordinary non-zero exit with stderr's message, so no new manifest field or `compat.goatty` bump is needed.
 - A `{other}` in `run` makes the source depend on an earlier input ("Fill in Branch first" until it's answered); validation refuses a later one.
 - In the app a field's suggestions load off the UI thread when it's asked (spinner, cached per field and earlier answers, stale results dropped), are filtered with the palette's fuzzy matcher by label, value and detail, and Tab/Enter fill them in. An older goattyd answers `Suggest` with an error and the field says so and takes typed text.
 

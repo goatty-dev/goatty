@@ -877,6 +877,9 @@ impl CommandPalette {
             self.start_step(prev, text, cx);
             return;
         }
+        if let Some(a) = &mut self.asking {
+            a._load = None;
+        }
         // Back to where the asking started.
         if let Some(back) = self.asking.as_ref().and_then(|a| a.back.clone()) {
             cx.emit(PaletteEvent::Back(back));
@@ -949,8 +952,10 @@ impl CommandPalette {
         a.picked = false;
         a.message = None;
         a._work = None;
+        a._load = None;
         a.moved = false;
         a.note = None;
+        self.status = None;
         let multiple = a.fields[step].multiple;
         // A multiple field's values are chips; the text starts empty.
         a.chosen = if multiple {
@@ -987,7 +992,8 @@ impl CommandPalette {
     }
 
     /// Fetch the suggestions of field `step` if it has a loader (once per
-    /// step and earlier answers).
+    /// step and earlier answers; a pending source is asked again until it
+    /// answers or the user leaves the field).
     fn load_suggestions(&mut self, step: usize, cx: &mut Context<'_, Self>) {
         let Some(a) = &mut self.asking else { return };
         let Some(loader) = a.fields[step].loader.clone() else { return };
@@ -999,19 +1005,40 @@ impl CommandPalette {
             self.show_loaded(step, loaded, cx);
             return;
         }
-        let job = loader(&a.answers);
-        self.status = Some(("Looking for suggestions…".into(), true));
+        if !a.fields[step].suggestions.is_empty() {
+            a.fields[step].suggestions.clear();
+            let q = self.query.clone();
+            self.ask_changed(&q, cx);
+        }
+        let Some(a) = &mut self.asking else { return };
+        let answers = a.answers.clone();
+        self.status = Some((pending_status(None), true));
         a._load = Some(cx.spawn(async move |this, cx| {
-            let loaded = cx.background_executor().spawn(async move { job() }).await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(a) = &mut this.asking else { return };
-                if a.step != step {
-                    return;
+            loop {
+                let job = loader(&answers);
+                let loaded = cx.background_executor().spawn(async move { job() }).await;
+                let keep_polling = this
+                    .update(cx, |this, cx| {
+                        let Some(a) = &mut this.asking else { return false };
+                        if a.step != step {
+                            return false;
+                        }
+                        if loaded.pending {
+                            this.status = Some((pending_status(loaded.note.as_deref()), true));
+                            cx.notify();
+                            return true;
+                        }
+                        a.loaded.insert(step, (key.clone(), loaded.clone()));
+                        this.status = None;
+                        this.show_loaded(step, loaded, cx);
+                        false
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
                 }
-                a.loaded.insert(step, (key, loaded.clone()));
-                this.status = None;
-                this.show_loaded(step, loaded, cx);
-            });
+                cx.background_executor().timer(PENDING_RETRY_DELAY).await;
+            }
         }));
         cx.notify();
     }
@@ -1291,6 +1318,7 @@ impl CommandPalette {
 
     fn finish_ask(&mut self, cx: &mut Context<'_, Self>) {
         let Some(a) = &mut self.asking else { return };
+        a._load = None;
         a.answered = true;
         let then = if a.insert { a.other.clone().unwrap_or_else(|| a.then.clone()) } else { a.then.clone() };
         cx.emit(PaletteEvent::Answered(then, a.answers.clone()));
@@ -1783,6 +1811,17 @@ impl Render for CommandPalette {
     }
 }
 
+/// How long to wait before asking a pending input source again (#649).
+const PENDING_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Status line shown beside the spinner while a source answers pending (#649).
+fn pending_status(note: Option<&str>) -> SharedString {
+    note.map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| SharedString::from(n.to_string()))
+        .unwrap_or_else(|| "Looking for suggestions…".into())
+}
+
 /// What a field shows under it for `text`: the check's complaint, else its
 /// help. An empty field only complains once Enter was pressed (`tried`).
 fn message_for(field: &Field, text: &str, tried: bool) -> Option<(SharedString, bool)> {
@@ -2195,5 +2234,16 @@ mod tests {
         assert_eq!(top("remove path"), "Shell: Remove a folder from PATH…");
         assert_eq!(top("set text size"), "View: Set the text size…");
         assert!(rank(&e, "qqqq").is_empty());
+    }
+
+    #[test]
+    fn pending_status_uses_source_note_or_default() {
+        assert_eq!(pending_status(None), SharedString::from("Looking for suggestions…"));
+        assert_eq!(pending_status(Some("")), SharedString::from("Looking for suggestions…"));
+        assert_eq!(pending_status(Some("   ")), SharedString::from("Looking for suggestions…"));
+        assert_eq!(
+            pending_status(Some("  Gradle is still listing the tasks (25 s so far)  ")),
+            SharedString::from("Gradle is still listing the tasks (25 s so far)"),
+        );
     }
 }
