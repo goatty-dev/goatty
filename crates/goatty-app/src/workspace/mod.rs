@@ -4243,8 +4243,10 @@ impl Workspace {
         let Some(tab) = self.active_tab() else {
             return area.bg(bg.opacity(opacity)).when_some(card_radius, |d, r| d.rounded(r));
         };
+        // A connecting tab shows its spinner (or question) on the terminal's
+        // own background, so it looks like the tab it becomes.
         if let Some((view, _)) = &tab.connecting {
-            return area.child(view.clone());
+            return area.bg(bg.opacity(opacity)).when_some(card_radius, |d, r| d.rounded(r)).child(view.clone());
         }
         let visible_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| !f.hidden).collect();
         // Pills keep the order the panes were opened in (pane ids only grow),

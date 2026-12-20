@@ -1213,7 +1213,8 @@ impl Render for ConnectView {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(ui.bg)
+            // No background of its own: the panes area paints the terminal's
+            // (with its opacity and the card's rounded corners).
             .font_family(ui_font)
             .text_sm()
             .text_color(ui.text);
