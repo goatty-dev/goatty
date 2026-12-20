@@ -73,7 +73,7 @@ html {
   font-size: 16px;
   line-height: 1.6;
   scroll-behavior: smooth;
-  /* Clear sticky floating pill navbar (16px top + 52px pill + 28px breathing room) */
+  /* Clear fixed floating pill navbar (16px top + 50px pill + 30px breathing room) */
   scroll-padding-top: 96px;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -85,7 +85,8 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   position: relative;
-  overflow-x: hidden;
+  /* clip (not hidden) avoids turning body into a scroll container, which breaks position: sticky on mobile. */
+  overflow-x: clip;
 }
 
 /* Subtle matte film grain across the canvas */

@@ -179,6 +179,8 @@ if (cta) {
 /* Hero */
 .hero {
   padding-top: clamp(56px, 7vw, 96px);
+  /* Clip the terminal glow horizontally without cropping its vertical fade. */
+  overflow-x: clip;
 }
 
 /*
