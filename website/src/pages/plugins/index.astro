@@ -159,7 +159,6 @@ const jsonLd = {
                         />
                         {onlyOn(p) && <span class="pg-only">{onlyOn(p)}</span>}
                       </span>
-                      <Icon name="arrow-right" size={16} class="pg-go" />
                     </a>
                   </li>
                 ))}
@@ -569,7 +568,7 @@ h1 {
 
 .pg-link {
   display: grid;
-  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) 16px;
+  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr);
   gap: 6px 28px;
   align-items: baseline;
   padding: 18px 16px;
@@ -624,30 +623,6 @@ h1 {
 .pg-only {
   font-size: 0.8125rem;
   color: var(--ink-muted);
-}
-
-/* A quiet arrow marks the row the pane shows, and the one under the pointer. */
-.pg-link :global(.pg-go) {
-  align-self: center;
-  color: var(--ink-muted);
-  opacity: 0;
-  transform: translateX(-4px);
-  transition:
-    opacity 120ms ease,
-    transform 160ms ease,
-    color 120ms ease;
-}
-
-.pg-link:hover :global(.pg-go),
-.pg-link:focus-visible :global(.pg-go) {
-  opacity: 1;
-  transform: none;
-}
-
-.pg-row.is-selected .pg-link :global(.pg-go) {
-  opacity: 1;
-  transform: none;
-  color: var(--accent-orange);
 }
 
 .pg-empty {
@@ -772,20 +747,13 @@ h1 {
     display: none;
   }
 
-  /* No pane: rows are plain links, so every row shows its arrow. */
+  /* No pane: rows are plain links with no selected state. */
   .pg-row.is-selected .pg-link {
     background-color: transparent;
   }
 
   .pg-row.is-selected .pg-summary {
     color: var(--ink-secondary);
-  }
-
-  .pg-link :global(.pg-go),
-  .pg-row.is-selected .pg-link :global(.pg-go) {
-    opacity: 1;
-    transform: none;
-    color: var(--ink-muted);
   }
 }
 
@@ -814,7 +782,7 @@ h1 {
   }
 
   .pg-link {
-    grid-template-columns: minmax(0, 1fr) 16px;
+    grid-template-columns: minmax(0, 1fr);
     padding-block: 16px;
   }
 
@@ -832,8 +800,7 @@ h1 {
   .pg-search,
   .pg-os button,
   .pg-link,
-  .pg-summary,
-  .pg-link :global(.pg-go) {
+  .pg-summary {
     transition: none;
   }
 }
