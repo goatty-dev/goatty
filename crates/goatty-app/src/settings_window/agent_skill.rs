@@ -282,7 +282,7 @@ impl SettingsWindow {
             State::Off => (None, if e.detected { e.file.clone() } else { format!("Not found on this host · {}", e.file) }),
             State::On => (Some(badge("Installed", Tone::Success, ui)), e.file.clone()),
             State::Outdated => (Some(badge("Outdated", Tone::Warning, ui)), format!("An older goatty wrote {}", e.file)),
-            State::Custom => (Some(badge("Your own file", Tone::Neutral, ui)), format!("{} isn't goatty's; it stays as it is", e.file)),
+            State::Custom => (Some(badge("Your own file", Tone::Neutral, ui)), format!("{} isn't goatty's or you edited it", e.file)),
         };
         let desc = match &e.note {
             Some(n) if e.state == State::Off => format!("{desc} · {n}"),

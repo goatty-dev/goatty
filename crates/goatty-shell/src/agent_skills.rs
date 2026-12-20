@@ -20,18 +20,46 @@
 //! | `pi` | `$PI_CODING_AGENT_DIR/skills/goatty/SKILL.md` (`~/.pi/agent/…`) | Pi |
 //!
 //! Also supports installing into any custom or project skills directory (`--dir`).
+//!
+//! goattyd updates the skill at the targets above when it starts
+//! ([`update_outdated`]), so agents learn the CLI of the goattyd they talk to.
+//! It only replaces a file that some goatty wrote and nobody changed since: its
+//! hash is one of [`SHIPPED`]. A file the user edited is theirs and stays.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// The bundled Goatty agent skill document.
 pub const SKILL_MD: &str = include_str!("../skill/SKILL.md");
 
-/// Marker embedded in [`SKILL_MD`] so Goatty never overwrites or deletes a
-/// user-authored `goatty/SKILL.md` unless explicitly forced.
+/// Marker embedded in [`SKILL_MD`] that tells people reading the file it's
+/// goatty's. Whether goatty may replace a file is decided by [`SHIPPED`].
 pub const MANAGED_MARKER: &str = "<!-- goatty-managed-skill -->";
+
+/// SHA-256 (hex, after CRLF → LF) of every `SKILL.md` goatty has shipped,
+/// oldest first. A file with one of these hashes is goatty's and unchanged, so
+/// a newer goatty may replace it; any other file is the user's. An older
+/// goatty doesn't know a newer skill's hash, so it never downgrades one.
+/// After editing `skill/SKILL.md`, append its new hash (the
+/// `bundled_skill_is_listed_as_shipped` test prints it) and keep the old ones.
+pub const SHIPPED: &[&str] = &[
+    "88a1e03c9efede2bcd83d81f67a8f0ea97f9788b7566dcdb94216b31cd1dd176",
+    "5a9aad8b290fd0267f17256e29e4d53426af514581c1e5a6e1bfaa5707dfa107",
+    "dfcf22b22ac84f6f352eb0a87477db75f0a1ca084f8fd3fc794f9d190a0652bc",
+    "bb974b625e1f4093d13c2366ce8eee04aa0acb4a8c2a1468d0675d57cc120f6f",
+    "5dd164688cd03a72146d73a63624ef4fe85c2e6d47c5d07d87dbf9654c52b472",
+];
+
+fn normalized(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
+fn sha256_hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
 
 const SKILL_DIR_NAME: &str = "goatty";
 const SKILL_FILE_NAME: &str = "SKILL.md";
@@ -157,9 +185,11 @@ pub fn skill_file_in(skills_dir: &Path) -> PathBuf {
 pub enum State {
     Off,
     On,
-    /// Installed by an older Goatty build; reinstalling updates it.
+    /// Written by an older goatty and unchanged since; installing (or the next
+    /// goattyd start) updates it.
     Outdated,
-    /// A `goatty/SKILL.md` exists that wasn't written by Goatty (left alone unless `--force`).
+    /// A `goatty/SKILL.md` goatty didn't write, or one the user changed since
+    /// (left alone unless `--force`).
     Custom,
 }
 
@@ -204,15 +234,16 @@ impl Ctx<'_> {
     }
 }
 
-/// Inspect the state of `file` against the bundled [`SKILL_MD`].
+/// Inspect the state of `file` against the bundled [`SKILL_MD`] and the
+/// skills goatty shipped before ([`SHIPPED`]).
 pub fn inspect_file(file: &Path) -> State {
     let Ok(existing) = std::fs::read_to_string(file) else {
         return State::Off;
     };
-    let norm = |s: &str| s.replace("\r\n", "\n");
-    if norm(&existing) == norm(SKILL_MD) {
+    let existing = normalized(&existing);
+    if existing == normalized(SKILL_MD) {
         State::On
-    } else if existing.contains(MANAGED_MARKER) {
+    } else if SHIPPED.contains(&sha256_hex(&existing).as_str()) {
         State::Outdated
     } else {
         State::Custom
@@ -247,7 +278,7 @@ pub fn install_in(skills_dir: &Path, force: bool) -> Result<(PathBuf, State)> {
     let file = skill_file_in(skills_dir);
     let before = inspect_file(&file);
     if before == State::Custom && !force {
-        bail!("{} exists and wasn't installed by goatty; pass --force to replace it", file.display());
+        bail!("{} isn't goatty's or was changed since goatty wrote it; pass --force to replace it", file.display());
     }
     if before == State::On {
         return Ok((file, State::On));
@@ -255,8 +286,7 @@ pub fn install_in(skills_dir: &Path, force: bool) -> Result<(PathBuf, State)> {
     let dir = file.parent().context("skill file has no parent dir")?;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let tmp = dir.join(".SKILL.md.tmp");
-    let content = SKILL_MD.replace("\r\n", "\n");
-    std::fs::write(&tmp, content).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::write(&tmp, normalized(SKILL_MD)).with_context(|| format!("write {}", tmp.display()))?;
     std::fs::rename(&tmp, &file).with_context(|| format!("replace {}", file.display()))?;
     Ok((file, before))
 }
@@ -272,7 +302,7 @@ pub fn remove_in(skills_dir: &Path) -> Result<bool> {
     let file = skill_file_in(skills_dir);
     match inspect_file(&file) {
         State::Off => Ok(false),
-        State::Custom => bail!("{} wasn't installed by goatty; leaving it untouched", file.display()),
+        State::Custom => bail!("{} isn't goatty's or was changed since goatty wrote it; leaving it untouched", file.display()),
         State::On | State::Outdated => {
             std::fs::remove_file(&file).with_context(|| format!("remove {}", file.display()))?;
             if let Some(dir) = file.parent() {
@@ -286,6 +316,39 @@ pub fn remove_in(skills_dir: &Path) -> Result<bool> {
 /// Remove Goatty's skill for `target`.
 pub fn remove_target(ctx: &Ctx<'_>, target: Target) -> Result<bool> {
     remove_in(&target.skills_dir(ctx))
+}
+
+/// Update goatty's skill at every target where an older goatty wrote it and
+/// nobody changed it since ([`State::Outdated`]). goattyd runs this when it
+/// starts. Only files under `ctx.home`, and not symlinks: a daemon with a
+/// sandboxed `HOME` never writes to a real config dir that an inherited
+/// `CLAUDE_CONFIG_DIR` points at, and a link into a dotfiles repo stays a link.
+/// Skills installed with `--dir` aren't tracked, so they aren't updated here.
+/// Returns what was updated and what failed.
+pub fn update_outdated(ctx: &Ctx<'_>) -> Vec<(Target, Result<PathBuf>)> {
+    Target::ALL
+        .into_iter()
+        .filter_map(|target| {
+            let file = target.skill_file(ctx);
+            let linked = std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink());
+            if !file.starts_with(ctx.home) || linked || inspect_file(&file) != State::Outdated {
+                return None;
+            }
+            Some((target, install_target(ctx, target, false).map(|(path, _)| path)))
+        })
+        .collect()
+}
+
+/// [`update_outdated`] for this host's home and environment, logged.
+pub fn update_outdated_here() {
+    let Some(home) = crate::dirs::Dirs::home_dir() else { return };
+    let ctx = Ctx { home: &home, var: &|k| std::env::var(k).ok() };
+    for (target, result) in update_outdated(&ctx) {
+        match result {
+            Ok(path) => log::info!("updated the goatty skill for {} ({})", target.name(), path.display()),
+            Err(e) => log::warn!("couldn't update the goatty skill for {}: {e:#}", target.name()),
+        }
+    }
 }
 
 /// What the settings window asks of a host (`setup::Request::AgentSkills`).
@@ -323,8 +386,87 @@ pub fn apply(ctx: &Ctx<'_>, action: Action, target: Option<Target>) -> Result<Ho
 mod tests {
     use super::*;
 
+    /// The skill goatty v0.4.5 shipped.
+    const V0_4_5: &str = include_str!("../tests/fixtures/skill-v0.4.5.md");
+
     fn ctx(home: &Path) -> Ctx<'_> {
         Ctx { home, var: &|_| None }
+    }
+
+    fn write(file: &Path, content: &str) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
+
+    #[test]
+    fn bundled_skill_is_listed_as_shipped() {
+        let hash = sha256_hex(&normalized(SKILL_MD));
+        assert!(
+            SHIPPED.last() == Some(&hash.as_str()),
+            "skill/SKILL.md changed: append \"{hash}\" to agent_skills::SHIPPED (keep the old hashes)"
+        );
+        let unique: std::collections::HashSet<_> = SHIPPED.iter().collect();
+        assert_eq!(unique.len(), SHIPPED.len());
+    }
+
+    #[test]
+    fn shipped_skills_are_outdated_and_edited_ones_are_custom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = skill_file_in(tmp.path());
+        write(&file, V0_4_5);
+        assert_eq!(inspect_file(&file), State::Outdated);
+        write(&file, &normalized(V0_4_5).replace('\n', "\r\n"));
+        assert_eq!(inspect_file(&file), State::Outdated);
+        // Still carries the marker, but the user changed it: it's theirs now.
+        write(&file, &format!("{V0_4_5}\n- always use --tab\n"));
+        assert_eq!(inspect_file(&file), State::Custom);
+        assert!(install_in(tmp.path(), false).is_err());
+        assert!(remove_in(tmp.path()).is_err());
+        install_in(tmp.path(), true).unwrap();
+        assert_eq!(inspect_file(&file), State::On);
+    }
+
+    #[test]
+    fn update_outdated_replaces_only_unchanged_old_skills_under_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let elsewhere = tmp.path().join("elsewhere");
+        let var = |k: &str| (k == "CODEX_HOME").then(|| elsewhere.to_string_lossy().into_owned());
+        let c = Ctx { home: &home, var: &var };
+
+        let old = Target::Claude.skill_file(&c);
+        write(&old, V0_4_5);
+        let edited = Target::Cursor.skill_file(&c);
+        write(&edited, &format!("{V0_4_5}\nmine\n"));
+        let current = Target::Agents.skill_file(&c);
+        write(&current, SKILL_MD);
+        let outside = Target::Codex.skill_file(&c);
+        assert!(!outside.starts_with(&home));
+        write(&outside, V0_4_5);
+
+        let updated: Vec<_> = update_outdated(&c).into_iter().map(|(t, r)| (t, r.unwrap())).collect();
+        assert_eq!(updated, vec![(Target::Claude, old.clone())]);
+        assert_eq!(inspect_file(&old), State::On);
+        assert_eq!(std::fs::read_to_string(&edited).unwrap(), format!("{V0_4_5}\nmine\n"));
+        assert_eq!(inspect_file(&outside), State::Outdated);
+        assert!(update_outdated(&c).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_outdated_leaves_symlinked_skills_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let c = ctx(home);
+        let real = home.join("dotfiles").join("SKILL.md");
+        write(&real, V0_4_5);
+        let file = Target::Claude.skill_file(&c);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        assert_eq!(inspect_file(&file), State::Outdated);
+        assert!(update_outdated(&c).is_empty());
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), V0_4_5);
     }
 
     #[test]
@@ -358,8 +500,8 @@ mod tests {
         let (_, prev2) = install_target(&c, Target::Claude, false).unwrap();
         assert_eq!(prev2, State::On);
 
-        // Older goatty-managed skill is detected as Outdated and updated without --force.
-        std::fs::write(&path, format!("{MANAGED_MARKER}\n# old version\n")).unwrap();
+        // A skill an older goatty shipped is Outdated and updated without --force.
+        std::fs::write(&path, V0_4_5).unwrap();
         assert_eq!(inspect_file(&path), State::Outdated);
         let (_, prev3) = install_target(&c, Target::Claude, false).unwrap();
         assert_eq!(prev3, State::Outdated);
