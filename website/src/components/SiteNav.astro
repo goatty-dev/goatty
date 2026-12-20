@@ -80,22 +80,23 @@ if (floatingPill) {
   top: 16px;
 }
 
-/* Floating pill navbar */
+/* Floating pill navbar: reserve space in flow while pinning the pill to the viewport
+   so mobile scroll containers and dynamic toolbars cannot clip it. */
 .nav-wrap {
-  position: sticky;
-  top: 16px;
-  z-index: 50;
-  padding-inline: var(--gutter);
-  pointer-events: none;
+  height: 66px;
 }
 
 .floating-pill {
-  pointer-events: auto;
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  inset-inline: var(--gutter);
+  z-index: 50;
   max-width: 820px;
   margin-inline: auto;
   padding: 6px 6px 6px 20px;
   border-radius: var(--radius-pill);
   background-color: rgba(16, 16, 20, 0.82);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid #24242b;
   display: flex;
