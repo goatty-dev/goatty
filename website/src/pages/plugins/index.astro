@@ -13,7 +13,6 @@ import {
   OS_LABEL,
   type Plugin,
   REGISTRY_REPO,
-  triggers,
 } from "@/lib/registry";
 
 const plugins = await getPlugins();
@@ -160,11 +159,6 @@ const jsonLd = {
                         />
                         {onlyOn(p) && <span class="pg-only">{onlyOn(p)}</span>}
                       </span>
-                      <span class="pg-trig" aria-hidden="true">
-                        {triggers(p).map((name) => (
-                          <code>{name}</code>
-                        ))}
-                      </span>
                     </a>
                   </li>
                 ))}
@@ -191,26 +185,26 @@ const jsonLd = {
         <aside class="pg-pane" aria-label="Selected plugin" data-pane>
           {plugins.map((p, i) => (
             <div class="pg-detail" data-detail={p.id} hidden={i !== 0}>
-              <PluginTerminal plugin={p} compact />
-
               <div class="pg-detail-copy">
                 <h3 tabindex="-1" data-detail-heading>
                   {p.name}
                 </h3>
                 <p class="pg-detail-summary" set:html={inlineCode(p.summary)} />
                 <PluginFeatures plugin={p} class="pg-features" />
-                <ul class="pg-facts">
-                  <li>{installsLine(p)}</li>
-                  <li>{p.os.map((o) => OS_LABEL[o]).join(", ")}</li>
-                  {p.settings.length > 0 && (
-                    <li>
-                      {p.settings.length}{" "}
-                      {p.settings.length === 1 ? "setting" : "settings"} in
-                      goatty
-                    </li>
-                  )}
-                </ul>
               </div>
+
+              <PluginTerminal plugin={p} compact />
+
+              <ul class="pg-facts">
+                <li>{installsLine(p)}</li>
+                <li>{p.os.map((o) => OS_LABEL[o]).join(", ")}</li>
+                {p.settings.length > 0 && (
+                  <li>
+                    {p.settings.length}{" "}
+                    {p.settings.length === 1 ? "setting" : "settings"} in goatty
+                  </li>
+                )}
+              </ul>
 
               <div class="pg-detail-actions">
                 <a href={p.goattyLink} class="btn btn-primary btn-small">
@@ -554,7 +548,7 @@ h1 {
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ink-muted);
-  padding-bottom: 12px;
+  padding: 0 16px 12px;
 }
 
 .pg-rows {
@@ -574,22 +568,20 @@ h1 {
 
 .pg-link {
   display: grid;
-  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr);
   gap: 6px 28px;
   align-items: baseline;
   padding: 18px 16px;
-  margin-inline: -16px;
-  border-radius: 10px;
   transition: background-color 120ms ease;
 }
 
+/* The fill sits exactly between the row's hairlines: square, edge to edge. */
 .pg-link:hover {
-  background-color: rgba(255, 255, 255, 0.03);
+  background-color: rgba(255, 255, 255, 0.025);
 }
 
 .pg-row.is-selected .pg-link {
-  background-color: rgba(255, 255, 255, 0.045);
-  box-shadow: inset 2px 0 0 var(--accent-orange);
+  background-color: rgba(255, 255, 255, 0.05);
 }
 
 .pg-link:focus-visible {
@@ -614,6 +606,11 @@ h1 {
   font-size: 0.9375rem;
   line-height: 1.5;
   color: var(--ink-secondary);
+  transition: color 120ms ease;
+}
+
+.pg-row.is-selected .pg-summary {
+  color: var(--ink-primary);
 }
 
 .pg-summary :global(code),
@@ -626,24 +623,6 @@ h1 {
 .pg-only {
   font-size: 0.8125rem;
   color: var(--ink-muted);
-}
-
-.pg-trig {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.pg-trig code {
-  font-family: var(--font-term);
-  font-size: 0.8125rem;
-  color: var(--term-green);
-}
-
-.pg-trig code + code::before {
-  content: "";
-  margin-left: 2px;
 }
 
 .pg-empty {
@@ -723,7 +702,6 @@ h1 {
 .pg-facts {
   list-style: none;
   padding: 0;
-  margin-top: 16px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -769,9 +747,13 @@ h1 {
     display: none;
   }
 
+  /* No pane: rows are plain links with no selected state. */
   .pg-row.is-selected .pg-link {
     background-color: transparent;
-    box-shadow: none;
+  }
+
+  .pg-row.is-selected .pg-summary {
+    color: var(--ink-secondary);
   }
 }
 
@@ -800,7 +782,7 @@ h1 {
   }
 
   .pg-link {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     padding-block: 16px;
   }
 
@@ -817,7 +799,8 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
   .pg-search,
   .pg-os button,
-  .pg-link {
+  .pg-link,
+  .pg-summary {
     transition: none;
   }
 }

@@ -360,20 +360,6 @@ export function examplesOf(plugin: Plugin, limit = MAX_EXAMPLES): Example[] {
     .map((bin) => ({ type: bin, output: [], fails: false }));
 }
 
-/**
- * The commands a gallery row shows on the right: each shell example's first
- * word. Without a showcase: aliases, else programs. Never keys: what a
- * plugin offers beyond the shell shows as badges (`features`).
- */
-export function triggers(plugin: Plugin): string[] {
-  const names = plugin.examples.length
-    ? typed(plugin.examples).map((e) => e.type?.split(/\s+/)[0] ?? "")
-    : plugin.aliases.length
-      ? plugin.aliases.map((a) => a.name)
-      : plugin.bins;
-  return [...new Set(names.filter(Boolean))].slice(0, 3);
-}
-
 /** A key a plugin's showcase presses, e.g. Atuin's Ctrl+R. */
 export interface Shortcut {
   keys: string;
