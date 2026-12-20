@@ -415,7 +415,7 @@ mod tests {
         let file = skill_file_in(tmp.path());
         write(&file, V0_4_5);
         assert_eq!(inspect_file(&file), State::Outdated);
-        write(&file, &V0_4_5.replace('\n', "\r\n"));
+        write(&file, &normalized(V0_4_5).replace('\n', "\r\n"));
         assert_eq!(inspect_file(&file), State::Outdated);
         // Still carries the marker, but the user changed it: it's theirs now.
         write(&file, &format!("{V0_4_5}\n- always use --tab\n"));
