@@ -79,6 +79,7 @@ pub(crate) use chrome::{Caption, caption};
 pub(crate) use chrome::{
     ChromeState, Chromed, round_top, round_top_left, secondary_caption, secondary_window_options, title_strip, window_frame,
 };
+mod pane_motion;
 mod sidebar;
 mod switcher;
 mod sync;
@@ -454,6 +455,9 @@ pub struct Workspace {
     /// (`tab_motion`), and the tab they were for on the last frame.
     tab_motion: tab_motion::Motion,
     shown_tab: Option<u64>,
+    /// The active tab's floating panes zooming in, morphing to and from
+    /// their pills, and new split panes sliding in (`pane_motion`).
+    pane_motion: pane_motion::Motion,
     /// Mouse wheel over the tabs (`tabs.scroll_to_switch`).
     wheel: WheelSwitch,
     /// The tab being dragged, drawn faded where it is.
@@ -720,6 +724,7 @@ impl Workspace {
             tab_scroll: SmoothScroll::timed(tab_bar::STRIP_GLIDE),
             tab_motion: tab_motion::Motion::default(),
             shown_tab: None,
+            pane_motion: pane_motion::Motion::default(),
             wheel: WheelSwitch::default(),
             dragging: None,
             drag_tab: None,
@@ -4256,16 +4261,22 @@ impl Workspace {
         if let Some((view, _)) = &tab.connecting {
             return area.bg(bg.opacity(opacity)).when_some(card_radius, |d, r| d.rounded(r)).child(view.clone());
         }
-        let visible_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| !f.hidden).collect();
+        let motion = &self.pane_motion;
+        // A minimized pane is drawn until it reaches its pill.
+        let visible_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| !f.hidden || motion.leaving(f.id)).collect();
         // Pills keep the order the panes were opened in (pane ids only grow),
         // not the z-order, which changes whenever a pane is shown or clicked.
         let mut hidden_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| f.hidden).collect();
         hidden_floating.sort_by_key(|f| f.id);
-        let all_floating_rects: Vec<Rect> = if translucent { visible_floating.iter().map(|f| f.rect).collect() } else { Vec::new() };
+        // Panes under a see-through floating pane cut a hole for it, but not
+        // while it morphs: the hole would show around the shape.
+        let cut_out = |f: &&FloatingSlot| !motion.morphing(f.id);
+        let all_floating_rects: Vec<Rect> =
+            if translucent { visible_floating.iter().filter(cut_out).map(|f| f.rect).collect() } else { Vec::new() };
         let tiled_focused = tab.tiled_focused();
         let (leaves, dividers) = if tab.zoomed { (vec![(tiled_focused, Rect::FULL)], Vec::new()) } else { tab.tree.layout(Rect::FULL) };
         let split = leaves.len() > 1;
-        let multi_pane = leaves.len() + visible_floating.len() > 1;
+        let multi_pane = leaves.len() + visible_floating.iter().filter(|f| !f.hidden).count() > 1;
         let clip_tiled_dividers = translucent && !all_floating_rects.is_empty();
         for (id, r) in leaves {
             let Some(pane) = tab.pane(id) else { continue };
@@ -4288,6 +4299,24 @@ impl Workspace {
                 split.then(|| pane.view.read(cx).agent_status(u64::MAX)).flatten().filter(|s| s.state == goatty_term::StatusState::Blocked);
             let has_left = r.x > 1e-4;
             let has_top = r.y > 1e-4;
+            // A new split pane slides in, clipped to its slot.
+            let slide = motion.slide(id);
+            let content = div()
+                .size_full()
+                .relative()
+                .when_some(slide, |d, (offset, _)| d.left(offset.x).top(offset.y))
+                .child(pane.view.clone())
+                .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone())));
+            let content = match slide {
+                Some((offset, cover)) => div()
+                    .size_full()
+                    .relative()
+                    .overflow_hidden()
+                    .child(content)
+                    .child(slide_cover(offset, cover, bg, opacity))
+                    .into_any_element(),
+                None => content.into_any_element(),
+            };
             let mut tiled = div()
                 .id(gpui::ElementId::NamedInteger("pane".into(), id))
                 .absolute()
@@ -4303,13 +4332,7 @@ impl Workspace {
                     d.border_color(ui.border).when(has_left, |d| d.border_l(px(DIVIDER))).when(has_top, |d| d.border_t(px(DIVIDER)))
                 })
                 .when(clip_tiled_dividers, |d| d.when(has_left, |d| d.pl(px(DIVIDER))).when(has_top, |d| d.pt(px(DIVIDER))))
-                .child(
-                    div()
-                        .size_full()
-                        .relative()
-                        .child(pane.view.clone())
-                        .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone()))),
-                );
+                .child(content);
             if clip_tiled_dividers && (has_left || has_top) {
                 let pb = self.panes_bounds.clone();
                 let rects = all_floating_rects.clone();
@@ -4390,6 +4413,7 @@ impl Workspace {
         let colors = tab_bar::Colors::get(cx);
         let panes_size = self.panes_bounds.get().size;
         let has_panes_size = panes_size.width > px(0.) && panes_size.height > px(0.);
+        let pill_bg = if translucent { ui.menu.opacity((opacity + 0.08).min(0.95)) } else { ui.menu };
         if !visible_floating.is_empty() {
             let inner_radius = px((floating::corner_radius() - floating::BORDER_WIDTH).max(0.));
             for (z, slot) in visible_floating.iter().enumerate() {
@@ -4398,7 +4422,10 @@ impl Workspace {
                 let r = slot.rect;
                 let is_focused = tab.focused == pane_id;
                 let faded = multi_pane && dim > 0.0 && !is_focused;
-                let above: Vec<Rect> = if translucent { visible_floating[z + 1..].iter().map(|f| f.rect).collect() } else { Vec::new() };
+                let morphing = motion.morphing(pane_id);
+                let leaving = motion.leaving(pane_id);
+                let above: Vec<Rect> =
+                    if translucent { visible_floating[z + 1..].iter().filter(cut_out).map(|f| f.rect).collect() } else { Vec::new() };
                 let has_above = translucent && !above.is_empty();
                 {
                     let surface = pane.view.read(cx).surface();
@@ -4409,7 +4436,8 @@ impl Workspace {
                     s.dim = if faded { dim } else { 0.0 };
                 }
                 let shadows = floating_shadows(ui.dark, is_focused);
-                if translucent {
+                // While it morphs, its frame draws the shadow.
+                if translucent && !morphing {
                     // Paint drop shadow only OUTSIDE this floating pane AND
                     // outside every floating pane stacked above it (snapped in
                     // device pixels so clip strips never overlap or bleed
@@ -4458,6 +4486,15 @@ impl Workspace {
 
                 let header_bg = if translucent { ui.surface.opacity((opacity + 0.06).min(0.96)) } else { ui.surface };
                 let border_color = if is_focused { ui.accent.opacity(if ui.dark { 0.55 } else { 0.65 }) } else { ui.border.opacity(0.85) };
+                let morph_look = pane_motion::Look {
+                    card_fill: bg.opacity(opacity),
+                    card_border: border_color,
+                    card_radius: floating::corner_radius(),
+                    pill_fill: pill_bg,
+                    pill_border: ui.border,
+                    pill_radius: radius::pill(),
+                    shadows: shadows.clone(),
+                };
                 let ws_header = cx.entity().downgrade();
                 let ui_font_header = ui_font.clone();
                 let mono_font_header = mono_font.clone();
@@ -4690,9 +4727,19 @@ impl Workspace {
                         .inset_0(),
                     );
                 }
+                if leaving {
+                    area = area.child(motion.morph(
+                        pane_id,
+                        card.opacity(motion.content(pane_id).unwrap_or(0.)).into_any_element(),
+                        morph_look,
+                    ));
+                    continue;
+                }
                 let card = card.children(self.floating_resize_handles(tab_id, pane_id, cx));
-
-                area = area.child(card);
+                match motion.content(pane_id) {
+                    Some(content) => area = area.child(motion.morph(pane_id, card.opacity(content).into_any_element(), morph_look)),
+                    None => area = area.child(card),
+                }
             }
         }
 
@@ -4702,7 +4749,6 @@ impl Workspace {
         // Minimized floating panes: one compact pill per pane in the bottom-right
         // corner (left-click to reopen, middle-click to close, right-click for menu).
         if !hidden_floating.is_empty() {
-            let pill_bg = if translucent { ui.menu.opacity((opacity + 0.08).min(0.95)) } else { ui.menu };
             let mut tray = div()
                 .id("floating-hidden-tray")
                 .absolute()
@@ -4728,6 +4774,8 @@ impl Workspace {
                 tray = tray.child(
                     div()
                         .id(gpui::ElementId::NamedInteger("floating-pill".into(), pane_id))
+                        .relative()
+                        .when_some(motion.pill_opacity(pane_id), |d, o| d.opacity(o))
                         .flex()
                         .items_center()
                         .gap(px(6.))
@@ -4764,7 +4812,8 @@ impl Workspace {
                         )
                         .child(icon)
                         .child(div().max_w(px(140.)).truncate().child(label.clone()))
-                        .when(waiting, |d| d.child(div().size(px(6.)).rounded(px(radius::pill())).bg(ui.warning))),
+                        .when(waiting, |d| d.child(div().size(px(6.)).rounded(px(radius::pill())).bg(ui.warning)))
+                        .child(motion.record_pill(pane_id)),
                 );
             }
             area = area.child(tray);
@@ -4851,7 +4900,31 @@ impl Workspace {
     }
 }
 
-/// Subtle multi-layer elevation shadow for a floating pane card.
+/// Over a new split pane's slot while it slides in: the terminal's
+/// background where its content (moved by `offset`) has yet to come, and
+/// a cover over all of it (`cover` of the way).
+fn slide_cover(offset: gpui::Point<gpui::Pixels>, cover: f32, bg: gpui::Hsla, opacity: f32) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let (dx, dy) = (offset.x, offset.y);
+            let gap = if dx < px(0.) {
+                gpui::Bounds::new(gpui::point(b.right() + dx, b.top()), gpui::size(-dx, b.size.height))
+            } else if dx > px(0.) {
+                gpui::Bounds::new(b.origin, gpui::size(dx, b.size.height))
+            } else if dy < px(0.) {
+                gpui::Bounds::new(gpui::point(b.left(), b.bottom() + dy), gpui::size(b.size.width, -dy))
+            } else {
+                gpui::Bounds::new(b.origin, gpui::size(b.size.width, dy))
+            };
+            window.paint_quad(gpui::fill(gap, bg.opacity(opacity)));
+            window.paint_quad(gpui::fill(b, bg.opacity(opacity * cover)));
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// The corners of the panes card that the tiled pane at `r` touches,
 /// rounded by `radius`.
 fn card_corners(r: Rect, radius: gpui::Pixels) -> gpui::Corners<gpui::Pixels> {
@@ -4867,6 +4940,7 @@ fn card_corners(r: Rect, radius: gpui::Pixels) -> gpui::Corners<gpui::Pixels> {
     }
 }
 
+/// Subtle multi-layer elevation shadow for a floating pane card.
 fn floating_shadows(dark: bool, focused: bool) -> Vec<gpui::BoxShadow> {
     let (contact, ambient) = match (dark, focused) {
         (true, true) => (0.20, 0.24),
@@ -5109,7 +5183,19 @@ impl Render for Workspace {
         let switched = before.is_some() && active_id.is_some() && before != active_id;
         let glide = before.is_some_and(|id| self.tab_index(id).is_some());
         self.tab_motion.begin(switched, glide, cx.reduce_motion(), now);
-        if self.tab_motion.animating() {
+        // Floating panes opening, minimized or shown, and new split panes.
+        let shows = self.tabs.get(self.active).filter(|t| t.connecting.is_none() && !t.panes.is_empty()).map(|t| {
+            let tiled = if t.zoomed { vec![(t.tiled_focused(), Rect::FULL)] } else { t.tree.layout(Rect::FULL).0 };
+            pane_motion::Snapshot {
+                tab: t.id,
+                zoomed: t.zoomed,
+                focused: t.focused,
+                floating: t.floating.iter().map(|f| (f.id, f.hidden)).collect(),
+                tiled,
+            }
+        });
+        self.pane_motion.begin(shows, cx.reduce_motion(), now);
+        if self.tab_motion.animating() || self.pane_motion.animating() {
             window.request_animation_frame();
         }
         self.tab_slides.retain(|_, s| !s.done(now));
