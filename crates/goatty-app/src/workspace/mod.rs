@@ -4326,7 +4326,7 @@ impl Workspace {
                 s.corners = card_radius.map_or_else(gpui::Corners::default, |radius| card_corners(r, radius));
                 s.cutouts.clone_from(&all_floating_rects);
                 s.panes_bounds = (!all_floating_rects.is_empty()).then(|| self.panes_bounds.clone());
-                s.dim = if faded { dim } else { 0.0 };
+                s.dim = motion.dim(id, if faded { dim } else { 0.0 });
             }
             // In a split, the pane whose agent waits for the user says so.
             let waiting =
@@ -4472,7 +4472,7 @@ impl Workspace {
                     s.corners = gpui::Corners { bottom_left: inner_radius, bottom_right: inner_radius, ..Default::default() };
                     s.cutouts.clone_from(&above);
                     s.panes_bounds = has_above.then(|| self.panes_bounds.clone());
-                    s.dim = if faded { dim } else { 0.0 };
+                    s.dim = motion.dim(pane_id, if faded { dim } else { 0.0 });
                 }
                 let shadows = floating_shadows(ui.dark, is_focused);
                 // While it morphs, its frame draws the shadow.
@@ -5343,6 +5343,10 @@ impl Render for Workspace {
                 .when(show_bar, |d| d.child(self.render_tab_bar(window, cx)))
                 .child(self.render_panes(None, cx))
         };
+        // An inactive pane fading starts while the panes render.
+        if self.pane_motion.animating() {
+            window.request_animation_frame();
+        }
         let root = root
             // Capture-phase listeners for Wayland FileDropEvent, cross-window /
             // workspace-switcher drops (before TerminalView sees ExternalPaths),

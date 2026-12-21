@@ -17,6 +17,9 @@
 //! being drawn until it reaches its pill, which then fades in. A new split
 //! pane's content is shifted inside its own slot, its leading edge drawn as
 //! the divider arriving.
+//!
+//! Inactive panes also fade (`panes.dim_inactive`) gradually when focus
+//! moves ([`Motion::dim`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -46,6 +49,8 @@ const OPEN_FROM: f32 = 0.92;
 const RESTYLE: f32 = 0.6;
 /// Of a minimize, when the pill starts to fade in (and the frame out).
 const HAND_OVER: f32 = 0.7;
+/// An inactive pane fading, or coming back when it gets focus.
+pub(super) const DIM: Duration = Duration::from_millis(160);
 
 /// What the active tab shows, for comparing frames.
 #[derive(Debug, Clone, Default)]
@@ -141,6 +146,27 @@ struct State {
     pills: HashMap<PaneId, Bounds<Pixels>>,
     /// And on the last one (the workspace renders before they're laid out).
     last_pills: HashMap<PaneId, Bounds<Pixels>>,
+    /// How faded each pane shown is, and where that's going.
+    dims: HashMap<PaneId, Dim>,
+    /// This frame's time, and whether motion is reduced.
+    now: Option<Instant>,
+    reduce: bool,
+}
+
+#[derive(Debug)]
+struct Dim {
+    from: f32,
+    to: f32,
+    started: Instant,
+    shown: f32,
+    /// Asked for on this frame (a pane that isn't drawn is let go).
+    seen: bool,
+}
+
+impl Dim {
+    fn moving(&self, now: Instant) -> bool {
+        self.from != self.to && progress(self.started, DIM, now) < 1.0
+    }
 }
 
 /// How a floating pane and its pill look, for the morph's frame.
@@ -194,11 +220,20 @@ impl Motion {
         let last = s.last.take();
         match (&last, &now_shows) {
             (Some(last), Some(snap)) if !reduce_motion && last.tab == snap.tab => s.changes(last, snap, now),
-            _ => {
+            (Some(last), Some(snap)) if last.tab == snap.tab => {
                 s.floats.clear();
                 s.slides.clear();
             }
+            // Another tab's panes are as faded as they are, at once.
+            _ => {
+                s.floats.clear();
+                s.slides.clear();
+                s.dims.clear();
+            }
         }
+        s.dims.retain(|_, d| std::mem::take(&mut d.seen));
+        s.now = Some(now);
+        s.reduce = reduce_motion;
         if let Some(snap) = &now_shows {
             s.floats.retain(|id, f| {
                 f.p = progress(f.started, Float::duration(f.kind), now);
@@ -216,7 +251,27 @@ impl Motion {
     /// Whether anything moves this frame (the window draws another).
     pub fn animating(&self) -> bool {
         let s = self.0.borrow();
-        !s.floats.is_empty() || !s.slides.is_empty()
+        let now = s.now.unwrap_or_else(Instant::now);
+        !s.floats.is_empty() || !s.slides.is_empty() || s.dims.values().any(|d| d.moving(now))
+    }
+
+    /// How faded pane `id` is drawn this frame, on its way to `target`
+    /// (`panes.dim_inactive` or 0). A pane seen for the first time starts
+    /// there. Once a frame, as it renders.
+    pub fn dim(&self, id: PaneId, target: f32) -> f32 {
+        let mut guard = self.0.borrow_mut();
+        let s = &mut *guard;
+        let Some(now) = s.now else { return target };
+        let d = s.dims.entry(id).or_insert(Dim { from: target, to: target, started: now, shown: target, seen: true });
+        d.seen = true;
+        if (d.to - target).abs() > 1e-4 {
+            d.from = if s.reduce { target } else { d.shown };
+            d.to = target;
+            d.started = now;
+        }
+        let p = progress(d.started, DIM, now);
+        d.shown = if p >= 1.0 { d.to } else { mix(d.from, d.to, ease_out_cubic(p)) };
+        d.shown
     }
 
     /// Whether minimized pane `id` is still on its way to its pill.
@@ -409,13 +464,13 @@ impl Element for Morph {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        card: Bounds<Pixels>,
         _: &mut (),
         _: &mut Option<Hitbox>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        paint_frame(window, &self.placed, &self.look);
+        paint_frame(window, &self.placed, &self.look, card);
         window.with_content_mask(Some(ContentMask { bounds: self.placed.at }), |window| self.child.paint(window, cx));
     }
 }
@@ -429,8 +484,9 @@ fn corner(look: &Look, at: Bounds<Pixels>, pill_round: Option<f32>, t: f32) -> f
 }
 
 /// The morph's frame: its shadow (outside it only, as a see-through card's
-/// is), its fill and its border, at `m.at`.
-fn paint_frame(window: &mut Window, m: &Placed, look: &Look) {
+/// is), its fill and its border, at `m.at`. The card (laid out at `card`)
+/// is drawn over it.
+fn paint_frame(window: &mut Window, m: &Placed, look: &Look, card: Bounds<Pixels>) {
     let at = m.at;
     if at.size.width <= px(0.) || at.size.height <= px(0.) || m.frame <= 0.0 {
         return;
@@ -446,11 +502,24 @@ fn paint_frame(window: &mut Window, m: &Placed, look: &Look) {
         window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(at, radii, &shadows));
     }
 
-    let mut fill_color = mix_color(look.card_fill, look.pill_fill, m.look);
-    fill_color.a = under_fade(fill_color.a, m.content) * m.frame;
+    // Under the card the fill fades as the card's content comes in, so the
+    // two are as opaque as the fill alone; where the shape reaches past
+    // the card (on its way to or from the pill) the fill is all there is.
+    let fill_color = mix_color(look.card_fill, look.pill_fill, m.look);
+    let alone = fill_color.opacity(fill_color.a * m.frame);
+    let under = fill_color.opacity(under_fade(fill_color.a, m.content) * m.frame);
+    let scale = window.scale_factor();
+    let inside = at.intersect(&card);
+    for strip in floating::subtract_bounds_snapped(inside, &[], scale) {
+        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_quad(fill(at, under).corner_radii(radii)));
+    }
+    for strip in floating::subtract_bounds_snapped(at, &[inside], scale) {
+        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_quad(fill(at, alone).corner_radii(radii)));
+    }
     let border = mix_color(look.card_border, look.pill_border, m.look);
     let border = border.opacity(border.a * m.frame);
-    window.paint_quad(fill(at, fill_color).corner_radii(radii).border_widths(px(floating::BORDER_WIDTH)).border_color(border));
+    window
+        .paint_quad(fill(at, gpui::transparent_black()).corner_radii(radii).border_widths(px(floating::BORDER_WIDTH)).border_color(border));
 }
 
 #[cfg(test)]
@@ -585,6 +654,30 @@ mod tests {
 
         m.begin(Some(snap(&[(3, false)], &[(1, R), (2, half), (7, half)], 1)), true, t0);
         assert!(!m.animating());
+    }
+
+    #[test]
+    fn inactive_panes_fade_gradually_and_new_ones_start_faded() {
+        let m = Motion::default();
+        let t0 = Instant::now();
+        m.begin(Some(snap(&[], &[(1, R), (2, R)], 1)), false, t0);
+        assert_eq!((m.dim(1, 0.0), m.dim(2, 0.3)), (0.0, 0.3), "as they are, at once");
+        assert!(!m.animating());
+
+        // Focus moves to pane 2.
+        m.begin(Some(snap(&[], &[(1, R), (2, R)], 2)), false, t0);
+        assert_eq!((m.dim(1, 0.3), m.dim(2, 0.0)), (0.0, 0.3), "from where they were");
+        assert!(m.animating());
+        m.begin(Some(snap(&[], &[(1, R), (2, R)], 2)), false, t0 + DIM / 2);
+        let (one, two) = (m.dim(1, 0.3), m.dim(2, 0.0));
+        assert!(one > 0.15 && one < 0.3 && two > 0.0 && two < 0.15, "eased out: {one} {two}");
+        m.begin(Some(snap(&[], &[(1, R), (2, R)], 2)), false, t0 + DIM);
+        assert_eq!((m.dim(1, 0.3), m.dim(2, 0.0)), (0.3, 0.0));
+        assert!(!m.animating());
+
+        // With reduced motion it changes at once.
+        m.begin(Some(snap(&[], &[(1, R), (2, R)], 1)), true, t0 + DIM);
+        assert_eq!((m.dim(1, 0.0), m.dim(2, 0.3)), (0.0, 0.3));
     }
 
     #[test]
