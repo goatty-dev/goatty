@@ -97,6 +97,10 @@ pub struct TextInput {
     /// Draw no border, background or padding: the caller wraps the field
     /// (search fields with an icon, inline editors).
     bare: bool,
+    /// Size to one text line plus [`COMPACT_PAD_Y`] and the border instead of
+    /// the full control height, in the surrounding text size: for editing in
+    /// place inside a list row.
+    compact: bool,
     /// Disabled fields do not accept focus, clicks, or edits.
     disabled: bool,
     /// What the field is for, for screen readers (default: the placeholder).
@@ -105,6 +109,12 @@ pub struct TextInput {
     /// readers' value.
     masked: bool,
 }
+
+/// A compact field's padding above and below its text line.
+pub const COMPACT_PAD_Y: f32 = 1.0;
+/// A compact field's padding left and right of its text, so a caller can
+/// pull the field left by this plus the border to keep the text in place.
+pub const COMPACT_PAD_X: f32 = 6.0;
 
 /// What a masked field shows for each character.
 const MASK: char = '•';
@@ -127,6 +137,7 @@ impl TextInput {
             scroll_x: px(0.),
             is_selecting: false,
             bare: false,
+            compact: false,
             disabled: false,
             label: None,
             masked: false,
@@ -168,6 +179,13 @@ impl TextInput {
     /// No chrome of its own (see [`TextInput::bare`]'s field).
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+
+    /// Chrome sized to the text line (see [`TextInput::compact`]'s field),
+    /// for a field that replaces a label inside a row of fixed height.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -871,12 +889,15 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .items_center()
-            .text_size(px(super::style::text::BODY))
+            // A compact field keeps the size of the text it stands in for.
+            .when(!self.compact, |d| d.text_size(px(super::style::text::BODY)))
             .text_color(ui.text)
             .when(!self.bare, |d| {
-                d.h(px(36.))
-                    .px(px(12.))
-                    .rounded(px(radius::of(radius::CONTROL)))
+                // A compact field takes its height from the text line (the
+                // `TextElement`), its padding and its border, so the border
+                // always fits however tall the line is.
+                d.when(self.compact, |d| d.py(px(COMPACT_PAD_Y)).px(px(COMPACT_PAD_X)).rounded(px(radius::of(radius::SMALL))))
+                    .when(!self.compact, |d| d.h(px(36.)).px(px(12.)).rounded(px(radius::of(radius::CONTROL))))
                     .border_1()
                     .border_color(if focused { ui.accent } else { ui.border })
                     .bg(ui.input_bg)

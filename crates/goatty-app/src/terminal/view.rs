@@ -1003,11 +1003,6 @@ impl TerminalView {
     /// view of a Windows path; any other remote pane gets this computer's
     /// path, and a toast says its host may not have it.
     fn on_drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // Cross-window tab drags use an in-memory sentinel URI on Wayland;
-        // Workspace intercepts them in capture phase, and we guard here too.
-        if crate::workspace::handoff::is_tab_drag_paths(paths) {
-            return;
-        }
         let quoting = if self.powershell() {
             Quoting::PowerShell
         } else if self.windows_shell() {
@@ -3217,7 +3212,8 @@ impl Render for TerminalView {
                 // and offer to take over.
                 let font = cx.global::<AppSettings>().ui_font.clone();
                 d.child(
-                    div()
+                    crate::ui::style::Elevation::Menu
+                        .card(ui)
                         .absolute()
                         .top(px(4.))
                         .right(px(4.))
@@ -3226,9 +3222,6 @@ impl Render for TerminalView {
                         .gap_2()
                         .px_2()
                         .py(px(2.))
-                        .rounded(px(crate::ui::style::Elevation::Menu.radius()))
-                        .bg(ui.menu)
-                        .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
                         .text_xs()
                         .font_family(font)
                         .child(div().text_color(ui.muted).child("Sized by another window"))
@@ -3247,7 +3240,8 @@ impl Render for TerminalView {
             .when_some(hint, |d, (target, action)| {
                 // The target, since an OSC 8 link's text can say anything.
                 d.child(
-                    div()
+                    crate::ui::style::Elevation::Menu
+                        .card(ui)
                         .absolute()
                         .bottom(px(4.))
                         .left(px(4.))
@@ -3256,9 +3250,6 @@ impl Render for TerminalView {
                         .gap_2()
                         .px_2()
                         .py(px(2.))
-                        .rounded(px(crate::ui::style::Elevation::Menu.radius()))
-                        .bg(ui.menu)
-                        .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
                         .text_xs()
                         .font_family(cx.global::<AppSettings>().ui_font.clone())
                         .child(div().text_color(ui.text).truncate().child(target))

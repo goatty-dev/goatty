@@ -27,7 +27,10 @@ use crate::terminal::Activity;
 use crate::ui::controls::tooltip;
 use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, radius, text};
-use crate::ui::text_input::{TextInput, TextInputEvent};
+use crate::ui::text_input::{COMPACT_PAD_X, TextInput, TextInputEvent};
+
+/// A row's height, the same while its name is being renamed.
+const ROW_H: f32 = 30.0;
 
 /// One multi-host workspace in the list.
 #[derive(Debug, Clone, PartialEq)]
@@ -149,12 +152,8 @@ impl Switcher {
         }
     }
 
-    pub(super) fn hit_drop_target(&self, pos: Point<Pixels>, allow_current: bool) -> Option<WorkspaceDropTarget> {
-        self.row_bounds
-            .borrow()
-            .iter()
-            .find(|(_, is_current, bounds)| (allow_current || !*is_current) && bounds.contains(&pos))
-            .map(|(target, _, _)| *target)
+    pub(super) fn hit_drop_target(&self, pos: Point<Pixels>) -> Option<WorkspaceDropTarget> {
+        self.row_bounds.borrow().iter().find(|(_, is_current, bounds)| !*is_current && bounds.contains(&pos)).map(|(target, _, _)| *target)
     }
 
     fn scroll_selected(&self) {
@@ -189,7 +188,7 @@ impl Switcher {
         self.scroll_selected();
         let name = self.rows[at].name.clone();
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("Workspace name", name, cx);
+            let mut input = TextInput::new("Workspace name", name, cx).compact();
             input.select_all_text(cx);
             input
         });
@@ -266,7 +265,11 @@ impl Switcher {
         let row_bounds = self.row_bounds.clone();
         let is_current = r.current;
         let name: AnyElement = match &self.renaming {
-            Some((rid, input, _)) if *rid == uid => div().flex_1().min_w_0().child(input.clone()).into_any_element(),
+            // The compact field fits the row's fixed height (`ROW_H`), and is
+            // pulled left by its padding and border so the name doesn't move.
+            Some((rid, input, _)) if *rid == uid => {
+                div().flex_1().min_w_0().ml(px(-(COMPACT_PAD_X + 1.))).child(input.clone()).into_any_element()
+            }
             _ => div()
                 .flex_1()
                 .min_w_0()
@@ -295,7 +298,7 @@ impl Switcher {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(30.))
+            .h(px(ROW_H))
             .px(px(8.))
             .rounded(px(radius::of(radius::CONTROL - 2.)))
             .cursor_pointer()
@@ -374,7 +377,7 @@ impl Render for Switcher {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(30.))
+            .h(px(ROW_H))
             .px(px(8.))
             .rounded(px(radius::of(radius::CONTROL - 2.)))
             .cursor_pointer()
@@ -406,7 +409,8 @@ impl Render for Switcher {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::New)));
         let hint =
             if self.drag_mode { "Drop on a workspace to move this tab" } else { "Enter switches · F2 renames · right-click for more" };
-        div()
+        crate::ui::style::Elevation::Menu
+            .card(ui)
             .id("workspace-switcher")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -415,9 +419,6 @@ impl Render for Switcher {
             .p(px(4.))
             .flex()
             .flex_col()
-            .bg(ui.menu)
-            .rounded(px(crate::ui::style::Elevation::Menu.radius()))
-            .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .text_size(px(text::LABEL))
             .text_color(ui.text)
@@ -570,20 +571,13 @@ impl Workspace {
     /// Which workspace row (if any) sits under `pos` in an open switcher.
     pub(super) fn switcher_drag_target_at(&self, pos: Point<Pixels>, cx: &App) -> Option<WorkspaceDropTarget> {
         let open = self.switcher.as_ref()?;
-        let allow_current = super::handoff::incoming_hover_for(self.window_id, cx).is_some();
-        open.view.read(cx).hit_drop_target(pos, allow_current)
+        open.view.read(cx).hit_drop_target(pos)
     }
 
     /// Track a dragged tab hovering over the workspace chip or the open
     /// workspace switcher. Returns `true` while the pointer is over the chip or
     /// switcher (so tab strip reordering and pane overlays stay quiet).
-    pub(super) fn update_workspace_chip_drag(
-        &mut self,
-        pos: Point<Pixels>,
-        allow_current: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
+    pub(super) fn update_workspace_chip_drag(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         if !self.shows_workspaces(cx) {
             self.clear_drag_chip_and_switcher(window, cx);
             return false;
@@ -596,7 +590,7 @@ impl Workspace {
                 cx.notify();
             }
             if let Some(open) = &self.switcher {
-                let target = open.view.read(cx).hit_drop_target(pos, allow_current);
+                let target = open.view.read(cx).hit_drop_target(pos);
                 open.view.clone().update(cx, |s, cx| s.set_drag_hover(target, cx));
             }
             return true;
@@ -877,4 +871,24 @@ pub(super) enum ChipPlace {
     Compact,
     /// At the top of the unfolded tab sidebar.
     Sidebar,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::text_input::COMPACT_PAD_Y;
+
+    /// How tall the compact rename field is in text of `size`: gpui's default
+    /// line height (the golden ratio, rounded), its padding and its border.
+    fn rename_field_h(size: f32) -> f32 {
+        (size * std::f32::consts::GOLDEN_RATIO).round() + 2. * COMPACT_PAD_Y + 2.
+    }
+
+    #[test]
+    fn rename_field_fits_the_row() {
+        // The switcher's text, and every larger UI size as headroom.
+        for size in [text::LABEL, text::BODY, text::HEADING] {
+            assert!(rename_field_h(size) <= ROW_H, "{size}px text: {} > {ROW_H}", rename_field_h(size));
+        }
+    }
 }

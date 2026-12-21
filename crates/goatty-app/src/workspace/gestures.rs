@@ -1,6 +1,7 @@
 //! The tabs' pointer gestures without UI (unit-tested): where a dragged tab
-//! goes (also one dropped in from another window), switching tabs with the mouse wheel, and resizing or folding the
-//! vertical tab sidebar by dragging its edge.
+//! goes and how the tabs it passes glide, switching tabs with the mouse
+//! wheel, and resizing or folding the vertical tab sidebar by dragging its
+//! edge.
 
 use std::time::{Duration, Instant};
 
@@ -21,19 +22,8 @@ pub fn reorder_target(from: usize, over: usize, pos: f32, start: f32, end: f32) 
     }
 }
 
-/// A tab where the tab strip drew it: its span along the strip
-/// (`start..end`) and across it (`top..bottom` for a row of tabs).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TabSpan {
-    pub start: f32,
-    pub end: f32,
-    pub across: (f32, f32),
-}
-
 /// How long a displaced tab takes to glide into its new slot.
 pub const TAB_SLIDE_DURATION: Duration = Duration::from_millis(160);
-/// How long a cross-window drop slot takes to open smoothly.
-pub const DROP_SLOT_DURATION: Duration = Duration::from_millis(140);
 
 /// Cubic ease-out (`0.0..=1.0` -> `0.0..=1.0`): quick start, soft settle.
 pub fn ease_out_cubic(t: f32) -> f32 {
@@ -41,9 +31,8 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-/// A tab gliding smoothly into its new position after a swap or drop-slot move
-/// (FLIP: starts displaced by `from` px from its new layout position and eases
-/// back to 0).
+/// A tab gliding smoothly into its new position after a swap (FLIP: starts
+/// displaced by `from` px from its new layout position and eases back to 0).
 #[derive(Debug, Clone, Copy)]
 pub struct TabSlide {
     pub from: f32,
@@ -70,12 +59,6 @@ impl TabSlide {
     pub fn done(self, now: Instant) -> bool {
         self.offset(now) == 0.0
     }
-}
-
-/// Progress (`0.0..=1.0`) of an opening cross-window drop slot at `now`.
-pub fn drop_slot_progress(started: Instant, now: Instant) -> f32 {
-    let elapsed = now.saturating_duration_since(started).as_secs_f32();
-    ease_out_cubic(elapsed / DROP_SLOT_DURATION.as_secs_f32())
 }
 
 /// FLIP pixel deltas for non-dragged tabs when `dragged` moves from its old
@@ -117,50 +100,6 @@ pub fn reorder_slide_deltas(before: &[(u64, f32, f32)], after: &[u64], dragged: 
         }
     }
     out
-}
-
-/// FLIP pixel deltas for tabs when a cross-window drop placeholder of total size
-/// `step` (extent + gap) moves from `old_slot` to `new_slot`.
-pub fn drop_slot_slide_deltas(tab_ids: &[u64], old_slot: usize, new_slot: usize, step: f32) -> Vec<(u64, f32)> {
-    if old_slot == new_slot || step <= 0.5 {
-        return Vec::new();
-    }
-    let len = tab_ids.len();
-    let old_slot = old_slot.min(len);
-    let new_slot = new_slot.min(len);
-    let mut out = Vec::new();
-    if new_slot > old_slot {
-        for &id in &tab_ids[old_slot..new_slot] {
-            out.push((id, step));
-        }
-    } else {
-        for &id in &tab_ids[new_slot..old_slot] {
-            out.push((id, -step));
-        }
-    }
-    out
-}
-
-/// Where a tab dropped in from another window goes among `tabs` (in the
-/// order they're drawn) when the pointer is at `pos` along the strip and
-/// `across` it: in front of the first tab whose middle is past the pointer,
-/// else after the last one. `None` when the pointer isn't over the strip.
-#[cfg(test)]
-pub fn drop_slot(tabs: &[TabSpan], pos: f32, across: f32) -> Option<usize> {
-    drop_slot_in_strip(tabs, None, pos, across)
-}
-
-/// Like [`drop_slot`], also accepting the strip container's bounds
-/// `(start, end, (across_lo, across_hi))` so dropping into the empty space
-/// after the last tab (e.g. below the sidebar list or right of horizontal tabs)
-/// lands at the end.
-pub fn drop_slot_in_strip(tabs: &[TabSpan], strip: Option<(f32, f32, (f32, f32))>, pos: f32, across: f32) -> Option<usize> {
-    let in_tabs = tabs.iter().any(|t| (t.across.0..=t.across.1).contains(&across));
-    let in_strip = strip.is_some_and(|(s, e, (a0, a1))| (s..=e).contains(&pos) && (a0..=a1).contains(&across));
-    if !in_tabs && !in_strip {
-        return None;
-    }
-    Some(tabs.iter().position(|t| pos < (t.start + t.end) / 2.0).unwrap_or(tabs.len()))
 }
 
 /// How far a mouse wheel turns in one notch (GPUI reports 3 lines).
@@ -272,23 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn drops_from_another_window_land_between_tabs() {
-        // Three tabs of 100 px in a strip 0..32 high.
-        let tabs: Vec<TabSpan> =
-            (0..3).map(|i| TabSpan { start: i as f32 * 100.0, end: (i + 1) as f32 * 100.0, across: (0.0, 32.0) }).collect();
-        assert_eq!(drop_slot(&tabs, 10.0, 16.0), Some(0));
-        assert_eq!(drop_slot(&tabs, 60.0, 16.0), Some(1));
-        assert_eq!(drop_slot(&tabs, 249.0, 16.0), Some(2));
-        assert_eq!(drop_slot(&tabs, 290.0, 16.0), Some(3));
-        // Past the last tab, still on the strip: at the end.
-        assert_eq!(drop_slot(&tabs, 900.0, 16.0), Some(3));
-        // Over the panes: no place in the strip.
-        assert_eq!(drop_slot(&tabs, 60.0, 300.0), None);
-        // A window whose tab strip isn't drawn.
-        assert_eq!(drop_slot(&[], 60.0, 16.0), None);
-    }
-
-    #[test]
     fn reorder_is_stable_with_different_sizes() {
         // A (0..50) dragged right over a wide B (50..200): moves at 125.
         assert_eq!(reorder_target(0, 1, 126.0, 50.0, 200.0), Some(1));
@@ -381,26 +303,5 @@ mod tests {
         assert_eq!(reorder_slide_deltas(&before, &after_back, 4, 2.0), vec![(2, -46.0), (3, -46.0)]);
         // No change: no slides.
         assert!(reorder_slide_deltas(&before, &[1, 2, 3, 4], 2, 2.0).is_empty());
-    }
-
-    #[test]
-    fn drop_slot_slide_deltas_shift_tabs_across_moving_placeholder() {
-        let ids = [10, 20, 30];
-        assert_eq!(drop_slot_slide_deltas(&ids, 0, 2, 46.0), vec![(10, 46.0), (20, 46.0)]);
-        assert_eq!(drop_slot_slide_deltas(&ids, 3, 1, 46.0), vec![(20, -46.0), (30, -46.0)]);
-        assert!(drop_slot_slide_deltas(&ids, 1, 1, 46.0).is_empty());
-    }
-
-    #[test]
-    fn drop_slot_in_strip_covers_empty_space_after_tabs() {
-        let tabs = vec![TabSpan { start: 0.0, end: 44.0, across: (8.0, 220.0) }, TabSpan { start: 46.0, end: 90.0, across: (8.0, 220.0) }];
-        let strip = Some((0.0, 400.0, (0.0, 228.0)));
-        assert_eq!(drop_slot_in_strip(&tabs, strip, 10.0, 100.0), Some(0));
-        assert_eq!(drop_slot_in_strip(&tabs, strip, 30.0, 100.0), Some(1));
-        assert_eq!(drop_slot_in_strip(&tabs, strip, 250.0, 100.0), Some(2));
-        // Outside strip horizontally -> None.
-        assert_eq!(drop_slot_in_strip(&tabs, strip, 250.0, 300.0), None);
-        // Empty tabs list but inside strip -> Some(0).
-        assert_eq!(drop_slot_in_strip(&[], strip, 50.0, 100.0), Some(0));
     }
 }

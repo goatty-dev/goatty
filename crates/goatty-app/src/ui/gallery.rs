@@ -396,17 +396,7 @@ fn buttons(id: &str, ui: Ui) -> impl IntoElement {
 
 fn tokens(ui: Ui) -> impl IntoElement {
     let levels = div().flex().gap(px(12.)).children(LEVELS.map(|(level, name)| {
-        div()
-            .flex_1()
-            .h(px(56.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(level.radius()))
-            .bg(level.surface(ui))
-            .shadow(level.shadow(ui))
-            .text_size(px(text::SMALL))
-            .child(name)
+        level.card(ui).flex_1().h(px(56.)).flex().items_center().justify_center().text_size(px(text::SMALL)).child(name)
     }));
     let tones = div().flex().flex_wrap().gap(px(6.)).children(TONES.map(|t| badge(format!("{t:?}"), t, ui)));
     let icons = div().flex().gap(px(12.)).children(TONES.map(|t| {

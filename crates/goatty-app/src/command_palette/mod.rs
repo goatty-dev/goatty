@@ -58,7 +58,7 @@ use crate::session::AttachMode;
 use crate::settings::AppSettings;
 use crate::ui::controls::pretty_keys;
 use crate::ui::icons::Icon;
-use crate::ui::style::{Ui, radius};
+use crate::ui::style::{Elevation, Ui, radius};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
 pub const CONTEXT: &str = "CommandPalette";
@@ -1674,10 +1674,10 @@ impl CommandPalette {
     }
 }
 
-/// The keys at the bottom of the palette, on a recessed band (like the
+/// The keys at the bottom of the palette, on its footer band (like the
 /// snippet picker's and recent notifications').
 fn hint_band(ui: Ui, hint: String) -> impl IntoElement {
-    div().px_4().py_1p5().bg(ui.inset).text_xs().text_color(ui.muted).child(hint)
+    Elevation::Popover.footer(ui).px_4().py_1p5().text_xs().text_color(ui.muted).child(hint)
 }
 
 impl Render for CommandPalette {
@@ -1703,7 +1703,8 @@ impl Render for CommandPalette {
                     .h(px(ROW_HEIGHT * rows as f32));
             div().px(px(PALETTE_PAD)).pb_1().child(list).into_any_element()
         };
-        div()
+        Elevation::Popover
+            .card(ui)
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -1727,9 +1728,6 @@ impl Render for CommandPalette {
             .font_family(ui_font)
             .text_sm()
             .text_color(ui.text)
-            .bg(ui.popover)
-            .rounded(px(crate::ui::style::Elevation::Popover.radius()))
-            .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
             .overflow_hidden()
             .when_some(self.asking.as_ref(), |d, a| {
                 let mono = cx.global::<AppSettings>().client.font.family.clone().unwrap_or_else(|| "monospace".into());
@@ -2301,5 +2299,85 @@ mod tests {
         assert_eq!(r, OnLoaded { show: Some(done), status: None });
         let none = loaded(Vec::new(), Some("Nothing to suggest"), false);
         assert_eq!(on_loaded(none.clone()).show, Some(none), "an empty final answer clears the stale items");
+    }
+}
+
+/// The session picker's footer band keeps inside the palette's rounded
+/// bottom corners: rendered headless over a magenta backdrop, the pixel just
+/// inside each bottom corner's cut-off shows the backdrop, not the band.
+/// `cargo test -p goatty-app --features ui-snapshots palette_footer_corners -- --ignored`.
+#[cfg(all(test, feature = "ui-snapshots", target_os = "linux"))]
+mod snapshots {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::{HeadlessAppContext, size};
+
+    use super::*;
+
+    const PAD: f32 = 40.;
+
+    struct Stage {
+        palette: Entity<CommandPalette>,
+    }
+
+    impl Render for Stage {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+            div().size_full().bg(gpui::rgb(0xff00ff)).p(px(PAD)).child(self.palette.clone())
+        }
+    }
+
+    #[test]
+    #[ignore = "renders PNGs; run with --features ui-snapshots -- --ignored"]
+    fn palette_footer_corners() {
+        let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::ui::icons::Assets), gpui_platform::current_headless_renderer);
+        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default()))));
+        let window_w = WIDTH + 2. * PAD;
+        let w = cx
+            .open_window(size(px(window_w), px(400.)), |window, cx| {
+                let palette = cx.new(|cx| {
+                    let mut p = CommandPalette::with_history(Scope::All, None, window, cx);
+                    let host = HostRef::Local;
+                    p.scope = Scope::Sessions(host.clone());
+                    let s = |id, title: &str| SessionInfo {
+                        id,
+                        pid: None,
+                        title: title.into(),
+                        cwd: None,
+                        cols: 80,
+                        rows: 24,
+                        attached: 0,
+                        created_unix: 0,
+                        process: None,
+                    };
+                    p.sessions = session_commands(vec![s(1, "zsh"), s(2, "nvim")], Some(&[]), &host, 0);
+                    p.load_commands(cx);
+                    p.set_query("", cx);
+                    p
+                });
+                cx.new(|_| Stage { palette })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(w.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        let img = cx.capture_screenshot(w.into()).unwrap();
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery");
+        std::fs::create_dir_all(&out).unwrap();
+        img.save(out.join("palette-sessions.png")).unwrap();
+
+        let scale = img.width() as f32 / window_w;
+        let backdrop = |x: u32, y: u32| {
+            let [r, g, b, _] = img.get_pixel(x, y).0;
+            r > g.saturating_add(60) && b > g.saturating_add(60)
+        };
+        let (left, right) = ((PAD * scale) as u32, ((PAD + WIDTH) * scale) as u32 - 1);
+        // The card's last row: the lowest non-backdrop pixel down its middle.
+        let mid = img.width() / 2;
+        let bottom = (0..img.height()).rev().find(|&y| !backdrop(mid, y)).unwrap();
+        assert!(!backdrop(left + 2, bottom - 2 * scale as u32 - 20), "the card's left edge is where it's expected");
+        for x in [left, right] {
+            assert!(backdrop(x, bottom), "the footer band paints a square corner at ({x}, {bottom})");
+        }
     }
 }

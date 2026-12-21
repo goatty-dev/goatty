@@ -26,8 +26,8 @@ use super::layer::{level_color, level_icon};
 use crate::settings::AppSettings;
 use crate::ui::controls::{ButtonKind, button_with, icon_button};
 use crate::ui::icons::Icon;
-use crate::ui::style::Ui;
 use crate::ui::style::radius;
+use crate::ui::style::{Elevation, Ui};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
 pub const CONTEXT: &str = "RecentNotifications";
@@ -330,7 +330,8 @@ impl Render for RecentNotifications {
                 }
                 .into()
             });
-            div()
+            Elevation::Popover
+                .footer(ui)
                 .id("recent-footer")
                 .role(Role::Status)
                 .aria_label(hint.clone())
@@ -340,7 +341,6 @@ impl Render for RecentNotifications {
                 .gap_2()
                 .px_3()
                 .py_1()
-                .bg(ui.inset)
                 .child(div().flex_1().min_w_0().text_xs().text_color(ui.muted).child(hint))
                 .when(!self.shown.is_empty(), |d| {
                     d.child(
@@ -359,7 +359,8 @@ impl Render for RecentNotifications {
                     )
                 })
         };
-        div()
+        Elevation::Popover
+            .card(ui)
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -378,9 +379,6 @@ impl Render for RecentNotifications {
             .font_family(ui_font)
             .text_sm()
             .text_color(ui.text)
-            .bg(ui.popover)
-            .rounded(px(crate::ui::style::Elevation::Popover.radius()))
-            .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
             .overflow_hidden()
             .child(div().p_2().child(self.input.clone()))
             .child(list)
