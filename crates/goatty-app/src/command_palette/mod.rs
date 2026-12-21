@@ -1675,9 +1675,17 @@ impl CommandPalette {
 }
 
 /// The keys at the bottom of the palette, on a recessed band (like the
-/// snippet picker's and recent notifications').
+/// snippet picker's and recent notifications'). It rounds its own bottom
+/// corners to the palette's: `overflow_hidden` clips to a rectangle.
 fn hint_band(ui: Ui, hint: String) -> impl IntoElement {
-    div().px_4().py_1p5().bg(ui.inset).text_xs().text_color(ui.muted).child(hint)
+    div()
+        .px_4()
+        .py_1p5()
+        .rounded_b(px(crate::ui::style::Elevation::Popover.radius()))
+        .bg(ui.inset)
+        .text_xs()
+        .text_color(ui.muted)
+        .child(hint)
 }
 
 impl Render for CommandPalette {

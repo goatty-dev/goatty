@@ -613,6 +613,9 @@ impl Render for SnippetPicker {
                 div()
                     .px_4()
                     .py_1p5()
+                    // `overflow_hidden` clips to a rectangle, so the band rounds
+                    // its own bottom corners to the card's.
+                    .rounded_b(px(crate::ui::style::Elevation::Popover.radius()))
                     .bg(ui.inset)
                     .flex()
                     .items_center()
