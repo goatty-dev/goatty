@@ -172,7 +172,7 @@ fn paint(window: &mut Window, at: Bounds<Pixels>, look: Look, color: Hsla) {
 }
 
 /// Fast at first, gently arriving.
-fn ease_out_cubic(t: f32) -> f32 {
+pub(super) fn ease_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
 }
@@ -182,7 +182,7 @@ fn moved(b: Bounds<Pixels>, by: Point<Pixels>) -> Bounds<Pixels> {
 }
 
 /// `t` of the way from `a` to `b`.
-fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+pub(super) fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
     let mix = |a: Pixels, b: Pixels| a + (b - a) * t;
     Bounds {
         origin: point(mix(a.origin.x, b.origin.x), mix(a.origin.y, b.origin.y)),
