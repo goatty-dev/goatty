@@ -522,7 +522,8 @@ impl ToastLayer {
             Level::Warning | Level::Error => (Role::Alert, Live::Assertive),
             _ => (Role::Status, Live::Polite),
         };
-        div()
+        Elevation::Toast
+            .card(ui)
             .id(("toast-card", slot))
             .role(role)
             .aria_label(spoken(toast))
@@ -537,9 +538,7 @@ impl ToastLayer {
             .flex_col()
             .overflow_hidden()
             .occlude()
-            .rounded(px(Elevation::Toast.radius()))
             .bg(surface)
-            .shadow(Elevation::Toast.shadow(ui))
             .opacity(shown * pulled)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.set_hover(None, Some((slot, *hovered)), cx)))
             .on_mouse_down(
@@ -689,14 +688,7 @@ fn face(
 
 /// A toast as the layer draws it, standing still, for `ui::gallery`.
 pub fn preview(toast: &Toast, count: u32, slot: u64, ui: Ui) -> Div {
-    div()
-        .w(px(WIDTH))
-        .flex()
-        .flex_col()
-        .rounded(px(Elevation::Toast.radius()))
-        .bg(Elevation::Toast.surface(ui))
-        .shadow(Elevation::Toast.shadow(ui))
-        .child(face(toast, count, slot, ui, |_, b| b, |c| c))
+    Elevation::Toast.card(ui).w(px(WIDTH)).flex().flex_col().child(face(toast, count, slot, ui, |_, b| b, |c| c))
 }
 
 /// What a screen reader says for `t`: "Error: Couldn't save. Permission denied".

@@ -462,7 +462,8 @@ impl ContextMenu {
         let ui = Ui::get(cx);
         let in_sub = level == 1;
         let items: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| matches!(e, Entry::Item(_))).map(|(i, _)| i).collect();
-        let mut list = div()
+        let mut list = crate::ui::style::Elevation::Menu
+            .card(ui)
             .id(("context-menu", level))
             .role(Role::Menu)
             .occlude()
@@ -474,9 +475,6 @@ impl ContextMenu {
             .p(px(4.))
             .flex()
             .flex_col()
-            .bg(ui.menu)
-            .rounded(px(crate::ui::style::Elevation::Menu.radius()))
-            .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .text_size(px(text::LABEL))
             .text_color(ui.text);

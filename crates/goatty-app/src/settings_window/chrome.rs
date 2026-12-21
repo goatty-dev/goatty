@@ -574,14 +574,12 @@ impl SettingsWindow {
             let mut lines = o.lines.clone();
             let title = if lines.is_empty() { String::new() } else { lines.remove(0).text };
             let offer_reload = self.draft.is_none() && o.reload;
-            let mut card = div()
+            let mut card = crate::ui::style::Elevation::Popover
+                .card(ui)
                 .flex()
                 .flex_col()
                 .gap(px(10.))
                 .p(px(6.))
-                .rounded(px(crate::ui::style::Elevation::Popover.radius()))
-                .bg(ui.popover)
-                .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
                 .child(banner_lines(ui, tone, title, lines));
             let mut actions = div().flex().items_center().justify_end().gap(px(8.)).px(px(8.)).pb(px(6.));
             if !o.diff.is_empty() {

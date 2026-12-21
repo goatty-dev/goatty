@@ -24,7 +24,7 @@ use crate::command_palette::{Entry, fuzzy, rank};
 use crate::settings::AppSettings;
 use crate::settings_window::HostLink;
 use crate::ui::icons::Icon;
-use crate::ui::style::{Ui, radius, text};
+use crate::ui::style::{Elevation, Ui, radius, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
 pub const CONTEXT: &str = "SnippetPicker";
@@ -553,7 +553,8 @@ impl Render for SnippetPicker {
             }
         };
 
-        div()
+        Elevation::Popover
+            .card(ui)
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Next, _, cx| {
                 let n = this.hits.len().max(1);
@@ -579,9 +580,6 @@ impl Render for SnippetPicker {
             .font_family(ui_font)
             .text_size(px(text::BODY))
             .text_color(ui.text)
-            .bg(ui.popover)
-            .rounded(px(crate::ui::style::Elevation::Popover.radius()))
-            .shadow(crate::ui::style::Elevation::Popover.shadow(ui))
             .overflow_hidden()
             .child(
                 div()
@@ -610,13 +608,10 @@ impl Render for SnippetPicker {
             .child(body)
             .when(!self.hits.is_empty(), |d| d.child(self.render_preview(ui, mono.clone())))
             .child(
-                div()
+                Elevation::Popover
+                    .footer(ui)
                     .px_4()
                     .py_1p5()
-                    // `overflow_hidden` clips to a rectangle, so the band rounds
-                    // its own bottom corners to the card's.
-                    .rounded_b(px(crate::ui::style::Elevation::Popover.radius()))
-                    .bg(ui.inset)
                     .flex()
                     .items_center()
                     .gap_3()

@@ -409,7 +409,8 @@ impl Render for Switcher {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::New)));
         let hint =
             if self.drag_mode { "Drop on a workspace to move this tab" } else { "Enter switches · F2 renames · right-click for more" };
-        div()
+        crate::ui::style::Elevation::Menu
+            .card(ui)
             .id("workspace-switcher")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -418,9 +419,6 @@ impl Render for Switcher {
             .p(px(4.))
             .flex()
             .flex_col()
-            .bg(ui.menu)
-            .rounded(px(crate::ui::style::Elevation::Menu.radius()))
-            .shadow(crate::ui::style::Elevation::Menu.shadow(ui))
             .font_family(cx.global::<AppSettings>().ui_font.clone())
             .text_size(px(text::LABEL))
             .text_color(ui.text)
