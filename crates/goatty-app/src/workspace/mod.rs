@@ -84,6 +84,7 @@ mod switcher;
 mod sync;
 pub(crate) mod tab_bar;
 mod tab_detail;
+mod tab_motion;
 
 pub use handoff::MovedTab;
 
@@ -94,8 +95,8 @@ use goatty_client::Connection;
 use goatty_config::{CloseRunning, TabActivity, TabBarShow, TabSettings, TabStyle};
 use goatty_term::TermSize;
 use gpui::{
-    AppContext, Context, DragMoveEvent, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, Styled,
-    Subscription, Task, Window, div, prelude::*, px, relative,
+    AppContext, Context, DragMoveEvent, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
+    Task, Window, div, prelude::*, px, relative,
 };
 
 use std::rc::Rc;
@@ -114,6 +115,7 @@ use crate::tab_rename::{TabRename, TabRenameChoice, TabRenameEvent};
 use crate::terminal::{Activity, PasteRequest, TerminalEvent, TerminalView};
 use crate::toast::recent::{RecentEvent, RecentNotifications};
 use crate::toast::{self, Toast, ToastLayer};
+use crate::ui::smooth_scroll::SmoothScroll;
 use crate::ui::style::Ui;
 use crate::ui::style::radius;
 use gestures::{Sidebar, WheelSwitch};
@@ -446,8 +448,12 @@ pub struct Workspace {
     /// Recording the size waits for the window to stop resizing.
     save_window: Option<Task<()>>,
     /// The tab strip's or sidebar's scroll position; scrolls the active tab
-    /// into view.
-    tab_scroll: ScrollHandle,
+    /// into view. It glides (#659): `tab_bar::STRIP_GLIDE`.
+    tab_scroll: SmoothScroll,
+    /// The active tab's highlight gliding there and its panes fading in
+    /// (`tab_motion`), and the tab they were for on the last frame.
+    tab_motion: tab_motion::Motion,
+    shown_tab: Option<u64>,
     /// Mouse wheel over the tabs (`tabs.scroll_to_switch`).
     wheel: WheelSwitch,
     /// The tab being dragged, drawn faded where it is.
@@ -711,7 +717,9 @@ impl Workspace {
             switcher: None,
             window: SavedWindow::from_bounds(window.window_bounds()),
             save_window: None,
-            tab_scroll: ScrollHandle::new(),
+            tab_scroll: SmoothScroll::timed(tab_bar::STRIP_GLIDE),
+            tab_motion: tab_motion::Motion::default(),
+            shown_tab: None,
             wheel: WheelSwitch::default(),
             dragging: None,
             drag_tab: None,
@@ -1106,7 +1114,7 @@ impl Workspace {
         let index = self.tab_index(id).unwrap_or(index);
         self.active = index;
         self.group_activated(index);
-        self.scroll_tab_into_view(index, cx);
+        self.scroll_tab_into_view(index, window, cx);
         self.focus_active(window, cx);
         self.update_window_title(window, cx);
         let is_last_workspace = cx.try_global::<crate::hosts::LastWorkspace>().is_some_and(|w| w.0 == window.window_handle());
@@ -4688,6 +4696,9 @@ impl Workspace {
             }
         }
 
+        // A tab just switched to fades in.
+        area = area.children(self.tab_motion.cover(bg, opacity));
+
         // Minimized floating panes: one compact pill per pane in the bottom-right
         // corner (left-click to reopen, middle-click to close, right-click for menu).
         if !hidden_floating.is_empty() {
@@ -5091,6 +5102,16 @@ impl Render for Workspace {
         self.tab_rects.borrow_mut().clear();
         self.tab_strip_bounds.set(None);
         let now = std::time::Instant::now();
+        // Another tab is active than on the last frame, however it got there:
+        // its highlight glides there and its panes fade in (#659).
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let before = std::mem::replace(&mut self.shown_tab, active_id);
+        let switched = before.is_some() && active_id.is_some() && before != active_id;
+        let glide = before.is_some_and(|id| self.tab_index(id).is_some());
+        self.tab_motion.begin(switched, glide, cx.reduce_motion(), now);
+        if self.tab_motion.animating() {
+            window.request_animation_frame();
+        }
         self.tab_slides.retain(|_, s| !s.done(now));
         let platform_drag = handoff::is_platform_drag_active_for(self.window_id, cx);
         let incoming_hover = handoff::incoming_hover_for(self.window_id, cx);

@@ -11,8 +11,10 @@
 //!   active tab's shape (its rounded top and, for modern tabs, the flared
 //!   bottom corners). The tab paints its own background; the flares'
 //!   terminal-colored wedges and the seam beside the tab are painted here.
-//!   The active tab tells where it is with [`record`], during prepaint,
-//!   which GPUI runs for the whole window before anything paints.
+//!   The active tab tells where it is during prepaint (`tab_motion`'s
+//!   `Motion::record`, which also moves it while the highlight glides
+//!   between tabs), and GPUI prepaints the whole window before anything
+//!   paints.
 //! - **Sidebar**: the bar's color around the panes card, with a hole in the
 //!   card's rounded shape; the tiled panes round the card's corners
 //!   themselves (`PaneSurface::corners`).
@@ -39,11 +41,6 @@ pub(super) struct TabShape {
     pub radius: Pixels,
     /// Its bottom corners curve out into the bar this far (0: square).
     pub flare: Pixels,
-}
-
-/// Put in the active tab: records where it is for [`tab_bar`].
-pub(super) fn record(slot: TabSlot) -> impl IntoElement {
-    canvas(move |bounds, window, _| slot.set(Some((bounds, window.content_mask().bounds))), |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// The tab bar's fill (first in the bar): the bar's `bar` color around the
@@ -170,9 +167,37 @@ fn rounded_rect(b: &mut PathBuilder, r: Bounds<Pixels>, c: Corners<Pixels>) {
     b.close();
 }
 
+/// The active tab's highlight drawn on its own, while it glides to
+/// another tab (`tab_motion`): its `shape` filled with `fill`, outlined
+/// `line` (width, color) along its top and sides. `flares`: with its flared
+/// corners, else just the tab (the see-through bar's fill draws the flares
+/// around the slot, see [`tab_bar`]).
+pub(super) fn paint_tab(window: &mut Window, tab: Bounds<Pixels>, shape: TabShape, fill: Hsla, flares: bool, line: (Pixels, Hsla)) {
+    let shape = if flares { shape } else { TabShape { flare: px(0.), ..shape } };
+    let mut b = PathBuilder::fill();
+    tab_outline(&mut b, tab, shape);
+    paint(b, fill, window);
+    let (width, color) = line;
+    if width > px(0.) {
+        // Inside the tab, as its border is.
+        let half = width / 2.;
+        let inner = Bounds::from_corners(point(tab.left() + half, tab.top() + half), point(tab.right() - half, tab.bottom()));
+        let mut b = PathBuilder::stroke(width);
+        tab_edge(&mut b, inner, TabShape { radius: (shape.radius - half).max(px(0.)), flare: shape.flare + half });
+        paint(b, color, window);
+    }
+}
+
 /// The active tab's shape, as one closed sub-path: rounded at the top,
 /// its bottom corners curving out into the bar.
 fn tab_outline(b: &mut PathBuilder, tab: Bounds<Pixels>, shape: TabShape) {
+    tab_edge(b, tab, shape);
+    b.close();
+}
+
+/// [`tab_outline`] without its bottom edge: up from the left flare, over
+/// the top and down to the right one.
+fn tab_edge(b: &mut PathBuilder, tab: Bounds<Pixels>, shape: TabShape) {
     let (l, t, r, bt) = (tab.left(), tab.top(), tab.right(), tab.bottom());
     let (rad, f) = (shape.radius.min(tab.size.width / 2.), shape.flare);
     b.move_to(point(l - f, bt));
@@ -192,7 +217,6 @@ fn tab_outline(b: &mut PathBuilder, tab: Bounds<Pixels>, shape: TabShape) {
     if f > px(0.) {
         quarter(b, point(r, bt - f), point(r + f, bt), point(r + f, bt - f));
     }
-    b.close();
 }
 
 /// A flare's terminal-colored wedge beside the tab's bottom corner: the
