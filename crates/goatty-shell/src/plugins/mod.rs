@@ -1353,7 +1353,9 @@ impl Plugins<'_> {
         let platform = Platform::host();
         let is_shell_builtin = |prog: &str| {
             if cfg!(windows) {
-                PS_BUILTINS.iter().any(|b| b.eq_ignore_ascii_case(prog)) || goatty_plugin::powershell::builtin_alias(prog).is_some()
+                PS_BUILTINS.iter().any(|b| b.eq_ignore_ascii_case(prog))
+                    || goatty_plugin::powershell::builtin_alias(prog).is_some()
+                    || goatty_plugin::powershell::is_cmdlet_name(prog)
             } else {
                 ZSH_BUILTINS.contains(&prog)
             }

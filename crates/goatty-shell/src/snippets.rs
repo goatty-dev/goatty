@@ -147,6 +147,19 @@ const BUILTINS: &[&str] = &[
     "write-output",
 ];
 
+/// Whether the shell runs `word` itself, so it's never "missing": one of
+/// [`BUILTINS`], or on Windows (PowerShell, which ignores case) also
+/// PowerShell's own aliases and any cmdlet (`Get-ChildItem`, #655).
+fn runs_in_shell(word: &str) -> bool {
+    if cfg!(windows) {
+        BUILTINS.iter().any(|b| b.eq_ignore_ascii_case(word))
+            || goatty_plugin::powershell::builtin_alias(word).is_some()
+            || goatty_plugin::powershell::is_cmdlet_name(word)
+    } else {
+        BUILTINS.contains(&word)
+    }
+}
+
 /// The PATH a new managed shell gets, closely enough to tell which programs
 /// it finds: the folders the import adds, goattyd's own PATH, `shell.path`
 /// and goatty's tools.
@@ -214,16 +227,20 @@ pub(crate) fn find_in_with_cwd(path: &str, program: &str, cwd: Option<&str>) -> 
         };
         return is_executable(&resolved).then_some(resolved);
     }
+    // PowerShell, goatty's shell on Windows, also runs a `.ps1` on PATH by
+    // its bare name, before a `PATHEXT` program of the same name in that
+    // folder; plugins' Windows scripts are mostly `.ps1` files (#655).
     #[cfg(windows)]
     let exts: Vec<String> = if Path::new(program).extension().is_some() {
         Vec::new()
     } else {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
-            .split(';')
-            .filter(|e| !e.is_empty())
-            .map(str::to_string)
-            .collect()
+        let mut exts = vec![".ps1".to_string()];
+        for e in std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()).split(';').filter(|e| !e.is_empty()) {
+            if !exts.iter().any(|x| x.eq_ignore_ascii_case(e)) {
+                exts.push(e.to_string());
+            }
+        }
+        exts
     };
     for dir in std::env::split_paths(path) {
         if dir.as_os_str().is_empty() {
@@ -244,6 +261,12 @@ pub(crate) fn find_in_with_cwd(path: &str, program: &str, cwd: Option<&str>) -> 
     None
 }
 
+/// Whether `p` is a PowerShell script: Windows can't start one itself, so
+/// goatty runs it with PowerShell ([`crate::launch::powershell_script`]).
+pub(crate) fn is_ps1(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
+}
+
 /// Every snippet and expansion on this host, with the programs each
 /// snippet needs that aren't here.
 pub fn list(dirs: &Dirs, settings: &HostSettings) -> SnippetList {
@@ -255,7 +278,7 @@ pub fn list(dirs: &Dirs, settings: &HostSettings) -> SnippetList {
     let mut missing_of = |s: &Snippet| -> Vec<String> {
         s.programs()
             .into_iter()
-            .filter(|p| !BUILTINS.contains(&p.as_str()))
+            .filter(|p| !runs_in_shell(p))
             .filter(|p| !*found.entry(p.clone()).or_insert_with(|| find_in(&path, p).is_some()))
             .collect()
     };
@@ -383,7 +406,7 @@ fn run_source(dirs: &Dirs, settings: &HostSettings, src: &snippets::Source, cmd:
     let path = managed_path(dirs, settings);
     let fail =
         |what: String| Suggestions { items: Vec::new(), note: Some(src.on_fail.clone().unwrap_or(what)), truncated: false, pending: false };
-    let out = match run(cmd, &dir, &path, src.timeout()) {
+    let out = match run(cmd, &dir, &path, src.timeout(), settings.shell.program.as_deref()) {
         Ok(o) => o,
         Err(e) => return Ok(fail(format!("{e:#}"))),
     };
@@ -932,14 +955,22 @@ mod win_proc {
 }
 
 /// Run `cmd` in its own process group: no stdin, output capped, killed
-/// (with everything it started) at `timeout`.
-fn run(cmd: &Command, dir: &Path, path: &str, timeout: Duration) -> Result<Output> {
+/// (with everything it started) at `timeout`. `shell_program`
+/// (`shell.program`) picks the PowerShell that runs a `.ps1` on Windows.
+fn run(cmd: &Command, dir: &Path, path: &str, timeout: Duration, shell_program: Option<&str>) -> Result<Output> {
+    #[cfg(not(windows))]
+    let _ = shell_program;
     #[cfg(windows)]
     {
         match cmd {
             Command::Argv(argv) => {
                 let first = argv.first().context("nothing to run")?;
                 let program = find_in(path, first).with_context(|| format!("{first} isn't installed here"))?;
+                if is_ps1(&program) {
+                    // A plugin's script (`gw-tasks.ps1`, #655).
+                    let (pwsh, args) = crate::launch::powershell_script(shell_program, &program, &argv[1..], false)?;
+                    return win_proc::run_in_job(Path::new(&pwsh), &args, dir, path, timeout);
+                }
                 win_proc::run_in_job(&program, &argv[1..], dir, path, timeout)
             }
             Command::Shell(_) => {
@@ -1091,6 +1122,56 @@ mod tests {
         assert!(l.expansions.iter().any(|e| e.origin.owner == "basics" && e.rule().say == "| top {n}" && e.rule().id == "top"));
     }
 
+    /// #655: plugins' Windows scripts are `.ps1` files, which PowerShell runs
+    /// by name, and cmdlets aren't programs on PATH.
+    #[cfg(windows)]
+    #[test]
+    fn windows_ps1_scripts_and_cmdlets_are_not_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let bin = dirs.shell_dir().join(crate::zsh::SCRIPTS_DIR);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("goatty-test-gw.ps1"), "Write-Output gw\r\n").unwrap();
+        std::fs::write(bin.join("goatty-test-gw.cmd"), "@echo cmd\r\n").unwrap();
+        assert_eq!(find_in(&bin.to_string_lossy(), "goatty-test-gw"), Some(bin.join("goatty-test-gw.ps1")), "as PowerShell picks");
+        let h = settings(json!({
+            "gw": {"title": "Gw", "line": "goatty-test-gw {t}", "input": [{"id": "t", "label": "T"}]},
+            "grep": {"title": "Grep", "line": "Get-ChildItem -Recurse | Select-String {x} | sls y | where-object z", "input": [{"id": "x", "label": "X"}]}
+        }));
+        let l = list(&dirs, &h);
+        for id in ["gw", "grep"] {
+            let s = l.snippets.iter().find(|s| s.origin.mine() && s.snippet.id == id).unwrap();
+            assert!(s.missing.is_empty(), "{id}: {:?}", s.missing);
+        }
+    }
+
+    /// #655: a source that is a plugin's `.ps1` runs with PowerShell, gets
+    /// its arguments, and can answer "pending".
+    #[cfg(windows)]
+    #[test]
+    fn windows_ps1_source_runs_with_powershell() {
+        if crate::launch::find_powershell().is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(
+            bin.join("goatty-test-tasks.ps1"),
+            "if ($args[0] -eq 'wait') { [Console]::Error.WriteLine('Gradle is still listing'); exit 75 }\r\n\
+             Write-Output \"build`tAssembles ($($args -join ','))\"\r\n",
+        )
+        .unwrap();
+        let path_env = format!("{};{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let argv = |a: &[&str]| Command::Argv(std::iter::once("goatty-test-tasks").chain(a.iter().copied()).map(str::to_string).collect());
+        let out = run(&argv(&["a b", "-p"]), tmp.path(), &path_env, Duration::from_secs(10), None).unwrap();
+        assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
+        assert_eq!(out.stdout.trim(), "build\tAssembles (a b,-p)");
+        let out = run(&argv(&["wait"]), tmp.path(), &path_env, Duration::from_secs(10), None).unwrap();
+        assert_eq!(out.exit_code, Some(snippets::PENDING_EXIT_CODE), "stderr: {}", out.stderr);
+        assert!(out.stderr.contains("Gradle is still listing"), "{:?}", out.stderr);
+    }
+
     #[cfg(unix)]
     #[test]
     fn suggestions_come_from_the_hosts_own_definition() {
@@ -1204,7 +1285,7 @@ mod tests {
             "start /B cmd.exe /C \"ping -n 30 127.0.0.1 >nul\" & echo SNIPPET_DESCENDANT_OK".into(),
         ]);
         let start = Instant::now();
-        let out = run(&cmd, tmp.path(), &path_env, Duration::from_secs(10)).unwrap();
+        let out = run(&cmd, tmp.path(), &path_env, Duration::from_secs(10), None).unwrap();
         assert!(start.elapsed() < Duration::from_secs(5), "run hung waiting for descendant pipe: {:?}", start.elapsed());
         assert_eq!(out.exit_code, Some(0), "stderr: {}", out.stderr);
         assert!(out.stdout.contains("SNIPPET_DESCENDANT_OK"), "stdout: {:?}", out.stdout);
@@ -1212,7 +1293,7 @@ mod tests {
         // Also verify timeout terminates the entire process tree promptly.
         let slow = Command::Argv(vec!["cmd.exe".into(), "/C".into(), "ping -n 30 127.0.0.1 >nul".into()]);
         let start = Instant::now();
-        let err = run(&slow, tmp.path(), &path_env, Duration::from_millis(300)).unwrap_err();
+        let err = run(&slow, tmp.path(), &path_env, Duration::from_millis(300), None).unwrap_err();
         assert!(start.elapsed() < Duration::from_secs(5), "timeout cleanup hung: {:?}", start.elapsed());
         assert!(err.to_string().contains("longer than"), "{err:#}");
     }
@@ -1228,7 +1309,7 @@ mod tests {
             .unwrap();
         let cmd = Command::Argv(vec!["cmd.exe".into(), "/C".into(), "run.cmd".into()]);
         let start = Instant::now();
-        let out = run(&cmd, tmp.path(), &path_env, Duration::from_secs(10)).unwrap();
+        let out = run(&cmd, tmp.path(), &path_env, Duration::from_secs(10), None).unwrap();
         assert!(start.elapsed() < Duration::from_secs(5), "pending run hung on descendant pipe: {:?}", start.elapsed());
         assert_eq!(out.exit_code, Some(snippets::PENDING_EXIT_CODE));
         assert!(out.stderr.contains("Still working"), "stderr: {:?}", out.stderr);

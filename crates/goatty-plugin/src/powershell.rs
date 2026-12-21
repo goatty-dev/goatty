@@ -312,6 +312,119 @@ pub fn builtin_alias(name: &str) -> Option<&'static str> {
     BUILTIN_ALIASES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, t)| *t)
 }
 
+/// PowerShell's approved verbs (`Get-Verb`): the first half of every
+/// cmdlet's and module function's name.
+const APPROVED_VERBS: &[&str] = &[
+    "Add",
+    "Approve",
+    "Assert",
+    "Backup",
+    "Block",
+    "Build",
+    "Checkpoint",
+    "Clear",
+    "Close",
+    "Compare",
+    "Complete",
+    "Compress",
+    "Confirm",
+    "Connect",
+    "Convert",
+    "ConvertFrom",
+    "ConvertTo",
+    "Copy",
+    "Debug",
+    "Deny",
+    "Deploy",
+    "Disable",
+    "Disconnect",
+    "Dismount",
+    "Edit",
+    "Enable",
+    "Enter",
+    "Exit",
+    "Expand",
+    "Export",
+    "Find",
+    "Format",
+    "Get",
+    "Grant",
+    "Group",
+    "Hide",
+    "Import",
+    "Initialize",
+    "Install",
+    "Invoke",
+    "Join",
+    "Limit",
+    "Lock",
+    "Measure",
+    "Merge",
+    "Mount",
+    "Move",
+    "New",
+    "Open",
+    "Optimize",
+    "Out",
+    "Ping",
+    "Pop",
+    "Protect",
+    "Publish",
+    "Push",
+    "Read",
+    "Receive",
+    "Redo",
+    "Register",
+    "Remove",
+    "Rename",
+    "Repair",
+    "Request",
+    "Reset",
+    "Resize",
+    "Resolve",
+    "Restart",
+    "Restore",
+    "Resume",
+    "Revoke",
+    "Save",
+    "Search",
+    "Select",
+    "Send",
+    "Set",
+    "Show",
+    "Skip",
+    "Split",
+    "Start",
+    "Step",
+    "Stop",
+    "Submit",
+    "Suspend",
+    "Switch",
+    "Sync",
+    "Test",
+    "Trace",
+    "Unblock",
+    "Undo",
+    "Uninstall",
+    "Unlock",
+    "Unprotect",
+    "Unpublish",
+    "Unregister",
+    "Update",
+    "Use",
+    "Wait",
+    "Watch",
+    "Write",
+];
+
+/// Whether `name` looks like a cmdlet or module function (`Get-ChildItem`,
+/// `select-string`): an approved verb, `-`, and a noun. PowerShell loads
+/// those from its modules, so they aren't programs to find on `PATH`.
+pub fn is_cmdlet_name(name: &str) -> bool {
+    let Some((verb, noun)) = name.split_once('-') else { return false };
+    !noun.is_empty() && noun.bytes().all(|b| b.is_ascii_alphanumeric()) && APPROVED_VERBS.iter().any(|v| v.eq_ignore_ascii_case(verb))
+}
+
 /// Whether `name` is safe as an unquoted PowerShell function identifier after `global:`.
 fn is_simple_ps_ident(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -686,5 +799,15 @@ mod tests {
             assert!(s.starts_with('#'), "{name}: {s}");
         }
         assert!(!render_alias_fn("..", "cd", &[]).contains("_goatty_rm_alias"));
+    }
+
+    #[test]
+    fn cmdlet_names_are_verb_noun() {
+        for n in ["Get-ChildItem", "select-string", "ConvertTo-Json", "Get-NetTCPConnection"] {
+            assert!(is_cmdlet_name(n), "{n}");
+        }
+        for n in ["gw", "gw-tasks", "docker-compose", "git-lfs", "Get-", "Get-Child.Item", "-Get"] {
+            assert!(!is_cmdlet_name(n), "{n}");
+        }
     }
 }

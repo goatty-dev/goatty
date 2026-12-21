@@ -1057,6 +1057,30 @@ fn editor_setting_sets_editor_and_visual() {
     }
 }
 
+/// #655: plugins' Windows scripts are `.ps1` files, which PowerShell runs by
+/// name: goatty's lookup finds them too (before a `.cmd` of the same name), so
+/// plugins that need one (`requires.commands`) aren't turned off.
+#[test]
+fn goattys_lookup_finds_ps1_scripts_by_name() {
+    let Some(ps) = pwsh() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::under(tmp.path());
+    let sys = tmp.path().join("sysbin");
+    std::fs::create_dir_all(&sys).unwrap();
+    std::fs::write(sys.join("goatty-test-gw.ps1"), "Write-Output gw\r\n").unwrap();
+    std::fs::write(sys.join("goatty-test-gw.cmd"), "@echo cmd\r\n").unwrap();
+
+    let mut host = HostSettings::default();
+    host.shell.program = Some(ps);
+    let mut launch = Launcher::new(Some(dirs.clone()), None).launch(&Effective::plain(host));
+    assert!(launch.managed, "{launch:?}");
+    launch.env.push(("PATH".into(), format!("{};{}", sys.display(), std::env::var("PATH").unwrap_or_default())));
+    let probe = "Write-Output \"gw=[$(_goatty_which 'goatty-test-gw')] src=[$(_goatty_cmd_src 'goatty-test-gw')]\"";
+    let ran = doctor::run(&launch, probe, Duration::from_secs(30)).expect("run probe");
+    let found = sys.join("goatty-test-gw.ps1").display().to_string();
+    assert!(ran.report.contains(&format!("gw=[{found}] src=[{found}]")), "{:?}", ran.report);
+}
+
 /// #602: a system fzf older than goatty's plugin needs (0.48) gives way to
 /// goatty's own copy, whose folder goes first on PATH; without one, the fzf
 /// plugin stays off. The version is asked once, then read from the cache.

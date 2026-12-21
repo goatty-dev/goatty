@@ -160,6 +160,8 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } 
 $onWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
 $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $extSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+# PowerShell runs a .ps1 on PATH by its name too (plugins' scripts, like gw).
+[void]$extSet.Add('.ps1')
 if ($onWin -and $env:PATHEXT) {
     foreach ($e in ($env:PATHEXT -split ';')) { if ($e) { [void]$extSet.Add($e) } }
 }
