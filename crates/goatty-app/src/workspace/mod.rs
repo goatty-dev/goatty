@@ -4240,6 +4240,29 @@ impl Workspace {
     /// card and the sidebar is see-through, so the panes round its corners
     /// themselves (nothing may paint over them, see `backdrop`).
     fn render_panes(&self, card_radius: Option<gpui::Pixels>, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let area = self.render_panes_area(card_radius, cx);
+        let app = cx.global::<AppSettings>();
+        let bg = gpui::Hsla::from(gpui::rgb(app.colors.background.0));
+        let opacity = crate::window_effects::WindowEffects::current(cx).effective_opacity(&app.client.terminal);
+        // A tab just switched to fades in. On a see-through window its
+        // panes fade over their own background, so the text fades in and the
+        // background stays as it is (a cover would darken it on the way).
+        // Opaque, a cover does that (`render_panes_area`).
+        let fade = self.tab_motion.cover_amount().filter(|_| opacity < 1.0).map(|cover| 1.0 - cover);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when_some(fade, |d, content| {
+                d.bg(bg.opacity(pane_motion::under_fade(opacity, content))).when_some(card_radius, |d, r| d.rounded(r))
+            })
+            .child(area.when_some(fade, |d, content| d.opacity(content)))
+    }
+
+    /// The panes themselves (see [`Self::render_panes`]).
+    fn render_panes_area(&self, card_radius: Option<gpui::Pixels>, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
         let ui = Ui::get(cx);
         let app = cx.global::<AppSettings>();
         let dim = app.client.panes.dim_inactive;
@@ -4268,11 +4291,22 @@ impl Workspace {
         // not the z-order, which changes whenever a pane is shown or clicked.
         let mut hidden_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| f.hidden).collect();
         hidden_floating.sort_by_key(|f| f.id);
-        // Panes under a see-through floating pane cut a hole for it, but not
-        // while it morphs: the hole would show around the shape.
-        let cut_out = |f: &&FloatingSlot| !motion.morphing(f.id);
-        let all_floating_rects: Vec<Rect> =
-            if translucent { visible_floating.iter().filter(cut_out).map(|f| f.rect).collect() } else { Vec::new() };
+        let panes_size = self.panes_bounds.get().size;
+        let has_panes_size = panes_size.width > px(0.) && panes_size.height > px(0.);
+        // Where morphing floating panes are drawn this frame.
+        let panes_px = self.panes_bounds.get();
+        let placed: std::collections::HashMap<PaneId, pane_motion::Placed> = if has_panes_size {
+            visible_floating.iter().filter_map(|f| Some((f.id, motion.place(f.id, floating::to_pixel_bounds(f.rect, panes_px))?))).collect()
+        } else {
+            std::collections::HashMap::new()
+        };
+        // Panes under a see-through floating pane cut a hole for it, where
+        // it's drawn.
+        let cut_rect = |f: &FloatingSlot| match placed.get(&f.id) {
+            Some(p) => p.cuts().then(|| floating::to_rect(p.at, panes_px)),
+            None => Some(f.rect),
+        };
+        let all_floating_rects: Vec<Rect> = if translucent { visible_floating.iter().filter_map(cut_rect).collect() } else { Vec::new() };
         let tiled_focused = tab.tiled_focused();
         let (leaves, dividers) = if tab.zoomed { (vec![(tiled_focused, Rect::FULL)], Vec::new()) } else { tab.tree.layout(Rect::FULL) };
         let split = leaves.len() > 1;
@@ -4299,8 +4333,11 @@ impl Workspace {
                 split.then(|| pane.view.read(cx).agent_status(u64::MAX)).flatten().filter(|s| s.state == goatty_term::StatusState::Blocked);
             let has_left = r.x > 1e-4;
             let has_top = r.y > 1e-4;
-            // A new split pane slides in, clipped to its slot.
-            let slide = motion.slide(id);
+            // A new split pane slides in from the far edge, clipped to its slot.
+            let slide = motion.slide(id).filter(|_| has_panes_size).map(|s| {
+                let (w, h) = (f32::from(panes_size.width) * r.w, f32::from(panes_size.height) * r.h);
+                (gpui::point(px(-s.dir.0 * w * s.left), px(-s.dir.1 * h * s.left)), s.left)
+            });
             let content = div()
                 .size_full()
                 .relative()
@@ -4308,12 +4345,12 @@ impl Workspace {
                 .child(pane.view.clone())
                 .when_some(waiting, |d, status| d.child(waiting_badge(&status, ui, ui_font.clone())));
             let content = match slide {
-                Some((offset, cover)) => div()
+                Some((offset, left)) => div()
                     .size_full()
                     .relative()
                     .overflow_hidden()
                     .child(content)
-                    .child(slide_cover(offset, cover, bg, opacity))
+                    .child(slide_edge(offset, left, bg.opacity(opacity), ui.border, ui.dark))
                     .into_any_element(),
                 None => content.into_any_element(),
             };
@@ -4411,8 +4448,6 @@ impl Workspace {
         // Floating panes, drawn back-to-front above tiled panes and dividers.
         let tab_id = tab.id;
         let colors = tab_bar::Colors::get(cx);
-        let panes_size = self.panes_bounds.get().size;
-        let has_panes_size = panes_size.width > px(0.) && panes_size.height > px(0.);
         let pill_bg = if translucent { ui.menu.opacity((opacity + 0.08).min(0.95)) } else { ui.menu };
         if !visible_floating.is_empty() {
             let inner_radius = px((floating::corner_radius() - floating::BORDER_WIDTH).max(0.));
@@ -4422,10 +4457,14 @@ impl Workspace {
                 let r = slot.rect;
                 let is_focused = tab.focused == pane_id;
                 let faded = multi_pane && dim > 0.0 && !is_focused;
-                let morphing = motion.morphing(pane_id);
-                let leaving = motion.leaving(pane_id);
+                let morph = placed.get(&pane_id).copied();
+                let morphing = morph.is_some();
+                let leaving = slot.hidden;
+                if leaving && !morphing {
+                    continue;
+                }
                 let above: Vec<Rect> =
-                    if translucent { visible_floating[z + 1..].iter().filter(cut_out).map(|f| f.rect).collect() } else { Vec::new() };
+                    if translucent { visible_floating[z + 1..].iter().filter_map(cut_rect).collect() } else { Vec::new() };
                 let has_above = translucent && !above.is_empty();
                 {
                     let surface = pane.view.read(cx).surface();
@@ -4727,24 +4766,19 @@ impl Workspace {
                         .inset_0(),
                     );
                 }
-                if leaving {
-                    area = area.child(motion.morph(
-                        pane_id,
-                        card.opacity(motion.content(pane_id).unwrap_or(0.)).into_any_element(),
-                        morph_look,
-                    ));
-                    continue;
-                }
-                let card = card.children(self.floating_resize_handles(tab_id, pane_id, cx));
-                match motion.content(pane_id) {
-                    Some(content) => area = area.child(motion.morph(pane_id, card.opacity(content).into_any_element(), morph_look)),
+                // One on its way to its pill has nothing to grab.
+                let card = if leaving { card } else { card.children(self.floating_resize_handles(tab_id, pane_id, cx)) };
+                match morph {
+                    Some(p) => area = area.child(pane_motion::morph(p, card.opacity(p.content).into_any_element(), morph_look)),
                     None => area = area.child(card),
                 }
             }
         }
 
-        // A tab just switched to fades in.
-        area = area.children(self.tab_motion.cover(bg, opacity));
+        // A tab just switched to fades in (see-through: `render_panes`).
+        if !translucent {
+            area = area.children(self.tab_motion.cover(bg, opacity));
+        }
 
         // Minimized floating panes: one compact pill per pane in the bottom-right
         // corner (left-click to reopen, middle-click to close, right-click for menu).
@@ -4900,25 +4934,43 @@ impl Workspace {
     }
 }
 
-/// Over a new split pane's slot while it slides in: the terminal's
-/// background where its content (moved by `offset`) has yet to come, and
-/// a cover over all of it (`cover` of the way).
-fn slide_cover(offset: gpui::Point<gpui::Pixels>, cover: f32, bg: gpui::Hsla, opacity: f32) -> impl IntoElement {
+/// Over a new split pane's slot while it slides in, its content moved by
+/// `offset` (`left` of the way still to go): the terminal's background
+/// (`bg`) where the content has yet to come, and its leading edge drawn as
+/// the divider arriving, with a shadow that fades as it lands.
+fn slide_edge(offset: gpui::Point<gpui::Pixels>, left: f32, bg: gpui::Hsla, line: gpui::Hsla, dark: bool) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |b, _, window, _| {
             let (dx, dy) = (offset.x, offset.y);
-            let gap = if dx < px(0.) {
-                gpui::Bounds::new(gpui::point(b.right() + dx, b.top()), gpui::size(-dx, b.size.height))
-            } else if dx > px(0.) {
-                gpui::Bounds::new(b.origin, gpui::size(dx, b.size.height))
+            let content = gpui::Bounds::new(gpui::point(b.origin.x + dx, b.origin.y + dy), b.size);
+            let (gap, edge) = if dx > px(0.) {
+                let gap = gpui::Bounds::new(b.origin, gpui::size(dx, b.size.height));
+                (gap, gpui::Bounds::new(gpui::point(content.left() - px(DIVIDER), b.top()), gpui::size(px(DIVIDER), b.size.height)))
+            } else if dx < px(0.) {
+                let gap = gpui::Bounds::new(gpui::point(content.right(), b.top()), gpui::size(-dx, b.size.height));
+                (gap, gpui::Bounds::new(gpui::point(content.right(), b.top()), gpui::size(px(DIVIDER), b.size.height)))
+            } else if dy > px(0.) {
+                let gap = gpui::Bounds::new(b.origin, gpui::size(b.size.width, dy));
+                (gap, gpui::Bounds::new(gpui::point(b.left(), content.top() - px(DIVIDER)), gpui::size(b.size.width, px(DIVIDER))))
             } else if dy < px(0.) {
-                gpui::Bounds::new(gpui::point(b.left(), b.bottom() + dy), gpui::size(b.size.width, -dy))
+                let gap = gpui::Bounds::new(gpui::point(b.left(), content.bottom()), gpui::size(b.size.width, -dy));
+                (gap, gpui::Bounds::new(gpui::point(b.left(), content.bottom()), gpui::size(b.size.width, px(DIVIDER))))
             } else {
-                gpui::Bounds::new(b.origin, gpui::size(b.size.width, dy))
+                return;
             };
-            window.paint_quad(gpui::fill(gap, bg.opacity(opacity)));
-            window.paint_quad(gpui::fill(b, bg.opacity(opacity * cover)));
+            window.paint_quad(gpui::fill(gap, bg));
+            let shadow = gpui::BoxShadow {
+                color: gpui::black().opacity(if dark { 0.32 } else { 0.12 } * left),
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(14.),
+                spread_radius: px(0.),
+                inset: false,
+            };
+            window.with_content_mask(Some(gpui::ContentMask { bounds: gap }), |window| {
+                window.paint_drop_shadows(content, gpui::Corners::default(), &[shadow]);
+                window.paint_quad(gpui::fill(edge, line));
+            });
         },
     )
     .absolute()

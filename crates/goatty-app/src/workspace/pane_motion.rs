@@ -1,18 +1,22 @@
 //! Motion for the active tab's panes: a floating pane zooms in when it
 //! opens, morphs into its pill when it's minimized and back out of the
-//! pill when it's shown again, and a new split pane slides in from the
-//! pane it split off. However it happened (a shortcut, the palette, a pill,
-//! another window's layout), [`Motion::begin`] finds it by comparing what
-//! the tab shows with the last frame. Another change while one runs picks
-//! up from where the pane is drawn. With `reduce_motion` nothing moves.
+//! pill when it's shown again, and a new split pane slides in from the far
+//! edge to the divider. However it happened (a shortcut, the palette, a
+//! pill, another window's layout), [`Motion::begin`] finds it by comparing
+//! what the tab shows with the last frame. Another change while one runs
+//! picks up from where the pane is drawn. With `reduce_motion` nothing
+//! moves.
 //!
 //! No terminal is resized for it: a pane is laid out where it ends up from
 //! the first frame, so it takes keys at once and its program starts at its
 //! final size. A floating pane's card is clipped to the morphing shape and
 //! fades, over a frame (fill, border, shadow) drawn at that shape
-//! ([`Morph`]); a minimized one keeps being drawn until it reaches its pill,
-//! which then fades in. A new split pane's content is shifted and clipped
-//! inside its own slot, under a cover of the terminal's background.
+//! ([`Morph`]); the shape is placed when the workspace renders
+//! ([`Motion::place`]), so the panes under a see-through card cut their hole
+//! where it's drawn, as they do for the card itself. A minimized one keeps
+//! being drawn until it reaches its pill, which then fades in. A new split
+//! pane's content is shifted inside its own slot, its leading edge drawn as
+//! the divider arriving.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Rgba, Styled, Window, canvas, fill, point, px, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Rgba, Styled, Window, canvas, fill, point, px, size,
 };
 
 use super::floating;
@@ -31,15 +35,15 @@ use super::tab_motion::{ease_out_cubic, lerp};
 /// A new floating pane zooming in.
 pub(super) const OPEN: Duration = Duration::from_millis(140);
 /// A floating pane morphing into its pill or back out of it.
-pub(super) const MORPH: Duration = Duration::from_millis(190);
+pub(super) const MORPH: Duration = Duration::from_millis(200);
 /// A new split pane sliding in.
-pub(super) const SLIDE: Duration = Duration::from_millis(130);
+pub(super) const SLIDE: Duration = Duration::from_millis(150);
 /// How big a new floating pane starts, of its size.
 const OPEN_FROM: f32 = 0.92;
-/// How far a new split pane's content starts from where it ends (px).
-const SLIDE_BY: f32 = 18.0;
-/// How much of a new split pane the cover hides at first.
-const SLIDE_COVER: f32 = 0.7;
+/// Of a morph, by when it has the colors and corners of where it's going:
+/// the rest of the way only its size and place change, so nothing changes
+/// look when the card or pill takes over.
+const RESTYLE: f32 = 0.6;
 /// Of a minimize, when the pill starts to fade in (and the frame out).
 const HAND_OVER: f32 = 0.7;
 
@@ -62,7 +66,7 @@ enum Kind {
     Minimize,
 }
 
-/// Where a morph starts or ends.
+/// Where a morph starts.
 #[derive(Debug, Clone, Copy)]
 enum Source {
     /// The card, scaled about its center.
@@ -78,6 +82,8 @@ struct Float {
     from: Source,
     /// How pill-like it looks at the start (0 the card, 1 the pill).
     look_from: f32,
+    /// The pill it comes from, for its corners.
+    pill: Option<Bounds<Pixels>>,
     /// This frame's progress (`0..1`, not eased).
     p: f32,
     /// Where it's drawn this frame and how pill-like.
@@ -96,9 +102,9 @@ impl Float {
     /// How opaque the card's content is.
     fn content(&self) -> f32 {
         match self.kind {
-            Kind::Open => ease_out_cubic(self.p),
-            Kind::Restore => ease_out_cubic((self.p - 0.2) / 0.8),
-            Kind::Minimize => 1.0 - ease_out_cubic(self.p / 0.5),
+            Kind::Open => ease_out_cubic(self.p / 0.7),
+            Kind::Restore => ease_out_cubic((self.p - 0.1) / (RESTYLE - 0.1)),
+            Kind::Minimize => 1.0 - ease_out_cubic(self.p / 0.45),
         }
     }
 
@@ -111,9 +117,19 @@ impl Float {
 #[derive(Debug)]
 struct Slide {
     started: Instant,
-    /// Where its content starts from (a unit step), toward the pane it split off.
+    /// Toward the pane it split off (a unit step).
     dir: (f32, f32),
     p: f32,
+}
+
+/// A new split pane on its way in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SlideIn {
+    /// Toward the pane it split off (a unit step): its content arrives
+    /// from the other side.
+    pub dir: (f32, f32),
+    /// How much of the way is left (1 at the start, eased).
+    pub left: f32,
 }
 
 #[derive(Debug, Default)]
@@ -123,7 +139,7 @@ struct State {
     slides: HashMap<PaneId, Slide>,
     /// Where each pill is laid out this frame.
     pills: HashMap<PaneId, Bounds<Pixels>>,
-    /// And on the last one (the cards prepaint before the pills).
+    /// And on the last one (the workspace renders before they're laid out).
     last_pills: HashMap<PaneId, Bounds<Pixels>>,
 }
 
@@ -137,6 +153,31 @@ pub(super) struct Look {
     pub pill_border: Hsla,
     pub pill_radius: f32,
     pub shadows: Vec<BoxShadow>,
+}
+
+/// Where a morphing floating pane is drawn this frame, from
+/// [`Motion::place`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Placed {
+    /// The shape, in the window.
+    pub at: Bounds<Pixels>,
+    /// How pill-like it looks (0 the card, 1 the pill).
+    look: f32,
+    /// How opaque its frame and its content are.
+    frame: f32,
+    pub content: f32,
+    /// Half the pill's height: its corners.
+    pill_round: Option<f32>,
+    /// On its way to its pill: it takes no clicks.
+    leaving: bool,
+}
+
+impl Placed {
+    /// Whether the panes under a see-through card cut a hole for it: not
+    /// once it fades into its pill, which they don't cut one for.
+    pub fn cuts(&self) -> bool {
+        self.frame >= 1.0
+    }
 }
 
 /// The window's pane motion. Cheap to clone: clones share it.
@@ -178,20 +219,33 @@ impl Motion {
         !s.floats.is_empty() || !s.slides.is_empty()
     }
 
-    /// Whether floating pane `id` morphs this frame (it's drawn, clipped,
-    /// through [`Motion::morph`], and nothing cuts a hole for it).
-    pub fn morphing(&self, id: PaneId) -> bool {
-        self.0.borrow().floats.contains_key(&id)
-    }
-
     /// Whether minimized pane `id` is still on its way to its pill.
     pub fn leaving(&self, id: PaneId) -> bool {
         self.0.borrow().floats.get(&id).is_some_and(|f| f.kind == Kind::Minimize)
     }
 
-    /// How opaque floating pane `id`'s content is while it morphs.
-    pub fn content(&self, id: PaneId) -> Option<f32> {
-        self.0.borrow().floats.get(&id).map(Float::content)
+    /// Where floating pane `id`, laid out at `card` (in the window), is
+    /// drawn this frame, while it morphs. Once a frame, as it renders.
+    pub fn place(&self, id: PaneId, card: Bounds<Pixels>) -> Option<Placed> {
+        let mut guard = self.0.borrow_mut();
+        let s = &mut *guard;
+        let pill = s.last_pills.get(&id).copied();
+        let f = s.floats.get_mut(&id)?;
+        let e = ease_out_cubic(f.p);
+        let from = match f.from {
+            Source::Scaled(by) => scaled(card, by),
+            Source::At(at) => at,
+        };
+        let (to, pill) = match f.kind {
+            // Heads for its pill, laid out from its second frame on.
+            Kind::Minimize => (pill.unwrap_or(from), pill),
+            Kind::Open | Kind::Restore => (card, f.pill),
+        };
+        let at = lerp(from, to, e);
+        let look = mix(f.look_from, f.look_to(), ease_out_cubic(f.p / RESTYLE));
+        f.shown = Some((at, look));
+        let pill_round = pill.map(|b| f32::from(b.size.width.min(b.size.height)) * 0.5);
+        Some(Placed { at, look, frame: f.frame(), content: f.content(), pill_round, leaving: f.kind == Kind::Minimize })
     }
 
     /// How opaque pane `id`'s pill is, while the pane is on its way there.
@@ -201,13 +255,11 @@ impl Motion {
         Some(((f.p - HAND_OVER) / (1.0 - HAND_OVER)).clamp(0.0, 1.0))
     }
 
-    /// A new split pane's content offset (px) and how much of it the cover
-    /// hides, while it slides in.
-    pub fn slide(&self, id: PaneId) -> Option<(Point<Pixels>, f32)> {
+    /// New split pane `id`, while it slides in.
+    pub fn slide(&self, id: PaneId) -> Option<SlideIn> {
         let s = self.0.borrow();
         let sl = s.slides.get(&id)?;
-        let left = 1.0 - ease_out_cubic(sl.p);
-        Some((point(px(sl.dir.0 * SLIDE_BY * left), px(sl.dir.1 * SLIDE_BY * left)), SLIDE_COVER * left))
+        Some(SlideIn { dir: sl.dir, left: 1.0 - ease_out_cubic(sl.p) })
     }
 
     /// Put in pane `id`'s pill: records where it's laid out.
@@ -221,12 +273,6 @@ impl Motion {
         )
         .absolute()
         .inset_0()
-    }
-
-    /// Floating pane `id`'s card (`child`, laid out where the pane is),
-    /// drawn clipped to the morphing shape over a frame that looks `look`.
-    pub fn morph(&self, id: PaneId, child: AnyElement, look: Look) -> Morph {
-        Morph { state: self.0.clone(), id, child, look }
     }
 }
 
@@ -242,18 +288,16 @@ impl State {
                 (Some(false), true) => Kind::Minimize,
                 _ => continue,
             };
+            let pill = self.last_pills.get(&id).copied();
             // Picks up from where it's drawn, if it's moving.
             let shown = self.floats.remove(&id).and_then(|f| f.shown);
-            let (from, look_from) = match (shown, kind) {
-                (Some((at, look)), _) => (Source::At(at), look),
-                (None, Kind::Restore) => match self.last_pills.get(&id) {
-                    Some(&pill) => (Source::At(pill), 1.0),
-                    None => (Source::Scaled(OPEN_FROM), 0.0),
-                },
-                (None, Kind::Open) => (Source::Scaled(OPEN_FROM), 0.0),
-                (None, Kind::Minimize) => (Source::Scaled(1.0), 0.0),
+            let (from, look_from) = match (shown, kind, pill) {
+                (Some((at, look)), _, _) => (Source::At(at), look),
+                (None, Kind::Restore, Some(pill)) => (Source::At(pill), 1.0),
+                (None, Kind::Restore | Kind::Open, _) => (Source::Scaled(OPEN_FROM), 0.0),
+                (None, Kind::Minimize, _) => (Source::Scaled(1.0), 0.0),
             };
-            self.floats.insert(id, Float { kind, started: now, from, look_from, p: 0.0, shown: None });
+            self.floats.insert(id, Float { kind, started: now, from, look_from, pill, p: 0.0, shown: None });
         }
         // Zooming in or out shows or hides panes that weren't split off.
         if snap.zoomed || last.zoomed || last.tiled.is_empty() {
@@ -276,11 +320,10 @@ impl State {
                     .filter(|(p, _)| *p != id && last.tiled.iter().any(|(q, _)| q == p))
                     .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
             });
-            let dir = from.map_or((0.0, 0.0), |(_, o)| {
-                let (ox, oy) = center(o);
-                let (dx, dy) = (ox - cx, oy - cy);
-                if dx.abs() >= dy.abs() { (dx.signum(), 0.0) } else { (0.0, dy.signum()) }
-            });
+            let Some((_, o)) = from else { continue };
+            let (ox, oy) = center(o);
+            let (dx, dy) = (ox - cx, oy - cy);
+            let dir = if dx.abs() >= dy.abs() { (dx.signum(), 0.0) } else { (0.0, dy.signum()) };
             self.slides.insert(id, Slide { started: now, dir, p: 0.0 });
         }
     }
@@ -305,26 +348,29 @@ fn mix_color(a: Hsla, b: Hsla, t: f32) -> Hsla {
     Hsla::from(Rgba { r: mix(a.r, b.r, t), g: mix(a.g, b.g, t), b: mix(a.b, b.b, t), a: mix(a.a, b.a, t) })
 }
 
-/// A floating pane's card drawn clipped to its morphing shape, over that
-/// shape's frame. Laid out as the card is.
+/// The alpha of a background under content faded to `content`, so that
+/// together they're as opaque as the background alone (`alpha`), also on a
+/// see-through window: the text fades, the background doesn't.
+pub(super) fn under_fade(alpha: f32, content: f32) -> f32 {
+    let o = content.clamp(0.0, 1.0);
+    if alpha >= 0.999 || alpha * o >= 0.999 { alpha } else { alpha * (1.0 - o) / (1.0 - alpha * o) }
+}
+
+/// A floating pane's card (`child`, laid out where the pane is) drawn
+/// clipped to its morphing shape, over that shape's frame.
+pub(super) fn morph(placed: Placed, child: AnyElement, look: Look) -> Morph {
+    Morph { placed, child, look }
+}
+
 pub(super) struct Morph {
-    state: Rc<RefCell<State>>,
-    id: PaneId,
+    placed: Placed,
     child: AnyElement,
     look: Look,
 }
 
-pub(super) struct MorphFrame {
-    at: Bounds<Pixels>,
-    look: f32,
-    frame: f32,
-    content: f32,
-    _block: Option<Hitbox>,
-}
-
 impl Element for Morph {
     type RequestLayoutState = ();
-    type PrepaintState = Option<MorphFrame>;
+    type PrepaintState = Option<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -348,42 +394,15 @@ impl Element for Morph {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<MorphFrame> {
-        let placed = {
-            let mut guard = self.state.borrow_mut();
-            let s = &mut *guard;
-            let pill = s.last_pills.get(&self.id).copied();
-            s.floats.get_mut(&self.id).map(|f| {
-                let e = ease_out_cubic(f.p);
-                let from = match f.from {
-                    Source::Scaled(by) => scaled(bounds, by),
-                    Source::At(at) => at,
-                };
-                // A minimized pane heads for its pill (laid out from the second frame on).
-                let to = match f.kind {
-                    Kind::Minimize => pill.unwrap_or(from),
-                    Kind::Open | Kind::Restore => bounds,
-                };
-                let at = lerp(from, to, e);
-                let look = mix(f.look_from, f.look_to(), e);
-                f.shown = Some((at, look));
-                MorphFrame { at, look, frame: f.frame(), content: f.content(), _block: None }
-            })
-        };
-        let Some(mut placed) = placed else {
-            self.child.prepaint(window, cx);
-            return None;
-        };
-        window.with_content_mask(Some(ContentMask { bounds: placed.at }), |window| self.child.prepaint(window, cx));
+    ) -> Option<Hitbox> {
+        let at = self.placed.at;
+        window.with_content_mask(Some(ContentMask { bounds: at }), |window| self.child.prepaint(window, cx));
         // Whatever is on its way out takes no clicks.
-        if self.state.borrow().floats.get(&self.id).is_some_and(|f| f.kind == Kind::Minimize) {
-            placed._block = Some(window.insert_hitbox(placed.at, HitboxBehavior::BlockMouse));
-        }
-        Some(placed)
+        self.placed.leaving.then(|| window.insert_hitbox(at, HitboxBehavior::BlockMouse))
     }
 
     fn paint(
@@ -392,28 +411,31 @@ impl Element for Morph {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        placed: &mut Option<MorphFrame>,
+        _: &mut Option<Hitbox>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(m) = placed else {
-            self.child.paint(window, cx);
-            return;
-        };
-        paint_frame(window, m, &self.look);
-        window.with_content_mask(Some(ContentMask { bounds: m.at }), |window| self.child.paint(window, cx));
+        paint_frame(window, &self.placed, &self.look);
+        window.with_content_mask(Some(ContentMask { bounds: self.placed.at }), |window| self.child.paint(window, cx));
     }
+}
+
+/// The corners of a morph `look` of the way to a pill (half `pill_round`
+/// tall), drawn at `at`.
+fn corner(look: &Look, at: Bounds<Pixels>, pill_round: Option<f32>, t: f32) -> f32 {
+    let pill = look.pill_radius.min(pill_round.unwrap_or(look.card_radius));
+    let round = f32::from(at.size.width.min(at.size.height)) * 0.5;
+    mix(look.card_radius, pill, t).min(round).max(0.0)
 }
 
 /// The morph's frame: its shadow (outside it only, as a see-through card's
 /// is), its fill and its border, at `m.at`.
-fn paint_frame(window: &mut Window, m: &MorphFrame, look: &Look) {
+fn paint_frame(window: &mut Window, m: &Placed, look: &Look) {
     let at = m.at;
     if at.size.width <= px(0.) || at.size.height <= px(0.) || m.frame <= 0.0 {
         return;
     }
-    let round = f32::from(at.size.width.min(at.size.height)) * 0.5;
-    let radius = mix(look.card_radius, look.pill_radius, m.look).min(round).max(0.0);
+    let radius = corner(look, at, m.pill_round, m.look);
     let radii = Corners::all(px(radius));
 
     let strength = m.frame * (1.0 - 0.7 * m.look);
@@ -424,14 +446,8 @@ fn paint_frame(window: &mut Window, m: &MorphFrame, look: &Look) {
         window.with_content_mask(Some(ContentMask { bounds: strip }), |window| window.paint_drop_shadows(at, radii, &shadows));
     }
 
-    // The content fades in over the fill: together they're as opaque as
-    // the fill alone, also on a see-through window.
     let mut fill_color = mix_color(look.card_fill, look.pill_fill, m.look);
-    let (a, o) = (fill_color.a, m.content.clamp(0.0, 1.0));
-    if a < 0.999 && a * o < 0.999 {
-        fill_color.a = a * (1.0 - o) / (1.0 - a * o);
-    }
-    fill_color.a *= m.frame;
+    fill_color.a = under_fade(fill_color.a, m.content) * m.frame;
     let border = mix_color(look.card_border, look.pill_border, m.look);
     let border = border.opacity(border.a * m.frame);
     window.paint_quad(fill(at, fill_color).corner_radii(radii).border_widths(px(floating::BORDER_WIDTH)).border_color(border));
@@ -451,34 +467,57 @@ mod tests {
         m.0.borrow().floats.get(&id).map(|f| f.kind)
     }
 
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    fn look() -> Look {
+        Look {
+            card_fill: gpui::black(),
+            card_border: gpui::white(),
+            card_radius: 10.0,
+            pill_fill: gpui::white(),
+            pill_border: gpui::black(),
+            pill_radius: 9999.0,
+            shadows: Vec::new(),
+        }
+    }
+
     #[test]
     fn a_new_floating_pane_zooms_in_and_settles() {
         let m = Motion::default();
         let t0 = Instant::now();
+        let card = bounds(100., 100., 600., 400.);
         m.begin(Some(snap(&[], &[(1, R)], 1)), false, t0);
         assert!(!m.animating());
         m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t0);
         assert_eq!(kind(&m, 2), Some(Kind::Open));
-        assert_eq!(m.content(2), Some(0.0));
+        let p = m.place(2, card).unwrap();
+        assert_eq!((p.at, p.content), (scaled(card, OPEN_FROM), 0.0));
         m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t0 + OPEN / 2);
-        assert!(m.content(2).is_some_and(|c| c > 0.5 && c < 1.0), "eased out");
+        assert!(m.place(2, card).is_some_and(|p| p.content > 0.5 && p.content < 1.0), "eased out");
         m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t0 + OPEN);
-        assert!(!m.animating(), "done within {OPEN:?}");
+        assert!(!m.animating() && m.place(2, card).is_none(), "done within {OPEN:?}");
     }
 
     #[test]
     fn minimizing_morphs_into_the_pill_and_showing_morphs_back() {
         let m = Motion::default();
         let t0 = Instant::now();
+        let card = bounds(100., 100., 600., 400.);
+        let pill = bounds(900., 700., 120., 24.);
         m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t0);
         m.begin(Some(snap(&[(2, true)], &[(1, R)], 1)), false, t0);
         assert!(m.leaving(2));
+        assert_eq!(m.place(2, card).map(|p| p.at), Some(card), "it starts as the card");
         assert_eq!(m.pill_opacity(2), Some(0.0), "the pill waits for the pane");
-        let pill = Bounds::new(point(px(900.), px(700.)), size(px(120.), px(24.)));
         m.0.borrow_mut().pills.insert(2, pill);
         m.begin(Some(snap(&[(2, true)], &[(1, R)], 1)), false, t0 + MORPH.mul_f32(0.85));
+        let p = m.place(2, card).unwrap();
         assert!(m.pill_opacity(2).is_some_and(|o| o > 0.0 && o < 1.0), "the pill fades in as the pane arrives");
-        assert!(m.content(2).is_some_and(|c| c == 0.0));
+        assert_eq!(p.content, 0.0);
+        assert_eq!(p.look, 1.0, "it looks like the pill before it gets there");
+        assert_eq!(corner(&look(), p.at, p.pill_round, p.look), 12.0, "the pill's corners, not a circle's");
         m.begin(Some(snap(&[(2, true)], &[(1, R)], 1)), false, t0 + MORPH);
         assert!(!m.animating() && !m.leaving(2));
 
@@ -487,36 +526,42 @@ mod tests {
         let t1 = t0 + MORPH * 2;
         m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t1);
         assert_eq!(kind(&m, 2), Some(Kind::Restore));
-        let f = &m.0.borrow().floats[&2];
-        assert!(matches!(f.from, Source::At(b) if b == pill) && f.look_from == 1.0);
+        let p = m.place(2, card).unwrap();
+        assert_eq!((p.at, p.look), (pill, 1.0));
+        m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t1 + MORPH.mul_f32(0.65));
+        let p = m.place(2, card).unwrap();
+        assert_eq!((p.look, p.content), (0.0, 1.0), "the card's look well before the card takes over");
+        assert_eq!(corner(&look(), p.at, p.pill_round, p.look), 10.0);
     }
 
     #[test]
     fn showing_a_pane_on_its_way_out_turns_it_around_where_it_is() {
         let m = Motion::default();
         let t0 = Instant::now();
+        let card = bounds(100., 100., 600., 400.);
         m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t0);
         m.begin(Some(snap(&[(2, true)], &[(1, R)], 1)), false, t0);
-        let mid = Bounds::new(point(px(400.), px(300.)), size(px(300.), px(200.)));
-        m.0.borrow_mut().floats.get_mut(&2).unwrap().shown = Some((mid, 0.5));
-        m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t0 + MORPH / 2);
-        let f = &m.0.borrow().floats[&2];
-        assert_eq!(f.kind, Kind::Restore);
-        assert!(matches!(f.from, Source::At(b) if b == mid) && f.look_from == 0.5, "no jump");
+        m.0.borrow_mut().pills.insert(2, bounds(900., 700., 120., 24.));
+        m.begin(Some(snap(&[(2, true)], &[(1, R)], 1)), false, t0 + MORPH / 4);
+        let mid = m.place(2, card).unwrap();
+        m.begin(Some(snap(&[(2, false)], &[(1, R)], 2)), false, t0 + MORPH / 4);
+        let p = m.place(2, card).unwrap();
+        assert_eq!(kind(&m, 2), Some(Kind::Restore));
+        assert_eq!((p.at, p.look), (mid.at, mid.look), "no jump");
     }
 
     #[test]
-    fn a_new_split_pane_slides_from_the_pane_it_split_off() {
+    fn a_new_split_pane_slides_in_toward_the_pane_it_split_off() {
         let m = Motion::default();
         let t0 = Instant::now();
         let left = Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 };
         let right = Rect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 };
         m.begin(Some(snap(&[], &[(1, R)], 1)), false, t0);
         m.begin(Some(snap(&[], &[(1, left), (2, right)], 2)), false, t0);
-        let (offset, cover) = m.slide(2).expect("slides");
-        assert_eq!(offset, point(px(-SLIDE_BY), px(0.)), "from the left, where pane 1 is");
-        assert_eq!(cover, SLIDE_COVER);
+        assert_eq!(m.slide(2), Some(SlideIn { dir: (-1.0, 0.0), left: 1.0 }), "pane 1 is to its left");
         assert!(m.slide(1).is_none(), "the pane it split off doesn't move");
+        m.begin(Some(snap(&[], &[(1, left), (2, right)], 2)), false, t0 + SLIDE / 2);
+        assert!(m.slide(2).is_some_and(|s| s.left > 0.0 && s.left < 0.5), "eased out");
         m.begin(Some(snap(&[], &[(1, left), (2, right)], 2)), false, t0 + SLIDE);
         assert!(!m.animating());
     }
@@ -540,5 +585,17 @@ mod tests {
 
         m.begin(Some(snap(&[(3, false)], &[(1, R), (2, half), (7, half)], 1)), true, t0);
         assert!(!m.animating());
+    }
+
+    #[test]
+    fn a_faded_background_keeps_its_opacity() {
+        for alpha in [0.3_f32, 0.6, 0.85] {
+            for content in [0.0_f32, 0.25, 0.5, 0.9] {
+                let under = under_fade(alpha, content);
+                let together = alpha * content + under * (1.0 - alpha * content);
+                assert!((together - alpha).abs() < 1e-5, "{alpha} at {content}: {together}");
+            }
+        }
+        assert_eq!(under_fade(1.0, 0.5), 1.0);
     }
 }
