@@ -8,7 +8,7 @@
 //! selected-but-quiet things (the sidebar's current page, chips).
 
 use goatty_config::{Color, ThemeColors};
-use gpui::{App, BoxShadow, Hsla, point, px, rgb};
+use gpui::{App, BoxShadow, Div, Hsla, Styled, div, point, px, rgb};
 
 use crate::settings::AppSettings;
 
@@ -37,16 +37,18 @@ pub mod text {
 pub mod radius {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    // Floating surfaces: one radius per `Elevation` level, growing with it
-    // (`Elevation::radius`). Pills (floating bars, chips) stay pills.
+    // Floating surfaces: one radius per `Elevation` level, growing with it.
+    // Only `Elevation::card` and `Elevation::footer` round to them, so a band
+    // along a card's edge can't miss its corners. Pills (floating bars,
+    // chips) stay pills.
     /// Dialogs.
-    pub const DIALOG: f32 = 20.0;
+    pub(super) const DIALOG: f32 = 20.0;
     /// Notifications.
-    pub const TOAST: f32 = 16.0;
+    pub(super) const TOAST: f32 = 16.0;
     /// The command palette, pickers, floating bars.
-    pub const POPOVER: f32 = 14.0;
+    pub(super) const POPOVER: f32 = 14.0;
     /// Tooltips, context menus, dropdowns, hint chips.
-    pub const MENU: f32 = 10.0;
+    pub(super) const MENU: f32 = 10.0;
     /// Cards / groups.
     pub const CARD: f32 = 14.0;
     /// Inputs, menus, list items.
@@ -242,8 +244,27 @@ impl Elevation {
         }
     }
 
-    /// The corner radius at this level, at the current roundness.
-    pub fn radius(self) -> f32 {
+    /// A floating card at this level: its surface, corners and shadow.
+    ///
+    /// gpui's `overflow_hidden` clips to a rectangle, not to the corners, so
+    /// a child that fills the card's bottom edge (a band of keys, a summary)
+    /// paints square corners past the rounded ones. Such a band is
+    /// [`footer`](Self::footer), which rounds itself; anything else keeps off
+    /// the corners with padding.
+    pub fn card(self, ui: Ui) -> Div {
+        div().bg(self.surface(ui)).rounded(px(self.radius())).shadow(self.shadow(ui))
+    }
+
+    /// The recessed band along the bottom of a [`card`](Self::card) at this
+    /// level, its bottom corners rounded to the card's. It must be the
+    /// card's last child in the flow.
+    pub fn footer(self, ui: Ui) -> Div {
+        div().flex_none().rounded_b(px(self.radius())).bg(ui.inset)
+    }
+
+    /// The corner radius at this level, at the current roundness. Private:
+    /// round through [`card`](Self::card) and [`footer`](Self::footer).
+    fn radius(self) -> f32 {
         radius::of(match self {
             Elevation::Menu => radius::MENU,
             Elevation::Popover => radius::POPOVER,
