@@ -192,6 +192,8 @@ impl Workspace {
             if title { this.title_bar_area(rest, window, cx) } else { rest }
         };
         let strip_bounds = self.tab_strip_bounds.clone();
+        // The highlight as it glides between tabs: like the active row or tile.
+        let glide = super::tab_motion::Look::Row { radius: px(radius::of(radius::CONTROL)) };
         let incoming = super::handoff::incoming_hover_for(self.window_id, cx);
         if sidebar.folded {
             let mut pending_drop = incoming.and_then(|h| {
@@ -224,6 +226,9 @@ impl Workspace {
             frame
                 .pb(px(PAD))
                 .when(!title, |d| d.pt(px(PAD)))
+                // Under the tiles, and not one of the list's items.
+                .child(self.tab_motion.highlight(glide, c.terminal))
+                .child(self.tab_scroll.keep_alive())
                 .child(
                     div()
                         .id("tab-list")
@@ -241,12 +246,13 @@ impl Workspace {
                         .items_center()
                         .gap(px(RAIL_GAP))
                         .overflow_y_scroll()
-                        .track_scroll(&self.tab_scroll)
-                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
+                        .track_scroll(self.tab_scroll.handle())
                         .children(tiles)
                         .children(self.rail_ghost_peers(cx))
                         .child(new_tab)
-                        .child(rest.w_full().flex_1().min_h(px(TILE))),
+                        .child(rest.w_full().flex_1().min_h(px(TILE)))
+                        // Last: the list's children before the tiles count as its items.
+                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()),
                 )
                 .child(
                     div().flex_none().flex().justify_center().pt(px(6.)).child(
@@ -334,6 +340,9 @@ impl Workspace {
                 .pb(px(PAD))
                 .when(!title, |d| d.pt(px(PAD)))
                 .children(chip)
+                // Under the rows, and not one of the list's items.
+                .child(self.tab_motion.highlight(glide, c.terminal))
+                .child(self.tab_scroll.keep_alive())
                 .child(
                     div()
                         .id("tab-list")
@@ -344,12 +353,13 @@ impl Workspace {
                         .flex_col()
                         .gap(px(ROW_GAP))
                         .overflow_y_scroll()
-                        .track_scroll(&self.tab_scroll)
-                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
+                        .track_scroll(self.tab_scroll.handle())
                         .children(rows)
                         .children(self.sidebar_ghost_peers(c, cx))
                         .child(new_tab)
-                        .child(rest.flex_1().min_h(px(24.))),
+                        .child(rest.flex_1().min_h(px(24.)))
+                        // Last: the list's children before the rows count as its items.
+                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()),
                 )
                 .child(footer)
                 .into_any_element()
@@ -503,8 +513,12 @@ impl Workspace {
         shell
             // Raised in the terminal's color.
             // (A shadow would show through it when see-through.)
+            // While its highlight glides here, that draws it (`tab_motion`).
             .when(t.active, |d| {
-                d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()).text_color(c.ui.text).font_weight(gpui::FontWeight::MEDIUM)
+                d.when(!t.gliding, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
+                    .text_color(c.ui.text)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
             })
             .when(!t.active, |d| d.text_color(c.ui.muted).hover(|s| s.bg(c.hover).text_color(c.ui.text)))
             .when(waiting, |d| d.bg(c.ui.warning.opacity(0.12)).text_color(c.ui.text))
@@ -738,7 +752,10 @@ impl Workspace {
             shell.bg(c.ui.text.opacity(0.04)).border_1().border_color(c.edge)
         } else {
             shell
-                .when(t.active, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
+                .when(t.active, |d| {
+                    d.when(!t.gliding, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
+                        .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
+                })
                 .when(!t.active, |d| d.hover(|s| s.bg(c.hover)))
                 .tooltip(tooltip(tip))
                 .when(!t.active && is_waiting(&t), |d| d.bg(c.ui.warning.opacity(0.14)))
