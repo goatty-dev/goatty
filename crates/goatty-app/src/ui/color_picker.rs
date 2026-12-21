@@ -1354,6 +1354,9 @@ impl Render for ColorPicker {
             .collect();
         let area = self.area(ui, cx);
 
+        // The swatches fill the rounded, bordered box, so they round their own
+        // outer corners to its inner radius (`overflow_hidden` clips to a rectangle).
+        let inner = px(radius::of(5.));
         let swatch = |id: &'static str, label: &'static str, c: Color| {
             div()
                 .id(id)
@@ -1378,6 +1381,7 @@ impl Render for ColorPicker {
             .overflow_hidden()
             .child(focus::tab(
                 swatch("picker-previous", "Previous", self.original)
+                    .rounded_l(inner)
                     .role(Role::Button)
                     .aria_label(format!("Go back to the previous color, {}", self.original))
                     .cursor_pointer()
@@ -1387,7 +1391,7 @@ impl Render for ColorPicker {
                 Ring::Inner,
                 Scroller::Page,
             ))
-            .child(swatch("picker-new", "New", cur));
+            .child(swatch("picker-new", "New", cur).rounded_r(inner));
         let nudge = |id: &'static str, label: &'static str, dir: f32| {
             let this = this.clone();
             button(id, label, ButtonKind::Normal, ui, move |_, cx| this.update(cx, |p, cx| p.nudge_lightness(dir, cx)))

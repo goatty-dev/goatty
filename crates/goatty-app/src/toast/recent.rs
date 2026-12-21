@@ -340,6 +340,9 @@ impl Render for RecentNotifications {
                 .gap_2()
                 .px_3()
                 .py_1()
+                // `overflow_hidden` clips to a rectangle, so the band rounds
+                // its own bottom corners to the card's.
+                .rounded_b(px(crate::ui::style::Elevation::Popover.radius()))
                 .bg(ui.inset)
                 .child(div().flex_1().min_w_0().text_xs().text_color(ui.muted).child(hint))
                 .when(!self.shown.is_empty(), |d| {

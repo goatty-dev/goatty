@@ -1121,7 +1121,11 @@ impl SettingsWindow {
         } else if st.sort == Sort::Group {
             let searching = !query.is_empty() || st.pressed.is_some();
             let groups = grouped_rows(&shown, &st.collapsed, searching);
+            let n_groups = groups.len();
             for (gi, (g, rows, folded)) in groups.iter().enumerate() {
+                // A folded last head closes the card: round its fill to the
+                // card's inner corners (`overflow_hidden` clips to a rectangle).
+                let closes = *folded && gi + 1 == n_groups;
                 if gi > 0 {
                     table = table.child(div().h(px(1.)).bg(ui.divider));
                 }
@@ -1138,6 +1142,7 @@ impl SettingsWindow {
                     .h(px(38.))
                     .px(px(14.))
                     .bg(ui.field.opacity(0.5))
+                    .when(closes, |d| d.rounded_b(px(radius::of(radius::CARD - 1.))))
                     .cursor_pointer()
                     .hover(|s| s.bg(ui.field))
                     .child((if *folded { Icon::ChevronRight } else { Icon::ChevronDown }).svg().size(px(14.)).text_color(ui.muted))
