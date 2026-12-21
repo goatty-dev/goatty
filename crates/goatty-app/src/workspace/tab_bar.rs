@@ -23,7 +23,11 @@
 //! swipes always scroll them. Tabs that don't fit fade out at the strip's
 //! edges, with arrows on both sides to page through them and a list of all
 //! tabs after them. The active tab is always scrolled into view, with its
-//! host group's chip when it's the group's first tab. A background tab shows what happened in it since it
+//! host group's chip when it's the group's first tab. The strip glides
+//! wherever it scrolls (`STRIP_GLIDE`; a trackpad moves it directly), and
+//! on a switch the active tab's highlight glides over from the tab before
+//! while the new tab's panes fade in (`tab_motion`, #659); with reduced
+//! motion all of it jumps. A background tab shows what happened in it since it
 //! was last shown (#122, `tabs.mark_bell` / `tabs.mark_activity`): a bell,
 //! or a dot for a finished command (red when it failed) or for new output.
 //!
@@ -57,7 +61,7 @@ use super::groups::{Group, StripItem};
 use super::icons::{IconColor, icon_for};
 use super::switcher::ChipPlace;
 use super::tab_detail::{self, Detail, Facts};
-use super::{DraggedTab, Tab, Workspace, marks};
+use super::{DraggedTab, Tab, Workspace, marks, tab_motion};
 use super::{backdrop, chrome};
 use crate::actions::{NewTab, OpenSettings};
 use crate::agent::{self, AgentStatus, Identity};
@@ -460,6 +464,9 @@ pub(super) struct TabView {
     /// line makes room for its flared corners).
     pub prev_active: bool,
     pub next_active: bool,
+    /// Active, and its highlight is still gliding here from the tab shown
+    /// before (`tab_motion`): it doesn't paint its own.
+    pub gliding: bool,
 }
 
 /// A progress line: how full, or moving when it can't tell.
@@ -505,6 +512,10 @@ fn record_tab(rects: TabRects, id: u64, axis: Axis, slide: f32) -> impl IntoElem
     .absolute()
     .inset_0()
 }
+
+/// How long the strip takes to glide wherever it scrolls to: the arrows,
+/// a wheel notch, the active tab coming into view (#659).
+pub(super) const STRIP_GLIDE: Duration = Duration::from_millis(180);
 
 /// A wheel line in px when the wheel scrolls the strip (a notch is three
 /// lines: about a narrow tab).
@@ -629,7 +640,20 @@ impl Workspace {
         let room = f32::from(window.viewport_size().width) - chrome::frame_width(window) - labels - chrome_room;
         let width = modern_tab_width(room, tabs);
         let height = if modern { MODERN_HEIGHT } else { COMPACT_HEIGHT };
-        let overflow = Overflow::of(&self.tab_scroll);
+        let overflow = Overflow::of(self.tab_scroll.handle());
+        // The highlight as it glides between tabs: like the active tab.
+        let glide = tab_motion::Look::Tab {
+            shape: if modern { active_modern() } else { active_compact() },
+            // See-through, the bar's fill draws the flares around it.
+            flares: !c.translucent,
+            line: strip
+                .iter()
+                .find_map(|i| match i {
+                    StripItem::Tab(t) if t.active => Some(outline(t, c)),
+                    _ => None,
+                })
+                .map_or((px(0.), c.terminal), |(w, line)| (px(w), line)),
+        };
         // A divider goes between two background tabs, never next to the
         // active one or a group's label.
         let mut after_tab = false;
@@ -754,6 +778,9 @@ impl Workspace {
                     .min_w_0()
                     .flex_shrink(1.)
                     .h_full()
+                    // Under the tabs, and not one of the strip's items.
+                    .child(self.tab_motion.highlight(glide, c.terminal))
+                    .child(self.tab_scroll.keep_alive())
                     .child(
                         // The tabs scroll sideways when they don't fit.
                         div()
@@ -763,7 +790,7 @@ impl Workspace {
                             .flex_shrink(1.)
                             .h_full()
                             .overflow_x_scroll()
-                            .track_scroll(&self.tab_scroll)
+                            .track_scroll(self.tab_scroll.handle())
                             // Room for the active tab's flared corners.
                             .when(modern, |d| d.items_end().gap(px(2.)).px(px(FLARE)))
                             .children(items)
@@ -772,7 +799,7 @@ impl Workspace {
                     // More tabs this way.
                     .when(overflow.back, |d| d.child(edge_fade(Scroll::Back, c)))
                     .when(overflow.forward, |d| d.child(edge_fade(Scroll::Forward, c)))
-                    .child(watch_overflow(self.tab_scroll.clone(), overflow)),
+                    .child(watch_overflow(self.tab_scroll.handle().clone(), overflow)),
             )
             .when(overflow.any(), |d| {
                 d.child(self.strip_arrow(Scroll::Forward, overflow.forward, modern, c, cx)).child(self.tab_list_button(modern, c, cx))
@@ -1007,6 +1034,7 @@ impl Workspace {
             divider: false,
             prev_active: false,
             next_active: false,
+            gliding: active && self.tab_motion.gliding(),
         }
     }
 
@@ -1016,7 +1044,7 @@ impl Workspace {
     pub(super) fn on_tabs_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let tabs = &cx.global::<AppSettings>().client.tabs;
         let switch = tabs.scroll_to_switch;
-        let strip = tabs.style != TabStyle::Vertical && Overflow::of(&self.tab_scroll).any();
+        let strip = tabs.style != TabStyle::Vertical && Overflow::of(self.tab_scroll.handle()).any();
         let (x, y) = match ev.delta {
             ScrollDelta::Lines(p) => (p.x * PIXELS_PER_LINE, p.y * PIXELS_PER_LINE),
             ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
@@ -1025,7 +1053,16 @@ impl Workspace {
         let sideways = x.abs() > y.abs();
         if strip && (ev.modifiers.shift || sideways || !switch) {
             cx.stop_propagation();
-            self.scroll_strip_by(if sideways { x } else { y }, cx);
+            let by = if sideways { x } else { y };
+            if ev.delta.precise() {
+                // Trackpads bring their own inertia: no lag on top.
+                let at = f32::from(self.tab_scroll.offset().x);
+                let max = f32::from(self.tab_scroll.max_offset().x);
+                self.tab_scroll.jump(gpui::Axis::Horizontal, px((at + by).clamp(-max, 0.0)));
+                cx.notify();
+            } else {
+                self.scroll_strip_by(by, window, cx);
+            }
             return;
         }
         if !switch {
@@ -1044,49 +1081,45 @@ impl Workspace {
         }
     }
 
-    /// Move the horizontal strip by `delta` px (negative: towards the end).
-    fn scroll_strip_by(&mut self, delta: f32, cx: &mut Context<'_, Self>) {
-        let mut offset = self.tab_scroll.offset();
-        let max = f32::from(self.tab_scroll.max_offset().x);
-        let x = (f32::from(offset.x) + delta).clamp(-max, 0.0);
-        if x != f32::from(offset.x) {
-            offset.x = px(x);
-            self.tab_scroll.set_offset(offset);
-            cx.notify();
-        }
+    /// Glide the horizontal strip by `delta` px (negative: towards the
+    /// end), on top of where it was gliding to.
+    fn scroll_strip_by(&mut self, delta: f32, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let view = cx.entity_id();
+        self.tab_scroll.glide_by(gpui::Axis::Horizontal, px(delta), view, window, cx);
     }
 
     /// Scroll tab `index` into view, clear of the fades at the strip's
     /// edges. The first tab of a host group brings the group's chip along,
     /// and the first and last tabs scroll the strip all the way to its end.
-    pub(super) fn scroll_tab_into_view(&self, index: usize, cx: &App) {
+    /// It glides there (`STRIP_GLIDE`).
+    pub(super) fn scroll_tab_into_view(&self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
         let at = self.strip_index(index, cx);
         // From the group's chip, when the tab leads its group.
         let from = at.checked_sub(1).filter(|_| self.first_in_group(index, cx)).unwrap_or(at);
         let vertical = cx.global::<AppSettings>().client.tabs.style == TabStyle::Vertical;
-        let scroll = &self.tab_scroll;
-        let mut offset = scroll.offset();
+        let (scroll, view) = (&self.tab_scroll, cx.entity_id());
+        let axis = if vertical { gpui::Axis::Vertical } else { gpui::Axis::Horizontal };
         if !vertical && (from == 0 || at + 1 == self.strip_len(cx)) {
             // Past the strip's padding too, so no fade shows at that end.
-            // Layout clamps the offset to the strip's end.
-            offset.x = px(if from == 0 { 0.0 } else { -1.0e6 });
-            scroll.set_offset(offset);
+            // The glide clamps it to the strip's end, once a tab that was
+            // just added is laid out.
+            scroll.glide_to(axis, px(if from == 0 { 0.0 } else { -1.0e6 }), view, window, cx);
             return;
         }
         // Where the tabs were last drawn: activating one doesn't move them.
-        let (Some(a), Some(b)) = (scroll.bounds_for_item(from), scroll.bounds_for_item(at)) else {
-            scroll.scroll_to_item(from);
+        let (Some(a), Some(b)) = (scroll.handle().bounds_for_item(from), scroll.handle().bounds_for_item(at)) else {
+            scroll.stop();
+            scroll.handle().scroll_to_item(from);
             return;
         };
-        let view = scroll.bounds();
-        if vertical {
-            offset.y =
-                px(reveal(f32::from(a.top()), f32::from(b.bottom()), f32::from(view.top()), f32::from(view.bottom()), f32::from(offset.y)));
+        let (bounds, offset) = (scroll.bounds(), scroll.offset());
+        let to = if vertical {
+            reveal(f32::from(a.top()), f32::from(b.bottom()), f32::from(bounds.top()), f32::from(bounds.bottom()), f32::from(offset.y))
         } else {
-            let (lo, hi) = (f32::from(view.left()) + FADE, f32::from(view.right()) - FADE);
-            offset.x = px(reveal(f32::from(a.left()), f32::from(b.right()), lo, hi, f32::from(offset.x)));
-        }
-        scroll.set_offset(offset);
+            let (lo, hi) = (f32::from(bounds.left()) + FADE, f32::from(bounds.right()) - FADE);
+            reveal(f32::from(a.left()), f32::from(b.right()), lo, hi, f32::from(offset.x))
+        };
+        scroll.glide_to(axis, px(to), view, window, cx);
     }
 
     /// One of the arrows beside an overflowing strip: pages through the
@@ -1104,10 +1137,10 @@ impl Workspace {
             .justify_center()
             .child(icon.svg().size(px(if modern { 14. } else { 12. })).text_color(c.ui.muted.opacity(if enabled { 1.0 } else { 0.3 })))
             .when(enabled, |d| {
-                d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| {
+                d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, window, cx| {
                     // Most of a strip's width, so a tab cut at the edge shows whole.
                     let page = f32::from(this.tab_scroll.bounds().size.width) * 0.8;
-                    this.scroll_strip_by(if dir == Scroll::Back { page } else { -page }, cx);
+                    this.scroll_strip_by(if dir == Scroll::Back { page } else { -page }, window, cx);
                 }))
             });
         if modern { arrow.w(px(20.)).h(px(28.)).mb(px(MODERN_LIFT)).rounded(px(radius::of(6.))) } else { arrow.h_full().px(px(4.)) }
@@ -1374,6 +1407,8 @@ impl Workspace {
             // reaches down and merges into the panes.
             // Its outline takes room: the padding gives it back, so the
             // content sits where a background tab's does (#312).
+            // While its highlight glides here, that draws all of it
+            // (`tab_motion`).
             let (w, line) = outline(&t, c);
             shell
                 .h(px(MODERN_TAB_HEIGHT))
@@ -1381,16 +1416,15 @@ impl Workspace {
                 .pr(px(6. - w))
                 .pb(px(2. + w))
                 .rounded_t(active_modern().radius)
-                .bg(c.terminal)
+                .when(!t.gliding, |d| d.bg(c.terminal))
                 .border_t(px(w))
                 .border_l(px(w))
                 .border_r(px(w))
-                .border_color(line)
+                .border_color(if t.gliding { gpui::transparent_black() } else { line })
                 .text_color(c.ui.text)
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .when(c.translucent, |d| d.child(backdrop::record(self.active_tab_slot.clone())))
-                .child(flare(true, w, line, c))
-                .child(flare(false, w, line, c))
+                .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
+                .when(!t.gliding, |d| d.child(flare(true, w, line, c)).child(flare(false, w, line, c)))
         } else {
             // Background tabs float above the bar's bottom edge, where their
             // group's line runs; the line makes room for the active tab's
@@ -1449,7 +1483,7 @@ impl Workspace {
                 // Inset from the window's top edge, so the outline's top shows.
                 // The padding gives back the room the inset and the outline
                 // take, so the content doesn't move when the tab activates (#312).
-                d.bg(c.terminal)
+                d.when(!t.gliding, |d| d.bg(c.terminal))
                     .mt(px(2.))
                     .px(px(10. - w))
                     .pb(px(2. + w))
@@ -1457,9 +1491,9 @@ impl Workspace {
                     .border_t(px(w))
                     .border_l(px(w))
                     .border_r(px(w))
-                    .border_color(line)
+                    .border_color(if t.gliding { gpui::transparent_black() } else { line })
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .when(c.translucent, |d| d.child(backdrop::record(self.active_tab_slot.clone())))
+                    .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
             })
             .when(!t.active, |d| d.px(px(10.)).hover(|s| s.bg(c.hover).text_color(c.ui.text)))
             .when(waiting, |d| d.bg(c.ui.warning.opacity(0.16)).text_color(c.ui.text))

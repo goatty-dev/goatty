@@ -12,6 +12,11 @@
 //! built-in listener without added lag, cancelling any in-flight wheel glide.
 //! Users with [`App::reduce_motion`] enabled likewise get immediate scrolling.
 //!
+//! [`SmoothScroll::timed`] glides for a fixed time instead, on either axis,
+//! for strips whose code moves them itself (the tab strip, #659): see
+//! [`SmoothScroll::glide_to`] and [`SmoothScroll::glide_by`]. Such a strip
+//! has no interceptor, so it puts [`SmoothScroll::keep_alive`] in instead.
+//!
 //! [`SmoothScroll::scrollbar`] draws the container's scrollbar: a thin thumb
 //! at its right edge, shown whenever there's more to scroll (so a list cut
 //! off by the window says it goes on), wider under the pointer. Dragging
@@ -19,11 +24,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, CursorStyle, DispatchPhase, Div, EntityId, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, Stateful,
+    Along, App, Axis, Bounds, CursorStyle, DispatchPhase, Div, EntityId, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, Stateful,
     StatefulInteractiveElement, Styled, Window, canvas, fill, point, px, size,
 };
 
@@ -58,9 +63,11 @@ impl Default for SmoothScroll {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct SmoothState {
     animator: Animator,
+    /// The axis the animation moves along.
+    axis: Axis,
     /// An `on_next_frame` tick is currently queued for this scroller.
     scheduled: bool,
     /// Painted on the latest drawn frame; cleared when a tick requests a redraw
@@ -68,10 +75,22 @@ struct SmoothState {
     painted: bool,
 }
 
+impl SmoothState {
+    fn new(glide: Option<Duration>) -> Self {
+        Self { animator: Animator { glide, ..Animator::default() }, axis: Axis::Vertical, scheduled: false, painted: false }
+    }
+}
+
 impl SmoothScroll {
     /// Create a new smooth scroll handle starting at `(0, 0)`.
     pub fn new() -> Self {
-        Self { handle: ScrollHandle::new(), state: Rc::new(RefCell::new(SmoothState::default())), grab: Rc::default() }
+        Self { handle: ScrollHandle::new(), state: Rc::new(RefCell::new(SmoothState::new(None))), grab: Rc::default() }
+    }
+
+    /// One that glides for `duration` (eased out) wherever it's sent, so it
+    /// always arrives in that time however far it goes.
+    pub fn timed(duration: Duration) -> Self {
+        Self { handle: ScrollHandle::new(), state: Rc::new(RefCell::new(SmoothState::new(Some(duration)))), grab: Rc::default() }
     }
 
     /// The underlying GPUI [`ScrollHandle`].
@@ -116,17 +135,67 @@ impl SmoothScroll {
     /// jump immediately when `reduce_motion` is enabled.
     pub fn scroll_to(&self, target_y: Pixels, window: &mut Window, cx: &mut App) {
         let max_y = f32::from(self.handle.max_offset().y).max(0.0);
-        let clamped = f32::from(target_y).clamp(-max_y, 0.0);
+        let clamped = px(f32::from(target_y).clamp(-max_y, 0.0));
+        let view = window.current_view();
+        self.glide_to(Axis::Vertical, clamped, view, window, cx);
+    }
+
+    /// Jump immediately to offset `to` along `axis` and cancel any
+    /// in-flight animation. Layout clamps it to the scroll range.
+    pub fn jump(&self, axis: Axis, to: Pixels) {
+        self.stop();
+        self.handle.set_offset(self.handle.offset().apply_along(axis, |_| to));
+    }
+
+    /// Smoothly scroll along `axis` to offset `target` (zero or less), or
+    /// jump there with `reduce_motion`. `view` is notified each frame. The
+    /// target may lie past the end of what was last laid out (a tab that
+    /// was just added): each frame clamps it to the scroll range then.
+    pub fn glide_to(&self, axis: Axis, target: Pixels, view: EntityId, window: &mut Window, cx: &mut App) {
         if cx.reduce_motion() {
-            self.jump_to(px(clamped));
-            window.refresh();
+            self.jump(axis, target);
+            cx.notify(view);
             return;
         }
-        let current_y = f32::from(self.handle.offset().y);
-        let now = Instant::now();
+        let max = f32::from(self.handle.max_offset().along(axis)).max(0.0);
+        let current = f32::from(self.handle.offset().along(axis));
+        self.start(axis, view, window, |a| a.set_target(current, f32::from(target), max, Instant::now()));
+    }
+
+    /// A wheel notch along `axis`: `delta` px more on top of where an
+    /// unfinished glide that way was headed, or from here when it turns
+    /// back. With `reduce_motion` it moves at once.
+    pub fn glide_by(&self, axis: Axis, delta: Pixels, view: EntityId, window: &mut Window, cx: &mut App) {
+        let max = f32::from(self.handle.max_offset().along(axis)).max(0.0);
+        let current = f32::from(self.handle.offset().along(axis));
+        if cx.reduce_motion() {
+            let to = (current + f32::from(delta)).clamp(-max, 0.0);
+            if to != current {
+                self.jump(axis, px(to));
+                cx.notify(view);
+            }
+            return;
+        }
+        self.start(axis, view, window, |a| a.impulse(current, f32::from(delta), max, Instant::now()));
+    }
+
+    /// For a container without [`Self::interceptor`]: says it's still drawn,
+    /// so a glide goes on (it stops once the container is gone).
+    pub fn keep_alive(&self) -> impl IntoElement + use<> {
+        let state = self.state.clone();
+        canvas(|_, _, _| (), move |_, _, _, _| state.borrow_mut().painted = true).absolute().size_0()
+    }
+
+    /// Point the animator somewhere (`set`, true when there's somewhere to
+    /// go) and tick until it's there.
+    fn start(&self, axis: Axis, view: EntityId, window: &mut Window, set: impl FnOnce(&mut Animator) -> bool) {
         let should_schedule = {
             let mut state = self.state.borrow_mut();
-            if state.animator.set_target(current_y, clamped, max_y, now) {
+            if state.axis != axis {
+                state.animator.stop();
+                state.axis = axis;
+            }
+            if set(&mut state.animator) {
                 state.painted = true;
                 let need = !state.scheduled;
                 if need {
@@ -138,7 +207,6 @@ impl SmoothScroll {
             }
         };
         if should_schedule {
-            let view = window.current_view();
             self.schedule_tick(view, window);
         }
     }
@@ -201,6 +269,10 @@ impl SmoothScroll {
         let should_schedule = {
             let mut state = self.state.borrow_mut();
             state.painted = true;
+            if state.axis != Axis::Vertical {
+                state.animator.stop();
+                state.axis = Axis::Vertical;
+            }
             if state.animator.impulse(current_y, delta_y, max_y, now) {
                 let need = !state.scheduled;
                 if need {
@@ -229,9 +301,10 @@ impl SmoothScroll {
     }
 
     fn tick(&self, view: EntityId, window: &mut Window, cx: &mut App) {
-        let max_y = f32::from(self.handle.max_offset().y);
+        let axis = self.state.borrow().axis;
+        let max_y = f32::from(self.handle.max_offset().along(axis));
         let current = self.handle.offset();
-        let current_y = f32::from(current.y);
+        let current_y = f32::from(current.along(axis));
         let now = Instant::now();
 
         let (next_y, keep_going) = {
@@ -264,7 +337,7 @@ impl SmoothScroll {
         };
 
         if let Some(y) = next_y {
-            self.handle.set_offset(point(current.x, px(y)));
+            self.handle.set_offset(current.apply_along(axis, |_| px(y)));
             cx.notify(view);
         }
 
@@ -430,9 +503,21 @@ impl SmoothScrollExt for Stateful<Div> {
 
 #[derive(Debug, Default)]
 struct Animator {
+    /// Where it's headed, as asked: each step clamps it to the scroll range.
     target_y: Option<f32>,
     last_written_y: Option<f32>,
     last_tick: Option<Instant>,
+    /// Timed (`SmoothScroll::timed`): every glide takes this long, eased
+    /// out from `from` (where it was when last sent somewhere) at `started`.
+    glide: Option<Duration>,
+    from: f32,
+    started: Option<Instant>,
+}
+
+/// Fast at first, gently arriving.
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -447,6 +532,16 @@ impl Animator {
         self.target_y = None;
         self.last_written_y = None;
         self.last_tick = None;
+        self.started = None;
+    }
+
+    /// A timed glide starts over from `current_y` (no jump when it's
+    /// interrupted: it carries on from where it shows).
+    fn restart(&mut self, current_y: f32, now: Instant) {
+        if self.glide.is_some() {
+            self.from = current_y;
+            self.started = Some(now);
+        }
     }
 
     fn active_target(&self, current_y: f32, max_y: f32) -> Option<f32> {
@@ -483,12 +578,15 @@ impl Animator {
         if active_target.is_none() {
             self.last_tick = Some(now);
         }
+        self.restart(current_y, now);
         true
     }
 
     fn set_target(&mut self, current_y: f32, target_y: f32, max_y: f32, now: Instant) -> bool {
         let max_y = max_y.max(0.0);
-        let next_target = target_y.clamp(-max_y, 0.0);
+        // A timed glide keeps a target past the end: the range it was given
+        // may be from before the content grew (see `step`).
+        let next_target = if self.glide.is_some() { target_y.min(0.0) } else { target_y.clamp(-max_y, 0.0) };
         if (next_target - current_y).abs() <= EPSILON {
             self.stop();
             return false;
@@ -499,6 +597,7 @@ impl Animator {
         if !was_active {
             self.last_tick = Some(now);
         }
+        self.restart(current_y, now);
         true
     }
 
@@ -514,6 +613,18 @@ impl Animator {
             self.stop();
             return Step::Inactive;
         };
+        if let (Some(glide), Some(started)) = (self.glide, self.started) {
+            // Clamped each step, never stored: the first step can come
+            // before the layout that makes room for the target.
+            let t = now.saturating_duration_since(started).as_secs_f32() / glide.as_secs_f32().max(f32::EPSILON);
+            if t >= 1.0 {
+                self.stop();
+                return Step::Finished(target);
+            }
+            let next_y = (self.from + (target - self.from) * ease_out_cubic(t)).clamp(-max_y, 0.0);
+            self.last_written_y = Some(next_y);
+            return Step::Continue(next_y);
+        }
         self.target_y = Some(target);
 
         let dt = self.last_tick.map(|prev| now.saturating_duration_since(prev).as_secs_f32()).unwrap_or(0.0).clamp(0.0, MAX_DT);
@@ -701,6 +812,68 @@ mod tests {
 
         // Simulate an external reset to 0 (e.g. switching settings pages).
         assert_eq!(anim.step(0.0, 1000.0, t1 + Duration::from_millis(16)), Step::Inactive);
+    }
+
+    fn timed() -> Animator {
+        Animator { glide: Some(Duration::from_millis(180)), ..Animator::default() }
+    }
+
+    #[test]
+    fn a_timed_glide_arrives_in_its_time_however_far() {
+        let t0 = Instant::now();
+        for far in [-40.0, -4000.0] {
+            let mut anim = timed();
+            assert!(anim.set_target(0.0, far, 10_000.0, t0));
+            let mut y = 0.0;
+            for ms in (16..180).step_by(16) {
+                let Step::Continue(next) = anim.step(y, 10_000.0, t0 + Duration::from_millis(ms)) else {
+                    panic!("finished early at {ms} ms");
+                };
+                assert!(next <= y && next > far, "eases monotonically towards {far}: {y} -> {next}");
+                y = next;
+            }
+            assert_eq!(anim.step(y, 10_000.0, t0 + Duration::from_millis(180)), Step::Finished(far));
+        }
+    }
+
+    #[test]
+    fn an_interrupted_timed_glide_carries_on_from_where_it_shows() {
+        let t0 = Instant::now();
+        let mut anim = timed();
+        assert!(anim.set_target(0.0, -600.0, 1000.0, t0));
+        let t1 = t0 + Duration::from_millis(48);
+        let Step::Continue(y) = anim.step(0.0, 1000.0, t1) else { panic!("expected Continue") };
+        // Sent back the other way: it starts from `y`, not from either end.
+        assert!(anim.set_target(y, -100.0, 1000.0, t1));
+        let Step::Continue(next) = anim.step(y, 1000.0, t1 + Duration::from_millis(8)) else { panic!("expected Continue") };
+        assert!(next > y && next - y < 60.0, "turns back smoothly: {y} -> {next}");
+        let (end, _) = advance_until_done(&mut anim, next, 1000.0, t1 + Duration::from_millis(8), Duration::from_millis(16));
+        assert_eq!(end, -100.0);
+    }
+
+    #[test]
+    fn a_timed_glide_past_the_end_reaches_room_made_after_it_started() {
+        // A tab just added: the first step comes before the layout that has it.
+        let t0 = Instant::now();
+        let mut anim = timed();
+        assert!(anim.set_target(-100.0, -1.0e6, 100.0, t0));
+        let Step::Continue(y) = anim.step(-100.0, 100.0, t0 + Duration::from_millis(16)) else { panic!("expected Continue") };
+        assert_eq!(y, -100.0, "nowhere to go yet");
+        let (end, _) = advance_until_done(&mut anim, y, 250.0, t0 + Duration::from_millis(16), Duration::from_millis(16));
+        assert_eq!(end, -250.0, "the end once there's room");
+    }
+
+    #[test]
+    fn timed_wheel_notches_add_up() {
+        let t0 = Instant::now();
+        let mut anim = timed();
+        assert!(anim.impulse(0.0, -90.0, 1000.0, t0));
+        let t1 = t0 + Duration::from_millis(16);
+        let Step::Continue(y) = anim.step(0.0, 1000.0, t1) else { panic!("expected Continue") };
+        assert!(anim.impulse(y, -90.0, 1000.0, t1));
+        let (end, frames) = advance_until_done(&mut anim, y, 1000.0, t1, Duration::from_millis(16));
+        assert_eq!(end, -180.0);
+        assert!(frames <= 12, "each notch takes the glide's time from when it came ({frames} frames)");
     }
 
     #[test]

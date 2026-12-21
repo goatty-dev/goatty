@@ -48,6 +48,15 @@ Resolving each cell's colors was most of it (32 ms before runs of the same style
 
 These are single runs, so expect about ±15% noise. The other terminals run the user's configs. goatty does less work than they do so far (no ligatures, no URL detection), so read this as "same league", not "faster".
 
+Tab-switch motion (#659, 2026-12-21): the gliding highlight, the panes' fade-in and the strip's eased scrolling cost nothing measurable. `scripts/bench.sh … --local` in headless gamescope (1400×900, sandboxed dirs), a 34 MB colored flood (every word bold and colored) cat three times. The "switching" runs used a throwaway patch, applied to both builds, that opens a second flooding tab and switches between the two every 250 ms. Four alternating runs each, colored throughput in MB/s:
+
+| Build | Plain | Switching tabs every 250 ms |
+|---|---|---|
+| main (068a725) | 88.6, 86.9, 88.9, 86.8 (mean 87.8) | 70.2, 76.2, 76.6, 77.3 (mean 75.1) |
+| with #659 | 90.4, 86.8, 89.0, 87.4 (mean 88.4) | 77.2, 75.0, 75.0, 75.5 (mean 75.7) |
+
+Each switch draws about ten extra frames of chrome; under a flood the window draws every frame anyway.
+
 ### Frame cost during the flood (`GOATTY_STATS=1`)
 
 (Measured on gpui 0.2.2/blade. After the switch to gpui git/wgpu, throughput was re-checked at 113 MB/s; on gpui-pre 0.3.14 (2026-11-26, `--local`, 52 MB colored flood) it was 122–132 MB/s. fps still needs a focused re-run.)
