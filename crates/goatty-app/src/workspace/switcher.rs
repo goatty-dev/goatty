@@ -149,12 +149,8 @@ impl Switcher {
         }
     }
 
-    pub(super) fn hit_drop_target(&self, pos: Point<Pixels>, allow_current: bool) -> Option<WorkspaceDropTarget> {
-        self.row_bounds
-            .borrow()
-            .iter()
-            .find(|(_, is_current, bounds)| (allow_current || !*is_current) && bounds.contains(&pos))
-            .map(|(target, _, _)| *target)
+    pub(super) fn hit_drop_target(&self, pos: Point<Pixels>) -> Option<WorkspaceDropTarget> {
+        self.row_bounds.borrow().iter().find(|(_, is_current, bounds)| !*is_current && bounds.contains(&pos)).map(|(target, _, _)| *target)
     }
 
     fn scroll_selected(&self) {
@@ -570,20 +566,13 @@ impl Workspace {
     /// Which workspace row (if any) sits under `pos` in an open switcher.
     pub(super) fn switcher_drag_target_at(&self, pos: Point<Pixels>, cx: &App) -> Option<WorkspaceDropTarget> {
         let open = self.switcher.as_ref()?;
-        let allow_current = super::handoff::incoming_hover_for(self.window_id, cx).is_some();
-        open.view.read(cx).hit_drop_target(pos, allow_current)
+        open.view.read(cx).hit_drop_target(pos)
     }
 
     /// Track a dragged tab hovering over the workspace chip or the open
     /// workspace switcher. Returns `true` while the pointer is over the chip or
     /// switcher (so tab strip reordering and pane overlays stay quiet).
-    pub(super) fn update_workspace_chip_drag(
-        &mut self,
-        pos: Point<Pixels>,
-        allow_current: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
+    pub(super) fn update_workspace_chip_drag(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         if !self.shows_workspaces(cx) {
             self.clear_drag_chip_and_switcher(window, cx);
             return false;
@@ -596,7 +585,7 @@ impl Workspace {
                 cx.notify();
             }
             if let Some(open) = &self.switcher {
-                let target = open.view.read(cx).hit_drop_target(pos, allow_current);
+                let target = open.view.read(cx).hit_drop_target(pos);
                 open.view.clone().update(cx, |s, cx| s.set_drag_hover(target, cx));
             }
             return true;

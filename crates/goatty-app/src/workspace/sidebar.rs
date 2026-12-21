@@ -43,7 +43,7 @@
 //!   (`chrome::title_bar_area`), and the window buttons float in only when
 //!   wanted (`Workspace::render_floating_caption`).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use goatty_term::StatusState;
 use gpui::{
@@ -191,30 +191,13 @@ impl Workspace {
             let rest = this.tabs_rest(id, true, cx);
             if title { this.title_bar_area(rest, window, cx) } else { rest }
         };
-        let strip_bounds = self.tab_strip_bounds.clone();
-        let incoming = super::handoff::incoming_hover_for(self.window_id, cx);
         if sidebar.folded {
-            let mut pending_drop = incoming.and_then(|h| {
-                let slot = h.slot?;
-                let progress = h.slot_entered.map_or(1.0, |t| super::gestures::drop_slot_progress(t, Instant::now()));
-                Some((slot, self.render_drop_placeholder(super::TabDragLook::Rail { size: TILE }, progress, c)))
-            });
-            let mut tiles: Vec<AnyElement> = Vec::with_capacity(strip.len() + usize::from(pending_drop.is_some()));
+            let mut tiles: Vec<AnyElement> = Vec::with_capacity(strip.len());
             for (n, item) in strip.into_iter().enumerate() {
                 match item {
                     StripItem::Group(g) => tiles.push(self.rail_group(g, n == 0, c, cx)),
-                    StripItem::Tab(t) => {
-                        if pending_drop.as_ref().is_some_and(|(slot, _)| *slot == t.index)
-                            && let Some((_, placeholder)) = pending_drop.take()
-                        {
-                            tiles.push(placeholder);
-                        }
-                        tiles.push(self.rail_tile(t, c, cx));
-                    }
+                    StripItem::Tab(t) => tiles.push(self.rail_tile(t, c, cx)),
                 }
-            }
-            if let Some((_, placeholder)) = pending_drop {
-                tiles.push(placeholder);
             }
             let new_tab = sidebar_button("tab-rail-new", Icon::Plus, "New tab (right-click for more)", c)
                 .size(px(TILE))
@@ -227,7 +210,6 @@ impl Workspace {
                 .child(
                     div()
                         .id("tab-list")
-                        .relative()
                         // The padding is inside the scrolling list, so the
                         // host groups' tinted boxes around the tiles aren't
                         // clipped. The card's corner ring reaches MARGIN px
@@ -242,7 +224,6 @@ impl Workspace {
                         .gap(px(RAIL_GAP))
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
-                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
                         .children(tiles)
                         .children(self.rail_ghost_peers(cx))
                         .child(new_tab)
@@ -258,31 +239,12 @@ impl Workspace {
                 .into_any_element()
         } else {
             let row_width = (width - 2.0 * PAD).max(120.0);
-            let mut pending_drop = incoming.and_then(|h| {
-                let slot = h.slot?;
-                let progress = h.slot_entered.map_or(1.0, |t| super::gestures::drop_slot_progress(t, Instant::now()));
-                let h_px = match h.dragged.look {
-                    super::TabDragLook::Sidebar { height, .. } => height,
-                    _ => 44.0,
-                };
-                Some((slot, self.render_drop_placeholder(super::TabDragLook::Sidebar { width: row_width, height: h_px }, progress, c)))
-            });
-            let mut rows: Vec<AnyElement> = Vec::with_capacity(strip.len() + usize::from(pending_drop.is_some()));
+            let mut rows: Vec<AnyElement> = Vec::with_capacity(strip.len());
             for (n, item) in strip.into_iter().enumerate() {
                 match item {
                     StripItem::Group(g) => rows.push(self.sidebar_group(g, n == 0, c, cx)),
-                    StripItem::Tab(t) => {
-                        if pending_drop.as_ref().is_some_and(|(slot, _)| *slot == t.index)
-                            && let Some((_, placeholder)) = pending_drop.take()
-                        {
-                            rows.push(placeholder);
-                        }
-                        rows.push(self.sidebar_row(t, row_width, c, cx));
-                    }
+                    StripItem::Tab(t) => rows.push(self.sidebar_row(t, row_width, c, cx)),
                 }
-            }
-            if let Some((_, placeholder)) = pending_drop {
-                rows.push(placeholder);
             }
             let new_tab = div()
                 .id("tab-sidebar-new")
@@ -337,7 +299,6 @@ impl Workspace {
                 .child(
                     div()
                         .id("tab-list")
-                        .relative()
                         .flex_1()
                         .min_h_0()
                         .flex()
@@ -345,7 +306,6 @@ impl Workspace {
                         .gap(px(ROW_GAP))
                         .overflow_y_scroll()
                         .track_scroll(&self.tab_scroll)
-                        .child(gpui::canvas(move |bounds, _, _| strip_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
                         .children(rows)
                         .children(self.sidebar_ghost_peers(c, cx))
                         .child(new_tab)
