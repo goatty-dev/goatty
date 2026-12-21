@@ -475,6 +475,11 @@ impl Launcher {
         let resolved = crate::snippets::find_in_with_cwd(&path, &raw_program, cwd)
             .with_context(|| format!("{raw_program:?} isn't installed on this host (not found on PATH)"))?;
         let env = if has_dirs { env_map.into_iter().collect() } else { Vec::new() };
+        if cfg!(windows) && crate::snippets::is_ps1(&resolved) {
+            // A plugin's script (`gw.ps1`, #655), in a pane of its own.
+            let (program, args) = powershell_script(host.value.shell.program.as_deref(), &resolved, &argv, true)?;
+            return Ok(Launch { program, args, env, managed: false });
+        }
         Ok(Launch { program: resolved.to_string_lossy().into_owned(), args: argv, env, managed: false })
     }
 
@@ -515,13 +520,15 @@ impl Launcher {
             }
         }
 
-        let exts: Vec<String> = std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
-            .split(';')
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect();
+        // As `_goatty_which` looks: a `.ps1` (plugins' scripts) first, as
+        // PowerShell runs one by name (#655), then `PATHEXT`.
+        let mut exts: Vec<String> = vec![".ps1".into()];
+        for e in std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()).split(';').map(str::trim) {
+            let e = e.to_ascii_lowercase();
+            if !e.is_empty() && !exts.contains(&e) {
+                exts.push(e);
+            }
+        }
         let search_dirs: Vec<PathBuf> = effective_path
             .split(';')
             .map(|d| d.trim().trim_matches('"'))
@@ -696,6 +703,30 @@ pub fn resolve_program(program: Option<&str>) -> String {
     }
 }
 
+/// The program and arguments that run the PowerShell script `script` with
+/// `args` outside a shell, as goatty's PowerShell sessions would run it by
+/// name: a plugin's `.ps1` from `bin/` as a list source or a palette
+/// command in a pane of its own (#655). It's `shell.program` when that is a
+/// PowerShell, else the one [`find_powershell`] finds, with the execution
+/// policy goatty's sessions get. `interactive`: in a terminal, so it may
+/// ask for input.
+pub fn powershell_script(shell_program: Option<&str>, script: &Path, args: &[String], interactive: bool) -> Result<(String, Vec<String>)> {
+    let configured = shell_program
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && is_powershell(p))
+        .and_then(|p| if p.contains(['/', '\\']) { Path::new(p).is_file().then(|| p.to_owned()) } else { which(p) });
+    let program = configured
+        .or_else(find_powershell)
+        .with_context(|| format!("{} is a PowerShell script, and PowerShell isn't installed here", script.display()))?;
+    let mut out: Vec<String> = vec!["-NoLogo".into(), "-NoProfile".into()];
+    if !interactive {
+        out.push("-NonInteractive".into());
+    }
+    out.extend(["-ExecutionPolicy".into(), "RemoteSigned".into(), "-File".into(), script.to_string_lossy().into_owned()]);
+    out.extend(args.iter().cloned());
+    Ok((program, out))
+}
+
 /// `shell.program` names a shell that isn't on this host: new sessions
 /// would fail to start. `None` (the default shell) is always fine.
 pub fn program_issue(program: Option<&str>) -> Option<goatty_config::Issue> {
@@ -815,6 +846,25 @@ pub fn which(bin: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ps1_scripts_run_with_the_configured_powershell() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pwsh = tmp.path().join("pwsh.exe");
+        std::fs::write(&pwsh, "").unwrap();
+        let pwsh = pwsh.to_string_lossy().into_owned();
+        let script = tmp.path().join("gw.ps1");
+        let args = vec!["build".to_string(), "-p".to_string()];
+        let (program, argv) = super::powershell_script(Some(&pwsh), &script, &args, false).unwrap();
+        assert_eq!(program, pwsh);
+        let s = script.to_string_lossy().into_owned();
+        assert_eq!(
+            argv,
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", s.as_str(), "build", "-p"]
+        );
+        let (_, argv) = super::powershell_script(Some(&pwsh), &script, &args, true).unwrap();
+        assert!(!argv.iter().any(|a| a == "-NonInteractive"), "a pane may ask: {argv:?}");
+    }
+
     #[test]
     fn zsh_install_command_follows_os_release() {
         let f = super::zsh_install_command_for;

@@ -543,8 +543,9 @@ pub struct Script {
     /// The command name (`upload-nextcloud`): letters, digits, `_`, `-`, `+`.
     pub name: String,
     /// The file in the plugin directory (`scripts/upload-nextcloud.sh`).
-    /// On Unix it runs by its `#!` line; on Windows it must be a `.ps1`,
-    /// `.cmd` or `.bat` file (`PATHEXT` decides how it runs), so a script
+    /// On Unix it runs by its `#!` line; on Windows it must be a `.ps1`
+    /// (PowerShell runs it by name, and goatty runs it with PowerShell where
+    /// it starts the script itself), `.cmd` or `.bat` file, so a script
     /// that should work on both comes twice, limited with `os`.
     pub file: String,
     /// Shown in the install plan and on the plugin's page.
@@ -558,8 +559,8 @@ pub struct Script {
     pub shells: Vec<String>,
 }
 
-/// Extensions a script can have on Windows: what `PATHEXT` runs and isn't
-/// a compiled program.
+/// Extensions a script can have on Windows: what PowerShell runs by name
+/// that isn't a compiled program.
 pub const WINDOWS_SCRIPT_EXTS: &[&str] = &["ps1", "cmd", "bat"];
 
 impl Script {

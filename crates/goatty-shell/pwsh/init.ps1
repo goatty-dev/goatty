@@ -84,10 +84,13 @@ function global:_goatty_which([string]$name) {
         }
         $global:_goatty_which_dirs = $dirs.ToArray()
         $rawExt = if ([string]::IsNullOrEmpty($env:PATHEXT)) { '.COM;.EXE;.BAT;.CMD' } else { $env:PATHEXT }
+        # PowerShell runs a .ps1 on PATH by name (plugins' scripts), before
+        # a PATHEXT program of the same name in that folder.
         $exts = [System.Collections.Generic.List[string]]::new()
+        $exts.Add('.ps1')
         foreach ($e in $rawExt.Split(';')) {
             $t = $e.Trim()
-            if ($t.Length -gt 0) { $exts.Add($t) }
+            if ($t.Length -gt 0 -and $t -ne '.ps1') { $exts.Add($t) }
         }
         $global:_goatty_which_exts = $exts.ToArray()
     }
