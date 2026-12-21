@@ -411,8 +411,11 @@ fn run_source(dirs: &Dirs, settings: &HostSettings, src: &snippets::Source, cmd:
         Err(e) => return Ok(fail(format!("{e:#}"))),
     };
     if out.exit_code == Some(snippets::PENDING_EXIT_CODE) {
+        // Not ready yet, but it may already list what it has (a stale cache
+        // while it refreshes, #657): the picker shows those and asks again.
         let note = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
-        return Ok(Suggestions { items: Vec::new(), note, truncated: false, pending: true });
+        let (items, truncated) = snippets::parse_output(&out.stdout, src);
+        return Ok(Suggestions { items, note, truncated: truncated || out.capped, pending: true });
     }
     if out.exit_code != Some(0) {
         let first = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed").to_string();
@@ -439,8 +442,9 @@ struct Output {
     capped: bool,
 }
 
-/// How long to wait for a pending source's stderr pipe to hit EOF in case a
-/// surviving background child inherited the pipe (#652).
+/// How long to wait for a pending source's stdout and stderr pipes to hit
+/// EOF in case a surviving background child inherited them (#652). Its
+/// stdout may carry items (#657).
 const PENDING_PIPE_DRAIN: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
@@ -930,7 +934,7 @@ mod win_proc {
             // don't hang if a surviving child inherited a pipe.
             job.detach();
             let err = err_reader.finish_within(PENDING_PIPE_DRAIN);
-            let out = out_reader.finish_within(Duration::from_millis(10));
+            let out = out_reader.finish_within(PENDING_PIPE_DRAIN);
             (out, err)
         } else {
             // Terminate any lingering descendants that inherited stdout/stderr pipes
@@ -1062,7 +1066,7 @@ fn run(cmd: &Command, dir: &Path, path: &str, timeout: Duration, shell_program: 
             // background: skip the process-group kill, and don't hang if a
             // surviving child inherited a pipe.
             let err = err_reader.finish_within(PENDING_PIPE_DRAIN);
-            let out = out_reader.finish_within(Duration::from_millis(10));
+            let out = out_reader.finish_within(PENDING_PIPE_DRAIN);
             (out, err)
         } else {
             // Whatever it left running in its group (a pager, a subshell) goes too.
@@ -1190,7 +1194,8 @@ mod tests {
             "slow": {"title": "Slow", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "sleep 5; echo late", "timeout": 0.3}}]},
             "fails": {"title": "Fails", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "echo nope >&2; exit 3"}}]},
             "polite": {"title": "Polite", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "exit 1", "on_fail": "Not in a git repository"}}]},
-            "pending": {"title": "Pending", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "echo ignored; echo 'Gradle is still listing the tasks (25 s so far)' >&2; exit 75", "on_fail": "Not a Gradle project"}}]},
+            "pending": {"title": "Pending", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "printf 'build\\tAssembles\\nclean\\n'; echo 'Updating the task list' >&2; exit 75", "split": "\t", "on_fail": "Not a Gradle project"}}]},
+            "pending-none": {"title": "Pending none", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "echo 'Gradle is still listing the tasks (25 s so far)' >&2; exit 75", "on_fail": "Not a Gradle project"}}]},
             "pending-quiet": {"title": "Pending quiet", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {"sh": "exit 75", "on_fail": "Not a Gradle project"}}]}
         }));
         let s = |id: &str, input: &str, values: &[(&str, &str)]| {
@@ -1212,10 +1217,18 @@ mod tests {
         assert!(!r.pending && r.note.as_deref() == Some("nope"));
         let r = s("polite", "x", &[]);
         assert!(!r.pending && r.note.as_deref() == Some("Not in a git repository"));
-        // Exit 75 (EX_TEMPFAIL) reports pending with stderr's first line, never `on_fail`.
+        // Exit 75 (EX_TEMPFAIL) reports pending with stderr's first line, never
+        // `on_fail`, and the items it printed so far (a stale list, #657).
         let r = s("pending", "x", &[]);
         assert!(r.pending);
-        assert!(r.items.is_empty());
+        assert_eq!(
+            r.items.iter().map(|i| (i.value.as_str(), i.detail.as_deref())).collect::<Vec<_>>(),
+            [("build", Some("Assembles")), ("clean", None)]
+        );
+        assert_eq!(r.note.as_deref(), Some("Updating the task list"));
+        let r = s("pending-none", "x", &[]);
+        assert!(r.pending);
+        assert!(r.items.is_empty(), "no items is no \"Nothing to suggest\"");
         assert_eq!(r.note.as_deref(), Some("Gradle is still listing the tasks (25 s so far)"));
         let r = s("pending-quiet", "x", &[]);
         assert!(r.pending);
@@ -1239,7 +1252,7 @@ mod tests {
         // inherited stdio pipes open to verify `run` neither kills it nor hangs.
         let h = settings(json!({
             "pending-bg": {"title": "Pending BG", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {
-                "sh": "(sleep 0.35; echo ok > survived.txt) & echo 'Still working' >&2; exit 75"
+                "sh": "(sleep 0.35; echo ok > survived.txt) & echo stale; echo 'Still working' >&2; exit 75"
             }}]},
             "normal-bg": {"title": "Normal BG", "line": "echo {x}", "input": [{"id": "x", "label": "X", "source": {
                 "sh": "(sleep 0.25; echo nope > killed.txt) & echo ready"
@@ -1253,6 +1266,8 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2), "pending run hung on inherited pipe: {:?}", start.elapsed());
         assert!(r.pending);
         assert_eq!(r.note.as_deref(), Some("Still working"));
+        // The background subshell still holds stdout: what was printed comes anyway.
+        assert_eq!(r.items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["stale"]);
 
         let survived = work.join("survived.txt");
         let wait_until = Instant::now() + Duration::from_secs(3);
@@ -1319,5 +1334,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(marker.exists(), "background work of pending source should survive job close");
+    }
+
+    /// #657: a `.ps1` source that answers with its stale list and exit 75
+    /// (the gradle plugin's `gw-tasks.ps1`): the items come with the pending
+    /// answer, and what it started with `Start-Process` survives.
+    #[cfg(windows)]
+    #[test]
+    fn windows_pending_ps1_source_lists_items_and_keeps_its_refresh() {
+        if crate::launch::find_powershell().is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::under(tmp.path());
+        let bin = dirs.bin_dir();
+        std::fs::create_dir_all(&bin).unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(
+            bin.join("goatty-test-stale.ps1"),
+            "if (Test-Path fresh.txt) { Write-Output \"build`tFresh\"; exit 0 }\r\n\
+             Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden \
+               -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Milliseconds 500; Set-Content fresh.txt ok'\r\n\
+             Write-Output \"build`tStale\"\r\nWrite-Output 'clean'\r\n\
+             [Console]::Error.WriteLine('Updating the task list')\r\nexit 75\r\n",
+        )
+        .unwrap();
+        let h = settings(json!({
+            "tasks": {"title": "Tasks", "line": "gw {t}", "input": [{"id": "t", "label": "Task", "source": {
+                "run": ["goatty-test-stale"], "split": "\t", "timeout": 10
+            }}]}
+        }));
+        let empty = snippets::Answers::new();
+        let cwd = work.to_str().unwrap();
+        let r = suggest(&dirs, &h, MINE, "tasks", "t", &empty, Some(cwd)).unwrap();
+        assert!(r.pending, "{r:?}");
+        assert_eq!(r.note.as_deref(), Some("Updating the task list"));
+        assert_eq!(
+            r.items.iter().map(|i| (i.value.as_str(), i.detail.as_deref())).collect::<Vec<_>>(),
+            [("build", Some("Stale")), ("clean", None)]
+        );
+        // Asked again like the picker does, until the refresh is done.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let r = loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let r = suggest(&dirs, &h, MINE, "tasks", "t", &empty, Some(cwd)).unwrap();
+            if !r.pending || Instant::now() > deadline {
+                break r;
+            }
+        };
+        assert!(!r.pending, "the refresh should survive the pending answer: {r:?}");
+        assert_eq!(r.items.iter().map(|i| (i.value.as_str(), i.detail.as_deref())).collect::<Vec<_>>(), [("build", Some("Fresh"))]);
     }
 }

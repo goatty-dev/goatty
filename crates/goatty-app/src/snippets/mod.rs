@@ -276,6 +276,19 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert_eq!(loaded.note.as_deref(), Some("Gradle is still listing the tasks (25 s so far)"));
 
+        // A pending answer may carry the items it has (a stale list, #657).
+        let stale = suggestions(Ok(Reply::Suggestions(Suggestions {
+            items: vec![Item { value: "build".into(), label: None, detail: Some("Assembles the project".into()) }],
+            note: Some("Updating the task list".into()),
+            truncated: false,
+            pending: true,
+        })));
+        assert!(stale.pending);
+        assert_eq!(stale.items.len(), 1);
+        assert_eq!(stale.items[0].value, "build");
+        assert_eq!(stale.items[0].detail.as_deref(), Some("Assembles the project"));
+        assert_eq!(stale.note.as_deref(), Some("Updating the task list"));
+
         let ready = suggestions(Ok(Reply::Suggestions(Suggestions {
             items: vec![Item { value: "build".into(), label: None, detail: Some("Assembles the project".into()) }],
             note: None,
