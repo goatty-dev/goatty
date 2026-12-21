@@ -1023,15 +1023,19 @@ impl CommandPalette {
                         if a.step != step {
                             return false;
                         }
-                        if loaded.pending {
-                            this.status = Some((pending_status(loaded.note.as_deref()), true));
-                            cx.notify();
-                            return true;
+                        let pending = loaded.pending;
+                        let reply = on_loaded(loaded);
+                        this.status = reply.status.map(|s| (s, true));
+                        if !pending {
+                            a.loaded.insert(step, (key.clone(), reply.show.clone().unwrap_or_default()));
                         }
-                        a.loaded.insert(step, (key.clone(), loaded.clone()));
-                        this.status = None;
-                        this.show_loaded(step, loaded, cx);
-                        false
+                        if let Some(show) = reply.show {
+                            // A later answer replaces a pending one's items
+                            // (#657): keep what the user picked among them.
+                            this.show_loaded(step, show, cx);
+                        }
+                        cx.notify();
+                        pending
                     })
                     .unwrap_or(false);
                 if !keep_polling {
@@ -1044,11 +1048,18 @@ impl CommandPalette {
     }
 
     fn show_loaded(&mut self, step: usize, loaded: input::Loaded, cx: &mut Context<'_, Self>) {
+        // The user's pick among items shown so far (a pending answer's,
+        // #657) stays selected when the new list has it too; the text keeps
+        // filtering.
+        let kept = self.asking.as_ref().filter(|a| a.moved && !a.fields[step].suggestions.is_empty()).and(self.selected_value());
         let Some(a) = &mut self.asking else { return };
         a.fields[step].suggestions = loaded.items;
         a.note = loaded.note.map(Into::into);
         let q = self.query.clone();
         self.ask_changed(&q, cx);
+        if let Some(ix) = kept.and_then(|v| self.hits.iter().position(|h| self.commands[h.index].id == v)) {
+            self.select(ix, cx);
+        }
     }
 
     /// The field's text changed: check it, update the suggestions.
@@ -1814,6 +1825,29 @@ impl Render for CommandPalette {
 /// How long to wait before asking a pending input source again (#649).
 const PENDING_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// What a loader's answer does to its field.
+#[derive(Debug, PartialEq, Eq)]
+struct OnLoaded {
+    /// The field's new suggestions and note (`None`: keep what it shows).
+    show: Option<input::Loaded>,
+    /// The spinner's line while the source is pending: it's asked again.
+    status: Option<SharedString>,
+}
+
+/// A pending answer (#649) keeps the spinner up with its note and shows the
+/// items it has, if any (a stale list while the source refreshes it, #657);
+/// without items the field keeps what it shows. Any other answer is shown
+/// as it is.
+fn on_loaded(loaded: input::Loaded) -> OnLoaded {
+    if !loaded.pending {
+        return OnLoaded { show: Some(loaded), status: None };
+    }
+    let status = Some(pending_status(loaded.note.as_deref()));
+    // The note is on the spinner's line, not under the field too.
+    let show = (!loaded.items.is_empty()).then_some(input::Loaded { items: loaded.items, note: None, pending: true });
+    OnLoaded { show, status }
+}
+
 /// Status line shown beside the spinner while a source answers pending (#649).
 fn pending_status(note: Option<&str>) -> SharedString {
     note.map(str::trim)
@@ -2245,5 +2279,27 @@ mod tests {
             pending_status(Some("  Gradle is still listing the tasks (25 s so far)  ")),
             SharedString::from("Gradle is still listing the tasks (25 s so far)"),
         );
+    }
+
+    #[test]
+    fn a_pending_answer_shows_its_items_and_keeps_asking() {
+        let item = |v: &str| input::Suggestion { value: v.into(), label: v.into(), detail: None };
+        let loaded =
+            |items: Vec<input::Suggestion>, note: Option<&str>, pending| input::Loaded { items, note: note.map(Into::into), pending };
+        // Without items (an older host drops them, #657): only the spinner.
+        let r = on_loaded(loaded(Vec::new(), Some("Gradle is still listing the tasks"), true));
+        assert_eq!(r, OnLoaded { show: None, status: Some("Gradle is still listing the tasks".into()) });
+        // With items: shown, with the note on the spinner's line only.
+        let r = on_loaded(loaded(vec![item("build"), item("clean")], Some("Updating the task list"), true));
+        assert_eq!(r.status, Some("Updating the task list".into()));
+        assert_eq!(r.show, Some(loaded(vec![item("build"), item("clean")], None, true)));
+        let r = on_loaded(loaded(vec![item("build")], None, true));
+        assert_eq!(r.status, Some("Looking for suggestions…".into()));
+        // The final answer replaces them and stops asking.
+        let done = loaded(vec![item("build"), item("run")], Some("Showing the first ones"), false);
+        let r = on_loaded(done.clone());
+        assert_eq!(r, OnLoaded { show: Some(done), status: None });
+        let none = loaded(Vec::new(), Some("Nothing to suggest"), false);
+        assert_eq!(on_loaded(none.clone()).show, Some(none), "an empty final answer clears the stale items");
     }
 }

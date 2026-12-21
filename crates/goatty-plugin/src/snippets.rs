@@ -58,7 +58,8 @@ pub const DEFAULT_TIMEOUT: f64 = 2.0;
 pub const MAX_TIMEOUT: f64 = 10.0;
 /// Exit status a source uses to say its suggestions aren't ready yet
 /// (`EX_TEMPFAIL`, 75): the picker keeps the field open with a spinner and
-/// stderr's first line, and runs the source again shortly (#649).
+/// stderr's first line, and runs the source again shortly (#649). What it
+/// printed is shown meanwhile (a stale list while it refreshes, #657).
 pub const PENDING_EXIT_CODE: i32 = 75;
 
 /// A command line with blanks.

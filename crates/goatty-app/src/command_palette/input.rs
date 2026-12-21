@@ -55,7 +55,7 @@ pub struct Loaded {
     /// or why it's still pending).
     pub note: Option<String>,
     /// The source isn't ready yet: keep the spinner up with `note` and ask
-    /// again shortly (#649).
+    /// again shortly (#649), showing `items` meanwhile if it has some (#657).
     pub pending: bool,
 }
 

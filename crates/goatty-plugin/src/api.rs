@@ -292,7 +292,10 @@ pub struct Suggestions {
     pub truncated: bool,
     /// The source exited with [`crate::snippets::PENDING_EXIT_CODE`] (75,
     /// `EX_TEMPFAIL`): it isn't ready yet, so the picker shows `note` with a
-    /// spinner and asks again shortly (#649).
+    /// spinner and asks again shortly (#649). `items` are what it has so far
+    /// (a stale list while it refreshes, #657), shown and pickable
+    /// meanwhile; hosts before #657 send none, and clients before it ignore
+    /// them and show only the spinner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
 }
@@ -826,5 +829,15 @@ open_in = "split-right"
         let pending_json = serde_json::to_string(&pending).unwrap();
         assert!(pending_json.contains(r#""pending":true"#), "{pending_json}");
         assert_eq!(serde_json::from_str::<Suggestions>(&pending_json).unwrap(), pending);
+        // A pending answer with items (#657) uses the fields that were there.
+        let stale = Suggestions {
+            items: vec![crate::snippets::Item { value: "build".into(), label: None, detail: Some("Assembles".into()) }],
+            note: Some("Updating the task list".into()),
+            truncated: false,
+            pending: true,
+        };
+        let stale_json = serde_json::to_string(&stale).unwrap();
+        assert!(stale_json.contains(r#""pending":true"#) && stale_json.contains(r#""value":"build""#), "{stale_json}");
+        assert_eq!(serde_json::from_str::<Suggestions>(&stale_json).unwrap(), stale);
     }
 }
