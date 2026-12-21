@@ -4312,6 +4312,10 @@ impl Workspace {
         let split = leaves.len() > 1;
         let multi_pane = leaves.len() + visible_floating.iter().filter(|f| !f.hidden).count() > 1;
         let clip_tiled_dividers = translucent && !all_floating_rects.is_empty();
+        // A split pane sliding in brings the divider it arrives at with it:
+        // that divider isn't drawn where it ends up until it's there.
+        let arriving: Vec<(PaneId, Rect, (f32, f32))> =
+            leaves.iter().filter_map(|&(id, r)| Some((id, r, motion.slide(id).filter(|_| has_panes_size)?.dir))).collect();
         for (id, r) in leaves {
             let Some(pane) = tab.pane(id) else { continue };
             let faded = multi_pane && dim > 0.0 && id != tab.focused;
@@ -4333,6 +4337,21 @@ impl Workspace {
                 split.then(|| pane.view.read(cx).agent_status(u64::MAX)).flatten().filter(|s| s.state == goatty_term::StatusState::Blocked);
             let has_left = r.x > 1e-4;
             let has_top = r.y > 1e-4;
+            // Its left (`vertical`) or top edge is where a sliding pane arrives:
+            // its own, or the one past it.
+            let arrives_at = |vertical: bool| {
+                arriving.iter().any(|&(sid, sr, dir)| match (sid == id, vertical) {
+                    (true, true) => dir == (-1.0, 0.0),
+                    (true, false) => dir == (0.0, -1.0),
+                    (false, true) => dir == (1.0, 0.0) && (sr.x + sr.w - r.x).abs() < 1e-4 && sr.y < r.y + r.h && r.y < sr.y + sr.h,
+                    (false, false) => dir == (0.0, 1.0) && (sr.y + sr.h - r.y).abs() < 1e-4 && sr.x < r.x + r.w && r.x < sr.x + sr.w,
+                })
+            };
+            let line_left = has_left && !arrives_at(true);
+            let line_top = has_top && !arrives_at(false);
+            // Lines drawn by hand: clipped around see-through floating panes,
+            // or one left out (the room for it stays, so nothing resizes).
+            let manual = clip_tiled_dividers || line_left != has_left || line_top != has_top;
             // A new split pane slides in from the far edge, clipped to its slot.
             let slide = motion.slide(id).filter(|_| has_panes_size).map(|s| {
                 let (w, h) = (f32::from(panes_size.width) * r.w, f32::from(panes_size.height) * r.h);
@@ -4365,15 +4384,19 @@ impl Workspace {
                 // stays clear behind translucent terminals (#377). When
                 // translucent floating panes sit above, clip those 1 px lines
                 // around the floating panes too so they never bleed through.
-                .when(!clip_tiled_dividers, |d| {
+                .when(!manual, |d| {
                     d.border_color(ui.border).when(has_left, |d| d.border_l(px(DIVIDER))).when(has_top, |d| d.border_t(px(DIVIDER)))
                 })
-                .when(clip_tiled_dividers, |d| d.when(has_left, |d| d.pl(px(DIVIDER))).when(has_top, |d| d.pt(px(DIVIDER))))
+                .when(manual, |d| d.when(has_left, |d| d.pl(px(DIVIDER))).when(has_top, |d| d.pt(px(DIVIDER))))
                 .child(content);
-            if clip_tiled_dividers && (has_left || has_top) {
+            if manual && (has_left || has_top) {
                 let pb = self.panes_bounds.clone();
                 let rects = all_floating_rects.clone();
                 let border = ui.border;
+                // A line left out is the terminal's background meanwhile:
+                // nothing there would show through a see-through window.
+                let pane_bg = bg.opacity(opacity);
+                let color = move |drawn: bool| if drawn { border } else { pane_bg };
                 tiled = tiled.child(
                     gpui::canvas(
                         |_, _, _| (),
@@ -4385,7 +4408,7 @@ impl Workspace {
                                 let line = gpui::Bounds::new(pane_bounds.origin, gpui::size(px(DIVIDER), pane_bounds.size.height));
                                 for strip in floating::subtract_bounds_snapped(line, &holes, scale) {
                                     window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
-                                        window.paint_quad(gpui::fill(line, border));
+                                        window.paint_quad(gpui::fill(line, color(line_left)));
                                     });
                                 }
                             }
@@ -4393,7 +4416,7 @@ impl Workspace {
                                 let line = gpui::Bounds::new(pane_bounds.origin, gpui::size(pane_bounds.size.width, px(DIVIDER)));
                                 for strip in floating::subtract_bounds_snapped(line, &holes, scale) {
                                     window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
-                                        window.paint_quad(gpui::fill(line, border));
+                                        window.paint_quad(gpui::fill(line, color(line_top)));
                                     });
                                 }
                             }
@@ -4942,18 +4965,21 @@ fn slide_edge(offset: gpui::Point<gpui::Pixels>, left: f32, bg: gpui::Hsla, line
     gpui::canvas(
         |_, _, _| (),
         move |b, _, window, _| {
+            let content = gpui::Bounds::new(gpui::point(b.origin.x + offset.x, b.origin.y + offset.y), b.size);
+            // As f32: `Pixels` orders -0 before 0, and the axis it doesn't
+            // slide on is often -0.
             let (dx, dy) = (offset.x, offset.y);
-            let content = gpui::Bounds::new(gpui::point(b.origin.x + dx, b.origin.y + dy), b.size);
-            let (gap, edge) = if dx > px(0.) {
+            let (x, y) = (f32::from(dx), f32::from(dy));
+            let (gap, edge) = if x > 0.0 {
                 let gap = gpui::Bounds::new(b.origin, gpui::size(dx, b.size.height));
                 (gap, gpui::Bounds::new(gpui::point(content.left() - px(DIVIDER), b.top()), gpui::size(px(DIVIDER), b.size.height)))
-            } else if dx < px(0.) {
+            } else if x < 0.0 {
                 let gap = gpui::Bounds::new(gpui::point(content.right(), b.top()), gpui::size(-dx, b.size.height));
                 (gap, gpui::Bounds::new(gpui::point(content.right(), b.top()), gpui::size(px(DIVIDER), b.size.height)))
-            } else if dy > px(0.) {
+            } else if y > 0.0 {
                 let gap = gpui::Bounds::new(b.origin, gpui::size(b.size.width, dy));
                 (gap, gpui::Bounds::new(gpui::point(b.left(), content.top() - px(DIVIDER)), gpui::size(b.size.width, px(DIVIDER))))
-            } else if dy < px(0.) {
+            } else if y < 0.0 {
                 let gap = gpui::Bounds::new(gpui::point(b.left(), content.bottom()), gpui::size(b.size.width, -dy));
                 (gap, gpui::Bounds::new(gpui::point(b.left(), content.bottom()), gpui::size(b.size.width, px(DIVIDER))))
             } else {
