@@ -32,6 +32,29 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  android:
+    # Crates shared with the mobile apps (goatty-mobile).
+    name: check (android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check crates for aarch64-linux-android
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          ndk_bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android24-clang" \
+          CXX_aarch64_linux_android="$ndk_bin/aarch64-linux-android24-clang++" \
+          AR_aarch64_linux_android="$ndk_bin/llvm-ar" \
+          cargo check --locked -p goatty-term -p goatty-client -p goatty-proto -p goatty-config --target aarch64-linux-android
+
   musl:
     # The static goattyd that goatty uploads to remote hosts (release.yml).
     name: goattyd static build (musl)

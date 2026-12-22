@@ -7,10 +7,12 @@
 //! restarts it right away when that keeps the sessions ([`restart_daemon`],
 //! protocol v10 on Unix) or there are none, and asks otherwise.
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
@@ -41,8 +43,8 @@ pub struct Outdated {
     installed_ino: u64,
 }
 
-/// A file's identity and age (Unix).
-#[cfg(any(unix, test))]
+/// A file's identity and age (Linux, macOS).
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Build {
     dev: u64,
@@ -50,7 +52,7 @@ struct Build {
     modified: SystemTime,
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Build {
     fn of(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
@@ -61,7 +63,7 @@ impl Build {
 /// `installed` is another file than `running`, and not older: a rebuild or
 /// an update. (An older one, e.g. after checking out an older branch, isn't
 /// worth restarting for.)
-#[cfg(any(unix, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn is_newer(running: Build, installed: Build) -> bool {
     (running.dev, running.ino) != (installed.dev, installed.ino) && installed.modified >= running.modified
 }

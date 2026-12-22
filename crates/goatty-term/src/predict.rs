@@ -352,7 +352,7 @@ impl Predictor {
             if row >= frame.rows || g.col >= frame.cols {
                 continue;
             }
-            let cell = &mut frame.cells[row * frame.cols + g.col];
+            let cell = &mut frame.cells[(frame.above + row) * frame.cols + g.col];
             cell.ch = g.ch;
             cell.extra = 0;
             let mut flags = CellFlags::UNDERLINE;
