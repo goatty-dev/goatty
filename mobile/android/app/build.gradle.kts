@@ -13,6 +13,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        // Only what `:core` builds: JNA ships more, and the app can't start there.
+        ndk.abiFilters += providers.gradleProperty("abis").orElse("arm64-v8a").get().split(",")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
