@@ -894,14 +894,7 @@ impl SettingsWindow {
             select_trigger(ui, id.clone(), name, resolved.clone(), label, open).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&filter.focus_handle(cx), cx);
             });
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .w(px(320.))
-            .p(px(5.))
-            .rounded(px(crate::ui::style::Elevation::Menu.radius()))
-            .bg(ui.menu)
-            .shadow(crate::ui::style::Elevation::Menu.shadow(ui));
+        let mut list = crate::ui::style::Elevation::Menu.card(ui).flex().flex_col().w(px(320.)).p(px(5.));
         if open {
             let query = filter_input.read(cx).text().to_lowercase();
             // Until the monospace scan is done, the kind filter lets everything through.

@@ -653,14 +653,12 @@ pub struct Tooltip(SharedString);
 impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let ui = Ui::get(cx);
-        div()
+        super::style::Elevation::Menu
+            .card(ui)
             .font_family(cx.global::<crate::settings::AppSettings>().ui_font.clone())
             .max_w(px(320.))
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(super::style::Elevation::Menu.radius()))
-            .bg(ui.menu)
-            .shadow(super::style::Elevation::Menu.shadow(ui))
             .text_size(px(text::SMALL))
             .text_color(ui.text)
             .child(self.0.clone())

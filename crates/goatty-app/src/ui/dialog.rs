@@ -226,7 +226,8 @@ impl Dialog {
             .then(|| div().w_full().flex().flex_wrap().items_center().justify_end().gap(px(8.)).pt(px(PAD)).children(self.actions));
         let footer =
             (note.is_some() || actions.is_some()).then(|| div().flex_none().flex().flex_col().px(px(PAD)).children(note).children(actions));
-        div()
+        Elevation::Dialog
+            .card(ui)
             .id(SharedString::from(format!("{}-card", self.id)))
             .occlude()
             .w(px(self.size.width()))
@@ -235,9 +236,6 @@ impl Dialog {
             .flex()
             .flex_col()
             .pb(px(PAD))
-            .rounded(px(Elevation::Dialog.radius()))
-            .bg(Elevation::Dialog.surface(ui))
-            .shadow(Elevation::Dialog.shadow(ui))
             .text_size(px(text::BODY))
             .line_height(px(BODY_LINE))
             .text_color(ui.text)

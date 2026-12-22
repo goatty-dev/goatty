@@ -501,6 +501,43 @@ impl Terminal {
         let t = self.inner.term.lock();
         t.selection.as_ref().is_some_and(|s| !s.is_empty())
     }
+
+    /// The cells selected now, in reading order. `None` without a selection (or an empty one).
+    pub fn selection_range(&self) -> Option<SelectionRange> {
+        let t = self.inner.term.lock();
+        let range = t.selection.as_ref().and_then(|s| s.to_range(&t))?;
+        let cols = t.columns();
+        let top = -(t.history_size() as i32);
+        let bottom = t.screen_lines() as i32 - 1;
+        if range.end.row.0 < top || range.start.row.0 > bottom {
+            return None;
+        }
+        let last_col = cols.saturating_sub(1);
+        let mut start = Pos::new(Line(range.start.row.0.clamp(top, bottom)), Column(range.start.col.0.min(last_col)));
+        let mut end = Pos::new(Line(range.end.row.0.clamp(top, bottom)), Column(range.end.col.0.min(last_col)));
+        expand_wide_ends(&t, &mut start, &mut end);
+        let offset = t.display_offset() as i32;
+        Some(SelectionRange { start: (start.col.0, start.row.0 + offset), end: (end.col.0, end.row.0 + offset) })
+    }
+
+    /// Select from `anchor` to `head` (both included, in either order, viewport coordinates as in
+    /// [`SelectionRange`], clamped to the grid including the scrollback). [`Self::selection_update`]
+    /// then moves `head`.
+    pub fn select_range(&self, anchor: (usize, i32), head: (usize, i32)) {
+        let mut t = self.inner.term.lock();
+        let mut a = clamp_viewport_to_grid(&t, anchor.0, anchor.1);
+        let mut h = clamp_viewport_to_grid(&t, head.0, head.1);
+        if a <= h {
+            expand_wide_ends(&t, &mut a, &mut h);
+        } else {
+            expand_wide_ends(&t, &mut h, &mut a);
+        }
+        let mut sel = Selection::new(SelectionType::Simple, a, Side::Left);
+        sel.update(h, Side::Right);
+        sel.include_all();
+        t.selection = Some(sel);
+        t.mark_fully_damaged();
+    }
 }
 
 pub(crate) fn pack(s: TermSize) -> u32 {
@@ -543,9 +580,201 @@ fn viewport_to_grid(t: &Term, col: usize, row: usize) -> Pos {
     Pos::new(Line(row as i32 - offset), Column(col))
 }
 
+fn clamp_viewport_to_grid(t: &Term, col: usize, row: i32) -> Pos {
+    let offset = t.display_offset() as i32;
+    let top = -(t.history_size() as i32);
+    let bottom = t.screen_lines() as i32 - 1;
+    let line = row.saturating_sub(offset).clamp(top, bottom);
+    let col = col.min(t.columns().saturating_sub(1));
+    Pos::new(Line(line), Column(col))
+}
+
+/// Snap reading-order selection endpoints so a wide character at either end is
+/// covered completely (leading cell at `start`, trailing spacer at `end`).
+fn expand_wide_ends(t: &Term, start: &mut Pos, end: &mut Pos) {
+    let cols = t.columns();
+    if start.col.0 > 0 && t.grid[start.row][start.col].is_spacer() {
+        start.col = Column(start.col.0 - 1);
+    }
+    if end.col.0 + 1 < cols && t.grid[end.row][end.col].is_wide() && t.grid[end.row][Column(end.col.0 + 1)].is_spacer() {
+        end.col = Column(end.col.0 + 1);
+    }
+}
+
+/// A selection's first and last cell, both included, in viewport coordinates:
+/// `(col, row)`, where rows above the viewport are negative and rows below it are `>= rows`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionRange {
+    pub start: (usize, i32),
+    pub end: (usize, i32),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectKind {
     Simple,
     Word,
     Line,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn term(cols: u16, rows: u16) -> Terminal {
+        Terminal::new(TermSize::new(cols, rows), false, Arc::new(Palette::default())).0
+    }
+
+    #[test]
+    fn selection_range_simple_word_and_line() {
+        let t = term(20, 4);
+        t.feed(b"hello world\r\nsecond line");
+
+        assert_eq!(t.selection_range(), None);
+
+        // Empty simple selection (click without drag).
+        t.selection_start(2, 0, SelectKind::Simple, false);
+        assert_eq!(t.selection_range(), None);
+
+        // Simple selection across "llo wo".
+        t.selection_update(7, 0, true);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (2, 0), end: (7, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("llo wo"));
+
+        // Word selection expands to the whole word "world".
+        t.selection_start(8, 0, SelectKind::Word, false);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (6, 0), end: (10, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("world"));
+
+        // Line selection expands to the entire row.
+        t.selection_start(3, 1, SelectKind::Line, false);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (0, 1), end: (19, 1) }));
+        assert_eq!(t.selection_text().as_deref(), Some("second line\n"));
+
+        t.selection_clear();
+        assert_eq!(t.selection_range(), None);
+    }
+
+    #[test]
+    fn select_range_anchor_before_equal_and_after_head() {
+        let t = term(20, 4);
+        t.feed(b"abcdef\r\nghijkl");
+
+        // Forward (anchor < head).
+        t.select_range((1, 0), (4, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (1, 0), end: (4, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("bcde"));
+
+        // Single cell (anchor == head).
+        t.select_range((2, 0), (2, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (2, 0), end: (2, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("c"));
+
+        // Reversed (anchor > head): reported in reading order, both included.
+        t.select_range((3, 1), (2, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (2, 0), end: (3, 1) }));
+        assert_eq!(t.selection_text().as_deref(), Some("cdef\nghij"));
+    }
+
+    #[test]
+    fn selection_above_viewport_and_after_output_and_user_scroll() {
+        let t = term(20, 4);
+        for i in 0..8 {
+            if i > 0 {
+                t.feed(b"\r\n");
+            }
+            t.feed(format!("line {i}").as_bytes());
+        }
+        // History has lines 0..4; viewport shows lines 4..8.
+        // Select from "line 2" (row -2) through "line 4" (row 0).
+        t.select_range((0, -2), (5, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (0, -2), end: (5, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("line 2\nline 3\nline 4"));
+
+        // User scrolls up by 2: lines 2..6 are in view, so rows shift down by +2.
+        t.scroll(2);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (0, 0), end: (5, 2) }));
+        assert_eq!(t.selection_text().as_deref(), Some("line 2\nline 3\nline 4"));
+
+        // Scroll up 2 more (to top): selection ends at row 4 (>= rows, below viewport).
+        t.scroll(2);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (0, 2), end: (5, 4) }));
+        assert_eq!(t.selection_text().as_deref(), Some("line 2\nline 3\nline 4"));
+
+        // Back to bottom, select on-screen "line 5" (row 1), then let output scroll it up.
+        t.scroll_to_bottom();
+        t.select_range((0, 1), (5, 1));
+        assert_eq!(t.selection_text().as_deref(), Some("line 5"));
+
+        t.feed(b"\r\nline 8\r\nline 9");
+        // Output scrolled 2 rows up, so row 1 moved to row -1 (above viewport).
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (0, -1), end: (5, -1) }));
+        assert_eq!(t.selection_text().as_deref(), Some("line 5"));
+    }
+
+    #[test]
+    fn selection_wide_characters_at_ends() {
+        let t = term(20, 4);
+        // Columns: 0='a', 1..=2='中', 3='b', 4..=5='文', 6='c'
+        t.feed("a中b文c".as_bytes());
+
+        // Start on trailing spacer of '中' (col 2), end on leading cell of '文' (col 4).
+        t.select_range((2, 0), (4, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (1, 0), end: (5, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("中b文"));
+
+        // Reversed (anchor > head) landing on wide-char halves.
+        t.select_range((4, 0), (2, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (1, 0), end: (5, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("中b文"));
+
+        // Single wide character from either half.
+        t.select_range((1, 0), (1, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (1, 0), end: (2, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("中"));
+
+        t.select_range((2, 0), (2, 0));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (1, 0), end: (2, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("中"));
+
+        // Same agreement for mouse-style selection_start + selection_update.
+        t.selection_start(2, 0, SelectKind::Simple, false);
+        t.selection_update(4, 0, true);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (1, 0), end: (5, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("中b文"));
+    }
+
+    #[test]
+    fn select_range_clamps_to_grid_and_scrollback() {
+        let t = term(10, 4);
+        for i in 0..6 {
+            if i > 0 {
+                t.feed(b"\r\n");
+            }
+            t.feed(format!("r{i}").as_bytes());
+        }
+        // History == 2 (rows -2, -1); screen rows 0..4; cols 0..10.
+        t.select_range((0, i32::MIN), (usize::MAX, i32::MAX));
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (0, -2), end: (9, 3) }));
+        assert_eq!(t.selection_text().as_deref(), Some("r0\nr1\nr2\nr3\nr4\nr5"));
+    }
+
+    #[test]
+    fn selection_update_after_select_range_moves_head() {
+        let t = term(20, 4);
+        t.feed(b"0123456789");
+
+        // Forward: anchor=2, head=5, then move head to 7.
+        t.select_range((2, 0), (5, 0));
+        assert_eq!(t.selection_text().as_deref(), Some("2345"));
+        t.selection_update(7, 0, true);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (2, 0), end: (7, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("234567"));
+
+        // Reversed: anchor=6, head=3, then move head left to 1.
+        t.select_range((6, 0), (3, 0));
+        assert_eq!(t.selection_text().as_deref(), Some("3456"));
+        t.selection_update(1, 0, false);
+        assert_eq!(t.selection_range(), Some(SelectionRange { start: (1, 0), end: (6, 0) }));
+        assert_eq!(t.selection_text().as_deref(), Some("123456"));
+    }
 }

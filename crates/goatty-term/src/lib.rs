@@ -10,6 +10,7 @@
 //! [`Terminal::with_term`] / [`Terminal::snapshot_into`] and copy out what
 //! they need.
 
+pub mod box_drawing;
 pub mod colors;
 mod frame;
 pub mod graphics;
@@ -39,5 +40,5 @@ pub use listener::UiEvent;
 pub use media::MediaRewriter;
 pub use mode::TermMode;
 pub use status::{BlockedKind, ProgramStatus, Progress, ProgressState, Record as StatusRecord, State as StatusState};
-pub use terminal::{DEFAULT_SCROLLBACK, SelectKind, TermSize, Terminal, TerminalChannels};
+pub use terminal::{DEFAULT_SCROLLBACK, SelectKind, SelectionRange, TermSize, Terminal, TerminalChannels};
 pub use transcript::{CommandBlock, PromptJump, PromptJumped, Span, Transcript, TranscriptLine};

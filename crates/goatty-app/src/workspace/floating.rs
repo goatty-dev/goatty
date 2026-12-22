@@ -287,6 +287,21 @@ pub fn to_pixel_bounds(rect: Rect, panes: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::new(point(panes.origin.x + local.origin.x, panes.origin.y + local.origin.y), local.size)
 }
 
+/// The normalized rect of window pixel `bounds` inside `panes`: the
+/// inverse of [`to_pixel_bounds`].
+pub fn to_rect(bounds: Bounds<Pixels>, panes: Bounds<Pixels>) -> Rect {
+    let (w, h) = (f32::from(panes.size.width), f32::from(panes.size.height));
+    if w <= 0.0 || h <= 0.0 {
+        return Rect::FULL;
+    }
+    Rect {
+        x: f32::from(bounds.origin.x - panes.origin.x) / w,
+        y: f32::from(bounds.origin.y - panes.origin.y) / h,
+        w: f32::from(bounds.size.width) / w,
+        h: f32::from(bounds.size.height) / h,
+    }
+}
+
 /// Approximate the interior of a rounded rectangle (`card`, `border` width,
 /// outer corner `radius`) with three overlapping axis-aligned rectangles that
 /// reach all the way to the inner edge of the 1 px border along all four

@@ -926,7 +926,8 @@ pub fn select_trigger(
 
 /// The popover under a dropdown's trigger.
 pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
-    let el = div()
+    let el = crate::ui::style::Elevation::Menu
+        .card(ui)
         .id(id)
         .role(Role::Menu)
         .flex()
@@ -936,10 +937,7 @@ pub fn menu(ui: Ui, id: impl Into<ElementId>) -> Stateful<Div> {
         .max_h(px(380.))
         .overflow_y_scroll()
         .p(px(5.))
-        .gap(px(1.))
-        .rounded(px(crate::ui::style::Elevation::Menu.radius()))
-        .bg(ui.menu)
-        .shadow(crate::ui::style::Elevation::Menu.shadow(ui));
+        .gap(px(1.));
     // Keyboard focus scrolls the list, so it needs a handle to scroll.
     match focus::menu_scroll() {
         Some(scroll) => el.smooth_scroll(&scroll),
