@@ -14,7 +14,8 @@ use goatty_mobile_core::conn::{DaemonProblem, FailureKind, HostView, Phase};
 use goatty_mobile_core::hosts::Host;
 use goatty_mobile_core::keybar::KeyAction;
 use goatty_mobile_core::keys::KeyHome;
-use goatty_mobile_core::pane::{CellPos, CellSize, Granularity, Jumped, PaneLink, Scrolled};
+use goatty_mobile_core::pane::{CellPos, CellSize, Granularity, Jumped, LineAction, PaneLink, Scrolled};
+use goatty_mobile_core::settings::{ProgramClipboard, Settings};
 use goatty_mobile_core::{App, DAEMON_VERSION, Pane, PaneEvent};
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -418,5 +419,139 @@ fn files_can_be_opened_from_paths() {
     assert!(found.is_some());
     let copy = s.pane.download("/tmp/gm-note.txt".into()).unwrap();
     assert_eq!(std::fs::read_to_string(copy).unwrap(), "hello\n");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn programs_and_the_clipboard() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    let copies = |s: &Screen<'_>| {
+        // "from afar"
+        s.run("printf '\\033]52;c;ZnJvbSBhZmFy\\007'");
+        p.os.wait_for(Duration::from_secs(5), || p.os.take_events().into_iter().map(|(_, e)| e).find(|e| !matches!(e, PaneEvent::Watching)))
+    };
+    assert_eq!(copies(&s), Some(PaneEvent::Copy { text: "from afar".into(), notify: true }));
+    let set = |c| p.app.set_settings(Settings { program_clipboard: c, ..p.app.settings() }).unwrap();
+    set(ProgramClipboard::Quiet);
+    assert_eq!(copies(&s), Some(PaneEvent::Copy { text: "from afar".into(), notify: false }));
+    set(ProgramClipboard::Deny);
+    assert_eq!(copies(&s), Some(PaneEvent::CopyDenied));
+    // Nobody gets to read it.
+    set(ProgramClipboard::Notify);
+    s.run("bash -c 'printf \"\\033]52;c;?\\007\"; read -rs -t 1 -n 1 x; echo \"answer:[$x]\"'");
+    s.until("answer:[]");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn programs_learn_the_colors_and_get_their_keys() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    let mut background = |light: bool| {
+        let theme = p.app.themes().into_iter().find(|t| t.dark != light).unwrap().id;
+        p.app.set_settings(Settings { theme, ..p.app.settings() }).unwrap();
+        s.run(&format!(
+            "clear; bash -c 'printf \"\\033]11;?\\007\"; IFS= read -rs -t 3 -d $(printf \"\\007\") x; echo; echo \"light {light} $x\" | cat -v'"
+        ));
+        let line = p.os.wait_for(Duration::from_secs(5), || {
+            s.draw().text.iter().find_map(|l| Some(l.strip_prefix(&format!("light {light} "))?.split_once("]11;rgb:")?.1.to_string()))
+        });
+        let line = line.unwrap_or_else(|| panic!("no answer in\n{}", s.draw().text.join("\n")));
+        u8::from_str_radix(&line[..2], 16).unwrap()
+    };
+    let (dark, light) = (background(false), background(true));
+    assert!(dark < 0x60 && light > 0xa0, "{dark:x} {light:x}");
+
+    // The kitty protocol tells Ctrl+I from Tab.
+    s.run("printf '\\033[>1u'; echo ready; cat -v");
+    s.until("ready");
+    s.pane.bar(KeyAction::Key { key: "ctrl-i".into() }, false);
+    s.until("^[[105;5u");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn the_command_line_is_edited_by_the_shell() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    p.os.wait_for(Duration::from_secs(10), || s.pane.view().line_editing.then_some(())).expect("goatty's shell at its prompt");
+    s.pane.text(0, "echo not-yet".into());
+    s.until("❯ echo not-yet");
+    assert!(s.pane.line_edit(LineAction::Report));
+    let told = p.os.wait_for(Duration::from_secs(5), || {
+        p.os.take_events().into_iter().find_map(|(_, e)| if let PaneEvent::CommandLine { text } = e { Some(text) } else { None })
+    });
+    assert_eq!(told.as_deref(), Some("echo not-yet"));
+    assert!(s.pane.line_edit(LineAction::ToggleSudo));
+    s.until("❯ sudo echo not-yet");
+    assert!(s.pane.line_edit(LineAction::Clear));
+    s.until("❯");
+    s.run("seq 1 100; echo end");
+    s.until("end");
+    p.os.wait_for(Duration::from_secs(10), || s.pane.view().line_editing.then_some(())).unwrap();
+    s.pane.text(0, "kept".into());
+    s.until("❯ kept");
+    assert!(s.pane.line_edit(LineAction::ClearScreen));
+    let cleared = p.os.wait_for(Duration::from_secs(5), || {
+        let text = &s.draw().text;
+        (text.iter().any(|l| l == "❯ kept") && !text.iter().any(|l| l == "end")).then_some(())
+    });
+    assert!(cleared.is_some(), "{}", s.draw().text.join("\n"));
+    s.pane.line_edit(LineAction::ClearAll);
+    s.until("❯");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn typing_is_shown_before_the_echo() {
+    let upset = Upset(HOST.write());
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    testhost("slow");
+    s.run("true");
+    p.os.wait_for(Duration::from_secs(20), || p.view().rtt_ms.filter(|&ms| ms > 80)).expect("a slow line is noticed");
+    let shows = |s: &mut Screen<'_>, what: &str, limit: u64| {
+        let end = Instant::now() + Duration::from_millis(limit);
+        while Instant::now() < end {
+            if s.draw().text.iter().any(|l| l.contains(what)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    };
+    // The first echo tells it that the shell echoes at all.
+    s.pane.text(0, "echo a".into());
+    assert!(shows(&mut s, "❯ echo a", 5_000));
+    std::thread::sleep(Duration::from_millis(500));
+    let start = Instant::now();
+    s.pane.text(0, "bcd".into());
+    assert!(shows(&mut s, "❯ echo abcd", 90), "before a round trip of 120 ms");
+    println!("shown after {:?}", start.elapsed());
+    s.pane.bar(KeyAction::Key { key: "enter".into() }, false);
+    assert!(shows(&mut s, "abcd", 5_000));
+
+    s.run("bash -c 'read -rsp password: x; echo; echo \"length ${#x}\"'");
+    assert!(shows(&mut s, "password:", 5_000));
+    std::thread::sleep(Duration::from_millis(500));
+    for c in "hunter".chars() {
+        s.pane.text(0, c.into());
+        assert!(!shows(&mut s, "password:h", 150), "a password on screen");
+    }
+    s.pane.bar(KeyAction::Key { key: "enter".into() }, false);
+    assert!(shows(&mut s, "length 6", 5_000));
+    drop(upset);
     p.app.close_pane(s.pane.id(), true).unwrap();
 }
