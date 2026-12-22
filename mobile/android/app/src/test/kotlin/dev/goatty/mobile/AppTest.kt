@@ -6,6 +6,7 @@ import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -14,6 +15,7 @@ import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.goatty.mobile.core.CellSize
 import dev.goatty.mobile.core.Core
 import dev.goatty.mobile.core.Host
+import dev.goatty.mobile.core.KeyAction
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.Topic
@@ -79,6 +81,21 @@ class AppTest {
         }
         assertTrue(lines.any { it.text.trim() == "seen-by-everyone" })
         assertTrue(lines.all { it.isVisibleToUser && it.isImportantForAccessibility })
+
+        // A coding agent that says what it is gets the composer, if that's wanted.
+        // (goatty forgets it when the program ends.)
+        val agent = { name: String -> pane.compose("printf '\\033]7501;state=working:app=$name\\007'; sleep 60", true) }
+        agent("claude")
+        until("the agent") { core.panes.value.first().report?.app == "claude" }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Message to claude").assertDoesNotExist()
+        compose.runOnUiThread { core.change { it.copy(composerForAgents = true) } }
+        pane.bar(KeyAction.Key("ctrl-c"), false)
+        until("its end") { core.panes.value.first().report == null }
+        agent("codex")
+        until("the other agent") { core.panes.value.first().report?.app == "codex" }
+        compose.waitUntil("the composer", 20_000) { compose.onAllNodesWithContentDescription("Message to codex").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Close the composer").performClick()
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitForIdle()

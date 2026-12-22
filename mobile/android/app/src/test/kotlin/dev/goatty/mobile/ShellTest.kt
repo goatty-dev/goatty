@@ -38,6 +38,7 @@ class ShellTest {
             printf '日本語 한국어 中文 😀 👩‍💻 é ä ñ ß ẅ\n'
             printf '\033_Ga=T,f=24,s=1,v=1,c=4,r=2;/wAA\033\\  \033]1337;File=inline=1;width=4;height=2:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC\007\n\n'
             printf '\033Pq#0;2;0;100;0#0!80~-!80~-!80~\033\\\n'
+            printf '\033_Ga=T,U=1,i=42,f=24,s=1,v=1,c=2,r=1,q=2;/wD/\033\\\033[38;5;42m\U0010eeee\u0305\u0305\U0010eeee\u0305\u030d\033[0m\n'
             echo done-drawing
         """.trimIndent()
         pane.compose("bash -c '" + script.replace("'", "'\\''") + "'", true)
@@ -50,6 +51,7 @@ class ShellTest {
         assertTrue("kitty image", 0xffff0000.toInt() in colors)
         assertTrue("iTerm2 image", 0xff0000ff.toInt() in colors)
         assertTrue("sixel image", 0xff00ff00.toInt() in colors)
+        assertTrue("kitty image with placeholders", 0xffff00ff.toInt() in colors)
         // Compose doesn't keep a view inside its bounds: what's around it (the bars) must stay as it was.
         val around = Bitmap.createBitmap(1100, 1700, Bitmap.Config.ARGB_8888)
         Canvas(around).apply { translate(10f, 100f) }.let(view::draw)
