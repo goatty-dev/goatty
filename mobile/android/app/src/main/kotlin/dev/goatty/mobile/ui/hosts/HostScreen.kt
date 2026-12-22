@@ -1,0 +1,332 @@
+package dev.goatty.mobile.ui.hosts
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.goatty.mobile.R
+import dev.goatty.mobile.core.DaemonProblem
+import dev.goatty.mobile.core.FailureKind
+import dev.goatty.mobile.core.HostView
+import dev.goatty.mobile.core.LoginWay
+import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.ui.AppState
+import dev.goatty.mobile.ui.Ask
+import dev.goatty.mobile.ui.Body
+import dev.goatty.mobile.ui.Code
+import dev.goatty.mobile.ui.Empty
+import dev.goatty.mobile.ui.Glyph
+import dev.goatty.mobile.ui.Group
+import dev.goatty.mobile.ui.IconAction
+import dev.goatty.mobile.ui.IconTile
+import dev.goatty.mobile.ui.Item
+import dev.goatty.mobile.ui.Mono
+import dev.goatty.mobile.ui.Notice
+import dev.goatty.mobile.ui.Page
+import dev.goatty.mobile.ui.Pill
+import dev.goatty.mobile.ui.PrimaryButton
+import dev.goatty.mobile.ui.QuietButton
+import dev.goatty.mobile.ui.Screen
+import dev.goatty.mobile.ui.SectionTitle
+import dev.goatty.mobile.ui.Spinner
+import dev.goatty.mobile.ui.c
+import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.tile
+import dev.goatty.mobile.ui.words
+import kotlinx.coroutines.delay
+
+/** What the page can do; empty in previews and screenshots. */
+class HostActions(
+    val connect: () -> Unit = {},
+    val disconnect: () -> Unit = {},
+    val install: (endSessions: Boolean) -> Unit = {},
+    val forgetHostKey: () -> Unit = {},
+    val setUpKey: () -> Unit = {},
+    val open: (SessionView) -> Unit = {},
+    val shell: () -> Unit = {},
+    val end: (SessionView) -> Unit = {},
+    val edit: () -> Unit = {},
+    val back: () -> Unit = {},
+)
+
+@Composable
+fun HostScreen(state: AppState, id: String) {
+    val hosts by state.core.hosts.collectAsStateWithLifecycle()
+    val view = hosts.find { it.host.id == id }
+    if (view == null) {
+        LaunchedEffect(Unit) { state.back() }
+        return
+    }
+    var keyBusy by remember { mutableStateOf(false) }
+    // A download's progress comes without a word.
+    if (view.phase is Phase.Installing) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(250)
+                state.core.changed(Topic.HOSTS)
+            }
+        }
+    }
+    val app = state.core.app
+    HostPage(
+        view, keyBusy,
+        HostActions(
+            connect = { app.connect(id) },
+            disconnect = { state.run({ app.disconnect(id) }) },
+            install = { app.installDaemon(id, it) },
+            forgetHostKey = { state.run({ app.forgetHostKey(id) }, { app.connect(id) }) },
+            setUpKey = {
+                keyBusy = true
+                state.run(
+                    { app.setUpKey(id, view.host.key).also { state.core.reread(Topic.KEYS) } },
+                    done = {
+                        keyBusy = false
+                        state.say("${it.name} signs in to ${view.host.label} from now on.")
+                    },
+                    failed = {
+                        keyBusy = false
+                        state.say(it.words())
+                    },
+                )
+            },
+            open = { s -> if (s.pane != null) state.go(Screen.Terminal(s.pane!!)) else state.openPane(id, s.id) },
+            shell = { state.openPane(id, null) },
+            end = { s -> state.run({ app.endSession(id, s.id); state.core.reread(Topic.PANES) }) },
+            edit = { state.go(Screen.EditHost(id)) },
+            back = { state.back() },
+        ),
+        opening = state.opening, title = hosts.nameOf(view.host),
+    )
+}
+
+@Composable
+fun HostPage(view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolean = false, title: String = view.host.label, startWithDetails: Boolean = false) {
+    var ask by remember { mutableStateOf<Any?>(null) }
+    val phase = view.phase
+    Page(
+        title, onBack = act.back,
+        actions = {
+            if (phase == Phase.Connected || phase is Phase.Reconnecting || phase is Phase.NeedsUser) {
+                IconAction(R.drawable.ic_unlink, "Disconnect") { act.disconnect() }
+            }
+            IconAction(R.drawable.ic_pencil, "Edit", onClick = act.edit)
+        },
+        bottom = when (phase) {
+            Phase.Connected -> { { PrimaryButton("New shell", R.drawable.ic_plus, Modifier.fillMaxWidth(), busy = opening, onClick = act.shell) } }
+            Phase.Idle -> { { PrimaryButton("Connect", R.drawable.ic_plug, Modifier.fillMaxWidth(), onClick = act.connect) } }
+            Phase.Connecting -> { { QuietButton("Cancel", R.drawable.ic_x, Modifier.fillMaxWidth(), onClick = act.disconnect) } }
+            else -> null
+        },
+    ) {
+        Head(view)
+        when (phase) {
+            is Phase.Failed -> Failure(view, phase, act) { ask = "host key" }
+            is Phase.NeedsUser -> Notice(goatty.warningTone, "Sign in again", phase.why.ifBlank { "The connection dropped." }, R.drawable.ic_lock) {
+                PrimaryButton("Sign in", R.drawable.ic_lock, onClick = act.connect)
+            }
+            is Phase.Reconnecting -> if (phase.why.isNotEmpty()) Body(phase.why, goatty.muted.c)
+            is Phase.NeedsDaemon -> Daemon(view, phase, act) { ask = "end sessions" }
+            is Phase.Installing -> Group {
+                Item(phase.step.words(), if (phase.total > 0u) "${size(phase.done)} of ${size(phase.total)}" else null)
+                if (phase.total > 0u) LinearProgressIndicator({ (phase.done.toFloat() / phase.total.toFloat()).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+            }
+            else -> {}
+        }
+        if (phase == Phase.Connected) {
+            if (view.updateAvailable) {
+                Notice(goatty.accentTone, "Update for goattyd", "Your sessions keep running.", R.drawable.ic_download) {
+                    QuietButton("Update", R.drawable.ic_download) { act.install(false) }
+                }
+            }
+            // Only what this login showed: a saved key may not be welcome there anymore.
+            when {
+                view.login == LoginWay.NOTHING -> {}
+                view.host.key == null -> Notice(goatty.accentTone, "Sign in without a password", "Makes a key on this phone and adds it to the host.", R.drawable.ic_shield_check) {
+                    PrimaryButton("Set up a key", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
+                }
+                view.login == LoginWay.PASSWORD -> Notice(goatty.warningTone, "The key was refused", "You were signed in with the password instead.", R.drawable.ic_key_round) {
+                    PrimaryButton("Add the key again", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
+                }
+            }
+        }
+        if (view.sessions.isNotEmpty()) {
+            SectionTitle("Sessions")
+            Group {
+                for (s in view.sessions.sortedByDescending { it.id }) {
+                    val here = s.pane != null
+                    Item(
+                        s.name(), s.cwd?.let(::shortPath), detailLines = 1,
+                        leading = { IconTile(if (here) R.drawable.ic_square_terminal else R.drawable.ic_terminal, if (here) goatty.accentText.c else goatty.muted.c) },
+                        onClick = if (phase == Phase.Connected || here) { { act.open(s) } } else null,
+                        trailing = {
+                            if (here) Pill("Open", goatty.accentTone) else if (s.attached > 0u) Pill("In use")
+                            if (phase == Phase.Connected) SessionMenu(s, { act.open(s) }) { ask = s }
+                        },
+                    )
+                }
+            }
+        } else if (phase == Phase.Connected && view.sessionsAt != null) {
+            Empty(R.drawable.ic_square_terminal, "No sessions", "A shell you start keeps running when you leave.")
+        }
+        if (phase == Phase.Connected) Details(view, startWithDetails)
+    }
+    when (val a = ask) {
+        is SessionView -> Ask("End ${a.name()}?", "End", { ask = null; act.end(a) }, { ask = null }, danger = true) {
+            Body("Everything running in it stops, on all your devices.")
+        }
+        "host key" -> Ask("Trust the new key?", "Forget the old key", { ask = null; act.forgetHostKey() }, { ask = null }, danger = true) {
+            Body("Only if you know why ${view.host.label} has a new key, for example after a reinstall. You see the new key before connecting.")
+        }
+        "end sessions" -> Ask("Update and end sessions?", "End and update", { ask = null; act.install(true) }, { ask = null }, danger = true) {
+            Body("This goattyd is too old to hand its sessions over. Everything running in them stops.")
+        }
+    }
+}
+
+/** What else can be done with a session, in words: ending one is too much for an icon alone. */
+@Composable
+private fun SessionMenu(s: SessionView, onOpen: () -> Unit, onEnd: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconAction(R.drawable.ic_ellipsis, "Options for ${s.name()}") { open = true }
+        DropdownMenu(open, { open = false }, containerColor = goatty.menu.c) {
+            DropdownMenuItem({ Text("Open") }, {
+                open = false
+                onOpen()
+            }, leadingIcon = { Glyph(R.drawable.ic_square_terminal, null, 18.dp) })
+            val red = goatty.dangerTone.text.c
+            DropdownMenuItem({ Text("End session", color = red) }, {
+                open = false
+                onEnd()
+            }, leadingIcon = { Glyph(R.drawable.ic_circle_x, null, 18.dp, red) })
+        }
+    }
+}
+
+/** Which host this is, and how it's doing. */
+@Composable
+private fun Head(view: HostView) {
+    val connected = view.phase == Phase.Connected
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        IconTile(view.icon(), size = 56.dp)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
+            Text(view.host.route, color = goatty.text.c, fontFamily = Mono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Pill(view.words(), dot = view.color())
+                if (view.busy) Spinner(16.dp)
+                if (connected) view.rttMs?.let { Pill("$it ms", icon = R.drawable.ic_zap) }
+            }
+        }
+    }
+}
+
+/** What's good to know once in a while. */
+@Composable
+private fun Details(view: HostView, startOpen: Boolean) {
+    var open by rememberSaveable { mutableStateOf(startOpen) }
+    Group(Modifier.padding(top = 8.dp)) {
+        Item("Details", icon = R.drawable.ic_info, onClick = { open = !open }, trailing = {
+            Glyph(if (open) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, if (open) "Hide" else "Show", 18.dp, goatty.faint.c, Modifier.padding(end = 6.dp))
+        })
+        if (open) {
+            val facts = listOf(
+                "Signed in with" to when (view.login) {
+                    LoginWay.KEY -> "SSH key"
+                    LoginWay.KEY_AND_MORE -> "SSH key and code"
+                    LoginWay.PASSWORD -> "Password"
+                    LoginWay.NOTHING -> "Nothing, none was asked for"
+                    null -> null
+                },
+                "Hostname" to view.hostname,
+                "System" to view.os?.replaceFirstChar(Char::uppercase),
+                "goattyd" to view.daemonVersion,
+            )
+            Column(Modifier.fillMaxWidth().tile().padding(16.dp), Arrangement.spacedBy(12.dp)) {
+                for ((name, value) in facts) {
+                    if (value == null) continue
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(name, Modifier.width(116.dp), goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
+                        Text(value, Modifier.weight(1f), goatty.text.c, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHostKey: () -> Unit) {
+    when (phase.kind) {
+        FailureKind.HOST_KEY_CHANGED -> Notice(
+            goatty.dangerTone, "This may not be your host",
+            "It shows another key than last time. It was reinstalled, or someone is listening in. No password was sent.", R.drawable.ic_triangle_alert,
+        ) {
+            QuietButton("Leave", R.drawable.ic_arrow_left, onClick = act.back)
+            QuietButton("It has a new key", R.drawable.ic_key_round, danger = true, onClick = onHostKey)
+        }
+        FailureKind.DENIED -> Notice(goatty.dangerTone, "Sign-in refused", phase.why, R.drawable.ic_lock) { Again(act, true) }
+        FailureKind.NETWORK -> Notice(goatty.dangerTone, "Can't reach ${view.host.address}", phase.why, R.drawable.ic_globe) { Again(act, true) }
+        FailureKind.OTHER -> Notice(goatty.dangerTone, "That didn't work", phase.why, R.drawable.ic_circle_x) { Again(act, false) }
+    }
+}
+
+@Composable
+private fun Again(act: HostActions, edit: Boolean) {
+    PrimaryButton("Try again", R.drawable.ic_refresh, onClick = act.connect)
+    if (edit) QuietButton("Edit", R.drawable.ic_pencil, onClick = act.edit)
+}
+
+@Composable
+private fun Daemon(view: HostView, phase: Phase.NeedsDaemon, act: HostActions, onEnd: () -> Unit) {
+    val available = phase.size
+    when (val problem = phase.problem) {
+        DaemonProblem.NotInstalled -> {
+            Notice(goatty.accentTone, "Install goattyd", "The small program that keeps your terminals running on the host.", R.drawable.ic_package)
+            if (available != null) {
+                Group {
+                    Item("Goes into ~/.local/share/goatty", icon = R.drawable.ic_folder_open)
+                    Item("Needs no admin rights, opens no port", icon = R.drawable.ic_shield_check)
+                    Item("${size(available)} for ${phase.system}", icon = R.drawable.ic_download)
+                }
+                PrimaryButton("Install", R.drawable.ic_download, Modifier.fillMaxWidth()) { act.install(false) }
+            } else {
+                Body("There's no ready-made goattyd for ${phase.system.ifEmpty { "this system" }}. Install it there yourself, then try again.", goatty.muted.c)
+                PrimaryButton("Try again", R.drawable.ic_refresh, Modifier.fillMaxWidth(), onClick = act.connect)
+            }
+        }
+        is DaemonProblem.TooOld -> {
+            Notice(goatty.warningTone, "goattyd is too old", "Version ${problem.version.orEmpty()} doesn't work with this app.", R.drawable.ic_download)
+            if (available != null) {
+                PrimaryButton("Update", R.drawable.ic_download, Modifier.fillMaxWidth()) { act.install(false) }
+                QuietButton("Update and end sessions", R.drawable.ic_circle_x, Modifier.fillMaxWidth(), danger = true, onClick = onEnd)
+            } else {
+                Code("goatty update")
+            }
+        }
+        is DaemonProblem.TooNew -> Notice(
+            goatty.warningTone, "Update this app", "goattyd ${problem.version.orEmpty()} on the host is newer than the app understands.", R.drawable.ic_download,
+        ) { QuietButton("Try again", R.drawable.ic_refresh, onClick = act.connect) }
+    }
+}

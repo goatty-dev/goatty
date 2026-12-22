@@ -1,0 +1,33 @@
+[package]
+name = "goatty-mobile-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "goatty's mobile apps without their UI: hosts, connections, panes, keys and settings"
+
+[dependencies]
+goatty-client.workspace = true
+goatty-config.workspace = true
+goatty-proto.workspace = true
+goatty-ssh.workspace = true
+goatty-term.workspace = true
+anyhow.workspace = true
+flume.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+unicode-width.workspace = true
+uniffi.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

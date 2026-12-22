@@ -1,0 +1,84 @@
+package dev.goatty.mobile.ui.hosts
+
+import android.text.format.Formatter
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import dev.goatty.mobile.R
+import dev.goatty.mobile.core.Host
+import dev.goatty.mobile.core.HostView
+import dev.goatty.mobile.core.InstallStep
+import dev.goatty.mobile.core.PaneLink
+import dev.goatty.mobile.core.PaneView
+import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.ProgramState
+import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.ui.c
+import dev.goatty.mobile.ui.goatty
+
+val Host.label get() = name.ifBlank { address }
+
+/** Its name, with the way there when another computer has the same one. */
+fun List<HostView>.nameOf(host: Host): String = when {
+    none { it.host.id != host.id && it.host.label == host.label } -> host.label
+    host.name.isBlank() -> host.route
+    else -> "${host.name} (${host.route})"
+}
+
+val Host.route get() = "$user@$address" + if (port.toInt() == 22) "" else ":$port"
+
+/** A connection's state in a few words. */
+fun HostView.words(): String = when (phase) {
+    Phase.Idle -> "Not connected"
+    Phase.Connecting -> "Connecting"
+    Phase.Connected -> "Connected"
+    is Phase.Reconnecting -> "Reconnecting"
+    is Phase.NeedsUser -> "Needs you to sign in"
+    is Phase.Failed -> "Couldn't connect"
+    is Phase.NeedsDaemon -> "Needs goattyd"
+    is Phase.Installing -> "Installing goattyd"
+}
+
+/** Something is going on that ends by itself. */
+val HostView.busy get() = phase == Phase.Connecting || phase is Phase.Reconnecting || phase is Phase.Installing
+
+fun HostView.icon() = when (os) {
+    "macos" -> R.drawable.ic_command
+    "linux" -> R.drawable.ic_linux
+    else -> R.drawable.ic_monitor
+}
+
+fun InstallStep.words() = when (this) {
+    InstallStep.HOST_DOWNLOAD -> "The host downloads goattyd"
+    InstallStep.PHONE_DOWNLOAD -> "Downloading goattyd"
+    InstallStep.UPLOAD -> "Copying goattyd to the host"
+    InstallStep.START -> "Starting goattyd"
+}
+
+@Composable
+fun HostView.color(): Color = when (phase) {
+    Phase.Connected -> goatty.success.c
+    Phase.Connecting, is Phase.Reconnecting, is Phase.Installing -> goatty.warning.c
+    is Phase.Failed -> goatty.danger.c
+    is Phase.NeedsUser, is Phase.NeedsDaemon -> goatty.warning.c
+    Phase.Idle -> goatty.faint.c
+}
+
+@Composable
+fun PaneView.color(): Color = when {
+    link is PaneLink.Lost || link is PaneLink.Exited -> goatty.faint.c
+    link != PaneLink.Connected -> goatty.warning.c
+    report?.state == ProgramState.BLOCKED -> goatty.warning.c
+    report?.state == ProgramState.ERROR -> goatty.danger.c
+    report?.state == ProgramState.WORKING -> goatty.accent.c
+    else -> goatty.success.c
+}
+
+/** A path with the home directory as `~`, short enough for one line. */
+fun shortPath(path: String): String =
+    path.replaceFirst(Regex("^(/home/[^/]+|/Users/[^/]+|/root)(?=/|$)"), "~")
+
+fun SessionView.name(): String = title.ifBlank { process ?: "Shell" }
+
+@Composable
+fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())

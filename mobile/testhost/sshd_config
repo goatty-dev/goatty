@@ -1,0 +1,24 @@
+Port 22
+Port 2222
+UsePAM yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AllowTcpForwarding yes
+MaxAuthTries 6
+MaxSessions 20
+Subsystem sftp internal-sftp
+
+Match User keyonly
+    PasswordAuthentication no
+
+# Password, then a one-time code, both through keyboard-interactive.
+Match User twofactor
+    PasswordAuthentication no
+    KbdInteractiveAuthentication yes
+    AuthenticationMethods keyboard-interactive
+
+# keyboard-interactive only, as on many PAM set-ups.
+Match LocalPort 2222
+    PasswordAuthentication no
+    KbdInteractiveAuthentication yes

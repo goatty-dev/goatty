@@ -1,0 +1,90 @@
+# Development
+
+```
+core/       Rust: SSH, goattyd, terminals, settings. Shared by both apps.
+android/    :core (bindings and the Rust library), :terminal (the view), :app
+testhost/   A container with sshd and goattyd, to test against
+scripts/    Checks and generators
+docs/       The plan, the features, this file
+```
+
+## What you need
+
+- Rust (stable), with `rustup target add aarch64-linux-android`
+- `cargo install cargo-ndk`
+- JDK 21, and the Android SDK with `platforms;android-37.2`, `build-tools;36.0.0` and `ndk;28.2.13676358`
+- Docker for the test host
+
+Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` (`$ANDROID_HOME/ndk/28.2.13676358`).
+
+## Core
+
+```sh
+cd core
+cargo test --workspace
+cargo clippy --workspace --all-targets
+```
+
+`goatty-client`, `goatty-config`, `goatty-proto` and `goatty-term` come from [goatty](https://github.com/goatty-dev/goatty) at the revision in `core/Cargo.toml`. To work on both at once:
+
+```sh
+scripts/use-goatty.sh ../goatty   # build against a checkout
+scripts/use-goatty.sh             # back to the pinned revision
+```
+
+When you raise the revision, also look at `VERSION` and the checksums in `core/crates/goatty-mobile-core/src/install.rs`: that's the goattyd the app installs, and both must speak the same protocol.
+
+## The test host
+
+```sh
+testhost/run.sh up
+scripts/fetch-goattyd.sh /tmp/goattyd
+testhost/run.sh goattyd /tmp/goattyd
+
+cd core
+cargo test -p goatty-ssh -p gm-cli -- --ignored --test-threads=1
+```
+
+These tests log in, lose the network for 30 seconds, change host keys, install goattyd and more. They only use the container, never a goattyd of yours. `testhost/run.sh` without arguments lists what it can do, a slow cellular link for example.
+
+`gm-cli` is the core without a phone:
+
+```sh
+cargo run -p gm-cli -- --help
+```
+
+## Android
+
+```sh
+cd android
+./gradlew :app:installDebug                    # arm64 phones
+./gradlew :app:installDebug -Pabis=x86_64      # an emulator
+./gradlew :terminal:testDebugUnitTest :app:testDebugUnitTest
+```
+
+Gradle builds the Rust library and the bindings itself.
+
+- `ScreensTest` draws every screen with the real core on the desktop. With `-Proborazzi.test.record=true` the pictures land in `android/app/build/screens`.
+- `ShellTest` draws a real shell from the test host with the real view: `GOATTY_TESTHOST=1 ./gradlew :app:testDebugUnitTest -Proborazzi.test.record=true`.
+- To connect a phone on USB to the test host: `adb reverse tcp:2200 tcp:2200`, then add `dev@127.0.0.1:2200` with the password `goatty-test`.
+- **Settings, Troubleshooting, Show drawing times** puts frame times and typing latency over the terminal.
+
+The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed next to a release.
+
+## Checks
+
+| Command | What it does |
+|---|---|
+| `scripts/licenses.py` | Writes the licences of all Rust libraries for the About screen. Refuses GPL and AGPL. `--check` in CI. |
+| `scripts/features.py ../goatty` | Every action, setting and protocol message of goatty must be in `features.md`. |
+| `scripts/ui-text.py` | Refuses dashes, arrows, dots and other signs used as decoration in the app's texts. In CI. |
+| `scripts/icons.py ../goatty/crates/goatty-app/assets/icons` | Converts goatty's icons for Android. |
+| `scripts/ios-framework.sh` | Builds `GoattyCore.xcframework`. Needs a Mac. |
+
+## Rules
+
+- No code from GPL or AGPL projects. Their ideas are fine.
+- The display list (`render.rs`) is read by hand in Kotlin. Raise `LAYOUT_VERSION` with every change, and `Native.LAYOUT` with it.
+- Screens are made of the parts in `ui/Parts.kt` and follow "How the app looks and speaks" in `architecture.md`, section 14. A new setting is one entry in `SettingsModel.kt`.
+- Never take the width of text from `Paint.measureText`: it rounds up. `FontSet.widthOf` is exact.
+- Tick a box in `features.md` only when it works on a phone.

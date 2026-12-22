@@ -1,0 +1,86 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/goatty-dev/goatty-mobile"
+publish = false
+
+[workspace.dependencies]
+goatty-ssh = { path = "crates/goatty-ssh" }
+goatty-mobile-core = { path = "crates/goatty-mobile-core" }
+
+# goatty itself: the protocol, the terminal, the connection to goattyd. All four
+# from the same commit. To build against a local checkout, see docs/development.md.
+goatty-client = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
+goatty-config = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
+goatty-proto = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
+goatty-term = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
+
+anyhow = "1"
+log = "0.4"
+parking_lot = "0.13"
+thiserror = "2"
+unicode-width = "0.2"
+zeroize = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+flume = "0.12"
+regex = "1"
+sha2 = "0.11"
+jni = { version = "0.22.5", default-features = false }
+uniffi = "0.33.0"
+
+# `ring` instead of the default aws-lc-rs: no CMake or assembler needed for
+# Android and iOS, and a smaller library.
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-ctr",
+    "cipher-aes-cbc",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Terminal parsing and crypto are unusable without optimisation, also in tests.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Kept: every entry point catches panics (see goatty-mobile-ffi).
+panic = "unwind"
+strip = "debuginfo"
+
+# For debug builds of the app: as fast at run time, nearly, but linking needs
+# a fraction of the memory and time.
+[profile.phone]
+inherits = "release"
+lto = "off"
+codegen-units = 16
