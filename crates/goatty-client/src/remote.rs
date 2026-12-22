@@ -33,7 +33,6 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use goatty_proto::PROTOCOL_VERSION;
@@ -118,11 +117,7 @@ fn windows_probe_script() -> String {
 
 /// Ask a Windows host for its platform and this build's goattyd.
 pub(crate) fn probe_windows(target: &SshTarget, interactive: bool) -> Result<Probe> {
-    let out = target
-        .command_with(&powershell(&windows_probe_script()), interactive)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("couldn't run {}", target.program))?;
+    let out = target.run(&powershell(&windows_probe_script()), None, interactive)?;
     let stderr: Vec<String> = String::from_utf8_lossy(&out.stderr).lines().map(String::from).collect();
     parse_probe(&stderr).with_context(|| format!("asking {} about Windows failed: {}", target.host, last_words(&out.stderr, &out.stdout)))
 }
@@ -389,14 +384,8 @@ pub fn install(target: &SshTarget, binary: &Path) -> Result<()> {
     let windows = target.is_windows() || binary.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
     let command = if windows { powershell(&windows_install_script(size)) } else { format!("sh -c {}", sh_quote(&install_script(size))) };
     log::info!("installing {} on {} ({size} bytes)", binary_name(), target.host);
-    let out = target
-        .command(&command)
-        .stdin(Stdio::from(file))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .with_context(|| format!("couldn't run {}", target.program))?;
-    if !out.status.success() {
+    let out = target.run(&command, Some(file), true)?;
+    if !out.success() {
         bail!("installing goattyd on {} failed: {}", target.host, last_words(&out.stderr, &out.stdout));
     }
     Ok(())
@@ -406,12 +395,8 @@ pub fn install(target: &SshTarget, binary: &Path) -> Result<()> {
 /// build's installed goattyd (`goattyd stop --force` works on daemons of any
 /// version). Its sessions end.
 pub fn stop_daemon(target: &SshTarget) -> Result<()> {
-    let out = target
-        .command(&daemon_command(target, "stop --force"))
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("couldn't run {}", target.program))?;
-    if !out.status.success() {
+    let out = target.run(&daemon_command(target, "stop --force"), None, true)?;
+    if !out.success() {
         bail!("stopping goattyd on {} failed: {}", target.host, last_words(&out.stderr, &out.stdout));
     }
     Ok(())
@@ -424,12 +409,8 @@ pub fn stop_daemon(target: &SshTarget) -> Result<()> {
 /// it is stopped and its sessions end.
 pub fn restart_daemon(target: &SshTarget, force: bool) -> Result<()> {
     let args = if force { "restart --force" } else { "restart" };
-    let out = target
-        .command(&daemon_command(target, args))
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("couldn't run {}", target.program))?;
-    if !out.status.success() {
+    let out = target.run(&daemon_command(target, args), None, true)?;
+    if !out.success() {
         bail!("restarting goattyd on {} failed: {}", target.host, last_words(&out.stderr, &out.stdout));
     }
     Ok(())
@@ -595,6 +576,8 @@ pub(crate) fn with_stderr(err: anyhow::Error, stderr: &[String]) -> anyhow::Erro
 mod tests {
     #[cfg(unix)]
     use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::process::Stdio;
 
     use super::*;
 

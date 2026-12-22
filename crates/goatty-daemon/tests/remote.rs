@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goatty_client::remote::{self, RemoteProblem};
-use goatty_client::{Connection, Endpoint, PaneEvent, PaneSink, SshTarget};
+use goatty_client::{Connection, Endpoint, PaneEvent, PaneSink, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget};
 use goatty_proto::{ClientMsg, HostInfo, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerMsg, StreamOpts, WinSize, encode, read_msg};
 use parking_lot::Mutex;
 
@@ -82,6 +82,10 @@ exec sh -c "$*"
         SshTarget { program: self.dir.path().join("bin/ssh").display().to_string(), ..SshTarget::new("fakehost") }
     }
 
+    fn shell_target(&self) -> SshTarget {
+        SshTarget::with_shell("fakehost", Arc::new(LocalRemoteShell { root: self.dir.path().to_path_buf() }))
+    }
+
     fn sock(&self) -> PathBuf {
         self.dir.path().join("run/d.sock")
     }
@@ -97,6 +101,69 @@ impl Drop for Host {
         if self.installed().exists() {
             let _ = self.target().command(&format!("{} stop", self.installed().display())).stderr(Stdio::null()).status();
         }
+    }
+}
+
+#[derive(Debug)]
+struct LocalRemoteShell {
+    root: PathBuf,
+}
+
+struct ChildProcessControl {
+    child: Child,
+    exit: Option<i32>,
+}
+
+impl RemoteProcessControl for ChildProcessControl {
+    fn wait(&mut self, timeout: Duration) -> Option<i32> {
+        if let Some(code) = self.exit {
+            return Some(code);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    self.exit = status.code();
+                    return self.exit;
+                }
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                _ => return None,
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        if let Ok(status) = self.child.wait() {
+            self.exit = status.code();
+        }
+    }
+}
+
+impl RemoteShell for LocalRemoteShell {
+    fn exec(&self, command: &str, _interactive: bool) -> anyhow::Result<RemoteProcess> {
+        let mut child = Command::new(self.root.join("sysbin/sh"))
+            .args(["-c", command])
+            .env("HOME", self.root.join("home"))
+            .env("XDG_RUNTIME_DIR", self.root.join("run"))
+            .env("GOATTY_SOCKET", self.root.join("run/d.sock"))
+            .env("GOATTY_SHELL", "/bin/sh")
+            .env("PATH", self.root.join("sysbin"))
+            .env("RUST_LOG", "warn,rio_vt=error")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        Ok(RemoteProcess {
+            stdin: Box::new(child.stdin.take().unwrap()),
+            stdout: Box::new(child.stdout.take().unwrap()),
+            stderr: Box::new(child.stderr.take().unwrap()),
+            control: Box::new(ChildProcessControl { child, exit: None }),
+        })
     }
 }
 
@@ -162,6 +229,36 @@ fn ssh_host_without_goattyd_gets_it_installed() {
     }
     // Nothing to stop is fine for `stop --force` (the update path runs it blindly).
     remote::stop_daemon(&host.target()).unwrap();
+}
+
+#[test]
+fn remote_shell_end_to_end() {
+    let host = Host::new();
+    let endpoint = Endpoint::Ssh(host.shell_target());
+
+    let err = Connection::open(endpoint.clone(), "test").err().expect("no goattyd yet");
+    let Some(RemoteProblem::NotInstalled { host: name, platform }) = err.downcast_ref::<RemoteProblem>() else { panic!("{err:#}") };
+    assert_eq!(name, "fakehost");
+    let here = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    assert_eq!(platform.target(), Some(here.as_str()), "{platform}");
+
+    remote::install(&host.shell_target(), Path::new(env!("CARGO_BIN_EXE_goattyd"))).unwrap();
+    assert!(host.installed().is_file());
+
+    let conn = Connection::open(endpoint, "test").unwrap();
+    assert_eq!(conn.protocol_version(), PROTOCOL_VERSION);
+    let sink = Arc::new(Collect::default());
+    let id = conn.create(SIZE, None, sink.clone()).unwrap();
+    conn.input(id, b"echo shell-$((21*2))\r");
+    sink.wait_for("shell-42");
+    drop(conn);
+
+    remote::stop_daemon(&host.shell_target()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while UnixStream::connect(host.sock()).is_ok() {
+        assert!(Instant::now() < deadline, "daemon still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A goattyd that `goattyd proxy` started over SSH outlives the SSH

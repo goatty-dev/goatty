@@ -11,8 +11,8 @@
 //!     thread never blocks on a congested or dead link,
 //!   * **heartbeat** (remote only): measures RTT and tears down links that
 //!     have gone silent, which triggers the reconnect.
-//! * [`transport`] turns an [`Endpoint`] (local socket, `ssh host`, any
-//!   stdio command) into a byte stream.
+//! * [`transport`] turns an [`Endpoint`] (local socket, `ssh host`, embedded
+//!   [`RemoteShell`], or any stdio command) into a byte stream.
 //! * [`remote`] finds, installs and restarts goattyd on SSH hosts and
 //!   explains failed connects ([`RemoteProblem`]); [`askpass`] decodes ssh's
 //!   prompts for the GUI.
@@ -101,7 +101,9 @@ pub fn hostname() -> String {
 pub use handshake::VersionMismatch;
 pub use local::LocalProblem;
 pub use remote::RemoteProblem;
-pub use transport::{Endpoint, SshTarget, TailnetTarget, Via, connect_or_spawn_daemon, ssh_program};
+pub use transport::{
+    Endpoint, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, TailnetTarget, Via, connect_or_spawn_daemon, ssh_program,
+};
 
 /// Receives one session's terminal stream. Called on the connection's
 /// reader thread; keep it fast (feed a VT, wake the UI).
