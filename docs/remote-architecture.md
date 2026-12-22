@@ -155,6 +155,8 @@ ssh's stderr is captured (logged, last 40 lines kept): a failed connect shows ss
 
 `goattyd proxy` connects to the host's daemon socket, starting the daemon if needed, and relays bytes in both directions. It writes stdout through the raw fd, because std's `Stdout` is line-buffered and would hold binary frames back.
 
+**Embedded SSH (`RemoteShell`).** Clients without a system `ssh` program (such as goatty's mobile apps, which embed their own SSH library) can pass a `RemoteShell` via `SshTarget::with_shell`. `goatty-client` stays free of SSH dependencies, while the proxy script, stderr capture, Windows detection and retry, install, stop, restart, `RemoteProblem` diagnosis, and non-interactive reconnects all run unchanged through `RemoteShell::exec`, skipping `ssh -G`, askpass, and OpenSSH connection sharing.
+
 **Tailscale:** works out of the box with `--ssh <magicdns-name>`, using normal OpenSSH over the tailnet or Tailscale SSH. Without SSH, paired tailnet hosts connect through `Endpoint::Tailnet` ([`tailnet.md`](tailnet.md)): on Unix still no network socket in goattyd, because tailscaled forwards into a Unix socket. On Windows, where Serve can't forward into a socket or pipe, the gateway listens on `127.0.0.1` only, and every connection must pass the device-key handshake before it reaches the daemon.
 
 ### WSL (implemented: `goatty --wsl <distro> [--remote-daemon PATH]`, #452)

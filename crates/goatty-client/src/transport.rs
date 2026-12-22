@@ -6,6 +6,8 @@
 //!
 //! * `ssh host` — reuses `~/.ssh/config`, agent, keys, ProxyJump,
 //!   ControlMaster, known_hosts and Tailscale SSH, with no SSH code in goatty,
+//! * a [`RemoteShell`] on [`SshTarget::with_shell`] for clients without a
+//!   system `ssh` binary (such as mobile apps that embed an SSH library),
 //! * `wsl.exe -d <distro>` for this computer's WSL distributions ([`crate::wsl`]),
 //! * `docker exec -i box`, `kubectl exec -i pod --`, `distrobox enter`, …,
 //! * the local proxy itself (used by tests to cover the remote path end to end).
@@ -16,7 +18,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,7 +34,7 @@ use crate::remote;
 pub enum Endpoint {
     /// The daemon on this machine (auto-started if needed).
     Local,
-    /// goattyd on another host, through the system's `ssh`.
+    /// goattyd on another host, through the system's `ssh` or a [`RemoteShell`].
     Ssh(SshTarget),
     /// goattyd in a WSL distribution of this Windows computer, through
     /// `wsl.exe` ([`SshTarget::wsl`], [`crate::wsl`]).
@@ -69,10 +71,34 @@ pub enum Via {
     Wsl,
 }
 
-/// A host goatty runs commands on through a program: the system's OpenSSH
-/// client, or `wsl.exe` for a WSL distribution ([`Via`]). Finding,
-/// installing and restarting goattyd there ([`crate::remote`]) work the
-/// same way for both.
+/// Runs commands on a host without the system's ssh program, for clients that
+/// embed an SSH library (goatty's mobile apps).
+pub trait RemoteShell: std::fmt::Debug + Send + Sync {
+    /// Start `command` on the host as `ssh host <command>` would (run by the user's login shell,
+    /// no PTY). `interactive: false`: fail instead of asking the user anything.
+    fn exec(&self, command: &str, interactive: bool) -> Result<RemoteProcess>;
+}
+
+/// A command running on the host through a [`RemoteShell`].
+pub struct RemoteProcess {
+    /// Dropping it sends EOF.
+    pub stdin: Box<dyn Write + Send>,
+    pub stdout: Box<dyn Read + Send>,
+    pub stderr: Box<dyn Read + Send>,
+    pub control: Box<dyn RemoteProcessControl>,
+}
+
+pub trait RemoteProcessControl: Send {
+    /// Wait up to `timeout` for the command to end. `None`: still running, or it ended without an exit code.
+    fn wait(&mut self, timeout: Duration) -> Option<i32>;
+    /// Close the channel; unblocks the readers and the writer.
+    fn kill(&mut self);
+}
+
+/// A host goatty runs commands on through a program — the system's OpenSSH
+/// client, `wsl.exe` for a WSL distribution ([`Via`]) — or through an embedded
+/// [`RemoteShell`]. Finding, installing and restarting goattyd there
+/// ([`crate::remote`]) work the same way for all of them.
 #[derive(Debug, Clone)]
 pub struct SshTarget {
     /// Anything ssh accepts: `user@host`, an alias from `~/.ssh/config`, a
@@ -100,6 +126,10 @@ pub struct SshTarget {
     /// through ([`SshTarget::shared_login`]), decided on the first run and
     /// shared by clones; `None` inside: they don't share one.
     pub shared_login: Arc<std::sync::OnceLock<Option<String>>>,
+    /// Embedded SSH implementation used instead of running `program`
+    /// ([`SshTarget::with_shell`]). When set, connection sharing, askpass
+    /// and `ssh -G` are skipped.
+    pub shell: Option<Arc<dyn RemoteShell>>,
 }
 
 /// How long a shared ssh login stays open after goatty's last ssh run to
@@ -135,7 +165,14 @@ impl SshTarget {
             via: Via::Ssh,
             wsl_vsock: Arc::default(),
             shared_login: Arc::default(),
+            shell: None,
         }
+    }
+
+    /// A host reached through an embedded SSH library ([`RemoteShell`]) rather
+    /// than the system's `ssh` program.
+    pub fn with_shell(host: &str, shell: Arc<dyn RemoteShell>) -> Self {
+        Self { shell: Some(shell), ..Self::new(host) }
     }
 
     /// The WSL distribution `distro` of this computer.
@@ -200,6 +237,70 @@ impl SshTarget {
         goatty_proto::process::hide_console(&mut c);
         c
     }
+    /// Run a one-shot command on the host, optionally streaming `stdin` into
+    /// it, and collect its exit status and output.
+    pub(crate) fn run(&self, remote: &str, stdin: Option<std::fs::File>, interactive: bool) -> Result<RemoteOutput> {
+        if let Some(shell) = &self.shell {
+            return run_shell(shell.as_ref(), remote, stdin, interactive);
+        }
+        let mut cmd = self.command_with(remote, interactive);
+        match stdin {
+            Some(file) => cmd.stdin(Stdio::from(file)),
+            None => cmd.stdin(Stdio::null()),
+        };
+        let out = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).output().with_context(|| format!("couldn't run {}", self.program))?;
+        Ok(RemoteOutput { exit: out.status.code(), stdout: out.stdout, stderr: out.stderr })
+    }
+}
+
+/// Collected result of a one-shot command run on an [`SshTarget`].
+pub(crate) struct RemoteOutput {
+    pub exit: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl RemoteOutput {
+    pub(crate) fn success(&self) -> bool {
+        self.exit == Some(0)
+    }
+}
+
+/// How long [`run_shell`] waits for the exit code after stdout and stderr hit EOF.
+const REMOTE_RUN_EXIT_WAIT: Duration = Duration::from_secs(10);
+
+fn run_shell(shell: &dyn RemoteShell, remote: &str, stdin: Option<std::fs::File>, interactive: bool) -> Result<RemoteOutput> {
+    let RemoteProcess { stdin: mut remote_stdin, mut stdout, mut stderr, mut control } = shell.exec(remote, interactive)?;
+    let (stdout, stderr, write_err) = std::thread::scope(|s| {
+        let out = s.spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        });
+        let err = s.spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        });
+        let write_err = stdin.and_then(|mut file| std::io::copy(&mut file, &mut remote_stdin).and_then(|_| remote_stdin.flush()).err());
+        // Dropping stdin sends EOF so the remote command can finish.
+        drop(remote_stdin);
+        let stdout = out.join().unwrap_or_default();
+        let stderr = err.join().unwrap_or_default();
+        (stdout, stderr, write_err)
+    });
+    let exit = control.wait(REMOTE_RUN_EXIT_WAIT).or_else(|| {
+        control.kill();
+        control.wait(Duration::ZERO)
+    });
+    if exit.is_none()
+        && stderr.is_empty()
+        && stdout.is_empty()
+        && let Some(err) = write_err
+    {
+        return Err(err.into());
+    }
+    Ok(RemoteOutput { exit, stdout, stderr })
 }
 
 impl SshTarget {
@@ -209,11 +310,15 @@ impl SshTarget {
     /// each. The first run becomes the master; it stays
     /// [`SHARED_LOGIN_PERSIST`] seconds after the last run ended.
     ///
-    /// `None` (each run logs in by itself) when the user's ssh config sets
-    /// its own `ControlPath` for the host (theirs is used then), on Windows
-    /// (Win32-OpenSSH has no connection sharing), or when goatty's runtime
-    /// directory isn't private to the user or too long for a socket path.
+    /// `None` (each run logs in by itself) when using a [`RemoteShell`], when
+    /// the user's ssh config sets its own `ControlPath` for the host (theirs
+    /// is used then), on Windows (Win32-OpenSSH has no connection sharing), or
+    /// when goatty's runtime directory isn't private to the user or too long
+    /// for a socket path.
     pub fn shared_login(&self) -> Option<&str> {
+        if self.shell.is_some() {
+            return None;
+        }
         self.shared_login.get_or_init(|| self.decide_shared_login()).as_deref()
     }
 
@@ -224,7 +329,7 @@ impl SshTarget {
 
     #[cfg(unix)]
     fn decide_shared_login(&self) -> Option<String> {
-        if self.is_wsl() || user_control_path(&self.program, &self.host) {
+        if self.is_wsl() || self.shell.is_some() || user_control_path(&self.program, &self.host) {
             return None;
         }
         let dir = goatty_proto::runtime_dir();
@@ -380,7 +485,11 @@ impl Endpoint {
             Endpoint::Local => "local".into(),
             Endpoint::Ssh(t) => {
                 let daemon = t.remote_daemon.as_deref().unwrap_or("");
-                format!("ssh:{}:{}:{}:{}:{}:{}", t.program.len(), t.program, t.host.len(), t.host, daemon.len(), daemon)
+                if t.shell.is_some() {
+                    format!("ssh:embedded:{}:{}:{}:{}", t.host.len(), t.host, daemon.len(), daemon)
+                } else {
+                    format!("ssh:{}:{}:{}:{}:{}:{}", t.program.len(), t.program, t.host.len(), t.host, daemon.len(), daemon)
+                }
             }
             Endpoint::Wsl(t) => {
                 let daemon = t.remote_daemon.as_deref().unwrap_or("");
@@ -422,7 +531,11 @@ impl Endpoint {
                 } else {
                     format!("sh -c {}", sh_quote(&remote::proxy_script(t.remote_daemon.as_deref())))
                 };
-                spawn_stdio(t.command_with(&remote, interactive), &t.host)
+                if let Some(shell) = &t.shell {
+                    spawn_shell(shell.as_ref(), &remote, interactive, &t.host)
+                } else {
+                    spawn_stdio(t.command_with(&remote, interactive), &t.host)
+                }
             }
             Endpoint::Wsl(t) => {
                 #[cfg(windows)]
@@ -516,6 +629,20 @@ fn spawn_stdio(mut cmd: Command, label: &str) -> Result<Transport> {
     })
 }
 
+/// Start `command` through an embedded [`RemoteShell`], wiring its stdio and
+/// stderr tail into a [`Transport`]. Errors from `exec` are returned unchanged
+/// so callers can downcast transport-specific SSH failures.
+fn spawn_shell(shell: &dyn RemoteShell, command: &str, interactive: bool, label: &str) -> Result<Transport> {
+    let proc = shell.exec(command, interactive)?;
+    let stderr = StderrTail::spawn(proc.stderr, label);
+    Ok(Transport {
+        reader: BufReader::with_capacity(256 << 10, proc.stdout),
+        writer: proc.stdin,
+        closer: Closer(Arc::new(Mutex::new(Some(CloseHandle::Remote(proc.control, stderr.clone()))))),
+        stderr,
+    })
+}
+
 /// The last lines a transport command wrote to stderr.
 #[derive(Clone, Default)]
 pub struct StderrTail(Arc<(Mutex<TailState>, Condvar)>);
@@ -531,7 +658,7 @@ struct TailState {
 const TAIL_LINES: usize = 40;
 
 impl StderrTail {
-    fn spawn(stderr: ChildStderr, label: &str) -> Self {
+    fn spawn(stderr: impl Read + Send + 'static, label: &str) -> Self {
         let tail = Self::default();
         let t = tail.clone();
         let label = label.to_string();
@@ -588,6 +715,8 @@ pub(crate) enum CloseHandle {
     Socket(LocalStream),
     /// A transport command, and where its exit code goes.
     Child(Child, StderrTail),
+    /// A command running through a [`RemoteShell`], and where its exit code goes.
+    Remote(Box<dyn RemoteProcessControl>, StderrTail),
     Net(goatty_net::link::Closer),
     #[cfg(windows)]
     HvSocket(Arc<crate::wsl::hyperv::HvSocket>),
@@ -623,6 +752,18 @@ impl Closer {
                     }
                 };
                 tail.0.0.lock().exit = status.and_then(|s| s.code());
+            }
+            Some(CloseHandle::Remote(mut control, tail)) => {
+                let exit = if grace.is_zero() {
+                    control.kill();
+                    control.wait(Duration::ZERO)
+                } else {
+                    control.wait(grace).or_else(|| {
+                        control.kill();
+                        control.wait(Duration::ZERO)
+                    })
+                };
+                tail.0.0.lock().exit = exit;
             }
             Some(CloseHandle::Net(c)) => c.close(),
             #[cfg(windows)]
@@ -910,5 +1051,284 @@ mod tests {
         let mut client = client;
         client.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"primry");
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct FakeSshError(&'static str);
+
+    impl std::fmt::Display for FakeSshError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for FakeSshError {}
+
+    #[derive(Debug)]
+    struct FailingShell {
+        msg: &'static str,
+        interactive: Mutex<Vec<bool>>,
+    }
+
+    impl FailingShell {
+        fn new(msg: &'static str) -> Arc<Self> {
+            Arc::new(Self { msg, interactive: Mutex::new(Vec::new()) })
+        }
+    }
+
+    impl RemoteShell for FailingShell {
+        fn exec(&self, _command: &str, interactive: bool) -> Result<RemoteProcess> {
+            self.interactive.lock().push(interactive);
+            Err(anyhow::Error::new(FakeSshError(self.msg)))
+        }
+    }
+
+    #[test]
+    fn remote_shell_cache_key_and_shared_login() {
+        let shell = FailingShell::new("unused");
+        let t_shell = SshTarget::with_shell("prod-a", shell.clone());
+        // Debug + Clone on SshTarget keep working with a RemoteShell.
+        let cloned = t_shell.clone();
+        assert!(!format!("{cloned:?}").is_empty());
+        assert_eq!(t_shell.shared_login(), None);
+
+        let ep_shell = Endpoint::Ssh(t_shell.clone());
+        let ep_ssh = Endpoint::ssh("prod-a", None);
+        let ep_shell_other = Endpoint::Ssh(SshTarget::with_shell("prod-b", shell.clone()));
+        let mut t_custom = t_shell;
+        t_custom.remote_daemon = Some("/opt/goattyd".into());
+        let ep_shell_custom = Endpoint::Ssh(t_custom);
+
+        assert_ne!(ep_shell.cache_key(), ep_ssh.cache_key());
+        assert_ne!(ep_shell.cache_key(), ep_shell_other.cache_key());
+        assert_ne!(ep_shell.cache_key(), ep_shell_custom.cache_key());
+    }
+
+    #[test]
+    fn remote_shell_exec_error_is_downcastable_and_passes_interactive() {
+        let shell = FailingShell::new("host key verification failed");
+        let target = SshTarget::with_shell("mobile-box", shell.clone());
+        let endpoint = Endpoint::Ssh(target.clone());
+
+        let err = endpoint.connect(false).err().expect("exec error");
+        assert_eq!(err.downcast_ref::<FakeSshError>(), Some(&FakeSshError("host key verification failed")));
+
+        let err = crate::Connection::open(endpoint, "test").err().expect("open error");
+        assert_eq!(err.downcast_ref::<FakeSshError>(), Some(&FakeSshError("host key verification failed")));
+
+        let err = crate::remote::stop_daemon(&target).unwrap_err();
+        assert_eq!(err.downcast_ref::<FakeSshError>(), Some(&FakeSshError("host key verification failed")));
+
+        assert_eq!(*shell.interactive.lock(), vec![false, true, true]);
+    }
+
+    #[cfg(unix)]
+    struct ChildControl {
+        child: Child,
+        exit: Option<i32>,
+    }
+
+    #[cfg(unix)]
+    impl RemoteProcessControl for ChildControl {
+        fn wait(&mut self, timeout: Duration) -> Option<i32> {
+            if let Some(code) = self.exit {
+                return Some(code);
+            }
+            let deadline = Instant::now() + timeout;
+            loop {
+                match self.child.try_wait() {
+                    Ok(Some(status)) => {
+                        self.exit = status.code();
+                        return self.exit;
+                    }
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                    _ => return None,
+                }
+            }
+        }
+
+        fn kill(&mut self) {
+            let _ = self.child.kill();
+            if let Ok(status) = self.child.wait() {
+                self.exit = status.code();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn find_unix_tool(name: &str) -> Option<PathBuf> {
+        std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .chain(["/usr/bin", "/bin", "/usr/sbin"].into_iter().map(PathBuf::from))
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+    }
+
+    #[cfg(unix)]
+    #[derive(Debug)]
+    struct LocalShell {
+        home: PathBuf,
+        sysbin: PathBuf,
+        override_cmd: Option<String>,
+        calls: Mutex<Vec<(String, bool)>>,
+    }
+
+    #[cfg(unix)]
+    impl LocalShell {
+        fn new(dir: &std::path::Path) -> Arc<Self> {
+            let home = dir.join("home");
+            let sysbin = dir.join("sysbin");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::create_dir_all(&sysbin).unwrap();
+            for tool in ["sh", "uname", "mkdir", "cat", "wc", "chmod", "mv", "readlink", "rm", "ln"] {
+                let src = find_unix_tool(tool).unwrap_or_else(|| panic!("{tool} not found"));
+                std::os::unix::fs::symlink(src, sysbin.join(tool)).unwrap();
+            }
+            if let Some(src) = find_unix_tool("lsof") {
+                std::os::unix::fs::symlink(src, sysbin.join("lsof")).unwrap();
+            }
+            Arc::new(Self { home, sysbin, override_cmd: None, calls: Mutex::new(Vec::new()) })
+        }
+
+        fn with_override(dir: &std::path::Path, cmd: &str) -> Arc<Self> {
+            let base = Self::new(dir);
+            Arc::new(Self {
+                home: base.home.clone(),
+                sysbin: base.sysbin.clone(),
+                override_cmd: Some(cmd.into()),
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    impl RemoteShell for LocalShell {
+        fn exec(&self, command: &str, interactive: bool) -> Result<RemoteProcess> {
+            self.calls.lock().push((command.to_string(), interactive));
+            let actual = self.override_cmd.as_deref().unwrap_or(command);
+            let mut child = Command::new(self.sysbin.join("sh"))
+                .args(["-c", actual])
+                .env("HOME", &self.home)
+                .env("PATH", &self.sysbin)
+                .env_remove("XDG_DATA_HOME")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            Ok(RemoteProcess {
+                stdin: Box::new(child.stdin.take().unwrap()),
+                stdout: Box::new(child.stdout.take().unwrap()),
+                stderr: Box::new(child.stderr.take().unwrap()),
+                control: Box::new(ChildControl { child, exit: None }),
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_shell_proxy_reaches_not_installed_diagnosis() {
+        if remote::MACOS_CANDIDATES.iter().any(|p| std::path::Path::new(p).exists()) {
+            eprintln!("skipped: this computer has a goattyd the script finds anyway");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let shell = LocalShell::new(dir.path());
+        let target = SshTarget::with_shell("shellbox", shell.clone());
+
+        let err = crate::Connection::open(Endpoint::Ssh(target), "test").err().expect("no goattyd");
+        let Some(remote::RemoteProblem::NotInstalled { host, platform }) = err.downcast_ref::<remote::RemoteProblem>() else {
+            panic!("expected RemoteProblem::NotInstalled, got: {err:#}");
+        };
+        assert_eq!(host, "shellbox");
+        assert!(!platform.os.is_empty() && !platform.arch.is_empty(), "{platform:?}");
+
+        let calls = shell.calls.lock();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains("goatty-remote:"), "{}", calls[0].0);
+        assert!(calls[0].1, "initial connect should be interactive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_shell_install_uploads_large_file_and_surfaces_remote_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = LocalShell::new(dir.path());
+        let target = SshTarget::with_shell("shellbox", shell.clone());
+
+        // > 1 MiB fake goattyd script that reports this build's version.
+        let mut good = format!("#!/bin/sh\necho 'goattyd {}'\n", env!("CARGO_PKG_VERSION"));
+        let pad = "# ".to_string() + &"x".repeat(98) + "\n";
+        while good.len() <= 1_200_000 {
+            good.push_str(&pad);
+        }
+        let good_path = dir.path().join("good-goattyd");
+        std::fs::write(&good_path, &good).unwrap();
+
+        remote::install(&target, &good_path).unwrap();
+        let installed = shell.home.join(remote::BIN_DIR).join(remote::binary_name());
+        assert_eq!(std::fs::metadata(&installed).unwrap().len(), good.len() as u64);
+
+        // > 1 MiB fake goattyd script that fails --version with a distinct error message.
+        let mut bad = "#!/bin/sh\necho 'remote binary exploded' >&2\nexit 1\n".to_string();
+        while bad.len() <= 1_200_000 {
+            bad.push_str(&pad);
+        }
+        let bad_path = dir.path().join("bad-goattyd");
+        std::fs::write(&bad_path, &bad).unwrap();
+
+        let err = remote::install(&target, &bad_path).unwrap_err();
+        assert!(format!("{err:#}").contains("remote binary exploded"), "{err:#}");
+
+        // Early remote exit during a > 1 MiB upload must report the remote error, not BrokenPipe.
+        let early_dir = tempfile::tempdir().unwrap();
+        let early_shell = LocalShell::with_override(early_dir.path(), "echo 'remote disk full' >&2; exit 1");
+        let early_target = SshTarget::with_shell("shellbox", early_shell);
+        let err = remote::install(&early_target, &good_path).unwrap_err();
+        assert!(format!("{err:#}").contains("remote disk full"), "{err:#}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_shell_close_unblocks_blocked_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        // `exec cat` stays a single process blocked on stdin with no stdout,
+        // so killing it closes stdout immediately without orphaned children.
+        let shell = LocalShell::with_override(dir.path(), "exec cat");
+        let target = SshTarget::with_shell("shellbox", shell.clone());
+        let mut transport = Endpoint::Ssh(target).connect(false).unwrap();
+        assert!(!shell.calls.lock()[0].1);
+
+        let closer = transport.closer.clone();
+        let (done_tx, done_rx) = flume::bounded(1);
+        let reader_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let res = transport.reader.read(&mut buf);
+            let _ = done_tx.send(res);
+        });
+
+        // Give the reader thread a moment to block in `read`.
+        std::thread::sleep(Duration::from_millis(50));
+        closer.close();
+
+        let res = done_rx.recv_timeout(Duration::from_secs(3)).expect("closer.close() did not unblock reader");
+        assert!(matches!(res, Ok(0) | Err(_)), "expected EOF or read error after close, got {res:?}");
+        reader_thread.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_shell_skips_ssh_g() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ssh-called");
+        let fake_ssh = dir.path().join("ssh");
+        std::fs::write(&fake_ssh, format!("#!/bin/sh\necho called > {}\nexit 0\n", sh_quote(&marker.display().to_string()))).unwrap();
+        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut target = SshTarget::with_shell("shellbox", FailingShell::new("unused"));
+        target.program = fake_ssh.display().to_string();
+        assert_eq!(target.shared_login(), None);
+        assert!(!marker.exists(), "ssh -G must not be called when RemoteShell is set");
     }
 }
