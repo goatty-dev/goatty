@@ -1,6 +1,6 @@
 # goatty mobile: architecture and plan
 
-Status: **architecture settled and approved, M0 to M3 built and tried on a phone; open checks are noted at their milestones** (2026-12-22). Checked against goatty `4413cec` (0.4.6-rc.2, protocol v20).
+Status: **architecture settled and approved, M0 to M3 built and tried on a phone; M3b, the rework that followed from that, is built and waits for its try on a phone** (2026-12-22). Checked against goatty `4413cec` (0.4.6-rc.2, protocol v20).
 
 This file holds the architecture, the reasons for it, and the implementation plan. [`features.md`](features.md) tracks every goatty feature and setting and what happens to it on a phone.
 
@@ -305,6 +305,7 @@ Termix and Retty also draw on Canvas. If M0 shows it misses the budget on a mid-
 - [x] Box drawing, blocks, Braille, Powerline and sextants come from goatty's `box_drawing.rs` geometry, not the font, so there are no seams.
 - [x] Icons never shift the grid. A glyph wider than its cells is scaled down to fit.
 - [x] Ligatures follow `terminal.renderer`: `glyphs` (off) or `shaped` (on).
+- [x] A letter is exactly one cell wide. `Paint.measureText` rounds up to whole pixels, so widths are only ever taken from `getRunAdvance` (`FontSet.widthOf`), and a run is drawn as a whole only if its letters keep to the grid. Otherwise every letter would be a fraction off, and the cursor and selection ten columns away at the end of a line.
 
 ### Images
 
@@ -337,7 +338,7 @@ Every gesture has a visible alternative.
 | Two-finger drag | Always scrolls goatty's history, even inside a mouse program |
 
 - [ ] When a program uses the mouse, long press still selects text and a chip offers "Touch controls the app / the text".
-- [x] A new line of output never moves text under the finger while scrolled up. The scroll pill shows "New output ↓".
+- [x] A new line of output never moves text under the finger while scrolled up. The scroll pill shows "New output" with an arrow icon.
 - [x] Previous and next command use goatty's prompt marks and appear beside the scroll pill.
 
 ### Text input
@@ -372,6 +373,8 @@ Default, one row, scrolls sideways:
 - **Program rows:** an extra row by foreground program (vim, less, an agent asking for permission). goattyd already reports the program, and custom commands already have `when_program`.
 - **Actions:** a key can be a key, chord, text, snippet, goatty action or custom command.
 
+- **A touch is nothing yet.** The row scrolls, so a key waits 90 ms before it lights up, and vibrates only when it fires or opens its variants. A finger that scrolls away has done nothing.
+
 - [ ] Layout editor: drag keys, change size and row count, live preview, reset, import and export.
 - [ ] Layout per host, with a default for all.
 - [ ] Key repeat, haptics and key size are settings.
@@ -386,6 +389,21 @@ Default, one row, scrolls sideways:
 - [x] Mouse and trackpad: hover, right click, wheel, drag selection.
 
 ## 9. Opening the app, workspaces, tabs, panes
+
+### Places
+
+Three places in a navigation bar at the bottom. Everything else is a page on top of them, with a way back.
+
+| Place | What for |
+|---|---|
+| **Home** | Going on: open tabs, what still runs, a new shell in one tap. The start screen below grows here (M4.5) |
+| **Hosts** | Setting up: every host with its state, add, edit, SSH keys |
+| **Settings** | The pages of section 14 |
+
+- The bar is hidden in a terminal and on pages below a place. A terminal needs the height.
+- Back goes from Hosts and Settings to Home, and from Home out of the app.
+- Adding a host is a plus in the title of Hosts. A large button for it appears only while there is no host: it is needed once, not every day.
+- Workspaces (M4) live in Home, not in a fourth place. On wide and on low windows the bar becomes a rail at the side (M4.0).
 
 ### Opening logic
 
@@ -433,17 +451,18 @@ If the user touches anything while connecting, the app stops changing the screen
 │ nvim · ~/api · devbox          │
 │ cargo build · devbox · 3 min   │
 │                                │
-│ COMPUTERS                      │
-│ ● devbox   goattyd   [＋ Shell]│
-│ ○ nas      SSH       [＋ Shell]│
-│ ＋ Add a computer              │
+│ NEW SHELL                      │
+│ ● devbox   goattyd          ＋ │
+│ ○ nas      SSH              ＋ │
 └────────────────────────────────┘
 ```
 
 1. **Needs you:** agents that are blocked. Hidden when empty.
 2. **Workspaces:** card with layout miniature, name, hosts, tab count, last used.
 3. **Still running:** detached tabs and sessions that no workspace shows, so nothing is lost.
-4. **Computers:** connection state and a new shell in one tap.
+4. **New shell:** every host with its connection state, one tap away. Adding and editing hosts is in Hosts.
+
+The drawing shows what goes where. The look follows the rules in section 14: icons and badges, no signs from the keyboard.
 
 Behaviour:
 
@@ -466,14 +485,31 @@ Three ways in, best first:
 
 - The tab bar scrolls sideways and shows program icons, agent state and activity marks as on the desktop.
 - A tab with splits shows **one pane**, plus a small map of the split. Tap the map to pick a pane.
-- Landscape can show the split if each pane has at least 40 columns.
 - Floating panes appear in the map as an overlay and open as a sheet.
 
 **Viewing never changes the shared layout.** Splits, sizes and order change only through an explicit action (Split, Close, Move). Active tab, focused pane, zoom and scroll stay on the phone, as goatty already defines.
 
-### Tablets, foldables, Chromebooks
+### Every screen: landscape, tablets, foldables, Chromebooks
 
-From 700 dp width: real splits with draggable dividers, floating panes, and the vertical tab sidebar. Folding or rotating keeps the focused pane.
+The app has to look made for whatever it is on, not stretched. The layout follows the **window**, never the device or its orientation: a tablet in split screen is a phone, an unfolded phone is a small tablet. The limits are Android's window size classes.
+
+| Window | Typical | Places | Pages | Terminal |
+|---|---|---|---|---|
+| **Compact**, width under 600 dp | Phone, folded phone, half a tablet | Bar at the bottom | One page at a time | One pane with the split map |
+| **Low**, height under 480 dp | Phone in landscape | Rail at the side | One page, titles scroll away, buttons beside the content instead of below it | Tabs and key bar take one slim row each. A split shows if every pane has 40 columns |
+| **Medium**, 600 to 839 dp | Tablet upright, foldable open | Rail at the side | One page, centered | Splits with dividers, floating panes, tabs on top |
+| **Expanded**, 840 dp and up | Tablet in landscape, Chromebook, desktop mode | Rail at the side | List and page next to each other: hosts and a host, settings and their page | The same, and tabs in a sidebar if wanted |
+
+- "Low" wins over the width: height is what a phone in landscape lacks, above all with the keyboard open. Then only the terminal and one row of keys stay.
+- **The fold** is a border, not a place for content. With a separating hinge, a divider or the gap between list and page goes there. Half open on a table: terminal above, keyboard and keys below.
+- Rotating, folding and resizing keep the focused pane, the scroll position, open sheets, selections and typed text. The terminal gets its new size once, when the window has settled, so the shell isn't resized with every frame.
+- On wide windows, sheets become menus or dialogs at the thing they belong to, and are never as wide as the window.
+- Edges: cutouts, rounded corners and gesture areas never cover text or keys.
+- Rows and texts keep a readable width. Extra space goes to the terminal or to a second page, not into longer rows.
+
+New screens are built for this from the start: they take their layout from the window size class in one place and never measure the screen themselves. `ScreensTest` draws each of them at five sizes: 411 x 891 (phone), 891 x 411 (landscape), 673 x 841 (foldable), 800 x 1280 and 1280 x 800 (tablet).
+
+Today everything works at any size, but only the phone layout exists: pages are centered with at most 640 dp, and the bar is always at the bottom.
 
 ### Terminal size: the phone must not wreck the desktop
 
@@ -664,7 +700,39 @@ goattyd ─► (encrypted for this phone) ─► relay ─► APNs / FCM / Unifi
 - The app uses goatty's own `ClientSettings` and file format. Values that make no sense on a phone are kept in the file, hidden in the UI, and marked in [`features.md`](features.md).
 - Phone settings live in `mobile.json`: key bar, gestures, start, size policy, data saver, app lock, background time.
 - Host settings are edited through the protocol, as on the desktop: a draft, a list of problems, Apply, and rollback to earlier generations.
-- Settings search uses goatty's index, so names and keywords match the desktop.
+
+### Pages
+
+Settings start with a short list of pages in four groups: Terminal, Input, Connections, goatty. A page holds one topic and its rows are sorted into titled groups. No page is a list of everything.
+
+- All settings are data (`ui/settings/SettingsModel.kt`): `Toggle`, `Pick`, `Amount`, `Link` and `Act`, each with a title and search words. One renderer draws them, so spacing, separators and sliders cannot differ from page to page. A test checks that every setting is on a page and changes only itself.
+- `Appearance` keeps a preview of the terminal in place above its rows, which follows a slider while it is held.
+- More than a handful of rows on one topic get a page of their own. Host settings (M7) become a second list under their host, not more rows here.
+
+### Search (M7.11)
+
+Not built. What it needs is in place, so it is an addition and not another restructuring.
+
+- A search field at the top of the settings list, below the title, that stays there while scrolling. Not shown before it works.
+- It looks through `SettingsPage.entries`: title, detail, choices, page name and `words`. goatty's own search index supplies the desktop's names and keywords for the settings both have, so the same word finds the same thing.
+- Results are the settings themselves, drawn by the same renderer and usable in place, with the name of their page above them. Tapping that name opens the page, scrolled to the row, which lights up once.
+- Typing tolerates one wrong letter in words of five letters or more. An empty result offers the pages.
+
+### How the app looks and speaks
+
+Rules for every screen. The parts are in `ui/Parts.kt`.
+
+- **Say it once, and briefly.** A row has a title and at most one line below it. A state is a word in a `Pill`, not a sentence. What needs a paragraph belongs behind "Details" or into the docs.
+- **No signs from the keyboard as decoration.** No long dashes, arrows, middle dots, ellipses or curly quotes in texts. Facts next to each other are `Fact`s with icons. `scripts/ui-text.py` refuses such texts in CI.
+- **Rows live in a `Group`.** The gap between them separates them. There are no lines to place by hand.
+- **Every button has an icon.** One `PrimaryButton` per screen at most, for what one came for.
+- **Names say what happens.** "Copy output", not "Last command's output". An icon must fit the verb, not the thing.
+- **An icon stands alone only if everyone knows it**: back, close, add, edit, search. Ending a session is a word in a menu.
+- **It's called a host**, everywhere.
+- **Sheets take part of the screen.** At most 72 % of its height. If a sheet scrolls, its rows scroll and only the handle moves the sheet.
+
+### Sync
+
 - [ ] **Bring your look from a computer:** read `settings.json` and themes from a connected goatty desktop (protocol v13 can read files), preview, then import theme, fonts and shortcuts. One time, not live.
 - [ ] Shared shell config (`Shared`, v18): the phone relays between hosts like a desktop client and signs with its own device key. It must be trusted first, using the same review dialog.
 - [ ] Export and import a goatty profile. Secrets are never included.
@@ -769,8 +837,8 @@ The debug build on the same phone: 9 / 12 / 13 / 17 ms while flinging with 0.48 
 Each milestone ends with something usable and a check that decides whether it is done. Size is relative effort (S, M, L, XL).
 
 ```
-M0 prove ─► M1 core ─► M2 first session ─► M3 terminal ─► M4 workspaces ─┬► M5 cellular ─► M6 connections ─► M7 parity ─► Android 1.0
-                                                                          └► M8 iOS ───────────────────────────────────► iOS 1.0
+M0 prove ─► M1 core ─► M2 first session ─► M3 terminal ─► M3b app ─► M4 workspaces ─┬► M5 cellular ─► M6 connections ─► M7 parity ─► Android 1.0
+                                                                                      └► M8 iOS ───────────────────────────────────► iOS 1.0
                                                                                                          M9 push and extras
 ```
 
@@ -829,19 +897,38 @@ Open budget: key to screen on a local echo. The 59 ms at the 95th percentile mea
 
 **Done when:** every budget on typing, scrolling and drawing is met, the IME recordings pass, and the manual program list has no open blockers.
 
+### M3b: Foundations of the app (M)
+
+From using M0 to M3 on a phone: the terminal was there, the app around it wasn't. Done before M4, because workspaces and the start screen build on all of it. Design: sections 7, 8, 9 and 14.
+
+A tick here means built and checked by tests and screenshots. The phone has the last word below.
+
+- [x] **M3b.1** Letters, cursor and selection share one grid at every text size (section 7, Fonts).
+- [x] **M3b.2** The key bar vibrates for keys, not for scrolling.
+- [x] **M3b.3** One set of parts for all screens, with the rules in section 14 and `scripts/ui-text.py` in CI.
+- [x] **M3b.4** Navigation bar with Home, Hosts, Settings. Logo and name in the title of Home.
+- [x] **M3b.5** Host page: address and state once, sessions, everything technical under Details.
+- [x] **M3b.6** Host form: "Sign in with" password or SSH key, always visible, never chosen in silence.
+- [x] **M3b.7** Settings in pages from one model, sliders with steps and a live preview, prepared for search.
+- [x] **M3b.8** Terminal menu for a phone: what a thumb can't do otherwise. Previous and next command stay beside the scroll pill and as keys, select all in the menu of a selection, `$EDITOR` as a key.
+- [ ] **M3b.9** Try on a phone: cursor and selection at several sizes and with an own font, a selection over a wrapped line, the vibration while scrolling the key bar, pulling and scrolling the menu, sliders at the screen's edge, a host form without a password.
+
+**Done when:** M3b.9 finds nothing new.
+
 ### M4: Workspaces and the start screen (L)
 
+- [ ] **M4.0** Window size classes in one place, the rail, list and page next to each other, landscape, and `ScreensTest` at five sizes (section 9, Every screen). First, so that everything below is built on it.
 - [ ] **M4.1** The rest of U4 merged in goatty and used by the desktop, or our own save loop as described there.
 - [ ] **M4.2** Join, show, save and merge workspaces. Live updates.
 - [ ] **M4.3** Tab bar with icons, agent state, activity.
 - [ ] **M4.4** One pane at a time with the split map, floating panes.
-- [ ] **M4.5** Start screen, resume logic, first run, demo.
+- [ ] **M4.5** Home becomes the start screen: needs you, workspaces, still running, new shell. Resume logic, first run, demo.
 - [ ] **M4.6** Size policy: watch, Fit to phone, minimum columns.
 - [ ] **M4.7** Command palette, workspace and host switchers.
 - [ ] **M4.8** Workspaces that span several hosts.
-- [ ] **M4.9** Tablet and foldable layout.
+- [ ] **M4.9** The terminal on wide windows: splits with dividers, floating panes, tab sidebar. Hinges and half-open foldables. Tried on a tablet and a foldable, real or emulated.
 
-**Done when:** phone and desktop edit the same workspace at the same time without losing a tab, merges match goatty's test cases, and only *Fit to phone* or typing resizes a desktop window in use.
+**Done when:** phone and desktop edit the same workspace at the same time without losing a tab, merges match goatty's test cases, only *Fit to phone* or typing resizes a desktop window in use, and every screen passes a look at all five sizes.
 
 ### M5: Cellular, background, notifications (L)
 
@@ -877,6 +964,7 @@ Open budget: key to screen on a local echo. The 59 ms at the 95th percentile mea
 - [ ] **M7.8** U7 agreed. Compatibility tests in both repos.
 - [ ] **M7.9** Security review by someone other than the author.
 - [ ] **M7.10** Store page, help, Android 1.0.
+- [ ] **M7.11** Search over all settings, as planned in section 14. Before M7.2 fills the settings further.
 
 **Done when:** `features.md` has no open item marked M7 or earlier for Android, and every budget is met on the reference phone.
 

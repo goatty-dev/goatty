@@ -67,7 +67,7 @@ Gradle builds the Rust library and the bindings itself.
 - `ScreensTest` draws every screen with the real core on the desktop. With `-Proborazzi.test.record=true` the pictures land in `android/app/build/screens`.
 - `ShellTest` draws a real shell from the test host with the real view: `GOATTY_TESTHOST=1 ./gradlew :app:testDebugUnitTest -Proborazzi.test.record=true`.
 - To connect a phone on USB to the test host: `adb reverse tcp:2200 tcp:2200`, then add `dev@127.0.0.1:2200` with the password `goatty-test`.
-- **Settings › Show drawing times** puts frame times and typing latency over the terminal.
+- **Settings, Troubleshooting, Show drawing times** puts frame times and typing latency over the terminal.
 
 The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed next to a release.
 
@@ -77,6 +77,7 @@ The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed
 |---|---|
 | `scripts/licenses.py` | Writes the licences of all Rust libraries for the About screen. Refuses GPL and AGPL. `--check` in CI. |
 | `scripts/features.py ../goatty` | Every action, setting and protocol message of goatty must be in `features.md`. |
+| `scripts/ui-text.py` | Refuses dashes, arrows, dots and other signs used as decoration in the app's texts. In CI. |
 | `scripts/icons.py ../goatty/crates/goatty-app/assets/icons` | Converts goatty's icons for Android. |
 | `scripts/ios-framework.sh` | Builds `GoattyCore.xcframework`. Needs a Mac. |
 
@@ -84,4 +85,6 @@ The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed
 
 - No code from GPL or AGPL projects. Their ideas are fine.
 - The display list (`render.rs`) is read by hand in Kotlin. Raise `LAYOUT_VERSION` with every change, and `Native.LAYOUT` with it.
+- Screens are made of the parts in `ui/Parts.kt` and follow "How the app looks and speaks" in `architecture.md`, section 14. A new setting is one entry in `SettingsModel.kt`.
+- Never take the width of text from `Paint.measureText`: it rounds up. `FontSet.widthOf` is exact.
 - Tick a box in `features.md` only when it works on a phone.

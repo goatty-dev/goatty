@@ -61,6 +61,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Same · M3** Jump to previous and next command
 - [x] **Same · M3** Output viewer: everything, searched
 - [x] **Same · M3** View, copy or share only the last command's output
+- [ ] **New · M3** Copy the last output straight from the menu. Built, to be tried on a phone
 - [x] **Adapted · M3** Find in output: search field above the keyboard, next and previous
 
 ### Links
@@ -103,7 +104,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [ ] **New · M7** Key bar layouts per host
 - [ ] **New · M7** Extra keys by running program
 - [ ] **New · M7** Snippets and custom commands as keys
-- [x] **New · M3** Haptic feedback
+- [ ] **New · M3** Haptic feedback, for keys and never for scrolling. Built, to be tried on a phone
 - [x] **Same · M3** Hardware keyboard with goatty's shortcuts
 - [x] **Same · M3** Kitty keyboard protocol
 - [x] **Same · M3** Mouse reports for programs, hover, wheel, right click
@@ -113,12 +114,13 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 
 ### Start
 
+- [ ] **New · M3** Navigation bar: Home, Hosts, Settings. Built, to be tried on a phone
 - [ ] **New · M4** Continue the recent session directly
 - [ ] **New · M4** "Where do you want to jump in?" when there is none
 - [ ] **New · M4** Section: agents that need you
 - [ ] **New · M4** Section: workspaces with layout miniatures
 - [ ] **New · M4** Section: still running, not in any workspace
-- [ ] **New · M4** Section: computers, with new shell in one tap
+- [ ] **New · M4** Section: hosts, with new shell in one tap. Built
 - [ ] **New · M4** Search everything
 - [ ] **New · M4** Pin a place as the start
 - [ ] **Adapted · M4** First-run setup for a phone: scan, SSH, look around
@@ -135,6 +137,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [ ] **Same · M4** Reattach detached tabs
 - [ ] **Adapted · M4** Tab overview with previews, instead of tab tooltips
 - [ ] **Adapted · M4** Vertical tab sidebar on wide screens
+- [ ] **New · M4** A layout for every window: landscape, tablets, foldables, split screen
 
 ### Panes
 
@@ -291,7 +294,7 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 - [ ] **Same · M7** `snippets` Find and fill in a snippet
 - [ ] **Same · M4** `list_sessions` Sessions on this host
 - [ ] **Same · M7** `reload_shells` Reload running shells
-- [x] **Adapted · M3** `context_menu` Terminal menu: two-finger tap or key
+- [x] **Adapted · M3** `context_menu` Terminal menu: two-finger tap or key. A phone's own choice of entries, not the desktop's list
 - `open_folder` Open in the file manager. *Desktop only*
 
 ### Notifications
@@ -582,12 +585,24 @@ New. Names of later milestones are proposals. Built ones have the name they have
 
 ## 12. Settings pages
 
-Same groups, names and search words as the desktop, so people find things where they expect them.
+The desktop's names and search words, so people find things. The groups are made for a phone: fewer rows per page, and only pages that have something on them.
 
-- [ ] **Same · M7** Search over all settings
+Built in M3b, to be tried on a phone:
+
+| Group | Pages |
+|---|---|
+| Terminal | Appearance (theme, font, text, cursor), Touch and screen, Copy and paste |
+| Input | Keyboard, Key bar, Composer, Mouse and trackpad |
+| Connections | SSH keys |
+| goatty | Troubleshooting, About |
+
+- [ ] **New · M3** Pages in groups, live preview, sliders with single steps. Built, to be tried on a phone
+- [ ] **Same · M7** Search over all settings, at the top of the list. Planned in [`architecture.md`](architecture.md#14-settings-and-sync), and every setting has its search words already
 - [ ] **Same · M7** Problems shown on the row they belong to
 - [ ] **Same · M7** "Applies to" picker for shared and single-host settings
 - [ ] **Same · M7** Draft, Apply and Discard for host settings
+
+The desktop's pages, and where they go:
 
 | Group | Pages |
 |---|---|
@@ -601,7 +616,7 @@ Same groups, names and search words as the desktop, so people find things where 
 - [ ] **Adapted · M7** Appearance (without window opacity, blur and title bar)
 - [ ] **Same · M7** Prompt
 - [ ] **Adapted · M7** Keyboard (shortcuts for hardware keyboards)
-- [ ] **Adapted · M7** Mouse & clipboard becomes "Touch, mouse & clipboard"
+- [ ] **Adapted · M7** Mouse & clipboard becomes three pages: Touch and screen, Copy and paste, Mouse and trackpad
 - [ ] **Adapted · M7** Tabs & panes, including agent hooks and size
 - [ ] **Adapted · M7** Notifications
 - [ ] **Same · M7** Shell
