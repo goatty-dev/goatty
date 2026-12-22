@@ -40,5 +40,5 @@ pub use listener::UiEvent;
 pub use media::MediaRewriter;
 pub use mode::TermMode;
 pub use status::{BlockedKind, ProgramStatus, Progress, ProgressState, Record as StatusRecord, State as StatusState};
-pub use terminal::{DEFAULT_SCROLLBACK, SelectKind, TermSize, Terminal, TerminalChannels};
+pub use terminal::{DEFAULT_SCROLLBACK, SelectKind, SelectionRange, TermSize, Terminal, TerminalChannels};
 pub use transcript::{CommandBlock, PromptJump, PromptJumped, Span, Transcript, TranscriptLine};

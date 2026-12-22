@@ -157,21 +157,21 @@ fn cell_px(t: &Term) -> Option<(f32, f32)> {
     (w >= 1.0 && h >= 1.0).then_some((w, h))
 }
 
-fn viewport(t: &Term, cw: f32, ch: f32) -> OverlayViewport {
+fn viewport(t: &Term, cw: f32, ch: f32, above: usize) -> OverlayViewport {
     OverlayViewport {
         cell_width: cw,
         cell_height: ch,
         origin_x: 0.0,
-        origin_y: 0.0,
+        origin_y: if above == 0 { 0.0 } else { -(above as f32) * ch },
         // rio-vt's absolute rows count the lines that left the scrollback too.
         history_size: t.grid.lines_evicted() as i64 + t.history_size() as i64,
-        display_offset: t.display_offset() as i64,
-        screen_lines: t.screen_lines() as i64,
+        display_offset: t.display_offset() as i64 + above as i64,
+        screen_lines: t.screen_lines() as i64 + above as i64,
     }
 }
 
-/// A placeholder cell seen while copying the frame: (viewport row, column,
-/// fg, underline color, combining marks).
+/// A placeholder cell seen while copying the frame: (row in `0..above + rows`,
+/// column, fg, underline color, combining marks).
 pub(crate) struct PlaceholderCell {
     pub(crate) row: usize,
     pub(crate) col: usize,
@@ -187,11 +187,13 @@ pub(crate) fn is_placeholder(c: char) -> bool {
 
 /// Everything visible, into `out` (cleared first), ordered for painting.
 /// `placeholders`: the Unicode placeholder cells of the frame, in order.
-pub(crate) fn collect(t: &Term, store: &mut Store, placeholders: &[PlaceholderCell], out: &mut Vec<FrameImage>) {
+/// `above`: extra scrollback rows preceding viewport row 0; images in those
+/// rows get negative `y` (still in viewport coordinates).
+pub(crate) fn collect(t: &Term, store: &mut Store, placeholders: &[PlaceholderCell], above: usize, out: &mut Vec<FrameImage>) {
     out.clear();
     store.gc(t);
     let Some((cw, ch)) = cell_px(t) else { return };
-    let vp = viewport(t, cw, ch);
+    let vp = viewport(t, cw, ch, above);
     let piece = |image: &Arc<Image>, x: f32, y: f32, w: f32, h: f32, source: [f32; 4], layer, z| FrameImage {
         image: image.clone(),
         x: x / cw,
@@ -236,7 +238,7 @@ pub(crate) fn collect(t: &Term, store: &mut Store, placeholders: &[PlaceholderCe
             cw,
             ch,
             0.0,
-            0.0,
+            vp.origin_y,
             row,
             col,
         );
