@@ -1,10 +1,12 @@
 //! The output viewer: a terminal's whole output as text, by command, with
 //! search. A copy taken when it's opened, so nothing moves while reading.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use goatty_term::{CellFlags, Transcript};
 use regex::{Regex, RegexBuilder};
+use unicode_width::UnicodeWidthChar;
 
 use crate::render::{STYLE_BOLD, STYLE_ITALIC, STYLE_STRIKE, STYLE_UNDERCURL, STYLE_UNDERLINE};
 
@@ -106,6 +108,35 @@ fn style(flags: CellFlags) -> u32 {
     s
 }
 
+/// A line as it looks. The terminal keeps a tab as the character and the
+/// blank cells up to the next stop: shown as they are, the tab would count
+/// twice. A space in its place keeps every position.
+fn shown(line: &str) -> Cow<'_, str> {
+    if line.contains('\t') { line.replace('\t', " ").into() } else { line.into() }
+}
+
+/// A line to copy: with its tabs, without the blanks they stand for, as when
+/// copying from the terminal.
+fn copied(line: &str) -> Cow<'_, str> {
+    const STOP: usize = 8;
+    if !line.contains('\t') {
+        return line.into();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut column = 0;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        column += c.width().unwrap_or(1);
+        if c == '\t' {
+            while !column.is_multiple_of(STOP) && chars.next_if_eq(&' ').is_some() {
+                column += 1;
+            }
+        }
+    }
+    out.into()
+}
+
 impl Output {
     pub fn new(transcript: Transcript) -> Arc<Self> {
         Arc::new(Self(transcript))
@@ -135,7 +166,7 @@ impl Output {
                     bg: s.bg.map(|c| 0xff00_0000 | c.to_u32()),
                     style: style(s.flags),
                 });
-                OutputLine { spans: spans.collect(), text: l.text.clone(), prompt: l.prompt }
+                OutputLine { spans: spans.collect(), text: shown(&l.text).into_owned(), prompt: l.prompt }
             })
             .collect()
     }
@@ -165,7 +196,8 @@ impl Output {
     pub fn text(&self, start: u32, end: u32) -> String {
         let n = self.0.lines.len();
         let end = (end as usize).min(n);
-        self.0.text((start as usize).min(end)..end)
+        let lines: Vec<_> = self.0.lines[(start as usize).min(end)..end].iter().map(|l| copied(&l.text)).collect();
+        lines.join("\n")
     }
 
     /// Everything that matches, in lines `start` up to `end`.
@@ -178,8 +210,9 @@ impl Output {
         let end = (end as usize).min(self.0.lines.len());
         let mut out = OutputMatches::default();
         for (i, line) in self.0.lines.iter().enumerate().take(end).skip(start as usize) {
-            let mut pos = Utf16::new(&line.text);
-            for m in regex.find_iter(&line.text).filter(|m| !m.is_empty()) {
+            let text = shown(&line.text);
+            let mut pos = Utf16::new(&text);
+            for m in regex.find_iter(&text).filter(|m| !m.is_empty()) {
                 if out.matches.len() == MAX_MATCHES {
                     out.more = true;
                     return out;
@@ -241,6 +274,18 @@ mod tests {
         assert_eq!(last.command.as_deref(), Some("$ ls"));
         assert_eq!(o.text(last.output_start, last.output_end), "one\ntwo");
         assert!(output(b"plain").commands().is_empty());
+    }
+
+    #[test]
+    fn tabs_keep_their_columns() {
+        // As `ls` prints them: tabs, spaces and names of all lengths.
+        let o = output("a\tbb\t日本\tend\r\n12345678\t  x\r\n".as_bytes());
+        let lines = o.lines(0, 2);
+        assert_eq!(lines[0].text, "a       bb      日本    end");
+        assert_eq!(lines[1].text, "12345678          x");
+        let m = &o.search(query("end", false), 0, 1).matches[0];
+        assert_eq!((m.start, m.end), (22, 25));
+        assert_eq!(o.text(0, 2), "a\tbb\t日本\tend\n12345678\t  x");
     }
 
     #[test]

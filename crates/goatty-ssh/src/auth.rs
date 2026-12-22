@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::keys::append_p256_signature;
 use crate::login::{Clock, Events};
-use crate::{Ask, Credential, Error, Hop, Prompt, Question, Reply, Result};
+use crate::{Ask, Credential, Error, Hop, LoggedIn, Prompt, Question, Reply, Result};
 
 /// OpenSSH servers hang up after 6 tries by default; leave some for the
 /// password.
@@ -31,6 +31,8 @@ struct Auth<'a> {
     methods: MethodSet,
     /// What was tried, for the error.
     tried: Vec<String>,
+    /// What was accepted; two factors can be both.
+    accepted: LoggedIn,
 }
 
 enum Step {
@@ -50,14 +52,14 @@ pub(crate) async fn log_in(
     interactive: bool,
     clock: &Clock,
     limit: Duration,
-) -> Result<()> {
-    let mut a = Auth { handle, hop, ask, clock, limit, methods: MethodSet::empty(), tried: Vec::new() };
+) -> Result<LoggedIn> {
+    let mut a = Auth { handle, hop, ask, clock, limit, methods: MethodSet::empty(), tried: Vec::new(), accepted: LoggedIn::default() };
     // Some hosts need nothing more (Tailscale SSH); the others answer with
     // what they accept.
     let none = a.handle.authenticate_none(hop.user.as_str());
     let none = a.clock.limit(&hop.host, limit, none).await?;
     if matches!(a.step(none)?, Step::Done) {
-        return Ok(());
+        return Ok(a.accepted);
     }
 
     let credentials = {
@@ -79,8 +81,10 @@ pub(crate) async fn log_in(
         if a.offers(MethodKind::PublicKey)
             && let Some(key) = keys.next()
         {
-            match a.key(key).await? {
-                Step::Done => return Ok(()),
+            let step = a.key(key).await?;
+            a.accepted.key |= matches!(step, Step::Done | Step::Partial);
+            match step {
+                Step::Done => return Ok(a.accepted),
                 _ => continue,
             }
         }
@@ -97,8 +101,9 @@ pub(crate) async fn log_in(
             MethodKind::KeyboardInteractive => a.interactive(saved.clone(), interactive, asked > 0).await?,
             _ => a.password(saved.clone(), asked > 0).await?,
         };
+        a.accepted.answers |= matches!(step, Step::Done | Step::Partial);
         match step {
-            Step::Done => return Ok(()),
+            Step::Done => return Ok(a.accepted),
             // Try the saved password with the next method.
             Step::Useless => {
                 a.methods.remove(kind);

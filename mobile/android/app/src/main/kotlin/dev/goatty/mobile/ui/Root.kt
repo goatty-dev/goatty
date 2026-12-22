@@ -33,7 +33,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -82,6 +85,13 @@ fun Root(state: AppState) {
     GoattyTheme(colors) {
         BackHandler(state.stack.size > 1) { state.back() }
         val saved = rememberSaveableStateHolder()
+        // A screen keeps its state under others, not after it was left: opened again, it starts anew.
+        val open = state.stack.map { it.key }
+        var kept by rememberSaveable { mutableStateOf(open) }
+        LaunchedEffect(open) {
+            (kept - open.toSet() - TERMINAL).forEach(saved::removeState)
+            kept = open
+        }
         Box(Modifier.fillMaxSize().background(goatty.bg.c)) {
             AnimatedContent(
                 state.top, Modifier.fillMaxSize(),
@@ -91,10 +101,10 @@ fun Root(state: AppState) {
                         (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -side * it / 12 })
                 },
                 // Switching sessions keeps the terminal's view, and its keyboard.
-                contentKey = { if (it is Screen.Terminal) "terminal" else it },
+                contentKey = { it.key },
                 label = "screen",
             ) { screen ->
-                saved.SaveableStateProvider(if (screen is Screen.Terminal) "terminal" else screen.toString()) { Show(state, screen) }
+                saved.SaveableStateProvider(screen.key) { Show(state, screen) }
             }
             // Over a terminal, the bottom is where one types.
             val low = state.top !is Screen.Terminal
@@ -109,6 +119,10 @@ fun Root(state: AppState) {
         Questions(core)
     }
 }
+
+private const val TERMINAL = "terminal"
+
+private val Screen.key get() = if (this is Screen.Terminal) TERMINAL else toString()
 
 @Composable
 private fun Show(state: AppState, screen: Screen) = when (screen) {

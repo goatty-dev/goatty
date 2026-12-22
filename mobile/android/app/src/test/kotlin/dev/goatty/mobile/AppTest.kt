@@ -4,12 +4,16 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import dev.goatty.mobile.core.CellSize
@@ -97,12 +101,50 @@ class AppTest {
         compose.waitUntil("the composer", 20_000) { compose.onAllNodesWithContentDescription("Message to codex").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Close the composer").performClick()
 
+        // The last command's output is the newest one's each time, in straight columns.
+        pane.bar(KeyAction.Key("ctrl-c"), false)
+        until("the agent's end") { core.panes.value.first().report == null }
+        for (word in listOf("first", "second")) {
+            pane.compose("printf '$word\\tb\\n'", true)
+            until("$word output") { pane.screenText().any { it.trim() == "${word.padEnd(8)}b" } }
+            compose.runOnUiThread { state.go(Screen.Output(pane.id(), true, null)) }
+            compose.waitUntil("$word in the viewer", 20_000) { compose.onAllNodesWithText("${word.padEnd(8)}b").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.waitForIdle()
+            assertEquals(Screen.Terminal(pane.id()), state.top)
+        }
+
+        // What was typed into a form that was left isn't there the next time.
+        compose.runOnUiThread { state.go(Screen.EditComputer(null)) }
+        compose.onNodeWithText("Address").performTextInput("left-behind")
+        compose.runOnUiThread { state.back() }
+        compose.waitForIdle()
+        compose.runOnUiThread { state.go(Screen.EditComputer(null)) }
+        compose.onNodeWithText("Address").assertIsDisplayed()
+        compose.onNodeWithText("left-behind").assertDoesNotExist()
+        // A password is dots for whoever reads the screen.
+        compose.onNodeWithText("Password").performScrollTo().performTextInput("hunter2")
+        compose.waitForIdle()
+        val texts = compose.runOnUiThread { screenTexts(compose.activity.window.decorView) }
+        assertTrue(texts.toString(), "•••••••" in texts && texts.none { "hunter2" in it })
+        compose.runOnUiThread { state.back() }
+        compose.waitForIdle()
+
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitForIdle()
         assertEquals(Screen.Computers, state.top)
         compose.onNodeWithText("Open here").assertIsDisplayed()
         core.app.closePane(pane.id(), true)
         core.app.disconnect(id)
+    }
+
+    /** What an app with accessibility access gets to read. */
+    private fun screenTexts(v: View): List<String> {
+        val own = v.accessibilityNodeProvider?.let { all ->
+            val ids = compose.onAllNodes(SemanticsMatcher("any") { true }, useUnmergedTree = true).fetchSemanticsNodes().map { it.id }
+            ids.mapNotNull { all.createAccessibilityNodeInfo(it)?.text?.toString() }
+        }.orEmpty()
+        return own + if (v is ViewGroup) (0 until v.childCount).flatMap { screenTexts(v.getChildAt(it)) } else emptyList()
     }
 
     private fun find(v: View): TerminalView? = when (v) {

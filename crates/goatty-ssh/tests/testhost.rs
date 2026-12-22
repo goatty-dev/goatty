@@ -102,6 +102,7 @@ fn output(login: &Login, command: &str) -> (String, String, Option<i32>) {
 fn password_login_and_commands() {
     let s = setup(vec![hop("dev", 2200)], User { answers: vec!["wrong", PASSWORD].into(), remember: true, ..trusting() });
     assert_eq!(output(&s.login, "echo out; echo err >&2; exit 3"), ("out\n".into(), "err\n".into(), Some(3)));
+    assert_eq!(s.login.logged_in(), Some(LoggedIn { key: false, answers: true }));
     // Asked twice, the second time knowing that the first was wrong.
     let retries: Vec<bool> = s.user.questions.lock().iter().map(|q| q.retry).collect();
     assert_eq!(retries, [false, true]);
@@ -147,6 +148,7 @@ fn two_factors() {
     assert_eq!(q.len(), 1, "{q:?}");
     assert!(q[0].prompts[0].text.contains("Verification code") && !q[0].can_remember, "{q:?}");
     assert!(s.user.saved.lock().is_empty(), "a code must not be saved");
+    assert_eq!(s.login.logged_in(), Some(LoggedIn { key: false, answers: true }));
 }
 
 #[test]
@@ -158,7 +160,9 @@ fn keys_log_in() {
         script(&["key", &key.info().public]);
         let credentials = vec![Credential::Key(wrong.clone()), Credential::Key(key)];
         let s = setup(vec![hop("keyonly", 2200)], User { credentials, ..trusting() });
+        assert_eq!(s.login.logged_in(), None, "not yet");
         assert_eq!(output(&s.login, "whoami").0, "keyonly\n");
+        assert_eq!(s.login.logged_in(), Some(LoggedIn { key: true, answers: false }));
     }
     // Refused, with nothing left to try: no pointless password question.
     let s = setup(vec![hop("keyonly", 2200)], User { credentials: vec![Credential::Key(wrong)], ..trusting() });
@@ -217,6 +221,7 @@ fn platform_key_store_signs() {
     credentials.push(password());
     let s = setup(vec![hop("dev", 2200)], User { credentials, signer: Some(Box::new(|_| Err("dismissed".into()))), ..trusting() });
     assert_eq!(output(&s.login, "whoami").0, "dev\n");
+    assert_eq!(s.login.logged_in(), Some(LoggedIn { key: false, answers: true }), "the key was no use");
 }
 
 #[test]

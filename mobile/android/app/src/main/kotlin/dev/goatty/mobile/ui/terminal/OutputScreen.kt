@@ -153,7 +153,8 @@ fun OutputPage(
     Page(
         when {
             shown == null -> "Output"
-            else -> shown.command?.lineSequence()?.first()?.ifBlank { null } ?: "Command"
+            // `clear` takes the command line along.
+            else -> shown.command?.lineSequence()?.first()?.ifBlank { null } ?: if (only == lastCommand) "Last command's output" else "A command's output"
         },
         onBack = onBack, scroll = false,
         actions = {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use goatty_client::{Connection, Endpoint, RemoteProblem, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, remote};
-use goatty_ssh::{Ask, Credential, Hop, Login, Zeroizing};
+use goatty_ssh::{Ask, Credential, Hop, LoggedIn, Login, Zeroizing};
 use parking_lot::Mutex;
 
 use crate::hosts::Host;
@@ -94,6 +94,19 @@ pub struct SessionView {
     pub pane: Option<u64>,
 }
 
+/// What the computer accepted when the app logged in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LoginWay {
+    /// The key, and nothing else.
+    Key,
+    /// The key and a password or a code.
+    KeyAndMore,
+    /// A password or a code. A key, if there's one, was no use.
+    Password,
+    /// It wants nothing (Tailscale SSH).
+    Nothing,
+}
+
 /// A saved computer and its connection.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HostView {
@@ -106,16 +119,49 @@ pub struct HostView {
     /// This app could install a newer goattyd.
     pub update_available: bool,
     pub rtt_ms: Option<u32>,
+    /// How this login went; `None` before the first one.
+    pub login: Option<LoginWay>,
     pub sessions: Vec<SessionView>,
     /// When `sessions` was read, in Unix seconds.
     pub sessions_at: Option<u64>,
 }
 
+/// The saved key a login was made with, to tell a refused key from one that
+/// was chosen later.
+#[derive(Default)]
+struct TriedKey {
+    id: Option<String>,
+    /// It was set up meanwhile, and logged in on a login of its own.
+    works: bool,
+}
+
 /// The app's SSH client as goatty-client's way to run commands.
 pub struct Shell {
     login: Login,
+    tried: Arc<Mutex<TriedKey>>,
     /// The last failure, for hosts without panes to tell about it.
     failure: Mutex<Option<(String, bool)>>,
+}
+
+impl Shell {
+    /// How it logged in; `None` if that says nothing about the host's `key`.
+    fn way(&self, key: Option<&String>) -> Option<LoginWay> {
+        if key.is_some() {
+            let tried = self.tried.lock();
+            if tried.id.as_ref() != key {
+                return None;
+            }
+            if tried.works {
+                return Some(LoginWay::Key);
+            }
+        }
+        Some(match self.login.logged_in()? {
+            LoggedIn { key: true, answers: false } => LoginWay::Key,
+            LoggedIn { key: true, answers: true } => LoginWay::KeyAndMore,
+            LoggedIn { key: false, answers: true } => LoginWay::Password,
+            LoggedIn { key: false, answers: false } => LoginWay::Nothing,
+        })
+    }
 }
 
 impl fmt::Debug for Shell {
@@ -162,6 +208,7 @@ struct Asker {
     host_id: String,
     /// Log in with this key only (checking a key that was just set up).
     only: Option<Credential>,
+    tried: Arc<Mutex<TriedKey>>,
 }
 
 fn asker(hop: &Hop) -> String {
@@ -176,12 +223,20 @@ impl Ask for Asker {
         let Some(host) = self.ctx.hosts.lock().get(&hop.id).cloned() else { return vec![] };
         let platform = &*self.ctx.platform;
         let mut out = Vec::new();
+        let mut tried = TriedKey::default();
         let key = host.key.as_ref().and_then(|id| self.ctx.keys.lock().get(id).cloned());
         if let Some(key) = key {
             match keys::credential(&key, platform, interactive) {
-                Ok(c) => out.extend(c),
+                Ok(Some(c)) => {
+                    out.push(c);
+                    tried.id = Some(key.id.clone());
+                }
+                Ok(None) => {}
                 Err(e) => log::warn!("key {}: {e}", key.name),
             }
+        }
+        if hop.id == self.host_id {
+            *self.tried.lock() = tried;
         }
         if host.has_password {
             match platform.secret_get(Host::password_secret(&host.id), interactive) {
@@ -287,14 +342,15 @@ impl HostConn {
         true
     }
 
-    fn login(&self, only: Option<Credential>) -> Option<Login> {
+    fn login(&self, only: Option<Credential>) -> Option<(Login, Arc<Mutex<TriedKey>>)> {
         let route = self.ctx.hosts.lock().route(&self.id);
         if route.last().is_none_or(|h| h.id != self.id) {
             return None;
         }
         let hops = route.into_iter().map(|h| Hop { id: h.id, host: h.address, port: h.port, user: h.user }).collect();
-        let ask = Asker { ctx: self.ctx.clone(), host_id: self.id.clone(), only };
-        Some(Login::new(hops, Arc::new(ask), self.ctx.host_keys.clone()))
+        let tried = Arc::<Mutex<TriedKey>>::default();
+        let ask = Asker { ctx: self.ctx.clone(), host_id: self.id.clone(), only, tried: tried.clone() };
+        Some((Login::new(hops, Arc::new(ask), self.ctx.host_keys.clone()), tried))
     }
 
     /// Connect unless it's connected or busy. Returns at once.
@@ -339,7 +395,10 @@ impl HostConn {
     }
 
     fn open(self: Arc<Self>, attempt: u64, shell: Option<Arc<Shell>>) {
-        let new = || Some(Arc::new(Shell { login: self.login(None)?, failure: Mutex::default() }));
+        let new = || {
+            let (login, tried) = self.login(None)?;
+            Some(Arc::new(Shell { login, tried, failure: Mutex::default() }))
+        };
         let Some(shell) = shell.or_else(new) else { return };
         let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned() else { return };
         let mut target = SshTarget::with_shell(&host.address, shell.clone());
@@ -475,6 +534,7 @@ impl HostConn {
         HostView {
             sessions: sessions.collect(),
             sessions_at: s.sessions_at,
+            login: s.shell.as_ref().and_then(|s| s.way(host.key.as_ref())),
             rtt_ms: s.conn.as_ref().and_then(|c| c.rtt()).map(|d| d.as_millis() as u32),
             update_available: info.as_ref().is_some_and(|i| remote::is_older_version(&i.daemon_version, install::VERSION))
                 && s.platform.as_deref().is_some_and(|p| install::size_for(p).is_some()),
@@ -550,10 +610,11 @@ impl HostConn {
         anyhow::ensure!(!windows, "On a Windows computer, add the public key by hand.");
         install::authorize(&*shell, &key.public_key)?;
         let credential = keys::credential(key, &*self.ctx.platform, true)?.context("the key can't be read")?;
-        let check = self.login(Some(credential)).context("the computer isn't saved anymore")?;
+        let (check, _) = self.login(Some(credential)).context("the computer isn't saved anymore")?;
         let tried = check.connect(true);
         check.reset();
         tried.context("the computer didn't accept the new key")?;
+        *shell.tried.lock() = TriedKey { id: Some(key.id.clone()), works: true };
         self.ctx.hosts.lock().edit(&self.id, |h| h.key = Some(key.id.clone()));
         self.ctx.changed(Topic::Hosts);
         Ok(())

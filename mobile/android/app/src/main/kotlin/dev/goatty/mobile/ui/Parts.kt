@@ -54,8 +54,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -276,7 +278,9 @@ fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, 
     val autofill = LocalAutofillManager.current
     LaunchedEffect(state, autofill) { snapshotFlow { state.text.toString() }.drop(1).collect { autofill?.cancel() } }
     OutlinedSecureTextField(
-        state, modifier.fillMaxWidth(),
+        state,
+        // To other apps with accessibility access, Compose shows what was typed; Android's own fields show dots.
+        modifier.fillMaxWidth().semantics { if (!show) editableText = AnnotatedString("•".repeat(state.text.length)) },
         label = { Text(label) },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,

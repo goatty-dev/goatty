@@ -21,6 +21,7 @@ import dev.goatty.mobile.R
 import dev.goatty.mobile.core.DaemonProblem
 import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.HostView
+import dev.goatty.mobile.core.LoginWay
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.core.Topic
@@ -88,7 +89,7 @@ fun ComputerScreen(state: AppState, id: String) {
             setUpKey = {
                 keyBusy = true
                 state.run(
-                    { app.setUpKey(id, null).also { state.core.reread(Topic.KEYS) } },
+                    { app.setUpKey(id, view.host.key).also { state.core.reread(Topic.KEYS) } },
                     done = {
                         keyBusy = false
                         state.say("“${it.name}” logs in to ${view.host.label} from now on.")
@@ -105,16 +106,16 @@ fun ComputerScreen(state: AppState, id: String) {
             edit = { state.go(Screen.EditComputer(id)) },
             back = { state.back() },
         ),
-        opening = state.opening,
+        opening = state.opening, title = hosts.nameOf(view.host),
     )
 }
 
 @Composable
-fun ComputerPage(view: HostView, keyBusy: Boolean, act: ComputerActions, opening: Boolean = false) {
+fun ComputerPage(view: HostView, keyBusy: Boolean, act: ComputerActions, opening: Boolean = false, title: String = view.host.label) {
     var ask by remember { mutableStateOf<Any?>(null) }
     val phase = view.phase
     Page(
-        view.host.label, onBack = act.back,
+        title, onBack = act.back,
         actions = {
             if (phase == Phase.Connected || phase is Phase.Reconnecting || phase is Phase.NeedsUser) {
                 IconAction(R.drawable.ic_unlink, "Disconnect") { act.disconnect() }
@@ -154,16 +155,20 @@ fun ComputerPage(view: HostView, keyBusy: Boolean, act: ComputerActions, opening
                     QuietButton("Update") { act.install(false) }
                 }
             }
-            if (view.host.key == null) {
-                Notice(
+            val saved = if (view.host.hasPassword) " A password is still saved; you can remove it under Edit." else ""
+            // Only what this login showed: a saved key may not be welcome there anymore.
+            when {
+                view.login == LoginWay.NOTHING -> Body("This computer lets you in without a key or a password.", goatty.muted.c)
+                view.host.key == null -> Notice(
                     goatty.accentTone, "Log in without a password",
                     "goatty makes a key inside this phone's secure hardware, adds its public half to ~/.ssh/authorized_keys and checks that it works.", R.drawable.ic_shield_check,
                 ) { PrimaryButton(if (keyBusy) "Setting up…" else "Set up a key for me", enabled = !keyBusy, onClick = act.setUpKey) }
-            } else {
-                Body(
-                    "Logs in with a key, no password needed." + if (view.host.hasPassword) " One is still saved; you can remove it under Edit." else "",
-                    goatty.muted.c,
-                )
+                view.login == LoginWay.KEY -> Body("Logs in with a key, no password needed.$saved", goatty.muted.c)
+                view.login == LoginWay.KEY_AND_MORE -> Body("Logs in with a key, and asks for more.", goatty.muted.c)
+                view.login == LoginWay.PASSWORD -> Notice(
+                    goatty.warningTone, "The key didn't log you in",
+                    "The password did. Maybe the key isn't in ~/.ssh/authorized_keys there anymore: goatty can add it again and check that it works.", R.drawable.ic_key_round,
+                ) { PrimaryButton(if (keyBusy) "Setting up…" else "Set up the key again", enabled = !keyBusy, onClick = act.setUpKey) }
             }
         }
         if (view.sessions.isNotEmpty()) {

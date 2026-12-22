@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gm_cli::paint::{Painter, Picture};
 use gm_cli::{Desktop, answer_all};
-use goatty_mobile_core::conn::{DaemonProblem, FailureKind, HostView, Phase};
+use goatty_mobile_core::conn::{DaemonProblem, FailureKind, HostView, LoginWay, Phase};
 use goatty_mobile_core::hosts::Host;
 use goatty_mobile_core::keybar::KeyAction;
 use goatty_mobile_core::keys::KeyHome;
@@ -252,10 +252,11 @@ fn without_a_saved_password_reconnecting_asks() {
 #[test]
 #[ignore = "needs testhost/run.sh up"]
 fn a_key_is_set_up_and_used() {
-    let _host = quiet();
+    let _upset = Upset(HOST.write());
     let p = phone("dev");
-    p.connect();
+    assert_eq!(p.connect().login, Some(LoginWay::Password));
     let key = p.app.set_up_key(p.host.clone(), None).unwrap();
+    assert_eq!(p.view().login, Some(LoginWay::Key), "it was tried");
     assert_eq!(key.home, KeyHome::Hardware);
     assert_eq!(p.view().host.key.as_ref(), Some(&key.id));
     let used = p.os.signatures.load(Ordering::Relaxed);
@@ -269,6 +270,16 @@ fn a_key_is_set_up_and_used() {
     let up = p.os.wait_for(Duration::from_secs(10), || (p.view().phase == Phase::Connected).then_some(()));
     assert!(up.is_some() && p.app.questions().is_empty(), "{:?}", p.view().phase);
     assert!(p.os.signatures.load(Ordering::Relaxed) > used);
+    assert_eq!(p.view().login, Some(LoginWay::Key));
+    // The computer forgot the key: the app must not claim that it works.
+    in_host(&format!("sed -i '\\|{blob}|d' /home/dev/.ssh/authorized_keys"));
+    p.app.disconnect(p.host.clone());
+    let v = p.connect();
+    assert_eq!((v.phase, v.login), (Phase::Connected, Some(LoginWay::Password)));
+    assert_eq!(v.host.key, Some(key.id.clone()));
+    // Setting it up again brings it back.
+    assert_eq!(p.app.set_up_key(p.host.clone(), Some(key.id)).unwrap().public_key, key.public_key);
+    assert_eq!(p.view().login, Some(LoginWay::Key));
 }
 
 #[test]

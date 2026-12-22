@@ -1059,7 +1059,8 @@ impl Pane {
         let line = |r: usize| {
             let mut out = String::new();
             for cell in frame.row(r).iter().filter(|c| !c.flags.contains(goatty_term::CellFlags::SPACER)) {
-                out.push(cell.ch);
+                // The blank cells after a tab are its width.
+                out.push(if cell.ch == '\t' { ' ' } else { cell.ch });
                 out.extend(frame.extra(cell));
             }
             out.truncate(out.trim_end().len());

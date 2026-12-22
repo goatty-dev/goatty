@@ -26,7 +26,7 @@ pub use error::{Error, Result};
 pub use exec::{Control, Exec, Stdin, Stdout};
 pub use hostkeys::{HostKeys, KnownHost};
 pub use keys::{KeyInfo, KeyKind, SoftwareKey, p256_line, parse_public_key, random};
-pub use login::{Ask, Credential, Hop, HostKeyQuestion, Login, Prompt, Question, Reply};
+pub use login::{Ask, Credential, Hop, HostKeyQuestion, LoggedIn, Login, Prompt, Question, Reply};
 pub use zeroize::Zeroizing;
 
 /// The runtime every login shares.

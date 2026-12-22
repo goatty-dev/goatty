@@ -19,6 +19,7 @@ import dev.goatty.mobile.core.InputMode
 import dev.goatty.mobile.core.InstallStep
 import dev.goatty.mobile.core.KeyHome
 import dev.goatty.mobile.core.LinkTarget
+import dev.goatty.mobile.core.LoginWay
 import dev.goatty.mobile.core.ModifierState
 import dev.goatty.mobile.core.ModifierStates
 import dev.goatty.mobile.core.PaneLink
@@ -94,8 +95,8 @@ class ScreensTest {
         session(1, "htop", "htop", "/home/me"),
     )
 
-    private fun view(host: Host, phase: Phase, sessions: List<SessionView> = emptyList(), update: Boolean = false) =
-        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, sessions, 1uL)
+    private fun view(host: Host, phase: Phase, sessions: List<SessionView> = emptyList(), update: Boolean = false, login: LoginWay? = LoginWay.KEY) =
+        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, login, sessions, 1uL)
 
     private fun pane(id: Int, title: String, link: PaneLink = PaneLink.Connected, state: ProgramState? = null, watching: Boolean = false) = PaneView(
         id.toULong(), "a", id.toULong(), title, "zsh", "/home/me/code", link, watching, 120u, 40u, "main",
@@ -118,6 +119,8 @@ class ScreensTest {
     @Test fun computer() = shoot("computer") { ComputerPage(view(devbox, Phase.Connected, sessions, update = true), false, ComputerActions()) }
 
     @Test fun computerKeyOffer() = shoot("computer-key") { ComputerPage(view(nas, Phase.Connected), false, ComputerActions()) }
+
+    @Test fun computerKeyRefused() = shoot("computer-key-refused") { ComputerPage(view(devbox, Phase.Connected, login = LoginWay.PASSWORD), false, ComputerActions()) }
 
     @Test fun hostKeyChanged() = shoot("host-key-changed") { ComputerPage(view(devbox, Phase.Failed("", FailureKind.HOST_KEY_CHANGED)), false, ComputerActions()) }
 

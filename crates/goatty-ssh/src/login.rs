@@ -56,6 +56,15 @@ impl fmt::Debug for Credential {
     }
 }
 
+/// What a host accepted for a login. Neither: it wanted nothing (Tailscale
+/// SSH does that).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LoggedIn {
+    pub key: bool,
+    /// A password, a one-time code or the like, saved or typed.
+    pub answers: bool,
+}
+
 /// A host key the user hasn't seen yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKeyQuestion {
@@ -222,6 +231,8 @@ impl client::Handler for Events {
 pub(crate) struct Live {
     /// The destination is the last one.
     hops: Vec<Handle<Events>>,
+    /// How the destination was logged in to.
+    by: LoggedIn,
 }
 
 impl Live {
@@ -240,6 +251,8 @@ struct Inner {
     host_keys: HostKeys,
     /// One login at a time: others wait for it and use it.
     live: tokio::sync::Mutex<Option<Arc<Live>>>,
+    /// How the newest login went.
+    by: Mutex<Option<LoggedIn>>,
     /// Changes when everything in progress should stop.
     stop: watch::Sender<u64>,
 }
@@ -265,11 +278,23 @@ impl Login {
             // are how people write IPv6 addresses.
             h.host = h.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
         }
-        Self(Arc::new(Inner { hops, ask, host_keys, live: tokio::sync::Mutex::new(None), stop: watch::Sender::new(0) }))
+        Self(Arc::new(Inner {
+            hops,
+            ask,
+            host_keys,
+            live: tokio::sync::Mutex::new(None),
+            by: Mutex::new(None),
+            stop: watch::Sender::new(0),
+        }))
     }
 
     pub fn destination(&self) -> &Hop {
         &self.0.hops[self.0.hops.len() - 1]
+    }
+
+    /// What the destination accepted the last time; `None` before that.
+    pub fn logged_in(&self) -> Option<LoggedIn> {
+        *self.0.by.lock()
     }
 
     /// Run `command` on the destination, as `ssh host <command>` would,
@@ -356,6 +381,7 @@ impl Login {
         };
         let live = Arc::new(live.map_err(|(e, _)| e)?);
         *slot = Some(live.clone());
+        *self.0.by.lock() = Some(live.by);
         Ok(live)
     }
 
@@ -363,6 +389,7 @@ impl Login {
     /// confirmed a host key meanwhile.
     async fn log_in(&self, interactive: bool) -> std::result::Result<Live, (Error, bool)> {
         let mut hops: Vec<Handle<Events>> = Vec::new();
+        let mut by = LoggedIn::default();
         for hop in &self.0.hops {
             let confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let handle = async {
@@ -381,10 +408,11 @@ impl Login {
                     }
                 }
             };
-            let handle = handle.await.map_err(|e| (e, confirmed.load(Ordering::Acquire)))?;
+            let (handle, accepted) = handle.await.map_err(|e| (e, confirmed.load(Ordering::Acquire)))?;
             hops.push(handle);
+            by = accepted;
         }
-        Ok(Live { hops })
+        Ok(Live { hops, by })
     }
 
     async fn hop(
@@ -393,7 +421,7 @@ impl Login {
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         interactive: bool,
         confirmed: &Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<Handle<Events>> {
+    ) -> Result<(Handle<Events>, LoggedIn)> {
         let clock = Clock::default();
         let failed = Arc::new(Mutex::new(None));
         let events = Events {
@@ -423,8 +451,8 @@ impl Login {
             (Ok(Err(e)), None) => return Err(Error::from_russh(&hop.host, e)),
             (Err(e), None) => return Err(e),
         };
-        auth::log_in(&mut handle, hop, &self.0.ask, interactive, &clock, HANDSHAKE_TIMEOUT).await?;
-        Ok(handle)
+        let by = auth::log_in(&mut handle, hop, &self.0.ask, interactive, &clock, HANDSHAKE_TIMEOUT).await?;
+        Ok((handle, by))
     }
 }
 
