@@ -42,7 +42,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 ### Display
 
 - [ ] **Same · M2** True color, 256 colors, bold, dim, italic, inverse, hidden, strikethrough
-- [ ] **Same · M3** Underline styles and colors
+- [ ] **Same · M3** Underlines: straight and curly, in the text's color. Double, dotted and dashed ones look straight, as on the desktop, whose frames carry no more
 - [ ] **Same · M3** Nerd Font icons with any font
 - [ ] **Same · M3** Box drawing, blocks, Braille, Powerline and sextants without seams
 - [ ] **Same · M3** Emoji, CJK, wide and combining characters

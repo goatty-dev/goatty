@@ -684,7 +684,7 @@ These are proposals for the goatty repo. Nothing there has been changed. The mil
   | `workspace/saved.rs` (format and three-way merge) | 1088 | 29 |
   | `terminal/links.rs` | 1026 | 6 |
   | `agent/mod.rs` | 509 | 11 |
-  | `terminal/box_drawing.rs` | 1186 | 13 |
+  | `terminal/box_drawing.rs` (done: `goatty-term`'s `box_drawing`) | 1186 | 13 |
   | `command_palette/registry.rs` | 847 | 14 |
   | `workspace/store.rs` | 737 | 10 |
   | `workspace/sync.rs`, `multi.rs`, `shared_sync.rs` | 5905 | 287 |
@@ -773,7 +773,7 @@ Throwaway code. No product work before this passes.
 ### M1: Core and foundations (L)
 
 - [ ] **M1.1** Repo layout, build scripts, CI, licence files. Include a check that every goatty action, setting and protocol message appears in `features.md`.
-- [ ] **M1.2** U1 and U9 agreed and merged in goatty.
+- [x] **M1.2** U1 and U9 agreed and merged in goatty.
 - [ ] **M1.3** `goatty-mobile-core`: hosts, connections, panes, versioned state snapshots.
 - [ ] **M1.4** `goatty-ssh`: login with password, key and keyboard-interactive, host keys, jump hosts, several channels.
 - [ ] **M1.5** `goatty-mobile-ffi`: UniFFI, frame buffer, panic handling, version check.
