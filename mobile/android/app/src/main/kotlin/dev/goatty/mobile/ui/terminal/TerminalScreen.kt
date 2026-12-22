@@ -1,6 +1,7 @@
 package dev.goatty.mobile.ui.terminal
 
 import android.content.res.Configuration
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -49,6 +50,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -105,6 +107,13 @@ fun TerminalScreen(state: AppState, paneId: ULong) {
     val fonts = remember(settings.font, settings.fontFallbacks) { FontFiles.set(context, settings.font, settings.fontFallbacks) }
     val config = LocalConfiguration.current
     val hardware = config.keyboard == Configuration.KEYBOARD_QWERTY && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+
+    val window = LocalView.current
+    DisposableEffect(Unit) {
+        onDispose {
+            if (state.top !is Screen.Terminal) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(window.windowToken, 0)
+        }
+    }
 
     // A coding agent wants whole messages, not keys.
     val agent = pane?.report?.app
@@ -226,10 +235,11 @@ fun Strip(
         val at = panes.indexOfFirst { it.id == current }
         if (at >= 0) list.animateScrollToItem(at)
     }
+    val names = tabNames(panes)
     Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconAction(R.drawable.ic_arrow_left, "Computers", onClick = onBack)
+        IconAction(R.drawable.ic_arrow_left, "Back", onClick = onBack)
         LazyRow(Modifier.weight(1f), list, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            itemsIndexed(panes, key = { _, p -> p.id.toLong() }) { _, p ->
+            itemsIndexed(panes, key = { _, p -> p.id.toLong() }) { i, p ->
                 val on = p.id == current
                 Row(
                     Modifier.height(34.dp).clip(MaterialTheme.shapes.small).background(if (on) goatty.control.c else Color.Transparent)
@@ -243,7 +253,7 @@ fun Strip(
                 ) {
                     Dot(p.color(), 7.dp)
                     Text(
-                        p.title.ifBlank { p.process ?: "Shell" }, color = if (on) goatty.text.c else goatty.muted.c, maxLines = 1,
+                        names[i], color = if (on) goatty.text.c else goatty.muted.c, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
                     )
                 }
@@ -252,6 +262,17 @@ fun Strip(
         IconAction(R.drawable.ic_plus, "New shell", onClick = onNew)
         IconAction(R.drawable.ic_ellipsis, "Terminal menu", onClick = onMenu)
     }
+}
+
+/** Titles. Where several are the same, with the folder, and if that's the same too, with a number. */
+internal fun tabNames(panes: List<PaneView>): List<String> {
+    fun List<String>.told(more: (Int) -> String?): List<String> {
+        val times = groupingBy { it }.eachCount()
+        return mapIndexed { i, name -> if (times.getValue(name) > 1) listOfNotNull(name, more(i)).joinToString(" ") else name }
+    }
+    val folders = panes.map { it.title.ifBlank { it.process ?: "Shell" } }
+        .told { i -> panes[i].cwd?.let { it.trimEnd('/').substringAfterLast('/').ifEmpty { "/" } } }
+    return folders.told { i -> folders.take(i + 1).count { it == folders[i] }.toString() }
 }
 
 /** Anything about the connection the user should know. Nothing while all is well. */

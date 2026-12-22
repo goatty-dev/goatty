@@ -34,7 +34,11 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
-    androidResources { noCompress += "ttf" }
+    androidResources {
+        noCompress += "ttf"
+        // The libraries bring words in every language, which would stand next to our English ones.
+        localeFilters += "en"
+    }
     packaging {
         resources.excludes += "META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*}"
         jniLibs.useLegacyPackaging = false
