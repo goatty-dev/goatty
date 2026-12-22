@@ -329,7 +329,7 @@ fn read_file(path: &Path, offset: u64, size: u64, temporary: bool) -> Option<Vec
     Some(data)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn read_shm(name: &str, offset: u64, size: u64) -> Option<Vec<u8>> {
     // A POSIX shared memory name: a leading slash (or none), no other.
     if name.is_empty() || name.len() > 255 || name.strip_prefix('/').unwrap_or(name).contains('/') || name.contains('\0') {
@@ -365,7 +365,7 @@ fn read_shm(name: &str, offset: u64, size: u64) -> Option<Vec<u8>> {
 
 /// The requested bytes of a shared memory object, after checking them
 /// against its size.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn copy_shm(file: &std::fs::File, offset: u64, size: u64) -> Option<Vec<u8>> {
     let total = file.metadata().ok()?.len();
     let len = if size > 0 { size } else { total.saturating_sub(offset) };
@@ -378,7 +378,7 @@ fn copy_shm(file: &std::fs::File, offset: u64, size: u64) -> Option<Vec<u8>> {
 /// Read through the descriptor, not a mapping: the producer may truncate
 /// the object meanwhile, and touching a mapping past its end is SIGBUS
 /// (the daemon would die). A short read fails instead.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn read_shm_at(file: &std::fs::File, offset: u64, len: usize) -> Option<Vec<u8>> {
     use std::os::unix::fs::FileExt;
     let mut data = vec![0; len];
@@ -406,9 +406,10 @@ fn read_shm_at(file: &std::fs::File, offset: u64, len: usize) -> Option<Vec<u8>>
     Some(data)
 }
 
-/// Shared memory on Windows is a named file mapping; not rewritten (the
-/// command passes through and the terminal reads it itself).
-#[cfg(not(unix))]
+/// Shared memory on Windows is a named file mapping, and Android (bionic) has
+/// no POSIX shared memory: not rewritten (the command passes through and the
+/// terminal reads it itself).
+#[cfg(any(not(unix), target_os = "android"))]
 fn read_shm(_name: &str, _offset: u64, _size: u64) -> Option<Vec<u8>> {
     None
 }
