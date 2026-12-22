@@ -15,6 +15,7 @@ import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,6 +72,8 @@ class ShellTest {
             printf '▁▂▃▄▅▆▇█ ░▒▓ ▖▗▘▙▚▛▜▝▞▟ ⣿⡇⠿⠛⠉ \xee\x82\xb0\xee\x82\xb1\xee\x82\xb2\xee\x82\xb3 \xee\x82\xb4\xee\x82\xb6\n'
             printf '\xee\x82\xa0 main \xef\x80\x8c \xf3\xb0\x8a\xa4 \xef\x84\x93 | -> => != === >= www\n'
             printf '日本語 한국어 中文 😀 👩‍💻 é ä ñ ß ẅ\n'
+            printf '\033_Ga=T,f=24,s=1,v=1,c=4,r=2;/wAA\033\\  \033]1337;File=inline=1;width=4;height=2:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC\007\n\n'
+            printf '\033Pq#0;2;0;100;0#0!80~-!80~-!80~\033\\\n'
             echo done-drawing
         """.trimIndent()
         waitFor("the prompt") { pane.screenText().any { it.isNotBlank() } }
@@ -79,6 +82,11 @@ class ShellTest {
         val bitmap = Bitmap.createBitmap(1080, 1500, Bitmap.Config.ARGB_8888)
         view.paneDirty()
         view.draw(Canvas(bitmap))
+        val colors = IntArray(1080 * 1500).also { bitmap.getPixels(it, 0, 1080, 0, 0, 1080, 1500) }.toSet()
+        // In Robolectric the two are the wrong way round: its bitmaps are BGRA in memory, a phone's are RGBA.
+        assertTrue("kitty image", 0xffff0000.toInt() in colors)
+        assertTrue("iTerm2 image", 0xff0000ff.toInt() in colors)
+        assertTrue("sixel image", 0xff00ff00.toInt() in colors)
         // Compose doesn't keep a view inside its bounds: what's around it (the bars) must stay as it was.
         val around = Bitmap.createBitmap(1100, 1700, Bitmap.Config.ARGB_8888)
         Canvas(around).apply { translate(10f, 100f) }.let(view::draw)
