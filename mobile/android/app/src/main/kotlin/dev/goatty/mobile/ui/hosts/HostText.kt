@@ -1,0 +1,72 @@
+package dev.goatty.mobile.ui.hosts
+
+import android.text.format.Formatter
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import dev.goatty.mobile.core.Host
+import dev.goatty.mobile.core.HostView
+import dev.goatty.mobile.core.InstallStep
+import dev.goatty.mobile.core.PaneLink
+import dev.goatty.mobile.core.PaneView
+import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.ProgramState
+import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.ui.c
+import dev.goatty.mobile.ui.goatty
+
+val Host.label get() = name.ifBlank { address }
+
+val Host.route get() = "$user@$address" + if (port.toInt() == 22) "" else ":$port"
+
+/** A connection's state in a few words. */
+fun HostView.words(): String = when (val p = phase) {
+    Phase.Idle -> "Not connected"
+    Phase.Connecting -> "Connecting…"
+    Phase.Connected -> when (sessions.size) {
+        0 -> "Connected"
+        1 -> "1 session"
+        else -> "${sessions.size} sessions"
+    }
+    is Phase.Reconnecting -> "Reconnecting…"
+    is Phase.NeedsUser -> "Needs you to sign in"
+    is Phase.Failed -> "Couldn't connect"
+    is Phase.NeedsDaemon -> "goattyd needed"
+    is Phase.Installing -> "Installing goattyd"
+}
+
+fun InstallStep.words() = when (this) {
+    InstallStep.HOST_DOWNLOAD -> "The computer downloads goattyd…"
+    InstallStep.PHONE_DOWNLOAD -> "Downloading goattyd…"
+    InstallStep.UPLOAD -> "Copying goattyd to the computer…"
+    InstallStep.START -> "Starting goattyd…"
+}
+
+@Composable
+fun HostView.color(): Color = when (phase) {
+    Phase.Connected -> goatty.success.c
+    Phase.Connecting, is Phase.Reconnecting, is Phase.Installing -> goatty.warning.c
+    is Phase.Failed -> goatty.danger.c
+    is Phase.NeedsUser, is Phase.NeedsDaemon -> goatty.warning.c
+    Phase.Idle -> goatty.faint.c
+}
+
+@Composable
+fun PaneView.color(): Color = when {
+    link is PaneLink.Lost || link is PaneLink.Exited -> goatty.faint.c
+    link != PaneLink.Connected -> goatty.warning.c
+    report?.state == ProgramState.BLOCKED -> goatty.warning.c
+    report?.state == ProgramState.ERROR -> goatty.danger.c
+    report?.state == ProgramState.WORKING -> goatty.accent.c
+    else -> goatty.success.c
+}
+
+/** A path with the home directory as `~`, short enough for one line. */
+fun shortPath(path: String): String =
+    path.replaceFirst(Regex("^(/home/[^/]+|/Users/[^/]+|/root)(?=/|$)"), "~")
+
+fun SessionView.detail(): String =
+    listOfNotNull(if (attached > 0u && pane == null) "Open elsewhere" else null, process?.takeIf { it != title }, cwd?.let(::shortPath)).joinToString(" · ")
+
+@Composable
+fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())

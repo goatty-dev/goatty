@@ -158,7 +158,10 @@ impl Default for KeyLayout {
                         key("^W", "ctrl-w", &[]),
                         key("^U", "ctrl-u", &[]),
                         key("^D", "ctrl-d", &[]),
-                        key("gg", "g", &[("G", "shift-g")]),
+                        BarKey {
+                            variants: vec![KeyVariant { label: "G".into(), action: KeyAction::Key { key: "shift-g".into() } }],
+                            ..text("gg", "gg")
+                        },
                         key("/", "/", &[("n", "n"), ("N", "shift-n")]),
                     ],
                 },

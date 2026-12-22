@@ -76,3 +76,10 @@ codegen-units = 1
 # Kept: every entry point catches panics (see goatty-mobile-ffi).
 panic = "unwind"
 strip = "debuginfo"
+
+# For debug builds of the app: as fast at run time, nearly, but linking needs
+# a fraction of the memory and time.
+[profile.phone]
+inherits = "release"
+lto = "off"
+codegen-units = 16

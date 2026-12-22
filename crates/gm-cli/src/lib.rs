@@ -19,7 +19,7 @@ use p256::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey 
 use parking_lot::{Condvar, Mutex};
 
 fn failed(e: impl std::fmt::Display) -> PlatformError {
-    PlatformError::Failed { message: e.to_string() }
+    PlatformError::Failed { why: e.to_string() }
 }
 
 /// What happened since the start, for whoever waits for it.
@@ -36,7 +36,7 @@ pub struct Desktop {
 impl Desktop {
     pub fn app(dir: PathBuf) -> Result<(Arc<App>, Arc<Self>), CoreError> {
         let me = Arc::new(Self { vault: dir.join("vault"), ..Self::default() });
-        std::fs::create_dir_all(&me.vault).map_err(|e| CoreError::Failed { message: e.to_string() })?;
+        std::fs::create_dir_all(&me.vault).map_err(|e| CoreError::Failed { why: e.to_string() })?;
         let config = AppConfig { dir: dir.join("app").to_string_lossy().into_owned(), device: "gm-cli".into() };
         Ok((App::new(config, me.clone())?, me))
     }

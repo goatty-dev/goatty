@@ -47,13 +47,13 @@ pub enum CoreError {
     NotConnected,
     #[error("cancelled")]
     Cancelled,
-    #[error("{message}")]
-    Failed { message: String },
+    #[error("{why}")]
+    Failed { why: String },
 }
 
 impl CoreError {
     pub(crate) fn failed(e: impl std::fmt::Display) -> Self {
-        CoreError::Failed { message: format!("{e:#}") }
+        CoreError::Failed { why: format!("{e:#}") }
     }
 }
 
@@ -65,7 +65,7 @@ impl From<anyhow::Error> for CoreError {
 
 impl From<String> for CoreError {
     fn from(message: String) -> Self {
-        CoreError::Failed { message }
+        CoreError::Failed { why: message }
     }
 }
 

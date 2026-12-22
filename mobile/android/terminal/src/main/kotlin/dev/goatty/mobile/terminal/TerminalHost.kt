@@ -1,0 +1,95 @@
+package dev.goatty.mobile.terminal
+
+import dev.goatty.mobile.core.CellPos
+import dev.goatty.mobile.core.KeyInput
+import dev.goatty.mobile.core.LinkMouse
+import dev.goatty.mobile.core.MenuClick
+import dev.goatty.mobile.core.Native
+import dev.goatty.mobile.core.Pane
+import dev.goatty.mobile.core.PaneInterface
+import java.nio.ByteBuffer
+
+/** A pane of the core, or something like it for tests. */
+interface TerminalSource : PaneInterface {
+    fun frame(into: ByteBuffer, forget: Boolean): Int
+    fun image(id: Long, into: ByteBuffer): Boolean
+}
+
+class PaneSource(private val pane: Pane) : TerminalSource, PaneInterface by pane {
+    private val number = pane.id().toLong()
+    override fun frame(into: ByteBuffer, forget: Boolean) = Native.frame(number, into, forget)
+    override fun image(id: Long, into: ByteBuffer) = Native.image(number, id, into)
+}
+
+/** What's around the view: menus, sheets, the clipboard. */
+interface TerminalHost {
+    /** A plain tap: the terminal wants the keyboard. */
+    fun onTap()
+
+    /** A tap on something that looks like a link. */
+    fun onLink(at: CellPos)
+
+    /** The terminal menu, at a point in the view. */
+    fun onMenu(x: Float, y: Float)
+
+    /** One of the app's or goatty's actions, by name. */
+    fun onAction(action: String): Boolean
+
+    /** goatty's shortcut for a key press, by its action. */
+    fun shortcut(key: KeyInput): String?
+
+    /** Pinched to [size]; the fingers are up when [done]. */
+    fun onTextSize(size: Float, done: Boolean)
+
+    /** Swiped to the next (1) or the previous (-1) session. False: there's none. */
+    fun onSwipe(direction: Int): Boolean
+
+    fun onStatus(status: TerminalStatus)
+
+    /** The user typed while the computer can't be reached. */
+    fun onRefused()
+
+    /** A modifier on the key bar applies to the next key. */
+    fun modifierHeld(): Boolean
+
+    /** Ctrl on the key bar, used up by asking. */
+    fun takeCtrl(): Boolean
+}
+
+/** What the things around the view show. */
+data class TerminalStatus(
+    val cols: Int,
+    val rows: Int,
+    /** Lines the view is scrolled back. */
+    val offset: Int,
+    val history: Int,
+    val newOutput: Boolean,
+    val watching: Boolean,
+    val connected: Boolean,
+    val selection: Boolean,
+)
+
+/** How the view looks and feels. */
+data class TerminalOptions(
+    /** In scale-independent pixels. */
+    val textSize: Float = 12f,
+    val lineHeight: Float = 1.15f,
+    val ligatures: Boolean = false,
+    /** In density-independent pixels. */
+    val padding: Float = 6f,
+    val cursorBlink: Boolean = true,
+    val composing: Boolean = false,
+    val pinchZoom: Boolean = true,
+    val swipe: Boolean = true,
+    /** Taps and drags go to programs that use the mouse. */
+    val touchProgram: Boolean = true,
+    val haptics: Boolean = true,
+    val autoCopy: Boolean = false,
+    val scrollLines: Int = 3,
+    val touchpadSpeed: Int = 100,
+    val menuClick: MenuClick = MenuClick.MENU,
+    val middleClickPastes: Boolean = true,
+    val linkMouse: LinkMouse = LinkMouse.CTRL_CLICK,
+    val accent: Int = 0xff4c8dff.toInt(),
+    val stats: Boolean = false,
+)

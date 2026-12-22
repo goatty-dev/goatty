@@ -389,6 +389,19 @@ impl Pane {
         matches!(*self.link.lock(), PaneLink::Exited { .. })
     }
 
+    /// Stop showing it here; the session keeps running.
+    pub(crate) fn detach(&self) {
+        self.conn.detach_sink(self.session(), &self.sink);
+    }
+
+    /// End the session. Blocks.
+    pub(crate) fn kill(&self) -> Result<(), CoreError> {
+        if !self.exited() {
+            self.conn.kill(self.session())?;
+        }
+        Ok(())
+    }
+
     // ---- what comes from the host ----
 
     fn wake(&self) {
@@ -1064,21 +1077,14 @@ impl Pane {
             self.wake();
         }
     }
-
-    /// Stop showing it here; the session keeps running.
-    pub(crate) fn detach(&self) {
-        self.conn.detach_sink(self.session(), &self.sink);
-    }
-
-    /// End the session. Blocks.
-    pub(crate) fn kill(&self) -> Result<(), CoreError> {
-        if !self.exited() {
-            self.conn.kill(self.session())?;
-        }
-        Ok(())
-    }
 }
 
 fn marks(link: &goatty_term::Link) -> Vec<LinkMark> {
     link.spans.iter().map(|s| LinkMark { row: s.row as u32, start: s.cols.start as u32, end: s.cols.end as u32 }).collect()
+}
+
+/// A copied command that was wrapped over several lines, as one line.
+#[uniffi::export]
+pub fn join_lines(text: &str) -> String {
+    paste::join_lines(text)
 }

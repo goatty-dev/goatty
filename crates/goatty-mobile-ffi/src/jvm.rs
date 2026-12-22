@@ -12,6 +12,7 @@ use jni::{Env, EnvUnowned};
 /// # Safety
 /// The buffer must not be used elsewhere while the slice lives. The view
 /// pulls frames and images on its own thread only and reads them afterwards.
+#[expect(clippy::mut_from_ref, reason = "the memory belongs to the VM, not to `buffer`")]
 unsafe fn bytes<'a>(env: &Env<'_>, buffer: &'a JByteBuffer<'_>) -> Result<&'a mut [u8], Error> {
     let (data, len) = (env.get_direct_buffer_address(buffer)?, env.get_direct_buffer_capacity(buffer)?);
     // SAFETY: the VM vouches for `len` bytes at `data` while `buffer` lives,
@@ -47,7 +48,8 @@ pub extern "system" fn Java_dev_goatty_mobile_core_Native_frame<'a>(
     .resolve::<LogErrorAndDefault>()
 }
 
-/// Copy an image of the last frame into `buffer` as RGBA. False when it's
+/// Copy an image of the last frame into `buffer` as RGBA, premultiplied as
+/// Android's bitmaps want it. False when it's
 /// gone or the buffer has another size.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_goatty_mobile_core_Native_image<'a>(
@@ -63,7 +65,11 @@ pub extern "system" fn Java_dev_goatty_mobile_core_Native_image<'a>(
         let out = unsafe { bytes(env, &buffer)? };
         let fits = out.len() == image.rgba.len();
         if fits {
-            out.copy_from_slice(&image.rgba);
+            for (to, from) in out.as_chunks_mut::<4>().0.iter_mut().zip(image.rgba.as_chunks::<4>().0) {
+                let [r, g, b, a] = *from;
+                let mul = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+                *to = if a == 255 { *from } else { [mul(r), mul(g), mul(b), a] };
+            }
         }
         Ok(fits)
     })

@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use goatty_config::{
-    ClientSettings, CtrlBackspace, CtrlDelete, CursorShape, LocalEcho, PasteConfirm, ProgramCopy, Renderer, ThemeColors, ThemeLibrary,
+    ClientSettings, CtrlBackspace, CtrlDelete, CursorShape, LinkClick, LocalEcho, MiddleClick, Padding, PasteConfirm, ProgramCopy,
+    Renderer, RightClick, ThemeColors, ThemeLibrary,
 };
 use goatty_term::input::KeyOptions;
 use goatty_term::{CursorKind, Palette};
@@ -73,6 +74,39 @@ pub enum CtrlBackspaceSends {
     CtrlH,
 }
 
+/// What a two-finger tap does, and a mouse's right button.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum MenuClick {
+    /// The terminal's menu; programs that use the mouse get the click.
+    #[default]
+    Menu,
+    /// The menu, in programs that use the mouse too.
+    Always,
+    /// Copy the selection, or paste without one.
+    Paste,
+    Off,
+}
+
+/// How a mouse opens links.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum LinkMouse {
+    #[default]
+    CtrlClick,
+    Click,
+    Off,
+}
+
+/// What a tap on a link does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkTap {
+    /// Show where it goes, with buttons.
+    #[default]
+    Ask,
+    Open,
+    Off,
+}
+
 /// Everything the settings screen shows. Read and written as a whole.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Settings {
@@ -83,22 +117,38 @@ pub struct Settings {
     pub theme_dark: String,
     /// The name of an imported font; `None`: the bundled one.
     pub font: Option<String>,
+    /// Imported fonts to look in for what the font doesn't have.
+    pub font_fallbacks: Vec<String>,
     pub line_height: f32,
+    /// Around the terminal, in density-independent pixels.
+    pub padding: f32,
     pub ligatures: bool,
     pub cursor: Cursor,
     pub cursor_blink: bool,
     pub confirm_paste: ConfirmPaste,
     /// Copy as soon as a selection is made.
     pub auto_copy: bool,
+    pub clear_after_copy: bool,
     pub program_clipboard: ProgramClipboard,
     pub prediction: Prediction,
     pub ctrl_backspace: CtrlBackspaceSends,
     pub ctrl_delete_alt_d: bool,
-    /// Lines per wheel step, and per step in full-screen programs.
+    /// Lines per wheel step.
     pub scroll_lines: u32,
+    /// Percent.
+    pub touchpad_speed: u32,
+    pub menu_click: MenuClick,
+    /// The middle mouse button pastes.
+    pub middle_click_pastes: bool,
+    pub link_mouse: LinkMouse,
     // the phone's
     pub font_size: f32,
     pub input_mode: InputMode,
+    pub link_tap: LinkTap,
+    /// Open the composer when a coding agent comes to the front.
+    pub composer_for_agents: bool,
+    /// Between two repeats of a held key.
+    pub key_repeat_ms: u32,
     pub haptics: bool,
     pub key_height: f32,
     /// Hide the key bar while a hardware keyboard is attached.
@@ -115,7 +165,7 @@ pub struct Settings {
 }
 
 pub const MIN_FONT_SIZE: f32 = 6.0;
-pub const MAX_FONT_SIZE: f32 = 36.0;
+pub const MAX_FONT_SIZE: f32 = 48.0;
 
 /// `mobile.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +173,11 @@ pub const MAX_FONT_SIZE: f32 = 36.0;
 pub struct Mobile {
     pub font_size: f32,
     pub input_mode: InputMode,
+    pub link_tap: LinkTap,
+    /// Open the composer when a coding agent comes to the front.
+    pub composer_for_agents: bool,
+    /// Between two repeats of a held key.
+    pub key_repeat_ms: u32,
     pub haptics: bool,
     pub key_height: f32,
     pub hide_bar_with_keyboard: bool,
@@ -138,8 +193,11 @@ pub struct Mobile {
 impl Default for Mobile {
     fn default() -> Self {
         Self {
-            font_size: 13.0,
+            font_size: 12.0,
             input_mode: InputMode::default(),
+            link_tap: LinkTap::default(),
+            composer_for_agents: false,
+            key_repeat_ms: 50,
             haptics: true,
             key_height: 44.0,
             hide_bar_with_keyboard: true,
@@ -178,7 +236,12 @@ pub struct Store {
 
 impl Store {
     pub fn load(dir: &Path) -> Self {
-        let loaded = goatty_config::store::load::<ClientSettings>(&dir.join("settings.json"));
+        let file = dir.join("settings.json");
+        let mut loaded = goatty_config::store::load::<ClientSettings>(&file);
+        if !file.exists() {
+            // More lines on a small screen than the desktop's 1.25 gives.
+            loaded.value.font.line_height = 1.15;
+        }
         let mut mobile: Mobile = files::load(&dir.join("mobile.json"));
         if let Err(e) = mobile.keys.check() {
             log::warn!("key bar: {e}; using the default");
@@ -276,7 +339,9 @@ impl Store {
             theme_light: c.theme.light.clone(),
             theme_dark: c.theme.dark.clone(),
             font: c.font.family.clone(),
+            font_fallbacks: c.font.fallbacks.clone(),
             line_height: c.font.line_height,
+            padding: c.terminal.padding.left,
             ligatures: c.terminal.renderer == Renderer::Shaped,
             cursor: match c.terminal.cursor_shape {
                 CursorShape::Block => Cursor::Block,
@@ -290,6 +355,7 @@ impl Store {
                 PasteConfirm::Multiline => ConfirmPaste::Multiline,
             },
             auto_copy: c.selection.auto_copy,
+            clear_after_copy: c.selection.clear_after_copy,
             program_clipboard: match c.clipboard.programs {
                 ProgramCopy::Notify => ProgramClipboard::Notify,
                 ProgramCopy::Quiet => ProgramClipboard::Quiet,
@@ -307,8 +373,24 @@ impl Store {
             },
             ctrl_delete_alt_d: c.keyboard.ctrl_delete == CtrlDelete::AltD,
             scroll_lines: c.mouse.scroll_lines,
+            touchpad_speed: c.mouse.touchpad_speed.into(),
+            menu_click: match c.mouse.right_click {
+                RightClick::Menu => MenuClick::Menu,
+                RightClick::Always => MenuClick::Always,
+                RightClick::Paste => MenuClick::Paste,
+                RightClick::Off => MenuClick::Off,
+            },
+            middle_click_pastes: c.paste.middle_click != MiddleClick::Off,
+            link_mouse: match c.links.open_on {
+                LinkClick::CtrlClick => LinkMouse::CtrlClick,
+                LinkClick::Click => LinkMouse::Click,
+                LinkClick::Off => LinkMouse::Off,
+            },
             font_size: m.font_size,
             input_mode: m.input_mode,
+            link_tap: m.link_tap,
+            composer_for_agents: m.composer_for_agents,
+            key_repeat_ms: m.key_repeat_ms,
             haptics: m.haptics,
             key_height: m.key_height,
             hide_bar_with_keyboard: m.hide_bar_with_keyboard,
@@ -329,7 +411,11 @@ impl Store {
         c.theme.light = s.theme_light;
         c.theme.dark = s.theme_dark;
         c.font.family = s.font;
+        c.font.fallbacks = s.font_fallbacks;
         c.font.line_height = s.line_height;
+        if c.terminal.padding.left != s.padding {
+            c.terminal.padding = Padding::all(s.padding);
+        }
         c.terminal.renderer = if s.ligatures { Renderer::Shaped } else { Renderer::Glyphs };
         c.terminal.cursor_shape = match s.cursor {
             Cursor::Block => CursorShape::Block,
@@ -343,6 +429,7 @@ impl Store {
             ConfirmPaste::Multiline => PasteConfirm::Multiline,
         };
         c.selection.auto_copy = s.auto_copy;
+        c.selection.clear_after_copy = s.clear_after_copy;
         c.clipboard.programs = match s.program_clipboard {
             ProgramClipboard::Notify => ProgramCopy::Notify,
             ProgramClipboard::Quiet => ProgramCopy::Quiet,
@@ -360,12 +447,31 @@ impl Store {
         };
         c.keyboard.ctrl_delete = if s.ctrl_delete_alt_d { CtrlDelete::AltD } else { CtrlDelete::Standard };
         c.mouse.scroll_lines = s.scroll_lines;
+        c.mouse.touchpad_speed = s.touchpad_speed.min(1000) as u16;
+        c.mouse.right_click = match s.menu_click {
+            MenuClick::Menu => RightClick::Menu,
+            MenuClick::Always => RightClick::Always,
+            MenuClick::Paste => RightClick::Paste,
+            MenuClick::Off => RightClick::Off,
+        };
+        // There's no primary selection on a phone: both mean the clipboard.
+        if s.middle_click_pastes != (c.paste.middle_click != MiddleClick::Off) {
+            c.paste.middle_click = if s.middle_click_pastes { MiddleClick::Primary } else { MiddleClick::Off };
+        }
+        c.links.open_on = match s.link_mouse {
+            LinkMouse::CtrlClick => LinkClick::CtrlClick,
+            LinkMouse::Click => LinkClick::Click,
+            LinkMouse::Off => LinkClick::Off,
+        };
         for issue in c.validate() {
             log::info!("settings: {issue:?}");
         }
         let m = &mut self.mobile;
         m.font_size = s.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         m.input_mode = s.input_mode;
+        m.link_tap = s.link_tap;
+        m.composer_for_agents = s.composer_for_agents;
+        m.key_repeat_ms = s.key_repeat_ms.clamp(20, 200);
         m.haptics = s.haptics;
         m.key_height = s.key_height.clamp(32.0, 72.0);
         m.hide_bar_with_keyboard = s.hide_bar_with_keyboard;
@@ -401,6 +507,12 @@ mod tests {
             font_size: 99.0,
             input_mode: InputMode::Composer,
             haptics: false,
+            menu_click: MenuClick::Paste,
+            middle_click_pastes: false,
+            link_mouse: LinkMouse::Click,
+            link_tap: LinkTap::Open,
+            font_fallbacks: vec!["Noto Sans JP".into()],
+            padding: 10.0,
             ..first
         };
         store.apply(changed.clone());

@@ -9,13 +9,13 @@ pub enum PlatformError {
     /// The user closed the fingerprint prompt or the like.
     #[error("cancelled")]
     Cancelled,
-    #[error("{message}")]
-    Failed { message: String },
+    #[error("{why}")]
+    Failed { why: String },
 }
 
 impl From<uniffi::UnexpectedUniFFICallbackError> for PlatformError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::Failed { message: e.reason }
+        Self::Failed { why: e.reason }
     }
 }
 

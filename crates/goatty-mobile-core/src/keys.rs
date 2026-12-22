@@ -42,21 +42,21 @@ pub enum KeyError {
     Duplicate { name: String },
     #[error("cancelled")]
     Cancelled,
-    #[error("{message}")]
-    Failed { message: String },
+    #[error("{why}")]
+    Failed { why: String },
 }
 
 impl From<PlatformError> for KeyError {
     fn from(e: PlatformError) -> Self {
         match e {
             PlatformError::Cancelled => KeyError::Cancelled,
-            PlatformError::Failed { message } => KeyError::Failed { message },
+            PlatformError::Failed { why: message } => KeyError::Failed { why: message },
         }
     }
 }
 
 fn failed(e: impl std::fmt::Display) -> KeyError {
-    KeyError::Failed { message: e.to_string() }
+    KeyError::Failed { why: e.to_string() }
 }
 
 pub struct Keys {
@@ -171,9 +171,9 @@ pub fn credential(key: &SshKey, platform: &dyn Platform, interactive: bool) -> R
     }
     let Some(bytes) = platform.secret_get(secret(&key.id), interactive)? else { return Ok(None) };
     let bytes = zeroize::Zeroizing::new(bytes);
-    let text = std::str::from_utf8(&bytes).map_err(|_| PlatformError::Failed { message: "the saved key is damaged".into() })?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| PlatformError::Failed { why: "the saved key is damaged".into() })?;
     match SoftwareKey::parse(text, None) {
         Ok(Some(k)) => Ok(Some(Credential::Key(k))),
-        _ => Err(PlatformError::Failed { message: "the saved key is damaged".into() }),
+        _ => Err(PlatformError::Failed { why: "the saved key is damaged".into() }),
     }
 }

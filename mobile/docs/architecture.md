@@ -202,6 +202,7 @@ goatty-mobile/
     crates/goatty-mobile-ffi/    UniFFI surface + JNI frame access (no logic)
     crates/gm-cli/               command line client on the core, for tests without a phone
   android/
+    core/                     the Rust library and its bindings
     app/                      Compose app, navigation, vault, screens
     terminal/                 terminal view, IME, gestures (no app knowledge)
   ios/                        (from M8) SwiftUI app and Metal view
@@ -210,7 +211,7 @@ goatty-mobile/
   docs/
 ```
 
-- goatty crates come in as `git` dependencies on a tag. A local `[patch]` points to `../goatty` during development.
+- goatty crates come in as `git` dependencies on a pinned revision. `scripts/use-goatty.sh` points them to a local checkout.
 - goatty's own `[patch.crates-io]` entries only concern GPUI on Linux and Windows, so the core does not need them.
 - `goatty-shell` and `goatty-daemon` are not linked into the app. Host work happens on hosts.
 
@@ -672,7 +673,7 @@ goattyd ─► (encrypted for this phone) ─► relay ─► APNs / FCM / Unifi
 
 These are proposals for the goatty repo. Nothing there has been changed. The milestone in brackets needs the change first.
 
-- [ ] **U1 Embedded SSH client** (`goatty-client`, before M2). `SshTarget` runs its commands with the system's `ssh`. Add a `RemoteShell` trait it can use instead. Then the proxy command, Windows detection, install, restart and error diagnosis work on a phone unchanged.
+- [x] **U1 Embedded SSH client** (`goatty-client`, before M2). `SshTarget` runs its commands with the system's `ssh`. Add a `RemoteShell` trait it can use instead. Then the proxy command, Windows detection, install, restart and error diagnosis work on a phone unchanged.
 - [ ] **U2 Connection control** (`goatty-client`, before M5). `network_changed()`, `probe(timeout)` and a heartbeat interval that can change at run time.
 - [ ] **U3 Status without output** (protocol, before M5 if possible). Subscribe to agent state, title, program, bell and notifications of a session without its output. Saves data on cellular and is the base for push. New message at the end of the enum, new protocol version.
 - [ ] **U4 GPUI-free crates** (`goatty-app`). `box_drawing.rs` and `links.rs` before M3, the rest before M4. Start with the parts that barely touch GPUI:
@@ -693,8 +694,8 @@ These are proposals for the goatty repo. Nothing there has been changed. The mil
 - [ ] **U6 Codes for phones** (`goattyd`, before M6). `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
 - [ ] **U7 Compatibility promise** (protocol, before the first store release). Client and daemon already negotiate: both use the lower of their two versions, as long as it is inside `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`. New messages therefore don't lock anyone out. Only raising the minimum does, as v20 did (minimum and newest are both 20 today). Proposal: after the first store release, the minimum stays at least 6 months behind, tested in goatty's CI.
 - [ ] **U8 Compressed live output** (protocol, later). Only if measurements on cellular show a real gain.
-- [ ] **U9 Android build fixes** (`goatty-term`, before M1). `media.rs` uses `shm_open` and `shm_unlink`, which Android lacks. Turn that image path off there.
-- [ ] **U12 Rows above the viewport** (`goatty-term`, before M2). `snapshot_into` copies exactly the visible rows. Smooth scrolling shows part of one more.
+- [x] **U9 Android build fixes** (`goatty-term`, before M1). `media.rs` uses `shm_open` and `shm_unlink`, which Android lacks. Turn that image path off there.
+- [x] **U12 Rows above the viewport** (`goatty-term`, before M2). `snapshot_into` copies exactly the visible rows. Smooth scrolling shows part of one more.
 - [ ] **U10 Push sender** (`goattyd`, before M9). Off by default, set per host.
 - [ ] **U11 File upload** (protocol, later). Send a photo or file to a host over Tailscale. SSH hosts can use SSH.
 
@@ -917,7 +918,7 @@ The plan assumes the recommendation. None of them blocks M0.
 | `goatty-proto`, `client`, `config`, `net`, `plugin` | passes unchanged | passes unchanged |
 | `goatty-term` | passes unchanged | fails: no `shm_open` / `shm_unlink`. Passes with both stubbed |
 | `goatty-shell` (not needed by the app) | passes unchanged | fails: no `AT_EACCESS`. Passes with it defined |
-| `russh` 0.65.4 with UniFFI 0.33.0 | passes | passes |
+| `russh` 0.66.2 with UniFFI 0.33.0 | passes | passes |
 
 C and C++ parts were compiled with Zig against stand-in headers, not the Android NDK or the iOS SDK.
 
