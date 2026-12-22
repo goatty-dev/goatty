@@ -555,6 +555,19 @@ class TerminalView(context: Context) : View(context) {
     /** A dead key is ours too, though nothing is sent yet. */
     private fun keyWaits(e: KeyEvent) = e.getUnicodeChar(e.metaState) != 0
 
+    /**
+     * Keys of a real keyboard, before the keyboard app sees them: it hands some back as text and some as keys, and
+     * quick ones overtake each other. Only composing (Japanese on a real keyboard) needs it.
+     */
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (options.composing || source == null || HardwareKeys.isSystem(keyCode) || HardwareKeys.isModifier(keyCode)) return super.onKeyPreIme(keyCode, event)
+        return when (event.action) {
+            KeyEvent.ACTION_DOWN -> onKeyDown(keyCode, event)
+            KeyEvent.ACTION_UP -> onKeyUp(keyCode, event)
+            else -> false
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (HardwareKeys.isSystem(keyCode)) {
             val action = when (keyCode) {

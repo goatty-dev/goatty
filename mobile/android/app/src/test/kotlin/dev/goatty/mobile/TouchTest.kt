@@ -2,6 +2,8 @@ package dev.goatty.mobile
 
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import dev.goatty.mobile.core.CellPos
 import dev.goatty.mobile.core.KeyInput
@@ -10,6 +12,7 @@ import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalStatus
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -196,6 +199,18 @@ class TouchTest {
         assertEquals(before, live.pane.screenText())
         two((300f to 700f) to (500f to 700f))
         assertEquals("menu", seen.all.last())
+    }
+
+    @Test
+    fun aRealKeyboard() {
+        live.run("clear; echo ready; cat") { it == "ready" }
+        val keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+        val events = keys.getEvents("ls /etc | wc".toCharArray())
+        assertTrue("never waits for the keyboard app", events.filterNot { KeyEvent.isModifierKey(it.keyCode) }.all(live.view::dispatchKeyEventPreIme))
+        waitFor("the text") { live.pane.screenText().any { it.trim() == "ls /etc | wc" } }
+        assertFalse("back closes the keyboard first", live.view.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
+        live.options(TerminalOptions(textSize = 12f, composing = true))
+        assertFalse("composing needs it", live.view.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)))
     }
 
     @Test
