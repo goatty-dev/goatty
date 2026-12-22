@@ -10,6 +10,7 @@
 #   run.sh rotate-keys new SSH host keys, as after a reinstall
 #   run.sh goattyd FILE    install this goattyd for user dev
 #   run.sh key LINE    let users dev and keyonly log in with this public key
+#   run.sh codes       make all one-time codes of `twofactor` valid again
 #
 # User `dev`, password `goatty-test`. Others: `fresh` (no goattyd), `keyonly`,
 # `twofactor` (password, then a code from 10000001 to 10000060).
@@ -32,11 +33,12 @@ case "${1:-}" in
   goattyd)
     docker exec -i "$name" sh -c 'umask 022; d=/home/dev/.local; mkdir -p $d/bin; cat > $d/bin/goattyd; chmod 755 $d/bin/goattyd; chown -R dev:dev $d' <"$2" ;;
   rotate-keys) in_host sh -c 'rm -f /etc/ssh/ssh_host_*; ssh-keygen -q -A; pkill -HUP -o -x sshd' ;;
+  codes) in_host sh -c 'f=/home/twofactor/.google_authenticator; { echo JBSWY3DPEHPK3PXP; echo "\" TOTP_AUTH"; seq 10000001 10000060; } > $f; chown twofactor $f; chmod 400 $f' ;;
   key)
     for u in dev keyonly; do
       docker exec -i "$name" sh -c "install -d -m 700 -o $u -g $u /home/$u/.ssh; cat >> /home/$u/.ssh/authorized_keys; chown $u /home/$u/.ssh/authorized_keys; chmod 600 /home/$u/.ssh/authorized_keys" <<KEY
 $2
 KEY
     done ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

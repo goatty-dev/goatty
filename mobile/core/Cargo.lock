@@ -1147,6 +1147,7 @@ dependencies = [
 [[package]]
 name = "goatty-client"
 version = "0.4.6-rc.2"
+source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
 dependencies = [
  "anyhow",
  "flume",
@@ -1162,6 +1163,7 @@ dependencies = [
 [[package]]
 name = "goatty-config"
 version = "0.4.6-rc.2"
+source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1208,6 +1210,7 @@ dependencies = [
 [[package]]
 name = "goatty-net"
 version = "0.4.6-rc.2"
+source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1224,6 +1227,7 @@ dependencies = [
 [[package]]
 name = "goatty-proto"
 version = "0.4.6-rc.2"
+source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
 dependencies = [
  "anyhow",
  "postcard",
@@ -1250,6 +1254,7 @@ dependencies = [
 [[package]]
 name = "goatty-term"
 version = "0.4.6-rc.2"
+source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
 dependencies = [
  "anyhow",
  "base64",

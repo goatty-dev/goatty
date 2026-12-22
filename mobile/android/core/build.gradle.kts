@@ -29,10 +29,19 @@ val buildRust = tasks.register<Exec>("buildRust") {
     outputs.dir(out)
     workingDir = rustDir
     environment("ANDROID_NDK_HOME", androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("ndk/$ndk").path)
+    // Android has no C++ library of its own for apps; see the build script of goatty-mobile-ffi.
+    environment("CXXSTDLIB", "c++_static")
     commandLine(
         listOf("cargo", "ndk") + abis.get().flatMap { listOf("-t", it) } +
             listOf("-P", "29", "-o", out.get().asFile.path, "build", "--profile", profile, "--locked", "-p", "goatty-mobile-ffi"),
     )
+    // It would only show on a phone, where the app then doesn't start.
+    val libraries = files(out).asFileTree
+    doLast {
+        for (library in libraries.filter { it.name == "libgoatty_mobile.so" }) {
+            check("libc++_shared.so" !in library.readText(Charsets.ISO_8859_1)) { "$library needs libc++_shared.so, which isn't in the app" }
+        }
+    }
 }
 
 /** For the bindings, and for tests, which run on this computer. */

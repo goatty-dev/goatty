@@ -1,6 +1,6 @@
 # goatty mobile: architecture and plan
 
-Status: **architecture settled and approved, M0 to M3 in progress** (2026-12-22). Checked against goatty `260a51e` (0.4.6-rc.2, protocol v20).
+Status: **architecture settled and approved, M0 to M3 in progress** (2026-12-22). Checked against goatty `4413cec` (0.4.6-rc.2, protocol v20).
 
 This file holds the architecture, the reasons for it, and the implementation plan. [`features.md`](features.md) tracks every goatty feature and setting and what happens to it on a phone.
 

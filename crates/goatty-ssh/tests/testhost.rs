@@ -18,6 +18,8 @@ fn script(args: &[&str]) {
     assert!(Command::new(run).args(args).status().unwrap().success(), "run.sh {args:?}");
 }
 
+type Signer = Box<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
+
 /// A user who answers from a list and remembers what they were asked.
 #[derive(Default)]
 struct User {
@@ -28,7 +30,7 @@ struct User {
     questions: Mutex<Vec<Question>>,
     host_questions: Mutex<Vec<HostKeyQuestion>>,
     saved: Mutex<Vec<String>>,
-    signer: Option<Box<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>>,
+    signer: Option<Signer>,
     signed: AtomicUsize,
     think: Duration,
 }
@@ -134,7 +136,7 @@ fn keyboard_interactive_uses_the_saved_password() {
 #[test]
 #[ignore = "needs testhost"]
 fn two_factors() {
-    script(&["key", ""]);
+    script(&["codes"]);
     let codes: [&'static str; 1] = ["10000001"];
     let s = setup(
         vec![hop("twofactor", 2200)],

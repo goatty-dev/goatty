@@ -2,7 +2,7 @@
 
 Tracks every goatty feature, action, setting and protocol message, and what happens to it on a phone. The design behind it is in [`architecture.md`](architecture.md).
 
-Taken from goatty `260a51e` (0.4.6-rc.2, protocol v20) on 2026-12-21.
+Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 
 ## How to read this
 
