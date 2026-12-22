@@ -1,5 +1,6 @@
 package dev.goatty.mobile.terminal
 
+import android.annotation.SuppressLint
 import android.animation.ValueAnimator
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -644,6 +645,7 @@ internal class Touch(private val view: TerminalView) {
             toolbar = null
         }
 
+        @SuppressLint("CheckResult")
         override fun onGetContentRect(mode: ActionMode, v: View, out: Rect) {
             val f = view.frame
             if (!forSelection || !f.valid || !f.hasSelection) {
@@ -654,6 +656,7 @@ internal class Touch(private val view: TerminalView) {
             view.cellRect(f.selectionEndCol, f.selectionEndRow, cell)
             if (f.selectionStartRow != f.selectionEndRow) out.set(0, out.top, view.width, cell.bottom) else out.union(cell)
             out.bottom += (radius * 2).toInt()
+            // Scrolled out of view, it stays outside, and Android hides the bar.
             out.intersect(0, 0, view.width, view.height)
         }
     }

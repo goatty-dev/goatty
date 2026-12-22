@@ -11,6 +11,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     testOptions.unitTests.isReturnDefaultValues = true
+    // Its lambdas are for the drawing code to do without.
+    lint.disable += "UseKtx"
 }
 
 dependencies {
