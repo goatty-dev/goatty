@@ -52,9 +52,16 @@ class FontSet(private val faces: List<Typeface>) {
                 typeface = face
                 textSize = 100f
             }
-            val width = paint.measureText("M")
-            return width > 0 && "il.W@m0".all { abs(paint.measureText(it.toString()) - width) < 0.5f }
+            val width = widthOf(paint, "0")
+            return width > 0 && isEven(paint, width, 0.5f)
         }
+
+        internal fun isEven(paint: Paint, width: Float, off: Float): Boolean =
+            (' '..'~').all { abs(widthOf(paint, it.toString()) - width) <= off }
+
+        /** The exact width. `Paint.measureText` rounds it up to whole pixels, which adds up over a line. */
+        fun widthOf(paint: Paint, text: String): Float =
+            paint.getRunAdvance(text, 0, text.length, 0, text.length, false, text.length)
     }
 }
 
@@ -71,7 +78,7 @@ class Metrics(val fonts: FontSet, val textSize: Float, lineHeight: Float, val li
     }
 
     /** Whole pixels, so backgrounds and lines meet without seams. */
-    val cellWidth: Int = max(1, paints[0].measureText("0").roundToInt())
+    val cellWidth: Int = max(1, FontSet.widthOf(paints[0], "0").roundToInt())
     val cellHeight: Int
     val baseline: Float
     val underline: Float
@@ -84,11 +91,20 @@ class Metrics(val fonts: FontSet, val textSize: Float, lineHeight: Float, val li
         baseline = ((cellHeight - (m.descent - m.ascent)) / 2 - m.ascent).roundToInt().toFloat()
         underline = (baseline + max(stroke, m.descent * 0.45f)).coerceAtMost(cellHeight - stroke)
         for (p in paints) {
-            // The glyphs' width is stretched by the fraction the grid is off.
-            val advance = p.measureText("0")
-            if (advance > 0) p.textScaleX = cellWidth / advance
+            // The glyphs are stretched by the fraction the grid is off: a run of them has to end where its cells do.
+            // Android rounds each glyph's width to parts of a pixel, so the first try may still be a little off.
+            for (attempt in 0 until 5) {
+                val advance = FontSet.widthOf(p, "0")
+                if (advance <= 0f || advance == cellWidth.toFloat()) break
+                p.textScaleX *= cellWidth / advance
+            }
         }
     }
+
+    private val even = BooleanArray(4) { FontSet.isEven(paints[it], cellWidth.toFloat(), 0.006f) }
+
+    /** Whether every letter fills its cell exactly, so that many can be drawn in one go. */
+    fun even(style: Int): Boolean = even[style and (DisplayList.BOLD or DisplayList.ITALIC)]
 
     fun paint(style: Int): Paint = paints[style and (DisplayList.BOLD or DisplayList.ITALIC)]
 }

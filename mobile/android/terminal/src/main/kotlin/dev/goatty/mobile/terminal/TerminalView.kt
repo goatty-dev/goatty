@@ -405,7 +405,7 @@ class TerminalView(context: Context) : View(context) {
         val text = shadow.pending
         if (text.isEmpty() || list.caretCol < 0) return
         val p = m.paint(0)
-        val wide = p.measureText(text)
+        val wide = FontSet.widthOf(p, text)
         val room = (list.cols * m.cellWidth).toFloat()
         val x = (list.caretCol * m.cellWidth).toFloat().coerceAtMost(room - wide).coerceAtLeast(0f)
         val y = (list.caretRow * m.cellHeight).toFloat()
@@ -415,7 +415,7 @@ class TerminalView(context: Context) : View(context) {
         canvas.drawText(text, x, y + m.baseline, p)
         paint.color = list.cursorColor
         canvas.drawRect(x, y + m.underline, x + wide, y + m.underline + m.stroke, paint)
-        val at = x + p.measureText(text, 0, shadow.pendingCursor)
+        val at = x + FontSet.widthOf(p, text.substring(0, shadow.pendingCursor))
         canvas.drawRect(at, y, at + density * 2, y + m.cellHeight, paint)
     }
 

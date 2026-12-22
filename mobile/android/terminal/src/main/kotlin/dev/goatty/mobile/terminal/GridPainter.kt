@@ -197,7 +197,13 @@ class GridPainter(
         val width = (cells * m.cellWidth).toFloat()
         if (length > 0) {
             if (style and DisplayList.ASCII != 0) {
-                canvas.drawTextRun(text, start, length, start, length, x, m.baseline, false, paint)
+                if (m.even(style)) {
+                    canvas.drawTextRun(text, start, length, start, length, x, m.baseline, false, paint)
+                } else {
+                    // A font that isn't made for terminals: each letter goes into the middle of its own cell.
+                    val cell = m.cellWidth.toFloat()
+                    for (i in 0 until length) glyph(canvas, m, x + i * cell, cell, paint, text, start + i, 1, centered = true)
+                }
             } else {
                 glyph(canvas, m, x, width, paint, text, start, length)
             }
@@ -206,11 +212,11 @@ class GridPainter(
     }
 
     /** One character, which may come from another font: it must fit its cells. */
-    private fun glyph(canvas: Canvas, m: Metrics, x: Float, width: Float, paint: Paint, text: CharArray, start: Int, length: Int) {
+    private fun glyph(canvas: Canvas, m: Metrics, x: Float, width: Float, paint: Paint, text: CharArray, start: Int, length: Int, centered: Boolean = false) {
         val advance = paint.getRunAdvance(text, start, start + length, start, start + length, false, start + length)
         if (advance <= width + 0.5f) {
             // A narrower wide character sits in the middle of its two cells.
-            val pad = if (width > m.cellWidth) (width - advance) / 2 else 0f
+            val pad = if (centered || width > m.cellWidth) (width - advance) / 2 else 0f
             canvas.drawTextRun(text, start, length, start, length, x + pad, m.baseline, false, paint)
             return
         }
