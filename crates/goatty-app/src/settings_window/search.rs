@@ -215,6 +215,13 @@ pub const INDEX: &[Entry] = &[
     e(Page::Tabs, "Tabs", "Mark tabs with activity", "activity output command finished done notify background osc 133 workspace")
         .keys(&["tabs.mark_activity"]),
     e(Page::Tabs, "Panes", "Fade inactive panes", "dim split focus workspace").keys(&["panes.dim_inactive"]),
+    e(
+        Page::Tabs,
+        "Panes",
+        "Focus follows mouse",
+        "hover pointer cursor split floating pane auto focus sloppy mouse workspace",
+    )
+    .keys(&["panes.focus_follows_mouse"]),
     e(Page::Tabs, "Panes", "Closing a running program", "confirm ask close detach quit workspace").keys(&["panes.close_running"]),
     e(Page::Tabs, "After a reboot", "Reopen tabs", "restore resurrect reboot restart crash sessions come back shell")
         .keys(&["restore.sessions"])
@@ -663,6 +670,8 @@ mod tests {
         assert!(labels("gui font").contains(&"Interface font"));
         assert!(labels("typo").contains(&"Suggest a fix for mistyped commands"));
         assert!(labels("nano").contains(&"Editor"));
+        assert!(labels("focus follows mouse").contains(&"Focus follows mouse"));
+        assert!(labels("sloppy").contains(&"Focus follows mouse"));
         assert!(labels("zzzz").is_empty());
     }
 

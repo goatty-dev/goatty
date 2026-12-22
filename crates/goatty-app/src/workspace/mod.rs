@@ -205,6 +205,31 @@ struct FloatingDrag {
     start_rect: Rect,
 }
 
+/// Pointer-position gate for `panes.focus_follows_mouse`.
+///
+/// Tracks the last pointer position seen so synthetic zero-delta moves
+/// (after keyboard pane navigation, opening/closing a floating pane, or
+/// window activation) never steal focus until the pointer actually moves.
+#[derive(Debug, Default)]
+struct HoverFocus {
+    last_pos: Option<gpui::Point<gpui::Pixels>>,
+}
+
+impl HoverFocus {
+    /// Remember `pos` as the latest pointer position without changing focus.
+    fn record(&mut self, pos: gpui::Point<gpui::Pixels>) {
+        self.last_pos = Some(pos);
+    }
+
+    /// Advance with a pointer move at `pos`, returning `true` when focus
+    /// should move to the hovered pane.
+    fn should_focus(&mut self, pos: gpui::Point<gpui::Pixels>, eligible: bool) -> bool {
+        let moved = self.last_pos != Some(pos);
+        self.last_pos = Some(pos);
+        moved && eligible
+    }
+}
+
 struct Tab {
     id: u64,
     tree: Node,
@@ -455,6 +480,8 @@ pub struct Workspace {
     shown_tab: Option<u64>,
     /// Mouse wheel over the tabs (`tabs.scroll_to_switch`).
     wheel: WheelSwitch,
+    /// Pointer gate for `panes.focus_follows_mouse`.
+    hover_focus: HoverFocus,
     /// The tab being dragged, drawn faded where it is.
     dragging: Option<u64>,
     /// The tab being dragged, wherever the pointer is (also outside the
@@ -715,6 +742,7 @@ impl Workspace {
             tab_motion: tab_motion::Motion::default(),
             shown_tab: None,
             wheel: WheelSwitch::default(),
+            hover_focus: HoverFocus::default(),
             dragging: None,
             drag_tab: None,
             tab_rects: Rc::default(),
@@ -970,6 +998,7 @@ impl Workspace {
     }
 
     fn window_activated(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.hover_focus.record(window.mouse_position());
         cx.set_global(crate::hosts::LastWorkspace(window.window_handle()));
         crate::links::mark_active(cx);
         // A connecting tab has no host yet: clear the link rather than keep
@@ -1075,6 +1104,7 @@ impl Workspace {
 
     /// A pane got focus (click, keyboard navigation, new pane).
     fn pane_focused(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.hover_focus.record(window.mouse_position());
         let Some((index, _)) = self.find_pane(id) else { return };
         let tab = &mut self.tabs[index];
         if tab.is_floating(id) {
@@ -1092,6 +1122,55 @@ impl Workspace {
         self.notices_seen(window, cx);
         self.save_layout(cx);
         cx.notify();
+    }
+
+    /// Whether a modal, popover, menu, or onboarding view currently owns focus.
+    fn has_blocking_overlay(&self) -> bool {
+        self.welcome.is_some()
+            || self.menu.is_some()
+            || self.switcher.is_some()
+            || self.palette.is_some()
+            || self.snippets.is_some()
+            || self.recent.is_some()
+            || self.rename.is_some()
+            || self.paste.is_some()
+            || self.close.is_some()
+            || self.ssh_ask.is_some()
+            || self.leaving_dialog.is_some()
+    }
+
+    /// Focus `pane_id` in `tab_id` when `panes.focus_follows_mouse` is on and
+    /// the pointer moved over an unfocused split or floating pane.
+    fn on_pane_hover_move(
+        &mut self,
+        tab_id: u64,
+        pane_id: PaneId,
+        ev: &gpui::MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let enabled = cx.global::<AppSettings>().client.panes.focus_follows_mouse;
+        let dragging = ev.pressed_button.is_some()
+            || self.divider_dragging
+            || self.floating_drag.is_some()
+            || self.dragging.is_some()
+            || self.drag_tab.is_some()
+            || self.sidebar_drag.is_some()
+            || cx.has_active_drag();
+        let eligible = enabled && window.is_window_active() && !dragging && !self.has_blocking_overlay();
+        if !self.hover_focus.should_focus(ev.position, eligible) {
+            return;
+        }
+        let Some(tab) = self.active_tab() else { return };
+        if tab.id != tab_id || !tab.shows(pane_id) {
+            return;
+        }
+        let Some(pane) = tab.pane(pane_id) else { return };
+        let focus = pane.view.focus_handle(cx);
+        if tab.focused == pane_id && focus.contains_focused(window, cx) {
+            return;
+        }
+        focus.focus(window, cx);
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -3887,6 +3966,7 @@ impl Workspace {
     }
 
     fn update_floating_drag(&mut self, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<'_, Self>) {
+        self.hover_focus.record(pos);
         let Some(drag) = self.floating_drag.clone() else { return };
         let Some(i) = self.tab_index(drag.tab) else {
             self.floating_drag = None;
@@ -3948,6 +4028,7 @@ impl Workspace {
     }
 
     fn on_divider_drag(&mut self, ev: &DragMoveEvent<DividerDrag>, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.hover_focus.record(ev.event.position);
         let d = ev.drag(cx).clone();
         let Some(i) = self.tab_index(d.tab) else { return };
         let b = ev.bounds;
@@ -4230,6 +4311,7 @@ impl Workspace {
         let ui = Ui::get(cx);
         let app = cx.global::<AppSettings>();
         let dim = app.client.panes.dim_inactive;
+        let focus_follows_mouse = app.client.panes.focus_follows_mouse;
         let show_icons = app.client.tabs.icons;
         let ui_font = app.ui_font.clone();
         let mono_font = crate::fonts::terminal(app.client.font.family.as_deref().unwrap_or("monospace"));
@@ -4248,6 +4330,7 @@ impl Workspace {
         if let Some((view, _)) = &tab.connecting {
             return area.bg(bg.opacity(opacity)).when_some(card_radius, |d, r| d.rounded(r)).child(view.clone());
         }
+        let tab_id = tab.id;
         let visible_floating: Vec<FloatingSlot> = tab.floating.iter().copied().filter(|f| !f.hidden).collect();
         // Pills keep the order the panes were opened in (pane ids only grow),
         // not the z-order, which changes whenever a pane is shown or clicked.
@@ -4295,6 +4378,11 @@ impl Workspace {
                     d.border_color(ui.border).when(has_left, |d| d.border_l(px(DIVIDER))).when(has_top, |d| d.border_t(px(DIVIDER)))
                 })
                 .when(clip_tiled_dividers, |d| d.when(has_left, |d| d.pl(px(DIVIDER))).when(has_top, |d| d.pt(px(DIVIDER))))
+                .when(focus_follows_mouse, |d| {
+                    d.on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, window, cx| {
+                        this.on_pane_hover_move(tab_id, id, ev, window, cx);
+                    }))
+                })
                 .child(
                     div()
                         .size_full()
@@ -4378,7 +4466,6 @@ impl Workspace {
         }
 
         // Floating panes, drawn back-to-front above tiled panes and dividers.
-        let tab_id = tab.id;
         let colors = tab_bar::Colors::get(cx);
         let panes_size = self.panes_bounds.get().size;
         let has_panes_size = panes_size.width > px(0.) && panes_size.height > px(0.);
@@ -4641,6 +4728,11 @@ impl Workspace {
                     .when(has_above, |d| d.p(px(floating::BORDER_WIDTH)))
                     .when(!translucent, |d| d.shadow(shadows))
                     .occlude()
+                    .when(focus_follows_mouse, |d| {
+                        d.on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, window, cx| {
+                            this.on_pane_hover_move(tab_id, pane_id, ev, window, cx);
+                        }))
+                    })
                     .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                         if let Some(i) = this.tab_index(tab_id)
                             && this.tabs[i].bring_floating_to_front(pane_id)
@@ -5400,5 +5492,28 @@ mod tests {
         assert_eq!(shown_title(""), None, "a blank title never names a tab");
         assert_eq!(shown_title("  "), None);
         assert_eq!(shown_title(r"C:\Program Files\PowerShell\7\pwsh.exe"), None);
+    }
+
+    #[test]
+    fn hover_focus_requires_real_movement_and_eligibility() {
+        let p = |x: f32, y: f32| gpui::point(px(x), px(y));
+        let mut gate = HoverFocus::default();
+
+        // First move while eligible focuses; zero-delta repeat is ignored.
+        assert!(gate.should_focus(p(100., 50.), true));
+        assert!(!gate.should_focus(p(100., 50.), true));
+
+        // Recording a position (keyboard focus switch, window activation, drag)
+        // suppresses a synthetic move at that same position until the mouse moves.
+        gate.record(p(200., 80.));
+        assert!(!gate.should_focus(p(200., 80.), true));
+        assert!(gate.should_focus(p(201., 80.), true));
+
+        // Ineligible moves (disabled, button held, drag, overlay, inactive window)
+        // never focus, and still record the pointer position so releasing at the
+        // same spot doesn't immediately jump focus.
+        assert!(!gate.should_focus(p(350., 120.), false));
+        assert!(!gate.should_focus(p(350., 120.), true));
+        assert!(gate.should_focus(p(351., 120.), true));
     }
 }

@@ -819,6 +819,8 @@ pub struct PaneSettings {
     /// What closing a pane or tab whose shell is running a program (a
     /// build, an editor, an SSH session) does: ask, detach it, or end it.
     pub close_running: CloseRunning,
+    /// Focus a split or floating pane as the mouse pointer moves over it.
+    pub focus_follows_mouse: bool,
     /// Remembered width of a floating pane as a share of the panes area
     /// (`0.2`–`0.98`). Updated whenever you resize a floating pane.
     pub floating_width: f32,
@@ -840,6 +842,7 @@ impl Default for PaneSettings {
         Self {
             dim_inactive: 0.2,
             close_running: CloseRunning::Ask,
+            focus_follows_mouse: false,
             floating_width: Self::DEFAULT_FLOATING_WIDTH,
             floating_height: Self::DEFAULT_FLOATING_HEIGHT,
         }
@@ -2451,5 +2454,29 @@ mod tests {
         assert_eq!(ok.value.panes.floating_height, 0.58);
         let saved = crate::store::to_json(&ok.value, &ok.unknown);
         assert!(saved.contains("floating_width") && saved.contains("floating_height"), "{saved}");
+    }
+
+    #[test]
+    fn focus_follows_mouse_defaults_off_and_round_trips() {
+        use crate::store;
+        let def = ClientSettings::default();
+        assert!(!def.panes.focus_follows_mouse);
+        let empty_saved = store::to_json(&def, &[]);
+        assert!(!empty_saved.contains("focus_follows_mouse"), "{empty_saved}");
+
+        let enabled = store::parse::<ClientSettings>(r#"{"panes":{"focus_follows_mouse":true}}"#);
+        assert!(enabled.issues.is_empty(), "{:?}", enabled.issues);
+        assert!(enabled.value.panes.focus_follows_mouse);
+        let saved = store::to_json(&enabled.value, &enabled.unknown);
+        assert!(saved.contains(r#""focus_follows_mouse": true"#), "{saved}");
+
+        let bad = store::parse::<ClientSettings>(r#"{"panes":{"focus_follows_mouse":"yes"}}"#);
+        assert!(!bad.value.panes.focus_follows_mouse);
+        assert!(bad.issues.iter().any(|i| i.path == "panes.focus_follows_mouse"), "{:?}", bad.issues);
+
+        let set = store::set_key::<ClientSettings>("", "panes.focus_follows_mouse", "true").unwrap();
+        assert!(set.value.panes.focus_follows_mouse);
+        let unset = store::unset_key::<ClientSettings>(&store::to_json(&set.value, &set.unknown), "panes.focus_follows_mouse").unwrap();
+        assert!(!unset.value.panes.focus_follows_mouse);
     }
 }
