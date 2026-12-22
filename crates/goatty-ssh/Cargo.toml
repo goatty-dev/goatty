@@ -1,0 +1,22 @@
+[package]
+name = "goatty-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "A small blocking SSH client for goatty's mobile apps: login, host keys, jump hosts, commands"
+
+[dependencies]
+russh.workspace = true
+tokio.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
