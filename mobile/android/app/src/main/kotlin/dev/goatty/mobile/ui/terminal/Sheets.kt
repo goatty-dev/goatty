@@ -64,6 +64,7 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.detail
+import dev.goatty.mobile.ui.hosts.name
 import dev.goatty.mobile.ui.hosts.label
 import dev.goatty.mobile.ui.hosts.shortPath
 import dev.goatty.mobile.ui.hosts.size
@@ -237,7 +238,7 @@ fun Sessions(
             val open = panes.find { it.hostId == h.host.id && it.session == s.id }
             val shown = open != null && open.id == pane?.id
             Item(
-                s.title.ifBlank { s.process ?: "Shell" }, if (shown) "Shown now" else s.detail(), R.drawable.ic_square_terminal, detailLines = 1,
+                s.name(), if (shown) "Shown now" else s.detail(), R.drawable.ic_square_terminal, detailLines = 1,
                 iconTint = if (open != null) goatty.accent.c else goatty.muted.c,
                 onClick = {
                     close()

@@ -65,8 +65,10 @@ fun PaneView.color(): Color = when {
 fun shortPath(path: String): String =
     path.replaceFirst(Regex("^(/home/[^/]+|/Users/[^/]+|/root)(?=/|$)"), "~")
 
+fun SessionView.name(): String = title.ifBlank { process ?: "Shell" }
+
 fun SessionView.detail(): String =
-    listOfNotNull(if (attached > 0u && pane == null) "Open elsewhere" else null, process?.takeIf { it != title }, cwd?.let(::shortPath)).joinToString(" · ")
+    listOfNotNull(if (attached > 0u && pane == null) "Open elsewhere" else null, process?.takeIf { it != name() }, cwd?.let(::shortPath)).joinToString(" · ")
 
 @Composable
 fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())

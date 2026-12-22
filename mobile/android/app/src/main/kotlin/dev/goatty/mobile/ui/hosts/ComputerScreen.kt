@@ -169,10 +169,10 @@ fun ComputerPage(view: HostView, keyBusy: Boolean, act: ComputerActions, opening
                 view.sessions.sortedByDescending { it.id }.forEachIndexed { i, s ->
                     if (i > 0) Line()
                     Item(
-                        s.title.ifBlank { s.process ?: "Shell" }, s.detail(), if (s.pane != null) R.drawable.ic_square_terminal else R.drawable.ic_terminal,
+                        s.name(), s.detail(), if (s.pane != null) R.drawable.ic_square_terminal else R.drawable.ic_terminal,
                         iconTint = if (s.pane != null) goatty.accent.c else goatty.muted.c, detailLines = 1,
                         onClick = if (phase == Phase.Connected || s.pane != null) { { act.open(s) } } else null,
-                        trailing = { if (phase == Phase.Connected) IconAction(R.drawable.ic_x, "End ${s.title}") { ask = s } },
+                        trailing = { if (phase == Phase.Connected) IconAction(R.drawable.ic_x, "End ${s.name()}") { ask = s } },
                     )
                 }
             }
@@ -187,7 +187,7 @@ fun ComputerPage(view: HostView, keyBusy: Boolean, act: ComputerActions, opening
         }
     }
     when (val a = ask) {
-        is SessionView -> Ask("End “${a.title}”?", "End it", { ask = null; act.end(a) }, { ask = null }, danger = true) {
+        is SessionView -> Ask("End “${a.name()}”?", "End it", { ask = null; act.end(a) }, { ask = null }, danger = true) {
             Body("The shell and everything running in it stop, on all your devices.")
         }
         "host key" -> Ask("Trust the new key?", "Forget the old key", { ask = null; act.forgetHostKey() }, { ask = null }, danger = true) {
