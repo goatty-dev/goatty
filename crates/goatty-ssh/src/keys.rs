@@ -29,6 +29,12 @@ pub struct KeyInfo {
     pub rsa_bits: Option<u32>,
 }
 
+/// Fill `bytes` from the system's secure random numbers.
+pub fn random(bytes: &mut [u8]) {
+    use russh::keys::ssh_key::rand_core::Rng;
+    russh::keys::key::safe_rng().fill_bytes(bytes);
+}
+
 /// A private key held in memory. Its text form is only for the platform's
 /// encrypted vault.
 #[derive(Clone)]

@@ -1,0 +1,110 @@
+//! What the core needs from the phone's operating system.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Something the user can read about why the platform couldn't do it.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum PlatformError {
+    /// The user closed the fingerprint prompt or the like.
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{message}")]
+    Failed { message: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for PlatformError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed { message: e.reason }
+    }
+}
+
+/// Something changed that the UI shows: read it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Topic {
+    /// Saved computers, their connections and sessions.
+    Hosts,
+    /// Open terminals: titles, programs, link state.
+    Panes,
+    /// Questions waiting for the user ([`crate::App::questions`]).
+    Questions,
+    Keys,
+    Settings,
+    /// Modifiers held on the key bar.
+    Modifiers,
+}
+
+/// A one-time event in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PaneEvent {
+    Bell,
+    /// A program put text on the clipboard (OSC 52), as the settings allow.
+    /// `notify`: tell the user.
+    Copy {
+        text: String,
+        notify: bool,
+    },
+    /// A program tried to, and the settings don't allow it.
+    CopyDenied,
+    /// Untrusted text from a program: show it as plain text.
+    Notification {
+        title: String,
+        body: String,
+    },
+    /// The command line asked for with [`crate::Pane::line_edit`].
+    CommandLine {
+        text: String,
+    },
+    /// Somebody else sizes the session, and it's shown at their size.
+    Watching,
+    Exited {
+        code: Option<u32>,
+    },
+}
+
+/// Implemented by the app. Methods are called on the core's own threads and
+/// must not call back into the core before they return, except where noted.
+/// `secret_get`, `sign`, `create_key` and `download` may take as long as the
+/// user needs; the others must return at once.
+#[uniffi::export(with_foreign)]
+pub trait Platform: Send + Sync {
+    fn changed(&self, topic: Topic);
+    /// The terminal looks different: pull a frame when the display is next
+    /// ready. Not called again until then.
+    fn pane_dirty(&self, pane: u64);
+    fn pane_event(&self, pane: u64, event: PaneEvent);
+
+    /// A secret from the encrypted store. `interactive: false`: `None`
+    /// rather than asking for a fingerprint.
+    fn secret_get(&self, name: String, interactive: bool) -> Result<Option<Vec<u8>>, PlatformError>;
+    fn secret_put(&self, name: String, value: Vec<u8>) -> Result<(), PlatformError>;
+    fn secret_delete(&self, name: String);
+
+    /// Make a P-256 key that can't leave the phone's secure hardware.
+    /// Returns its public half (`SubjectPublicKeyInfo`, DER).
+    fn create_key(&self, id: String) -> Result<Vec<u8>, PlatformError>;
+    fn delete_key(&self, id: String);
+    /// ECDSA with SHA-256 over `data`, as an ASN.1 signature.
+    fn sign(&self, id: String, data: Vec<u8>) -> Result<Vec<u8>, PlatformError>;
+
+    /// Download `url` into the file `path`, telling `progress`.
+    fn download(&self, url: String, path: String, progress: Arc<Progress>) -> Result<(), PlatformError>;
+}
+
+/// How far a download is.
+#[derive(Default, uniffi::Object)]
+pub struct Progress {
+    pub(crate) done: AtomicU64,
+    pub(crate) total: AtomicU64,
+    pub(crate) cancelled: AtomicBool,
+}
+
+#[uniffi::export]
+impl Progress {
+    /// `total`: 0 while unknown. Returns false when the download should stop.
+    pub fn report(&self, done: u64, total: u64) -> bool {
+        self.done.store(done, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+        !self.cancelled.load(Ordering::Acquire)
+    }
+}

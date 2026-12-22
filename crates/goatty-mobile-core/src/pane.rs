@@ -1,0 +1,1084 @@
+//! One terminal on the phone: the local copy of a goattyd session, input on
+//! its way there, and the frames the UI draws. Ported from goatty's desktop
+//! client (`goatty-app/src/session.rs`), so both behave alike.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Weak};
+use std::time::{Duration, Instant};
+
+use goatty_client::{AttachRequest, Connection, History, PaneSink, TopLineCause};
+use goatty_config::{LocalEcho, PasteConfirm, ProgramCopy};
+use goatty_proto::WinSize;
+use goatty_term::input::{self, LineEdit, MouseAction, MouseButton};
+use goatty_term::paste::{self, PasteRisk};
+use goatty_term::predict::Predictor;
+use goatty_term::{
+    Frame, HistoryRows, Palette, PromptJump, PromptJumped, SelectKind, SelectionRange, StatusState, TermMode, TermSize, Terminal, UiEvent,
+};
+use parking_lot::{Mutex, RwLock};
+
+use crate::conn::HostConn;
+use crate::input::{KeyCode, KeyInput, KeyMods};
+use crate::keybar::KeyAction;
+use crate::links::{self, FoundLink, LinkMark, LinkTarget, Resolved};
+use crate::output::Output;
+use crate::platform::{PaneEvent, Topic};
+use crate::render::{self, Encoder, Extras};
+use crate::{CoreError, Ctx, chord};
+
+/// The panes by id, for the drawing calls that come without an object.
+static PANES: LazyLock<RwLock<HashMap<u64, Weak<Pane>>>> = LazyLock::new(Default::default);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn by_id(id: u64) -> Option<Arc<Pane>> {
+    PANES.read().get(&id)?.upgrade()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PaneLink {
+    Connected,
+    Reconnecting,
+    /// Reconnecting needs the user (a password, a fingerprint).
+    NeedsUser,
+    /// The session can't be shown anymore.
+    Lost {
+        why: String,
+    },
+    Exited {
+        code: Option<u32>,
+    },
+}
+
+/// What a coding agent (or any program) says about itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ProgramState {
+    Idle,
+    Working,
+    /// Waits for the user.
+    Blocked,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProgramReport {
+    pub app: Option<String>,
+    pub state: ProgramState,
+    pub title: Option<String>,
+    pub message: Option<String>,
+    pub percent: Option<u8>,
+}
+
+/// Everything around the terminal's contents.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PaneView {
+    pub id: u64,
+    pub host_id: String,
+    pub session: u64,
+    pub title: String,
+    pub process: Option<String>,
+    pub cwd: Option<String>,
+    pub link: PaneLink,
+    /// Another client sets the session's size, and it's shown at that size.
+    pub watching: bool,
+    pub cols: u32,
+    pub rows: u32,
+    pub git_branch: Option<String>,
+    pub report: Option<ProgramReport>,
+    /// goatty's shell waits at its prompt, so its line can be edited.
+    pub line_editing: bool,
+    /// The program handles taps and drags itself.
+    pub uses_mouse: bool,
+    pub full_screen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CellSize {
+    pub cols: u32,
+    pub rows: u32,
+    /// A cell in pixels, for images.
+    pub cell_width: u32,
+    pub cell_height: u32,
+}
+
+impl CellSize {
+    fn term(self) -> TermSize {
+        let n = |v: u32| v.min(u16::MAX.into()) as u16;
+        TermSize { cols: n(self.cols.max(2)), rows: n(self.rows.max(1)), cell_width: n(self.cell_width), cell_height: n(self.cell_height) }
+    }
+}
+
+/// Where a scroll gesture went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Scrolled {
+    /// goatty's history moved; `at_end`: it can't go further that way.
+    History { at_end: bool },
+    /// The program got it (wheel events or arrow keys).
+    Program,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Jumped {
+    Moved,
+    /// Older output is on its way: try again when it's there.
+    Fetching,
+    /// There's nothing further that way.
+    End,
+    /// The shell doesn't mark its prompts, or a full-screen program runs.
+    NoPrompts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Granularity {
+    Character,
+    Word,
+    Line,
+}
+
+/// Cells in the viewport; rows above it are negative, below it past the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CellPos {
+    pub col: u32,
+    pub row: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct Selected {
+    pub start: CellPos,
+    /// The last cell, included.
+    pub end: CellPos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MouseKey {
+    None,
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MousePhase {
+    Press,
+    Release,
+    Move,
+}
+
+/// Why a paste deserves a look.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PasteWarning {
+    /// Every line runs as soon as it arrives.
+    RunsCommands {
+        commands: u32,
+    },
+    Multiline {
+        lines: u32,
+    },
+    ControlCharacters {
+        count: u32,
+    },
+    /// Invisible characters, or ones that reorder the text.
+    HiddenCharacters {
+        count: u32,
+    },
+    /// `curl … | sh`
+    DownloadToShell,
+    Large {
+        bytes: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Pasted {
+    Sent,
+    Nothing,
+    /// Ask first, then paste with `confirmed`.
+    Confirm {
+        warnings: Vec<PasteWarning>,
+    },
+}
+
+/// What goatty's shell can do with the line being typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LineAction {
+    /// Sent back as [`PaneEvent::CommandLine`].
+    Report,
+    ToggleSudo,
+    OpenEditor,
+    Clear,
+    ClearScreen,
+    ClearAll,
+}
+
+/// What a tap on the key bar needs the UI to do.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum BarResult {
+    Done,
+    /// Run this app action ([`crate::keybar::APP_ACTIONS`]).
+    App {
+        action: String,
+    },
+}
+
+#[derive(Default)]
+struct Meta {
+    title: Option<String>,
+    process: Option<String>,
+    cwd: Option<String>,
+}
+
+#[derive(Default)]
+struct Drawing {
+    frame: Frame,
+    encoder: Encoder,
+    /// `bytes_in` when the view was last at the bottom.
+    seen: u64,
+}
+
+#[derive(uniffi::Object)]
+pub struct Pane {
+    id: u64,
+    pub(crate) host: Arc<HostConn>,
+    ctx: Arc<Ctx>,
+    conn: Arc<Connection>,
+    session: AtomicU64,
+    sink: Arc<dyn PaneSink>,
+    terminal: Terminal,
+    events: flume::Receiver<UiEvent>,
+    link: Mutex<PaneLink>,
+    meta: Mutex<Meta>,
+    bytes_in: AtomicU64,
+    /// The UI was told to pull a frame and hasn't yet.
+    dirty: AtomicBool,
+    /// Counts changes of what [`Pane::view`] returns.
+    state_seq: AtomicI32,
+    fetching: AtomicBool,
+    /// Lock order: `size`, then `predictor`, then the terminal.
+    predictor: Mutex<Predictor>,
+    /// The view's size, as last given to [`Self::resize`].
+    size: Mutex<TermSize>,
+    /// Another client controls the session's size: the terminal stays at the
+    /// session's size.
+    watching: AtomicBool,
+    drawing: Mutex<Drawing>,
+    focused: AtomicBool,
+}
+
+/// goatty-client's reader thread feeds the pane through this.
+struct Sink(Weak<Pane>);
+
+impl PaneSink for Sink {
+    fn feed(&self, bytes: &[u8]) {
+        if let Some(p) = self.0.upgrade() {
+            p.ingest(bytes);
+        }
+    }
+
+    fn event(&self, event: goatty_client::PaneEvent) {
+        if let Some(p) = self.0.upgrade() {
+            p.link_event(event);
+        }
+    }
+
+    fn top_line(&self, line: u64, cause: TopLineCause) {
+        if let Some(p) = self.0.upgrade() {
+            let cause = match cause {
+                TopLineCause::Attach => goatty_term::TopLineCause::Attach,
+                TopLineCause::Resync => goatty_term::TopLineCause::Resync,
+                TopLineCause::Resize => goatty_term::TopLineCause::Resize,
+            };
+            p.terminal.set_top_line(line, cause);
+        }
+    }
+
+    fn history(&self, history: Option<History>) {
+        let Some(p) = self.0.upgrade() else { return };
+        if let Some(h) = history {
+            p.terminal.insert_history(h.before, &HistoryRows { first: h.first, oldest: h.oldest, data: h.data });
+        }
+        p.fetching.store(false, Ordering::Release);
+        // The next frame asks for more if the view is still near a gap.
+        p.wake();
+    }
+}
+
+fn win(s: TermSize) -> WinSize {
+    WinSize { cols: s.cols, rows: s.rows, cell_width: s.cell_width, cell_height: s.cell_height }
+}
+
+fn palette_list(p: &Palette) -> Vec<u32> {
+    let mut v: Vec<u32> = p.ansi.iter().map(|c| c.to_u32()).collect();
+    v.extend([p.foreground, p.background, p.cursor, p.selection_fg, p.selection_bg].map(|c| c.to_u32()));
+    v
+}
+
+impl Pane {
+    fn new(host: &Arc<HostConn>, ctx: &Arc<Ctx>, conn: &Arc<Connection>, session: u64, size: TermSize) -> Arc<Self> {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        // The daemon's terminal answers queries; this one only shows.
+        let (terminal, channels) = Terminal::new(size, false, Arc::new(Palette::default()));
+        let pane = Arc::new_cyclic(|me: &Weak<Pane>| Self {
+            id,
+            host: host.clone(),
+            ctx: ctx.clone(),
+            conn: conn.clone(),
+            session: AtomicU64::new(session),
+            sink: Arc::new(Sink(me.clone())),
+            terminal,
+            events: channels.ui,
+            link: Mutex::new(PaneLink::Connected),
+            meta: Mutex::default(),
+            bytes_in: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            state_seq: AtomicI32::new(1),
+            fetching: AtomicBool::new(false),
+            predictor: Mutex::new(Predictor::new()),
+            size: Mutex::new(size),
+            watching: AtomicBool::new(false),
+            drawing: Mutex::default(),
+            focused: AtomicBool::new(false),
+        });
+        PANES.write().insert(id, Arc::downgrade(&pane));
+        pane
+    }
+
+    /// Start a new shell. Blocks.
+    pub(crate) fn create(host: &Arc<HostConn>, ctx: &Arc<Ctx>, size: CellSize, cwd: Option<String>) -> Result<Arc<Self>, CoreError> {
+        let conn = host.connection().ok_or(CoreError::NotConnected)?;
+        let size = size.term();
+        let pane = Self::new(host, ctx, &conn, 0, size);
+        let id = conn.create(win(size), cwd, pane.sink.clone())?;
+        pane.session.store(id, Ordering::Release);
+        pane.apply_settings();
+        Ok(pane)
+    }
+
+    /// Show a session that's running already. Blocks.
+    pub(crate) fn attach(host: &Arc<HostConn>, ctx: &Arc<Ctx>, session: u64, size: CellSize) -> Result<Arc<Self>, CoreError> {
+        let conn = host.connection().ok_or(CoreError::NotConnected)?;
+        let size = size.term();
+        let pane = Self::new(host, ctx, &conn, session, size);
+        let request = AttachRequest { session, size: win(size), sink: pane.sink.clone() };
+        conn.attach_many(vec![request]).pop().unwrap_or(Ok(()))?;
+        pane.apply_settings();
+        Ok(pane)
+    }
+
+    /// Theme, cursor and input settings, at the start and when they change.
+    pub(crate) fn apply_settings(&self) {
+        let (palette, cursor, echo) = {
+            let s = self.ctx.settings.read();
+            (s.palette(), s.cursor(), s.local_echo())
+        };
+        let colors = palette_list(&palette);
+        self.terminal.set_palette(Arc::new(palette));
+        self.terminal.set_default_cursor(cursor);
+        self.conn.set_palette(self.session(), colors);
+        if echo == LocalEcho::Never {
+            self.predictor.lock().reset();
+        }
+        self.wake();
+    }
+
+    pub(crate) fn session(&self) -> u64 {
+        self.session.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn exited(&self) -> bool {
+        matches!(*self.link.lock(), PaneLink::Exited { .. })
+    }
+
+    // ---- what comes from the host ----
+
+    fn wake(&self) {
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            self.ctx.platform.pane_dirty(self.id);
+        }
+    }
+
+    /// Something [`Pane::view`] returns changed.
+    fn state_changed(&self) {
+        self.state_seq.fetch_add(1, Ordering::AcqRel);
+        self.ctx.changed(Topic::Panes);
+    }
+
+    fn ingest(&self, bytes: &[u8]) {
+        self.bytes_in.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        let before = (self.terminal.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN), self.terminal.line_editing());
+        let redraw = self.terminal.feed(bytes);
+        self.predictor.lock().output(&self.terminal, Instant::now());
+        let after = (self.terminal.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN), self.terminal.line_editing());
+        if self.drain_events() || before != after {
+            self.state_changed();
+        }
+        if redraw {
+            self.wake();
+        }
+    }
+
+    /// Handle what programs told the terminal. True if the view changed.
+    fn drain_events(&self) -> bool {
+        let mut changed = false;
+        let tell = |e| self.ctx.platform.pane_event(self.id, e);
+        for event in self.events.try_iter() {
+            match event {
+                UiEvent::Title(t) => {
+                    self.meta.lock().title = Some(t);
+                    changed = true;
+                }
+                UiEvent::ResetTitle => {
+                    self.meta.lock().title = None;
+                    changed = true;
+                }
+                UiEvent::Bell => tell(PaneEvent::Bell),
+                // The primary selection is a desktop thing.
+                UiEvent::ClipboardStore { text, .. } => {
+                    let allowed = self.ctx.settings.read().program_copy();
+                    tell(match allowed {
+                        ProgramCopy::Deny => PaneEvent::CopyDenied,
+                        p => PaneEvent::Copy { text, notify: p == ProgramCopy::Notify },
+                    });
+                }
+                UiEvent::Notification { title, body } => tell(PaneEvent::Notification { title, body }),
+                UiEvent::CommandLine(text) => tell(PaneEvent::CommandLine { text }),
+                UiEvent::CwdChanged | UiEvent::CommandFinished { .. } | UiEvent::Status { .. } => changed = true,
+                UiEvent::Exit => {}
+            }
+        }
+        changed
+    }
+
+    fn link_event(&self, event: goatty_client::PaneEvent) {
+        use goatty_client::PaneEvent as E;
+        match event {
+            E::Resynced { skipped } => log::debug!("resynced, {skipped} bytes skipped"),
+            E::Disconnected(_) => {
+                *self.link.lock() = PaneLink::Reconnecting;
+                self.predictor.lock().reset();
+            }
+            E::NeedsReconnect(_) => *self.link.lock() = PaneLink::NeedsUser,
+            E::Reconnected => {
+                self.predictor.lock().reset();
+                *self.link.lock() = PaneLink::Connected;
+                // A daemon from before size control says nothing about it.
+                if !self.conn.supports_size_control() {
+                    self.set_controlling();
+                }
+            }
+            E::SizeControl { controlling: true, .. } => self.set_controlling(),
+            E::SizeControl { cols, rows, .. } => {
+                let size = self.size.lock();
+                let news = !self.watching.swap(true, Ordering::AcqRel);
+                if self.terminal.size() != (cols, rows) {
+                    self.predictor.lock().reset();
+                    self.terminal.resize(TermSize { cols, rows, ..*size });
+                }
+                drop(size);
+                if news {
+                    self.ctx.platform.pane_event(self.id, PaneEvent::Watching);
+                }
+            }
+            E::Lost(why) => *self.link.lock() = PaneLink::Lost { why },
+            E::Exited(code) => {
+                *self.link.lock() = PaneLink::Exited { code };
+                self.ctx.platform.pane_event(self.id, PaneEvent::Exited { code });
+            }
+            E::Process(name) => self.meta.lock().process = name,
+            E::Cwd(cwd) => self.meta.lock().cwd = cwd,
+        }
+        self.state_changed();
+        self.wake();
+    }
+
+    /// Fetch older output the daemon has when the view is near it.
+    fn fill_history(&self) {
+        if self.fetching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let margin = self.terminal.size().1 as usize * 2;
+        let sent = self.terminal.wanted_history(margin).is_some_and(|w| self.conn.fetch_history(self.session(), w.before, w.count));
+        if !sent {
+            self.fetching.store(false, Ordering::Release);
+        }
+    }
+
+    // ---- what goes to the host ----
+
+    /// Input from the user. Whoever types sets the session's size.
+    fn write(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.claim_size();
+        if *self.link.lock() == PaneLink::NeedsUser {
+            // Input has nowhere to go: Enter tries again, with questions.
+            if bytes.contains(&b'\r') {
+                self.host.connect();
+            }
+            return;
+        }
+        self.predict(bytes);
+        self.conn.input(self.session(), bytes);
+    }
+
+    /// Typing: also ends a selection and goes back to the prompt.
+    fn typed(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.terminal.selection_clear();
+        self.terminal.scroll_to_bottom();
+        self.write(bytes);
+        self.wake();
+    }
+
+    /// Guess the echo of input on its way there. See `Session::predict` in
+    /// goatty-app.
+    fn predict(&self, bytes: &[u8]) {
+        let setting = self.ctx.settings.read().local_echo();
+        let connected = *self.link.lock() == PaneLink::Connected;
+        let mode = self.terminal.mode();
+        let mut p = self.predictor.lock();
+        if setting == LocalEcho::Never || !connected || mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD) {
+            if p.deadline().is_some() {
+                p.reset();
+            }
+            return;
+        }
+        let slow = self.conn.rtt().max(p.echo_delay());
+        p.set_visible(setting.wanted(slow));
+        let timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);
+        p.input(&self.terminal, bytes, Instant::now(), timeout);
+    }
+
+    /// This client sets the session's size (again).
+    fn set_controlling(&self) {
+        let size = self.size.lock();
+        if !self.watching.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        if self.terminal.size() != (size.cols, size.rows) {
+            self.predictor.lock().reset();
+            self.terminal.resize(*size);
+        }
+        self.conn.resize(self.session(), win(*size));
+    }
+
+    fn key_options(&self) -> input::KeyOptions {
+        self.ctx.settings.read().key_options()
+    }
+
+    /// The key bar's modifiers, used up by this key.
+    fn take_modifiers(&self) -> (KeyMods, KeyMods) {
+        let (before, taken, after) = {
+            let mut m = self.ctx.modifiers.lock();
+            let before = m.states();
+            let taken = m.take();
+            (before, taken, m.states())
+        };
+        if before != after {
+            self.ctx.changed(Topic::Modifiers);
+        }
+        taken
+    }
+
+    fn cwd(&self) -> Option<String> {
+        let told = self.meta.lock().cwd.clone();
+        told.or_else(|| self.terminal.current_directory().map(|p| p.to_string_lossy().into_owned()))
+    }
+
+    // ---- frames ----
+
+    /// Write the current frame to `out` (see [`crate::render`]). `forget`:
+    /// the UI has none of the earlier rows. `Err`: the bytes it needs.
+    pub fn frame(&self, out: &mut [u8], forget: bool) -> Result<usize, usize> {
+        // Before reading, so changes from here on ask for another frame.
+        self.dirty.store(false, Ordering::Release);
+        let mut d = self.drawing.lock();
+        let d = &mut *d;
+        if forget {
+            d.encoder.forget();
+        }
+        self.predictor.lock().expire(Instant::now());
+        self.terminal.snapshot_with_above(&mut d.frame, render::ROWS_ABOVE);
+        if !d.frame.mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD) {
+            self.predictor.lock().overlay(&mut d.frame);
+        }
+        let bytes = self.bytes_in.load(Ordering::Relaxed);
+        if d.frame.display_offset == 0 {
+            d.seen = bytes;
+        } else {
+            self.fill_history();
+        }
+        let mut flags = 0;
+        for (on, flag) in [
+            (self.watching.load(Ordering::Acquire), render::FLAG_WATCHING),
+            (bytes > d.seen, render::FLAG_NEW_OUTPUT),
+            (*self.link.lock() == PaneLink::Connected, render::FLAG_CONNECTED),
+        ] {
+            if on {
+                flags |= flag;
+            }
+        }
+        let extras = Extras {
+            flags,
+            state_seq: self.state_seq.load(Ordering::Acquire),
+            selection: self.terminal.selection_range().map(|r| (r.start.0 as i32, r.start.1, r.end.0 as i32, r.end.1)),
+            prediction_ms: self.predictor.lock().deadline().map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i32),
+            unfetched: self.terminal.unfetched_history(),
+        };
+        d.encoder.encode(&d.frame, &extras, out)
+    }
+
+    /// An image of the last frame.
+    pub fn image(&self, id: u64) -> Option<Arc<goatty_term::Image>> {
+        self.drawing.lock().encoder.image(id)
+    }
+
+    fn wheel(&self, lines: i32, pos: CellPos, mods: KeyMods) -> Option<Vec<u8>> {
+        let mode = self.terminal.mode();
+        let steps = lines.unsigned_abs().min(100) as usize;
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let button = if lines > 0 { MouseButton::WheelUp } else { MouseButton::WheelDown };
+            let one = input::encode_mouse(button, MouseAction::Press, pos.col as usize, pos.row.max(0) as usize, mods.into(), mode);
+            return Some(one.unwrap_or_default().repeat(steps));
+        }
+        if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let code = if lines > 0 { KeyCode::Up } else { KeyCode::Down };
+            let one = crate::input::encode_key(&KeyInput::press(code, KeyMods::default()), mode, self.key_options());
+            return Some(one.unwrap_or_default().repeat(steps));
+        }
+        None
+    }
+
+    fn scroll(&self, lines: i32) -> Scrolled {
+        let before = self.terminal.display_offset();
+        self.terminal.scroll(lines);
+        let moved = self.terminal.display_offset() != before;
+        if moved {
+            self.wake();
+        }
+        Scrolled::History { at_end: !moved }
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        PANES.write().remove(&self.id);
+    }
+}
+
+#[uniffi::export]
+impl Pane {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn view(&self) -> PaneView {
+        let meta = self.meta.lock();
+        let status = self.terminal.program_status();
+        let record = status.top(|_| true);
+        let report = record.map(|r| ProgramReport {
+            app: r.app.clone(),
+            state: match r.state {
+                StatusState::Idle => ProgramState::Idle,
+                StatusState::Working => ProgramState::Working,
+                StatusState::Blocked => ProgramState::Blocked,
+                StatusState::Done => ProgramState::Done,
+                StatusState::Error => ProgramState::Error,
+            },
+            title: r.title.clone(),
+            message: r.msg.clone(),
+            percent: r.progress,
+        });
+        let report = report.or_else(|| {
+            let p = status.progress?;
+            let state = if p.state == goatty_term::ProgressState::Error { ProgramState::Error } else { ProgramState::Working };
+            Some(ProgramReport { app: None, state, title: None, message: None, percent: p.percent })
+        });
+        let (cols, rows) = self.terminal.size();
+        let mode = self.terminal.mode();
+        let (title, process, cwd) = (meta.title.clone(), meta.process.clone(), meta.cwd.clone());
+        drop(meta);
+        PaneView {
+            id: self.id,
+            host_id: self.host.id.clone(),
+            session: self.session(),
+            title: title.filter(|t| !t.trim().is_empty()).or_else(|| process.clone()).unwrap_or_else(|| "Shell".into()),
+            process,
+            cwd: cwd.or_else(|| self.cwd()),
+            link: self.link.lock().clone(),
+            watching: self.watching.load(Ordering::Acquire),
+            cols: cols.into(),
+            rows: rows.into(),
+            git_branch: self.terminal.git_branch(),
+            report,
+            line_editing: self.terminal.line_editing(),
+            uses_mouse: mode.intersects(TermMode::MOUSE_MODE),
+            full_screen: mode.contains(TermMode::ALT_SCREEN),
+        }
+    }
+
+    // ---- typing ----
+
+    /// A key of a hardware keyboard. Returns false if nothing was sent.
+    pub fn key(&self, mut key: KeyInput) -> bool {
+        if key.phase != crate::input::KeyPhase::Release {
+            key.mods = key.mods.or(self.take_modifiers().0);
+        }
+        match crate::input::encode_key(&key, self.terminal.mode(), self.key_options()) {
+            Some(bytes) if key.phase == crate::input::KeyPhase::Release => self.write(&bytes),
+            Some(bytes) => self.typed(&bytes),
+            None => return false,
+        }
+        true
+    }
+
+    /// What the soft keyboard changed: take back `delete` characters, then
+    /// type `text`.
+    pub fn text(&self, delete: u32, text: String) {
+        let (mode, opts) = (self.terminal.mode(), self.key_options());
+        let (first, rest) = if delete == 0 && text.is_empty() { Default::default() } else { self.take_modifiers() };
+        let mut out = Vec::new();
+        for i in 0..delete {
+            let mods = if i == 0 { first } else { rest };
+            out.extend(crate::input::encode_tap(&KeyInput::press(KeyCode::Backspace, mods), mode, opts));
+        }
+        let first = if delete == 0 { first } else { rest };
+        out.extend(crate::input::encode_text(&text, first, rest, mode, opts));
+        self.typed(&out);
+    }
+
+    /// A key on the key bar, or one of its variants. `repeat`: it's held.
+    pub fn bar(&self, action: KeyAction, repeat: bool) -> BarResult {
+        let (mode, opts) = (self.terminal.mode(), self.key_options());
+        match action {
+            KeyAction::Key { key } => {
+                if let Some(mut k) = chord::parse(&key) {
+                    k.mods = k.mods.or(self.take_modifiers().0);
+                    k.phase = if repeat { crate::input::KeyPhase::Repeat } else { crate::input::KeyPhase::Press };
+                    self.typed(&crate::input::encode_tap(&k, mode, opts));
+                }
+            }
+            KeyAction::Text { text } => {
+                // Escape is a key here, not a control character to drop.
+                let mut out = Vec::new();
+                for (i, part) in text.split('\u{1b}').enumerate() {
+                    if i > 0 {
+                        out.extend(crate::input::encode_tap(&KeyInput::press(KeyCode::Escape, KeyMods::default()), mode, opts));
+                    }
+                    out.extend(crate::input::encode_text(part, KeyMods::default(), KeyMods::default(), mode, opts));
+                }
+                self.typed(&out);
+            }
+            KeyAction::App { action } => return BarResult::App { action },
+            KeyAction::Modifier { .. } | KeyAction::Arrows => {}
+        }
+        BarResult::Done
+    }
+
+    /// A finished text from the composer, as a paste, with Enter if wanted.
+    pub fn compose(&self, text: String, enter: bool) {
+        let mode = self.terminal.mode();
+        let mut bytes = if text.is_empty() { Vec::new() } else { input::encode_paste(&text, mode) };
+        self.typed(&bytes);
+        if enter {
+            bytes = crate::input::encode_tap(&KeyInput::press(KeyCode::Enter, KeyMods::default()), mode, self.key_options());
+            self.typed(&bytes);
+        }
+    }
+
+    pub fn paste(&self, text: String, confirmed: bool) -> Pasted {
+        if text.is_empty() {
+            return Pasted::Nothing;
+        }
+        let mode = self.terminal.mode();
+        if !confirmed {
+            let risks = paste::check(&text, mode);
+            let ask = match self.ctx.settings.read().confirm_paste() {
+                PasteConfirm::Never => false,
+                PasteConfirm::Suspicious => risks.iter().any(PasteRisk::is_suspicious),
+                PasteConfirm::Multiline => !risks.is_empty(),
+            };
+            if ask {
+                let warn = |r: &PasteRisk| match *r {
+                    PasteRisk::RunsCommands { commands } => PasteWarning::RunsCommands { commands: commands as u32 },
+                    PasteRisk::Multiline { lines } => PasteWarning::Multiline { lines: lines as u32 },
+                    PasteRisk::ControlChars { count } => PasteWarning::ControlCharacters { count: count as u32 },
+                    PasteRisk::HiddenChars { count } => PasteWarning::HiddenCharacters { count: count as u32 },
+                    PasteRisk::DownloadToShell => PasteWarning::DownloadToShell,
+                    PasteRisk::Large { bytes } => PasteWarning::Large { bytes: bytes as u64 },
+                };
+                return Pasted::Confirm { warnings: risks.iter().map(warn).collect() };
+            }
+        }
+        self.typed(&input::encode_paste(&text, mode));
+        Pasted::Sent
+    }
+
+    /// Needs goatty's shell at its prompt ([`PaneView::line_editing`]).
+    pub fn line_edit(&self, action: LineAction) -> bool {
+        if !self.terminal.line_editing() {
+            return false;
+        }
+        let edit = match action {
+            LineAction::Report => LineEdit::Report,
+            LineAction::ToggleSudo => LineEdit::ToggleSudo,
+            LineAction::OpenEditor => LineEdit::OpenEditor,
+            LineAction::Clear => LineEdit::Clear,
+            LineAction::ClearScreen => LineEdit::ClearScreen,
+            LineAction::ClearAll => LineEdit::ClearAll,
+        };
+        let process = self.meta.lock().process.as_deref().unwrap_or_default().to_ascii_lowercase();
+        let keys = if matches!(process.as_str(), "pwsh" | "powershell") { edit.powershell_keys() } else { edit.keys() };
+        self.write(keys);
+        true
+    }
+
+    /// The view got or lost the keyboard; some programs want to know.
+    pub fn focus(&self, on: bool) {
+        if self.focused.swap(on, Ordering::AcqRel) != on && self.terminal.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.conn.input(self.session(), if on { b"\x1b[I" } else { b"\x1b[O" });
+        }
+    }
+
+    // ---- pointing ----
+
+    /// A mouse button or movement for the program. False if it doesn't want
+    /// any.
+    pub fn mouse(&self, key: MouseKey, phase: MousePhase, at: CellPos, mods: KeyMods) -> bool {
+        let button = match key {
+            MouseKey::None => MouseButton::None,
+            MouseKey::Left => MouseButton::Left,
+            MouseKey::Middle => MouseButton::Middle,
+            MouseKey::Right => MouseButton::Right,
+        };
+        let action = match phase {
+            MousePhase::Press => MouseAction::Press,
+            MousePhase::Release => MouseAction::Release,
+            MousePhase::Move => MouseAction::Motion,
+        };
+        let mods = if phase == MousePhase::Press { mods.or(self.take_modifiers().0) } else { mods };
+        let mode = self.terminal.mode();
+        match input::encode_mouse(button, action, at.col as usize, at.row.max(0) as usize, mods.into(), mode) {
+            Some(bytes) => {
+                self.write(&bytes);
+                true
+            }
+            None => mode.intersects(TermMode::MOUSE_MODE),
+        }
+    }
+
+    /// Scroll by `lines` (positive: towards older output), the way the
+    /// program in front wants it.
+    pub fn scroll_at(&self, lines: i32, at: CellPos, mods: KeyMods) -> Scrolled {
+        match self.wheel(lines, at, mods) {
+            Some(bytes) => {
+                self.write(&bytes);
+                Scrolled::Program
+            }
+            None => self.scroll(lines),
+        }
+    }
+
+    /// Scroll goatty's own history, whatever runs.
+    pub fn scroll_history(&self, lines: i32) -> Scrolled {
+        self.scroll(lines)
+    }
+
+    pub fn scroll_to(&self, offset: u32) {
+        self.terminal.scroll_to_offset(offset as usize);
+        self.wake();
+    }
+
+    pub fn scroll_to_bottom(&self) {
+        self.terminal.scroll_to_bottom();
+        self.wake();
+    }
+
+    pub fn jump_prompt(&self, previous: bool) -> Jumped {
+        let jumped = self.terminal.scroll_to_prompt(if previous { PromptJump::Previous } else { PromptJump::Next });
+        self.wake();
+        match jumped {
+            PromptJumped::Moved => Jumped::Moved,
+            PromptJumped::Fetching => Jumped::Fetching,
+            PromptJumped::Boundary => Jumped::End,
+            PromptJumped::NoPrompts => Jumped::NoPrompts,
+        }
+    }
+
+    // ---- selection ----
+
+    /// Select the character, word or line at `at`.
+    pub fn select(&self, at: CellPos, by: Granularity) -> Option<Selected> {
+        let kind = match by {
+            Granularity::Character => SelectKind::Simple,
+            Granularity::Word => SelectKind::Word,
+            Granularity::Line => SelectKind::Line,
+        };
+        let row = at.row.max(0) as usize;
+        self.terminal.selection_start(at.col as usize, row, kind, false);
+        self.terminal.selection_update(at.col as usize, row, true);
+        self.wake();
+        self.selection()
+    }
+
+    /// Drag the selection's moving end to `at` (it grows by what
+    /// [`Self::select`] started with).
+    pub fn select_to(&self, at: CellPos) -> Option<Selected> {
+        self.terminal.selection_update(at.col as usize, at.row.max(0) as usize, true);
+        self.wake();
+        self.selection()
+    }
+
+    /// Select from cell to cell, both included, in any order: dragging a
+    /// handle.
+    pub fn select_range(&self, anchor: CellPos, head: CellPos) -> Option<Selected> {
+        self.terminal.select_range((anchor.col as usize, anchor.row), (head.col as usize, head.row));
+        self.wake();
+        self.selection()
+    }
+
+    pub fn select_all(&self) {
+        let (cols, rows) = self.terminal.size();
+        let top = -((self.terminal.history_size() - self.terminal.display_offset()) as i32);
+        let bottom = rows as i32 - 1 + self.terminal.display_offset() as i32;
+        self.terminal.select_range((0, top), (cols.saturating_sub(1).into(), bottom));
+        self.wake();
+    }
+
+    pub fn selection(&self) -> Option<Selected> {
+        let pos = |(col, row): (usize, i32)| CellPos { col: col as u32, row };
+        self.terminal.selection_range().map(|SelectionRange { start, end }| Selected { start: pos(start), end: pos(end) })
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.terminal.selection_text()
+    }
+
+    pub fn clear_selection(&self) {
+        self.terminal.selection_clear();
+        self.wake();
+    }
+
+    // ---- links and files ----
+
+    /// The link at a cell, before it's looked up: quick, for marking it.
+    pub fn link_marks(&self, at: CellPos) -> Vec<LinkMark> {
+        let link = if at.row < 0 { None } else { self.terminal.link_at(at.col as usize, at.row as usize) };
+        link.map(|l| marks(&l)).unwrap_or_default()
+    }
+
+    /// The link at a cell. Paths are looked up on the computer: blocks.
+    pub fn link_at(&self, at: CellPos) -> Option<FoundLink> {
+        if at.row < 0 {
+            return None;
+        }
+        let link = self.terminal.link_at(at.col as usize, at.row as usize)?;
+        let target = match links::resolve(&link, &self.conn.host().hostname) {
+            Resolved::Nothing => return None,
+            Resolved::Target(t) => t,
+            Resolved::Path(paths) => {
+                if !self.conn.supports_remote_files() {
+                    return None;
+                }
+                let info = self.conn.stat_path(Some(self.session()), self.cwd(), paths).ok().flatten()?;
+                LinkTarget::Remote {
+                    line: link.line,
+                    column: link.column,
+                    can_download: !info.is_dir && info.size <= self.ctx.settings.read().max_download(),
+                    path: info.path,
+                    is_dir: info.is_dir,
+                    size: info.size,
+                }
+            }
+        };
+        Some(FoundLink { text: link.target.clone(), target, marks: marks(&link) })
+    }
+
+    /// Copy a file from the computer into the app's cache; returns where.
+    /// Blocks.
+    pub fn download(&self, path: String) -> Result<String, CoreError> {
+        let max = self.ctx.settings.read().max_download();
+        let (full, data) = self.conn.read_file(&path, max)?;
+        let name = full.rsplit(['/', '\\']).next().filter(|n| !n.is_empty() && *n != "..").unwrap_or("file");
+        let dir = self.ctx.dir.join("downloads").join(crate::new_id());
+        std::fs::create_dir_all(&dir).map_err(CoreError::failed)?;
+        let file = dir.join(name);
+        std::fs::write(&file, data).map_err(CoreError::failed)?;
+        Ok(file.to_string_lossy().into_owned())
+    }
+
+    /// Everything the terminal holds, as text.
+    pub fn output(&self) -> Arc<Output> {
+        Output::new(self.terminal.transcript())
+    }
+
+    /// The rows on screen as text, for screen readers.
+    pub fn screen_text(&self) -> Vec<String> {
+        let mut frame = Frame::default();
+        self.terminal.snapshot_into(&mut frame);
+        let line = |r: usize| {
+            let mut out = String::new();
+            for cell in frame.row(r).iter().filter(|c| !c.flags.contains(goatty_term::CellFlags::SPACER)) {
+                out.push(cell.ch);
+                out.extend(frame.extra(cell));
+            }
+            out.truncate(out.trim_end().len());
+            out
+        };
+        (0..frame.rows).map(line).collect()
+    }
+
+    // ---- size and life ----
+
+    /// The view's size. The terminal follows unless another client controls
+    /// the session's size.
+    pub fn resize(&self, size: CellSize) {
+        let new = size.term();
+        let mut size = self.size.lock();
+        if *size == new || !win(new).is_sane() {
+            return;
+        }
+        *size = new;
+        if !self.watching.load(Ordering::Acquire) {
+            self.predictor.lock().reset();
+            self.terminal.resize(new);
+        }
+        drop(size);
+        self.conn.resize(self.session(), win(new));
+        self.wake();
+    }
+
+    /// Take the session's size from the client that has it.
+    pub fn claim_size(&self) {
+        if self.watching.load(Ordering::Acquire) {
+            self.conn.take_size(self.session());
+        }
+    }
+
+    /// Predicted characters timed out: call it at the frame's deadline.
+    pub fn expire_predictions(&self) {
+        if self.predictor.lock().expire(Instant::now()) {
+            self.wake();
+        }
+    }
+
+    /// Stop showing it here; the session keeps running.
+    pub(crate) fn detach(&self) {
+        self.conn.detach_sink(self.session(), &self.sink);
+    }
+
+    /// End the session. Blocks.
+    pub(crate) fn kill(&self) -> Result<(), CoreError> {
+        if !self.exited() {
+            self.conn.kill(self.session())?;
+        }
+        Ok(())
+    }
+}
+
+fn marks(link: &goatty_term::Link) -> Vec<LinkMark> {
+    link.spans.iter().map(|s| LinkMark { row: s.row as u32, start: s.cols.start as u32, end: s.cols.end as u32 }).collect()
+}

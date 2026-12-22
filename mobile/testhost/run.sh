@@ -8,6 +8,7 @@
 #   run.sh outage      drop every packet the host sends
 #   run.sh ok          normal network again
 #   run.sh rotate-keys new SSH host keys, as after a reinstall
+#   run.sh goattyd FILE    install this goattyd for user dev
 #   run.sh key LINE    let users dev and keyonly log in with this public key
 #
 # User `dev`, password `goatty-test`. Others: `fresh` (no goattyd), `keyonly`,
@@ -28,6 +29,8 @@ case "${1:-}" in
   slow) in_host tc qdisc replace dev eth0 root netem delay 120ms 25ms loss 1% ;;
   outage) in_host tc qdisc replace dev eth0 root netem loss 100% ;;
   ok) in_host tc qdisc del dev eth0 root 2>/dev/null || true ;;
+  goattyd)
+    docker exec -i "$name" sh -c 'umask 022; d=/home/dev/.local; mkdir -p $d/bin; cat > $d/bin/goattyd; chmod 755 $d/bin/goattyd; chown -R dev:dev $d' <"$2" ;;
   rotate-keys) in_host sh -c 'rm -f /etc/ssh/ssh_host_*; ssh-keygen -q -A; pkill -HUP -o -x sshd' ;;
   key)
     for u in dev keyonly; do
@@ -35,5 +38,5 @@ case "${1:-}" in
 $2
 KEY
     done ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

@@ -1,0 +1,414 @@
+//! The whole core against a real sshd and goattyd (testhost/run.sh up):
+//!
+//!     cargo test -p gm-cli -- --include-ignored
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use gm_cli::paint::{Painter, Picture};
+use gm_cli::{Desktop, answer_all};
+use goatty_mobile_core::conn::{DaemonProblem, FailureKind, HostView, Phase};
+use goatty_mobile_core::hosts::Host;
+use goatty_mobile_core::keybar::KeyAction;
+use goatty_mobile_core::keys::KeyHome;
+use goatty_mobile_core::pane::{CellPos, CellSize, Granularity, Jumped, PaneLink, Scrolled};
+use goatty_mobile_core::{App, DAEMON_VERSION, Pane, PaneEvent};
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+const PASSWORD: &str = "goatty-test";
+const SIZE: CellSize = CellSize { cols: 60, rows: 20, cell_width: 10, cell_height: 20 };
+
+/// Held for writing by tests that change the host's network or keys.
+static HOST: RwLock<()> = RwLock::new(());
+
+fn testhost(what: &str) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testhost/run.sh");
+    assert!(Command::new("sh").arg(script).arg(what).status().unwrap().success(), "run.sh {what}");
+}
+
+fn in_host(script: &str) -> String {
+    let out = Command::new("docker").args(["exec", "goatty-mobile-testhost", "sh", "-c", script]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+struct Phone {
+    app: Arc<App>,
+    os: Arc<Desktop>,
+    host: String,
+    dir: tempfile::TempDir,
+}
+
+fn phone(user: &str) -> Phone {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, os) = Desktop::app(dir.path().to_path_buf()).unwrap();
+    let host = Host {
+        id: String::new(),
+        name: String::new(),
+        address: "127.0.0.1".into(),
+        port: 2200,
+        user: user.into(),
+        key: None,
+        jump: None,
+        has_password: false,
+        daemon: None,
+        last_used: 0,
+    };
+    let host = app.save_host(host, None).unwrap();
+    Phone { app, os, host, dir }
+}
+
+impl Phone {
+    fn view(&self) -> HostView {
+        self.app.hosts().into_iter().find(|h| h.host.id == self.host).unwrap()
+    }
+
+    /// Connect, answering questions, until something is settled.
+    fn connect(&self) -> HostView {
+        self.app.connect(self.host.clone());
+        self.settle(Duration::from_secs(30))
+    }
+
+    fn settle(&self, limit: Duration) -> HostView {
+        let settled = self.os.wait_for(limit, || {
+            answer_all(&self.app, PASSWORD);
+            let v = self.view();
+            (!matches!(v.phase, Phase::Connecting | Phase::Installing { .. } | Phase::Reconnecting { .. })).then_some(v)
+        });
+        settled.unwrap_or_else(|| panic!("still {:?}", self.view().phase))
+    }
+
+    fn open(&self, session: Option<u64>, size: CellSize) -> Screen<'_> {
+        let pane = self.app.open_pane(self.host.clone(), session, size, None).unwrap();
+        Screen { phone: self, pane, painter: Painter::default(), last: None }
+    }
+}
+
+struct Screen<'a> {
+    phone: &'a Phone,
+    pane: Arc<Pane>,
+    painter: Painter,
+    last: Option<Picture>,
+}
+
+impl Screen<'_> {
+    fn draw(&mut self) -> &Picture {
+        let mut buf = vec![0; 1 << 12];
+        let n = loop {
+            match self.pane.frame(&mut buf, false) {
+                Ok(n) => break n,
+                Err(n) => buf.resize(n, 0),
+            }
+        };
+        self.last.insert(self.painter.paint(&buf[..n]))
+    }
+
+    /// Draw until the screen has `what` as a line of its own.
+    fn until(&mut self, what: &str) {
+        self.until_within(what, Duration::from_secs(10));
+    }
+
+    fn until_within(&mut self, what: &str, limit: Duration) {
+        let os = self.phone.os.clone();
+        let seen = os.wait_for(limit, || self.draw().text.iter().any(|l| l == what).then_some(()));
+        assert!(seen.is_some(), "no {what:?} in\n{}", self.draw().text.join("\n"));
+    }
+
+    fn run(&self, line: &str) {
+        self.pane.text(0, line.to_string());
+        self.pane.bar(KeyAction::Key { key: "enter".into() }, false);
+    }
+
+    fn link(&self) -> PaneLink {
+        self.pane.view().link
+    }
+
+    fn wait_link(&self, limit: Duration, want: &PaneLink) {
+        let reached = self.phone.os.wait_for(limit, || (self.link() == *want).then_some(()));
+        assert!(reached.is_some(), "{:?} instead of {want:?}", self.link());
+    }
+}
+
+fn quiet() -> RwLockReadGuard<'static, ()> {
+    HOST.read()
+}
+
+/// Puts the network back in order also when the test fails.
+struct Upset(#[expect(dead_code)] RwLockWriteGuard<'static, ()>);
+
+impl Drop for Upset {
+    fn drop(&mut self) {
+        testhost("ok");
+    }
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_shell_shows_what_it_prints_and_stays() {
+    let _host = quiet();
+    let p = phone("dev");
+    let view = p.connect();
+    assert_eq!(view.phase, Phase::Connected);
+    assert_eq!(view.hostname.as_deref(), Some("testhost"));
+    assert_eq!(view.daemon_version.as_deref(), Some(DAEMON_VERSION));
+    assert!(!view.update_available);
+
+    let mut s = p.open(None, SIZE);
+    s.run("printf 'one\\ntwo\\n'; echo $((40 + 2)) $COLUMNS");
+    s.until("42 60");
+    // A second frame only brings what changed.
+    s.run("true");
+    s.until("42 60");
+    assert!(s.draw().fresh <= 2, "a quiet screen costs nothing");
+    s.run("echo grüße 日本 '─'");
+    s.until("grüße 日本 ─");
+
+    let session = s.pane.view().session;
+    p.app.close_pane(s.pane.id(), false).unwrap();
+    let listed = p.os.wait_for(Duration::from_secs(5), || p.view().sessions.iter().find(|x| x.id == session).cloned());
+    assert!(listed.is_some(), "it keeps running");
+
+    let mut again = p.open(Some(session), SIZE);
+    again.until("42 60");
+    again.run("exit");
+    let ended = PaneLink::Exited { code: Some(0) };
+    again.wait_link(Duration::from_secs(5), &ended);
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn an_outage_is_survived() {
+    let _upset = Upset(HOST.write());
+    let p = phone("dev");
+    assert_eq!(p.connect().phase, Phase::Connected);
+    // Without a saved password the app has to ask after an outage; saved, it
+    // comes back by itself.
+    let host = p.view().host;
+    p.app.save_host(host, Some(PASSWORD.into())).unwrap();
+    let mut s = p.open(None, SIZE);
+    s.run("(sleep 15; printf '\\nwhile you were away\\n') & echo started");
+    s.until("started");
+    testhost("outage");
+    let start = Instant::now();
+    s.wait_link(Duration::from_secs(29), &PaneLink::Reconnecting);
+    println!("noticed after {:?}", start.elapsed());
+    std::thread::sleep(Duration::from_secs(30).saturating_sub(start.elapsed()));
+    testhost("ok");
+    let back = Instant::now();
+    s.wait_link(Duration::from_secs(30), &PaneLink::Connected);
+    println!("back after {:?}", back.elapsed());
+    s.until("while you were away");
+    s.run("echo still $((1 + 1))");
+    s.until("still 2");
+    assert_eq!(p.settle(Duration::from_secs(2)).phase, Phase::Connected);
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_changed_network_reconnects_at_once() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    p.app.save_host(p.view().host, Some(PASSWORD.into())).unwrap();
+    let mut s = p.open(None, SIZE);
+    s.run("echo before");
+    s.until("before");
+    let start = Instant::now();
+    p.app.network_changed();
+    p.os.wait_for(Duration::from_secs(5), || (s.link() != PaneLink::Connected).then_some(()));
+    s.wait_link(Duration::from_secs(10), &PaneLink::Connected);
+    println!("moved to another network in {:?}", start.elapsed());
+    s.run("echo after");
+    s.until("after");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn without_a_saved_password_reconnecting_asks() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let s = p.open(None, SIZE);
+    p.app.network_changed();
+    let phase = p.os.wait_for(Duration::from_secs(20), || match p.view().phase {
+        Phase::NeedsUser { why } => Some(why),
+        _ => None,
+    });
+    assert!(phase.is_some(), "{:?}", p.view().phase);
+    s.wait_link(Duration::from_secs(5), &PaneLink::NeedsUser);
+    // Enter in the terminal tries again, now with questions.
+    s.run("");
+    let asked = p.os.wait_for(Duration::from_secs(10), || answer_all(&p.app, PASSWORD).then_some(()));
+    assert!(asked.is_some());
+    s.wait_link(Duration::from_secs(10), &PaneLink::Connected);
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_key_is_set_up_and_used() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let key = p.app.set_up_key(p.host.clone(), None).unwrap();
+    assert_eq!(key.home, KeyHome::Hardware);
+    assert_eq!(p.view().host.key.as_ref(), Some(&key.id));
+    let used = p.os.signatures.load(Ordering::Relaxed);
+    assert!(used > 0);
+    // A second time finds the key there and adds nothing.
+    p.app.set_up_key(p.host.clone(), None).unwrap();
+    let blob = key.public_key.split(' ').nth(1).unwrap();
+    assert_eq!(in_host(&format!("grep -cF {blob} /home/dev/.ssh/authorized_keys")).trim(), "1");
+    p.app.disconnect(p.host.clone());
+    p.app.connect(p.host.clone());
+    let up = p.os.wait_for(Duration::from_secs(10), || (p.view().phase == Phase::Connected).then_some(()));
+    assert!(up.is_some() && p.app.questions().is_empty(), "{:?}", p.view().phase);
+    assert!(p.os.signatures.load(Ordering::Relaxed) > used);
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_wrong_password_is_told() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.app.connect(p.host.clone());
+    let v = p.os.wait_for(Duration::from_secs(40), || {
+        answer_all(&p.app, "wrong");
+        let v = p.view();
+        matches!(v.phase, Phase::Failed { .. }).then_some(v)
+    });
+    let v = v.unwrap_or_else(|| panic!("{:?}", p.view().phase));
+    assert!(matches!(v.phase, Phase::Failed { kind: FailureKind::Denied, .. }), "{:?}", v.phase);
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn goattyd_is_installed_after_consent() {
+    let _upset = Upset(HOST.write());
+    let forget = "pkill -u fresh goattyd; sleep 0.3; rm -rf /home/fresh/.local /home/fresh/.cache; sed -i /github.com/d /etc/hosts 2>/dev/null || \
+                  { grep -v github.com /etc/hosts > /tmp/hosts; cat /tmp/hosts > /etc/hosts; }";
+    for blocked in [false, true] {
+        in_host(forget);
+        if blocked {
+            // The host can't reach GitHub: the phone downloads instead.
+            in_host("echo 127.0.0.9 github.com >> /etc/hosts");
+        }
+        let p = phone("fresh");
+        let v = p.connect();
+        let Phase::NeedsDaemon { problem: DaemonProblem::NotInstalled, size: Some(size), .. } = v.phase else { panic!("{:?}", v.phase) };
+        assert!(size > 1_000_000);
+        let start = Instant::now();
+        p.app.install_daemon(p.host.clone(), false);
+        let v = p.settle(Duration::from_secs(120));
+        assert_eq!(v.phase, Phase::Connected);
+        println!("installed (blocked: {blocked}) in {:?}", start.elapsed());
+        assert_eq!(v.daemon_version.as_deref(), Some(DAEMON_VERSION));
+        assert_eq!(p.dir.path().join("app/goattyd").exists(), blocked, "who downloaded it");
+        let mut s = p.open(None, SIZE);
+        s.run("echo $((6 * 7))");
+        s.until("42");
+        p.app.close_pane(s.pane.id(), true).unwrap();
+    }
+    in_host(forget);
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_new_host_key_stops_the_login() {
+    let _upset = Upset(HOST.write());
+    let p = phone("dev");
+    p.connect();
+    p.app.disconnect(p.host.clone());
+    testhost("rotate-keys");
+    std::thread::sleep(Duration::from_millis(500));
+    let v = p.connect();
+    assert!(matches!(v.phase, Phase::Failed { kind: FailureKind::HostKeyChanged, .. }), "{:?}", v.phase);
+    p.app.forget_host_key(p.host.clone()).unwrap();
+    assert_eq!(p.connect().phase, Phase::Connected);
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn two_phones_share_a_session() {
+    let _host = quiet();
+    let (a, b) = (phone("dev"), phone("dev"));
+    a.connect();
+    b.connect();
+    let mut first = a.open(None, CellSize { cols: 100, rows: 30, ..SIZE });
+    first.run("echo from the first");
+    first.until("from the first");
+    let session = first.pane.view().session;
+    let mut second = b.open(Some(session), SIZE);
+    second.until("from the first");
+    let v = second.pane.view();
+    assert!(v.watching && v.cols == 100, "{v:?}");
+    // Typing takes the size, …
+    second.run("echo $COLUMNS wide");
+    second.until("60 wide");
+    assert!(!second.pane.view().watching);
+    let watches = a.os.wait_for(Duration::from_secs(5), || first.pane.view().watching.then_some(()));
+    assert!(watches.is_some());
+    assert_eq!(first.pane.view().cols, 60);
+    assert!(a.os.take_events().iter().any(|(_, e)| *e == PaneEvent::Watching));
+    // … and a tap on "Fit to phone" takes it back.
+    first.pane.claim_size();
+    let back = a.os.wait_for(Duration::from_secs(5), || (first.pane.view().cols == 100).then_some(()));
+    assert!(back.is_some());
+    a.app.close_pane(first.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn history_selection_and_commands() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    s.run("seq 1 3000; echo https://example.com/x");
+    s.until("https://example.com/x");
+    assert_eq!(s.pane.scroll_at(5, CellPos { col: 0, row: 0 }, Default::default()), Scrolled::History { at_end: false });
+    s.pane.scroll_to(2000);
+    let old = p.os.wait_for(Duration::from_secs(5), || s.draw().text.iter().any(|l| l == "1000").then_some(()));
+    assert!(old.is_some(), "{}", s.draw().text.join("\n"));
+    s.pane.scroll_to_bottom();
+
+    let row = s.draw().text.iter().position(|l| l == "https://example.com/x").unwrap() as i32;
+    let at = CellPos { col: 12, row };
+    assert!(s.pane.link_at(at).is_some());
+    assert!(!s.pane.link_marks(at).is_empty());
+    s.pane.select(at, Granularity::Line);
+    assert_eq!(s.pane.selection_text().unwrap().trim_end(), "https://example.com/x");
+    let grown = s.pane.select_range(CellPos { col: 3, row }, CellPos { col: 0, row: row - 1 }).unwrap();
+    assert_eq!((grown.start.row, grown.end.row), (row - 1, row));
+    assert_eq!(s.pane.selection_text().as_deref(), Some("3000\nhttp"));
+    s.pane.clear_selection();
+    println!("jump: {:?}", s.pane.jump_prompt(true));
+    assert_ne!(s.pane.jump_prompt(true), Jumped::NoPrompts, "goatty's shell integration marks them");
+
+    s.run("printf '\\033[?1000h\\033[?1006h'; cat -v");
+    p.os.wait_for(Duration::from_secs(5), || s.pane.view().uses_mouse.then_some(())).unwrap();
+    assert_eq!(s.pane.scroll_at(1, CellPos { col: 4, row: 2 }, Default::default()), Scrolled::Program);
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn files_can_be_opened_from_paths() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    s.run("echo hello > /tmp/gm-note.txt; echo /tmp/gm-note.txt");
+    s.until("/tmp/gm-note.txt");
+    let row = s.draw().text.iter().position(|l| l == "/tmp/gm-note.txt").unwrap() as i32;
+    let found = p.os.wait_for(Duration::from_secs(5), || s.pane.link_at(CellPos { col: 6, row }));
+    println!("{found:?}");
+    assert!(found.is_some());
+    let copy = s.pane.download("/tmp/gm-note.txt".into()).unwrap();
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "hello\n");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}

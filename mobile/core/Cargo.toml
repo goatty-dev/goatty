@@ -11,6 +11,14 @@ publish = false
 
 [workspace.dependencies]
 goatty-ssh = { path = "crates/goatty-ssh" }
+goatty-mobile-core = { path = "crates/goatty-mobile-core" }
+
+# goatty itself: the protocol, the terminal, the connection to goattyd. All four
+# from the same commit. To build against a local checkout, see docs/development.md.
+goatty-client = { git = "https://github.com/goatty-dev/goatty", rev = "260a51e" }
+goatty-config = { git = "https://github.com/goatty-dev/goatty", rev = "260a51e" }
+goatty-proto = { git = "https://github.com/goatty-dev/goatty", rev = "260a51e" }
+goatty-term = { git = "https://github.com/goatty-dev/goatty", rev = "260a51e" }
 
 anyhow = "1"
 log = "0.4"
@@ -21,6 +29,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 flume = "0.12"
+regex = "1"
+sha2 = "0.11"
+jni = { version = "0.22.5", default-features = false }
+uniffi = "0.33.0"
 
 # `ring` instead of the default aws-lc-rs: no CMake or assembler needed for
 # Android and iOS, and a smaller library.
