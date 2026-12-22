@@ -79,6 +79,7 @@ internal class RowAccess(private val view: TerminalView) : AccessibilityNodeProv
         node.setParent(view)
         node.text = line
         node.isVisibleToUser = true
+        node.isImportantForAccessibility = true
         node.isEnabled = true
         val r = Rect()
         view.cellRect(0, id, r)

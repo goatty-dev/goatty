@@ -92,6 +92,7 @@ fun Composer(state: AppState, term: TerminalState, pane: PaneView?, enter: Boole
     ComposerBox(
         text, hidden, enter,
         placeholder = pane.report?.app?.let { "Message to $it" } ?: "Type a command",
+        message = pane.report?.app != null,
         history = { drafts.history() },
         onHide = { hidden = !hidden },
         onEnter = { state.run({ state.core.change { it.copy(composerEnter = !it.composerEnter) } }) },
@@ -125,6 +126,8 @@ fun ComposerBox(
     hidden: Boolean,
     enter: Boolean,
     placeholder: String,
+    /** Sentences for a coding agent, not commands. */
+    message: Boolean = false,
     history: () -> List<String> = { emptyList() },
     onHide: () -> Unit = {},
     onEnter: () -> Unit = {},
@@ -152,7 +155,7 @@ fun ComposerBox(
             } else {
                 BasicTextField(
                     text, field, textStyle = style, cursorBrush = SolidColor(goatty.accent.c), lineLimits = TextFieldLineLimits.MultiLine(1, 7),
-                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, autoCorrectEnabled = true),
+                    keyboardOptions = KeyboardOptions(if (message) KeyboardCapitalization.Sentences else KeyboardCapitalization.None, autoCorrectEnabled = true),
                 )
             }
             if (text.text.isEmpty()) Text(placeholder, Modifier.padding(14.dp, 12.dp), goatty.faint.c, style = MaterialTheme.typography.bodyLarge, maxLines = 1)

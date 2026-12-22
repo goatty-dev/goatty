@@ -105,7 +105,15 @@ pub extern "system" fn Java_dev_goatty_mobile_core_Native_shape<'a>(
 pub extern "system" fn Java_dev_goatty_mobile_core_Native_startLog(_env: EnvUnowned<'_>, _class: JClass<'_>, verbose: jboolean) {
     let level = if verbose { log::LevelFilter::Debug } else { log::LevelFilter::Info };
     #[cfg(target_os = "android")]
-    android_logger::init_once(android_logger::Config::default().with_max_level(level).with_tag("goatty"));
+    {
+        // The SSH library logs every packet, and that this phone doesn't let it lock memory.
+        let filter = android_logger::FilterBuilder::new()
+            .filter_level(level)
+            .filter_module("russh", log::LevelFilter::Warn)
+            .filter_module("russh_cryptovec", log::LevelFilter::Error)
+            .build();
+        android_logger::init_once(android_logger::Config::default().with_max_level(level).with_tag("goatty").with_filter(filter));
+    }
     #[cfg(not(target_os = "android"))]
     log::set_max_level(level);
 }

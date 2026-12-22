@@ -28,7 +28,7 @@ fun Questions(core: Core) {
     val questions by core.questions.collectAsStateWithLifecycle()
     val hosts by core.hosts.collectAsStateWithLifecycle()
     val q = questions.firstOrNull() ?: return
-    QuestionDialog(q, hosts.find { it.host.id == q.hostId }?.host?.label ?: q.asker) { accept, fields, remember ->
+    QuestionDialog(q, hosts.find { it.host.id == q.hostId }?.let { hosts.nameOf(it.host) } ?: q.asker) { accept, fields, remember ->
         core.app.answer(q.id, accept, fields, remember)
         core.changed(dev.goatty.mobile.core.Topic.QUESTIONS)
     }

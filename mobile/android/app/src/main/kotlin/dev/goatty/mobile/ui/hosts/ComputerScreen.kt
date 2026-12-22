@@ -159,8 +159,11 @@ fun ComputerPage(view: HostView, keyBusy: Boolean, act: ComputerActions, opening
                     goatty.accentTone, "Log in without a password",
                     "goatty makes a key inside this phone's secure hardware, adds its public half to ~/.ssh/authorized_keys and checks that it works.", R.drawable.ic_shield_check,
                 ) { PrimaryButton(if (keyBusy) "Setting up…" else "Set up a key for me", enabled = !keyBusy, onClick = act.setUpKey) }
-            } else if (view.host.hasPassword) {
-                Body("A password is saved too. It isn't needed anymore; you can remove it under Edit.", goatty.muted.c)
+            } else {
+                Body(
+                    "Logs in with a key, no password needed." + if (view.host.hasPassword) " One is still saved; you can remove it under Edit." else "",
+                    goatty.muted.c,
+                )
             }
         }
         if (view.sessions.isNotEmpty()) {

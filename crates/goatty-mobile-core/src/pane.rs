@@ -815,19 +815,16 @@ impl Pane {
                 PasteConfirm::Multiline => !risks.is_empty(),
             };
             if ask {
-                let warn = |r: &PasteRisk| match *r {
-                    PasteRisk::RunsCommands { commands } => PasteWarning::RunsCommands { commands: commands as u32 },
-                    PasteRisk::Multiline { lines } => PasteWarning::Multiline { lines: lines as u32 },
-                    PasteRisk::ControlChars { count } => PasteWarning::ControlCharacters { count: count as u32 },
-                    PasteRisk::HiddenChars { count } => PasteWarning::HiddenCharacters { count: count as u32 },
-                    PasteRisk::DownloadToShell => PasteWarning::DownloadToShell,
-                    PasteRisk::Large { bytes } => PasteWarning::Large { bytes: bytes as u64 },
-                };
-                return Pasted::Confirm { warnings: risks.iter().map(warn).collect() };
+                return Pasted::Confirm { warnings: risks.iter().map(PasteWarning::from).collect() };
             }
         }
         self.typed(&input::encode_paste(&text, mode));
         Pasted::Sent
+    }
+
+    /// What [`Pane::paste`] would warn about, for a text changed since.
+    pub fn paste_warnings(&self, text: &str) -> Vec<PasteWarning> {
+        paste::check(text, self.terminal.mode()).iter().map(PasteWarning::from).collect()
     }
 
     /// Needs goatty's shell at its prompt ([`PaneView::line_editing`]).
@@ -1075,6 +1072,19 @@ impl Pane {
     pub fn expire_predictions(&self) {
         if self.predictor.lock().expire(Instant::now()) {
             self.wake();
+        }
+    }
+}
+
+impl From<&PasteRisk> for PasteWarning {
+    fn from(risk: &PasteRisk) -> Self {
+        match *risk {
+            PasteRisk::RunsCommands { commands } => Self::RunsCommands { commands: commands as u32 },
+            PasteRisk::Multiline { lines } => Self::Multiline { lines: lines as u32 },
+            PasteRisk::ControlChars { count } => Self::ControlCharacters { count: count as u32 },
+            PasteRisk::HiddenChars { count } => Self::HiddenCharacters { count: count as u32 },
+            PasteRisk::DownloadToShell => Self::DownloadToShell,
+            PasteRisk::Large { bytes } => Self::Large { bytes: bytes as u64 },
         }
     }
 }

@@ -65,7 +65,7 @@ import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.detail
 import dev.goatty.mobile.ui.hosts.name
-import dev.goatty.mobile.ui.hosts.label
+import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.shortPath
 import dev.goatty.mobile.ui.hosts.size
 import dev.goatty.mobile.ui.words
@@ -109,7 +109,7 @@ fun Sheets(term: TerminalState, pane: PaneView?, hosts: List<HostView>, panes: L
             )
         }
         is Sheet.Link -> Bottom(term) { LinkSheet(term, sheet) }
-        is Sheet.Paste -> PasteDialog(sheet, onPaste = {
+        is Sheet.Paste -> PasteDialog(sheet, check = { term.pane?.pasteWarnings(it).orEmpty() }, onPaste = {
             term.closeSheet()
             term.paste(it, true)
         }, onDismiss = { term.closeSheet() })
@@ -223,7 +223,7 @@ fun Sessions(
 ) {
     val here = hosts.find { it.host.id == pane?.hostId }
     for (h in listOfNotNull(here) + hosts.filter { it !== here && it.phase == Phase.Connected }) {
-        SectionTitle(h.host.label, Modifier.padding(horizontal = 12.dp))
+        SectionTitle(hosts.nameOf(h.host), Modifier.padding(horizontal = 12.dp))
         Item("New shell", null, R.drawable.ic_plus, onClick = {
             close()
             onNew(h.host.id, null)
@@ -432,11 +432,12 @@ fun PasteWarning.words(): String = when (this) {
 }
 
 @Composable
-fun PasteDialog(sheet: Sheet.Paste, onPaste: (String) -> Unit = {}, onDismiss: () -> Unit = {}) {
+fun PasteDialog(sheet: Sheet.Paste, check: (String) -> List<PasteWarning> = { sheet.warnings }, onPaste: (String) -> Unit = {}, onDismiss: () -> Unit = {}) {
     var text by remember(sheet) { mutableStateOf(sheet.text) }
     val joined = remember(sheet) { joinLines(sheet.text) }
     Ask("Paste this?", "Paste", { onPaste(text) }, onDismiss) {
-        for (w in sheet.warnings) {
+        val warnings = remember(text) { if (text == sheet.text) sheet.warnings else check(text) }
+        for (w in warnings) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Glyph(R.drawable.ic_triangle_alert, null, 16.dp, goatty.warning.c)
                 Body(w.words())

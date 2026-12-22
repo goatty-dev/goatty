@@ -1,6 +1,5 @@
 package dev.goatty.mobile.ui
 
-import android.view.View
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -47,12 +46,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -270,9 +269,9 @@ fun Field(
 fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, hint: String? = null, error: String? = null) {
     var show by remember { mutableStateOf(false) }
     val below = error ?: hint
-    // Or a password manager offers to keep it, on top of our own question. Passwords for computers stay in the vault.
-    val window = LocalView.current
-    SideEffect { window.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS }
+    // A password manager may fill it in, but not ask to keep it on top of our own question.
+    val autofill = LocalAutofillManager.current
+    DisposableEffect(autofill) { onDispose { autofill?.cancel() } }
     OutlinedSecureTextField(
         state, modifier.fillMaxWidth(),
         label = { Text(label) },

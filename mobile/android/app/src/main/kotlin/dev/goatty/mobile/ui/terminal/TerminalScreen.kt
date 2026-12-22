@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -37,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -119,10 +122,14 @@ fun TerminalScreen(state: AppState, paneId: ULong) {
     val agent = pane?.report?.app
     LaunchedEffect(paneId, agent) { if (agent != null && settings.composerForAgents) term.composer = true }
 
+    // In landscape above a keyboard, every line counts.
+    val height = LocalWindowInfo.current.containerSize.height
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val roomy by remember(height, ime, density) { derivedStateOf { with(density) { (height - ime.getBottom(density)).toDp() } > 380.dp } }
+
     Column(Modifier.fillMaxSize().background(goatty.sidebar.c).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        BoxWithConstraints(Modifier.weight(1f)) {
-            // In landscape above a keyboard, every line counts.
-            val roomy = maxHeight > 260.dp
+        Box(Modifier.weight(1f)) {
             Column(Modifier.fillMaxSize()) {
                 if (roomy) {
                     Strip(
@@ -185,7 +192,7 @@ fun TerminalScreen(state: AppState, paneId: ULong) {
         }
         if (!(hardware && settings.hideBarWithKeyboard)) {
             KeyBar(
-                layout, pane?.let { core.app.programRow(it.process) }, modifiers, settings,
+                layout, if (roomy) pane?.let { core.app.programRow(it.process) } else null, modifiers, settings,
                 onKey = { action, repeat -> term.press(action, repeat) },
                 onModifier = { m, down, cancelled ->
                     if (down) core.app.modifierDown(m) else core.app.modifierUp(m, cancelled)

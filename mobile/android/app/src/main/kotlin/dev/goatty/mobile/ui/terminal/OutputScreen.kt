@@ -20,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -67,6 +69,7 @@ import dev.goatty.mobile.core.UiColors
 import dev.goatty.mobile.terminal.DisplayList
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Body
+import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Spinner
@@ -126,6 +129,7 @@ fun OutputPage(
     var regex by rememberSaveable { mutableStateOf(false) }
     var found by remember { mutableStateOf(OutputMatches(emptyList(), false, null)) }
     var current by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
     var wrap by rememberSaveable { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState(if (shown == null && find.isNullOrEmpty()) (to - from - 1).coerceAtLeast(0) else 0)
@@ -166,13 +170,26 @@ fun OutputPage(
                 }
             }
             IconAction(R.drawable.ic_search, "Find", if (searching) goatty.accentText.c else goatty.muted.c) { searching = !searching }
-            IconAction(R.drawable.ic_wrap_text, "Wrap long lines", if (wrap) goatty.accentText.c else goatty.muted.c) { wrap = !wrap }
-            IconAction(R.drawable.ic_copy, if (shown == null) "Copy everything" else "Copy the output") {
-                val text = output.text((shown?.outputStart ?: 0u), to.toUInt())
-                context.copy(text)
-                onCopied("Copied ${text.length} characters")
+            Box {
+                IconAction(R.drawable.ic_ellipsis, "More") { menu = true }
+                DropdownMenu(menu, { menu = false }, containerColor = goatty.menu.c) {
+                    val text = { output.text((shown?.outputStart ?: 0u), to.toUInt()) }
+                    DropdownMenuItem({ Text(if (shown == null) "Copy everything" else "Copy the output") }, {
+                        menu = false
+                        val t = text()
+                        context.copy(t)
+                        onCopied("Copied ${t.length} characters")
+                    }, leadingIcon = { Glyph(R.drawable.ic_copy, null, 18.dp) })
+                    DropdownMenuItem({ Text("Share") }, {
+                        menu = false
+                        context.share(text())
+                    }, leadingIcon = { Glyph(R.drawable.ic_upload, null, 18.dp) })
+                    DropdownMenuItem({ Text(if (wrap) "Don't wrap long lines" else "Wrap long lines") }, {
+                        menu = false
+                        wrap = !wrap
+                    }, leadingIcon = { Glyph(R.drawable.ic_wrap_text, null, 18.dp) })
+                }
             }
-            IconAction(R.drawable.ic_upload, "Share") { context.share(output.text((shown?.outputStart ?: 0u), to.toUInt())) }
         },
         bottom = if (searching) {
             {
@@ -180,7 +197,6 @@ fun OutputPage(
                     query, case, regex, found, current,
                     onQuery = { query = it }, onCase = { case = !case }, onRegex = { regex = !regex },
                     onMove = { by -> if (found.matches.isNotEmpty()) current = (current + by).mod(found.matches.size) },
-                    focus = find != null,
                 )
             }
         } else {
@@ -247,10 +263,9 @@ private fun SearchBar(
     onCase: () -> Unit,
     onRegex: () -> Unit,
     onMove: (Int) -> Unit,
-    focus: Boolean,
 ) {
     val focused = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (focus && query.isEmpty()) focused.requestFocus() }
+    LaunchedEffect(Unit) { if (query.isEmpty()) focused.requestFocus() }
     Column {
         val says = when {
             found.error != null -> found.error!!

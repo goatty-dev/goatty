@@ -77,9 +77,13 @@ class Stats(density: Float) {
         setShadowLayer(3 * density, 0f, 0f, Color.BLACK)
     }
 
+    private val back = Paint().apply { color = 0xc0000000.toInt() }
+
     fun draw(canvas: Canvas, m: Metrics, width: Int) {
         val line = paint.fontSpacing
-        summary().split("  ").plus("cell ${m.cellWidth}×${m.cellHeight}").forEachIndexed { i, s ->
+        val all = summary().split("  ").plus("cell ${m.cellWidth}×${m.cellHeight}")
+        canvas.drawRect(width - all.maxOf(paint::measureText) - 16, 0f, width.toFloat(), line * (all.size + 0.4f), back)
+        all.forEachIndexed { i, s ->
             canvas.drawText(s, width - paint.measureText(s) - 8, line * (i + 1), paint)
         }
     }

@@ -17,6 +17,13 @@ import dev.goatty.mobile.ui.goatty
 
 val Host.label get() = name.ifBlank { address }
 
+/** Its name, with the way there when another computer has the same one. */
+fun List<HostView>.nameOf(host: Host): String = when {
+    none { it.host.id != host.id && it.host.label == host.label } -> host.label
+    host.name.isBlank() -> host.route
+    else -> "${host.name} (${host.route})"
+}
+
 val Host.route get() = "$user@$address" + if (port.toInt() == 22) "" else ":$port"
 
 /** A connection's state in a few words. */

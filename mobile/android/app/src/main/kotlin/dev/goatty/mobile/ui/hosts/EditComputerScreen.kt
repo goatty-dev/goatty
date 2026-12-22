@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,6 +64,7 @@ fun EditComputerScreen(state: AppState, id: String?) {
     var daemon by rememberSaveable { mutableStateOf(old?.daemon.orEmpty()) }
     var advanced by rememberSaveable { mutableStateOf(old?.jump != null || old?.daemon != null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var inAddress by remember { mutableStateOf(false) }
     var pick by remember { mutableStateOf<String?>(null) }
 
     /** `ssh -p 2222 me@host` or `me@host:2222`, spread over the fields. */
@@ -112,7 +114,7 @@ fun EditComputerScreen(state: AppState, id: String?) {
         },
     ) {
         Field(
-            address, { address = it; error = null }, "Address",
+            address, { address = it; error = null }, "Address", Modifier.onFocusChanged { if (inAddress && !it.isFocused) spread(); inAddress = it.isFocused },
             placeholder = "devbox.local or user@192.168.1.20", hint = "A name, an IP address, or a whole ssh command.", error = error, keyboard = PlainText,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,7 +140,7 @@ fun EditComputerScreen(state: AppState, id: String?) {
         } else {
             Card {
                 val via = hosts.find { it.host.id == jump }?.host
-                Item("Connect through", via?.label ?: "Directly", R.drawable.ic_server, onClick = { pick = "jump" })
+                Item("Connect through", via?.let(hosts::nameOf) ?: "Directly", R.drawable.ic_server, onClick = { pick = "jump" })
             }
             Field(daemon, { daemon = it }, "Path of goattyd there", placeholder = "Found by itself", keyboard = PlainText, mono = true)
         }
@@ -147,7 +149,7 @@ fun EditComputerScreen(state: AppState, id: String?) {
     when (pick) {
         "key" -> Choose("SSH key", listOf(null to "None") + keys.map { it.id to it.name }, key, { pick = null }) { key = it }
         "jump" -> Choose(
-            "Connect through", listOf(null to "Directly") + hosts.filter { it.host.id != id }.map { it.host.id to it.host.label }, jump, { pick = null },
+            "Connect through", listOf(null to "Directly") + hosts.filter { it.host.id != id }.map { it.host.id to hosts.nameOf(it.host) }, jump, { pick = null },
         ) { jump = it }
         "delete" -> Ask(
             "Remove ${old?.label}?", "Remove", danger = true, onDismiss = { pick = null },

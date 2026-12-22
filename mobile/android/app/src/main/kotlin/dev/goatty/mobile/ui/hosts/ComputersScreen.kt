@@ -86,9 +86,9 @@ fun ComputersPage(
             Card {
                 panes.forEachIndexed { i, p ->
                     if (i > 0) Line()
-                    val host = hosts.find { it.host.id == p.hostId }?.host?.label.orEmpty()
+                    val host = hosts.find { it.host.id == p.hostId }?.let { hosts.nameOf(it.host) }.orEmpty()
                     Item(
-                        p.title, listOfNotNull(host, p.cwd?.let(::shortPath)).joinToString(" · "), detailLines = 1,
+                        p.title.ifBlank { p.process ?: "Shell" }, listOfNotNull(host, p.cwd?.let(::shortPath)).joinToString(" · "), detailLines = 1,
                         onClick = { onPane(p) },
                         trailing = {
                             Dot(p.color())
@@ -103,13 +103,13 @@ fun ComputersPage(
             hosts.sortedByDescending { it.host.lastUsed }.forEachIndexed { i, h ->
                 if (i > 0) Line()
                 Item(
-                    h.host.label, "${h.words()} · ${h.host.route}", detailLines = 1,
+                    hosts.nameOf(h.host), "${h.words()} · ${h.host.route}", detailLines = 1,
                     icon = if (h.os == "macos") R.drawable.ic_command else R.drawable.ic_monitor,
                     iconTint = h.color(),
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },
                     trailing = {
                         when (h.phase) {
-                            Phase.Connected -> IconAction(R.drawable.ic_plus, "New shell on ${h.host.label}", goatty.text.c) { onShell(h) }
+                            Phase.Connected -> IconAction(R.drawable.ic_plus, "New shell on ${hosts.nameOf(h.host)}", goatty.text.c) { onShell(h) }
                             Phase.Connecting, is Phase.Reconnecting, is Phase.Installing -> Spinner()
                             else -> {}
                         }
