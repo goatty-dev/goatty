@@ -46,7 +46,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,9 +66,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.window.DialogProperties
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.Tone
+import kotlinx.coroutines.flow.drop
 
 @Composable
 fun Glyph(@DrawableRes icon: Int, label: String? = null, size: Dp = 20.dp, tint: Color = goatty.muted.c, modifier: Modifier = Modifier) {
@@ -270,8 +272,9 @@ fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, 
     var show by remember { mutableStateOf(false) }
     val below = error ?: hint
     // A password manager may fill it in, but not ask to keep it on top of our own question.
+    // Compose reports the field as done while removing it, so this can't wait until then.
     val autofill = LocalAutofillManager.current
-    DisposableEffect(autofill) { onDispose { autofill?.cancel() } }
+    LaunchedEffect(state, autofill) { snapshotFlow { state.text.toString() }.drop(1).collect { autofill?.cancel() } }
     OutlinedSecureTextField(
         state, modifier.fillMaxWidth(),
         label = { Text(label) },
