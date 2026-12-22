@@ -391,7 +391,7 @@ mod tests {
         let t = term(20, 4);
         feed_lines(&t, 10);
         assert!(t.history_size() > 0);
-        t.feed(b"\x1b[?1049halt screen");
+        t.feed(b"\x1b[?1049h\x1b[Halt screen");
 
         let mut f = Frame::default();
         t.snapshot_with_above(&mut f, 3);
