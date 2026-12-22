@@ -1,6 +1,6 @@
 # goatty mobile: architecture and plan
 
-Status: **architecture settled and approved, M0 to M3 built, last phone checks open** (2026-12-22). Checked against goatty `4413cec` (0.4.6-rc.2, protocol v20).
+Status: **architecture settled and approved, M0 to M3 built and tried on a phone; open checks are noted at their milestones** (2026-12-22). Checked against goatty `4413cec` (0.4.6-rc.2, protocol v20).
 
 This file holds the architecture, the reasons for it, and the implementation plan. [`features.md`](features.md) tracks every goatty feature and setting and what happens to it on a phone.
 
@@ -718,18 +718,23 @@ These are targets. Reference phone: a mid-range device about three years old, re
 | Idle in the background | At most 1 MB per hour |
 | Download size, one architecture | 40 MB |
 
-**First measurements** (2026-12-22, Pixel 9 with its display at 60 Hz, **debug build**, test host on the same network). They are a first impression, not the proof: that needs the release build, 120 Hz and a slower phone.
+**Measurements** (2026-12-22, Pixel 9 with its display at 60 Hz, **release build**, test host in a container behind `adb reverse` over Wi-Fi). A phone from the upper class and 60 Hz: 120 Hz, a slower phone and a real cellular network are still open.
 
-| What | Measured |
-|---|---|
-| Whole frame while flinging through 5,000 lines (50th / 90th / 95th / 99th) | 9 / 12 / 13 / 17 ms, 0.48 % janky |
-| Whole frame while `cat` prints a large file | 7 / 9 / 11 / 15 ms, 0.52 % janky |
-| `cat` of 185 MB | 7.0 s |
-| Cold start | 496 to 697 ms |
-| Idle for 15 s after the cursor stopped blinking | 2 frames |
-| Memory (PSS) | 190 to 206 MB |
-| Release APK | 26.5 MB |
-| Interrupting 23 MB of output on a 1 Mbit/s link (command line client) | Output over after 2.3 s, next answer after 5 ms |
+| What | Target | Measured |
+|---|---|---|
+| Key to the frame with the shell's echo, 60 letters (50th / 95th) | 30 ms at the 95th, for a local echo | 20 / 59 ms, with the way to the host and back over Wi-Fi in it: **not shown yet** |
+| Core's part of it: pull / draw (95th) | 4 ms together | 0.53 / 0.54 ms |
+| Whole frame while flinging through 10,000 lines (50th / 90th / 95th / 99th) | No dropped frames | 6 / 8 / 8 / 10 ms, none of 1,655 dropped |
+| Whole frame while `cat` prints 63 MB | UI keeps responding | 6 / 9 / 12 / 15 ms, none of 77 dropped, over in 2.9 s |
+| Ctrl+C during a long `cat`, until the prompt shows | 200 ms | About 120 ms (± 50 ms, from a screen recording) |
+| Cold start to the first screen | 700 ms | 169 to 269 ms |
+| Back after 60 s, until a typed key arrives | 1.5 s at 100 ms latency | 0.28 s; 0.35 s with 60 ms added each way |
+| Idle for 15 s after the cursor stopped blinking | 0 frames | 0 frames |
+| Memory (PSS) after a large `cat` | | 139 to 155 MB |
+| Release APK | 40 MB | 26.5 MB |
+| Interrupting 23 MB of output on a 1 Mbit/s link (command line client) | | Output over after 2.3 s, next answer after 5 ms |
+
+The debug build on the same phone: 9 / 12 / 13 / 17 ms while flinging with 0.48 % janky frames, a cold start of 496 to 697 ms, 190 to 206 MB.
 
 ### Tests
 
@@ -774,8 +779,8 @@ M0 prove ─► M1 core ─► M2 first session ─► M3 terminal ─► M4 wor
 Throwaway code. No product work before this passes.
 
 - [ ] **M0.1** Build and link the goatty crates, `russh` and UniFFI for a real Android phone and an iOS simulator. Done for Android. iOS waits for a Mac or CI.
-- [ ] **M0.2** Android view drawing recorded frames: Canvas with one `RenderNode` per row, measured on a mid-range phone.
-- [ ] **M0.3** Pull frames through JNI at 120 Hz under a flood of output.
+- [ ] **M0.2** Android view drawing recorded frames: Canvas with one `RenderNode` per row, measured on a mid-range phone. Meets the budget on a Pixel 9. A mid-range phone is open.
+- [ ] **M0.3** Pull frames through JNI at 120 Hz under a flood of output. No dropped frames at 60 Hz, and pulling and drawing take about 1 ms of the 8.3 ms a 120 Hz frame has. Open: a display that runs at 120 Hz.
 - [x] **M0.4** `goattyd proxy` over a `russh` channel from a phone, with `goatty-client` on top.
 - [ ] **M0.5** IME test: Gboard, Samsung Keyboard and Japanese input against a shell and vim. Gboard passes on a phone. The others only pass with simulated edits.
 - [x] **M0.6** Sign an SSH login with a key inside Keystore, using `russh`'s `Signer`.
@@ -819,6 +824,8 @@ Throwaway code. No product work before this passes.
 - [x] **M3.7** Paste checks, clipboard rules, terminal menu.
 - [x] **M3.8** Local echo prediction.
 - [ ] **M3.9** Accessibility. Built: lines and new output for screen readers, labels everywhere. Open: a try with TalkBack.
+
+Open budget: key to screen on a local echo. The 59 ms at the 95th percentile measured so far include the network, so they neither meet nor miss the 30 ms.
 
 **Done when:** every budget on typing, scrolling and drawing is met, the IME recordings pass, and the manual program list has no open blockers.
 

@@ -103,7 +103,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [ ] **New · M7** Key bar layouts per host
 - [ ] **New · M7** Extra keys by running program
 - [ ] **New · M7** Snippets and custom commands as keys
-- [ ] **New · M3** Haptic feedback. Built, still to be felt on a phone
+- [x] **New · M3** Haptic feedback
 - [x] **Same · M3** Hardware keyboard with goatty's shortcuts
 - [x] **Same · M3** Kitty keyboard protocol
 - [x] **Same · M3** Mouse reports for programs, hover, wheel, right click
@@ -561,7 +561,7 @@ New. Names of later milestones are proposals. Built ones have the name they have
 - [ ] **New · M4** `start.pinned` A place to open instead of asking
 - [x] **New · M3** `keys` (rows, further rows, rows for programs) and `key_height` Key bar
 - [ ] **New · M7** `keybar.per_host` Layouts by host. Rows for programs are there already
-- [ ] **New · M3** `haptics`, `key_repeat_ms` Feel. Repeat works, haptics are still to be felt on a phone
+- [x] **New · M3** `haptics`, `key_repeat_ms` Feel
 - [x] **New · M3** `input_mode` `direct` (default), `composing`, `composer`
 - [x] **New · M3** `composer_enter` Send with or without Enter
 - [x] **New · M3** `composer_for_agents` Off by default
