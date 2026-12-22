@@ -99,6 +99,12 @@ impl SettingsWindow {
                         ),
                 ),
             )
+            .child(row(ui, "Focus follows mouse").desc("Moving the pointer over a split or floating pane focuses it").control(toggle(
+                "panes-focus-follows-mouse",
+                s.panes.focus_follows_mouse,
+                ui,
+                client(|s| s.panes.focus_follows_mouse = !s.panes.focus_follows_mouse),
+            )))
             .child(
                 row(ui, "Closing a running program")
                     .desc("A pane or tab that still runs something besides its shell: a build, an editor, ssh")
