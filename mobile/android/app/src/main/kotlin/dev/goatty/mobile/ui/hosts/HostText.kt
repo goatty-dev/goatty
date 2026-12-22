@@ -4,6 +4,7 @@ import android.text.format.Formatter
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import dev.goatty.mobile.R
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.InstallStep
@@ -27,26 +28,31 @@ fun List<HostView>.nameOf(host: Host): String = when {
 val Host.route get() = "$user@$address" + if (port.toInt() == 22) "" else ":$port"
 
 /** A connection's state in a few words. */
-fun HostView.words(): String = when (val p = phase) {
+fun HostView.words(): String = when (phase) {
     Phase.Idle -> "Not connected"
-    Phase.Connecting -> "Connecting…"
-    Phase.Connected -> when (sessions.size) {
-        0 -> "Connected"
-        1 -> "1 session"
-        else -> "${sessions.size} sessions"
-    }
-    is Phase.Reconnecting -> "Reconnecting…"
+    Phase.Connecting -> "Connecting"
+    Phase.Connected -> "Connected"
+    is Phase.Reconnecting -> "Reconnecting"
     is Phase.NeedsUser -> "Needs you to sign in"
     is Phase.Failed -> "Couldn't connect"
-    is Phase.NeedsDaemon -> "goattyd needed"
+    is Phase.NeedsDaemon -> "Needs goattyd"
     is Phase.Installing -> "Installing goattyd"
 }
 
+/** Something is going on that ends by itself. */
+val HostView.busy get() = phase == Phase.Connecting || phase is Phase.Reconnecting || phase is Phase.Installing
+
+fun HostView.icon() = when (os) {
+    "macos" -> R.drawable.ic_command
+    "linux" -> R.drawable.ic_linux
+    else -> R.drawable.ic_monitor
+}
+
 fun InstallStep.words() = when (this) {
-    InstallStep.HOST_DOWNLOAD -> "The computer downloads goattyd…"
-    InstallStep.PHONE_DOWNLOAD -> "Downloading goattyd…"
-    InstallStep.UPLOAD -> "Copying goattyd to the computer…"
-    InstallStep.START -> "Starting goattyd…"
+    InstallStep.HOST_DOWNLOAD -> "The host downloads goattyd"
+    InstallStep.PHONE_DOWNLOAD -> "Downloading goattyd"
+    InstallStep.UPLOAD -> "Copying goattyd to the host"
+    InstallStep.START -> "Starting goattyd"
 }
 
 @Composable
@@ -73,9 +79,6 @@ fun shortPath(path: String): String =
     path.replaceFirst(Regex("^(/home/[^/]+|/Users/[^/]+|/root)(?=/|$)"), "~")
 
 fun SessionView.name(): String = title.ifBlank { process ?: "Shell" }
-
-fun SessionView.detail(): String =
-    listOfNotNull(if (attached > 0u && pane == null) "Open elsewhere" else null, process?.takeIf { it != name() }, cwd?.let(::shortPath)).joinToString(" · ")
 
 @Composable
 fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())

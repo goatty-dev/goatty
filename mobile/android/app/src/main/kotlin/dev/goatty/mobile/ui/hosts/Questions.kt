@@ -41,10 +41,7 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
             if (kind.knownBefore) "$host has another key" else "Is this $host?", "Yes, connect",
             { answer(true, emptyList(), false) }, { answer(false, emptyList(), false) }, outside = false,
         ) {
-            Body(
-                if (kind.knownBefore) "You connected to ${q.asker} before, but it now shows a key of another type. Compare it with the one on the computer."
-                else "You connect to ${q.asker} for the first time. Compare its key with the one on the computer.",
-            )
+            Body(if (kind.knownBefore) "It now shows a key of another type. Compare it with the one on the host." else "You connect for the first time. Compare its key with the one on the host.")
             Code("${kind.algorithm}\n${kind.fingerprint}")
             Body("To see it there, run:", goatty.muted.c)
             val file = kind.algorithm.removePrefix("ssh-").substringBefore("-").let { if (it == "sha2" || it.startsWith("ecdsa")) "ecdsa" else it }
@@ -54,7 +51,7 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
             val fields = remember(q.id) { List(kind.fields.size) { TextFieldState() } }
             var keep by remember(q.id) { mutableStateOf(false) }
             Ask(
-                kind.title.ifBlank { "Log in to $host" }, "Log in",
+                kind.title.ifBlank { "Sign in to $host" }, "Sign in",
                 { answer(true, fields.map { it.text.toString() }, keep) }, { answer(false, emptyList(), false) }, outside = false,
             ) {
                 Body(q.asker, goatty.muted.c)

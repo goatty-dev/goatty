@@ -9,8 +9,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -28,8 +30,19 @@ val Inter = FontFamily(
     Font(R.font.inter_bold, FontWeight.Bold),
 )
 
-/** The terminal's font for commands, keys and addresses in the UI. */
-val Mono = FontFamily.Monospace
+private var bundled: FontFamily? = null
+
+/** goatty's terminal font, for the name, commands and addresses in the UI. */
+val Mono: FontFamily
+    @Composable get() {
+        val assets = LocalContext.current.applicationContext.assets
+        return remember {
+            bundled ?: FontFamily(
+                Font("fonts/JetBrainsMonoNerdFont-Regular.ttf", assets),
+                Font("fonts/JetBrainsMonoNerdFont-Bold.ttf", assets, FontWeight.Bold),
+            ).also { bundled = it }
+        }
+    }
 
 /** goatty's colors, made from the terminal's theme by the core. */
 val LocalColors = staticCompositionLocalOf<UiColors> { error("no theme") }
@@ -68,6 +81,7 @@ private fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) 
     TextStyle(fontFamily = Inter, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight)
 
 private val type = Typography(
+    headlineLarge = style(28, 34, FontWeight.Bold),
     headlineMedium = style(24, 30, FontWeight.SemiBold),
     headlineSmall = style(20, 26, FontWeight.SemiBold),
     titleLarge = style(18, 24, FontWeight.SemiBold),
@@ -85,7 +99,7 @@ private val shapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(18.dp),
     extraLarge = RoundedCornerShape(22.dp),
 )
 

@@ -1,21 +1,26 @@
 package dev.goatty.mobile
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import dev.goatty.mobile.core.App
 import dev.goatty.mobile.core.AppConfig
 import dev.goatty.mobile.core.DaemonProblem
 import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostView
-import dev.goatty.mobile.core.InputMode
 import dev.goatty.mobile.core.InstallStep
 import dev.goatty.mobile.core.KeyHome
 import dev.goatty.mobile.core.LinkTarget
@@ -34,14 +39,21 @@ import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.core.SshKey
 import dev.goatty.mobile.ui.GoattyTheme
+import dev.goatty.mobile.ui.Places
+import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.c
-import dev.goatty.mobile.ui.hosts.ComputerActions
-import dev.goatty.mobile.ui.hosts.ComputerPage
-import dev.goatty.mobile.ui.hosts.ComputersPage
+import dev.goatty.mobile.ui.hosts.FormActions
+import dev.goatty.mobile.ui.hosts.HostActions
+import dev.goatty.mobile.ui.hosts.HostForm
+import dev.goatty.mobile.ui.hosts.HostPage
+import dev.goatty.mobile.ui.hosts.HomePage
+import dev.goatty.mobile.ui.hosts.HostsPage
 import dev.goatty.mobile.ui.hosts.QuestionDialog
 import dev.goatty.mobile.ui.keys.KeyPage
 import dev.goatty.mobile.ui.keys.KeysPage
+import dev.goatty.mobile.ui.settings.SettingsHub
+import dev.goatty.mobile.ui.settings.SettingsList
 import dev.goatty.mobile.ui.settings.SettingsPage
 import dev.goatty.mobile.ui.settings.ThemesPage
 import dev.goatty.mobile.ui.terminal.ComposerBox
@@ -49,9 +61,11 @@ import dev.goatty.mobile.ui.terminal.KeyBar
 import dev.goatty.mobile.ui.terminal.LinkBar
 import dev.goatty.mobile.ui.terminal.LinkContent
 import dev.goatty.mobile.ui.terminal.PasteDialog
+import dev.goatty.mobile.ui.terminal.Sessions
 import dev.goatty.mobile.ui.terminal.Sheet
 import dev.goatty.mobile.ui.terminal.Strip
 import dev.goatty.mobile.ui.terminal.TerminalMenu
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -103,32 +117,45 @@ class ScreensTest {
         state?.let { ProgramReport("claude", it, null, null, null) }, true, true, false,
     )
 
-    @Test fun welcome() = shoot("welcome") { ComputersPage(emptyList(), emptyList()) }
+    @Test fun welcome() = shoot("welcome") { HomePage(emptyList(), emptyList()) }
 
-    @Test fun computers() = shoot("computers") {
-        ComputersPage(
+    @Test fun home() = shoot("home") {
+        HomePage(
             listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Idle)),
             listOf(pane(1, "claude: fix the tests", state = ProgramState.BLOCKED), pane(2, "zsh")),
         )
     }
 
-    @Test fun computersLight() = shoot("computers-light", light = true) {
-        ComputersPage(listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Failed("No route to host", FailureKind.NETWORK))), emptyList())
+    @Test fun homeLight() = shoot("home-light", light = true) {
+        HomePage(listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Failed("No route to host", FailureKind.NETWORK))), emptyList())
     }
 
-    @Test fun computer() = shoot("computer") { ComputerPage(view(devbox, Phase.Connected, sessions, update = true), false, ComputerActions()) }
+    @Test fun host() = shoot("host") { HostPage(view(devbox, Phase.Connected, sessions, update = true), false, HostActions()) }
 
-    @Test fun computerKeyOffer() = shoot("computer-key") { ComputerPage(view(nas, Phase.Connected), false, ComputerActions()) }
+    @Test fun hostSessionMenu() {
+        val ended = mutableListOf<ULong>()
+        shoot("host-session") { HostPage(view(devbox, Phase.Connected, sessions), false, HostActions(end = { ended += it.id })) }
+        compose.onNodeWithContentDescription("Options for htop").performClick()
+        compose.waitForIdle()
+        captureScreenRoboImage("build/screens/host-session.png")
+        compose.onNodeWithText("End session").performClick()
+        // It still asks.
+        assertEquals(emptyList<ULong>(), ended)
+        compose.onNodeWithText("End").performClick()
+        assertEquals(listOf(1uL), ended)
+    }
 
-    @Test fun computerKeyRefused() = shoot("computer-key-refused") { ComputerPage(view(devbox, Phase.Connected, login = LoginWay.PASSWORD), false, ComputerActions()) }
+    @Test fun hostKeyOffer() = shoot("host-key-offer") { HostPage(view(nas, Phase.Connected), false, HostActions()) }
 
-    @Test fun hostKeyChanged() = shoot("host-key-changed") { ComputerPage(view(devbox, Phase.Failed("", FailureKind.HOST_KEY_CHANGED)), false, ComputerActions()) }
+    @Test fun hostKeyRefused() = shoot("host-key-refused") { HostPage(view(devbox, Phase.Connected, login = LoginWay.PASSWORD), false, HostActions()) }
 
-    @Test fun install() = shoot("install") { ComputerPage(view(devbox, Phase.NeedsDaemon(DaemonProblem.NotInstalled, "Linux x86_64", 9_400_000uL)), false, ComputerActions()) }
+    @Test fun hostKeyChanged() = shoot("host-key-changed") { HostPage(view(devbox, Phase.Failed("", FailureKind.HOST_KEY_CHANGED)), false, HostActions()) }
 
-    @Test fun tooOld() = shoot("too-old") { ComputerPage(view(devbox, Phase.NeedsDaemon(DaemonProblem.TooOld("0.3.1"), "Linux x86_64", 9_400_000uL)), false, ComputerActions()) }
+    @Test fun install() = shoot("install") { HostPage(view(devbox, Phase.NeedsDaemon(DaemonProblem.NotInstalled, "Linux x86_64", 9_400_000uL)), false, HostActions()) }
 
-    @Test fun installing() = shoot("installing") { ComputerPage(view(devbox, Phase.Installing(InstallStep.UPLOAD, 4_000_000uL, 9_400_000uL)), false, ComputerActions()) }
+    @Test fun tooOld() = shoot("too-old") { HostPage(view(devbox, Phase.NeedsDaemon(DaemonProblem.TooOld("0.3.1"), "Linux x86_64", 9_400_000uL)), false, HostActions()) }
+
+    @Test fun installing() = shoot("installing") { HostPage(view(devbox, Phase.Installing(InstallStep.UPLOAD, 4_000_000uL, 9_400_000uL)), false, HostActions()) }
 
     @Test fun hostKey() = shoot("host-key") {
         QuestionDialog(Question(1uL, "a", "me@devbox.example.org:22", QuestionKind.HostKey("ssh-ed25519", "SHA256:uNiVztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs", false)), "devbox") { _, _, _ -> }
@@ -148,7 +175,46 @@ class ScreensTest {
 
     @Test fun key() = shoot("key") { KeyPage(key, listOf("devbox")) }
 
-    @Test fun settings() = shoot("settings") { SettingsPage(app.settings(), "goatty") }
+    private fun hosts(page: @Composable () -> Unit): @Composable () -> Unit = {
+        Column {
+            Box(Modifier.weight(1f)) { page() }
+            Places(Screen.Hosts)
+        }
+    }
+
+    @Test fun hosts() = shoot("hosts", content = hosts { HostsPage(listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Failed("No route to host", FailureKind.NETWORK)))) })
+
+    @Test fun hostsEmpty() = shoot("hosts-empty", content = hosts { HostsPage(emptyList()) })
+
+    @Composable
+    private fun Form(byKey: Boolean, keys: List<SshKey>, old: String? = null, advanced: Boolean = false) = HostForm(
+        old, "devbox.example.org", null, "me", "22", "", byKey, keys, keys.firstOrNull()?.id, false, TextFieldState(), old != null, advanced, null, "", FormActions(),
+    )
+
+    @Test fun formPassword() = shoot("form-password") { Form(false, listOf(key)) }
+
+    @Test fun formKey() = shoot("form-key") { Form(true, listOf(key, key.copy(id = "l", name = "Old laptop", home = KeyHome.VAULT)), old = "devbox", advanced = true) }
+
+    @Test fun formNoKey() = shoot("form-no-key") { Form(true, emptyList()) }
+
+    @Test fun settings() = shoot("settings") { SettingsHub(app.settings()) }
+
+    @Test fun settingsLight() = shoot("settings-light", light = true) { SettingsHub(app.settings()) }
+
+    private fun shoot(page: SettingsPage, light: Boolean = false) =
+        shoot("settings-${page.name.lowercase()}" + if (light) "-light" else "", light) { SettingsList(page, app.settings(), app.themes()) }
+
+    @Test fun settingsAppearance() = shoot(SettingsPage.APPEARANCE)
+
+    @Test fun settingsAppearanceLight() = shoot(SettingsPage.APPEARANCE, light = true)
+
+    @Test fun settingsKeyboard() = shoot(SettingsPage.KEYBOARD)
+
+    @Test fun settingsKeyBar() = shoot(SettingsPage.KEY_BAR)
+
+    @Test fun settingsTouch() = shoot(SettingsPage.TOUCH)
+
+    @Test fun settingsMouse() = shoot(SettingsPage.MOUSE)
 
     @Test fun themes() = shoot("themes") { ThemesPage(app.settings(), app.themes()) }
 
@@ -169,7 +235,13 @@ class ScreensTest {
         }
     }
 
-    @Test fun menu() = shoot("menu") { Column { TerminalMenu(pane(1, "zsh"), false, 12f, InputMode.DIRECT, true) } }
+    @Test fun menu() = shoot("menu") { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh"), "devbox", false, 12f, true) } }
+
+    @Test fun menuWatching() = shoot("menu-watching", light = true) { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh", watching = true).copy(lineEditing = false), "devbox", true, 12.5f, true) } }
+
+    @Test fun switching() = shoot("sessions") {
+        Column(Modifier.padding(top = 24.dp)) { Sessions(pane(3, "claude: fix the tests"), listOf(view(devbox, Phase.Connected, sessions)), listOf(pane(3, "claude: fix the tests"))) }
+    }
 
     @Test fun paste() = shoot("paste") {
         PasteDialog(Sheet.Paste("curl -fsSL https://example.org/install.sh | \\\n  sh\u200b\n", listOf(PasteWarning.RunsCommands(1u), PasteWarning.DownloadToShell, PasteWarning.HiddenCharacters(1u))))

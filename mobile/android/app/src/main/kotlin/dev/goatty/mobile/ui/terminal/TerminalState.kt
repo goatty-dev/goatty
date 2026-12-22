@@ -158,6 +158,7 @@ class TerminalState(val app: AppState, private val context: Context) : TerminalH
             "find_selection" -> output(false, pane.selectionText()?.lineSequence()?.first()?.trim().orEmpty())
             "share_selection" -> pane.selectionText()?.let { context.share(it) }
             "view_last_output" -> output(true, null)
+            "copy_last_output" -> copyLastOutput()
             "previous_prompt" -> jump(true)
             "next_prompt" -> jump(false)
             "scroll_to_bottom" -> view?.scrollToBottom()
@@ -194,7 +195,7 @@ class TerminalState(val app: AppState, private val context: Context) : TerminalH
             "previous_tab" -> onSwipe(-1) || first(app.core.panes.value.lastIndex)
             "close_pane", "close_tab" -> sheet = Sheet.End
             "open_settings" -> app.go(Screen.Settings)
-            "connect_to_host" -> app.go(Screen.Computers)
+            "connect_to_host" -> app.goTo(Screen.Hosts)
             else -> return false
         }
         return true
@@ -238,7 +239,7 @@ class TerminalState(val app: AppState, private val context: Context) : TerminalH
                 when (pane?.jumpPrompt(previous)) {
                     Jumped.FETCHING -> delay(200)
                     Jumped.NO_PROMPTS -> {
-                        app.say("There are no commands to jump to. The shell has to mark its prompts, as goatty's does.")
+                        app.say("No commands to jump to. This needs goatty's shell.")
                         return@launch
                     }
                     Jumped.END -> {
@@ -285,6 +286,27 @@ class TerminalState(val app: AppState, private val context: Context) : TerminalH
         context.copy(text)
         if (clear) pane?.clearSelection()
         copied()
+    }
+
+    /** What the last command wrote, without the command. */
+    private fun copyLastOutput() {
+        val number = id
+        app.run(
+            {
+                val out = app.core.app.pane(number)?.output()
+                val last = out?.lastCommand()?.let { out.commands().getOrNull(it.toInt()) }
+                last?.let { out.text(it.outputStart, it.outputEnd) }?.trimEnd()
+            },
+            done = { text ->
+                if (text.isNullOrEmpty()) {
+                    app.say("There's no output to copy.")
+                } else {
+                    context.copy(text)
+                    val lines = text.count { it == '\n' } + 1
+                    app.say(if (lines == 1) "Copied 1 line" else "Copied $lines lines")
+                }
+            },
+        )
     }
 
     /** Newer phones show what was copied themselves. */

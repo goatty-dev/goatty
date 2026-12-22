@@ -1,7 +1,6 @@
 package dev.goatty.mobile.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -18,26 +18,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -46,7 +52,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,17 +71,10 @@ import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.window.DialogProperties
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.Tone
@@ -84,61 +90,105 @@ fun IconAction(@DrawableRes icon: Int, label: String, tint: Color = goatty.muted
     IconButton(onClick, enabled = enabled) { Glyph(icon, label, 22.dp, if (enabled) tint else goatty.faint.c) }
 }
 
-/** A screen with a title, scrolling as a whole. */
+// ---- pages ----
+
+/** The space between a page's edge and what's on it. */
+private val EDGE = 16.dp
+
+/**
+ * A screen with a title, scrolling as a whole. [big]: one of the places in the
+ * navigation bar, with a large title or [brand] instead of a way back.
+ */
 @Composable
 fun Page(
     title: String,
     onBack: (() -> Unit)? = null,
+    big: Boolean = false,
+    brand: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     bottom: (@Composable () -> Unit)? = null,
+    /** Stays in place above what scrolls. */
+    top: (@Composable () -> Unit)? = null,
     scroll: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(goatty.bg.c).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) IconAction(R.drawable.ic_arrow_left, "Back", goatty.text.c, onClick = onBack) else Spacer(Modifier.size(12.dp))
-            Text(
-                title, Modifier.weight(1f).padding(horizontal = 4.dp).semantics { heading() },
-                goatty.text.c, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = if (big) 68.dp else 56.dp).padding(start = if (onBack != null) 4.dp else EDGE + 4.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) IconAction(R.drawable.ic_arrow_left, "Back", goatty.text.c, onClick = onBack)
+            if (brand != null) {
+                brand()
+                Spacer(Modifier.weight(1f))
+            } else {
+                Text(
+                    title, Modifier.weight(1f).padding(horizontal = if (onBack != null) 4.dp else 0.dp).semantics { heading() },
+                    goatty.text.c, style = if (big) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             actions()
+        }
+        if (top != null) {
+            Box(Modifier.fillMaxWidth().padding(EDGE, 4.dp, EDGE, 8.dp), Alignment.Center) { Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) { top() } }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             val base = Modifier.widthIn(max = 640.dp).fillMaxWidth()
             Column(
-                (if (scroll) base.verticalScroll(rememberScrollState()) else base).padding(horizontal = 16.dp)
+                (if (scroll) base.verticalScroll(rememberScrollState()) else base).padding(horizontal = EDGE)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(if (bottom == null) WindowInsetsSides.Bottom else WindowInsetsSides.Horizontal)),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Spacer(Modifier.height(0.dp))
                 content()
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(20.dp))
             }
         }
         if (bottom != null) {
             Box(
-                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(16.dp, 8.dp),
+                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(EDGE, 10.dp),
                 contentAlignment = Alignment.Center,
             ) { Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) { bottom() } }
         }
     }
 }
 
+/** What the group below it is about. */
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() }, goatty.muted.c, style = MaterialTheme.typography.labelLarge)
+    Text(text, modifier.padding(start = 4.dp, top = 14.dp).semantics { heading() }, goatty.muted.c, style = MaterialTheme.typography.titleSmall)
 }
 
-/** A group of rows with lines between them. */
+// ---- groups of rows ----
+
+/** Rows draw their own background while they're in a [Group]. */
+private val LocalInGroup = staticCompositionLocalOf { false }
+
+/**
+ * Rows that belong together. A small gap separates them, the same between all
+ * of them, so nobody has to think of lines.
+ */
 @Composable
-fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.medium, goatty.card.c, goatty.text.c, border = BorderStroke(1.dp, goatty.divider.c)) {
-        Column(content = content)
+fun Group(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large), Arrangement.spacedBy(2.dp)) {
+        CompositionLocalProvider(LocalInGroup provides true) { content() }
     }
 }
 
+/** The background of a row in a [Group]. Before `clickable`, so that touches show on it. */
 @Composable
-fun Line() = HorizontalDivider(color = goatty.divider.c)
+fun Modifier.tile(): Modifier = if (LocalInGroup.current) clip(RoundedCornerShape(4.dp)).background(goatty.card.c) else this
+
+/** An icon on a small plate, which gives a list of places a firm left edge. */
+@Composable
+fun IconTile(@DrawableRes icon: Int, tint: Color = goatty.text.c, size: Dp = 38.dp, back: Color = goatty.control.c, badge: Color? = null) {
+    Box(Modifier.size(size)) {
+        Box(Modifier.fillMaxSize().background(back, RoundedCornerShape(size * 0.3f)), Alignment.Center) { Glyph(icon, null, size * 0.5f, tint) }
+        // Cut out of the plate, so it reads on any color.
+        if (badge != null) {
+            Box(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp).size(13.dp).background(goatty.card.c, CircleShape).padding(2.dp)) { Dot(badge) }
+        }
+    }
+}
 
 /** A row that says something and maybe leads somewhere. */
 @Composable
@@ -150,7 +200,11 @@ fun Item(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     titleColor: Color = goatty.text.c,
-    detailLines: Int = 3,
+    detailLines: Int = 2,
+    /** In place of [icon]. */
+    leading: (@Composable () -> Unit)? = null,
+    /** In place of [detail]. */
+    below: (@Composable () -> Unit)? = null,
     trailing: @Composable (RowScope.() -> Unit)? = null,
 ) {
     val tap = when {
@@ -159,74 +213,166 @@ fun Item(
         else -> Modifier
     }
     Row(
-        Modifier.fillMaxWidth().then(tap).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+        Modifier.fillMaxWidth().tile().then(tap).heightIn(min = 60.dp).padding(start = 16.dp, end = if (trailing != null) 10.dp else 16.dp, top = 10.dp, bottom = 10.dp),
+        Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {
-        if (icon != null) Glyph(icon, tint = iconTint)
-        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+        if (leading != null) leading() else if (icon != null) Glyph(icon, tint = iconTint)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
             Text(title, color = titleColor, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (!detail.isNullOrEmpty()) {
+            if (below != null) {
+                below()
+            } else if (!detail.isNullOrEmpty()) {
                 Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = detailLines, overflow = TextOverflow.Ellipsis)
             }
         }
-        trailing?.invoke(this)
+        if (trailing != null) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
     }
 }
 
+/** Says that a row opens a page of its own. */
 @Composable
-fun SwitchItem(title: String, detail: String? = null, on: Boolean, onChange: (Boolean) -> Unit) {
+fun Leads() = Glyph(R.drawable.ic_chevron_right, null, 18.dp, goatty.faint.c, Modifier.padding(end = 6.dp))
+
+@Composable
+fun SwitchItem(title: String, detail: String? = null, on: Boolean, @DrawableRes icon: Int? = null, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+        Modifier.fillMaxWidth().tile().toggleable(on, role = Role.Switch, onValueChange = onChange).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+        if (icon != null) Glyph(icon)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+            Text(title, color = goatty.text.c, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
         }
         Switch(on, null)
     }
 }
 
-/** One of several choices, in a dialog or a sheet. */
+/** One of several choices. */
 @Composable
 fun ChoiceItem(title: String, detail: String? = null, selected: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = onClick).heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 6.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        Modifier.fillMaxWidth().tile().selectable(selected, role = Role.RadioButton, onClick = onClick).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {
         RadioButton(selected, null)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+            Text(title, color = goatty.text.c, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
 
+/** A few short choices next to each other. */
 @Composable
-fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, modifier.heightIn(min = 48.dp), enabled, MaterialTheme.shapes.medium) { Text(text) }
-}
-
-@Composable
-fun QuietButton(text: String, modifier: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick, modifier.heightIn(min = 48.dp), enabled, MaterialTheme.shapes.medium,
-        ButtonDefaults.outlinedButtonColors(contentColor = if (danger) goatty.dangerTone.text.c else goatty.text.c),
-        border = BorderStroke(1.dp, goatty.border.c),
-    ) { Text(text) }
-}
-
-/** A message with a tone of its own, and what can be done about it. */
-@Composable
-fun Notice(tone: Tone, title: String, text: String? = null, @DrawableRes icon: Int? = null, actions: @Composable (RowScope.() -> Unit)? = null) {
-    Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium, tone.back, goatty.text.c) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (icon != null) Glyph(icon, tint = tone.front)
-                Text(title, color = tone.front, style = MaterialTheme.typography.titleSmall)
+fun <T> Segments(choices: List<Pair<T, String>>, chosen: T, modifier: Modifier = Modifier, icons: List<Int>? = null, onPick: (T) -> Unit) {
+    Row(modifier.fillMaxWidth().background(goatty.control.c, MaterialTheme.shapes.medium).padding(4.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) {
+        choices.forEachIndexed { i, (value, label) ->
+            val on = value == chosen
+            Row(
+                Modifier.weight(1f).heightIn(min = 40.dp).clip(MaterialTheme.shapes.small).background(if (on) goatty.accentSoft.c else Color.Transparent)
+                    .selectable(on, role = Role.RadioButton) { onPick(value) }.padding(horizontal = 6.dp),
+                Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+            ) {
+                val color = if (on) goatty.accentText.c else goatty.muted.c
+                icons?.getOrNull(i)?.let { Glyph(it, null, 17.dp, color) }
+                Text(label, color = color, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
             }
-            if (!text.isNullOrEmpty()) Text(text, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+/** A number between two buttons. */
+@Composable
+fun Stepper(shown: String, less: String, more: String, onLess: () -> Unit, onMore: () -> Unit) {
+    Row(Modifier.background(goatty.control.c, MaterialTheme.shapes.medium), verticalAlignment = Alignment.CenterVertically) {
+        IconAction(R.drawable.ic_minus, less, goatty.text.c, onClick = onLess)
+        Text(shown, Modifier.widthIn(min = 36.dp), goatty.text.c, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+        IconAction(R.drawable.ic_plus, more, goatty.text.c, onClick = onMore)
+    }
+}
+
+// ---- short facts ----
+
+/** A word or two about a state, in its color. */
+@Composable
+fun Pill(text: String, tone: Tone = goatty.neutralTone, @DrawableRes icon: Int? = null, dot: Color? = null) {
+    Row(
+        Modifier.background(tone.back, CircleShape).heightIn(min = 26.dp).padding(horizontal = 10.dp, vertical = 3.dp),
+        Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+    ) {
+        if (dot != null) Dot(dot, 7.dp)
+        if (icon != null) Glyph(icon, null, 13.dp, tone.front)
+        Text(text, color = tone.front, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+/** Where something is: an icon for what kind of place, and its name. */
+@Composable
+fun RowScope.Fact(@DrawableRes icon: Int, text: String, grow: Boolean = false) {
+    Row(Modifier.weight(1f, fill = grow), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+        Glyph(icon, null, 13.dp, goatty.faint.c)
+        Text(text, color = goatty.muted.c, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+fun Facts(content: @Composable RowScope.() -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+
+// ---- buttons ----
+
+@Composable
+private fun Label(text: String, @DrawableRes icon: Int?, busy: Boolean, tint: Color) {
+    if (busy) Spinner(18.dp, tint) else if (icon != null) Glyph(icon, null, 18.dp, tint)
+    if (busy || icon != null) Spacer(Modifier.width(10.dp))
+    Text(text, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
+}
+
+@Composable
+fun PrimaryButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Modifier, enabled: Boolean = true, busy: Boolean = false, onClick: () -> Unit) {
+    Button(onClick, modifier.heightIn(min = 50.dp), enabled && !busy, MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 18.dp)) {
+        Label(text, icon, busy, LocalContentColor.current)
+    }
+}
+
+@Composable
+fun QuietButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick, modifier.heightIn(min = 50.dp), enabled, MaterialTheme.shapes.medium,
+        ButtonDefaults.buttonColors(containerColor = goatty.control.c, contentColor = if (danger) goatty.dangerTone.text.c else goatty.text.c),
+        contentPadding = PaddingValues(horizontal = 18.dp),
+    ) { Label(text, icon, false, LocalContentColor.current) }
+}
+
+/** Something to know, and what can be done about it. Only trouble gets a color of its own. */
+@Composable
+fun Notice(tone: Tone, title: String, text: String? = null, @DrawableRes icon: Int, actions: @Composable (RowScope.() -> Unit)? = null) {
+    val calm = tone == goatty.accentTone
+    Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.large, if (calm) goatty.card.c else tone.back, goatty.text.c) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (calm) IconTile(icon, tone.front, back = tone.back) else Glyph(icon, null, 22.dp, tone.front)
+                Column(Modifier.weight(1f).align(Alignment.CenterVertically), Arrangement.spacedBy(3.dp)) {
+                    Text(title, color = if (calm) goatty.text.c else tone.front, style = MaterialTheme.typography.titleMedium)
+                    if (!text.isNullOrEmpty()) Text(text, color = if (calm) goatty.muted.c else goatty.text.c, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             if (actions != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
+        }
+    }
+}
+
+/** Nothing here yet. */
+@Composable
+fun Empty(@DrawableRes icon: Int, title: String, text: String? = null, action: (@Composable () -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+        IconTile(icon, goatty.muted.c, 60.dp)
+        Spacer(Modifier.height(6.dp))
+        Text(title, color = goatty.text.c, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        if (text != null) Text(text, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        if (action != null) {
+            Spacer(Modifier.height(8.dp))
+            action()
         }
     }
 }
@@ -235,7 +381,7 @@ fun Notice(tone: Tone, title: String, text: String? = null, @DrawableRes icon: I
 fun Dot(color: Color, size: Dp = 9.dp) = Box(Modifier.size(size).clip(CircleShape).background(color))
 
 @Composable
-fun Spinner(size: Dp = 18.dp) = CircularProgressIndicator(Modifier.size(size), goatty.accent.c, 2.dp)
+fun Spinner(size: Dp = 18.dp, color: Color = goatty.accent.c) = CircularProgressIndicator(Modifier.size(size), color, 2.dp)
 
 @Composable
 fun Field(
@@ -259,7 +405,7 @@ fun Field(
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,
-        keyboardOptions = keyboard,
+        keyboardOptions = keyboard, // ui-text: what Android's own password fields show
         singleLine = lines == 1,
         minLines = lines,
         maxLines = if (lines == 1) 1 else lines + 6,
@@ -296,7 +442,8 @@ fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, 
 @Composable
 fun Ask(
     title: String,
-    confirm: String,
+    /** None: the choices in it answer the question. */
+    confirm: String?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     danger: Boolean = false,
@@ -308,7 +455,7 @@ fun Ask(
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(
+            if (confirm != null) TextButton(
                 onConfirm, enabled = enabled,
                 colors = ButtonDefaults.textButtonColors(contentColor = if (danger) goatty.dangerTone.text.c else goatty.accentText.c),
             ) { Text(confirm) }
@@ -328,7 +475,8 @@ fun Body(text: String, color: Color = goatty.text.c) = Text(text, color = color,
 fun Code(text: String, modifier: Modifier = Modifier) {
     Surface(modifier.fillMaxWidth(), MaterialTheme.shapes.small, goatty.inset.c, goatty.text.c) {
         androidx.compose.foundation.text.selection.SelectionContainer {
-            Text(text, Modifier.padding(12.dp), fontFamily = Mono, style = MaterialTheme.typography.bodyMedium)
+            // Character by character: ligatures would hide what is really there.
+            Text(text, Modifier.padding(12.dp), fontFamily = Mono, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "liga 0, calt 0"))
         }
     }
 }

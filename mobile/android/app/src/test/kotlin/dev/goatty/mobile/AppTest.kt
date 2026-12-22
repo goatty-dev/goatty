@@ -1,11 +1,14 @@
 package dev.goatty.mobile
 
+import android.content.ClipboardManager
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -16,6 +19,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import dev.goatty.mobile.core.CellPos
 import dev.goatty.mobile.core.CellSize
 import dev.goatty.mobile.core.Core
 import dev.goatty.mobile.core.Host
@@ -75,6 +79,30 @@ class AppTest {
         // The bar with the tabs is there, and drawn over nothing and by nothing.
         compose.onNodeWithContentDescription("Terminal menu").assertIsDisplayed()
         captureScreenRoboImage("build/screens/app.png")
+        val row = pane.screenText().indexOfLast { it.trim() == "seen-by-everyone" }
+        pane.selectRange(CellPos(5u, row), CellPos(6u, row))
+        until("the selection") { compose.runOnUiThread { find(compose.activity.window.decorView)!!.invalidate() }; pane.selection() != null }
+        compose.waitForIdle()
+        captureScreenRoboImage("build/screens/app-selected.png")
+        pane.clearSelection()
+
+        // The menu is a part of the screen, and copies what a command wrote without another step.
+        compose.onNodeWithContentDescription("Terminal menu").performClick()
+        compose.waitUntil("the menu", 20_000) { compose.onAllNodesWithText("Find").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        captureScreenRoboImage("build/screens/app-menu.png")
+        // Nothing draws by itself here, and what is selected comes with a frame.
+        compose.waitUntil("no selection", 20_000) {
+            compose.runOnUiThread { find(compose.activity.window.decorView)!!.invalidate() }
+            compose.onAllNodesWithText("Copy output").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Copy output").performClick()
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        until("the copy") {
+            compose.waitForIdle()
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString() == "seen-by-everyone"
+        }
+        compose.waitUntil("the menu's end", 20_000) { compose.onAllNodesWithText("Copy output").fetchSemanticsNodes().isEmpty() }
 
         // A screen reader gets the lines.
         val view = find(compose.activity.window.decorView) ?: error("no terminal")
@@ -115,15 +143,15 @@ class AppTest {
         }
 
         // What was typed into a form that was left isn't there the next time.
-        compose.runOnUiThread { state.go(Screen.EditComputer(null)) }
+        compose.runOnUiThread { state.go(Screen.EditHost(null)) }
         compose.onNodeWithText("Address").performTextInput("left-behind")
         compose.runOnUiThread { state.back() }
         compose.waitForIdle()
-        compose.runOnUiThread { state.go(Screen.EditComputer(null)) }
+        compose.runOnUiThread { state.go(Screen.EditHost(null)) }
         compose.onNodeWithText("Address").assertIsDisplayed()
         compose.onNodeWithText("left-behind").assertDoesNotExist()
         // A password is dots for whoever reads the screen.
-        compose.onNodeWithText("Password").performScrollTo().performTextInput("hunter2")
+        compose.onNode(hasText("Password") and hasSetTextAction()).performScrollTo().performTextInput("hunter2")
         compose.waitForIdle()
         val texts = compose.runOnUiThread { screenTexts(compose.activity.window.decorView) }
         assertTrue(texts.toString(), "•••••••" in texts && texts.none { "hunter2" in it })
@@ -132,8 +160,8 @@ class AppTest {
 
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitForIdle()
-        assertEquals(Screen.Computers, state.top)
-        compose.onNodeWithText("Open here").assertIsDisplayed()
+        assertEquals(Screen.Home, state.top)
+        compose.onNodeWithText("Open").assertIsDisplayed()
         core.app.closePane(pane.id(), true)
         core.app.disconnect(id)
     }

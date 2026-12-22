@@ -81,7 +81,7 @@ class Stats(density: Float) {
 
     fun draw(canvas: Canvas, m: Metrics, width: Int) {
         val line = paint.fontSpacing
-        val all = summary().split("  ").plus("cell ${m.cellWidth}×${m.cellHeight}")
+        val all = summary().split("  ").plus("cell ${m.cellWidth}x${m.cellHeight}")
         canvas.drawRect(width - all.maxOf(paint::measureText) - 16, 0f, width.toFloat(), line * (all.size + 0.4f), back)
         all.forEachIndexed { i, s ->
             canvas.drawText(s, width - paint.measureText(s) - 8, line * (i + 1), paint)

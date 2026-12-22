@@ -79,7 +79,8 @@ pub const APP_ACTIONS: &[(&str, &str)] = &[
     ("toggle_keyboard", "Show or hide the keyboard"),
     ("composer", "Write in the composer"),
     ("find", "Find in the output"),
-    ("view_last_output", "View the last command's output"),
+    ("view_last_output", "Read the last output"),
+    ("copy_last_output", "Copy the last output"),
     ("previous_prompt", "Previous command"),
     ("next_prompt", "Next command"),
     ("scroll_to_bottom", "Scroll to the bottom"),
@@ -87,7 +88,7 @@ pub const APP_ACTIONS: &[(&str, &str)] = &[
     ("toggle_sudo", "Put sudo in front of the command"),
     ("edit_command_line", "Edit the command in $EDITOR"),
     ("context_menu", "Terminal menu"),
-    ("list_sessions", "Sessions on this computer"),
+    ("list_sessions", "Switch session"),
     ("increase_font_size", "Bigger text"),
     ("decrease_font_size", "Smaller text"),
 ];
@@ -118,7 +119,7 @@ impl Default for KeyLayout {
         Self {
             rows: vec![row(vec![
                 key("Esc", "escape", &[("`", "`"), ("Shift Esc", "shift-escape")]),
-                key("Tab", "tab", &[("⇧Tab", "shift-tab")]),
+                key("Tab", "tab", &[("Shift+Tab", "shift-tab")]),
                 modifier("Ctrl", Modifier::Ctrl),
                 modifier("Alt", Modifier::Alt),
                 BarKey { label: "Arrows".into(), action: KeyAction::Arrows, variants: vec![] },
@@ -195,9 +196,9 @@ impl KeyLayout {
         for k in keys {
             for action in std::iter::once(&k.action).chain(k.variants.iter().map(|v| &v.action)) {
                 match action {
-                    KeyAction::Key { key } if crate::chord::parse(key).is_none() => return Err(format!("“{key}” isn't a key")),
+                    KeyAction::Key { key } if crate::chord::parse(key).is_none() => return Err(format!("{key} isn't a key")),
                     KeyAction::App { action } if !APP_ACTIONS.iter().any(|(a, _)| a == action) => {
-                        return Err(format!("“{action}” isn't something the app can do"));
+                        return Err(format!("{action} isn't something the app can do"));
                     }
                     _ => {}
                 }

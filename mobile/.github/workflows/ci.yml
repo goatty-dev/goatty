@@ -34,6 +34,8 @@ jobs:
       - run: cargo test --locked --workspace
       - name: Licences
         run: ../scripts/licenses.py --check
+      - name: Texts in the app
+        run: ../scripts/ui-text.py
 
   # A real goattyd and sshd in a container, with outages and address changes.
   end-to-end:

@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -68,6 +70,7 @@ import dev.goatty.mobile.core.BarKey
 import dev.goatty.mobile.core.KeyAction
 import dev.goatty.mobile.core.KeyLayout
 import dev.goatty.mobile.core.KeyVariant
+import dev.goatty.mobile.core.Modifier as ModifierKey
 import dev.goatty.mobile.core.ModifierState
 import dev.goatty.mobile.core.ModifierStates
 import dev.goatty.mobile.core.ProgramRow
@@ -78,7 +81,8 @@ import dev.goatty.mobile.ui.goatty
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import dev.goatty.mobile.core.Modifier as ModifierKey
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** App actions with an icon, and the label that stands for it. */
 private val icons = mapOf(
@@ -88,6 +92,7 @@ private val icons = mapOf(
     "composer" to ("Compose" to R.drawable.ic_pencil),
     "find" to ("Find" to R.drawable.ic_search),
     "view_last_output" to ("Output" to R.drawable.ic_file_text),
+    "copy_last_output" to ("Copy output" to R.drawable.ic_copy),
     "previous_prompt" to ("Prev" to R.drawable.ic_chevron_up),
     "next_prompt" to ("Next" to R.drawable.ic_chevron_down),
     "scroll_to_bottom" to ("Bottom" to R.drawable.ic_arrow_down),
@@ -208,6 +213,7 @@ private fun Key(
     var hovered by remember { mutableIntStateOf(-1) }
     var left by remember { mutableFloatStateOf(0f) }
     val spot = remember { PopupSpot() }
+    val scope = rememberCoroutineScope()
     val repeat = settings.keyRepeatMs.toLong().coerceIn(15, 500)
     val m = (key.action as? KeyAction.Modifier)?.modifier
 
@@ -250,20 +256,30 @@ private fun Key(
             .pointerInput(key, repeat) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    pressed = true
-                    haptic(HapticFeedbackConstants.KEYBOARD_TAP)
-                    if (m != null) modify(m, true, false)
-                    try {
+                    var up: PointerInputChange? = null
+                    /** False: the finger moved on, to scroll the row or to open the others. */
+                    suspend fun AwaitPointerEventScope.stillHere(ms: Long): Boolean {
                         var over = false
-                        var up: Any? = null
-                        withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        withTimeoutOrNull(ms) {
                             up = waitForUpOrCancellation()
                             over = true
                         }
+                        return !over || up != null
+                    }
+                    // Nothing shows or buzzes until it's clear that this isn't scrolling.
+                    if (!stillHere(SETTLE)) return@awaitEachGesture
+                    pressed = true
+                    if (m != null) modify(m, true, false)
+                    try {
+                        val here = up != null || stillHere(viewConfiguration.longPressTimeoutMillis - SETTLE)
                         when {
-                            over && m != null -> modify(m, false, up == null)
-                            over -> if (up != null) send(key.action, false)
+                            !here -> if (m != null) modify(m, false, true)
+                            up != null -> {
+                                haptic(HapticFeedbackConstants.KEYBOARD_TAP)
+                                if (m != null) modify(m, false, false) else send(key.action, false)
+                            }
                             m != null -> {
+                                haptic(HapticFeedbackConstants.LONG_PRESS)
                                 // Held like on a real keyboard, for keys pressed meanwhile.
                                 hold { }
                                 modify(m, false, false)
@@ -285,16 +301,24 @@ private fun Key(
                                 }
                             }
                             key.action is KeyAction.Key -> {
+                                haptic(HapticFeedbackConstants.KEYBOARD_TAP)
                                 send(key.action, false)
                                 repeating({ repeat }) { send(key.action, true) }
                             }
                             else -> {
                                 hold { }
+                                haptic(HapticFeedbackConstants.KEYBOARD_TAP)
                                 send(key.action, false)
                             }
                         }
                     } finally {
-                        pressed = false
+                        // A quick tap is over before it was ever drawn.
+                        if (up != null) scope.launch {
+                            delay(FLASH)
+                            pressed = false
+                        } else {
+                            pressed = false
+                        }
                     }
                 }
             },
@@ -314,6 +338,10 @@ private fun Key(
         }
     }
 }
+
+/** A finger that goes on to scroll has left its place by then. */
+private const val SETTLE = 90L
+private const val FLASH = 70L
 
 /** Follows the finger until it's up; nobody else gets its movements. */
 private suspend fun AwaitPointerEventScope.hold(onMove: (Offset) -> Unit) {

@@ -38,7 +38,7 @@ pub enum KeyError {
     /// It's encrypted, and the passphrase is missing.
     #[error("This key is protected with a passphrase.")]
     NeedsPassphrase,
-    #[error("The key is already here, as “{name}”.")]
+    #[error("The key is already here, as {name}.")]
     Duplicate { name: String },
     #[error("cancelled")]
     Cancelled,

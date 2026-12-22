@@ -43,7 +43,7 @@ pub use platform::{PaneEvent, Platform, PlatformError, Progress, Topic};
 /// Why something didn't work, in words for the user.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
-    #[error("This computer isn't connected.")]
+    #[error("This host isn't connected.")]
     NotConnected,
     #[error("cancelled")]
     Cancelled,

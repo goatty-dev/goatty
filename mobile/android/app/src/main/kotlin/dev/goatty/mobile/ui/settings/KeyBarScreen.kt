@@ -45,6 +45,7 @@ import dev.goatty.mobile.core.KeyAction
 import dev.goatty.mobile.core.KeyLayout
 import dev.goatty.mobile.core.KeyRow
 import dev.goatty.mobile.core.KeyVariant
+import dev.goatty.mobile.core.Modifier as ModifierKey
 import dev.goatty.mobile.core.ModifierState
 import dev.goatty.mobile.core.ModifierStates
 import dev.goatty.mobile.core.ProgramRow
@@ -52,11 +53,12 @@ import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
-import dev.goatty.mobile.ui.Card
 import dev.goatty.mobile.ui.Field
 import dev.goatty.mobile.ui.Glyph
+import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
-import dev.goatty.mobile.ui.Line
+import dev.goatty.mobile.ui.Item
+import dev.goatty.mobile.ui.Leads
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.QuietButton
@@ -68,9 +70,9 @@ import dev.goatty.mobile.ui.hosts.PlainText
 import dev.goatty.mobile.ui.terminal.KeyBar
 import dev.goatty.mobile.ui.terminal.icon
 import dev.goatty.mobile.ui.terminal.share
+import dev.goatty.mobile.ui.tile
 import dev.goatty.mobile.ui.words
 import kotlin.math.roundToInt
-import dev.goatty.mobile.core.Modifier as ModifierKey
 
 /** A row of the bar, wherever it is. */
 data class RowAt(val part: Part, val index: Int)
@@ -97,7 +99,7 @@ fun KeyLayout.without(at: RowAt): KeyLayout = when (at.part) {
 
 fun KeyLayout.places(): List<Pair<RowAt, String>> =
     rows.indices.map { RowAt(Part.ALWAYS, it) to "Row ${it + 1}" } +
-        more.indices.map { RowAt(Part.MORE, it) to "More keys, row ${it + 1}" } +
+        more.indices.map { RowAt(Part.MORE, it) to "Under More, row ${it + 1}" } +
         programs.mapIndexed { i, p -> RowAt(Part.PROGRAM, i) to "In ${p.programs.joinToString()}" }
 
 private fun <T> List<T>.replaced(at: Int, with: T) = mapIndexed { i, x -> if (i == at) with else x }
@@ -148,16 +150,18 @@ fun KeyBarScreen(state: AppState) {
     }
 
     Page(
-        "Key bar", { state.back() },
+        "Keys and rows", { state.back() },
         actions = {
             Box {
                 IconAction(R.drawable.ic_ellipsis, "More") { menu = true }
                 DropdownMenu(menu, { menu = false }, containerColor = goatty.menu.c) {
-                    for ((label, what) in listOf("Share the layout" to "share", "Import a layout" to "import", "Back to goatty's layout" to "reset")) {
+                    for ((label, what, icon) in listOf(
+                        Triple("Share layout", "share", R.drawable.ic_upload), Triple("Import layout", "import", R.drawable.ic_download), Triple("Reset layout", "reset", R.drawable.ic_rotate_ccw),
+                    )) {
                         DropdownMenuItem({ Text(label) }, {
                             menu = false
                             if (what == "share") context.share(app.exportKeyLayout()) else ask = what
-                        })
+                        }, leadingIcon = { Glyph(icon, null, 18.dp) })
                     }
                 }
             }
@@ -168,17 +172,17 @@ fun KeyBarScreen(state: AppState) {
             }
         },
     ) {
-        Body("Tap a key to change it, pull its handle to move it. The bar below shows the result.", goatty.muted.c)
+        Body("Tap a key to change it. Drag its handle to move it.", goatty.muted.c)
         for ((at, title) in layout.places()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle(title, Modifier.weight(1f))
                 if (at.part == Part.PROGRAM) IconAction(R.drawable.ic_pencil, "Change the programs") { ask = at }
                 if (!(at.part == Part.ALWAYS && layout.rows.size == 1)) IconAction(R.drawable.ic_trash, "Remove this row") { save(layout.without(at)) }
             }
-            Card {
+            Group {
                 Reorder(layout.keysAt(at), onMove = { from, to -> save(layout.with(at, layout.keysAt(at).moved(from, to))) }) { i, k -> editing = Editing(at, i, k) }
                 Row(
-                    Modifier.fillMaxWidth().clickable { editing = Editing(at, null, BarKey("", KeyAction.Key(""), emptyList())) }.height(48.dp).padding(horizontal = 16.dp),
+                    Modifier.fillMaxWidth().tile().clickable { editing = Editing(at, null, BarKey("", KeyAction.Key(""), emptyList())) }.height(48.dp).padding(horizontal = 16.dp),
                     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
                 ) {
                     Glyph(R.drawable.ic_plus, null, 18.dp, goatty.accentText.c)
@@ -187,15 +191,15 @@ fun KeyBarScreen(state: AppState) {
             }
         }
         SectionTitle("Add a row")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuietButton("Always") { save(layout.copy(rows = layout.rows + KeyRow(emptyList()))) }
-            QuietButton("More keys") { save(layout.copy(more = layout.more + KeyRow(emptyList()))) }
-            QuietButton("For a program") { ask = "program" }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuietButton("Always shown", R.drawable.ic_plus, Modifier.fillMaxWidth()) { save(layout.copy(rows = layout.rows + KeyRow(emptyList()))) }
+            QuietButton("Under More", R.drawable.ic_ellipsis, Modifier.fillMaxWidth()) { save(layout.copy(more = layout.more + KeyRow(emptyList()))) }
+            QuietButton("For one program", R.drawable.ic_square_terminal, Modifier.fillMaxWidth()) { ask = "program" }
         }
     }
 
     when (val a = ask) {
-        "reset" -> Ask("Use goatty's layout again?", "Reset", {
+        "reset" -> Ask("Reset the layout?", "Reset", {
             ask = null
             save(app.defaultKeyLayout())
         }, { ask = null }, danger = true) { Body("Your changes to the key bar are lost.") }
@@ -208,7 +212,7 @@ fun KeyBarScreen(state: AppState) {
                     state.core.reread(Topic.SETTINGS)
                 }, { ask = null }, { error = it.words() })
             }, { ask = null }, enabled = text.isNotBlank()) {
-                Field(text, { text = it; error = null }, "Layout", hint = "Paste what “Share the layout” gave.", error = error, lines = 5, mono = true, keyboard = PlainText)
+                Field(text, { text = it; error = null }, "Layout", hint = "Paste a shared layout here.", error = error, lines = 5, mono = true, keyboard = PlainText)
             }
         }
         "program", is RowAt -> {
@@ -248,7 +252,7 @@ private fun Reorder(keys: List<BarKey>, onMove: (Int, Int) -> Unit, onEdit: (Int
                 i in target until held -> height.toFloat()
                 else -> 0f
             }
-            Column(Modifier.zIndex(if (i == held) 1f else 0f).offset { IntOffset(0, shift.roundToInt()) }.background(if (i == held) goatty.surfaceHover.c else goatty.card.c)) {
+            Box(Modifier.zIndex(if (i == held) 1f else 0f).offset { IntOffset(0, shift.roundToInt()) }.tile().background(if (i == held) goatty.surfaceHover.c else goatty.card.c)) {
                 Row(
                     Modifier.fillMaxWidth().clickable { onEdit(i, k) }.height(48.dp).padding(start = 16.dp)
                         .semantics {
@@ -287,7 +291,6 @@ private fun Reorder(keys: List<BarKey>, onMove: (Int, Int) -> Unit, onEdit: (Int
                         Alignment.Center,
                     ) { Glyph(R.drawable.ic_menu, null, 18.dp, goatty.faint.c) }
                 }
-                Line()
             }
         }
     }
@@ -295,13 +298,13 @@ private fun Reorder(keys: List<BarKey>, onMove: (Int, Int) -> Unit, onEdit: (Int
 
 private fun KeyAction.words(): String = when (this) {
     is KeyAction.Key -> key
-    is KeyAction.Text -> "“${text.replace("\u001b", "⎋").replace("\n", "⏎")}”"
+    is KeyAction.Text -> text.replace("\u001b", "Esc ").replace("\n", " Enter")
     is KeyAction.Modifier -> "holds ${modifier.name.lowercase()}"
     KeyAction.Arrows -> "arrow stick"
     is KeyAction.App -> action.replace('_', ' ')
 }
 
-private enum class Kind(val label: String) { KEY("A key"), TEXT("Text"), MODIFIER("A modifier for the next key"), ARROWS("The arrow stick"), APP("Something in goatty") }
+private enum class Kind(val label: String) { KEY("A key"), TEXT("Text"), MODIFIER("A modifier for the next key"), ARROWS("The arrow stick"), APP("An action in goatty") }
 
 private fun KeyAction.kind() = when (this) {
     is KeyAction.Key -> Kind.KEY
@@ -360,27 +363,27 @@ private fun EditKey(
         if (new) "New key" else "Change a key", onBack,
         actions = { if (!new) IconAction(R.drawable.ic_trash, "Delete", onClick = onDelete) },
         bottom = {
-            PrimaryButton("Save", Modifier.fillMaxWidth(), fine) {
+            PrimaryButton("Save", R.drawable.ic_save, Modifier.fillMaxWidth(), fine) {
                 onSave(BarKey(label.ifBlank { fallback }, made, variants.map { (l, a) -> KeyVariant(l.ifBlank { a.value() }, a) }), to)
             }
         },
     ) {
-        Card { dev.goatty.mobile.ui.Item("It sends", kind.label, onClick = { pick = "kind" }) }
+        Group { Item("It sends", kind.label, onClick = { pick = "kind" }, trailing = { Leads() }) }
         when (kind) {
             Kind.KEY -> Field(
                 value, { value = it }, "Key", placeholder = "ctrl-c", mono = true, keyboard = PlainText,
-                hint = "As in goatty's shortcuts: escape, tab, ctrl-c, shift-tab, alt-left, pageup, f5, or a character.",
-                error = if (value.isNotEmpty() && !chordOk) "goatty doesn't know this key." else null,
+                hint = "For example escape, ctrl-c, alt-left, pageup or f5.",
+                error = if (value.isNotEmpty() && !chordOk) "Unknown key" else null,
             )
-            Kind.TEXT -> Field(value, { value = it }, "Text", mono = true, lines = 2, hint = "A new line is Enter, \\e is Escape.", keyboard = PlainText.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Default))
-            Kind.MODIFIER -> Card { dev.goatty.mobile.ui.Item("Modifier", modifier.name.lowercase().replaceFirstChar(Char::uppercase), onClick = { pick = "modifier" }) }
+            Kind.TEXT -> Field(value, { value = it }, "Text", mono = true, lines = 2, hint = "A new line presses Enter, \\e is Escape.", keyboard = PlainText.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Default))
+            Kind.MODIFIER -> Group { Item("Modifier", modifier.name.lowercase().replaceFirstChar(Char::uppercase), onClick = { pick = "modifier" }, trailing = { Leads() }) }
             Kind.ARROWS -> Body("Tap a side for one step, pull to repeat.", goatty.muted.c)
-            Kind.APP -> Card { dev.goatty.mobile.ui.Item("Action", actions.find { it.action == action }?.label, onClick = { pick = "action" }) }
+            Kind.APP -> Group { Item("Action", actions.find { it.action == action }?.label, onClick = { pick = "action" }, trailing = { Leads() }) }
         }
         Field(label, { label = it }, "Label", placeholder = fallback.ifBlank { null })
-        Card { dev.goatty.mobile.ui.Item("Where", places.find { it.first == to }?.second, onClick = { pick = "row" }) }
+        Group { Item("Where", places.find { it.first == to }?.second, onClick = { pick = "row" }, trailing = { Leads() }) }
         if (kind != Kind.MODIFIER && kind != Kind.ARROWS) {
-            SectionTitle("Hold it for more")
+            SectionTitle("When held")
             variants.forEachIndexed { i, (l, a) ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Field(l, { t -> variants = variants.mapIndexed { j, v -> if (j == i) t to v.second else v } }, "Label", Modifier.weight(1f), keyboard = PlainText)
@@ -395,7 +398,7 @@ private fun EditKey(
                     IconAction(R.drawable.ic_x, "Remove") { variants = variants.filterIndexed { j, _ -> j != i } }
                 }
             }
-            QuietButton("Add one") { variants = variants + ("" to KeyAction.Key("")) }
+            QuietButton("Add", R.drawable.ic_plus) { variants = variants + ("" to KeyAction.Key("")) }
         }
     }
     when (pick) {

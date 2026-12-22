@@ -63,13 +63,13 @@ impl Host {
         }
         self.daemon = self.daemon.take().map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
         if self.address.is_empty() {
-            return Err("Enter the computer's address.".into());
+            return Err("Enter the host's address.".into());
         }
         if self.address.contains(|c: char| c.is_whitespace() || c == '/' || c == '@' || c.is_control()) {
-            return Err("The address can't contain spaces, “/” or “@”.".into());
+            return Err("The address can't contain spaces, / or @.".into());
         }
         if self.user.is_empty() {
-            return Err("Enter your user name on that computer.".into());
+            return Err("Enter your user name on that host.".into());
         }
         if self.user.contains(char::is_control) {
             return Err("The user name has characters that don't belong there.".into());
@@ -157,7 +157,7 @@ impl Hosts {
     pub fn put(&mut self, mut host: Host) -> Result<String, String> {
         host.check()?;
         if host.jump.as_ref().is_some_and(|j| !self.reaches(j, &host.id)) {
-            return Err("That jump host leads back to this computer.".into());
+            return Err("That jump host leads back to this host.".into());
         }
         if host.id.is_empty() {
             host.id = crate::new_id();

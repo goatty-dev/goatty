@@ -47,9 +47,9 @@ object FontFiles {
                 }
             }
             val magic = temp.inputStream().use { it.readNBytesCompat(4) }
-            require(MAGIC.any { it.contentEquals(magic) }) { "“$shown” isn't a font. goatty reads .ttf, .otf and .ttc files." }
+            require(MAGIC.any { it.contentEquals(magic) }) { "$shown isn't a font. Use a .ttf, .otf or .ttc file." }
             val face = runCatching { Typeface.Builder(temp).build() }.getOrNull()
-            requireNotNull(face) { "Android can't read “$shown”." }
+            requireNotNull(face) { "Android can't read $shown." }
             // A new file, not new contents: the old one may be on screen.
             check(temp.renameTo(to)) { "The font can't be saved." }
             synchronized(this) { loaded = null }

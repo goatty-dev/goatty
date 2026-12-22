@@ -154,7 +154,7 @@ fun OutputPage(
         when {
             shown == null -> "Output"
             // `clear` takes the command line along.
-            else -> shown.command?.lineSequence()?.first()?.ifBlank { null } ?: if (only == lastCommand) "Last command's output" else "A command's output"
+            else -> shown.command?.lineSequence()?.first()?.ifBlank { null } ?: if (only == lastCommand) "Last output" else "Output"
         },
         onBack = onBack, scroll = false,
         actions = {
@@ -175,7 +175,7 @@ fun OutputPage(
                 IconAction(R.drawable.ic_ellipsis, "More") { menu = true }
                 DropdownMenu(menu, { menu = false }, containerColor = goatty.menu.c) {
                     val text = { output.text((shown?.outputStart ?: 0u), to.toUInt()) }
-                    DropdownMenuItem({ Text(if (shown == null) "Copy everything" else "Copy the output") }, {
+                    DropdownMenuItem({ Text(if (shown == null) "Copy everything" else "Copy output") }, {
                         menu = false
                         val t = text()
                         context.copy(t)

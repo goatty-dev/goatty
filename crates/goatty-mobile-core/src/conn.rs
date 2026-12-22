@@ -606,14 +606,14 @@ impl HostConn {
             let s = self.state.lock();
             (s.shell.clone(), s.target.as_ref().is_some_and(|t| t.is_windows()))
         };
-        let shell = shell.context("connect to the computer first")?;
-        anyhow::ensure!(!windows, "On a Windows computer, add the public key by hand.");
+        let shell = shell.context("connect to the host first")?;
+        anyhow::ensure!(!windows, "On Windows, add the public key by hand.");
         install::authorize(&*shell, &key.public_key)?;
         let credential = keys::credential(key, &*self.ctx.platform, true)?.context("the key can't be read")?;
-        let (check, _) = self.login(Some(credential)).context("the computer isn't saved anymore")?;
+        let (check, _) = self.login(Some(credential)).context("the host isn't saved anymore")?;
         let tried = check.connect(true);
         check.reset();
-        tried.context("the computer didn't accept the new key")?;
+        tried.context("the host didn't accept the new key")?;
         *shell.tried.lock() = TriedKey { id: Some(key.id.clone()), works: true };
         self.ctx.hosts.lock().edit(&self.id, |h| h.key = Some(key.id.clone()));
         self.ctx.changed(Topic::Hosts);

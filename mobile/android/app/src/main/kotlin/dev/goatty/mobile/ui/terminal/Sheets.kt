@@ -19,13 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,15 +31,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.HostView
-import dev.goatty.mobile.core.InputMode
 import dev.goatty.mobile.core.LinkTarget
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.PasteWarning
@@ -52,18 +55,23 @@ import dev.goatty.mobile.core.joinLines
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
 import dev.goatty.mobile.ui.Code
+import dev.goatty.mobile.ui.Fact
+import dev.goatty.mobile.ui.Facts
 import dev.goatty.mobile.ui.Glyph
+import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.Item
-import dev.goatty.mobile.ui.Line
+import dev.goatty.mobile.ui.Leads
+import dev.goatty.mobile.ui.Pill
 import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.Spinner
+import dev.goatty.mobile.ui.Stepper
+import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.goatty
-import dev.goatty.mobile.ui.hosts.detail
 import dev.goatty.mobile.ui.hosts.name
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.shortPath
@@ -79,17 +87,13 @@ fun Sheets(term: TerminalState, pane: PaneView?, hosts: List<HostView>, panes: L
         Sheet.Menu -> Bottom(term) {
             val settings by app.core.settings.collectAsStateWithLifecycle()
             TerminalMenu(
-                pane, term.status?.selection == true, settings.fontSize, settings.inputMode, term.touchProgram,
+                pane, hosts.find { it.host.id == pane?.hostId }?.let { hosts.nameOf(it.host) }, term.status?.selection == true, settings.fontSize, term.touchProgram,
                 onAction = { name ->
-                    // Text sizes and modes are tried out with the menu open.
+                    // Text sizes are tried out with the menu open.
                     if (name !in STAYS) term.closeSheet()
                     term.onAction(name)
                 },
-                onMode = { mode -> app.run({ app.core.change { it.copy(inputMode = mode) } }) },
-                onTouch = {
-                    term.touchProgram = it
-                    term.closeSheet()
-                },
+                onTouch = { term.touchProgram = it },
                 onClaim = {
                     term.pane?.claimSize()
                     term.closeSheet()
@@ -104,7 +108,7 @@ fun Sheets(term: TerminalState, pane: PaneView?, hosts: List<HostView>, panes: L
                 onPane = { app.go(Screen.Terminal(it)) },
                 onOpen = { host, session -> app.openPane(host, session) },
                 onNew = { host, cwd -> app.openPane(host, null, cwd) },
-                onComputers = { app.go(Screen.Computers) },
+                onHosts = { app.goTo(Screen.Hosts) },
                 close = { term.closeSheet() },
             )
         }
@@ -114,7 +118,7 @@ fun Sheets(term: TerminalState, pane: PaneView?, hosts: List<HostView>, panes: L
             term.paste(it, true)
         }, onDismiss = { term.closeSheet() })
         Sheet.End -> Ask(
-            "Close “${pane?.title.orEmpty()}”?", "End it", danger = true, dismiss = "Keep it running",
+            "End ${pane?.title.orEmpty()}?", "End", danger = true, dismiss = "Keep it running",
             onConfirm = {
                 term.closeSheet()
                 app.closePane(term.id, true)
@@ -123,89 +127,106 @@ fun Sheets(term: TerminalState, pane: PaneView?, hosts: List<HostView>, panes: L
                 term.closeSheet()
                 app.closePane(term.id, false)
             },
-        ) { Body("Ending stops the shell and everything in it. If you keep it running, you find it on the computer's page and on your other devices.") }
+        ) { Body("Everything running in it stops. If you keep it running, you find it again under Home.") }
     }
 }
 
 private val STAYS = setOf("increase_font_size", "decrease_font_size", "reset_font_size")
 
+/**
+ * A sheet over the terminal. It's only as high as it needs to be. If it still
+ * has to scroll, a finger on its rows only scrolls, and the sheet itself moves
+ * by its handle: both at once fight over every pixel, which flickers.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Bottom(term: TerminalState, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val keep = remember(scroll) { KeepScrolling { scroll.maxValue > 0 } }
+    val room = LocalWindowInfo.current.containerSize.height
     ModalBottomSheet(
-        { term.closeSheet() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        { term.closeSheet() }, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         containerColor = goatty.dialog.c, contentColor = goatty.text.c, scrimColor = goatty.scrim.c,
-    ) { Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp), content = content) }
+    ) {
+        Column(
+            Modifier.heightIn(max = with(LocalDensity.current) { (room * 0.72f).toDp() }).nestedScroll(keep).verticalScroll(scroll)
+                .navigationBarsPadding().padding(bottom = 12.dp),
+            content = content,
+        )
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Keeps what a list doesn't use of a scroll from whoever is around it. */
+internal class KeepScrolling(private val on: () -> Boolean) : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) = if (on()) available else Offset.Zero
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) = if (on()) available else Velocity.Zero
+}
+
+/**
+ * What a thumb can't do otherwise. Jumping between commands is next to the way
+ * down while scrolled up, changing the typed command is the composer's job,
+ * and how typing works is a setting.
+ */
 @Composable
 fun TerminalMenu(
     pane: PaneView?,
+    host: String?,
     selection: Boolean,
     textSize: Float,
-    mode: InputMode,
     touchProgram: Boolean,
     onAction: (String) -> Unit = {},
-    onMode: (InputMode) -> Unit = {},
     onTouch: (Boolean) -> Unit = {},
     onClaim: () -> Unit = {},
     onDetach: () -> Unit = {},
 ) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp)) {
-        Big(R.drawable.ic_clipboard_paste, "Paste", Modifier.weight(1f)) { onAction("paste") }
-        Big(R.drawable.ic_copy, "Copy", Modifier.weight(1f), selection) { onAction("copy") }
-        Big(R.drawable.ic_text_cursor_input, "Select all", Modifier.weight(1f)) { onAction("select_all") }
-        Big(R.drawable.ic_search, "Find", Modifier.weight(1f)) { onAction("find") }
-    }
-    if (pane?.watching == true) Item("Fit to phone", "Another device sizes this terminal now", R.drawable.ic_maximize_2, onClick = onClaim)
-    Item("Last command's output", null, R.drawable.ic_file_text, onClick = { onAction("view_last_output") })
-    Item("Write in the composer", null, R.drawable.ic_pencil, onClick = { onAction("composer") })
-    Item("Previous command", null, R.drawable.ic_chevron_up, onClick = { onAction("previous_prompt") })
-    if (pane?.lineEditing == true) {
-        Line()
-        Item("Put sudo in front", null, R.drawable.ic_shield, onClick = { onAction("toggle_sudo") })
-        Item("Edit the command in \$EDITOR", null, R.drawable.ic_code, onClick = { onAction("edit_command_line") })
-        Item("Copy the command", null, R.drawable.ic_copy, onClick = { onAction("copy_command_line") })
-        Item("Clear the terminal", null, R.drawable.ic_eraser, onClick = { onAction("clear_screen") })
-    }
-    Line()
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp).heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Text size", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        TextButton({ onAction("decrease_font_size") }) { Text("Smaller") }
-        Text("${(textSize * 10).toInt() / 10f}".removeSuffix(".0"), style = MaterialTheme.typography.titleSmall)
-        TextButton({ onAction("increase_font_size") }) { Text("Bigger") }
-    }
-    Pick("Typing", listOf("Keys", "Words", "Composer"), InputMode.entries.indexOf(mode)) { onMode(InputMode.entries[it]) }
-    if (pane?.usesMouse == true) Pick("Touching", listOf("The program", "The text"), if (touchProgram) 0 else 1) { onTouch(it == 0) }
-    Line()
-    Item("Sessions", null, R.drawable.ic_list, onClick = { onAction("list_sessions") })
-    Item("Leave, keep it running", null, R.drawable.ic_unlink, onClick = onDetach)
-    Item("End the session…", null, R.drawable.ic_circle_x, onClick = { onAction("close_pane") })
-    Item("Settings", null, R.drawable.ic_sliders, onClick = { onAction("open_settings") })
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun Pick(title: String, choices: List<String>, chosen: Int, onPick: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp).heightIn(min = 52.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Text(title, softWrap = false, style = MaterialTheme.typography.bodyLarge)
-        SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
-            choices.forEachIndexed { i, label ->
-                SegmentedButton(i == chosen, { onPick(i) }, SegmentedButtonDefaults.itemShape(i, choices.size), icon = {}) {
-                    Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                }
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+            Text(pane?.title?.ifBlank { null } ?: pane?.process ?: "Shell", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Facts {
+                if (host != null) Fact(R.drawable.ic_server, host)
+                pane?.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }
             }
+        }
+        IconAction(R.drawable.ic_sliders, "Settings") { onAction("open_settings") }
+    }
+    Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Big(R.drawable.ic_clipboard_paste, "Paste", Modifier.weight(1f)) { onAction("paste") }
+            if (selection) Big(R.drawable.ic_copy, "Copy", Modifier.weight(1f)) { onAction("copy") }
+            else Big(R.drawable.ic_copy, "Copy output", Modifier.weight(1f)) { onAction("copy_last_output") }
+            Big(R.drawable.ic_search, "Find", Modifier.weight(1f)) { onAction("find") }
+            Big(R.drawable.ic_pencil, "Compose", Modifier.weight(1f)) { onAction("composer") }
+        }
+        if (pane?.watching == true) {
+            Group { Item("Fit to phone", "Another device sets the size now", R.drawable.ic_maximize_2, onClick = onClaim) }
+        }
+        Group {
+            Item("Text size", icon = R.drawable.ic_case_sensitive, trailing = {
+                Stepper("${(textSize * 10).toInt() / 10f}".removeSuffix(".0"), "Smaller text", "Bigger text", { onAction("decrease_font_size") }, { onAction("increase_font_size") })
+            })
+            if (pane?.usesMouse == true) SwitchItem("Touch controls the program", "Off: touch scrolls and selects", touchProgram, R.drawable.ic_hand, onTouch)
+            Item("Read last output", "Full screen, with search", R.drawable.ic_file_text, onClick = { onAction("view_last_output") })
+        }
+        if (pane?.lineEditing == true) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuietButton("Add sudo", R.drawable.ic_shield, Modifier.weight(1f)) { onAction("toggle_sudo") }
+                QuietButton("Clear screen", R.drawable.ic_eraser, Modifier.weight(1f)) { onAction("clear_screen") }
+            }
+        }
+        Group {
+            Item("Switch session", icon = R.drawable.ic_list, onClick = { onAction("list_sessions") })
+            Item("Close tab", "Keeps running on the host", R.drawable.ic_x, onClick = onDetach)
+            Item("End session", icon = R.drawable.ic_circle_x, iconTint = goatty.dangerTone.text.c, titleColor = goatty.dangerTone.text.c, onClick = { onAction("close_pane") })
         }
     }
 }
 
 @Composable
-private fun Big(icon: Int, label: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Surface(onClick, modifier, enabled, MaterialTheme.shapes.medium, goatty.control.c) {
-        Column(Modifier.padding(4.dp, 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
-            Glyph(icon, null, 20.dp, if (enabled) goatty.text.c else goatty.faint.c)
-            Text(label, color = if (enabled) goatty.text.c else goatty.faint.c, maxLines = 1, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+private fun Big(icon: Int, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick, modifier, shape = MaterialTheme.shapes.medium, color = goatty.control.c) {
+        Column(Modifier.padding(4.dp, 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+            Glyph(icon, null, 21.dp, goatty.text.c)
+            Text(label, color = goatty.text.c, maxLines = 1, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -218,40 +239,48 @@ fun Sessions(
     onPane: (ULong) -> Unit = {},
     onOpen: (String, ULong) -> Unit = { _, _ -> },
     onNew: (String, String?) -> Unit = { _, _ -> },
-    onComputers: () -> Unit = {},
+    onHosts: () -> Unit = {},
     close: () -> Unit = {},
 ) {
     val here = hosts.find { it.host.id == pane?.hostId }
-    for (h in listOfNotNull(here) + hosts.filter { it !== here && it.phase == Phase.Connected }) {
-        SectionTitle(hosts.nameOf(h.host), Modifier.padding(horizontal = 12.dp))
-        Item("New shell", null, R.drawable.ic_plus, onClick = {
-            close()
-            onNew(h.host.id, null)
-        })
-        if (h === here) pane?.cwd?.let { cwd ->
-            Item("New shell in ${shortPath(cwd)}", null, R.drawable.ic_folder_open, onClick = {
-                close()
-                onNew(h.host.id, cwd)
-            })
-        }
-        for (s in h.sessions.sortedByDescending { it.id }) {
-            val open = panes.find { it.hostId == h.host.id && it.session == s.id }
-            val shown = open != null && open.id == pane?.id
-            Item(
-                s.name(), if (shown) "Shown now" else s.detail(), R.drawable.ic_square_terminal, detailLines = 1,
-                iconTint = if (open != null) goatty.accent.c else goatty.muted.c,
-                onClick = {
+    Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
+        for (h in listOfNotNull(here) + hosts.filter { it !== here && it.phase == Phase.Connected }) {
+            SectionTitle(hosts.nameOf(h.host))
+            Group {
+                Item("New shell", icon = R.drawable.ic_plus, onClick = {
                     close()
-                    if (open != null) onPane(open.id) else onOpen(h.host.id, s.id)
-                },
-            )
+                    onNew(h.host.id, null)
+                })
+                if (h === here) pane?.cwd?.let { cwd ->
+                    Item("New shell here", shortPath(cwd), R.drawable.ic_folder_open, detailLines = 1, onClick = {
+                        close()
+                        onNew(h.host.id, cwd)
+                    })
+                }
+                for (s in h.sessions.sortedByDescending { it.id }) {
+                    val open = panes.find { it.hostId == h.host.id && it.session == s.id }
+                    val shown = open != null && open.id == pane?.id
+                    Item(
+                        s.name(), s.cwd?.let(::shortPath), if (open != null) R.drawable.ic_square_terminal else R.drawable.ic_terminal, detailLines = 1,
+                        iconTint = if (open != null) goatty.accentText.c else goatty.muted.c,
+                        onClick = {
+                            close()
+                            if (open != null) onPane(open.id) else onOpen(h.host.id, s.id)
+                        },
+                        trailing = {
+                            if (shown) Pill("Shown", goatty.accentTone) else if (open != null) Pill("Open", goatty.accentTone) else if (s.attached > 0u) Pill("In use")
+                        },
+                    )
+                }
+            }
+        }
+        Group {
+            Item("All hosts", icon = R.drawable.ic_server, onClick = {
+                close()
+                onHosts()
+            }, trailing = { Leads() })
         }
     }
-    Line()
-    Item("All computers", null, R.drawable.ic_monitor, onClick = {
-        close()
-        onComputers()
-    })
 }
 
 @Composable
@@ -354,10 +383,11 @@ fun LinkContent(
             }
             is LinkTarget.Remote -> {
                 Text(target.path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }, style = MaterialTheme.typography.titleMedium)
-                Body(
-                    listOfNotNull(target.path, if (target.isDir) "Folder" else size(target.size), target.line?.let { "line $it" }).joinToString(" · "),
-                    goatty.muted.c,
-                )
+                Body(target.path, goatty.muted.c)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill(if (target.isDir) "Folder" else size(target.size), icon = if (target.isDir) R.drawable.ic_folder_open else R.drawable.ic_file_text)
+                    target.line?.let { Pill("Line $it") }
+                }
             }
             is LinkTarget.Elsewhere -> {
                 Text("A file on ${target.host}", style = MaterialTheme.typography.titleMedium)
@@ -368,31 +398,33 @@ fun LinkContent(
     if (busy) {
         Row(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Spinner()
-            Body("Getting the file…")
+            Body("Getting the file")
         }
         return
     }
-    when (target) {
-        is LinkTarget.Web -> {
-            Item("Open", null, R.drawable.ic_external_link, onClick = { onOpen(target.url) })
-            Item("Copy the address", null, R.drawable.ic_copy, onClick = { onCopy(target.url) })
-        }
-        is LinkTarget.OtherApp -> {
-            Item("Copy the address", null, R.drawable.ic_copy, onClick = { onCopy(target.url) })
-            Item("Open anyway", null, R.drawable.ic_external_link, onClick = { onOpen(target.url) })
-        }
-        is LinkTarget.Remote -> {
-            if (target.isDir) {
-                Item("New shell here", null, R.drawable.ic_square_terminal, onClick = { onShell(target.path) })
-            } else if (target.canDownload) {
-                Item("Open on this phone", null, R.drawable.ic_external_link, onClick = onOpenFile)
-                Item("Save", null, R.drawable.ic_download, onClick = onSaveFile)
-                Item("Share", null, R.drawable.ic_upload, onClick = onShareFile)
+    Group(Modifier.padding(start = 12.dp, end = 12.dp, top = 14.dp)) {
+        when (target) {
+            is LinkTarget.Web -> {
+                Item("Open", null, R.drawable.ic_external_link, onClick = { onOpen(target.url) })
+                Item("Copy the address", null, R.drawable.ic_copy, onClick = { onCopy(target.url) })
             }
-            Item("Copy the path", null, R.drawable.ic_copy, onClick = { onCopy(target.path) })
-            Item("Type the path", null, R.drawable.ic_text_cursor_input, onClick = { onType(target.path) })
+            is LinkTarget.OtherApp -> {
+                Item("Copy the address", null, R.drawable.ic_copy, onClick = { onCopy(target.url) })
+                Item("Open anyway", null, R.drawable.ic_external_link, onClick = { onOpen(target.url) })
+            }
+            is LinkTarget.Remote -> {
+                if (target.isDir) {
+                    Item("New shell here", null, R.drawable.ic_square_terminal, onClick = { onShell(target.path) })
+                } else if (target.canDownload) {
+                    Item("Open on this phone", null, R.drawable.ic_external_link, onClick = onOpenFile)
+                    Item("Save", null, R.drawable.ic_download, onClick = onSaveFile)
+                    Item("Share", null, R.drawable.ic_upload, onClick = onShareFile)
+                }
+                Item("Copy the path", null, R.drawable.ic_copy, onClick = { onCopy(target.path) })
+                Item("Type the path", null, R.drawable.ic_text_cursor_input, onClick = { onType(target.path) })
+            }
+            is LinkTarget.Elsewhere -> Item("Copy the path", null, R.drawable.ic_copy, onClick = { onCopy(target.path) })
         }
-        is LinkTarget.Elsewhere -> Item("Copy the path", null, R.drawable.ic_copy, onClick = { onCopy(target.path) })
     }
 }
 
@@ -451,7 +483,7 @@ fun PasteDialog(sheet: Sheet.Paste, check: (String) -> List<PasteWarning> = { sh
             )
         }
         if (joined != sheet.text) {
-            if (text == sheet.text) QuietButton("Join the lines") { text = joined } else QuietButton("Separate lines again") { text = sheet.text }
+            if (text == sheet.text) QuietButton("Join the lines", R.drawable.ic_wrap_text) { text = joined } else QuietButton("Separate lines again", R.drawable.ic_list) { text = sheet.text }
         }
     }
 }

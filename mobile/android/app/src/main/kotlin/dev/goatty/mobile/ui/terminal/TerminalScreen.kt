@@ -285,16 +285,16 @@ internal fun tabNames(panes: List<PaneView>): List<String> {
 /** Anything about the connection the user should know. Nothing while all is well. */
 @Composable
 fun LinkBar(pane: PaneView, host: HostView?, onSignIn: () -> Unit = {}, onClose: () -> Unit = {}, onNew: () -> Unit = {}, onClaim: () -> Unit = {}) {
-    val name = host?.host?.label ?: "the computer"
+    val name = host?.host?.label ?: "the host"
     when (val link = pane.link) {
         PaneLink.Connected -> if (pane.watching) {
-            Bar("Another device sizes this terminal: ${pane.cols}×${pane.rows}", goatty.accentTone.back(), "Fit to phone", onClaim)
+            Bar("Sized by another device", goatty.accentTone.back(), "Fit to phone", onClaim, detail = "${pane.cols} x ${pane.rows}")
         }
         PaneLink.Reconnecting -> {
             val why = (host?.phase as? Phase.Reconnecting)?.why
-            Bar(if (why.isNullOrEmpty()) "Reconnecting to $name…" else "Reconnecting to $name… $why", goatty.warningTone.back(), busy = true)
+            Bar("Reconnecting to $name", goatty.warningTone.back(), busy = true, detail = why)
         }
-        PaneLink.NeedsUser -> Bar("$name wants you to sign in again", goatty.warningTone.back(), "Sign in", onSignIn)
+        PaneLink.NeedsUser -> Bar("Sign in to $name again", goatty.warningTone.back(), "Sign in", onSignIn)
         is PaneLink.Lost -> Bar(link.why.ifEmpty { "This session is gone." }, goatty.dangerTone.back(), "Close", onClose)
         is PaneLink.Exited -> Bar("The shell ended" + (link.code?.let { " with code $it" } ?: ""), goatty.neutralTone.back(), "Close", onClose, "New shell", onNew)
     }
@@ -311,13 +311,17 @@ private fun Bar(
     second: String? = null,
     onSecond: () -> Unit = {},
     busy: Boolean = false,
+    detail: String? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().background(color).heightIn(min = 40.dp).padding(start = 14.dp, end = 4.dp),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
         if (busy) Spinner(14.dp)
-        Text(text, Modifier.weight(1f).padding(vertical = 6.dp), goatty.text.c, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(text, color = goatty.text.c, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!detail.isNullOrEmpty()) Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (second != null) TextButton(onSecond) { Text(second) }
         if (action != null) TextButton(onAction) { Text(action) }
     }
@@ -391,7 +395,7 @@ private fun SizeSign(size: Float, status: TerminalStatus?, modifier: Modifier) {
     Surface(modifier, MaterialTheme.shapes.medium, goatty.popover.c.copy(alpha = 0.94f), goatty.text.c, shadowElevation = 4.dp) {
         Column(Modifier.padding(18.dp, 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${(size * 10).roundToInt() / 10f}", style = MaterialTheme.typography.headlineSmall)
-            if (status != null) Text("${status.cols} × ${status.rows}", color = goatty.muted.c, style = MaterialTheme.typography.bodySmall)
+            if (status != null) Text("${status.cols} x ${status.rows}", color = goatty.muted.c, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
