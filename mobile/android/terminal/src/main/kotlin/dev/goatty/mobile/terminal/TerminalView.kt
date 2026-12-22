@@ -323,6 +323,8 @@ class TerminalView(context: Context) : View(context) {
         val m = metrics
         if (m == null || !list.valid) return
         val start = System.nanoTime()
+        // Compose lets a view draw outside of itself, over the bar above.
+        canvas.clipRect(0, 0, width, height)
         canvas.drawColor(list.background)
         val s = scale(m)
         followCursor(m, s)

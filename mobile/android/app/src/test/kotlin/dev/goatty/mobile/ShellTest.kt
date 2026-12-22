@@ -13,6 +13,8 @@ import dev.goatty.mobile.terminal.FontSet
 import dev.goatty.mobile.terminal.PaneSource
 import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,6 +79,12 @@ class ShellTest {
         val bitmap = Bitmap.createBitmap(1080, 1500, Bitmap.Config.ARGB_8888)
         view.paneDirty()
         view.draw(Canvas(bitmap))
+        // Compose doesn't keep a view inside its bounds: what's around it (the bars) must stay as it was.
+        val around = Bitmap.createBitmap(1100, 1700, Bitmap.Config.ARGB_8888)
+        Canvas(around).apply { translate(10f, 100f) }.let(view::draw)
+        assertEquals("above", 0, around.getPixel(500, 99))
+        assertEquals("below", 0, around.getPixel(500, 1601))
+        assertNotEquals("the terminal", 0, around.getPixel(500, 101))
         File("build/screens").mkdirs()
         File("build/screens/shell.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         app.closePane(pane.id(), true)
