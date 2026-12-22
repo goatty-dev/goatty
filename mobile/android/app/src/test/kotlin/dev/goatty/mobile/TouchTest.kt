@@ -208,8 +208,10 @@ class TouchTest {
         live.run("clear; echo ready; cat") { it == "ready" }
         val keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
         val events = keys.getEvents("ls /etc | wc".toCharArray())
-        assertTrue("never waits for the keyboard app", events.filterNot { KeyEvent.isModifierKey(it.keyCode) }.all(live.view::dispatchKeyEventPreIme))
+        assertTrue("never waits for the keyboard app", events.all(live.view::dispatchKeyEventPreIme))
         waitFor("the text") { live.pane.screenText().any { it.trim() == "ls /etc | wc" } }
+        val ctrl = KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT, 0, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+        assertTrue("nor does it see half of Ctrl+D", live.view.dispatchKeyEventPreIme(ctrl))
         assertFalse("back closes the keyboard first", live.view.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
         live.options(TerminalOptions(textSize = 12f, composing = true))
         assertFalse("composing needs it", live.view.dispatchKeyEventPreIme(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)))

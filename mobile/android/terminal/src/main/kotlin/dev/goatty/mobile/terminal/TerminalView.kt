@@ -560,7 +560,9 @@ class TerminalView(context: Context) : View(context) {
      * quick ones overtake each other. Only composing (Japanese on a real keyboard) needs it.
      */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-        if (options.composing || source == null || HardwareKeys.isSystem(keyCode) || HardwareKeys.isModifier(keyCode)) return super.onKeyPreIme(keyCode, event)
+        if (options.composing || source == null || HardwareKeys.isSystem(keyCode)) return super.onKeyPreIme(keyCode, event)
+        // Of a Ctrl without its letter, Gboard makes one for its own next key: backspace then takes a whole word.
+        if (HardwareKeys.isModifier(keyCode)) return true
         return when (event.action) {
             KeyEvent.ACTION_DOWN -> onKeyDown(keyCode, event)
             KeyEvent.ACTION_UP -> onKeyUp(keyCode, event)
