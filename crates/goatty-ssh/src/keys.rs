@@ -230,6 +230,37 @@ mod tests {
         assert_eq!(open.info().fingerprint, key.info().fingerprint);
     }
 
+    /// Made for this test only: version 3 without, version 2 with a passphrase.
+    #[test]
+    fn putty_keys() {
+        const FINGERPRINT: &str = "SHA256:9YLa/5o/APCT0Msg6T7hoi4f7vlvEt93zD5Ci1jcJ2g";
+        let plain = "PuTTY-User-Key-File-3: ssh-ed25519\n\
+            Encryption: none\n\
+            Comment: goatty test key\n\
+            Public-Lines: 2\n\
+            AAAAC3NzaC1lZDI1NTE5AAAAILiNz0UGMDgVMyLOf0N7us86Oo5MHgQB4+PEj1Q7\n\
+            5CBI\n\
+            Private-Lines: 1\n\
+            AAAAIOB/Ljz9yrfJ905qOew+jDQtncxGty9JlDjsmxVzqe6n\n\
+            Private-MAC: fab7e53e7e7ea7706dce8c768cb6c1726ef31d731499ed6910fc31e95a8e9f78\n\
+            ";
+        let locked = "PuTTY-User-Key-File-2: ssh-ed25519\n\
+            Encryption: aes256-cbc\n\
+            Comment: goatty test key\n\
+            Public-Lines: 2\n\
+            AAAAC3NzaC1lZDI1NTE5AAAAILiNz0UGMDgVMyLOf0N7us86Oo5MHgQB4+PEj1Q7\n\
+            5CBI\n\
+            Private-Lines: 1\n\
+            qaDqcunB3nRZ/i99kcLDwYjUk2XU2S0d2E+bT1t5ccSmZLrnYKcBDoBQ1G4IwR2R\n\
+            Private-MAC: d57446b2d34897f40528b19d4931c610f4ebfe39\n\
+            ";
+        let key = SoftwareKey::parse(&plain.replace('\n', "\r\n"), None).unwrap().unwrap();
+        assert_eq!(key.info().fingerprint, FINGERPRINT);
+        assert!(SoftwareKey::parse(locked, None).unwrap().is_none());
+        assert!(SoftwareKey::parse(locked, Some("wrong")).unwrap().is_none());
+        assert_eq!(SoftwareKey::parse(locked, Some("secret")).unwrap().unwrap().info().fingerprint, FINGERPRINT);
+    }
+
     #[test]
     fn helpful_errors_for_wrong_files() {
         let public = SoftwareKey::generate(KeyKind::Ed25519, "x").unwrap().info().public;

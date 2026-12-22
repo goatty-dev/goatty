@@ -41,72 +41,72 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 
 ### Display
 
-- [ ] **Same · M2** True color, 256 colors, bold, dim, italic, inverse, hidden, strikethrough
-- [ ] **Same · M3** Underlines: straight and curly, in the text's color. Double, dotted and dashed ones look straight, as on the desktop, whose frames carry no more
-- [ ] **Same · M3** Nerd Font icons with any font
-- [ ] **Same · M3** Box drawing, blocks, Braille, Powerline and sextants without seams
-- [ ] **Same · M3** Emoji, CJK, wide and combining characters
-- [ ] **Same · M3** Ligatures (off by default)
-- [ ] **Same · M2** Cursor: block, bar, underline, blinking
-- [ ] **Same · M3** Images: kitty (with Unicode placeholders), sixel, iTerm2, `icat`
-- [ ] **Same · M2** Full-screen programs (alternate screen)
-- [ ] **Same · M2** Synchronized output, no tearing
-- [ ] **Same · M2** Colors reported to programs match the theme
+- [x] **Same · M2** True color, 256 colors, bold, dim, italic, inverse, hidden, strikethrough
+- [x] **Same · M3** Underlines: straight and curly, in the text's color. Double, dotted and dashed ones look straight, as on the desktop, whose frames carry no more
+- [x] **Same · M3** Nerd Font icons with any font
+- [x] **Same · M3** Box drawing, blocks, Braille, Powerline and sextants without seams
+- [x] **Same · M3** Emoji, CJK, wide and combining characters
+- [x] **Same · M3** Ligatures (off by default)
+- [x] **Same · M2** Cursor: block, bar, underline, blinking
+- [x] **Same · M3** Images: kitty (with Unicode placeholders), sixel, iTerm2, `icat`
+- [x] **Same · M2** Full-screen programs (alternate screen)
+- [x] **Same · M2** Synchronized output, no tearing
+- [x] **Same · M2** Colors reported to programs match the theme
 
 ### Scrolling and output
 
-- [ ] **Same · M2** Scrollback, loaded from the host on demand
-- [ ] **Adapted · M3** Scrollbar: thin while scrolling, draggable
-- [ ] **Same · M3** Scroll pill: back to the bottom, new output
-- [ ] **Same · M3** Jump to previous and next command
-- [ ] **Same · M3** Output viewer: everything, searched
-- [ ] **Same · M3** View, copy or share only the last command's output
-- [ ] **Adapted · M3** Find in output: search field above the keyboard, next and previous
+- [x] **Same · M2** Scrollback, loaded from the host on demand
+- [x] **Adapted · M3** Scrollbar: thin while scrolling, draggable
+- [x] **Same · M3** Scroll pill: back to the bottom, new output
+- [x] **Same · M3** Jump to previous and next command
+- [x] **Same · M3** Output viewer: everything, searched
+- [x] **Same · M3** View, copy or share only the last command's output
+- [x] **Adapted · M3** Find in output: search field above the keyboard, next and previous
 
 ### Links
 
-- [ ] **Same · M3** Links from programs (OSC 8), web addresses, file paths
-- [ ] **Adapted · M3** Tap shows the target first, then Open or Copy
-- [ ] **Same · M3** Remote file paths are checked on the host before they look like links
+- [x] **Same · M3** Links from programs (OSC 8), web addresses, file paths
+- [x] **Adapted · M3** Tap shows the target first, then Open or Copy
+- [x] **Same · M3** Remote file paths are checked on the host before they look like links
 - [ ] **Adapted · M7** Open a remote file: preview text and images, or share to another app
 - [ ] **Same · M4** `goatty://` links only navigate
 
 ### Clipboard and paste
 
-- [ ] **Same · M3** Bracketed paste
-- [ ] **Same · M3** Check before pasting: several lines, control characters, hidden characters
-- [ ] **Same · M3** Offer to join lines when pasting
-- [ ] **Same · M3** Programs may set the clipboard, with a notice
-- [ ] **Same · M3** Programs may never read the clipboard
+- [x] **Same · M3** Bracketed paste
+- [x] **Same · M3** Check before pasting: several lines, control characters, hidden characters
+- [x] **Same · M3** Offer to join lines when pasting
+- [x] **Same · M3** Programs may set the clipboard, with a notice
+- [x] **Same · M3** Programs may never read the clipboard
 
 ### Speed on slow links
 
-- [ ] **Same · M3** Local echo prediction above 30 ms, never at password prompts or in full-screen programs
-- [ ] **Same · M2** Skips old output and shows the current screen when the link is slower than the program
-- [ ] **Same · M2** Compressed snapshots and history
+- [x] **Same · M3** Local echo prediction above 30 ms, never at password prompts or in full-screen programs
+- [x] **Same · M2** Skips old output and shows the current screen when the link is slower than the program
+- [x] **Same · M2** Compressed snapshots and history
 
 ## 2. Touch and typing
 
-- [ ] **New · M3** Tap, long press, double and triple tap, drag selection with handles and magnifier
-- [ ] **New · M3** Pinch for text size
-- [ ] **New · M3** Two-finger tap for the menu, two-finger drag for goatty's history
+- [x] **New · M3** Tap, long press, double and triple tap, drag selection with handles and magnifier
+- [x] **New · M3** Pinch for text size
+- [x] **New · M3** Two-finger tap for the menu, two-finger drag for goatty's history
 - [ ] **New · M4** Swipe between tabs and panes
-- [ ] **New · M3** Choose between touching the program and touching the text
-- [ ] **New · M2** Direct typing: no autocorrect, no learning
-- [ ] **New · M3** Composing input for CJK, dead keys and glide typing
-- [ ] **New · M3** Composer with autocorrect, dictation, undo, several lines
-- [ ] **New · M3** Composer history and drafts that survive a disconnect
-- [ ] **New · M3** Key bar with sticky and locked modifiers
-- [ ] **New · M3** Arrow joystick
-- [ ] **New · M3** Long-press variants and extra pages (F-keys, navigation)
-- [ ] **New · M3** Key bar editor, import and export
+- [x] **New · M3** Choose between touching the program and touching the text
+- [x] **New · M2** Direct typing: no autocorrect, no learning
+- [ ] **New · M3** Composing input for CJK, dead keys and glide typing. Built, and passes with simulated keyboards. Still to be tried with real Japanese, Chinese and Samsung keyboards
+- [x] **New · M3** Composer with autocorrect, dictation, undo, several lines
+- [x] **New · M3** Composer history and drafts that survive a disconnect
+- [x] **New · M3** Key bar with sticky and locked modifiers
+- [x] **New · M3** Arrow joystick
+- [x] **New · M3** Long-press variants and extra pages (F-keys, navigation)
+- [x] **New · M3** Key bar editor, import and export
 - [ ] **New · M7** Key bar layouts per host
 - [ ] **New · M7** Extra keys by running program
 - [ ] **New · M7** Snippets and custom commands as keys
-- [ ] **New · M3** Haptic feedback
-- [ ] **Same · M3** Hardware keyboard with goatty's shortcuts
-- [ ] **Same · M3** Kitty keyboard protocol
-- [ ] **Same · M3** Mouse reports for programs, hover, wheel, right click
+- [ ] **New · M3** Haptic feedback. Built, still to be felt on a phone
+- [x] **Same · M3** Hardware keyboard with goatty's shortcuts
+- [x] **Same · M3** Kitty keyboard protocol
+- [x] **Same · M3** Mouse reports for programs, hover, wheel, right click
 - [ ] **New · M9** Volume keys as modifiers (optional)
 
 ## 3. Start, tabs, panes, workspaces
@@ -170,14 +170,14 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 
 ## 4. Connections and hosts
 
-- [ ] **Adapted · M2** goattyd over SSH, with SSH built into the app
+- [x] **Adapted · M2** goattyd over SSH, with SSH built into the app
 - [ ] **Same · M6** goattyd over Tailscale with paired devices
 - [ ] **New · M6** Refuse a tailnet address outside the tunnel
 - [ ] **Adapted · M6** Plain SSH for hosts without goattyd
-- [ ] **Same · M2** Detect the host's system and goattyd version
-- [ ] **Same · M2** Install or update goattyd after consent
+- [x] **Same · M2** Detect the host's system and goattyd version
+- [x] **Same · M2** Install or update goattyd after consent
 - [ ] **Same · M6** Update goattyd without SSH (v19)
-- [ ] **Same · M2** Reconnect by itself and reattach all tabs
+- [x] **Same · M2** Reconnect by itself and reattach all tabs
 - [ ] **New · M5** Instant reconnect after a network change or wake-up
 - [ ] **New · M5** Data saver, data use per host
 - [ ] **New · M6** Several routes per host
@@ -190,20 +190,20 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [ ] **Later · M9** Tailscale built into the app
 - [ ] **Adapted · M6** Windows hosts over SSH and Tailscale
 - [ ] **Adapted · M7** WSL distributions behind a Windows host, if goattyd runs in them
-- [ ] **Same · M6** Jump hosts
+- [x] **Same · M6** Jump hosts
 - [ ] **Later · M9** Port forwarding, open a host's port in the browser
 - [ ] **Later · M9** Send a photo or file to the host
 - [ ] **Same · M4** List and end sessions on a host
 
 ### SSH keys and passwords
 
-- [ ] **New · M2** Key in secure hardware that cannot be exported
-- [ ] **New · M2** "Set up a key for me"
-- [ ] **New · M2** Encrypted passwords
-- [ ] **New · M6** Import OpenSSH, PEM and PuTTY keys
+- [x] **New · M2** Key in secure hardware that cannot be exported
+- [x] **New · M2** "Set up a key for me"
+- [x] **New · M2** Encrypted passwords
+- [x] **New · M6** Import OpenSSH, PEM and PuTTY keys
 - [ ] **New · M6** SSH certificates
-- [ ] **New · M2** Keyboard-interactive login (one-time codes)
-- [ ] **New · M2** Check host keys, block changed ones
+- [x] **New · M2** Keyboard-interactive login (one-time codes)
+- [x] **New · M2** Check host keys, block changed ones
 - [ ] **New · M6** Import and export `known_hosts`
 - [ ] **New · M6** Agent forwarding, off by default, confirmed per use
 - [ ] **Later · M9** FIDO security keys
@@ -228,7 +228,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 
 These run on the host. The app shows and edits them.
 
-- [ ] **Same · M2** Managed zsh and PowerShell work without any setup in the app
+- [ ] **Same · M2** Managed zsh and PowerShell work without any setup in the app. zsh does; PowerShell needs a Windows host to check
 - [ ] **Same · M7** Shell setup and import of existing startup files
 - [ ] **Same · M7** Prompt editor with live preview
 - [ ] **Same · M7** Snippets: picker with input fields and suggestions
@@ -246,7 +246,7 @@ These run on the host. The app shows and edits them.
 - [ ] **New · M5** Hide content in the app switcher
 - [ ] **New · M5** Block screenshots (optional)
 - [ ] **New · M5** Encrypted last screen, deleted on detach
-- [ ] **New · M2** Secrets excluded from backups, logs and exports
+- [x] **New · M2** Secrets excluded from backups, logs and exports
 
 ## 8. Actions
 
@@ -254,9 +254,9 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 
 ### Clipboard
 
-- [ ] **Same · M3** `copy` Copy the selection
-- [ ] **Same · M3** `copy_or_interrupt` Copy, or interrupt when nothing is selected
-- [ ] **Same · M3** `paste` Paste
+- [x] **Same · M3** `copy` Copy the selection
+- [x] **Same · M3** `copy_or_interrupt` Copy, or interrupt when nothing is selected
+- [x] **Same · M3** `paste` Paste
 
 ### Command line
 
@@ -264,24 +264,24 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 - [ ] **Same · M7** `save_command_line` Save it as a snippet
 - [ ] **Same · M7** `toggle_sudo` Put sudo in front, or take it away
 - [ ] **Adapted · M7** `edit_command_line` Edit in `$EDITOR`, or in the composer
-- [ ] **Same · M3** `clear_command_line` Clear the typed command
-- [ ] **Same · M3** `clear_screen` Clear the terminal, keep the typed command
-- [ ] **Same · M3** `clear_all` Clear both
+- [x] **Same · M3** `clear_command_line` Clear the typed command
+- [x] **Same · M3** `clear_screen` Clear the terminal, keep the typed command
+- [x] **Same · M3** `clear_all` Clear both
 
 ### Scrolling and output
 
-- [ ] **Same · M3** `scroll_page_up` Back one screen
-- [ ] **Same · M3** `scroll_page_down` Forward one screen
-- [ ] **Same · M3** `previous_prompt` Previous command
-- [ ] **Same · M3** `next_prompt` Next command
-- [ ] **Same · M3** `find` Find in the output
-- [ ] **Same · M3** `view_last_output` The last command's output
+- [x] **Same · M3** `scroll_page_up` Back one screen
+- [x] **Same · M3** `scroll_page_down` Forward one screen
+- [x] **Same · M3** `previous_prompt` Previous command
+- [x] **Same · M3** `next_prompt` Next command
+- [x] **Same · M3** `find` Find in the output
+- [x] **Same · M3** `view_last_output` The last command's output
 
 ### Text size
 
-- [ ] **Same · M3** `increase_font_size` Bigger
-- [ ] **Same · M3** `decrease_font_size` Smaller
-- [ ] **Same · M3** `reset_font_size` Reset
+- [x] **Same · M3** `increase_font_size` Bigger
+- [x] **Same · M3** `decrease_font_size` Smaller
+- [x] **Same · M3** `reset_font_size` Reset
 
 ### goatty
 
@@ -291,7 +291,7 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 - [ ] **Same · M7** `snippets` Find and fill in a snippet
 - [ ] **Same · M4** `list_sessions` Sessions on this host
 - [ ] **Same · M7** `reload_shells` Reload running shells
-- [ ] **Adapted · M3** `context_menu` Terminal menu: two-finger tap or key
+- [x] **Adapted · M3** `context_menu` Terminal menu: two-finger tap or key
 - `open_folder` Open in the file manager. *Desktop only*
 
 ### Notifications
@@ -366,16 +366,16 @@ Defaults are goatty's unless the note says otherwise.
 
 ### Text and cursor
 
-- [ ] **Same · M3** `font.family` Font. Bundled or imported on phones
-- [ ] **Same · M3** `font.fallbacks` Fallback fonts
+- [x] **Same · M3** `font.family` Font. Bundled or imported on phones
+- [x] **Same · M3** `font.fallbacks` Fallback fonts
 - [ ] **Same · M7** `font.ui_family` Interface font (Inter)
 - [ ] **Same · M7** `font.ui_fallbacks` Interface fallbacks
-- [ ] **Adapted · M3** `font.size` 6 to 48. Mobile default 12 instead of 14, to be checked on real phones
-- [ ] **Adapted · M3** `font.line_height` 1 to 2. Mobile default 1.15 instead of 1.25, to be checked
-- [ ] **Same · M3** `terminal.renderer` `glyphs` or `shaped` (ligatures)
-- [ ] **Same · M2** `terminal.cursor_shape` `block`, `bar`, `underline`
-- [ ] **Adapted · M2** `terminal.cursor_blink` On, but stops after a few idle seconds to save power
-- [ ] **Adapted · M3** `terminal.padding` 0 to 48, default 6. Notch and rounded corners are added
+- [x] **Adapted · M3** `font.size` 6 to 48. Mobile default 12 instead of 14, to be checked on real phones
+- [x] **Adapted · M3** `font.line_height` 1 to 2. Mobile default 1.15 instead of 1.25, to be checked
+- [x] **Same · M3** `terminal.renderer` `glyphs` or `shaped` (ligatures)
+- [x] **Same · M2** `terminal.cursor_shape` `block`, `bar`, `underline`
+- [x] **Adapted · M2** `terminal.cursor_blink` On, but stops after a few idle seconds to save power
+- [x] **Adapted · M3** `terminal.padding` 0 to 48, default 6. Notch and rounded corners are added
 
 ### Theme
 
@@ -407,16 +407,16 @@ Defaults are goatty's unless the note says otherwise.
 
 ### Clipboard, mouse, links
 
-- [ ] **Same · M3** `paste.confirm` `never`, `suspicious`, `multiline`
-- [ ] **Adapted · M3** `paste.middle_click` With a mouse. `primary` acts like `clipboard`
-- [ ] **Same · M3** `selection.auto_copy` Copy when selecting
-- [ ] **Same · M3** `selection.clear_after_copy` Unselect after copying
+- [x] **Same · M3** `paste.confirm` `never`, `suspicious`, `multiline`
+- [x] **Adapted · M3** `paste.middle_click` With a mouse. `primary` acts like `clipboard`
+- [x] **Same · M3** `selection.auto_copy` Copy when selecting
+- [x] **Same · M3** `selection.clear_after_copy` Unselect after copying
 - `selection.primary` Linux primary selection. *Desktop only*
-- [ ] **Same · M3** `clipboard.programs` `notify`, `quiet`, `deny`
-- [ ] **Adapted · M3** `mouse.right_click` `menu`, `always`, `paste`, `off`. Also for the two-finger tap
-- [ ] **Same · M3** `mouse.scroll_lines` 1 to 20, for a mouse wheel
-- [ ] **Adapted · M3** `mouse.touchpad_speed` 25 to 400, for a trackpad
-- [ ] **Adapted · M3** `links.open_on` `ctrl_click`, `click`, `off`. For a mouse. Touch uses `touch.link_tap`
+- [x] **Same · M3** `clipboard.programs` `notify`, `quiet`, `deny`
+- [x] **Adapted · M3** `mouse.right_click` `menu`, `always`, `paste`, `off`. Also for the two-finger tap
+- [x] **Same · M3** `mouse.scroll_lines` 1 to 20, for a mouse wheel
+- [x] **Adapted · M3** `mouse.touchpad_speed` 25 to 400, for a trackpad
+- [x] **Adapted · M3** `links.open_on` `ctrl_click`, `click`, `off`. For a mouse. Touch uses `link_tap`
 - `links.file_opener` Program for local files. *Desktop only*
 - [ ] **Adapted · M7** `links.remote_files` `auto`, `fetch`, `remote_opener`, `copy`. `auto` previews
 - [ ] **Same · M7** `links.remote_file_opener` Program on the host
@@ -425,8 +425,8 @@ Defaults are goatty's unless the note says otherwise.
 ### Keyboard and commands
 
 - [ ] **Same · M7** `keybindings` Shortcuts, with a recorder for hardware keyboards
-- [ ] **Same · M3** `keyboard.ctrl_backspace` `esc_backspace`, `ctrl_w`, `ctrl_h`
-- [ ] **Same · M3** `keyboard.ctrl_delete` `standard`, `alt_d`
+- [x] **Same · M3** `keyboard.ctrl_backspace` `esc_backspace`, `ctrl_w`, `ctrl_h`
+- [x] **Same · M3** `keyboard.ctrl_delete` `standard`, `alt_d`
 - [ ] **Adapted · M8** `keyboard.option_as_meta` iPad keyboards
 - [ ] **Same · M7** `commands.custom` Your commands (`title`, `run`, `open_in`, `send_keys`, `when_program`, `keywords`)
 - [ ] **Same · M7** `commands.open_in` Where plugin commands open
@@ -434,9 +434,9 @@ Defaults are goatty's unless the note says otherwise.
 ### Connections, notifications, updates
 
 - [ ] **Adapted · M6** `ssh.discover` Desktop reads `~/.ssh/config`. Phones import it
-- [ ] **Adapted · M2** `ssh.hosts` Host, name, plain. Login details are stored beside it in `mobile.json`
+- [x] **Adapted · M2** `ssh.hosts` Host, name, plain. Login details are stored beside it in `mobile.json`
 - [ ] **Adapted · M4** `ssh.open_in` Always a tab on phones
-- [ ] **Same · M3** `ssh.local_echo` `auto`, `always`, `never`
+- [x] **Same · M3** `ssh.local_echo` `auto`, `always`, `never`
 - [ ] **Later · M9** `tailnet.discover` Needs built-in Tailscale
 - [ ] **Later · M9** `tailnet.all_devices` Needs built-in Tailscale
 - [ ] **Same · M4** `notifications.in_app` `never`, `unfocused`, `background`, `always`
@@ -555,19 +555,20 @@ Edited on the phone, applied on the host through the protocol. All are **Same** 
 
 ## 11. Mobile settings (`mobile.json`)
 
-New. Names are proposals.
+New. Names of later milestones are proposals. Built ones have the name they have in the file.
 
 - [ ] **New · M4** `start.resume` `never`, `1h`, `12h` (default), `1d`, `always`
 - [ ] **New · M4** `start.pinned` A place to open instead of asking
-- [ ] **New · M3** `keybar.layout`, `keybar.rows`, `keybar.key_size` Key bar
-- [ ] **New · M7** `keybar.per_host`, `keybar.program_rows` Layouts by host and program
-- [ ] **New · M3** `keybar.haptics`, `keybar.repeat_ms` Feel
-- [ ] **New · M3** `input.mode` `direct` (default), `composing`, `composer`
-- [ ] **New · M3** `input.composer_enter` Send with or without Enter
-- [ ] **New · M3** `input.auto_composer_for_agents` Off by default
-- [ ] **New · M3** `touch.link_tap` `ask` (default), `open`, `off`
+- [x] **New · M3** `keys` (rows, further rows, rows for programs) and `key_height` Key bar
+- [ ] **New · M7** `keybar.per_host` Layouts by host. Rows for programs are there already
+- [ ] **New · M3** `haptics`, `key_repeat_ms` Feel. Repeat works, haptics are still to be felt on a phone
+- [x] **New · M3** `input_mode` `direct` (default), `composing`, `composer`
+- [x] **New · M3** `composer_enter` Send with or without Enter
+- [x] **New · M3** `composer_for_agents` Off by default
+- [x] **New · M3** `link_tap` `ask` (default), `open`, `off`
 - [ ] **New · M4** `touch.swipe_panes` Swipe between panes
-- [ ] **New · M3** `touch.pinch_zoom` Pinch for text size
+- [x] **New · M3** `pinch_zoom` Pinch for text size
+- [x] **New · M3** `swipe_sessions`, `volume_keys_resize`, `hide_bar_with_keyboard`, `keep_screen_on`, `show_stats` Small switches
 - [ ] **New · M4** `size.on_open` `watch` (default) or `take`
 - [ ] **New · M4** `size.min_columns` Off (default), 80, 100, 120
 - [ ] **New · M5** `network.data_saver` `auto` (default), `on`, `off`
@@ -575,7 +576,7 @@ New. Names are proposals.
 - [ ] **New · M5** `security.app_lock` Off, on open, after 1, 5 or 15 min
 - [ ] **New · M5** `security.hide_in_switcher`, `security.block_screenshots`
 - [ ] **New · M5** `security.lock_screen_text` Hidden (default) or shown
-- [ ] **New · M2** `hosts.<id>` Routes, user, key id, jump hosts. Never a secret
+- [x] **New · M2** `hosts.json` Address, user, key id, jump host. Never a secret. Several routes come with M6
 - [ ] **New · M6** `hosts.<id>.on_connect` Command for plain SSH
 - [ ] **New · M9** `push.<host>` Off by default
 
@@ -617,7 +618,7 @@ Same groups, names and search words as the desktop, so people find things where 
 - [ ] **Adapted · M7** Troubleshooting: overrides, startup time, configuration, problems of phone and host, connection log
 - [ ] **Adapted · M7** Backup & reset: export and import a profile through the share sheet
 - [ ] **Adapted · M7** About: app, core and protocol versions, licences
-- [ ] **New · M3** Key bar
+- [x] **New · M3** Key bar
 - [ ] **New · M5** Security & privacy
 - [ ] **New · M5** Data & battery
 
@@ -627,13 +628,13 @@ What the app must send and understand. `goatty-client` already handles these, so
 
 ### Client to daemon
 
-- [ ] **M1** `Hello`, `Ping`, `Rtt`, `Compress`
-- [ ] **M1** `ListSessions`, `Create`, `Attach`, `Detach`
-- [ ] **M1** `Input`, `Resize`, `Ack`
-- [ ] **M2** `FetchHistory`, `SetPalette`
+- [x] **M1** `Hello`, `Ping`, `Rtt`, `Compress`
+- [x] **M1** `ListSessions`, `Create`, `Attach`, `Detach`
+- [x] **M1** `Input`, `Resize`, `Ack`
+- [x] **M2** `FetchHistory`, `SetPalette`
 - [ ] **M4** `TakeSize`, `Kill`
 - [ ] **M4** `ListWorkspaces`, `JoinWorkspace`, `LeaveWorkspace`, `CreateWorkspace`, `SaveWorkspace`, `RenameWorkspace`, `CloseWorkspace`, `GetWorkspace`, `SetWorkspacePeers`
-- [ ] **M3** `StatPath`
+- [x] **M3** `StatPath`
 - [ ] **M7** `ReadFile`, `Run`
 - [ ] **M6** `Net`, `Platform`, `InstallDaemon`, `Restart`
 - [ ] **M7** `GetHostSettings`, `SetHostSettings`, `ListGenerations`, `Rollback`, `ReloadShells`
@@ -643,12 +644,12 @@ What the app must send and understand. `goatty-client` already handles these, so
 
 ### Daemon to client
 
-- [ ] **M1** `Hello`, `Pong`, `Ok`, `Error`, `FlowWindow`, `Zstd`
-- [ ] **M1** `Sessions`, `Attached`, `Output`, `Resync`, `Exited`
-- [ ] **M2** `TopLine`, `History`, `Process`, `Cwd`
+- [x] **M1** `Hello`, `Pong`, `Ok`, `Error`, `FlowWindow`, `Zstd`
+- [x] **M1** `Sessions`, `Attached`, `Output`, `Resync`, `Exited`
+- [x] **M2** `TopLine`, `History`, `Process`, `Cwd`
 - [ ] **M4** `SizeControl`
 - [ ] **M4** `Workspaces`, `Joined`, `WorkspaceSaved`, `WorkspaceLayout`, `LayoutChanged`, `WorkspacesChanged`
-- [ ] **M3** `PathStat`
+- [x] **M3** `PathStat`
 - [ ] **M7** `FileData`
 - [ ] **M6** `Net`, `Platform`, `Installed`
 - [ ] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
