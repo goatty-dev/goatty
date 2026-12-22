@@ -10,6 +10,7 @@
 //! [`Terminal::with_term`] / [`Terminal::snapshot_into`] and copy out what
 //! they need.
 
+pub mod box_drawing;
 pub mod colors;
 mod frame;
 pub mod graphics;
