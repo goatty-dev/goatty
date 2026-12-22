@@ -299,6 +299,11 @@ impl HostConn {
 
     /// Connect unless it's connected or busy. Returns at once.
     pub fn connect(self: &Arc<Self>) {
+        self.connect_with(None);
+    }
+
+    /// `shell`: go on with this login instead of asking for everything again.
+    fn connect_with(self: &Arc<Self>, shell: Option<Arc<Shell>>) {
         let attempt = {
             let mut s = self.state.lock();
             match s.phase {
@@ -323,7 +328,7 @@ impl HostConn {
             s.attempt
         };
         self.ctx.changed(Topic::Hosts);
-        self.in_background("goatty-connect", move |me| me.open(attempt));
+        self.in_background("goatty-connect", move |me| me.open(attempt, shell));
     }
 
     fn in_background(self: &Arc<Self>, name: &str, f: impl FnOnce(Arc<Self>) + Send + 'static) {
@@ -333,10 +338,10 @@ impl HostConn {
         }
     }
 
-    fn open(self: Arc<Self>, attempt: u64) {
-        let Some(login) = self.login(None) else { return };
+    fn open(self: Arc<Self>, attempt: u64, shell: Option<Arc<Shell>>) {
+        let new = || Some(Arc::new(Shell { login: self.login(None)?, failure: Mutex::default() }));
+        let Some(shell) = shell.or_else(new) else { return };
         let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned() else { return };
-        let shell = Arc::new(Shell { login, failure: Mutex::default() });
         let mut target = SshTarget::with_shell(&host.address, shell.clone());
         target.remote_daemon = host.daemon;
         if !self.update(attempt, |s| (s.shell, s.target) = (Some(shell.clone()), Some(target.clone()))) {
@@ -521,7 +526,7 @@ impl HostConn {
                 }
             });
             match next {
-                Some(true) => me.connect(),
+                Some(true) => me.connect_with(Some(shell)),
                 Some(false) => {
                     if let Some(conn) = me.connection() {
                         let (weak, watch) = (Arc::downgrade(&me), Arc::downgrade(&conn));

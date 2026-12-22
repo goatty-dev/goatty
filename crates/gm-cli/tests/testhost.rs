@@ -303,7 +303,13 @@ fn goattyd_is_installed_after_consent() {
         assert!(size > 1_000_000);
         let start = Instant::now();
         p.app.install_daemon(p.host.clone(), false);
-        let v = p.settle(Duration::from_secs(120));
+        // On the login that's there: the password isn't saved, and nobody wants to type it twice.
+        let done = p.os.wait_for(Duration::from_secs(120), || {
+            assert!(p.app.questions().is_empty(), "asks again");
+            let v = p.view();
+            (!matches!(v.phase, Phase::Connecting | Phase::Installing { .. })).then_some(v)
+        });
+        let v = done.expect("installing takes too long");
         assert_eq!(v.phase, Phase::Connected);
         println!("installed (blocked: {blocked}) in {:?}", start.elapsed());
         assert_eq!(v.daemon_version.as_deref(), Some(DAEMON_VERSION));
@@ -370,6 +376,8 @@ fn history_selection_and_commands() {
     let mut s = p.open(None, SIZE);
     s.run("seq 1 3000; echo https://example.com/x");
     s.until("https://example.com/x");
+    // The next prompt moves everything up once more.
+    s.until("❯");
     assert_eq!(s.pane.scroll_at(5, CellPos { col: 0, row: 0 }, Default::default()), Scrolled::History { at_end: false });
     s.pane.scroll_to(2000);
     let old = p.os.wait_for(Duration::from_secs(5), || s.draw().text.iter().any(|l| l == "1000").then_some(()));
