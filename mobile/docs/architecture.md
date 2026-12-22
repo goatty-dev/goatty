@@ -1,0 +1,932 @@
+# goatty mobile: architecture and plan
+
+Status: **architecture settled and approved, M0 to M3 in progress** (2026-12-22). Checked against goatty `260a51e` (0.4.6-rc.2, protocol v20).
+
+This file holds the architecture, the reasons for it, and the implementation plan. [`features.md`](features.md) tracks every goatty feature and setting and what happens to it on a phone.
+
+How to use the checkboxes: tick a box when the item is merged **and** its check passes. Items are numbered (`U3`, `M2.4`) so commits and issues can name them.
+
+## Contents
+
+1. [The decision in short](#1-the-decision-in-short)
+2. [Goals and limits](#2-goals-and-limits)
+3. [What exists, and what we take from it](#3-what-exists-and-what-we-take-from-it)
+4. [Three architectures](#4-three-architectures)
+5. [Decision](#5-decision)
+6. [System design](#6-system-design)
+7. [The terminal view](#7-the-terminal-view)
+8. [Touch, keyboard and key bar](#8-touch-keyboard-and-key-bar)
+9. [Opening the app, workspaces, tabs, panes](#9-opening-the-app-workspaces-tabs-panes)
+10. [Connections](#10-connections)
+11. [Keys, passwords and app security](#11-keys-passwords-and-app-security)
+12. [Cellular, background and battery](#12-cellular-background-and-battery)
+13. [Notifications and push](#13-notifications-and-push)
+14. [Settings and sync](#14-settings-and-sync)
+15. [Changes needed in goatty](#15-changes-needed-in-goatty)
+16. [Quality: budgets, tests, CI, release](#16-quality-budgets-tests-ci-release)
+17. [Implementation plan](#17-implementation-plan)
+18. [Risks](#18-risks)
+19. [Decisions that are yours](#19-decisions-that-are-yours)
+20. [What was checked, and what wasn't](#20-what-was-checked-and-what-wasnt)
+
+---
+
+## 1. The decision in short
+
+**The shared core is goatty's own Rust code. The UI is written twice, natively: Kotlin with Jetpack Compose on Android, Swift with SwiftUI on iOS.**
+
+```
+ Android app (Kotlin, Compose)          iOS app (Swift, SwiftUI)
+   terminal view: Canvas, row cache       terminal view: Metal
+   Keystore, service, IME                 Keychain, Secure Enclave, IME
+                    \                    /
+              UniFFI (calls and state) + a flat frame buffer (cells)
+                                |
+                      goatty-mobile-core (Rust, new, this repo)
+      start screen, tabs and panes, key bar, hosts, lifecycle, SSH (russh)
+                                |
+   goatty-client   goatty-term   goatty-proto   goatty-config   goatty-net
+                (Rust, unchanged crates from the goatty repo)
+```
+
+You asked for the core logic to be written once in Kotlin. This plan keeps the "once" and the native UIs, but the "once" is Rust, because **that core already exists**. goatty's client, terminal, prediction, workspace merge, pairing and settings are Rust libraries, and most of them already compile for phones without changes (section 20). A Kotlin core would have to be written from nothing and then follow a protocol that went through 20 versions in 38 days (2026-11-07 to 2026-12-15).
+
+You would still write a lot of Kotlin: the whole Android app is Kotlin.
+
+## 2. Goals and limits
+
+### Goals
+
+- [ ] **G1** Connect to goattyd directly, as a full client like the Windows, macOS and Linux apps: same sessions, same workspaces, live on both sides.
+- [ ] **G2** Plain SSH for hosts without goattyd.
+- [ ] **G3** Fast: typing and scrolling feel like a native app at the display's full refresh rate.
+- [ ] **G4** The best touch handling of any terminal on Android: selection, scrolling, arrows, special keys and IME all work without fighting the user.
+- [ ] **G5** Nerd Font glyphs, box drawing, emoji, CJK, ligatures and images render correctly out of the box.
+- [ ] **G6** Survives cellular: network changes, dead zones, a locked phone, data limits.
+- [ ] **G7** SSH keys are easy to set up, and passwords are stored safely.
+- [ ] **G8** Familiar to goatty users: same names, themes, icons, settings and actions.
+- [ ] **G9** Opens where you left off. With no recent session, it asks where you want to jump in.
+
+### Not goals
+
+- No local shell on the phone. Termux does that.
+- No VNC, RDP, SMB, or general file manager. Haven shows how a broad scope costs polish.
+- No shell plugins on the phone. They run on hosts, and the app manages them there.
+- No third connection mode. goatty's rule D8 stays: a host is goattyd or plain SSH.
+
+### Rules inherited from goatty
+
+- Reads of the clipboard by programs (OSC 52) are denied.
+- `goatty://` links only navigate. They never run, connect or change anything.
+- goattyd is installed only after consent, and nothing ends a session without telling the user.
+- goattyd opens no network socket.
+- Keys typed while disconnected are dropped, never replayed into a shell later.
+
+## 3. What exists, and what we take from it
+
+21 projects were cloned and read, not run. Stars are from 2026-12-21.
+
+| Project | Licence | What it is | Take | Avoid |
+|---|---|---|---|---|
+| [retty-mobile](https://github.com/qiudaomao/retty-mobile) ★9 | README says Apache-2.0, **no licence file** | Closest match: shared Rust core, SwiftUI and Compose, for a similar daemon | Two-layer bridge (UniFFI for state, flat buffers for cells), one-pane pager with layout wireframes, takeover on focus | Copying code while the licence is unclear |
+| [Termix Mobile](https://github.com/Termix-SSH/Mobile) ★346 | Apache-2.0 | React Native shell with native terminal and a Rust SSH core (`russh` + UniFFI) | Key bar model (rows, groups, long-press variants, layouts per host), IME edit diffing (`ImeShadow`), dirty-row drawing, layout editor | A third UI layer between the platform and the terminal |
+| [Haven](https://github.com/GlassHaven/Haven) ★1610 | **AGPL-3.0: ideas only** | Kotlin, very wide scope | Session restore, compose/raw keyboard modes, guided key rotation, app lock | Its code, and its scope |
+| [ConnectBot](https://github.com/connectbot/connectbot) ★3691, [termlib](https://github.com/connectbot/termlib) ★30 | Apache-2.0 | The long-standing Android SSH client | Hardware-backed keys with a StrongBox-to-TEE fallback, one queue for keys, IME and paste, no locks while drawing, selection magnifier | |
+| [chuchu](https://github.com/jossephus/chuchu) ★319 | MIT | Compose + libghostty-vt | Theme picker size and speed | |
+| [bellterm](https://github.com/EmmetZ/bellterm) | Apache-2.0 | Android client for the Herdr daemon | Status dots on tabs, drawer of workspaces and agents, trust per jump host, pausing hidden panes | |
+| [remux](https://github.com/h3nock/remux) ★562 | MIT | iOS tmux client | Pane map, one pane at a time, arrow joystick (drag further, repeat faster), composer with dictation, attachments | |
+| [Heeler](https://github.com/ZingerLittleBee/Heeler) ★1042 | Apache-2.0 | iOS client for agents | QR pairing, several routes per host, end-to-end encrypted push, Live Activities, demo mode | A private key inside a QR code |
+| [Spectty](https://github.com/ocnc/spectty) ★44 | MIT | iOS, Metal | CoreText glyph atlas, drawing only on demand | |
+| [Blink](https://github.com/blinksh/blink) ★7042, [VVTerm](https://github.com/vivy-company/vvterm) ★402 | **GPL-3.0: ideas only** | iOS | Hardware keyboard depth (Blink) | Their code |
+| [Conduit](https://github.com/gwitko/Conduit) ★462 | Apache-2.0 | Flutter | FIDO keys, one-tap public key upload | `dataSync` service type (Android limits it to 6 hours a day) |
+| [Termux](https://github.com/termux/termux-app) ★67600 | App GPLv3, terminal libraries Apache-2.0 | Local terminal | Extra-keys behaviour people already know, battle-tested IME workarounds | GPL parts |
+| [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) ★1802 | MIT | Swift terminal | Reference for `UITextInput` | |
+
+**The gap we fill.** Retty and bellterm come closest on Android: both are clients for a session daemon. In what we read, neither edits a workspace live together with a desktop window. goatty already has that part, so our effort can go into touch, typing and rendering.
+
+**Libraries**
+
+| Need | Choice | Why |
+|---|---|---|
+| SSH | [russh](https://github.com/warp-tech/russh) 0.66, Apache-2.0 | Pure Rust, used by Termix and Retty on both platforms. Its `Signer` trait lets a key stay in Keystore or Secure Enclave, and `connect_stream` makes jump hosts simple |
+| Bridge | [UniFFI](https://github.com/mozilla/uniffi-rs) 0.33, MPL-2.0 | Generates both Kotlin and Swift |
+| Terminal | `goatty-term` (rio-vt) | Same engine as the desktop and the daemon |
+
+## 4. Three architectures
+
+All three have native UIs. They differ in where the shared logic lives.
+
+### A. Kotlin Multiplatform core
+
+Protocol, client, workspace merge, pairing and state in Kotlin `commonMain`. Compose on Android, SwiftUI on iOS using the Kotlin framework.
+
+- **For:** one language for core and Android. Good tooling for shared view models. Matches the first idea.
+- **Against:**
+  - Rewrites what exists. goatty's `proto`, `client`, `term`, `config` and `net` crates are about 44,000 lines with tests.
+  - The wire format is `postcard`, which has no official Kotlin version. Every enum order would be kept in step by hand.
+  - No terminal engine for KMP covers iOS. [libghostty-cmp](https://github.com/xchacha20-poly1305/libghostty-cmp) has Android, JVM and web. We would bind a C or Rust engine anyway.
+  - goatty's local echo prediction, history insertion, prompt marks and agent status live in `goatty-term`. They would be ported or lost.
+  - SSH needs two implementations (sshj or JSch on Android, Citadel or libssh2 on iOS), or Rust again.
+
+### B. goatty's Rust core, native UIs
+
+The goatty crates plus one new crate for mobile logic. UniFFI exposes state and actions. Terminal cells cross in a flat buffer.
+
+- **For:**
+  - Same code as the desktop, so a protocol change is a dependency update, not a port.
+  - Bug-for-bug the same terminal, prediction and workspace merge on phone and desktop.
+  - One SSH stack and one security review for both platforms.
+  - Termix already combines Rust, `russh` and UniFFI in a published app, and Retty follows the same shape.
+- **Against:**
+  - Kotlin developers meet Rust as soon as they change core logic.
+  - Builds need the NDK and an iOS toolchain. Debugging crosses a language border.
+  - goatty needs some changes first (section 15).
+
+### C. Hybrid: Rust engine under a KMP presentation layer
+
+Rust for protocol, terminal and SSH. Shared view models in Kotlin. Native views on top.
+
+- **For:** keeps most of B's reuse, and shared UI state is in Kotlin.
+- **Against:**
+  - iOS calls Swift → Kotlin → Rust. That is two borders, two memory models and two sets of error types.
+  - The bridge is the weak part. [Gobley](https://github.com/gobley/gobley) is the UniFFI route for KMP and is reported to trail UniFFI releases.
+  - The layer it adds is thin: most state (tabs, layout, connection) already lives in Rust.
+
+A single cross-platform UI (Flutter, React Native, Compose on iOS) was ruled out because you want native UIs.
+
+### Comparison
+
+5 is best. The scores are judgement, not measurement.
+
+| Criterion | Weight | A: KMP | B: Rust core | C: Hybrid |
+|---|---:|---:|---:|---:|
+| Stays in step with goattyd | 5 | 1 | 5 | 5 |
+| Feature parity with little extra work | 5 | 1 | 5 | 4 |
+| Speed of terminal and input | 4 | 3 | 5 | 4 |
+| Native feel | 4 | 5 | 5 | 5 |
+| iOS at full quality | 4 | 2 | 5 | 3 |
+| Ease for Kotlin developers | 3 | 5 | 3 | 3 |
+| Build and debugging simplicity | 3 | 4 | 3 | 1 |
+| Low risk from young dependencies | 3 | 3 | 4 | 2 |
+| **Weighted total (max 155)** | | **86** | **140** | **111** |
+
+## 5. Decision
+
+- [x] **AD-1 Architecture B.** Only B gives phone and desktop the same behaviour without maintaining it twice.
+
+What would change it:
+
+- goatty freezes its protocol **and** publishes a spec with test vectors. Then A becomes reasonable, though still more work.
+- The M0 gate fails: Rust to Kotlin to screen cannot meet the budgets in section 16.
+- Shared UI state grows so large that writing it in Rust slows us down. Then C can be added **above** B without undoing anything.
+
+Further decisions:
+
+- [x] **AD-2** Android first. iOS compiles in CI from M1, and its UI starts once Android has proved the core (after M4).
+- [x] **AD-3** The core pushes ready-to-draw state, and the UIs contain no goatty logic. If both apps need the same `if`, it belongs in Rust.
+- [x] **AD-4** Native renderers per platform behind one frame format (section 7). No shared GPU renderer.
+- [x] **AD-5** Android service type is `specialUse` (section 12).
+- [x] **AD-6** Minimum versions: Android 10 (API 29) for `RenderNode` and custom font fallback chains, iOS 17 for Observation. The project builds for `arm64-v8a`, `x86_64` (emulator, Chromebook) and 16 KB pages.
+- [x] **AD-7** This repo stays separate from goatty and pins it by git tag. Logic useful to both moves into goatty.
+- [x] **AD-8** Licence: MIT OR Apache-2.0, like goatty. AGPL and GPL projects are read for ideas only.
+
+## 6. System design
+
+### Repository layout
+
+```
+goatty-mobile/
+  core/                       Rust workspace
+    crates/goatty-mobile-core/   hosts, connections, panes, key bar, settings, render lists
+    crates/goatty-ssh/           russh: connect, auth, host keys, jump hosts, channels
+    crates/goatty-mobile-ffi/    UniFFI surface + JNI frame access (no logic)
+    crates/gm-cli/               command line client on the core, for tests without a phone
+  android/
+    app/                      Compose app, navigation, vault, screens
+    terminal/                 terminal view, IME, gestures (no app knowledge)
+  ios/                        (from M8) SwiftUI app and Metal view
+  testhost/                   container with sshd + goattyd, network shaping
+  scripts/                    build and check scripts
+  docs/
+```
+
+- goatty crates come in as `git` dependencies on a tag. A local `[patch]` points to `../goatty` during development.
+- goatty's own `[patch.crates-io]` entries only concern GPUI on Linux and Windows, so the core does not need them.
+- `goatty-shell` and `goatty-daemon` are not linked into the app. Host work happens on hosts.
+
+### Which part does what
+
+| Concern | Owner |
+|---|---|
+| Wire protocol, flow control, reconnect, history | `goatty-client`, `goatty-proto` |
+| Terminal state, marks, links, images, paste checks, prediction, key encoding | `goatty-term` |
+| Client and host settings, themes, actions | `goatty-config` |
+| Pairing and device identity | `goatty-net` |
+| Workspace layout, merge, fuzzy search, agent status, box drawing | new GPUI-free crates taken out of `goatty-app` (U4) |
+| SSH | `goatty-ssh` |
+| Start screen, navigation state, key bar state, size policy, network policy | `goatty-mobile-core` |
+| Drawing, gestures, IME, vault, biometrics, service, notifications, files | platform code |
+
+### The bridge
+
+**Layer 1, state and actions (UniFFI).** Low frequency: opening tabs, settings, prompts, connection state.
+
+```rust
+// Sketch, not final names.
+#[uniffi::export(with_foreign)]
+trait Platform: Send + Sync {
+    fn state_changed(&self, part: StatePart);          // "pull again", no payload
+    fn pane_dirty(&self, pane: PaneId);                // at most once until the next pull
+    fn ask(&self, prompt: Prompt);                     // password, host key, confirmation
+    fn vault_get(&self, id: SecretId, reason: String) -> Result<Vec<u8>, VaultError>;
+    fn sign(&self, key: KeyId, data: Vec<u8>) -> Result<Vec<u8>, VaultError>;
+    fn notify(&self, n: Notice);
+}
+```
+
+The core publishes immutable snapshots with a version number (`StartScreen`, `WorkspaceView`, `ConnectionState`, `KeyBarState`). Kotlin wraps them in `StateFlow`, Swift in `@Observable`.
+
+**Layer 2, rows (JNI and C).** Up to 120 times a second. The core turns the cells of `goatty_term::Frame` into a list that is ready to draw, so grouping, colors, reverse video and box drawing are decided once for both platforms. The platform passes a reusable buffer and gets back:
+
+```
+header       magic, version, seq, cols, rows, cursor, caret, mode, colors,
+             display offset, history
+row table    one entry per row, changed rows carry data, the rest say "same as before"
+per row      background rects (first column, columns, color)
+             text runs (first column, columns, color, style, UTF-16 text)
+             shape cells (box drawing, blocks, Braille, Powerline)
+             marks (links, search hits, selection handles)
+images       id, placement, layer (pixels fetched once by id)
+```
+
+- ASCII text of one style forms a run. Every other character is its own run, placed at its cell, so a wide fallback glyph can't shift the rest of the line.
+- The geometry of a shape character is fetched once per size and cached by the platform.
+- Row hashes decide what changed. An idle terminal costs nothing.
+
+- [ ] Layout is versioned and checked at startup. A mismatch is a clear error, never a misread.
+- [ ] Every entry point catches panics. A Rust panic becomes an error screen with "Copy details", not a process abort.
+
+### Threads
+
+```
+socket/SSH ─► reader thread per connection ─► Terminal.feed ─► "dirty" flag
+                                                                  │ (coalesced)
+display refresh ─► pull frame (short lock, copy dirty rows) ─► draw (no lock)
+keys, IME, paste, mouse ─► one ordered queue per pane ─► writer thread
+```
+
+- goatty's client uses blocking threads and stays that way. `russh` needs tokio, so `goatty-ssh` owns one small runtime and hands blocking reader and writer ends to `goatty-client`.
+- The UI thread never waits for the network or for a lock held during parsing.
+- One queue per pane for all input. ConnectBot documents that separate paths for keys and paste reorder text.
+
+## 7. The terminal view
+
+### Android
+
+A custom `View` hosted in Compose. Compose itself is not in the drawing path.
+
+- One `RenderNode` per terminal row. Only dirty rows are recorded again. Scrolling moves nodes.
+- Text is drawn in runs with `Canvas.drawTextRun`. Android's text stack supplies shaping, hinting, emoji and its own GPU glyph cache.
+- Runs come split from the core (section 6), so a wide fallback glyph cannot shift the line.
+- Draws only when something changed. An idle terminal draws nothing (the cursor stops blinking after a few seconds without input).
+
+Termix and Retty also draw on Canvas. If M0 shows it misses the budget on a mid-range phone, the fallback is a `SurfaceView` with a glyph atlas in OpenGL ES, behind the same frame format.
+
+### iOS
+
+`CAMetalLayer` with a glyph atlas filled by CoreText, driven by `CADisplayLink`, paused when nothing changes. Spectty shows this approach at small scale. ProMotion needs `CADisableMinimumFrameDurationOnPhone`.
+
+### Fonts
+
+- [ ] Bundle goatty's **JetBrainsMono Nerd Font** (four styles) and **Inter** for the UI, both OFL.
+- [ ] Fallback order: chosen font → user fallbacks → bundled JetBrainsMono Nerd Font → system emoji → system CJK. The desktop falls back the same way, so icons work with any font.
+- [ ] Import `.ttf` and `.otf` files, with a preview that includes icons, box lines and similar letters (`0O 1lI`).
+- [ ] Box drawing, blocks, Braille, Powerline and sextants come from goatty's `box_drawing.rs` geometry, not the font, so there are no seams.
+- [ ] Icons never shift the grid. A glyph wider than its cells is scaled down to fit.
+- [ ] Ligatures follow `terminal.renderer`: `glyphs` (off) or `shaped` (on).
+
+### Images
+
+Kitty, sixel and iTerm2 images are decoded by `goatty-term`. The platform uploads each image once per id and keeps a bounded cache. On metered connections, large images wait for a tap (section 12).
+
+### Accessibility
+
+- [ ] TalkBack and VoiceOver read lines, and new output is announced in batches.
+- [ ] All controls have labels and at least 48 dp / 44 pt targets, except key bar keys, whose size the user sets.
+- [ ] Reduced motion, bold text and system font scale apply to the app UI. Terminal text keeps its own size.
+
+## 8. Touch, keyboard and key bar
+
+### Gestures
+
+Every gesture has a visible alternative.
+
+| Gesture | Result |
+|---|---|
+| Tap | Focus, show the keyboard. A click if the program uses the mouse |
+| Tap on a link | Small sheet with the target: Open, Copy. Never opens at once |
+| Drag up or down | Scroll with inertia. In a full-screen program: wheel events or arrow keys, as on the desktop |
+| Long press | Select a word, with magnifier, handles and Copy / Paste / Search / Share |
+| Double tap, triple tap | Select word, select line |
+| Drag past the edge while selecting | Scrolls and keeps selecting |
+| Pinch | Text size, with the new column count shown |
+| Swipe left or right on the tab bar | Previous or next tab |
+| Swipe left or right in the terminal | Next pane, off for programs that use the mouse, can be turned off |
+| Two-finger tap | Terminal menu (the desktop's right click) |
+| Two-finger drag | Always scrolls goatty's history, even inside a mouse program |
+
+- [ ] When a program uses the mouse, long press still selects text and a chip offers "Touch controls the app / the text".
+- [ ] A new line of output never moves text under the finger while scrolled up. The scroll pill shows "New output ↓".
+- [ ] Previous and next command use goatty's prompt marks and appear beside the scroll pill.
+
+### Text input
+
+Terminals fail on Android mostly here, so it gets its own spike (M0.5).
+
+| Mode | For | Behaviour |
+|---|---|---|
+| **Direct** (default) | Shells, vim, TUIs | Each key goes out at once. No suggestions, no autocorrect |
+| **Composing** | CJK, dead keys, glide typing | The IME composes in an overlay at the cursor, and only committed text is sent |
+| **Composer** | Prompts for agents, long commands | A normal text field with autocorrect, dictation, undo and several lines. Send with or without Enter |
+
+- [ ] Direct mode compares what the IME changed with what was sent, and sends the difference (Termix calls this `ImeShadow`). Backspace, autocorrect and Samsung keyboard replacements then stay correct.
+- [ ] Composer text survives a lost connection and an app restart.
+- [ ] The composer opens by itself for agents only if the user turns that on.
+- [ ] Passwords: Direct mode always tells the keyboard not to learn or suggest. goatty's prediction already stays hidden until the host echoes, so a password is never shown. A client cannot see that echo is off, so the composer has its own "Hide text" switch.
+
+### Key bar
+
+Default, one row, scrolls sideways:
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Esc  Tab  Ctrl  Alt  ◉arrows  /  -  |  ~   ^C   ⌘palette  ⌨  │
+└──────────────────────────────────────────────────────────────┘
+```
+
+- **Modifiers:** tap for the next key only, double tap to lock, tap again to release. The state is always visible.
+- **Arrows:** tap a side for one step. Hold and drag for a joystick that repeats faster with distance, with haptic ticks.
+- **Long press on a key** shows variants: Esc → `` ` ``, Tab → Shift+Tab, `/` → `\`, `-` → `_`, ^C → ^D ^Z ^R ^L.
+- **Pages:** swipe up for F1–F12, Home, End, PgUp, PgDn, Ins, Del.
+- **Program rows:** an extra row by foreground program (vim, less, an agent asking for permission). goattyd already reports the program, and custom commands already have `when_program`.
+- **Actions:** a key can be a key, chord, text, snippet, goatty action or custom command.
+
+- [ ] Layout editor: drag keys, change size and row count, live preview, reset, import and export.
+- [ ] Layout per host, with a default for all.
+- [ ] Key repeat, haptics and key size are settings.
+- [ ] Modifiers combine with the soft keyboard **and** with taps (Ctrl+tap).
+
+### Hardware keyboards
+
+- [ ] goatty's default shortcuts work: the Linux table on Android, the macOS table on iPad. Both come from `goatty-config`.
+- [ ] The kitty keyboard protocol is encoded by `goatty-term`.
+- [ ] The key bar hides itself when a hardware keyboard is attached.
+- [ ] Ctrl+Space, Esc and Alt+Tab limits on each OS are documented in the app.
+- [ ] Mouse and trackpad: hover, right click, wheel, drag selection.
+
+## 9. Opening the app, workspaces, tabs, panes
+
+### Opening logic
+
+The rule: **if there is somewhere obvious to go, go there. Otherwise ask.**
+
+```
+open app
+ ├─ from a notification, link or widget ───────────► that tab
+ ├─ app lock on ─► unlock, then continue
+ ├─ no hosts yet ──────────────────────────────────► first run
+ ├─ a recent session exists
+ │     show its last screen at once, marked "Connecting…"
+ │     ├─ connected, session alive ────────────────► continue there
+ │     ├─ session ended ──► start screen, "That session ended"
+ │     └─ no answer in 4 s ─► stay, offer Retry · Other places
+ └─ otherwise ─────────────────────────────────────► start screen
+```
+
+A session is **recent** if all of these hold:
+
+- the user was in it when the app was last left, and did not detach or close it
+- that was less than 12 hours ago (setting: always, 1 h, 12 h, 1 day, never)
+- its host is still configured
+
+If the user touches anything while connecting, the app stops changing the screen by itself.
+
+### Start screen: "Where do you want to jump in?"
+
+```
+┌────────────────────────────────┐
+│ Where do you want to jump in?  │
+│                                │
+│ NEEDS YOU                      │
+│ ● Claude Code asks permission  │
+│   api · devbox · 2 min    [Go] │
+│                                │
+│ WORKSPACES                     │
+│ ┌──────────┐ ┌──────────┐      │
+│ │ ▤▥ goatty│ │ ▤ homelab│      │
+│ │ 4 tabs   │ │ 2 tabs   │      │
+│ │ ● devbox │ │ ○ nas    │      │
+│ └──────────┘ └──────────┘      │
+│                                │
+│ STILL RUNNING                  │
+│ nvim · ~/api · devbox          │
+│ cargo build · devbox · 3 min   │
+│                                │
+│ COMPUTERS                      │
+│ ● devbox   goattyd   [＋ Shell]│
+│ ○ nas      SSH       [＋ Shell]│
+│ ＋ Add a computer              │
+└────────────────────────────────┘
+```
+
+1. **Needs you:** agents that are blocked. Hidden when empty.
+2. **Workspaces:** card with layout miniature, name, hosts, tab count, last used.
+3. **Still running:** detached tabs and sessions that no workspace shows, so nothing is lost.
+4. **Computers:** connection state and a new shell in one tap.
+
+Behaviour:
+
+- [ ] Cached content appears immediately with its age, then updates in place. Rows never jump under a finger.
+- [ ] On Wi-Fi it contacts hosts used in the last 7 days, at most 4 at once. On cellular it contacts only the last-used host, and others on tap.
+- [ ] Slow or offline hosts show their state in their own row and never block the screen.
+- [ ] Search across hosts, workspaces, tabs and directories.
+- [ ] Reachable at any time from the workspace name in the tab bar.
+- [ ] A small "Open here next time" option on long press pins a place as the start.
+
+### First run
+
+Three ways in, best first:
+
+1. **Scan a code.** Run one command on the computer, point the camera at it (section 10).
+2. **Connect with SSH.** Host, user, password once. The app then offers to set up its own key.
+3. **Look around.** An offline demo with a recorded session. App store reviewers need this too.
+
+### Phone layout: one pane at a time
+
+- The tab bar scrolls sideways and shows program icons, agent state and activity marks as on the desktop.
+- A tab with splits shows **one pane**, plus a small map of the split. Tap the map to pick a pane.
+- Landscape can show the split if each pane has at least 40 columns.
+- Floating panes appear in the map as an overlay and open as a sheet.
+
+**Viewing never changes the shared layout.** Splits, sizes and order change only through an explicit action (Split, Close, Move). Active tab, focused pane, zoom and scroll stay on the phone, as goatty already defines.
+
+### Tablets, foldables, Chromebooks
+
+From 700 dp width: real splits with draggable dividers, floating panes, and the vertical tab sidebar. Folding or rotating keeps the focused pane.
+
+### Terminal size: the phone must not wreck the desktop
+
+A session has one size and one controlling client. A phone that takes control reflows the desktop's window to 50 columns.
+
+| Situation | What the phone does |
+|---|---|
+| Nobody else has the session open | Takes the size. goattyd already does this on attach |
+| Another window controls it | **Watches**: scaled to fit the width, pinch to zoom, pan follows the cursor |
+| User taps **Fit to phone** or types | Takes the size, like the desktop's "Take over" |
+| Desktop is used again | The desktop takes it back by itself (existing behaviour), and the phone returns to watching |
+| App stays in the background for 30 s | Detaches and attaches again. goattyd then gives control to the other window, and the phone stays on as a watcher |
+
+This differs from the desktop, which takes the size as soon as a pane comes into view. A setting restores that. A second setting, **minimum columns** (off, 80, 100, 120), keeps programs wide and pans sideways.
+
+## 10. Connections
+
+| | goattyd over SSH | goattyd over Tailscale | Plain SSH |
+|---|---|---|---|
+| Path | `russh` channel running `goattyd proxy` | TCP to the host's tailnet address, port 7422 | `russh` shell with a PTY |
+| Login | SSH key or password | Device key, paired once | SSH key or password |
+| Sessions survive a drop | Yes | Yes | **No** |
+| Workspaces, history on demand, prediction | Yes | Yes | Terminal and tabs only |
+| Needs | sshd | Tailscale app on the phone | sshd |
+
+### goattyd over SSH
+
+1. TCP, SSH handshake, host key check, login.
+2. Run goatty's existing connect script. It prints the platform and the goattyd path.
+3. Run `goattyd proxy` on a channel and speak the goatty protocol over it.
+4. Missing or too old: explain, ask, then install or update.
+
+One SSH connection per host carries all channels. This needs a way to give `goatty-client` a ready stream (U1).
+
+### goattyd over Tailscale
+
+- goatty's gateway checks device keys but does **not** encrypt, because WireGuard does. The phone must therefore make sure the traffic really uses the tunnel.
+- `100.64.0.0/10` is not proof. Mobile carriers use the same range for their own networks, so with Tailscale off, such an address could lead into the carrier's network.
+
+- [ ] Connect only when a VPN interface has a tailnet address **and** the route to the host uses it. Bind the socket to that network on Android. Prefer the host's `fd7a:115c:a1e0::/48` address, which carriers don't use.
+- [ ] If Tailscale is off, say "Turn on Tailscale" with a button to its app. Never fall back silently.
+- [ ] No device discovery in the first version: the desktop uses the Tailscale command line tool, which phones don't have. Pairing codes carry the address.
+- [ ] Later: embedded Tailscale (`libtailscale`), so no second app is needed.
+
+### Pairing with a code
+
+`goattyd net pair` already makes single-use codes. Add a QR version (U6). An SSH code carries **address, port, user and host key fingerprint**, never a private key. The phone shows its public key, and the host's user confirms it.
+
+### Several routes to one host
+
+- [ ] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered.
+- [ ] All routes must show the same pinned host key.
+
+### Plain SSH
+
+There is no daemon, so the app feeds the SSH channel into the same `goatty-term` terminal and lets it answer terminal queries itself.
+
+- [ ] The tab says "Ends if the connection drops" and offers to install goattyd or run a command such as `tmux new -A` on connect.
+- [ ] Jump hosts, each with its own host key check and login.
+- [ ] Agent forwarding off by default, with a confirmation per use.
+- [ ] Port forwarding (local) later.
+
+### Installing or updating goattyd
+
+- goattyd is 17 to 26 MB per platform in the 0.4.6-rc.2 release. It cannot be in the app for five platforms, and on cellular the upload matters.
+- [ ] Default: **the host downloads it** from the GitHub release. The app sends the expected SHA-256, and the host checks it before use.
+- [ ] If the host has no internet: the phone downloads, verifies and uploads it, after showing the size.
+- [ ] Tailscale hosts have no SSH. They use protocol v19 `InstallDaemon` with 1 MiB parts.
+- [ ] Checksums come from inside the app for the matching goattyd version, not from the same place as the download.
+- [ ] Restarting a daemon that has sessions needs a clear confirmation.
+
+## 11. Keys, passwords and app security
+
+### Where secrets live
+
+| Secret | Android | iOS |
+|---|---|---|
+| New SSH key (default) | ECDSA P-256 **inside** Keystore, StrongBox if present, otherwise TEE. Cannot be exported | P-256 in the Secure Enclave. Cannot be exported |
+| Ed25519 or imported key | Encrypted with an AES-256-GCM key from Keystore | Keychain, this device only |
+| Passwords, passphrases | Same as above | Same as above |
+| goatty device key (ed25519) | Same. Needs U5, because goatty stores it in a plain 0600 file | Same |
+| Known host keys, host list | App storage. Not secret, but protected from silent change | App storage |
+
+- [ ] Secrets cross into Rust only at the moment of use and are wiped after. They never appear in logs, crash reports or exports.
+- [ ] Biometric prompt per key: never, once per unlock, every use.
+- [ ] Invalidated keys (new fingerprint enrolled, screen lock removed) lead to a clear repair path, not an unknown error.
+- [ ] Android cloud backup and device transfer exclude the vault. Keychain entries are `ThisDeviceOnly`.
+
+### Making keys easy
+
+- [ ] **Set up a key for me:** log in once with a password, the app creates a key in secure hardware, adds the public key to `authorized_keys`, tests it, and forgets the password. One confirmation, and it shows the exact line it adds.
+- [ ] Share the public key by copy, QR code or share sheet.
+- [ ] Import OpenSSH, PEM and PuTTY keys from a file or by pasting, with passphrase. The clipboard is cleared after a paste.
+- [ ] Per host: which key, which user, password allowed or not.
+- [ ] Import hosts from an `~/.ssh/config` file, including `Port`, `User`, `ProxyJump` and `IdentityFile` names.
+- [ ] RSA (SHA-2), ECDSA, Ed25519 and certificates. FIDO security keys later.
+
+### Host keys
+
+- [ ] First contact shows the fingerprint and how to check it on the computer. Codes from section 10 carry it already.
+- [ ] A changed key blocks the connection. Replacing it takes a deliberate step and is never the default button.
+- [ ] Stored in OpenSSH `known_hosts` format. Import and export work.
+
+### The app itself
+
+- [ ] App lock: off, on open, after 1 / 5 / 15 minutes, with biometrics or the device code.
+- [ ] Hide the terminal in the app switcher, and optionally block screenshots.
+- [ ] The cached last screen is encrypted, excluded from backups and deleted when the user detaches. With app lock on, it appears only after unlocking.
+- [ ] Notifications hide program text on the lock screen by default.
+- [ ] No analytics. Crash reports only if the user sends them.
+
+### Threats considered
+
+| Threat | Answer |
+|---|---|
+| Lost or stolen phone | Keys in hardware, app lock, revoke the device on the host (`goattyd net`), short guide in the app |
+| Fake server | Pinned host keys, codes with fingerprints, no "accept all" |
+| Hostile program in the terminal | Clipboard reads denied, writes announced, links need a tap, titles and notifications shown as plain text, goatty's parser limits |
+| Hostile paste | goatty's paste checks (`paste.confirm`) |
+| Tailnet traffic outside the tunnel | Route check, section 10 |
+| Another app opening `goatty://` links | Links only navigate |
+| Malicious update of goattyd | Checksums built into the app |
+
+## 12. Cellular, background and battery
+
+### What goatty already gives us
+
+Flow control with an adaptive window, skip-and-resync when a client falls behind, history on demand, compressed snapshots, reattaching many panes in one round trip, and local echo prediction. This is most of the hard work, and a main reason for architecture B.
+
+### What a phone needs on top
+
+- [ ] **Network change:** Android's default network callback and iOS's path monitor trigger an immediate reconnect, without waiting for backoff.
+- [ ] **Waking up:** on return to the foreground, send a ping and reconnect if nothing arrives in about 2 seconds. goatty's normal limit is 20 seconds, which feels broken on a phone (U2).
+- [ ] **Honest state:** the last screen stays visible but dimmed. A thin bar says "Reconnecting…" with the reason. Typing is refused with a short shake, and the composer keeps text.
+- [ ] **Slow links:** prediction shows typed characters early above 30 ms, as on the desktop.
+- [ ] **Hidden panes:** on metered networks, only visible panes stream. Others are detached and reattached when shown. Agent state for hidden panes needs U3.
+- [ ] **Smaller first load:** fewer history lines on metered networks (500 instead of 2000), the rest on scroll.
+- [ ] **Live output is not compressed** in the protocol today. Try SSH compression (`zlib@openssh.com`), and consider U8.
+- [ ] **Data use** per host, shown in its details. A data saver switch: auto, on, off.
+- [ ] **No reconnect loops** without a network. Wait for the system to report one.
+
+### Background
+
+| | Android | iOS |
+|---|---|---|
+| Limit | Processes without a foreground service are stopped or lose the network | Apps are suspended shortly after leaving the foreground, and sockets can then be reclaimed |
+| Choice | Foreground service while connected, with a permanent notification and "Disconnect" | A short background task, then a clean detach |
+| On return | Usually still connected | Last screen at once, reconnect, reattach |
+
+iOS cannot hold a terminal connection in the background, and no design changes that. goattyd is what makes this fine: sessions keep running on the host.
+
+**Android service type:** `specialUse`, with an explanation for Play review. Several SSH apps declare `remoteMessaging`, but Android documents that for passing text messages between devices, and Play's example is linking a messaging web client. `dataSync` has a daily time limit. Whether Play accepts our explanation is unknown until we submit, so M5 submits early to a test track.
+
+- [ ] Stop the service after a set time in the background (15 min, 1 h, 4 h, until I disconnect). Default 1 h.
+- [ ] Heartbeat: 5 s in the foreground, about 45 s in the background. goattyd drops a silent client after 60 s. A ping every 5 s would keep the radio awake (U2).
+- [ ] Draw nothing and stop prediction timers in the background.
+- [ ] Explain battery settings only on phones where the vendor kills services, and only after it happened.
+
+### Later
+
+QUIC would let a connection move between Wi-Fi and cellular without a new handshake. goatty decided against it for the desktop (`docs/tailnet.md`), and phones are a new argument for it. Reopen that only if M5 shows that fast reconnects are not good enough.
+
+## 13. Notifications and push
+
+goatty already knows when an agent waits, finishes, or a program sends a notification.
+
+**Stage 1, connected (M5).** Local notifications while the app has a connection. Covers Android with its service.
+
+- [ ] Same switches as the desktop: agent waits, agent done, programs.
+- [ ] Tap opens the exact tab. No notification for the pane on screen.
+- [ ] Android channels per kind. Grouped by host.
+- [ ] A permission request may be answered from the notification only after unlocking and only with the full question shown. Off by default.
+
+**Stage 2, push (M9).** Needed for iOS and for a phone that is not connected.
+
+```
+goattyd ─► (encrypted for this phone) ─► relay ─► APNs / FCM / UnifiedPush ─► phone decrypts
+```
+
+- The phone's push key is exchanged during pairing, so the relay sees only a device token, a size and a time.
+- goattyd opens no listening socket for this, but it does make outgoing HTTPS requests. That is new for goatty, so it is **off until the user turns it on per host**.
+- The relay is small and open source. Someone must run it (section 19).
+
+**Stage 3.** iOS Live Activity and Android ongoing notification with progress. Widgets with workspaces and agents.
+
+## 14. Settings and sync
+
+- The app uses goatty's own `ClientSettings` and file format. Values that make no sense on a phone are kept in the file, hidden in the UI, and marked in [`features.md`](features.md).
+- Phone settings live in `mobile.json`: key bar, gestures, start, size policy, data saver, app lock, background time.
+- Host settings are edited through the protocol, as on the desktop: a draft, a list of problems, Apply, and rollback to earlier generations.
+- Settings search uses goatty's index, so names and keywords match the desktop.
+- [ ] **Bring your look from a computer:** read `settings.json` and themes from a connected goatty desktop (protocol v13 can read files), preview, then import theme, fonts and shortcuts. One time, not live.
+- [ ] Shared shell config (`Shared`, v18): the phone relays between hosts like a desktop client and signs with its own device key. It must be trusted first, using the same review dialog.
+- [ ] Export and import a goatty profile. Secrets are never included.
+
+## 15. Changes needed in goatty
+
+These are proposals for the goatty repo. Nothing there has been changed. The milestone in brackets needs the change first.
+
+- [ ] **U1 Embedded SSH client** (`goatty-client`, before M2). `SshTarget` runs its commands with the system's `ssh`. Add a `RemoteShell` trait it can use instead. Then the proxy command, Windows detection, install, restart and error diagnosis work on a phone unchanged.
+- [ ] **U2 Connection control** (`goatty-client`, before M5). `network_changed()`, `probe(timeout)` and a heartbeat interval that can change at run time.
+- [ ] **U3 Status without output** (protocol, before M5 if possible). Subscribe to agent state, title, program, bell and notifications of a session without its output. Saves data on cellular and is the base for push. New message at the end of the enum, new protocol version.
+- [ ] **U4 GPUI-free crates** (`goatty-app`). `box_drawing.rs` and `links.rs` before M3, the rest before M4. Start with the parts that barely touch GPUI:
+
+  | Part | Lines | GPUI mentions |
+  |---|---:|---:|
+  | `workspace/layout.rs` | 845 | 0 |
+  | `workspace/saved.rs` (format and three-way merge) | 1088 | 29 |
+  | `terminal/links.rs` | 1026 | 6 |
+  | `agent/mod.rs` | 509 | 11 |
+  | `terminal/box_drawing.rs` | 1186 | 13 |
+  | `command_palette/registry.rs` | 847 | 14 |
+  | `workspace/store.rs` | 737 | 10 |
+  | `workspace/sync.rs`, `multi.rs`, `shared_sync.rs` | 5905 | 287 |
+
+  The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. The desktop must use the new crates too, or they will drift.
+- [ ] **U5 Injectable identity and address** (`goatty-net`, before M6). `Identity` from bytes held by a vault, and pairing or login with a plain address instead of a `Tailscale` command line object.
+- [ ] **U6 Codes for phones** (`goattyd`, before M6). `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
+- [ ] **U7 Compatibility promise** (protocol, before the first store release). Client and daemon already negotiate: both use the lower of their two versions, as long as it is inside `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`. New messages therefore don't lock anyone out. Only raising the minimum does, as v20 did (minimum and newest are both 20 today). Proposal: after the first store release, the minimum stays at least 6 months behind, tested in goatty's CI.
+- [ ] **U8 Compressed live output** (protocol, later). Only if measurements on cellular show a real gain.
+- [ ] **U9 Android build fixes** (`goatty-term`, before M1). `media.rs` uses `shm_open` and `shm_unlink`, which Android lacks. Turn that image path off there.
+- [ ] **U12 Rows above the viewport** (`goatty-term`, before M2). `snapshot_into` copies exactly the visible rows. Smooth scrolling shows part of one more.
+- [ ] **U10 Push sender** (`goattyd`, before M9). Off by default, set per host.
+- [ ] **U11 File upload** (protocol, later). Send a photo or file to a host over Tailscale. SSH hosts can use SSH.
+
+## 16. Quality: budgets, tests, CI, release
+
+### Budgets
+
+These are targets. **None has been measured yet.** Reference phone: a mid-range device about three years old, release build.
+
+| What | Target |
+|---|---|
+| Key to screen on a local echo, p95 | 30 ms |
+| Frame work on the UI thread, p95 | 4 ms (fits 120 Hz) |
+| Scrolling 10,000 lines | No dropped frames at the display's rate |
+| 50 MB of `cat` output | UI keeps responding, Ctrl+C works within 200 ms |
+| Cold start to the cached last screen | 700 ms |
+| Resume to live on 100 ms latency, SSH | 1.5 s |
+| Resume to live on 100 ms latency, Tailscale | 0.8 s |
+| Idle in the foreground | 0 frames drawn after the cursor stops blinking |
+| Idle in the background | At most 1 MB per hour |
+| Download size, one architecture | 40 MB |
+
+### Tests
+
+- [ ] **Core:** unit tests on the desktop, with no phone needed. Workspace merges run against goatty's own test cases.
+- [ ] **End to end:** `testhost` runs a real goattyd and sshd. Never the user's own daemon.
+- [ ] **Compatibility:** the core against the oldest supported and the newest goattyd.
+- [ ] **Bad networks:** `tc netem` profiles for 4G, weak 3G, 5% loss, 30 s outage, address change.
+- [ ] **Rendering:** screenshots for box drawing, Nerd Font icons, emoji, CJK, wide characters and images, compared with the desktop.
+- [ ] **IME:** recorded edit sequences from Gboard, Samsung Keyboard, SwiftKey, and Japanese and Chinese input, replayed as tests.
+- [ ] **Lifecycle:** process death on every screen, rotation, fold, split screen.
+- [ ] **Benchmarks:** Macrobenchmark on a real phone for each release.
+- [ ] **By hand, before each release:** a list with vim, htop, tmux, lazygit, fzf, Claude Code, Codex.
+- [ ] **Fuzzing:** frame decoding and import formats (keys, `ssh_config`, codes).
+
+### CI
+
+- [ ] Rust checks and tests on Linux for every change, plus type checks for both phone targets.
+- [ ] Android build and emulator tests on Linux (`cargo-ndk`).
+- [ ] iOS build and simulator tests on macOS.
+- [ ] Licence check that refuses GPL and AGPL, and a dependency security audit.
+- [ ] A weekly build against goatty `main`, to notice breaking changes early.
+
+### Release
+
+- [ ] Google Play: internal test track from M2, closed test from M5.
+- [ ] GitHub releases with signed APKs. F-Droid later, with a build that has no Google services.
+- [ ] App Store: TestFlight from M8. Reviewers get the demo mode.
+- [ ] Encryption export questions answered for both stores.
+
+## 17. Implementation plan
+
+Each milestone ends with something usable and a check that decides whether it is done. Size is relative effort (S, M, L, XL).
+
+```
+M0 prove ─► M1 core ─► M2 first session ─► M3 terminal ─► M4 workspaces ─┬► M5 cellular ─► M6 connections ─► M7 parity ─► Android 1.0
+                                                                          └► M8 iOS ───────────────────────────────────► iOS 1.0
+                                                                                                         M9 push and extras
+```
+
+### M0: Prove the risky parts (M)
+
+Throwaway code. No product work before this passes.
+
+- [ ] **M0.1** Build and link the goatty crates, `russh` and UniFFI for a real Android phone and an iOS simulator. So far only type checks passed.
+- [ ] **M0.2** Android view drawing recorded frames: Canvas with one `RenderNode` per row, measured on a mid-range phone.
+- [ ] **M0.3** Pull frames through JNI at 120 Hz under a flood of output.
+- [ ] **M0.4** `goattyd proxy` over a `russh` channel from a phone, with `goatty-client` on top.
+- [ ] **M0.5** IME test: Gboard, Samsung Keyboard and Japanese input against a shell and vim.
+- [ ] **M0.6** Sign an SSH login with a key inside Keystore, using `russh`'s `Signer`.
+- [ ] **M0.7** Build with 16 KB pages, and measure library size.
+
+**Done when:** M0.2 and M0.3 meet the frame budget, or the OpenGL ES fallback does. If neither does, return to section 5.
+
+### M1: Core and foundations (L)
+
+- [ ] **M1.1** Repo layout, build scripts, CI, licence files. Include a check that every goatty action, setting and protocol message appears in `features.md`.
+- [ ] **M1.2** U1 and U9 agreed and merged in goatty.
+- [ ] **M1.3** `goatty-mobile-core`: hosts, connections, panes, versioned state snapshots.
+- [ ] **M1.4** `goatty-ssh`: login with password, key and keyboard-interactive, host keys, jump hosts, several channels.
+- [ ] **M1.5** `goatty-mobile-ffi`: UniFFI, frame buffer, panic handling, version check.
+- [ ] **M1.6** `testhost` with network shaping.
+- [ ] **M1.7** A small desktop command line client on the core, for tests without a phone.
+- [ ] **M1.8** iOS framework builds in CI.
+
+**Done when:** the command line client attaches to a goattyd over SSH in `testhost`, survives a 30 s outage, and reattaches.
+
+### M2: First real session on Android (L)
+
+- [ ] **M2.1** App shell, goatty theme colors, Inter, icons.
+- [ ] **M2.2** Add a computer by SSH, host key screen, password login.
+- [ ] **M2.3** Vault, hardware key, "Set up a key for me".
+- [ ] **M2.4** Terminal view, direct typing, simple key bar, scrolling.
+- [ ] **M2.5** List, open, create and detach sessions.
+- [ ] **M2.6** Reconnect with visible state.
+- [ ] **M2.7** Detect a missing or old goattyd, install or update after consent.
+
+**Done when:** on a fresh phone, a goatty user reaches a running desktop session over SSH, types in vim, loses the network, and continues in the same session.
+
+### M3: The best terminal on Android (XL)
+
+- [ ] **M3.1** Fonts: bundle, fallbacks, import, ligatures, box drawing (first part of U4).
+- [ ] **M3.2** Gestures and selection with handles and magnifier.
+- [ ] **M3.3** All three input modes.
+- [ ] **M3.4** Full key bar with variants, joystick, pages, editor.
+- [ ] **M3.5** Hardware keyboard, mouse, trackpad.
+- [ ] **M3.6** Links, images, search, output viewer, command jumps.
+- [ ] **M3.7** Paste checks, clipboard rules, terminal menu.
+- [ ] **M3.8** Local echo prediction.
+- [ ] **M3.9** Accessibility.
+
+**Done when:** every budget on typing, scrolling and drawing is met, the IME recordings pass, and the manual program list has no open blockers.
+
+### M4: Workspaces and the start screen (L)
+
+- [ ] **M4.1** The rest of U4 merged in goatty and used by the desktop, or our own save loop as described there.
+- [ ] **M4.2** Join, show, save and merge workspaces. Live updates.
+- [ ] **M4.3** Tab bar with icons, agent state, activity.
+- [ ] **M4.4** One pane at a time with the split map, floating panes.
+- [ ] **M4.5** Start screen, resume logic, first run, demo.
+- [ ] **M4.6** Size policy: watch, Fit to phone, minimum columns.
+- [ ] **M4.7** Command palette, workspace and host switchers.
+- [ ] **M4.8** Workspaces that span several hosts.
+- [ ] **M4.9** Tablet and foldable layout.
+
+**Done when:** phone and desktop edit the same workspace at the same time without losing a tab, merges match goatty's test cases, and only *Fit to phone* or typing resizes a desktop window in use.
+
+### M5: Cellular, background, notifications (L)
+
+- [ ] **M5.1** U2 merged. Network changes, fast wake-up, background heartbeat.
+- [ ] **M5.2** Foreground service, time limit, Play test track with the `specialUse` explanation.
+- [ ] **M5.3** Data saver, hidden panes, data use per host. U3 if merged.
+- [ ] **M5.4** Local notifications for agents and programs.
+- [ ] **M5.5** App lock, hidden previews, encrypted last screen.
+- [ ] **M5.6** Battery and data measured over a normal day.
+
+**Done when:** all bad-network profiles pass, resume meets its budget, and a day of real cellular use shows no stuck connection.
+
+### M6: Every way to connect (L)
+
+- [ ] **M6.1** U5 and U6 merged.
+- [ ] **M6.2** Tailscale with route check, pairing by scan and by six digits.
+- [ ] **M6.3** Plain SSH tabs with jump hosts and a command on connect.
+- [ ] **M6.4** Several routes per host.
+- [ ] **M6.5** Import keys, `ssh_config`, `known_hosts`.
+- [ ] **M6.6** Updating goattyd over Tailscale (v19).
+
+**Done when:** each route works from a clean install with only on-screen help, and the app refuses a tailnet address outside the tunnel.
+
+### M7: Parity and Android 1.0 (XL)
+
+- [ ] **M7.1** All client settings marked *same* or *adapted* in `features.md`.
+- [ ] **M7.2** Host settings: Shell, Prompt, History, Environment, Aliases, Expansions, Snippets.
+- [ ] **M7.3** Plugins: browse, review, install, configure, update.
+- [ ] **M7.4** Snippets and custom commands from palette and key bar.
+- [ ] **M7.5** Theme picker, editor, import. "Bring your look from a computer".
+- [ ] **M7.6** Shared shell config and trust review.
+- [ ] **M7.7** Backup, troubleshooting, copyable report.
+- [ ] **M7.8** U7 agreed. Compatibility tests in both repos.
+- [ ] **M7.9** Security review by someone other than the author.
+- [ ] **M7.10** Store page, help, Android 1.0.
+
+**Done when:** `features.md` has no open item marked M7 or earlier for Android, and every budget is met on the reference phone.
+
+### M8: iOS (XL)
+
+Can start after M4 and run beside M5 to M7.
+
+- [ ] **M8.1** Metal terminal view with glyph atlas.
+- [ ] **M8.2** `UITextInput`, marked text, hardware keyboard, key bar.
+- [ ] **M8.3** Gestures, selection, menus.
+- [ ] **M8.4** Keychain, Secure Enclave, Face ID.
+- [ ] **M8.5** Start screen, workspaces, settings.
+- [ ] **M8.6** Suspend and resume, clean detach.
+- [ ] **M8.7** iPad: splits, several windows, keyboard and pointer.
+- [ ] **M8.8** TestFlight, review, iOS 1.0.
+
+**Done when:** the same checks as M3 to M6 pass on an iPhone and an iPad.
+
+### M9: Push and extras (L)
+
+- [ ] **M9.1** Encrypted push with relay (U10), UnifiedPush for F-Droid.
+- [ ] **M9.2** Live Activity, widgets, quick settings tile, app shortcuts.
+- [ ] **M9.3** Embedded Tailscale.
+- [ ] **M9.4** Send a photo or file to a host, open a host's port in the browser.
+- [ ] **M9.5** FIDO keys, port forwarding.
+- [ ] **M9.6** F-Droid.
+
+## 18. Risks
+
+| Risk | Likelihood | Effect | Answer |
+|---|---|---|---|
+| goatty raises the minimum protocol version | Medium | Phones are locked out until the store update arrives | Versions are negotiated already. U7 before release, weekly build against `main` |
+| goatty changes (U1–U5) are not wanted or slow | Medium | Forked crates | Small separate PRs, useful to the desktop too. You own both repos |
+| Android IMEs misbehave | High | Bad typing, bad reviews | M0.5 early, recorded tests, composer as a way out |
+| Play rejects `specialUse` | Medium | No long background connection | Early test track. goattyd keeps sessions, so the fallback is fast resume |
+| Canvas too slow on cheap phones | Low to medium | Extra renderer work | M0.2 decides, same frame format |
+| No Mac available | Certain for now | iOS stalls | CI on macOS from M1, hardware needed by M8 |
+| Scope grows like Haven's | High | Never polished | Non-goals in section 2, "done when" gates |
+| rio-vt is pinned to one version and lags on fixes | Medium | Terminal bugs | Same risk as the desktop, fixed once for both |
+| Lost trust through a key or host key bug | Low | Severe | Small `goatty-ssh`, fuzzing, outside review (M7.9) |
+
+## 19. Decisions that are yours
+
+The plan assumes the recommendation. None of them blocks M0.
+
+- [x] **D1 Rust core instead of Kotlin.** Decided: yes.
+- [ ] **D2 Protocol promise (U7).** Recommended: 6 months of client compatibility from the first store release.
+- [x] **D3 Push relay.** Decided: left out for now. Everything else works without it.
+- [x] **D4 iOS.** Decided: Android first. There is no Mac or Apple developer account yet, so iOS is only compiled.
+- [ ] **D5 Size on open.** Recommended: the phone watches while a desktop has control. The alternative copies the desktop and takes the size at once.
+- [ ] **D6 Name and app id.** For example `goatty` with `dev.goatty.mobile`. Cannot be changed after the first store upload.
+
+## 20. What was checked, and what wasn't
+
+**Checked on 2026-12-21**, with Rust 1.100.1, as type checks (`cargo check --lib`) in a scratch copy:
+
+| | iOS (arm64) | Android (arm64) |
+|---|---|---|
+| `goatty-proto`, `client`, `config`, `net`, `plugin` | passes unchanged | passes unchanged |
+| `goatty-term` | passes unchanged | fails: no `shm_open` / `shm_unlink`. Passes with both stubbed |
+| `goatty-shell` (not needed by the app) | passes unchanged | fails: no `AT_EACCESS`. Passes with it defined |
+| `russh` 0.65.4 with UniFFI 0.33.0 | passes | passes |
+
+C and C++ parts were compiled with Zig against stand-in headers, not the Android NDK or the iOS SDK.
+
+**Not checked:**
+
+- Nothing was linked, installed, run on a phone or measured. M0 does that.
+- The reference projects were read, not run. Notes on how they feel are yours.
+- Whether Play accepts `specialUse` for this app.
+- Reports about Gobley's release lag are second-hand.
+- Ed25519 inside Android Keystore varies by device, so the default is P-256.
+
+**Sources for platform rules:** [Android foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types), [service time limits](https://developer.android.com/develop/background-work/services/fgs/timeout), [Play service policy](https://support.google.com/googleplay/android-developer/answer/13392821), Apple engineers on [suspension and TCP](https://developer.apple.com/forums/thread/97824) and [TN2277](https://developer.apple.com/library/prerelease/mac/technotes/tn2277/_index.html).

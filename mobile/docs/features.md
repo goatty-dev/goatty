@@ -1,0 +1,686 @@
+# goatty mobile: features and settings
+
+Tracks every goatty feature, action, setting and protocol message, and what happens to it on a phone. The design behind it is in [`architecture.md`](architecture.md).
+
+Taken from goatty `260a51e` (0.4.6-rc.2, protocol v20) on 2026-12-21.
+
+## How to read this
+
+| Mark | Meaning |
+|---|---|
+| **Same** | Works like on the desktop, with a touch layout |
+| **Adapted** | Same purpose, different on a phone. The note says how |
+| **New** | Only on mobile |
+| **Later** | Wanted, but not for 1.0 |
+| *Desktop only* | Makes no sense on a phone. No checkbox, because there is nothing to build |
+
+- `M3` is the milestone in the plan. Tick a box when it works on **Android** and its check passes. iOS has its own list at the end, because the shared core brings most of it along.
+- Desktop-only values are kept in the settings file and never deleted.
+
+## Contents
+
+1. [Terminal](#1-terminal)
+2. [Touch and typing](#2-touch-and-typing)
+3. [Start, tabs, panes, workspaces](#3-start-tabs-panes-workspaces)
+4. [Connections and hosts](#4-connections-and-hosts)
+5. [Agents and notifications](#5-agents-and-notifications)
+6. [Shell features](#6-shell-features)
+7. [App security](#7-app-security)
+8. [Actions](#8-actions)
+9. [Client settings (`settings.json`)](#9-client-settings-settingsjson)
+10. [Host settings (`host.json`)](#10-host-settings-hostjson)
+11. [Mobile settings (`mobile.json`)](#11-mobile-settings-mobilejson)
+12. [Settings pages](#12-settings-pages)
+13. [Protocol messages](#13-protocol-messages)
+14. [Desktop only](#14-desktop-only)
+15. [iOS](#15-ios)
+
+---
+
+## 1. Terminal
+
+### Display
+
+- [ ] **Same · M2** True color, 256 colors, bold, dim, italic, inverse, hidden, strikethrough
+- [ ] **Same · M3** Underline styles and colors
+- [ ] **Same · M3** Nerd Font icons with any font
+- [ ] **Same · M3** Box drawing, blocks, Braille, Powerline and sextants without seams
+- [ ] **Same · M3** Emoji, CJK, wide and combining characters
+- [ ] **Same · M3** Ligatures (off by default)
+- [ ] **Same · M2** Cursor: block, bar, underline, blinking
+- [ ] **Same · M3** Images: kitty (with Unicode placeholders), sixel, iTerm2, `icat`
+- [ ] **Same · M2** Full-screen programs (alternate screen)
+- [ ] **Same · M2** Synchronized output, no tearing
+- [ ] **Same · M2** Colors reported to programs match the theme
+
+### Scrolling and output
+
+- [ ] **Same · M2** Scrollback, loaded from the host on demand
+- [ ] **Adapted · M3** Scrollbar: thin while scrolling, draggable
+- [ ] **Same · M3** Scroll pill: back to the bottom, new output
+- [ ] **Same · M3** Jump to previous and next command
+- [ ] **Same · M3** Output viewer: everything, searched
+- [ ] **Same · M3** View, copy or share only the last command's output
+- [ ] **Adapted · M3** Find in output: search field above the keyboard, next and previous
+
+### Links
+
+- [ ] **Same · M3** Links from programs (OSC 8), web addresses, file paths
+- [ ] **Adapted · M3** Tap shows the target first, then Open or Copy
+- [ ] **Same · M3** Remote file paths are checked on the host before they look like links
+- [ ] **Adapted · M7** Open a remote file: preview text and images, or share to another app
+- [ ] **Same · M4** `goatty://` links only navigate
+
+### Clipboard and paste
+
+- [ ] **Same · M3** Bracketed paste
+- [ ] **Same · M3** Check before pasting: several lines, control characters, hidden characters
+- [ ] **Same · M3** Offer to join lines when pasting
+- [ ] **Same · M3** Programs may set the clipboard, with a notice
+- [ ] **Same · M3** Programs may never read the clipboard
+
+### Speed on slow links
+
+- [ ] **Same · M3** Local echo prediction above 30 ms, never at password prompts or in full-screen programs
+- [ ] **Same · M2** Skips old output and shows the current screen when the link is slower than the program
+- [ ] **Same · M2** Compressed snapshots and history
+
+## 2. Touch and typing
+
+- [ ] **New · M3** Tap, long press, double and triple tap, drag selection with handles and magnifier
+- [ ] **New · M3** Pinch for text size
+- [ ] **New · M3** Two-finger tap for the menu, two-finger drag for goatty's history
+- [ ] **New · M4** Swipe between tabs and panes
+- [ ] **New · M3** Choose between touching the program and touching the text
+- [ ] **New · M2** Direct typing: no autocorrect, no learning
+- [ ] **New · M3** Composing input for CJK, dead keys and glide typing
+- [ ] **New · M3** Composer with autocorrect, dictation, undo, several lines
+- [ ] **New · M3** Composer history and drafts that survive a disconnect
+- [ ] **New · M3** Key bar with sticky and locked modifiers
+- [ ] **New · M3** Arrow joystick
+- [ ] **New · M3** Long-press variants and extra pages (F-keys, navigation)
+- [ ] **New · M3** Key bar editor, import and export
+- [ ] **New · M7** Key bar layouts per host
+- [ ] **New · M7** Extra keys by running program
+- [ ] **New · M7** Snippets and custom commands as keys
+- [ ] **New · M3** Haptic feedback
+- [ ] **Same · M3** Hardware keyboard with goatty's shortcuts
+- [ ] **Same · M3** Kitty keyboard protocol
+- [ ] **Same · M3** Mouse reports for programs, hover, wheel, right click
+- [ ] **New · M9** Volume keys as modifiers (optional)
+
+## 3. Start, tabs, panes, workspaces
+
+### Start
+
+- [ ] **New · M4** Continue the recent session directly
+- [ ] **New · M4** "Where do you want to jump in?" when there is none
+- [ ] **New · M4** Section: agents that need you
+- [ ] **New · M4** Section: workspaces with layout miniatures
+- [ ] **New · M4** Section: still running, not in any workspace
+- [ ] **New · M4** Section: computers, with new shell in one tap
+- [ ] **New · M4** Search everything
+- [ ] **New · M4** Pin a place as the start
+- [ ] **Adapted · M4** First-run setup for a phone: scan, SSH, look around
+- [ ] **New · M4** Offline demo
+
+### Tabs
+
+- [ ] **Adapted · M4** Tab bar that scrolls, with long-press menu
+- [ ] **Same · M4** Program icons and automatic titles
+- [ ] **Same · M4** Rename, move, duplicate, close, detach
+- [ ] **Same · M4** Groups per host with host colors
+- [ ] **Same · M4** Marks for activity, bell, finished commands
+- [ ] **Same · M4** Agent state and progress on the tab
+- [ ] **Same · M4** Reattach detached tabs
+- [ ] **Adapted · M4** Tab overview with previews, instead of tab tooltips
+- [ ] **Adapted · M4** Vertical tab sidebar on wide screens
+
+### Panes
+
+- [ ] **Adapted · M4** Phone: one pane at a time with a split map
+- [ ] **Same · M4** Tablet: real splits with draggable dividers
+- [ ] **Same · M4** Split in four directions, close, zoom, equalize
+- [ ] **Adapted · M4** Move, swap and rotate panes from the pane menu
+- [ ] **Adapted · M4** Floating panes: sheet on phones, floating on tablets
+- [ ] **Same · M4** Ask before closing a running program
+- [ ] **Same · M4** Exited panes show the exit code
+
+### Terminal size
+
+- [ ] **Same · M4** "Sized by another window · Take over"
+- [ ] **New · M4** Watch at the desktop's size without changing it
+- [ ] **New · M4** Fit to phone
+- [ ] **New · M4** Minimum columns with sideways panning
+
+### Workspaces
+
+- [ ] **Same · M4** Shared live with every desktop window
+- [ ] **Same · M4** Simultaneous edits merge without losing tabs
+- [ ] **Same · M4** Create, rename, close, switch
+- [ ] **Same · M4** Workspaces that span several hosts
+- [ ] **Same · M4** Hosts of a workspace that are not connected appear as tap-to-connect
+- [ ] **Same · M4** Active tab, focus, zoom and scroll stay on this device
+
+### Command palette
+
+- [ ] **Adapted · M4** Full-screen palette with goatty's fuzzy search
+- [ ] **Same · M4** All actions, tabs, hosts, workspaces, settings
+- [ ] **Same · M7** Plugin commands and custom commands with their input fields
+
+## 4. Connections and hosts
+
+- [ ] **Adapted · M2** goattyd over SSH, with SSH built into the app
+- [ ] **Same · M6** goattyd over Tailscale with paired devices
+- [ ] **New · M6** Refuse a tailnet address outside the tunnel
+- [ ] **Adapted · M6** Plain SSH for hosts without goattyd
+- [ ] **Same · M2** Detect the host's system and goattyd version
+- [ ] **Same · M2** Install or update goattyd after consent
+- [ ] **Same · M6** Update goattyd without SSH (v19)
+- [ ] **Same · M2** Reconnect by itself and reattach all tabs
+- [ ] **New · M5** Instant reconnect after a network change or wake-up
+- [ ] **New · M5** Data saver, data use per host
+- [ ] **New · M6** Several routes per host
+- [ ] **Same · M4** Host switcher with search
+- [ ] **Same · M4** Host names, colors, order
+- [ ] **Adapted · M6** Hosts from `~/.ssh/config`: import a file
+- [ ] **New · M6** Pair by QR code
+- [ ] **Same · M6** Pair by six digits, confirmed on both screens
+- [ ] **Adapted · M6** Make a host available on Tailscale, see and revoke paired devices
+- [ ] **Later · M9** Tailscale built into the app
+- [ ] **Adapted · M6** Windows hosts over SSH and Tailscale
+- [ ] **Adapted · M7** WSL distributions behind a Windows host, if goattyd runs in them
+- [ ] **Same · M6** Jump hosts
+- [ ] **Later · M9** Port forwarding, open a host's port in the browser
+- [ ] **Later · M9** Send a photo or file to the host
+- [ ] **Same · M4** List and end sessions on a host
+
+### SSH keys and passwords
+
+- [ ] **New · M2** Key in secure hardware that cannot be exported
+- [ ] **New · M2** "Set up a key for me"
+- [ ] **New · M2** Encrypted passwords
+- [ ] **New · M6** Import OpenSSH, PEM and PuTTY keys
+- [ ] **New · M6** SSH certificates
+- [ ] **New · M2** Keyboard-interactive login (one-time codes)
+- [ ] **New · M2** Check host keys, block changed ones
+- [ ] **New · M6** Import and export `known_hosts`
+- [ ] **New · M6** Agent forwarding, off by default, confirmed per use
+- [ ] **Later · M9** FIDO security keys
+
+## 5. Agents and notifications
+
+- [ ] **Same · M4** Agent logo, working, blocked, done and failed on tabs
+- [ ] **Same · M4** Kind of question: permission, question, login
+- [ ] **Same · M4** Progress line
+- [ ] **Same · M4** Ring and pill on the pane that waits
+- [ ] **New · M4** List of all agents across hosts
+- [ ] **Same · M4** Toasts in the app, with buttons
+- [ ] **Same · M4** Recent notifications
+- [ ] **Same · M5** System notifications for agents and programs
+- [ ] **New · M5** Tap opens the exact tab
+- [ ] **New · M5** Private text on the lock screen
+- [ ] **Later · M9** Push while not connected
+- [ ] **Later · M9** Live Activity, widgets
+- [ ] **Same · M7** Install agent hooks on the host (Claude Code, Codex, Copilot CLI, Antigravity, OpenCode)
+
+## 6. Shell features
+
+These run on the host. The app shows and edits them.
+
+- [ ] **Same · M2** Managed zsh and PowerShell work without any setup in the app
+- [ ] **Same · M7** Shell setup and import of existing startup files
+- [ ] **Same · M7** Prompt editor with live preview
+- [ ] **Same · M7** Snippets: picker with input fields and suggestions
+- [ ] **Same · M7** Save the current command as a snippet
+- [ ] **Same · M7** Aliases, suffix aliases, expansions
+- [ ] **Same · M7** Plugins: browse, review permissions and code, install, settings, update, remove
+- [ ] **Same · M7** Shared shell config: join, conflicts, per-host overrides
+- [ ] **Same · M7** Review changes before trusting a device
+- [ ] **Same · M7** Reload running shells after a change
+- [ ] **Same · M7** Earlier generations and rollback
+
+## 7. App security
+
+- [ ] **New · M5** App lock with biometrics or device code
+- [ ] **New · M5** Hide content in the app switcher
+- [ ] **New · M5** Block screenshots (optional)
+- [ ] **New · M5** Encrypted last screen, deleted on detach
+- [ ] **New · M2** Secrets excluded from backups, logs and exports
+
+## 8. Actions
+
+All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and custom key bar keys work with the same ids.
+
+### Clipboard
+
+- [ ] **Same · M3** `copy` Copy the selection
+- [ ] **Same · M3** `copy_or_interrupt` Copy, or interrupt when nothing is selected
+- [ ] **Same · M3** `paste` Paste
+
+### Command line
+
+- [ ] **Same · M7** `copy_command_line` Copy the command typed at the prompt
+- [ ] **Same · M7** `save_command_line` Save it as a snippet
+- [ ] **Same · M7** `toggle_sudo` Put sudo in front, or take it away
+- [ ] **Adapted · M7** `edit_command_line` Edit in `$EDITOR`, or in the composer
+- [ ] **Same · M3** `clear_command_line` Clear the typed command
+- [ ] **Same · M3** `clear_screen` Clear the terminal, keep the typed command
+- [ ] **Same · M3** `clear_all` Clear both
+
+### Scrolling and output
+
+- [ ] **Same · M3** `scroll_page_up` Back one screen
+- [ ] **Same · M3** `scroll_page_down` Forward one screen
+- [ ] **Same · M3** `previous_prompt` Previous command
+- [ ] **Same · M3** `next_prompt` Next command
+- [ ] **Same · M3** `find` Find in the output
+- [ ] **Same · M3** `view_last_output` The last command's output
+
+### Text size
+
+- [ ] **Same · M3** `increase_font_size` Bigger
+- [ ] **Same · M3** `decrease_font_size` Smaller
+- [ ] **Same · M3** `reset_font_size` Reset
+
+### goatty
+
+- [ ] **Same · M4** `open_settings` Settings
+- [ ] **Same · M4** `command_palette` Command palette
+- [ ] **Same · M4** `connect_to_host` Connect to a host
+- [ ] **Same · M7** `snippets` Find and fill in a snippet
+- [ ] **Same · M4** `list_sessions` Sessions on this host
+- [ ] **Same · M7** `reload_shells` Reload running shells
+- [ ] **Adapted · M3** `context_menu` Terminal menu: two-finger tap or key
+- `open_folder` Open in the file manager. *Desktop only*
+
+### Notifications
+
+- [ ] **Same · M4** `dismiss_notifications` Dismiss all
+- [ ] **Same · M4** `press_notification_button` Press the newest one's main button
+- [ ] **Same · M4** `show_recent_notifications` Recent notifications
+
+### Workspaces
+
+- [ ] **Adapted · M4** `switch_workspace` Opens the start screen
+- [ ] **Same · M4** `next_workspace` Next
+- [ ] **Same · M4** `previous_workspace` Previous
+- [ ] **Same · M4** `new_workspace` New
+- [ ] **Same · M4** `rename_workspace` Rename
+- [ ] **Same · M4** `close_workspace` Close
+
+### Tabs
+
+- [ ] **Same · M4** `new_tab` New tab
+- [ ] **Same · M4** `close_tab` Close
+- [ ] **Same · M4** `detach_tab` Detach, keep running
+- [ ] **Same · M4** `next_tab` Next
+- [ ] **Same · M4** `previous_tab` Previous
+- [ ] **Same · M4** `move_tab_left` Move left
+- [ ] **Same · M4** `move_tab_right` Move right
+- [ ] **Same · M4** `select_tab_1`, `select_tab_2`, `select_tab_3`, `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`, `select_tab_8` Go to a tab by number
+- [ ] **Same · M4** `select_last_tab` Last tab
+- [ ] **Same · M4** `rename_tab` Rename
+- [ ] **Same · M4** `duplicate_tab` New shell in the same folder
+- [ ] **Same · M4** `close_other_tabs` Close the others
+- [ ] **Same · M4** `detach_other_tabs` Detach the others
+- [ ] **Same · M4** `detach_host` Detach from this host
+- [ ] **Same · M4** `reattach_detached` Reattach what was detached last
+- [ ] **Same · M4** `merge_tab` Bring another tab into this one
+- [ ] **Adapted · M4** `toggle_tab_sidebar` Fold the sidebar (wide screens)
+- [ ] **Adapted · M4** `toggle_vertical_tabs` Vertical or horizontal tabs (wide screens)
+- [ ] **Same · M4** `next_host` Next host's tabs
+- [ ] **Same · M4** `previous_host` Previous host's tabs
+- [ ] **Same · M4** `show_only_this_host` Fold the other hosts
+- [ ] **Same · M4** `show_all_hosts` Show every host
+- [ ] **Later · M8** `new_window` New window (iPad, tablets)
+- [ ] **Later · M8** `move_tab_to_new_window` Move the tab to a new window (iPad, tablets)
+
+### Panes
+
+- [ ] **Same · M4** `close_pane` Close
+- [ ] **Same · M4** `detach_pane` Detach, keep running
+- [ ] **Same · M4** `split_right`, `split_down`, `split_left`, `split_up` Split
+- [ ] **Same · M4** `focus_pane_left`, `focus_pane_right`, `focus_pane_up`, `focus_pane_down` Focus by direction. Phones also use the split map
+- [ ] **Same · M4** `take_session_size` Fit to phone
+- [ ] **Adapted · M4** `resize_pane_left`, `resize_pane_right`, `resize_pane_up`, `resize_pane_down` Move the divider (wide screens)
+- [ ] **Adapted · M4** `toggle_pane_zoom` Always zoomed on phones
+- [ ] **Same · M4** `equalize_panes` Same size for all
+- [ ] **Same · M4** `swap_pane_left`, `swap_pane_right`, `swap_pane_up`, `swap_pane_down` Swap
+- [ ] **Same · M4** `move_pane_to_new_tab` Move to a new tab
+- [ ] **Same · M4** `move_pane_to_tab` Move to another tab
+- [ ] **Same · M4** `rotate_panes`, `rotate_panes_back` Rotate
+- [ ] **Same · M4** `toggle_floating_panes` Show or hide floating panes
+- [ ] **Same · M4** `new_floating_pane` New floating pane
+- [ ] **Same · M4** `minimize_floating_pane` Minimize
+- [ ] **Same · M4** `toggle_pane_floating` Float or embed
+
+### From other sources
+
+- [ ] **Same · M7** `plugin.<id>.<command>` Plugin commands
+- [ ] **Same · M7** `custom.<id>` Your commands
+
+## 9. Client settings (`settings.json`)
+
+Defaults are goatty's unless the note says otherwise.
+
+### Text and cursor
+
+- [ ] **Same · M3** `font.family` Font. Bundled or imported on phones
+- [ ] **Same · M3** `font.fallbacks` Fallback fonts
+- [ ] **Same · M7** `font.ui_family` Interface font (Inter)
+- [ ] **Same · M7** `font.ui_fallbacks` Interface fallbacks
+- [ ] **Adapted · M3** `font.size` 6 to 48. Mobile default 12 instead of 14, to be checked on real phones
+- [ ] **Adapted · M3** `font.line_height` 1 to 2. Mobile default 1.15 instead of 1.25, to be checked
+- [ ] **Same · M3** `terminal.renderer` `glyphs` or `shaped` (ligatures)
+- [ ] **Same · M2** `terminal.cursor_shape` `block`, `bar`, `underline`
+- [ ] **Adapted · M2** `terminal.cursor_blink` On, but stops after a few idle seconds to save power
+- [ ] **Adapted · M3** `terminal.padding` 0 to 48, default 6. Notch and rounded corners are added
+
+### Theme
+
+- [ ] **Same · M7** `theme.name` Theme (`goatty-night`)
+- [ ] **Same · M7** `theme.follow_system` Follow light and dark mode
+- [ ] **Same · M7** `theme.light` Light theme (`goatty-day`)
+- [ ] **Same · M7** `theme.dark` Dark theme
+- [ ] **Same · M7** `theme.overrides` Single changed colors
+- [ ] **Same · M7** `theme.bold_is_bright` Bold text in bright colors
+- [ ] **Same · M7** Theme picker, editor, contrast check
+- [ ] **Same · M7** Theme files and import from other terminals
+
+### Tabs and panes
+
+- [ ] **Adapted · M4** `tabs.style` `modern`, `compact`, `vertical`. Vertical only on wide screens
+- [ ] **Same · M4** `tabs.show` `always` or `multiple`
+- [ ] **Same · M4** `tabs.icons` Program icons
+- [ ] **Same · M4** `tabs.mark_bell` Mark the bell
+- [ ] **Same · M4** `tabs.mark_activity` `finished`, `output`, `off`
+- [ ] **Same · M4** `tabs.host_colors` Color per host
+- [ ] **Adapted · M4** `tabs.sidebar_width` 140 to 480, wide screens
+- [ ] **Adapted · M4** `tabs.sidebar_collapsed` Wide screens
+- [ ] **Adapted · M4** `panes.dim_inactive` 0 to 0.6, wide screens
+- [ ] **Same · M4** `panes.close_running` `ask`, `detach`, `close`
+- [ ] **Adapted · M4** `panes.floating_width` Wide screens
+- [ ] **Adapted · M4** `panes.floating_height` Wide screens
+- [ ] **Adapted · M4** `workspace.on_launch` `reattach`, `reattach_local`, `new`. Replaced by `start.*` on phones
+- `tabs.scroll_to_switch` Mouse wheel on the tab bar. *Desktop only*
+
+### Clipboard, mouse, links
+
+- [ ] **Same · M3** `paste.confirm` `never`, `suspicious`, `multiline`
+- [ ] **Adapted · M3** `paste.middle_click` With a mouse. `primary` acts like `clipboard`
+- [ ] **Same · M3** `selection.auto_copy` Copy when selecting
+- [ ] **Same · M3** `selection.clear_after_copy` Unselect after copying
+- `selection.primary` Linux primary selection. *Desktop only*
+- [ ] **Same · M3** `clipboard.programs` `notify`, `quiet`, `deny`
+- [ ] **Adapted · M3** `mouse.right_click` `menu`, `always`, `paste`, `off`. Also for the two-finger tap
+- [ ] **Same · M3** `mouse.scroll_lines` 1 to 20, for a mouse wheel
+- [ ] **Adapted · M3** `mouse.touchpad_speed` 25 to 400, for a trackpad
+- [ ] **Adapted · M3** `links.open_on` `ctrl_click`, `click`, `off`. For a mouse. Touch uses `touch.link_tap`
+- `links.file_opener` Program for local files. *Desktop only*
+- [ ] **Adapted · M7** `links.remote_files` `auto`, `fetch`, `remote_opener`, `copy`. `auto` previews
+- [ ] **Same · M7** `links.remote_file_opener` Program on the host
+- [ ] **Adapted · M7** `links.remote_max_size_mb` 1 to 60, default 10. Asks first on metered networks
+
+### Keyboard and commands
+
+- [ ] **Same · M7** `keybindings` Shortcuts, with a recorder for hardware keyboards
+- [ ] **Same · M3** `keyboard.ctrl_backspace` `esc_backspace`, `ctrl_w`, `ctrl_h`
+- [ ] **Same · M3** `keyboard.ctrl_delete` `standard`, `alt_d`
+- [ ] **Adapted · M8** `keyboard.option_as_meta` iPad keyboards
+- [ ] **Same · M7** `commands.custom` Your commands (`title`, `run`, `open_in`, `send_keys`, `when_program`, `keywords`)
+- [ ] **Same · M7** `commands.open_in` Where plugin commands open
+
+### Connections, notifications, updates
+
+- [ ] **Adapted · M6** `ssh.discover` Desktop reads `~/.ssh/config`. Phones import it
+- [ ] **Adapted · M2** `ssh.hosts` Host, name, plain. Login details are stored beside it in `mobile.json`
+- [ ] **Adapted · M4** `ssh.open_in` Always a tab on phones
+- [ ] **Same · M3** `ssh.local_echo` `auto`, `always`, `never`
+- [ ] **Later · M9** `tailnet.discover` Needs built-in Tailscale
+- [ ] **Later · M9** `tailnet.all_devices` Needs built-in Tailscale
+- [ ] **Same · M4** `notifications.in_app` `never`, `unfocused`, `background`, `always`
+- [ ] **Adapted · M5** `notifications.system` Android channels and iOS permission apply on top
+- [ ] **Same · M5** `notifications.agent_waiting` An agent waits
+- [ ] **Same · M5** `notifications.agent_done` An agent finished
+- [ ] **Same · M5** `notifications.programs` A program asks to notify
+- [ ] **Same · M7** `plugins.notify_updates` Plugin updates
+- `updates.mode` Stores update the app. *Desktop only*
+- `updates.channel` Use the store's beta track. *Desktop only*
+- [ ] **Same · M7** `debug.stats` Frame and network numbers on screen
+
+### Window
+
+- [ ] **Same · M7** `window.roundness` Corner roundness, 0 to 200
+- `window.title_bar` *Desktop only*
+- `terminal.opacity` *Desktop only*
+- `terminal.blur` *Desktop only*
+- `terminal.translucent_chrome` *Desktop only*
+
+## 10. Host settings (`host.json`)
+
+Edited on the phone, applied on the host through the protocol. All are **Same** and land in M7, except where noted.
+
+### Shell
+
+- [ ] **Same · M7** `shell.program` Shell
+- [ ] **Same · M7** `shell.managed` Use goatty's setup
+- [ ] **Same · M7** `shell.zsh.integration` Shell integration
+- [ ] **Same · M7** `shell.zsh.highlight_paste` Highlight pasted text
+- [ ] **Same · M7** `shell.zsh.user_env` Run `~/.zshenv` and `~/.zprofile`
+- [ ] **Same · M7** `shell.zsh.user_rc` Also run `~/.zshrc`
+- [ ] **Same · M7** `shell.powershell.integration` PowerShell integration
+- [ ] **Same · M7** `shell.powershell.user_profile` Run your PowerShell profile
+- [ ] **Same · M7** `shell.path` Extra folders on PATH
+- [ ] **Same · M7** `shell.import.enabled` Import existing setup
+- [ ] **Same · M7** `shell.import.from` Files to read
+- [ ] **Same · M7** `shell.import.skip_vars` Variables to leave out
+- [ ] **Same · M7** `shell.expansions` Expand as you type
+- [ ] **Same · M7** `shell.expansion_hint` Show what was expanded
+- [ ] **Same · M7** `shell.correct_commands` Suggest a fix for mistyped commands
+- [ ] **Same · M7** `shell.editor` Editor
+
+### Prompt
+
+- [ ] **Same · M7** `prompt.style` `rich`, `lean`, `classic`, `rainbow`
+- [ ] **Same · M7** `prompt.symbols` Symbols
+- [ ] **Same · M7** `prompt.show` How much to show
+- [ ] **Same · M7** `prompt.two_line` Input on its own line. Suggested when the host is mostly used from a phone
+- [ ] **Same · M7** `prompt.newline_before` Empty line before
+- [ ] **Same · M7** `prompt.transient` Shrink old prompts
+- [ ] **Same · M7** `prompt.duration_threshold_ms` Show how long commands took
+- [ ] **Same · M7** `prompt.separator` Separators
+- [ ] **Same · M7** `prompt.heads` Segment end
+- [ ] **Same · M7** `prompt.tails` Segment start
+- [ ] **Same · M7** `prompt.frame` Frame
+- [ ] **Same · M7** `prompt.connection` Line across the gap
+- [ ] **Same · M7** `prompt.time_format` Clock format
+- [ ] **Same · M7** `prompt.icons_elsewhere` Icons in other terminals
+- [ ] **Same · M7** `prompt.modules` Modules (`enabled`, `side`, `symbol`, `color`), for example the directory color in `prompt.modules.directory`
+- [ ] **Same · M7** `prompt.order` Order, by drag and drop
+- [ ] **Same · M7** `prompt.directory.truncation_length` Folders shown
+- [ ] **Same · M7** `prompt.directory.truncate_to_repo` Start at the repository
+- [ ] **Same · M7** `prompt.directory.abbreviate` Shorten folders
+- [ ] **Same · M7** `prompt.directory.truncation_symbol` Mark for cut folders
+- [ ] **Same · M7** `prompt.directory.home_symbol` Home folder
+- [ ] **Same · M7** `prompt.directory.read_only` Lock on read-only folders
+- [ ] **Same · M7** `prompt.directory.repo_root` Highlight the repository
+- [ ] **Same · M7** `prompt.directory.substitutions` Path replacements
+- [ ] **Same · M7** `prompt.character.success` Prompt character
+- [ ] **Same · M7** `prompt.character.error` After a failure
+- [ ] **Same · M7** `prompt.character.vicmd` In vi command mode
+- [ ] **Same · M7** `prompt.character.success_color` Color
+- [ ] **Same · M7** `prompt.character.error_color` Color after a failure
+- [ ] **Same · M7** `prompt.colors.follow_theme` Match the terminal theme
+- [ ] **Same · M7** `prompt.colors.palette` Segment colors
+- [ ] **Same · M7** `prompt.colors.accent` Accent
+- [ ] **Same · M7** `prompt.colors.accent_text` Text on the accent
+- [ ] **Same · M7** `prompt.colors.segment` Segment background
+- [ ] **Same · M7** `prompt.colors.segment_text` Segment text
+- [ ] **Same · M7** `prompt.colors.surface` Second segment
+- [ ] **Same · M7** `prompt.colors.separator` Separator
+- [ ] **Same · M7** `prompt.colors.frame` Frame and line
+- [ ] **Same · M7** Starship: on or off (`plugins.starship.enabled`), own file (`plugins.starship.settings.prefer_user_config`)
+
+### History
+
+- [ ] **Same · M7** `history.size` Commands to keep
+- [ ] **Same · M7** `history.ignore_duplicates` Skip duplicates
+- [ ] **Same · M7** `history.ignore_space` Skip commands that start with a space
+- [ ] **Same · M7** `history.share_between_sessions` Share between shells
+- [ ] **Same · M7** Fuzzy search (`plugins.fzf.enabled`), fuzzy Tab completion (`plugins.fzf-tab.enabled`), previews (`plugins.fzf-tab.settings.previews`)
+
+### Your additions
+
+- [ ] **Same · M7** `aliases` Aliases (`command`, `group`, `description`, `enabled`)
+- [ ] **Same · M7** `suffix_aliases` Aliases by file type
+- [ ] **Same · M7** `snippets` Snippets
+- [ ] **Same · M7** `expansions` Expansions
+
+### Plugins
+
+- [ ] **Same · M7** `plugins.<id>.enabled` On or off
+- [ ] **Same · M7** `plugins.<id>.settings` The plugin's settings, secrets included
+- [ ] **Same · M7** `plugins.<id>.disabled_aliases` Aliases turned off
+- [ ] **Same · M7** `plugins.<id>.disabled_suffix_aliases` Suffix aliases turned off
+- [ ] **Same · M7** `plugins.<id>.disabled_expansions` Expansions turned off
+
+### After a reboot, WSL
+
+- [ ] **Same · M7** `restore.sessions` Reopen tabs
+- [ ] **Same · M7** `restore.agents` Continue agents
+- [ ] **Same · M7** `restore.programs` Programs to start again
+- [ ] **Same · M7** `wsl.release_when_idle` Let WSL stop when idle
+- [ ] **Same · M7** `wsl.idle_minutes` Wait before stopping
+
+## 11. Mobile settings (`mobile.json`)
+
+New. Names are proposals.
+
+- [ ] **New · M4** `start.resume` `never`, `1h`, `12h` (default), `1d`, `always`
+- [ ] **New · M4** `start.pinned` A place to open instead of asking
+- [ ] **New · M3** `keybar.layout`, `keybar.rows`, `keybar.key_size` Key bar
+- [ ] **New · M7** `keybar.per_host`, `keybar.program_rows` Layouts by host and program
+- [ ] **New · M3** `keybar.haptics`, `keybar.repeat_ms` Feel
+- [ ] **New · M3** `input.mode` `direct` (default), `composing`, `composer`
+- [ ] **New · M3** `input.composer_enter` Send with or without Enter
+- [ ] **New · M3** `input.auto_composer_for_agents` Off by default
+- [ ] **New · M3** `touch.link_tap` `ask` (default), `open`, `off`
+- [ ] **New · M4** `touch.swipe_panes` Swipe between panes
+- [ ] **New · M3** `touch.pinch_zoom` Pinch for text size
+- [ ] **New · M4** `size.on_open` `watch` (default) or `take`
+- [ ] **New · M4** `size.min_columns` Off (default), 80, 100, 120
+- [ ] **New · M5** `network.data_saver` `auto` (default), `on`, `off`
+- [ ] **New · M5** `network.background` 15 min, 1 h (default), 4 h, until disconnected
+- [ ] **New · M5** `security.app_lock` Off, on open, after 1, 5 or 15 min
+- [ ] **New · M5** `security.hide_in_switcher`, `security.block_screenshots`
+- [ ] **New · M5** `security.lock_screen_text` Hidden (default) or shown
+- [ ] **New · M2** `hosts.<id>` Routes, user, key id, jump hosts. Never a secret
+- [ ] **New · M6** `hosts.<id>.on_connect` Command for plain SSH
+- [ ] **New · M9** `push.<host>` Off by default
+
+## 12. Settings pages
+
+Same groups, names and search words as the desktop, so people find things where they expect them.
+
+- [ ] **Same · M7** Search over all settings
+- [ ] **Same · M7** Problems shown on the row they belong to
+- [ ] **Same · M7** "Applies to" picker for shared and single-host settings
+- [ ] **Same · M7** Draft, Apply and Discard for host settings
+
+| Group | Pages |
+|---|---|
+| Look | Appearance, Prompt |
+| Behavior | Keyboard, Mouse & clipboard, Tabs & panes, Notifications |
+| Shell | Shell, Environment, History, Plugins |
+| Commands | Aliases, Expansions, Snippets, Custom commands |
+| Connections | Hosts, Network, Sync |
+| Maintenance | Troubleshooting, Backup & reset, About |
+
+- [ ] **Adapted · M7** Appearance (without window opacity, blur and title bar)
+- [ ] **Same · M7** Prompt
+- [ ] **Adapted · M7** Keyboard (shortcuts for hardware keyboards)
+- [ ] **Adapted · M7** Mouse & clipboard becomes "Touch, mouse & clipboard"
+- [ ] **Adapted · M7** Tabs & panes, including agent hooks and size
+- [ ] **Adapted · M7** Notifications
+- [ ] **Same · M7** Shell
+- [ ] **Same · M7** Environment
+- [ ] **Same · M7** History
+- [ ] **Same · M7** Plugins
+- [ ] **Same · M7** Aliases
+- [ ] **Same · M7** Expansions
+- [ ] **Same · M7** Snippets
+- [ ] **Same · M7** Custom commands
+- [ ] **Adapted · M7** Hosts, with routes and keys
+- [ ] **Adapted · M7** Network, with paired devices and route state
+- [ ] **Same · M7** Sync
+- [ ] **Adapted · M7** Troubleshooting: overrides, startup time, configuration, problems of phone and host, connection log
+- [ ] **Adapted · M7** Backup & reset: export and import a profile through the share sheet
+- [ ] **Adapted · M7** About: app, core and protocol versions, licences
+- [ ] **New · M3** Key bar
+- [ ] **New · M5** Security & privacy
+- [ ] **New · M5** Data & battery
+
+## 13. Protocol messages
+
+What the app must send and understand. `goatty-client` already handles these, so a tick means the app uses it and a test covers it.
+
+### Client to daemon
+
+- [ ] **M1** `Hello`, `Ping`, `Rtt`, `Compress`
+- [ ] **M1** `ListSessions`, `Create`, `Attach`, `Detach`
+- [ ] **M1** `Input`, `Resize`, `Ack`
+- [ ] **M2** `FetchHistory`, `SetPalette`
+- [ ] **M4** `TakeSize`, `Kill`
+- [ ] **M4** `ListWorkspaces`, `JoinWorkspace`, `LeaveWorkspace`, `CreateWorkspace`, `SaveWorkspace`, `RenameWorkspace`, `CloseWorkspace`, `GetWorkspace`, `SetWorkspacePeers`
+- [ ] **M3** `StatPath`
+- [ ] **M7** `ReadFile`, `Run`
+- [ ] **M6** `Net`, `Platform`, `InstallDaemon`, `Restart`
+- [ ] **M7** `GetHostSettings`, `SetHostSettings`, `ListGenerations`, `Rollback`, `ReloadShells`
+- [ ] **M7** `Plugin`, `Shell`, `Shared`
+- `SendInput`, `Shutdown` Used by the command line tool. Not used by the app
+- `RetiredSaveLayout`, `RetiredClaimLayout`, `RetiredListLayouts`, `RetiredClaimLayoutId`, `RetiredReleaseLayout` Retired. Never sent
+
+### Daemon to client
+
+- [ ] **M1** `Hello`, `Pong`, `Ok`, `Error`, `FlowWindow`, `Zstd`
+- [ ] **M1** `Sessions`, `Attached`, `Output`, `Resync`, `Exited`
+- [ ] **M2** `TopLine`, `History`, `Process`, `Cwd`
+- [ ] **M4** `SizeControl`
+- [ ] **M4** `Workspaces`, `Joined`, `WorkspaceSaved`, `WorkspaceLayout`, `LayoutChanged`, `WorkspacesChanged`
+- [ ] **M3** `PathStat`
+- [ ] **M7** `FileData`
+- [ ] **M6** `Net`, `Platform`, `Installed`
+- [ ] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
+- [ ] **M7** `Plugin`, `Shell`, `Shared`
+- `RetiredLayout`, `RetiredLayouts` Retired. Ignored
+
+## 14. Desktop only
+
+Besides the settings and actions marked above:
+
+- A goattyd on the device itself, and system service setup
+- The `goatty` command line tool and `goatty open`
+- App updater, installers and system packages
+- Window effects, title bar styles, global menu
+- Opening files in local programs and folders in a file manager
+- Dropping files from a file manager (phones get "Send a file" in M9)
+- Starting WSL through `wsl.exe`
+
+## 15. iOS
+
+Ticked during M8, when the area reaches the level of Android.
+
+- [ ] Terminal display (section 1)
+- [ ] Touch, keyboard, IME, key bar (section 2)
+- [ ] Start screen and resume (section 3)
+- [ ] Tabs, panes, workspaces (section 3)
+- [ ] SSH, Tailscale, plain SSH (section 4)
+- [ ] Secure Enclave keys, Keychain (section 4)
+- [ ] Suspend, clean detach, fast resume (architecture, section 12)
+- [ ] Agents and in-app notifications (section 5)
+- [ ] Push and Live Activity, M9 (section 5)
+- [ ] Shell features (section 6)
+- [ ] App lock and privacy (section 7)
+- [ ] All actions and settings (sections 8 to 12)
+- [ ] iPad: splits, windows, keyboard, pointer
