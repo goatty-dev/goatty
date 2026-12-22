@@ -555,3 +555,58 @@ fn typing_is_shown_before_the_echo() {
     drop(upset);
     p.app.close_pane(s.pane.id(), true).unwrap();
 }
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_frame_in_the_making_stays_hidden() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    s.run("clear; for i in 1 2 3 4 5; do printf '\\033[?2026h\\033[2J\\033[H'; echo top $i; sleep 0.05; echo bottom $i; printf '\\033[?2026l'; sleep 0.05; done; sleep 1");
+    let (mut seen, end) = (0, Instant::now() + Duration::from_secs(5));
+    while Instant::now() < end && seen < 5 {
+        std::thread::sleep(Duration::from_millis(1));
+        // Like the view: only when it's told to.
+        if !p.os.take_dirty(s.pane.id()) {
+            continue;
+        }
+        let text = &s.draw().text;
+        if let Some(i) = text[0].strip_prefix("top ") {
+            assert_eq!(text[1], format!("bottom {i}"), "half a frame");
+            seen = i.parse().unwrap();
+        }
+    }
+    assert_eq!(seen, 5);
+    // One that's never finished shows up all the same.
+    s.run("clear; echo ready; printf '\\033[?2026h'; echo half; sleep 3");
+    s.until("ready");
+    let start = Instant::now();
+    while !s.draw().text.iter().any(|l| l == "half") {
+        assert!(start.elapsed() < Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_flood_does_not_clog_a_narrow_line() {
+    let upset = Upset(HOST.write());
+    let p = phone("dev");
+    p.connect();
+    let mut s = p.open(None, SIZE);
+    s.until("❯");
+    testhost("narrow");
+    // 23 MB: three minutes at this speed, if all of it had to come.
+    s.run("seq 1 3000000; echo flood is over");
+    let start = Instant::now();
+    s.until_within("flood is over", Duration::from_secs(40));
+    println!("over after {:?}", start.elapsed());
+    let start = Instant::now();
+    s.run("echo still here");
+    s.until("still here");
+    println!("an answer after {:?}", start.elapsed());
+    drop(upset);
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}

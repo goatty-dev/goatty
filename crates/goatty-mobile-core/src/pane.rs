@@ -228,6 +228,9 @@ struct Meta {
     cwd: Option<String>,
 }
 
+/// How long an unfinished frame may keep the last one on screen.
+const HOLD_LIMIT: Duration = Duration::from_millis(150);
+
 #[derive(Default)]
 struct Drawing {
     frame: Frame,
@@ -262,6 +265,9 @@ pub struct Pane {
     /// session's size.
     watching: AtomicBool,
     drawing: Mutex<Drawing>,
+    /// Since when a program holds back a frame it's still writing
+    /// (synchronized output). Locked while the terminal takes output.
+    held: Mutex<Option<Instant>>,
     focused: AtomicBool,
 }
 
@@ -337,6 +343,7 @@ impl Pane {
             size: Mutex::new(size),
             watching: AtomicBool::new(false),
             drawing: Mutex::default(),
+            held: Mutex::default(),
             focused: AtomicBool::new(false),
         });
         PANES.write().insert(id, Arc::downgrade(&pane));
@@ -419,7 +426,12 @@ impl Pane {
     fn ingest(&self, bytes: &[u8]) {
         self.bytes_in.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         let before = (self.terminal.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN), self.terminal.line_editing());
-        let redraw = self.terminal.feed(bytes);
+        let redraw = {
+            let mut held = self.held.lock();
+            let redraw = self.terminal.feed(bytes);
+            *held = if redraw { None } else { held.or(Some(Instant::now())) };
+            redraw
+        };
         self.predictor.lock().output(&self.terminal, Instant::now());
         let after = (self.terminal.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN), self.terminal.line_editing());
         if self.drain_events() || before != after {
@@ -614,8 +626,22 @@ impl Pane {
             d.encoder.forget();
         }
         self.predictor.lock().expire(Instant::now());
-        self.terminal.snapshot_with_above(&mut d.frame, render::ROWS_ABOVE);
-        if !d.frame.mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD) {
+        let held = {
+            let held = self.held.lock();
+            let left = held.map(|since| HOLD_LIMIT.saturating_sub(since.elapsed())).filter(|left| !left.is_zero());
+            // The last whole frame stays while the next one is being written,
+            // unless the user asked for something else.
+            let (cols, rows) = self.terminal.size();
+            let same = !forget
+                && (d.frame.cols, d.frame.rows) == (cols.into(), rows.into())
+                && d.frame.display_offset == self.terminal.display_offset();
+            let left = left.filter(|_| same);
+            if left.is_none() {
+                self.terminal.snapshot_with_above(&mut d.frame, render::ROWS_ABOVE);
+            }
+            left
+        };
+        if held.is_none() && !d.frame.mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD) {
             self.predictor.lock().overlay(&mut d.frame);
         }
         let bytes = self.bytes_in.load(Ordering::Relaxed);
@@ -634,11 +660,12 @@ impl Pane {
                 flags |= flag;
             }
         }
+        let predicted = self.predictor.lock().deadline().map(|t| t.saturating_duration_since(Instant::now()));
         let extras = Extras {
             flags,
             state_seq: self.state_seq.load(Ordering::Acquire),
             selection: self.terminal.selection_range().map(|r| (r.start.0 as i32, r.start.1, r.end.0 as i32, r.end.1)),
-            prediction_ms: self.predictor.lock().deadline().map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i32),
+            prediction_ms: predicted.into_iter().chain(held).min().map(|left| left.as_millis() as i32),
             unfetched: self.terminal.unfetched_history(),
         };
         d.encoder.encode(&d.frame, &extras, out)
@@ -1068,9 +1095,12 @@ impl Pane {
         }
     }
 
-    /// Predicted characters timed out: call it at the frame's deadline.
+    /// Predicted characters timed out, or a program didn't finish its frame:
+    /// call it at the frame's deadline.
     pub fn expire_predictions(&self) {
-        if self.predictor.lock().expire(Instant::now()) {
+        let guess = self.predictor.lock().expire(Instant::now());
+        let unfinished = self.held.lock().is_some_and(|since| since.elapsed() >= HOLD_LIMIT);
+        if guess || unfinished {
             self.wake();
         }
     }

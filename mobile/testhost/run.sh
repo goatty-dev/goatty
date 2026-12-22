@@ -5,6 +5,7 @@
 #                      and :2201 (keyboard-interactive only)
 #   run.sh down        stop and remove it
 #   run.sh slow        120 ms round trip with jitter and 1 % loss (cellular)
+#   run.sh narrow      1 Mbit/s, for floods of output
 #   run.sh outage      drop every packet the host sends
 #   run.sh ok          normal network again
 #   run.sh rotate-keys new SSH host keys, as after a reinstall
@@ -28,6 +29,7 @@ case "${1:-}" in
     echo "sshd didn't start" >&2; exit 1 ;;
   down) docker rm -f "$name" >/dev/null ;;
   slow) in_host tc qdisc replace dev eth0 root netem delay 120ms 25ms loss 1% ;;
+  narrow) in_host tc qdisc replace dev eth0 root tbf rate 1mbit burst 16kb latency 400ms ;;
   outage) in_host tc qdisc replace dev eth0 root netem loss 100% ;;
   ok) in_host tc qdisc del dev eth0 root 2>/dev/null || true ;;
   goattyd)
@@ -40,5 +42,5 @@ case "${1:-}" in
 $2
 KEY
     done ;;
-  *) sed -n '2,19p' "$0"; exit 2 ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

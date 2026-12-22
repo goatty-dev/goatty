@@ -7,6 +7,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import dev.goatty.mobile.core.CellPos
 import dev.goatty.mobile.core.KeyInput
+import dev.goatty.mobile.core.LinkMouse
+import dev.goatty.mobile.core.MenuClick
 import dev.goatty.mobile.terminal.TerminalHost
 import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalStatus
@@ -233,5 +235,42 @@ class TouchTest {
         after(300)
         draw()
         assertEquals("a click of the wheel", 3, seen.status!!.offset)
+    }
+
+    @Test
+    fun mouseSettings() {
+        live.run("clear; echo one two three; echo https://example.org/x") { it == "https://example.org/x" }
+        val mouse = MotionEvent.TOOL_TYPE_MOUSE
+        val (y, link) = lineAt("one two three") to lineAt("https://example.org/x")
+        drag(500f to 700f, tool = mouse, buttons = MotionEvent.BUTTON_TERTIARY)
+        assertEquals("the middle button pastes", listOf("paste"), seen.all)
+        seen.all.clear()
+        drag(100f to link, tool = mouse, buttons = MotionEvent.BUTTON_PRIMARY)
+        assertEquals("a link needs Ctrl", emptyList<String>(), seen.all)
+        after(1000)
+
+        live.options(TerminalOptions(textSize = 12f, linkMouse = LinkMouse.CLICK, middleClickPastes = false, autoCopy = true, menuClick = MenuClick.PASTE, touchpadSpeed = 200))
+        drag(500f to 700f, tool = mouse, buttons = MotionEvent.BUTTON_TERTIARY)
+        assertEquals("or not", emptyList<String>(), seen.all)
+        drag(100f to link, tool = mouse, buttons = MotionEvent.BUTTON_PRIMARY)
+        assertEquals("nor does a link", listOf("link"), seen.all)
+        seen.all.clear()
+        after(1000)
+        drag(12f to y, 300f to y, tool = mouse, buttons = MotionEvent.BUTTON_PRIMARY)
+        assertEquals("selecting copies", listOf("auto_copy"), seen.all)
+        seen.all.clear()
+        drag(500f to 700f, tool = mouse, buttons = MotionEvent.BUTTON_SECONDARY)
+        assertEquals("the right button copies a selection", listOf("copy"), seen.all)
+
+        live.pane.clearSelection()
+        live.run("seq 1 500") { it == "500" }
+        // Half a notch, as from a trackpad, at twice the speed.
+        val at = MotionEvent.PointerCoords().apply { x = 300f; this.y = 300f; setAxisValue(MotionEvent.AXIS_VSCROLL, 0.5f) }
+        val id = MotionEvent.PointerProperties().apply { toolType = mouse }
+        val now = SystemClock.uptimeMillis()
+        live.view.dispatchGenericMotionEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, arrayOf(id), arrayOf(at), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0))
+        after(300)
+        draw()
+        assertEquals(3, seen.status!!.offset)
     }
 }
