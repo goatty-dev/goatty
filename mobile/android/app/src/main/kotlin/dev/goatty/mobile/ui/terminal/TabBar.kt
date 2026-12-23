@@ -296,7 +296,7 @@ private fun Away(e: Elsewhere, hosts: List<HostView>, modifier: Modifier, act: B
     val host = hosts.find { it.host.id == e.hostId }
     val name = host?.let { hosts.nameOf(it.host) } ?: e.label
     Row(
-        modifier.clip(MaterialTheme.shapes.small).background(goatty.control.c.copy(alpha = 0.5f)).clickable(onClickLabel = if (e.hostId == null) "Add this host" else "Connect") { act.connect(e) }.padding(horizontal = 10.dp),
+        modifier.clip(MaterialTheme.shapes.small).clickable(onClickLabel = if (e.hostId == null) "Add this host" else "Connect") { act.connect(e) }.padding(horizontal = 10.dp),
         Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
     ) {
         if (host?.busy == true) Spinner(13.dp) else Glyph(if (e.hostId == null) R.drawable.ic_plus else R.drawable.ic_plug, null, 14.dp)

@@ -393,11 +393,16 @@ struct Asker {
     /// Log in with this key only (checking a key that was just set up).
     only: Option<Credential>,
     tried: Arc<Mutex<TriedKey>>,
+    /// See [`HostConn::connect_quietly`].
+    quiet: Arc<AtomicBool>,
 }
 
 impl Asker {
     /// Ask the user about `hop`, which may be a jump host on the way.
     fn ask(&self, hop: &Hop, kind: QuestionKind) -> Option<Answer> {
+        if self.quiet.load(Ordering::Acquire) {
+            return None;
+        }
         let name = self.ctx.hosts.lock().get(&hop.id).map_or_else(|| hop.host.clone(), |h| h.label().to_string());
         let who = Who { host_id: self.host_id.clone(), name, asker: format!("{}@{}", hop.user, hop.host) };
         self.ctx.questions.ask(who, kind, || self.ctx.changed(Topic::Questions))
@@ -411,6 +416,8 @@ impl Ask for Asker {
         }
         let Some(host) = self.ctx.hosts.lock().get(&hop.id).cloned() else { return vec![] };
         let platform = &*self.ctx.platform;
+        // A fingerprint is a question too.
+        let interactive = interactive && !self.quiet.load(Ordering::Acquire);
         let mut out = Vec::new();
         let mut tried = TriedKey::default();
         let key = host.key.as_ref().and_then(|id| self.ctx.keys.lock().get(id).cloned());
@@ -525,6 +532,8 @@ pub struct HostConn {
     pub id: String,
     state: Mutex<State>,
     refreshing: AtomicBool,
+    /// Nobody asked for this connection: don't ask them anything.
+    quiet: Arc<AtomicBool>,
     /// Held while this app's view changes what it shows there.
     pub(crate) view_order: Mutex<()>,
 }
@@ -539,7 +548,14 @@ fn platform_name(p: &remote::Platform) -> String {
 
 impl HostConn {
     pub(crate) fn new(ctx: Arc<Ctx>, id: &str) -> Arc<Self> {
-        Arc::new(Self { ctx, id: id.into(), state: Mutex::default(), refreshing: AtomicBool::new(false), view_order: Mutex::default() })
+        Arc::new(Self {
+            ctx,
+            id: id.into(),
+            state: Mutex::default(),
+            refreshing: AtomicBool::new(false),
+            quiet: Arc::default(),
+            view_order: Mutex::default(),
+        })
     }
 
     /// Whether the workspaces it has are known, not only remembered.
@@ -596,12 +612,23 @@ impl HostConn {
         let hops = hops.collect();
         drop(ways);
         let tried = Arc::<Mutex<TriedKey>>::default();
-        let ask = Asker { ctx: self.ctx.clone(), host_id: self.id.clone(), only, tried: tried.clone() };
+        let ask = Asker { ctx: self.ctx.clone(), host_id: self.id.clone(), only, tried: tried.clone(), quiet: self.quiet.clone() };
         Some((Login::new(hops, Arc::new(ask), self.ctx.host_keys.clone()), tried))
     }
 
     /// Connect unless it's connected or busy. Returns at once.
     pub fn connect(self: &Arc<Self>) {
+        self.quiet.store(false, Ordering::Release);
+        self.connect_with(None);
+    }
+
+    /// Connect if that needs no question to the user, who is busy with
+    /// something else. Otherwise it stays unconnected until they want it.
+    pub fn connect_quietly(self: &Arc<Self>) {
+        if !matches!(self.phase(), Phase::Idle | Phase::Failed { .. }) {
+            return;
+        }
+        self.quiet.store(true, Ordering::Release);
         self.connect_with(None);
     }
 

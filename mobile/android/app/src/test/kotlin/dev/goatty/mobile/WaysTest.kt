@@ -228,7 +228,7 @@ class WaysTest {
         val all = listOf(box, plain, inner).map { view(it, Phase.Idle) }
         shoot("hosts") { HostsPage(all) }
         assertEquals("Over Tailscale", all.wayTo(box))
-        assertEquals("me@10.0.0.7 through 192.168.1.20", all.wayTo(inner))
+        assertEquals("Through 192.168.1.20", all.wayTo(inner))
     }
 
     /** On its side, pages with and without buttons beside them start at the same edge. */

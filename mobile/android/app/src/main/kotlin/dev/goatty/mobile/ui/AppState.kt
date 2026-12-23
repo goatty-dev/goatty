@@ -152,7 +152,6 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     /** What a list leads to, not what a page leads to. */
     private val Screen.listed get() = when (this) {
         is Screen.Host, is Screen.SettingsOf, Screen.Keys, Screen.About -> true
-        is Screen.EditHost -> id == null
         Screen.AddHost -> true
         else -> false
     }

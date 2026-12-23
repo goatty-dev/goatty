@@ -21,6 +21,7 @@ import dev.goatty.mobile.core.Agent
 import dev.goatty.mobile.core.AgentCard
 import dev.goatty.mobile.core.Area
 import dev.goatty.mobile.core.CardHost
+import dev.goatty.mobile.core.Elsewhere
 import dev.goatty.mobile.core.Notice
 import dev.goatty.mobile.core.NoticeKind
 import dev.goatty.mobile.core.PaneSpot
@@ -168,7 +169,7 @@ class ScreensTest {
             WorkspaceCard("w", "goatty", listOf(CardHost("a", 3u, 20uL), CardHost("b", 1u, 20uL)), 4u, now - 120uL, workspace.tabs[1].panes.map { it.area }, false),
             WorkspaceCard("x", "homelab", listOf(CardHost("b", 1u, 20uL)), 1u, now - 90_000uL, listOf(Area(0f, 0f, 1f, 1f)), false),
         ),
-        listOf(RunningCard("a", 7uL, null, "htop", "htop", "/home/me", ProgramIcon.Terminal, null, null, 1u)),
+        listOf(RunningCard("a", 7uL, null, "htop", "htop", "/home/me", ProgramIcon.Terminal, 0uL, null, null, 1u)),
         listOf(
             AgentCard("a", 1uL, "w", 1uL, claude, "Claude Code", "Fix the tests", "/home/me/code/goatty", ProgramReport("claude", ProgramState.BLOCKED, WaitsFor.PERMISSION, null, "cargo test", null)),
             AgentCard("b", 5uL, "w", 5uL, claude, "Claude Code", "Write the docs", "/home/me/code/docs", ProgramReport("claude", ProgramState.WORKING, null, null, "Reading", null)),
@@ -285,6 +286,16 @@ class ScreensTest {
     @Test fun themes() = shoot("themes") { ThemesPage(app.settings(), app.themes()) }
 
     private val off = ModifierStates(ModifierState.OFF, ModifierState.OFF, ModifierState.OFF, ModifierState.OFF)
+
+    /** The other hosts of a workspace, not connected and not saved here. */
+    private fun tabsElsewhere(name: String, light: Boolean) = shoot(name, light) {
+        val ws = workspace.copy(tabs = workspace.tabs.take(1), hosts = workspace.hosts.take(1), active = 1uL, elsewhere = listOf(Elsewhere("nas", "b"), Elsewhere("mini", null)))
+        TabBar(ws, 1uL, listOf(view(devbox, Phase.Connected), view(nas, Phase.Idle)), app.settings(), emptyList(), Window(411.dp, 891.dp), true)
+    }
+
+    @Test fun tabsElsewhere() = tabsElsewhere("tabs-elsewhere", false)
+
+    @Test fun tabsElsewhereLight() = tabsElsewhere("tabs-elsewhere-light", true)
 
     @Test fun terminalParts() = shoot("terminal-parts") {
         Column(Modifier.fillMaxWidth()) {

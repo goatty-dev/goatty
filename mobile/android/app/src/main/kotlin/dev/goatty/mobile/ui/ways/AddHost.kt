@@ -220,7 +220,7 @@ fun PairScreen(state: AppState) {
         onOther = {
             pairing?.cancel()
             pairing = null
-            state.say(if (busy) "Not paired" else "Not paired. Someone may be in between.")
+            state.say(if (busy) "Not paired" else "Not paired. Don't confirm it on the host: someone may be in between.")
             busy = false
         },
         onTailscale = context::openTailscale,

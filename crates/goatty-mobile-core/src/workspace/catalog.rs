@@ -69,6 +69,8 @@ pub struct RunningCard {
     pub process: Option<String>,
     pub cwd: Option<String>,
     pub icon: ProgramIcon,
+    /// Unix seconds; 0: unknown.
+    pub created: u64,
     /// The tab detached from this workspace.
     pub workspace: Option<String>,
     pub tab: Option<u64>,
@@ -358,6 +360,7 @@ impl Catalog {
                 process: s.process.clone(),
                 cwd: s.cwd.clone(),
                 icon: agent::icon_of_process(s.process.as_deref()),
+                created: s.created,
                 workspace: tab.map(|(w, _)| uid_text(w.uid)),
                 tab: tab.map(|(_, t)| t.id),
                 panes: tab.map_or(1, |(_, t)| t.sessions().len() as u32),

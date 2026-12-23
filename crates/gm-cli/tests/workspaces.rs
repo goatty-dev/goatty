@@ -241,7 +241,7 @@ fn watching_does_not_resize_the_other_window() {
     assert_eq!((there.pane.view().cols, there.pane.view().watching), (140, false));
     // Asked to, it does.
     let here = p.screen(session);
-    assert!(here.pane.view().watching);
+    p.wait("the host told the phone", || here.pane.view().watching.then_some(()));
     here.pane.claim_size();
     desktop.wait("the phone has it", || (there.pane.view().cols == SIZE.cols).then_some(()));
     // After half a minute in the background, it's the desktop's again.
@@ -332,8 +332,33 @@ fn a_workspace_spans_two_hosts() {
     let v = q.workspace("it tells about the other", |w| w.elsewhere.len() == 1);
     assert!(v.elsewhere[0].host_id.is_some(), "{v:#?}");
 
+    // Neither password is saved. Whoever goes to a tab on the first host is
+    // asked for that one only.
     p.act(A::StepHost { by: 1 });
-    assert_eq!(p.front().host_id, p.host);
+    let tab = p.front();
+    assert_eq!(tab.host_id, p.host);
+    let (app, os) = Desktop::app(p.dir.path().to_path_buf()).unwrap();
+    let again = Phone { app, os, host: p.host.clone(), dir: tempfile::tempdir().unwrap() };
+    again.app.open(Target::Workspace { uid: w.uid.clone(), tab: Some(tab.id) }).unwrap();
+    let only_first = || assert!(again.app.questions().iter().all(|q| q.host_id == p.host), "{:?}", again.app.questions());
+    again.wait("the first is joined", || {
+        only_first();
+        gm_cli::answer_all(&again.app, PASSWORD);
+        again.app.workspace().filter(|w| w.hosts.iter().any(|h| h.host_id == p.host && h.joined))
+    });
+    let phase = || again.app.hosts().into_iter().find(|h| h.host.id == other).unwrap().phase;
+    again.wait("the other one is let be", || {
+        only_first();
+        (phase() == Phase::Idle).then_some(())
+    });
+    again.app.connect(other.clone());
+    again.wait("now it asks", || {
+        gm_cli::answer_all(&again.app, PASSWORD);
+        again.app.workspace().filter(|w| w.hosts.iter().all(|h| h.joined))
+    });
+    again.app.leave_workspace();
+    drop(again);
+
     p.act(A::CloseTab { tab: None });
     p.workspace("one host left", |w| w.hosts.len() == 1 && w.hosts[0].host_id == other);
     end(&p);

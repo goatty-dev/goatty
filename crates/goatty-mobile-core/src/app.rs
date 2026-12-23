@@ -341,6 +341,11 @@ impl App {
         self.core.conn(&id).connect();
     }
 
+    /// Connect if that needs no question to the user.
+    pub fn connect_quietly(&self, id: String) {
+        self.core.conn(&id).connect_quietly();
+    }
+
     /// Also closes the computer's terminals here. They keep running there.
     pub fn disconnect(&self, id: String) {
         self.drop_panes(&id);

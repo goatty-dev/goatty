@@ -271,7 +271,7 @@ fun Item(
             if (below != null) {
                 below()
             } else if (!detail.isNullOrEmpty()) {
-                Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = detailLines, overflow = TextOverflow.Ellipsis)
+                Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = detailLines, overflow = if (detailLines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis)
             }
         }
         if (trailing != null) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)

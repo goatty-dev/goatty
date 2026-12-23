@@ -249,7 +249,7 @@ fun KnownHostsScreen(state: AppState) {
             forget = null
             state.run({ state.core.app.removeKnownHost(k) }, done = { version++ })
         }, { forget = null }, danger = true) {
-            Code("${knownName(k.host)}\n${k.fingerprint}")
+            Code(listOfNotNull(hosts.namesOfKeys().of(k), knownName(k.host), k.fingerprint).joinToString("\n"))
             Body("The next time you connect there, the app asks you to compare its key again.")
         }
     }
@@ -288,9 +288,13 @@ fun ImportedDialog(i: ImportedHostKeys, onDismiss: () -> Unit = {}) = Ask(
 /** A host's name in a `known_hosts` file: "[box]:2222" with a port, and hashed so that nobody reads from it where one connects to. */
 fun knownName(hosts: String) = hosts.split(',').joinToString("\n") { if (it.startsWith("|1|")) "Hidden name" else it.replace(Regex("""^\[(.*)]:(\d+)$"""), "$1, port $2") }
 
-/** What a `known_hosts` file calls each host, and what it's called here. */
-fun List<HostView>.namesOfKeys(): Map<String, String> = filter { it.host.way != Way.TAILSCALE && it.host.name.isNotBlank() }
-    .associate { val h = it.host; (if (h.port.toInt() == 22) h.address.lowercase() else "[${h.address.lowercase()}]:${h.port}") to nameOf(h) }
+/** What a `known_hosts` file calls each host, and what it's called here: several can be the same computer. */
+fun List<HostView>.namesOfKeys(): Map<String, String> = map { it.host }.filter { it.way != Way.TAILSCALE }
+    .groupBy { h -> if (h.port.toInt() == 22) h.address.lowercase() else "[${h.address.lowercase()}]:${h.port}" }
+    .filterValues { all -> all.any { it.name.isNotBlank() } }
+    .mapValues { (_, all) -> all.joinToString(", ") { nameOf(it) } }
+
+private fun Map<String, String>.of(k: KnownHostKey) = k.host.split(',').firstNotNullOfOrNull(::get)
 
 @Composable
 fun KnownHostsPage(known: List<KnownHostKey>?, onBack: () -> Unit = {}, onImport: () -> Unit = {}, onExport: () -> Unit = {}, onForget: (KnownHostKey) -> Unit = {}, /** The saved hosts by what the file calls them. */ names: Map<String, String> = emptyMap()) {
@@ -308,7 +312,7 @@ fun KnownHostsPage(known: List<KnownHostKey>?, onBack: () -> Unit = {}, onImport
         Body("By these the app knows that a host is still the same one.", goatty.muted.c)
         Group {
             for (k in known) {
-                val name = k.host.split(',').firstNotNullOfOrNull(names::get)
+                val name = names.of(k)
                 Item(name ?: knownName(k.host), listOfNotNull(if (name != null) knownName(k.host) else null, k.algorithm.removePrefix("ssh-"), k.fingerprint).joinToString("\n"), detailLines = 4, trailing = {
                     IconAction(R.drawable.ic_trash, "Forget the key of ${name ?: knownName(k.host)}") { onForget(k) }
                 })

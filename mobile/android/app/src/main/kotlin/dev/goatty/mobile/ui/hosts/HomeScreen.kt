@@ -107,7 +107,7 @@ fun HomeScreen(state: AppState) {
         val net = network?.takeIf { it.online } ?: return@LaunchedEffect
         val since = System.currentTimeMillis() / 1000 - QUIET_DAYS * 86_400
         core.hosts.value.filter { it.phase == Phase.Idle && (it.host.key != null || it.host.hasPassword || it.host.way == Way.TAILSCALE) && it.host.lastUsed.toLong() > since && it.host.id !in state.left }
-            .sortedByDescending { it.host.lastUsed }.take(if (net.cellular || net.metered) 1 else QUIET_HOSTS).forEach { core.app.connect(it.host.id) }
+            .sortedByDescending { it.host.lastUsed }.take(if (net.cellular || net.metered) 1 else QUIET_HOSTS).forEach { core.app.connectQuietly(it.host.id) }
     }
     HomePage(
         hosts, start, settings.pinned, notices.size,
@@ -210,7 +210,7 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
             SectionTitle("Still running")
             Group {
                 for (r in running) Item(
-                    r.label(), leading = { ProgramTile(r.icon) }, below = { Place(named(r.hostId), r.cwd) }, onClick = { act.running(r) },
+                    r.label(), leading = { ProgramTile(r.icon) }, below = { Place(named(r.hostId), r.cwd, r.created) }, onClick = { act.running(r) },
                 )
             }
         }
@@ -273,9 +273,10 @@ private fun Told(text: String) = Text(text, color = goatty.muted.c, style = Mate
 
 /** The host and the folder something runs in. */
 @Composable
-private fun Place(host: String?, folder: String?) = Facts {
+private fun Place(host: String?, folder: String?, since: ULong = 0uL) = Facts {
     if (!host.isNullOrEmpty()) Fact(R.drawable.ic_server, host)
     if (!folder.isNullOrEmpty()) Fact(R.drawable.ic_folder_open, shortPath(folder))
+    if (since > 0uL) Fact(R.drawable.ic_history, ago(since), whole = true)
 }
 
 @Composable

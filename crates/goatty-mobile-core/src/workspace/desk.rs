@@ -367,7 +367,7 @@ impl Shared {
     /// connected.
     fn show(self: &Arc<Self>, uid: WorkspaceUid, first: &str) {
         if self.desk.lock().open.as_ref().is_some_and(|o| o.uid == uid) {
-            self.connect_parts();
+            self.connect_for(first);
             return;
         }
         self.leave();
@@ -388,14 +388,29 @@ impl Shared {
             d.turn += 1;
             d.open = Some(open);
         }
-        self.connect_parts();
+        self.connect_for(first);
         self.told();
     }
 
+    /// Connect the open workspace's hosts.
     pub fn connect_parts(self: &Arc<Self>) {
+        let front = self.desk.lock().open.as_ref().and_then(|o| o.front());
+        if let Some((host, ..)) = front {
+            self.connect_for(&host);
+        }
+    }
+
+    /// Only the host that's wanted may ask the user something. The others
+    /// would ask for a password over a shell somewhere else.
+    fn connect_for(self: &Arc<Self>, wanted: &str) {
         let hosts: Vec<String> = self.desk.lock().open.iter().flat_map(|o| o.hosts.iter().map(|h| h.host.clone())).collect();
         for host in hosts {
-            self.conn(&host).connect();
+            let conn = self.conn(&host);
+            if host == wanted {
+                conn.connect()
+            } else {
+                conn.connect_quietly()
+            }
             self.join(&host);
         }
     }

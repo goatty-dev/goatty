@@ -35,7 +35,7 @@ fun List<HostView>.through(host: Host): String? = host.jump?.let { id -> find { 
 
 /** For a line in a list, where a long name in Tailscale has no room. */
 fun List<HostView>.wayTo(host: Host): String = when {
-    host.way != Way.TAILSCALE -> host.route + through(host)?.let { " through $it" }.orEmpty()
+    host.way != Way.TAILSCALE -> through(host)?.let { "Through $it" } ?: host.route
     host.name.isBlank() -> host.route
     else -> "Over Tailscale"
 }
