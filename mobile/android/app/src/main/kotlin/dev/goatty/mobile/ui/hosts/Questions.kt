@@ -74,7 +74,8 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
         }
         is QuestionKind.Login -> {
             val fields = remember(q.id) { List(kind.fields.size) { TextFieldState() } }
-            var keep by remember(q.id) { mutableStateOf(false) }
+            // Whoever saved the old password wants the new one saved too.
+            var keep by remember(q.id) { mutableStateOf(kind.savedRefused) }
             val first = remember(q.id) { FocusRequester() }
             val focus = LocalFocusManager.current
             val signIn = { answer(true, fields.map { it.text.toString() }, keep) }
@@ -83,7 +84,8 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
                 kind.title.ifBlank { "Sign in to $host" }, "Sign in", signIn, { answer(false, emptyList(), false) }, outside = false,
             ) {
                 Body(q.asker, goatty.muted.c)
-                if (kind.retry) Body("That wasn't right. Try again.", goatty.dangerTone.text.c)
+                if (kind.savedRefused) Body("The host didn't accept the saved password.", goatty.dangerTone.text.c)
+                else if (kind.retry) Body("That wasn't right. Try again.", goatty.dangerTone.text.c)
                 if (kind.instructions.isNotBlank()) Body(kind.instructions)
                 kind.fields.forEachIndexed { i, f ->
                     val label = f.text.trim().trimEnd(':').ifEmpty { "Answer" }

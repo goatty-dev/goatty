@@ -41,6 +41,8 @@ pub enum QuestionKind {
         fields: Vec<QuestionField>,
         /// The last answer was wrong.
         retry: bool,
+        /// The saved password was wrong, and nothing was answered since.
+        saved_refused: bool,
         /// The app can save it.
         can_remember: bool,
     },

@@ -16,11 +16,11 @@ goatty-mobile-core = { path = "crates/goatty-mobile-core" }
 
 # goatty itself: the protocol, the terminal, the connection to goattyd. All
 # from the same commit. To build against a local checkout, see docs/development.md.
-goatty-client = { git = "https://github.com/goatty-dev/goatty", rev = "916589e92935d0d87e0aab14c56d625dac1cb367" }
-goatty-config = { git = "https://github.com/goatty-dev/goatty", rev = "916589e92935d0d87e0aab14c56d625dac1cb367" }
-goatty-net = { git = "https://github.com/goatty-dev/goatty", rev = "916589e92935d0d87e0aab14c56d625dac1cb367" }
-goatty-proto = { git = "https://github.com/goatty-dev/goatty", rev = "916589e92935d0d87e0aab14c56d625dac1cb367" }
-goatty-term = { git = "https://github.com/goatty-dev/goatty", rev = "916589e92935d0d87e0aab14c56d625dac1cb367" }
+goatty-client = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-config = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-net = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-proto = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-term = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
 
 anyhow = "1"
 log = "0.4"

@@ -354,6 +354,7 @@ impl Ask for Asker {
             instructions: q.instructions.clone(),
             fields: q.prompts.iter().map(|p| QuestionField { text: p.text.clone(), visible: p.echo }).collect(),
             retry: q.retry,
+            saved_refused: q.saved_refused,
             can_remember: q.can_remember,
         };
         let a = self.ctx.questions.ask(&self.host_id, asker(&q.hop), kind, || self.ctx.changed(Topic::Questions))?;

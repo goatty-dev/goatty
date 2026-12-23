@@ -33,6 +33,8 @@ struct Auth<'a> {
     tried: Vec<String>,
     /// What was accepted; two factors can be both.
     accepted: LoggedIn,
+    /// The saved password was refused, and nothing was answered since.
+    saved_refused: bool,
 }
 
 enum Step {
@@ -53,7 +55,17 @@ pub(crate) async fn log_in(
     clock: &Clock,
     limit: Duration,
 ) -> Result<LoggedIn> {
-    let mut a = Auth { handle, hop, ask, clock, limit, methods: MethodSet::empty(), tried: Vec::new(), accepted: LoggedIn::default() };
+    let mut a = Auth {
+        handle,
+        hop,
+        ask,
+        clock,
+        limit,
+        methods: MethodSet::empty(),
+        tried: Vec::new(),
+        accepted: LoggedIn::default(),
+        saved_refused: false,
+    };
     // Some hosts need nothing more (Tailscale SSH); the others answer with
     // what they accept.
     let none = a.handle.authenticate_none(hop.user.as_str());
@@ -109,8 +121,12 @@ pub(crate) async fn log_in(
                 a.methods.remove(kind);
                 password = saved;
             }
-            Step::Failed if !automatic => asked += 1,
-            Step::Failed | Step::Partial => {}
+            Step::Failed if automatic => a.saved_refused = true,
+            Step::Failed => {
+                asked += 1;
+                a.saved_refused = false;
+            }
+            Step::Partial => {}
         }
     }
 }
@@ -268,6 +284,7 @@ impl Auth<'_> {
                     instructions: String::new(),
                     prompts,
                     retry,
+                    saved_refused: self.saved_refused,
                     can_remember: true,
                 };
                 let mut reply = self.question(q).await?;
@@ -327,6 +344,7 @@ impl Auth<'_> {
                             instructions,
                             prompts: prompts.into_iter().map(|p| Prompt { text: p.prompt, echo: p.echo }).collect(),
                             retry: std::mem::take(&mut retry),
+                            saved_refused: is_password && self.saved_refused,
                             can_remember: is_password,
                         };
                         let reply = self.question(q).await?;

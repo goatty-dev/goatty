@@ -198,7 +198,7 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
     }
     when (val a = asking) {
         is PairedDevice -> Ask("Unpair ${a.name}?", "Unpair", { asking = null; act.revoke(a) }, { asking = null }, danger = true) {
-            Body(if (a.thisPhone) "This phone can't open $host over Tailscale again until you pair it anew." else "It can't connect again. If it's connected right now, that lasts until it disconnects.")
+            Body(if (a.thisPhone) "This phone can't open $host over Tailscale again until you pair it anew." else "It can't connect again. If it's connected right now, an up to date goattyd on $host ends that too.")
         }
         "off" -> Ask("Stop using Tailscale for $host?", "Turn off", { asking = null; act.available(false) }, { asking = null }, danger = true) {
             Body("You are connected over it right now. To turn it on again, you need the computer itself or SSH.")

@@ -1147,7 +1147,7 @@ dependencies = [
 [[package]]
 name = "goatty-client"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=916589e92935d0d87e0aab14c56d625dac1cb367#916589e92935d0d87e0aab14c56d625dac1cb367"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "flume",
@@ -1163,7 +1163,7 @@ dependencies = [
 [[package]]
 name = "goatty-config"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=916589e92935d0d87e0aab14c56d625dac1cb367#916589e92935d0d87e0aab14c56d625dac1cb367"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1214,7 +1214,7 @@ dependencies = [
 [[package]]
 name = "goatty-net"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=916589e92935d0d87e0aab14c56d625dac1cb367#916589e92935d0d87e0aab14c56d625dac1cb367"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1247,7 +1247,7 @@ dependencies = [
 [[package]]
 name = "goatty-proto"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=916589e92935d0d87e0aab14c56d625dac1cb367#916589e92935d0d87e0aab14c56d625dac1cb367"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "postcard",
@@ -1277,7 +1277,7 @@ dependencies = [
 [[package]]
 name = "goatty-term"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=916589e92935d0d87e0aab14c56d625dac1cb367#916589e92935d0d87e0aab14c56d625dac1cb367"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "base64",

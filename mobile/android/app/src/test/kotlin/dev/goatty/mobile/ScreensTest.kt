@@ -220,7 +220,7 @@ class ScreensTest {
     }
 
     @Test fun login() = shoot("login") {
-        QuestionDialog(Question(1uL, "a", "me@devbox.example.org:22", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), true, true)), "devbox") { _, _, _ -> }
+        QuestionDialog(Question(1uL, "a", "me@devbox.example.org:22", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), true, false, true)), "devbox") { _, _, _ -> }
     }
 
     private val key = SshKey(

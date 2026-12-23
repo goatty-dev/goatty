@@ -121,6 +121,8 @@ pub struct Question {
     pub prompts: Vec<Prompt>,
     /// The last answer was wrong.
     pub retry: bool,
+    /// The saved password was wrong, and nothing was answered since.
+    pub saved_refused: bool,
     /// It's the account's password, which can be saved.
     pub can_remember: bool,
 }

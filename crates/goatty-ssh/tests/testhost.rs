@@ -140,6 +140,18 @@ fn password_login_and_commands() {
 
 #[test]
 #[ignore = "needs testhost"]
+fn a_refused_saved_password_is_told() {
+    for port in [2200, 2201] {
+        let wrong = Credential::Password(Zeroizing::new("old".into()));
+        let s = setup(vec![hop("dev", port)], User { credentials: vec![wrong], answers: vec!["nope", PASSWORD].into(), ..trusting() });
+        assert_eq!(output(&s.login, "whoami").0, "dev\n");
+        let asked: Vec<_> = s.user.questions.lock().iter().map(|q| (q.saved_refused, q.retry)).collect();
+        assert_eq!(asked, [(true, false), (false, true)], "{port}");
+    }
+}
+
+#[test]
+#[ignore = "needs testhost"]
 fn keyboard_interactive_uses_the_saved_password() {
     let s = setup(vec![hop("dev", 2201)], User { credentials: vec![password()], ..trusting() });
     assert_eq!(output(&s.login, "whoami").0, "dev\n");
