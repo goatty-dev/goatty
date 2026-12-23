@@ -336,7 +336,8 @@ goatty theme --help         # list, import, export and pick themes
 goattyd list                # sessions
 goattyd send 1 'htop\r'     # type into session 1
 goattyd icat photo.jpg      # show an image (in goatty's shell: icat photo.jpg)
-goattyd net pair            # on a server: print a pairing code for Tailscale
+goattyd net pair            # on a server: print a pairing code for Tailscale (--qr: for phones)
+goattyd ssh-code --qr       # a code for phones to reach this computer over SSH
 goattyd stop                # stop the daemon (ends its sessions)
 ```
 
