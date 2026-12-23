@@ -51,14 +51,30 @@ pub struct Closer(Arc<Mutex<Option<Inner>>>);
 impl Closer {
     pub fn close(&self) {
         match self.0.lock().take() {
-            Some(Inner::Tcp(s)) => {
-                let _ = s.shutdown(std::net::Shutdown::Both);
-            }
+            Some(Inner::Tcp(s)) => shutdown(&s),
             Some(Inner::Child(mut c)) => {
                 let _ = c.kill();
                 let _ = c.wait();
             }
             None => {}
+        }
+    }
+}
+
+/// Shut `s` down in both directions and wake the threads that read or write
+/// it (through clones).
+pub(crate) fn shutdown(s: &TcpStream) {
+    let _ = s.shutdown(std::net::Shutdown::Both);
+    // Elsewhere that wakes them. Windows only fails the calls made after it: a
+    // `recv` that waits already goes on waiting until the peer closes.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::System::IO::CancelIoEx;
+        // SAFETY: the socket is open for as long as `s` is borrowed, and a
+        // null OVERLAPPED means every pending call on it.
+        unsafe {
+            CancelIoEx(s.as_raw_socket() as _, std::ptr::null());
         }
     }
 }
