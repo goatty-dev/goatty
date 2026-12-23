@@ -1,10 +1,10 @@
 package dev.goatty.mobile.ui.terminal
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -27,9 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -41,168 +40,285 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.FontFiles
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.InputMode
+import dev.goatty.mobile.core.Opening
 import dev.goatty.mobile.core.PaneLink
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.Resume
 import dev.goatty.mobile.core.Settings
-import dev.goatty.mobile.terminal.PaneSource
+import dev.goatty.mobile.core.TabLook
+import dev.goatty.mobile.core.TabView
+import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.terminal.CellMeasure
 import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalStatus
-import dev.goatty.mobile.terminal.TerminalView
 import dev.goatty.mobile.ui.AppState
-import dev.goatty.mobile.ui.Dot
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.IconAction
+import dev.goatty.mobile.ui.IconTile
+import dev.goatty.mobile.ui.LocalWindow
+import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
+import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hosts.busy
 import dev.goatty.mobile.ui.hosts.color
+import dev.goatty.mobile.ui.hosts.icon
 import dev.goatty.mobile.ui.hosts.label
+import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.words
+import dev.goatty.mobile.ui.label
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TerminalScreen(state: AppState, paneId: ULong) {
+fun TerminalScreen(state: AppState) {
     val core = state.core
     val context = LocalContext.current
+    val workspace by core.workspace.collectAsStateWithLifecycle()
+    val opening by core.opening.collectAsStateWithLifecycle()
     val panes by core.panes.collectAsStateWithLifecycle()
     val hosts by core.hosts.collectAsStateWithLifecycle()
     val settings by core.settings.collectAsStateWithLifecycle()
     val layout by core.keyLayout.collectAsStateWithLifecycle()
     val modifiers by core.modifiers.collectAsStateWithLifecycle()
-    val source = remember(paneId) { core.app.pane(paneId)?.let(::PaneSource) }
-    val pane = panes.find { it.id == paneId }
-    if (source == null) {
-        LaunchedEffect(paneId) { if (state.top == Screen.Terminal(paneId)) state.back() }
-        return
-    }
     val term = remember { TerminalState(state, context) }
-    term.show(source, paneId)
+    DisposableEffect(term) {
+        state.terminal = term
+        onDispose { if (state.terminal === term) state.terminal = null }
+    }
     term.keyboardShown = WindowInsets.isImeVisible
     val accent = goatty.accent.toInt()
     val fonts = remember(settings.font, settings.fontFallbacks) { FontFiles.set(context, settings.font, settings.fontFallbacks) }
     val config = LocalConfiguration.current
     val hardware = config.keyboard == Configuration.KEYBOARD_QWERTY && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-
-    val window = LocalView.current
+    val root = LocalView.current
     DisposableEffect(Unit) {
         onDispose {
-            if (state.top !is Screen.Terminal) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(window.windowToken, 0)
+            if (state.top != Screen.Terminal) context.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(root.windowToken, 0)
         }
     }
 
+    val ws = workspace
+    val tab = ws?.tabs?.find { it.id == ws.active } ?: ws?.tabs?.firstOrNull()
+    val way = opening
+    // Another workspace that's still open isn't what was asked for.
+    val arriving = way != null && (ws == null || tab == null || ws.hosts.none { it.hostId == way.hostId })
+    // What was on screen is over: closed, or ended while the app was away.
+    LaunchedEffect(ws == null, way == null) {
+        if (way != null) return@LaunchedEffect
+        val note = withContext(Dispatchers.IO) { core.app.takeNote() }
+        if (note != null) state.say(note)
+        if (ws == null && state.top == Screen.Terminal) state.back()
+    }
+
+    val front = tab?.front
+    val pane = panes.find { it.id == front?.pane }
     // A coding agent wants whole messages, not keys.
     val agent = pane?.report?.app
-    LaunchedEffect(paneId, agent) { if (agent != null && settings.composerForAgents) term.composer = true }
+    LaunchedEffect(front?.hostId, front?.session, agent) { if (agent != null && settings.composerForAgents) term.composer = true }
+    // The place of last time is there, and live.
+    LaunchedEffect(pane?.link) { if (pane?.link == PaneLink.Connected) state.resuming = null }
 
+    val window = LocalWindow.current
     // In landscape above a keyboard, every line counts.
     val height = LocalWindowInfo.current.containerSize.height
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val roomy by remember(height, ime, density) { derivedStateOf { with(density) { (height - ime.getBottom(density)).toDp() } > 380.dp } }
+    val options = options(settings, term, accent)
+    val measure = remember(options.textSize, options.lineHeight, options.padding, options.minColumns, fonts, density) { CellMeasure(context, options, fonts) }
+    val hinge = window.hinge
+    val desk = hinge?.takeIf { !it.upright && it.halfOpen }
 
     Column(Modifier.fillMaxSize().background(goatty.sidebar.c).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Box(Modifier.weight(1f)) {
-            Column(Modifier.fillMaxSize()) {
-                if (roomy) {
-                    Strip(
-                        panes, paneId,
-                        onBack = { state.back() }, onPane = { state.go(Screen.Terminal(it.id)) },
-                        onNew = { term.newShell() }, onSessions = { term.sheet = Sheet.Sessions }, onMenu = { term.sheet = Sheet.Menu },
+        if (ws == null || tab == null || arriving) {
+            Arriving(state, way, hosts, Modifier.weight(1f))
+        } else {
+            val bar = remember(state, term) { barActions(state, term) }
+            // A window with a fold in the middle has a half to spare when the tab isn't split there.
+            val half = hinge?.takeIf { it.upright && tab.dividers.none { d -> d.path.isEmpty() && d.upright } }
+            val aside = half != null || (window.wide && settings.tabLook == TabLook.SIDEBAR)
+            val alone = settings.hideSingleTab && ws.tabs.size < 2 && ws.elsewhere.isEmpty()
+            if (roomy && !aside && !alone) TabBar(ws, tab.id, hosts, settings, term.folded, window, splitMap = !(window.wide && !tab.zoomed), act = bar)
+            Row(if (desk == null) Modifier.weight(1f) else Modifier.weight(1f, fill = true)) {
+                if (aside && !alone) {
+                    SideTabs(
+                        ws, tab.id, hosts, settings, term.folded, bar,
+                        width = half?.let { with(density) { it.bounds.left.toDp() } }, collapsed = settings.sidebarCollapsed && half == null,
+                        onWidth = { w -> state.run({ core.change { it.copy(sidebarWidth = w) } }) }, onCollapse = { term.onAction("toggle_tab_sidebar") },
                     )
+                    if (half != null) Spacer(Modifier.width(with(density) { half.bounds.width.toDp() }))
                 }
-                val host = hosts.find { it.host.id == pane?.hostId }
-                if (pane != null) {
-                    LinkBar(
-                        pane, host,
-                        onSignIn = { core.app.connect(pane.hostId) },
-                        onClose = { state.closePane(paneId, false) },
-                        onNew = { term.newShell() },
-                        onClaim = {
-                            source.claimSize()
-                            term.view?.wrote()
-                        },
-                    )
-                }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    val options = options(settings, term, accent)
-                    AndroidView(
-                        { TerminalView(it).apply { isFocusableInTouchMode = true } },
-                        Modifier.fillMaxSize(),
-                        update = { view ->
-                            term.view = view
-                            view.host = term
-                            view.keepScreenOn = settings.keepScreenOn
-                            view.apply(options, fonts)
-                            view.show(source)
-                        },
-                        onRelease = {
-                            it.show(null)
-                            it.host = null
-                            term.view = null
-                        },
-                    )
-                    DisposableEffect(paneId) {
-                        val dirty: () -> Unit = { term.view?.paneDirty() }
-                        core.watchPane(paneId, dirty)
-                        dirty()
-                        onDispose { core.unwatchPane(paneId, dirty) }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                    val (w, h) = constraints.maxWidth to constraints.maxHeight
+                    val splits = window.wide || (window.low && tab.panes.filter { !it.floating }.all { measure.columns((it.area.width * w).toInt()) >= LEAST_COLUMNS })
+                    val side = splits && tab.panes.size > 1 && !tab.zoomed
+                    val area = measure.size(w, h)
+                    LaunchedEffect(area, splits) {
+                        // Once, when the window has settled: every size is a new one for the shell.
+                        delay(120)
+                        state.run({ core.app.setArea(area, splits) })
                     }
-                    LaunchedEffect(paneId) {
-                        term.view?.requestFocus()
-                        if (state.fresh == paneId) {
-                            state.fresh = null
-                            if (!hardware) term.onTap()
-                        }
-                    }
-                    term.status?.let { Scrolling(it, onScrollTo = { to -> source.scrollTo(to) }, term) }
-                    if (term.sizing > 0f) SizeSign(term.sizing, term.status, Modifier.align(Alignment.Center))
+                    // Programs stay wide only where a pane has the screen for itself.
+                    val look = StageLook(settings, if (side) options.copy(minColumns = 0) else options, fonts)
+                    Stage(state, term, tab, hosts, panes, look, splits)
+                    if (way != null) Going(way, hosts, Modifier.align(Alignment.TopCenter)) { state.run({ core.app.stopOpening() }) }
+                    val resume = state.resuming
+                    if (resume != null && pane?.link != PaneLink.Connected) Returning(state, resume, hosts)
                 }
             }
+            if (desk != null) Spacer(Modifier.height(with(density) { desk.bounds.height.toDp() }))
         }
-        if (term.composer) {
-            Composer(state, term, pane, settings.composerEnter)
+        val below: @Composable () -> Unit = {
+            if (term.composer && !arriving) Composer(state, term, pane, settings.composerEnter)
+            if (!arriving && tab != null && !(hardware && settings.hideBarWithKeyboard)) {
+                KeyBar(
+                    layout, if (roomy && !window.low) pane?.let { core.app.programRow(it.process) } else null, modifiers,
+                    if (window.low) settings.copy(keyHeight = minOf(settings.keyHeight, 40f)) else settings,
+                    onKey = { action, repeat -> term.press(action, repeat) },
+                    onModifier = { m, down, cancelled ->
+                        if (down) core.app.modifierDown(m) else core.app.modifierUp(m, cancelled)
+                        core.reread(Topic.MODIFIERS)
+                    },
+                    keyboard = term.keyboardShown,
+                )
+            }
         }
-        if (!(hardware && settings.hideBarWithKeyboard)) {
-            KeyBar(
-                layout, if (roomy) pane?.let { core.app.programRow(it.process) } else null, modifiers, settings,
-                onKey = { action, repeat -> term.press(action, repeat) },
-                onModifier = { m, down, cancelled ->
-                    if (down) core.app.modifierDown(m) else core.app.modifierUp(m, cancelled)
-                    core.reread(dev.goatty.mobile.core.Topic.MODIFIERS)
-                },
-                keyboard = term.keyboardShown,
-            )
+        // Half open on a table: the terminal stands, keys and keyboard lie in front of it.
+        if (desk != null) {
+            // With the keyboard open its keys stay right above it.
+            val keyboard = WindowInsets.ime.getBottom(density)
+            val edge = maxOf(keyboard, WindowInsets.navigationBars.getBottom(density))
+            Column(Modifier.heightIn(min = with(density) { (height - desk.bounds.bottom - edge).coerceAtLeast(0).toDp() }), if (keyboard > 0) Arrangement.Bottom else Arrangement.Top) { below() }
+        } else {
+            below()
         }
     }
-    Sheets(term, pane, hosts, panes)
+    if (tab != null && ws != null) Sheets(term, ws, tab, pane, hosts, panes)
+}
+
+/** A pane next to others needs at least this many, or it's shown alone. */
+private const val LEAST_COLUMNS = 40
+
+/** Nothing to show yet: where it's going, and why that takes a while. */
+@Composable
+private fun Arriving(state: AppState, way: Opening?, hosts: List<HostView>, modifier: Modifier) {
+    val host = hosts.find { it.host.id == way?.hostId }
+    LaunchedEffect(host?.phase) {
+        val p = host?.phase
+        if (p !is Phase.NeedsDaemon && p !is Phase.Installing && p !is Phase.Failed && p !is Phase.NeedsUser) return@LaunchedEffect
+        // It may still be what happened last time.
+        delay(400)
+        state.showHost(host.host.id)
+    }
+    ArrivingPage(host?.let { hosts.nameOf(it.host) }.orEmpty(), host, way, modifier, onBack = { state.back() }, onAgain = { state.goTo(Screen.Home) })
+}
+
+@Composable
+fun ArrivingPage(name: String, host: HostView?, way: Opening?, modifier: Modifier = Modifier, onBack: () -> Unit = {}, onAgain: () -> Unit = {}) {
+    val error = way?.error
+    Column(modifier.fillMaxSize().background(goatty.bg.c)) {
+        IconAction(R.drawable.ic_arrow_left, "Back", goatty.text.c, onClick = onBack)
+        Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+            if (error != null) {
+                IconTile(R.drawable.ic_circle_x, goatty.danger.c, 56.dp)
+                Text(error, color = goatty.text.c, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                QuietButton("Other places", R.drawable.ic_house, onClick = onAgain)
+                return@Column
+            }
+            IconTile(host?.icon() ?: R.drawable.ic_server, size = 56.dp)
+            if (name.isNotEmpty()) Text(name, color = goatty.text.c, style = MaterialTheme.typography.titleLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spinner(16.dp)
+                Text(if (host?.phase == Phase.Connected) "Opening" else "Connecting", color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+/** Something else is on its way into what's on screen. */
+@Composable
+private fun Going(way: Opening, hosts: List<HostView>, modifier: Modifier, onStop: () -> Unit) {
+    val name = hosts.find { it.host.id == way.hostId }?.let { hosts.nameOf(it.host) } ?: "the host"
+    Surface(modifier.padding(8.dp), MaterialTheme.shapes.medium, goatty.popover.c, goatty.text.c, shadowElevation = 4.dp) {
+        Row(Modifier.padding(start = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            if (way.error == null) Spinner(14.dp) else Glyph(R.drawable.ic_circle_x, null, 16.dp, goatty.danger.c)
+            Text(way.error ?: if (way.newShell) "New shell on $name" else "Connecting to $name", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onStop) { Text(if (way.error == null) "Cancel" else "Close") }
+        }
+    }
+}
+
+/** What was on screen when the app was left, until it's live again. */
+@Composable
+private fun Returning(state: AppState, resume: Resume, hosts: List<HostView>) {
+    val picture by produceState<Bitmap?>(null) { value = withContext(Dispatchers.IO) { lastScreen(state.core) } }
+    val slow by produceState(false) {
+        delay(4_000)
+        value = true
+    }
+    val host = hosts.find { it.host.id == resume.hostId }
+    Box(Modifier.fillMaxSize()) {
+        picture?.let {
+            Image(it.asImageBitmap(), null, Modifier.fillMaxSize().background(goatty.bg.c), Alignment.TopStart, ContentScale.None, alpha = 0.6f)
+        }
+        ReturningBar(
+            host?.let { hosts.nameOf(it.host) } ?: resume.name, host, slow, Modifier.align(Alignment.BottomCenter),
+            onAgain = { state.core.app.connect(resume.hostId) }, onHost = { state.showHost(resume.hostId) }, onElsewhere = { state.goTo(Screen.Home) },
+        )
+    }
+}
+
+@Composable
+fun ReturningBar(name: String, host: HostView?, slow: Boolean, modifier: Modifier = Modifier, onAgain: () -> Unit = {}, onHost: () -> Unit = {}, onElsewhere: () -> Unit = {}) {
+    val stuck = host != null && !host.busy && host.phase != Phase.Connected
+    val phase = host?.phase
+    // Trying again gives the same answer until something is done about it there.
+    val there = phase is Phase.NeedsDaemon || phase is Phase.Failed && phase.kind != FailureKind.NETWORK
+    Surface(modifier.padding(12.dp).widthIn(max = 480.dp), MaterialTheme.shapes.large, goatty.popover.c, goatty.text.c, shadowElevation = 6.dp) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (stuck) Glyph(R.drawable.ic_unlink, null, 18.dp, goatty.warning.c) else Spinner(16.dp)
+                Text(if (stuck) "$name: ${host.words()}" else "Connecting to $name", style = MaterialTheme.typography.bodyLarge)
+            }
+            if (slow || stuck) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (there) QuietButton("Show the host", R.drawable.ic_server, onClick = onHost) else QuietButton("Try again", R.drawable.ic_refresh, onClick = onAgain)
+                QuietButton("Other places", R.drawable.ic_house, onClick = onElsewhere)
+            }
+        }
+    }
 }
 
 private fun options(s: Settings, term: TerminalState, accent: Int) = TerminalOptions(
@@ -213,7 +329,8 @@ private fun options(s: Settings, term: TerminalState, accent: Int) = TerminalOpt
     cursorBlink = s.cursorBlink,
     composing = s.inputMode == InputMode.COMPOSING,
     pinchZoom = s.pinchZoom,
-    swipe = s.swipeSessions,
+    swipe = s.swipeSessions || s.swipePanes,
+    minColumns = s.minColumns.toInt(),
     touchProgram = term.touchProgram,
     haptics = s.haptics,
     autoCopy = s.autoCopy,
@@ -226,69 +343,26 @@ private fun options(s: Settings, term: TerminalState, accent: Int) = TerminalOpt
     stats = s.showStats,
 )
 
-/** The open sessions, as tabs. */
-@Composable
-fun Strip(
-    panes: List<PaneView>,
-    current: ULong,
-    onBack: () -> Unit = {},
-    onPane: (PaneView) -> Unit = {},
-    onNew: () -> Unit = {},
-    onSessions: () -> Unit = {},
-    onMenu: () -> Unit = {},
-) {
-    val list = rememberLazyListState()
-    LaunchedEffect(current, panes.size) {
-        val at = panes.indexOfFirst { it.id == current }
-        if (at >= 0) list.animateScrollToItem(at)
-    }
-    val names = tabNames(panes)
-    Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconAction(R.drawable.ic_arrow_left, "Back", onClick = onBack)
-        LazyRow(Modifier.weight(1f), list, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            itemsIndexed(panes, key = { _, p -> p.id.toLong() }) { i, p ->
-                val on = p.id == current
-                Row(
-                    Modifier.height(34.dp).clip(MaterialTheme.shapes.small).background(if (on) goatty.control.c else Color.Transparent)
-                        .combinedClickable(onLongClick = onSessions, onClick = { onPane(p) })
-                        .semantics {
-                            role = Role.Tab
-                            selected = on
-                        }
-                        .padding(horizontal = 10.dp).widthIn(max = 200.dp),
-                    Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
-                ) {
-                    Dot(p.color(), 7.dp)
-                    Text(
-                        names[i], color = if (on) goatty.text.c else goatty.muted.c, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-        }
-        IconAction(R.drawable.ic_plus, "New shell", onClick = onNew)
-        IconAction(R.drawable.ic_ellipsis, "Terminal menu", onClick = onMenu)
-    }
-}
-
 /** Titles. Where several are the same, with the folder, and if that's the same too, with a number. */
-internal fun tabNames(panes: List<PaneView>): List<String> {
+internal fun tabNames(tabs: List<TabView>): List<String> {
     fun List<String>.told(more: (Int) -> String?): List<String> {
         val times = groupingBy { it }.eachCount()
         return mapIndexed { i, name -> if (times.getValue(name) > 1) listOfNotNull(name, more(i)).joinToString(" ") else name }
     }
-    val folders = panes.map { it.title.ifBlank { it.process ?: "Shell" } }
-        .told { i -> panes[i].cwd?.let { it.trimEnd('/').substringAfterLast('/').ifEmpty { "/" } } }
+    val folders = tabs.map { it.label }
+        .told { i -> tabs[i].front?.cwd?.let { it.trimEnd('/').substringAfterLast('/').ifEmpty { "/" } } }
     return folders.told { i -> folders.take(i + 1).count { it == folders[i] }.toString() }
 }
 
 /** Anything about the connection the user should know. Nothing while all is well. */
 @Composable
-fun LinkBar(pane: PaneView, host: HostView?, onSignIn: () -> Unit = {}, onClose: () -> Unit = {}, onNew: () -> Unit = {}, onClaim: () -> Unit = {}) {
+fun LinkBar(pane: PaneView, host: HostView?, onSignIn: () -> Unit = {}, onClose: () -> Unit = {}, onNew: () -> Unit = {}, onClaim: () -> Unit = {}, offline: Boolean = false) {
     val name = host?.host?.label ?: "the host"
+    // Neither the host's fault nor anything to wait for: it's back as soon as the phone is.
+    if (offline && (pane.link == PaneLink.Connected || pane.link == PaneLink.Reconnecting)) return Bar("This phone is offline", goatty.warningTone.back())
     when (val link = pane.link) {
         PaneLink.Connected -> if (pane.watching) {
-            Bar("Sized by another device", goatty.accentTone.back(), "Fit to phone", onClaim, detail = "${pane.cols} x ${pane.rows}")
+            Bar("Sized by another device", goatty.accentTone.back(), if (LocalWindow.current.wide) "Fit to screen" else "Fit to phone", onClaim, detail = "${pane.cols} x ${pane.rows}")
         }
         PaneLink.Reconnecting -> {
             val why = (host?.phase as? Phase.Reconnecting)?.why
@@ -329,13 +403,13 @@ private fun Bar(
 
 /** What's there while looking at older output: a way back, commands, and a scrollbar. */
 @Composable
-private fun Scrolling(status: TerminalStatus, onScrollTo: (UInt) -> Unit, term: TerminalState) {
+fun Scrolling(status: TerminalStatus, surface: TermSlot, term: TerminalState) {
     if (status.offset <= 0) return
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             Round(R.drawable.ic_chevron_up, "Previous command") { term.jump(true) }
             Surface(
-                { term.view?.scrollToBottom() }, shape = CircleShape, color = if (status.newOutput) goatty.accent.c else goatty.popover.c,
+                { surface.view?.scrollToBottom() }, shape = CircleShape, color = if (status.newOutput) goatty.accent.c else goatty.popover.c,
                 contentColor = if (status.newOutput) goatty.onAccent.c else goatty.text.c, shadowElevation = 3.dp,
             ) {
                 Row(Modifier.height(40.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
@@ -345,7 +419,7 @@ private fun Scrolling(status: TerminalStatus, onScrollTo: (UInt) -> Unit, term: 
             }
             Round(R.drawable.ic_chevron_down, "Next command") { term.jump(false) }
         }
-        Scrollbar(status, onScrollTo, Modifier.align(Alignment.CenterEnd))
+        Scrollbar(status, { surface.source?.scrollTo(it) }, Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -391,7 +465,7 @@ private fun Scrollbar(status: TerminalStatus, onScrollTo: (UInt) -> Unit, modifi
 }
 
 @Composable
-private fun SizeSign(size: Float, status: TerminalStatus?, modifier: Modifier) {
+fun SizeSign(size: Float, status: TerminalStatus?, modifier: Modifier) {
     Surface(modifier, MaterialTheme.shapes.medium, goatty.popover.c.copy(alpha = 0.94f), goatty.text.c, shadowElevation = 4.dp) {
         Column(Modifier.padding(18.dp, 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${(size * 10).roundToInt() / 10f}", style = MaterialTheme.typography.headlineSmall)

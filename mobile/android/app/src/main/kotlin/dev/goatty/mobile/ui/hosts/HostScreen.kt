@@ -1,12 +1,17 @@
 package dev.goatty.mobile.ui.hosts
 
+import android.text.format.DateFormat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
@@ -15,27 +20,34 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.DaemonProblem
+import dev.goatty.mobile.core.DataUse
 import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.LoginWay
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
 import dev.goatty.mobile.ui.Code
+import dev.goatty.mobile.ui.Dot
 import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
@@ -55,7 +67,9 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.tile
 import dev.goatty.mobile.ui.words
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** What the page can do; empty in previews and screenshots. */
 class HostActions(
@@ -68,6 +82,11 @@ class HostActions(
     val shell: () -> Unit = {},
     val end: (SessionView) -> Unit = {},
     val edit: () -> Unit = {},
+    val remove: () -> Unit = {},
+    val color: (UByte?) -> Unit = {},
+    /** Up (-1) or down (1) in the list. */
+    val move: (Int) -> Unit = {},
+    val resetData: () -> Unit = {},
     val back: () -> Unit = {},
 )
 
@@ -80,6 +99,14 @@ fun HostScreen(state: AppState, id: String) {
         return
     }
     var keyBusy by remember { mutableStateOf(false) }
+    val opening by state.core.opening.collectAsStateWithLifecycle()
+    var counted by remember { mutableIntStateOf(0) }
+    val data by produceState<DataUse?>(null, id, counted) {
+        while (true) {
+            value = withContext(Dispatchers.IO) { state.core.app.dataUse(id) }
+            delay(2_000)
+        }
+    }
     // A download's progress comes without a word.
     if (view.phase is Phase.Installing) {
         LaunchedEffect(Unit) {
@@ -93,8 +120,14 @@ fun HostScreen(state: AppState, id: String) {
     HostPage(
         view, keyBusy,
         HostActions(
-            connect = { app.connect(id) },
-            disconnect = { state.run({ app.disconnect(id) }) },
+            connect = {
+                state.left -= id
+                app.connect(id)
+            },
+            disconnect = {
+                state.left += id
+                state.run({ app.disconnect(id) })
+            },
             install = { app.installDaemon(id, it) },
             forgetHostKey = { state.run({ app.forgetHostKey(id) }, { app.connect(id) }) },
             setUpKey = {
@@ -111,27 +144,54 @@ fun HostScreen(state: AppState, id: String) {
                     },
                 )
             },
-            open = { s -> if (s.pane != null) state.go(Screen.Terminal(s.pane!!)) else state.openPane(id, s.id) },
-            shell = { state.openPane(id, null) },
+            open = { state.open(Target.Session(id, it.id)) },
+            shell = { state.open(Target.Shell(id, null)) },
             end = { s -> state.run({ app.endSession(id, s.id); state.core.reread(Topic.PANES) }) },
             edit = { state.go(Screen.EditHost(id)) },
+            // Nothing is lost with it, so nothing is asked.
+            remove = {
+                state.run({
+                    app.forgetHost(id)
+                    state.core.reread(Topic.HOSTS)
+                })
+            },
+            color = { c ->
+                state.run({
+                    app.setHostColor(id, c)
+                    state.core.reread(Topic.HOSTS)
+                })
+            },
+            move = { by ->
+                state.run({
+                    app.moveHost(id, by)
+                    state.core.reread(Topic.HOSTS)
+                })
+            },
+            resetData = {
+                state.run({ app.resetDataUse(id) }, { counted++ })
+            },
             back = { state.back() },
         ),
-        opening = state.opening, title = hosts.nameOf(view.host),
+        opening = opening != null, title = hosts.nameOf(view.host), data = data, at = hosts.indexOf(view), count = hosts.size,
     )
 }
 
 @Composable
-fun HostPage(view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolean = false, title: String = view.host.label, startWithDetails: Boolean = false) {
+fun HostPage(
+    view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolean = false, title: String = view.host.label, startWithDetails: Boolean = false,
+    data: DataUse? = null, at: Int = 0, count: Int = 1,
+) {
     var ask by remember { mutableStateOf<Any?>(null) }
     val phase = view.phase
+    // It runs in the app itself: there's nothing to sign in to.
+    val demo = view.host.id == DEMO
     Page(
         title, onBack = act.back,
         actions = {
             if (phase == Phase.Connected || phase is Phase.Reconnecting || phase is Phase.NeedsUser) {
                 IconAction(R.drawable.ic_unlink, "Disconnect") { act.disconnect() }
             }
-            IconAction(R.drawable.ic_pencil, "Edit", onClick = act.edit)
+            if (demo) IconAction(R.drawable.ic_trash, "Remove the demo", onClick = act.remove) else IconAction(R.drawable.ic_pencil, "Edit", onClick = act.edit)
         },
         bottom = when (phase) {
             Phase.Connected -> { { PrimaryButton("New shell", R.drawable.ic_plus, Modifier.fillMaxWidth(), busy = opening, onClick = act.shell) } }
@@ -162,12 +222,12 @@ fun HostPage(view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolea
             }
             // Only what this login showed: a saved key may not be welcome there anymore.
             when {
-                view.login == LoginWay.NOTHING -> {}
+                demo || view.login == LoginWay.NOTHING -> {}
                 view.host.key == null -> Notice(goatty.accentTone, "Sign in without a password", "Makes a key on this phone and adds it to the host.", R.drawable.ic_shield_check) {
-                    PrimaryButton("Set up a key", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
+                    QuietButton("Set up a key", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
                 }
                 view.login == LoginWay.PASSWORD -> Notice(goatty.warningTone, "The key was refused", "You were signed in with the password instead.", R.drawable.ic_key_round) {
-                    PrimaryButton("Add the key again", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
+                    QuietButton("Add the key again", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
                 }
             }
         }
@@ -190,11 +250,25 @@ fun HostPage(view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolea
         } else if (phase == Phase.Connected && view.sessionsAt != null) {
             Empty(R.drawable.ic_square_terminal, "No sessions", "A shell you start keeps running when you leave.")
         }
-        if (phase == Phase.Connected) Details(view, startWithDetails)
+        Details(view, startWithDetails, data, at, count, act) { ask = "color" }
     }
     when (val a = ask) {
         is SessionView -> Ask("End ${a.name()}?", "End", { ask = null; act.end(a) }, { ask = null }, danger = true) {
             Body("Everything running in it stops, on all your devices.")
+        }
+        "color" -> Ask("Color of its tabs", null, {}, { ask = null }) {
+            Body("Shown in workspaces with tabs on several hosts.", goatty.muted.c)
+            for (row in listOf(1..6, 9..14)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (c in row) {
+                        val color = goatty.terminal[c].c
+                        Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Pick") { ask = null; act.color(c.toUByte()) }.padding(6.dp).background(color, CircleShape), Alignment.Center) {
+                            if (goatty.terminal[c] == view.color) Glyph(R.drawable.ic_check, "Now", 16.dp, goatty.bg.c)
+                        }
+                    }
+                }
+            }
+            QuietButton("Pick one for me", R.drawable.ic_palette) { ask = null; act.color(null) }
         }
         "host key" -> Ask("Trust the new key?", "Forget the old key", { ask = null; act.forgetHostKey() }, { ask = null }, danger = true) {
             Body("Only if you know why ${view.host.label} has a new key, for example after a reinstall. You see the new key before connecting.")
@@ -244,7 +318,7 @@ private fun Head(view: HostView) {
 
 /** What's good to know once in a while. */
 @Composable
-private fun Details(view: HostView, startOpen: Boolean) {
+private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int, count: Int, act: HostActions, onColor: () -> Unit) {
     var open by rememberSaveable { mutableStateOf(startOpen) }
     Group(Modifier.padding(top = 8.dp)) {
         Item("Details", icon = R.drawable.ic_info, onClick = { open = !open }, trailing = {
@@ -263,7 +337,7 @@ private fun Details(view: HostView, startOpen: Boolean) {
                 "System" to view.os?.replaceFirstChar(Char::uppercase),
                 "goattyd" to view.daemonVersion,
             )
-            Column(Modifier.fillMaxWidth().tile().padding(16.dp), Arrangement.spacedBy(12.dp)) {
+            if (facts.any { it.second != null }) Column(Modifier.fillMaxWidth().tile().padding(16.dp), Arrangement.spacedBy(12.dp)) {
                 for ((name, value) in facts) {
                     if (value == null) continue
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -272,6 +346,18 @@ private fun Details(view: HostView, startOpen: Boolean) {
                     }
                 }
             }
+            if (data != null) {
+                val all = data.received + data.sent
+                Item(
+                    "${size(all)} of data", listOfNotNull(if (data.cellular > 0u) "${size(data.cellular)} of it over cellular" else null, if (data.since > 0u) "Counted since ${date(data.since)}" else null).joinToString("\n"),
+                    R.drawable.ic_activity, trailing = { if (all > 0u) IconAction(R.drawable.ic_rotate_ccw, "Count from zero", onClick = act.resetData) },
+                )
+            }
+            Item("Color", icon = R.drawable.ic_palette, onClick = onColor, trailing = { Box(Modifier.padding(end = 6.dp)) { Dot(view.color.c, 16.dp) } })
+            if (count > 1) Item("Place in the list", "${at + 1} of $count", R.drawable.ic_list, trailing = {
+                IconAction(R.drawable.ic_chevron_up, "Move up", goatty.text.c, at > 0) { act.move(-1) }
+                IconAction(R.drawable.ic_chevron_down, "Move down", goatty.text.c, at < count - 1) { act.move(1) }
+            })
         }
     }
 }
@@ -330,3 +416,6 @@ private fun Daemon(view: HostView, phase: Phase.NeedsDaemon, act: HostActions, o
         ) { QuietButton("Try again", R.drawable.ic_refresh, onClick = act.connect) }
     }
 }
+
+@Composable
+private fun date(at: ULong): String = DateFormat.getMediumDateFormat(LocalContext.current).format(at.toLong() * 1000)

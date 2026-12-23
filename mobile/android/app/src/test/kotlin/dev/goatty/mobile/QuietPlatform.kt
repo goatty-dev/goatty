@@ -1,5 +1,6 @@
 package dev.goatty.mobile
 
+import dev.goatty.mobile.core.Notice
 import dev.goatty.mobile.core.PaneEvent
 import dev.goatty.mobile.core.Platform
 import dev.goatty.mobile.core.PlatformException
@@ -11,6 +12,8 @@ object QuietPlatform : Platform {
     override fun changed(topic: Topic) {}
     override fun paneDirty(pane: ULong) {}
     override fun paneEvent(pane: ULong, event: PaneEvent) {}
+    override fun notice(notice: Notice) {}
+    override fun noticeOver(key: String) {}
     override fun secretGet(name: String, interactive: Boolean): ByteArray? = null
     override fun secretPut(name: String, value: ByteArray) = throw PlatformException.Failed("no vault")
     override fun secretDelete(name: String) {}

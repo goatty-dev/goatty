@@ -115,6 +115,7 @@ internal class Touch(private val view: TerminalView) {
         lastY = e.y
         downAt = e.eventTime
         byTouch = true
+        view.host?.onTouched()
         paneChanged()
         programLines = 0f
         val handle = handleAt(e.x, e.y)
@@ -141,7 +142,7 @@ internal class Touch(private val view: TerminalView) {
             Doing.SWIPING -> view.translationX = swipeOffset(e.rawX - swipeFrom)
             Doing.PANNING -> {
                 view.pan(dx)
-                if (abs(dy) > 0) view.scrollPixels(dy)
+                if (dy != 0f) if (view.watching) view.scrollPixels(dy) else scroll(dy, e)
             }
             Doing.SELECTING, Doing.HANDLE -> dragSelection(e.x, e.y)
             else -> {}
@@ -153,7 +154,7 @@ internal class Touch(private val view: TerminalView) {
     private fun begin(e: MotionEvent) {
         val sideways = abs(e.x - downX) > abs(e.y - downY) * 1.5f
         doing = when {
-            view.watching && view.pan(0f) -> Doing.PANNING
+            view.pans && (!sideways || view.canPan(e.x - downX)) -> Doing.PANNING
             sideways && options.swipe && !(usesMouse && options.touchProgram) -> {
                 swipeFrom = e.rawX
                 Doing.SWIPING
@@ -676,6 +677,7 @@ internal class Touch(private val view: TerminalView) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 byTouch = false
+                view.host?.onTouched()
                 stopFling()
                 paneChanged()
                 view.requestFocus()

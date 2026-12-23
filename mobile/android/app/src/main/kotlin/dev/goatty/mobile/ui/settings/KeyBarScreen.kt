@@ -174,8 +174,7 @@ fun KeyBarScreen(state: AppState) {
     ) {
         Body("Tap a key to change it. Drag its handle to move it.", goatty.muted.c)
         for ((at, title) in layout.places()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionTitle(title, Modifier.weight(1f))
+            SectionTitle(title) {
                 if (at.part == Part.PROGRAM) IconAction(R.drawable.ic_pencil, "Change the programs") { ask = at }
                 if (!(at.part == Part.ALWAYS && layout.rows.size == 1)) IconAction(R.drawable.ic_trash, "Remove this row") { save(layout.without(at)) }
             }

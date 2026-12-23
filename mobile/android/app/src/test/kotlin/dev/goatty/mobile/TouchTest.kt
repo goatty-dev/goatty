@@ -42,6 +42,7 @@ class TouchTest {
         override fun onSwipe(direction: Int): Boolean = all.add("swipe $direction")
         override fun onStatus(status: TerminalStatus) { this.status = status }
         override fun onRefused() { all += "refused" }
+        override fun onTouched() {}
         override fun modifierHeld() = false
         override fun takeCtrl() = false
     }

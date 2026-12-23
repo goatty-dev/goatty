@@ -1,5 +1,7 @@
 package dev.goatty.mobile.ui.settings
 
+import android.content.Intent
+import android.provider.Settings as Phone
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,8 +27,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.AppLock
 import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.ThemeChoice
 import dev.goatty.mobile.ui.AppState
@@ -37,24 +42,27 @@ import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Leads
+import dev.goatty.mobile.ui.Notice
 import dev.goatty.mobile.ui.Page
+import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.Segments
 import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hasScreenLock
 import dev.goatty.mobile.ui.terminal.Drafts
 import dev.goatty.mobile.ui.tile
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(state: AppState) {
     val settings by state.core.settings.collectAsStateWithLifecycle()
     // From a terminal it's a page like any other, with a way back.
-    SettingsHub(settings, if (state.atPlace) null else ({ state.back() })) { state.go(it) }
+    SettingsHub(settings, if (state.stack.first() == Screen.Settings) null else ({ state.back() })) { state.go(it) }
 }
 
 @Composable
@@ -76,7 +84,11 @@ fun SettingsOfScreen(state: AppState, page: SettingsPage) {
     val context = LocalContext.current
     val themes by produceState(emptyList<ThemeChoice>()) { value = withContext(Dispatchers.Default) { state.core.app.themes() } }
     SettingsList(
-        page, settings, themes, { state.back() }, { state.go(it) }, { f -> state.run({ state.core.change(f) }) },
+        page, settings, themes, { state.back() }, { state.go(it) }, { f ->
+            val now = state.core.settings.value
+            // Nobody could open it again.
+            if (now.appLock == AppLock.OFF && f(now).appLock != AppLock.OFF && !context.hasScreenLock()) state.say("Set a screen lock for this phone first.") else state.run({ state.core.change(f) })
+        },
         onDeed = {
             when (it) {
                 Deed.FORGET_COMPOSER -> {
@@ -101,9 +113,24 @@ fun SettingsList(
     // Where a slider is while it's still held, for the preview.
     var trying by remember(s) { mutableStateOf<Settings?>(null) }
     Page(page.title, onBack, top = if (page == SettingsPage.APPEARANCE) ({ Preview(trying ?: s) }) else null) {
+        if (page == SettingsPage.NOTIFICATIONS) Silenced()
         for (section in page.sections) {
             section.title?.let { SectionTitle(it) }
             Group { for (x in section.settings) Row(x, s, themes, onGo, onChange, { trying = it }, onDeed) }
+        }
+    }
+}
+
+/** The phone has the last word on notifications: nothing below comes through without it. */
+@Composable
+private fun Silenced() {
+    val context = LocalContext.current
+    // Looked up again on the way back from the phone's settings.
+    val shown by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    if (remember(shown) { NotificationManagerCompat.from(context).areNotificationsEnabled() }) return
+    Notice(goatty.warningTone, "Your phone keeps goatty silent", "Notifications are off in its settings.", R.drawable.ic_bell) {
+        QuietButton("Phone settings", R.drawable.ic_sliders) {
+            context.startActivity(Intent(Phone.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Phone.EXTRA_APP_PACKAGE, context.packageName))
         }
     }
 }

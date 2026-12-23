@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +44,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
@@ -49,10 +53,14 @@ import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.LinkTarget
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.PasteWarning
-import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.TabView
+import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.core.WorkspaceAction
+import dev.goatty.mobile.core.WorkspaceView
 import dev.goatty.mobile.core.joinLines
 import dev.goatty.mobile.ui.Ask
+import dev.goatty.mobile.ui.Asking
 import dev.goatty.mobile.ui.Body
 import dev.goatty.mobile.ui.Code
 import dev.goatty.mobile.ui.Fact
@@ -62,74 +70,144 @@ import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Leads
+import dev.goatty.mobile.ui.LocalWindow
+import dev.goatty.mobile.ui.NameDialog
 import dev.goatty.mobile.ui.Pill
 import dev.goatty.mobile.ui.QuietButton
-import dev.goatty.mobile.ui.Screen
-import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.Stepper
 import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.copy
+import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
-import dev.goatty.mobile.ui.hosts.name
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.shortPath
 import dev.goatty.mobile.ui.hosts.size
+import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.words
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-fun Sheets(term: TerminalState, pane: PaneView?, hosts: List<HostView>, panes: List<PaneView>) {
+fun Sheets(term: TerminalState, ws: WorkspaceView, tab: TabView, pane: PaneView?, hosts: List<HostView>, panes: List<PaneView>) {
     val app = term.app
+    val close = { term.closeSheet() }
+
+    /** Close the sheet, then do it. */
+    fun act(action: WorkspaceAction) {
+        term.closeSheet()
+        app.act(action)
+    }
+
+    fun does(name: String) {
+        // Text sizes are tried out with the menu open.
+        if (name !in STAYS) term.closeSheet()
+        if (!term.onAction(name)) app.say("Nothing to do here.")
+    }
     when (val sheet = term.sheet) {
         null -> {}
-        Sheet.Menu -> Bottom(term) {
+        Sheet.Menu -> Bottom(close) {
             val settings by app.core.settings.collectAsStateWithLifecycle()
             TerminalMenu(
-                pane, hosts.find { it.host.id == pane?.hostId }?.let { hosts.nameOf(it.host) }, term.status?.selection == true, settings.fontSize, term.touchProgram,
-                onAction = { name ->
-                    // Text sizes are tried out with the menu open.
-                    if (name !in STAYS) term.closeSheet()
-                    term.onAction(name)
-                },
-                onTouch = { term.touchProgram = it },
-                onClaim = {
-                    term.pane?.claimSize()
-                    term.closeSheet()
-                },
-                onDetach = { app.closePane(term.id, false) },
+                pane, hosts.find { it.host.id == tab.hostId }?.let { hosts.nameOf(it.host) }, term.status?.selection == true, settings.fontSize, term.touchProgram,
+                several = tab.panes.size > 1, onAction = ::does, onTouch = { term.touchProgram = it },
             )
         }
-        Sheet.Sessions -> Bottom(term) {
-            LaunchedEffect(Unit) { pane?.let { app.run({ app.core.app.refresh(it.hostId) }) } }
-            Sessions(
-                pane, hosts, panes,
-                onPane = { app.go(Screen.Terminal(it)) },
-                onOpen = { host, session -> app.openPane(host, session) },
-                onNew = { host, cwd -> app.openPane(host, null, cwd) },
-                onHosts = { app.goTo(Screen.Hosts) },
-                close = { term.closeSheet() },
+        Sheet.Sessions -> Bottom(close) {
+            // What runs there without a tab shows up too.
+            LaunchedEffect(Unit) { app.run({ ws.hosts.forEach { app.core.app.refresh(it.hostId) } }) }
+            val start by app.core.start.collectAsStateWithLifecycle()
+            val previews by produceState(emptyMap<ULong, String>(), ws.tabs.map { it.front?.pane }) {
+                value = withContext(Dispatchers.IO) {
+                    ws.tabs.mapNotNull { t -> t.front?.pane?.let { app.core.app.pane(it) }?.let { t.id to lastLines(it.screenText()) } }.toMap()
+                }
+            }
+            LaunchedEffect(Unit) { app.core.reread(Topic.WORKSPACES) }
+            AllTabs(
+                ws, hosts, previews, start.running.filter { r -> r.workspace == null && ws.hosts.any { it.hostId == r.hostId } },
+                onTab = { act(WorkspaceAction.SelectTab(it.id)) },
+                onOptions = { term.sheet = Sheet.Tab(it.id) },
+                onReattach = { act(WorkspaceAction.Reattach(it.id)) },
+                onEnd = { app.act(WorkspaceAction.EndDetached(it.id)) },
+                onSession = {
+                    close()
+                    app.open(Target.Session(it.hostId, it.session))
+                },
+                onNew = { act(WorkspaceAction.NewTab(it)) },
+                onHost = {
+                    close()
+                    app.open(Target.AddHost(it.host.id))
+                },
             )
         }
-        is Sheet.Link -> Bottom(term) { LinkSheet(term, sheet) }
+        is Sheet.Tab -> {
+            val t = ws.tabs.find { it.id == sheet.id }
+            if (t == null) term.sheet = null else Bottom(close) {
+                TabMenu(t, tabNames(ws.tabs)[ws.tabs.indexOf(t)], hosts.find { it.host.id == t.hostId }?.let { hosts.nameOf(it.host) }, ws.tabs.indexOf(t), ws.tabs.size, ws.hosts.size > 1, TabActions(
+                    rename = { term.sheet = Sheet.Rename(t.id) },
+                    duplicate = { act(WorkspaceAction.DuplicateTab(t.id)) },
+                    move = { app.act(WorkspaceAction.MoveTab(t.id, it)) },
+                    merge = { act(WorkspaceAction.MergeTab(t.id, tab.id)) }.takeIf { t.id != tab.id && t.hostId == tab.hostId },
+                    detach = { act(WorkspaceAction.DetachTab(t.id)) },
+                    detachOthers = { act(WorkspaceAction.DetachOthers(t.id)) },
+                    detachHost = {
+                        close()
+                        app.asking = Asking.DetachHost(t.hostId)
+                    },
+                    close = {
+                        close()
+                        term.close(t)
+                    },
+                    closeOthers = {
+                        close()
+                        term.closeOthers(t)
+                    },
+                ))
+            }
+        }
+        Sheet.Panes -> Bottom(close) {
+            PanesSheet(tab, term.split || (LocalWindow.current.wide && tab.zoomed), onPane = { act(WorkspaceAction.FocusPane(tab.id, it.session)) }, onAction = ::does)
+        }
+        is Sheet.Rename -> {
+            val t = ws.tabs.find { it.id == sheet.id }
+            NameDialog("Rename the tab", t?.name.orEmpty(), t?.front?.label().orEmpty(), "Empty: named after what runs in it", onDismiss = close) { act(WorkspaceAction.RenameTab(sheet.id, it.ifBlank { null })) }
+        }
+        is Sheet.PickTab -> Bottom(close) {
+            // Panes stay on their host.
+            val others = ws.tabs.filter { it.id != tab.id && it.hostId == tab.hostId }
+            PickTab(sheet.merge, others, tabNames(ws.tabs).filterIndexed { i, _ -> ws.tabs[i] in others }) { picked ->
+                act(
+                    when {
+                        sheet.merge -> WorkspaceAction.MergeTab(picked!!.id, tab.id)
+                        else -> WorkspaceAction.MovePane(picked?.id)
+                    },
+                )
+            }
+        }
+        is Sheet.Link -> Bottom(close) { LinkSheet(term, sheet) }
         is Sheet.Paste -> PasteDialog(sheet, check = { term.pane?.pasteWarnings(it).orEmpty() }, onPaste = {
             term.closeSheet()
             term.paste(it, true)
-        }, onDismiss = { term.closeSheet() })
-        Sheet.End -> Ask(
-            "End ${pane?.title.orEmpty()}?", "End", danger = true, dismiss = "Keep it running",
+        }, onDismiss = close)
+        is Sheet.Close -> Ask(
+            "Close ${sheet.name}?", "Close", danger = true, dismiss = "Keep it running",
             onConfirm = {
                 term.closeSheet()
-                app.closePane(term.id, true)
+                app.actAll(sheet.close)
             },
-            onDismiss = {
+            onDismiss = close,
+            onOther = {
                 term.closeSheet()
-                app.closePane(term.id, false)
+                app.actAll(sheet.detach)
             },
-        ) { Body("Everything running in it stops. If you keep it running, you find it again under Home.") }
+        ) { Body("Something still runs in it and would stop. If you keep it running, you find it under All tabs and on the start screen.") }
     }
 }
+
+/** The last thing a terminal says, for a preview. */
+internal fun lastLines(rows: List<String>, count: Int = 4): String = rows.map { it.trimEnd() }.dropLastWhile { it.isEmpty() }.takeLast(count).joinToString("\n")
 
 private val STAYS = setOf("increase_font_size", "decrease_font_size", "reset_font_size")
 
@@ -140,13 +218,23 @@ private val STAYS = setOf("increase_font_size", "decrease_font_size", "reset_fon
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Bottom(term: TerminalState, content: @Composable ColumnScope.() -> Unit) {
+fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     val keep = remember(scroll) { KeepScrolling { scroll.maxValue > 0 } }
     val room = LocalWindowInfo.current.containerSize.height
+    val window = LocalWindow.current
+    // A sheet as wide as a tablet would be mostly empty.
+    if (window.wide) {
+        Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.widthIn(max = 460.dp).padding(16.dp), MaterialTheme.shapes.extraLarge, goatty.dialog.c, goatty.text.c) {
+                Column(Modifier.heightIn(max = with(LocalDensity.current) { (room * 0.8f).toDp() }).verticalScroll(scroll).padding(top = 20.dp, bottom = 14.dp), content = content)
+            }
+        }
+        return
+    }
     ModalBottomSheet(
-        { term.closeSheet() }, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
-        containerColor = goatty.dialog.c, contentColor = goatty.text.c, scrimColor = goatty.scrim.c,
+        onClose, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        sheetMaxWidth = 560.dp, containerColor = goatty.dialog.c, contentColor = goatty.text.c, scrimColor = goatty.scrim.c,
     ) {
         Column(
             Modifier.heightIn(max = with(LocalDensity.current) { (room * 0.72f).toDp() }).nestedScroll(keep).verticalScroll(scroll)
@@ -174,10 +262,10 @@ fun TerminalMenu(
     selection: Boolean,
     textSize: Float,
     touchProgram: Boolean,
+    /** The tab has more than one pane. */
+    several: Boolean = false,
     onAction: (String) -> Unit = {},
     onTouch: (Boolean) -> Unit = {},
-    onClaim: () -> Unit = {},
-    onDetach: () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
@@ -187,6 +275,7 @@ fun TerminalMenu(
                 pane?.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }
             }
         }
+        IconAction(R.drawable.ic_search, "Search everything") { onAction("command_palette") }
         IconAction(R.drawable.ic_sliders, "Settings") { onAction("open_settings") }
     }
     Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
@@ -198,7 +287,7 @@ fun TerminalMenu(
             Big(R.drawable.ic_pencil, "Compose", Modifier.weight(1f)) { onAction("composer") }
         }
         if (pane?.watching == true) {
-            Group { Item("Fit to phone", "Another device sets the size now", R.drawable.ic_maximize_2, onClick = onClaim) }
+            Group { Item(if (LocalWindow.current.wide) "Fit to screen" else "Fit to phone", "Another device sets the size now", R.drawable.ic_maximize_2, onClick = { onAction("take_session_size") }) }
         }
         Group {
             Item("Text size", icon = R.drawable.ic_case_sensitive, trailing = {
@@ -214,71 +303,22 @@ fun TerminalMenu(
             }
         }
         Group {
-            Item("Switch session", icon = R.drawable.ic_list, onClick = { onAction("list_sessions") })
-            Item("Close tab", "Keeps running on the host", R.drawable.ic_x, onClick = onDetach)
-            Item("End session", icon = R.drawable.ic_circle_x, iconTint = goatty.dangerTone.text.c, titleColor = goatty.dangerTone.text.c, onClick = { onAction("close_pane") })
+            Item("All tabs", icon = R.drawable.ic_list, onClick = { onAction("list_sessions") }, trailing = { Leads() })
+            Item("Panes", if (several) null else "Split this tab", R.drawable.ic_columns_2, onClick = { onAction("panes") }, trailing = { Leads() })
+        }
+        Group {
+            Item(if (several) "Detach the pane" else "Detach the tab", "Keeps running on the host", R.drawable.ic_archive, onClick = { onAction("detach_pane") })
+            Item(if (several) "Close the pane" else "Close the tab", icon = R.drawable.ic_x, iconTint = goatty.dangerTone.text.c, titleColor = goatty.dangerTone.text.c, onClick = { onAction("close_pane") })
         }
     }
 }
 
 @Composable
-private fun Big(icon: Int, label: String, modifier: Modifier, onClick: () -> Unit) {
+internal fun Big(icon: Int, label: String, modifier: Modifier, onClick: () -> Unit) {
     Surface(onClick, modifier, shape = MaterialTheme.shapes.medium, color = goatty.control.c) {
         Column(Modifier.padding(4.dp, 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
             Glyph(icon, null, 21.dp, goatty.text.c)
             Text(label, color = goatty.text.c, maxLines = 1, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
-        }
-    }
-}
-
-@Composable
-fun Sessions(
-    pane: PaneView?,
-    hosts: List<HostView>,
-    panes: List<PaneView>,
-    onPane: (ULong) -> Unit = {},
-    onOpen: (String, ULong) -> Unit = { _, _ -> },
-    onNew: (String, String?) -> Unit = { _, _ -> },
-    onHosts: () -> Unit = {},
-    close: () -> Unit = {},
-) {
-    val here = hosts.find { it.host.id == pane?.hostId }
-    Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
-        for (h in listOfNotNull(here) + hosts.filter { it !== here && it.phase == Phase.Connected }) {
-            SectionTitle(hosts.nameOf(h.host))
-            Group {
-                Item("New shell", icon = R.drawable.ic_plus, onClick = {
-                    close()
-                    onNew(h.host.id, null)
-                })
-                if (h === here) pane?.cwd?.let { cwd ->
-                    Item("New shell here", shortPath(cwd), R.drawable.ic_folder_open, detailLines = 1, onClick = {
-                        close()
-                        onNew(h.host.id, cwd)
-                    })
-                }
-                for (s in h.sessions.sortedByDescending { it.id }) {
-                    val open = panes.find { it.hostId == h.host.id && it.session == s.id }
-                    val shown = open != null && open.id == pane?.id
-                    Item(
-                        s.name(), s.cwd?.let(::shortPath), if (open != null) R.drawable.ic_square_terminal else R.drawable.ic_terminal, detailLines = 1,
-                        iconTint = if (open != null) goatty.accentText.c else goatty.muted.c,
-                        onClick = {
-                            close()
-                            if (open != null) onPane(open.id) else onOpen(h.host.id, s.id)
-                        },
-                        trailing = {
-                            if (shown) Pill("Shown", goatty.accentTone) else if (open != null) Pill("Open", goatty.accentTone) else if (s.attached > 0u) Pill("In use")
-                        },
-                    )
-                }
-            }
-        }
-        Group {
-            Item("All hosts", icon = R.drawable.ic_server, onClick = {
-                close()
-                onHosts()
-            }, trailing = { Leads() })
         }
     }
 }
@@ -344,7 +384,7 @@ private fun LinkSheet(term: TerminalState, sheet: Sheet.Link) {
         onSaveFile = { save.launch(remote!!.path.substringAfterLast('/')) },
         onShell = { dir ->
             term.closeSheet()
-            app.core.panes.value.find { it.id == term.id }?.let { app.openPane(it.hostId, null, dir) }
+            app.core.panes.value.find { it.id == term.id }?.let { app.open(Target.Shell(it.hostId, dir)) }
         },
         onType = {
             term.closeSheet()

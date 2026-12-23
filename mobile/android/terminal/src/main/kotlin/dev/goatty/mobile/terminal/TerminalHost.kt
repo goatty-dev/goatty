@@ -1,6 +1,9 @@
 package dev.goatty.mobile.terminal
 
+import android.content.Context
+import android.util.TypedValue
 import dev.goatty.mobile.core.CellPos
+import dev.goatty.mobile.core.CellSize
 import dev.goatty.mobile.core.KeyInput
 import dev.goatty.mobile.core.LinkMouse
 import dev.goatty.mobile.core.MenuClick
@@ -8,6 +11,7 @@ import dev.goatty.mobile.core.Native
 import dev.goatty.mobile.core.Pane
 import dev.goatty.mobile.core.PaneInterface
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 /** A pane of the core, or something like it for tests. */
 interface TerminalSource : PaneInterface {
@@ -23,6 +27,9 @@ class PaneSource(private val pane: Pane) : TerminalSource, PaneInterface by pane
 
 /** What's around the view: menus, sheets, the clipboard. */
 interface TerminalHost {
+    /** A finger or a mouse button went down on it: it's the one in use now. */
+    fun onTouched()
+
     /** A plain tap: the terminal wants the keyboard. */
     fun onTap()
 
@@ -92,4 +99,22 @@ data class TerminalOptions(
     val linkMouse: LinkMouse = LinkMouse.CTRL_CLICK,
     val accent: Int = 0xff4c8dff.toInt(),
     val stats: Boolean = false,
+    /** At least this many columns; what doesn't fit is panned to. 0: as many as fit. */
+    val minColumns: Int = 0,
 )
+
+/** How large a cell is, to know what fits into an area before there's a view in it. */
+class CellMeasure(context: Context, private val options: TerminalOptions, faces: FontSet) {
+    private val metrics = context.resources.displayMetrics
+    private val cell = Metrics(faces, TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, options.textSize, metrics), options.lineHeight, options.ligatures)
+    private val padding = 2 * (options.padding * metrics.density).roundToInt()
+
+    /** Columns in [width] pixels. */
+    fun columns(width: Int): Int = (width - padding) / cell.cellWidth
+
+    fun size(width: Int, height: Int): CellSize {
+        val cols = maxOf(columns(width), options.minColumns, 2)
+        val rows = ((height - padding) / cell.cellHeight).coerceAtLeast(1)
+        return CellSize(cols.toUInt(), rows.toUInt(), cell.cellWidth.toUInt(), cell.cellHeight.toUInt())
+    }
+}

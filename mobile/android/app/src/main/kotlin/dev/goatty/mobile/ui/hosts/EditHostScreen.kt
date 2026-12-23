@@ -41,6 +41,7 @@ import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Leads
+import dev.goatty.mobile.ui.LocalWindow
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.QuietButton
@@ -199,9 +200,14 @@ fun HostForm(
         onBack = act.back,
         actions = { if (old != null) IconAction(R.drawable.ic_trash, "Remove this host", onClick = act.delete) },
         bottom = {
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                QuietButton("Save", R.drawable.ic_save, Modifier.weight(1f), enabled = address.isNotBlank()) { act.save(false) }
-                PrimaryButton("Save and connect", R.drawable.ic_plug, Modifier.weight(1.7f), enabled = address.isNotBlank()) { act.save(true) }
+            val save: @Composable (Modifier) -> Unit = { QuietButton("Save", R.drawable.ic_save, it, enabled = address.isNotBlank()) { act.save(false) } }
+            val connect: @Composable (Modifier) -> Unit = { PrimaryButton("Save and connect", R.drawable.ic_plug, it, enabled = address.isNotBlank()) { act.save(true) } }
+            if (LocalWindow.current.low) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                save(Modifier.fillMaxWidth())
+                connect(Modifier.fillMaxWidth())
+            } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                save(Modifier.weight(1f))
+                connect(Modifier.weight(1.7f))
             }
         },
     ) {

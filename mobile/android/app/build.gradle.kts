@@ -25,7 +25,10 @@ android {
         buildConfig = true
     }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug {
+            // -Pbeside=.check installs next to a debug app that another machine built and signed.
+            applicationIdSuffix = ".debug" + (findProperty("beside") ?: "")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -63,6 +66,7 @@ dependencies {
     implementation(libs.androidx.core)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.lifecycle)
+    implementation(libs.androidx.window)
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)

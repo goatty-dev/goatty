@@ -3,20 +3,23 @@ package dev.goatty.mobile
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import android.view.ViewGroup
 import dev.goatty.mobile.core.App
 import dev.goatty.mobile.core.AppConfig
 import dev.goatty.mobile.core.CellSize
-import dev.goatty.mobile.terminal.FontSet
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.Pane
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.QuestionKind
+import dev.goatty.mobile.terminal.FontSet
 import dev.goatty.mobile.terminal.PaneSource
 import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalView
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import org.junit.Assume.assumeTrue
 import org.robolectric.Robolectric
-import java.nio.file.Files
+import org.robolectric.shadows.ShadowLooper
 
 fun waitFor(what: String, seconds: Int = 20, done: () -> Boolean) {
     val end = System.nanoTime() + seconds * 1_000_000_000L
@@ -48,7 +51,7 @@ class LiveShell(options: TerminalOptions = TerminalOptions(textSize = 12f)) {
         }
         val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
         view = TerminalView(activity)
-        activity.setContentView(view)
+        activity.setContentView(view, ViewGroup.LayoutParams(1080, 1500))
         fonts = FontSet.load(activity.assets, null, emptyList())
         view.apply(options, fonts)
         val exactly = { n: Int -> View.MeasureSpec.makeMeasureSpec(n, View.MeasureSpec.EXACTLY) }
@@ -57,6 +60,8 @@ class LiveShell(options: TerminalOptions = TerminalOptions(textSize = 12f)) {
         bitmap = Bitmap.createBitmap(1080, 1500, Bitmap.Config.ARGB_8888)
         pane = app.openPane(host, null, view.cellSize() ?: CellSize(50u, 30u, 1u, 1u), null)
         view.show(PaneSource(pane))
+        // The view was resized by hand, and a new width waits for animations to end.
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
         waitFor("the prompt") { pane.screenText().any { it.isNotBlank() } }
     }
 

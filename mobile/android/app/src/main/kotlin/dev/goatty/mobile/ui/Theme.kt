@@ -1,6 +1,7 @@
 package dev.goatty.mobile.ui
 
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -106,6 +107,9 @@ private val shapes = Shapes(
 @Composable
 fun GoattyTheme(colors: UiColors, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalColors provides colors) {
-        MaterialTheme(colorScheme = scheme(colors), typography = type, shapes = shapes, content = content)
+        MaterialTheme(colorScheme = scheme(colors), typography = type, shapes = shapes) {
+            // Text outside of any surface would be black.
+            CompositionLocalProvider(LocalContentColor provides colors.text.c, content = content)
+        }
     }
 }

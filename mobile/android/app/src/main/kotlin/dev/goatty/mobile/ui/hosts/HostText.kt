@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.InstallStep
@@ -28,13 +29,17 @@ fun List<HostView>.nameOf(host: Host): String = when {
 val Host.route get() = "$user@$address" + if (port.toInt() == 22) "" else ":$port"
 
 /** A connection's state in a few words. */
-fun HostView.words(): String = when (phase) {
+fun HostView.words(): String = when (val phase = phase) {
     Phase.Idle -> "Not connected"
     Phase.Connecting -> "Connecting"
     Phase.Connected -> "Connected"
     is Phase.Reconnecting -> "Reconnecting"
     is Phase.NeedsUser -> "Needs you to sign in"
-    is Phase.Failed -> "Couldn't connect"
+    is Phase.Failed -> when (phase.kind) {
+        FailureKind.HOST_KEY_CHANGED -> "Its key has changed"
+        FailureKind.DENIED -> "Sign-in refused"
+        else -> "Couldn't connect"
+    }
     is Phase.NeedsDaemon -> "Needs goattyd"
     is Phase.Installing -> "Installing goattyd"
 }

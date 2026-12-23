@@ -17,6 +17,18 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -92,68 +104,184 @@ fun Root(state: AppState) {
     LaunchedEffect(Unit) {
         core.events.collect { (pane, event) -> state.happened(context, pane, event) { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) } }
     }
+    LaunchedEffect(Unit) { core.told.collect { if (it.inApp) state.toast(it) } }
+    LaunchedEffect(Unit) { core.over.collect { key -> state.toasts.removeAll { it.key == key } } }
 
     GoattyTheme(colors) {
-        BackHandler(state.canGoBack) { state.back() }
-        val saved = rememberSaveableStateHolder()
-        // A screen keeps its state under others, not after it was left: opened again, it starts anew.
-        val open = state.stack.map { it.key }
-        var kept by rememberSaveable { mutableStateOf(open) }
-        LaunchedEffect(open) {
-            (kept - open.toSet() - TERMINAL - PLACES.map { it.key }.toSet()).forEach(saved::removeState)
-            kept = open
+        // Behind a lock there's nothing, not even in the dark.
+        if (state.lock.locked) {
+            Box(Modifier.fillMaxSize().background(goatty.bg.c)) { LockScreen(state) }
+            return@GoattyTheme
         }
-        Box(Modifier.fillMaxSize().background(goatty.bg.c)) {
-            AnimatedContent(
-                state.top to state.atPlace, Modifier.fillMaxSize(),
-                transitionSpec = {
-                    val side = if (state.backwards) -1 else 1
-                    (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { side * it / 12 }) togetherWith
-                        (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -side * it / 12 })
-                },
-                // Switching sessions keeps the terminal's view, and its keyboard. The navigation bar stays where it is.
-                contentKey = { (screen, place) -> if (place) PLACE else screen.key },
-                label = "screen",
-            ) { (screen, place) ->
-                if (place) {
-                    Column {
-                        AnimatedContent(
-                            screen, Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars),
-                            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(90)) }, contentKey = { it.key }, label = "place",
-                        ) { saved.SaveableStateProvider(it.key) { Show(state, it) } }
-                        Places(screen, state::goTo)
-                    }
-                } else {
-                    saved.SaveableStateProvider(screen.key) { Show(state, screen) }
-                }
-            }
-            // Over a terminal, the bottom is where one types.
-            val low = state.top !is Screen.Terminal
-            SnackbarHost(
-                state.messages,
-                Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(top = if (low) 0.dp else 44.dp, bottom = if (!low) 0.dp else if (state.atPlace) 72.dp else 64.dp),
-            ) {
-                Snackbar(it, shape = MaterialTheme.shapes.medium, containerColor = goatty.toast.c, contentColor = goatty.text.c, actionColor = goatty.accentText.c)
-            }
+        LaunchedEffect(Unit) { state.start() }
+        val workspace by core.workspace.collectAsStateWithLifecycle()
+        val opening by core.opening.collectAsStateWithLifecycle()
+        LaunchedEffect(workspace?.uid, opening == null, state.wanted) { if (opening == null && workspace != null) state.arrived() }
+        // Elsewhere no terminal is on screen, and those that aren't cost less.
+        val terminal = Screen.Terminal in state.stack
+        LaunchedEffect(terminal) { if (!terminal) state.run({ core.app.setVisible(emptyList()) }) }
+
+        val window = currentWindow()
+        SideEffect { state.pairs = window.kind == WindowKind.EXPANDED }
+        CompositionLocalProvider(LocalWindow provides window) {
+            BackHandler(state.canGoBack) { state.back() }
+            Screens(state, window)
+            Over(state)
+            state.finder?.let { FinderScreen(state, it) }
+            WorkspaceDialogs(state)
+            Questions(core)
         }
-        Questions(core)
     }
 }
 
-private const val TERMINAL = "terminal"
+/** What the app is showing, and the way it changes. */
+@Composable
+private fun Screens(state: AppState, window: Window) {
+    val saved = rememberSaveableStateHolder()
+    // A screen keeps its state under others, not after it was left: opened again, it starts anew.
+    val open = state.stack.map { it.toString() }
+    var kept by rememberSaveable { mutableStateOf(open) }
+    LaunchedEffect(open) {
+        (kept - open.toSet() - Screen.Terminal.toString() - PLACES.map { it.toString() }.toSet()).forEach(saved::removeState)
+        kept = open
+    }
+    @Composable
+    fun One(screen: Screen) = saved.SaveableStateProvider(screen.toString()) { Show(state, screen) }
+
+    // The places are beside everything but a terminal, or below them on a phone.
+    val rail = window.kind != WindowKind.COMPACT
+    val shown = Shown(state.top, state.atPlace, if (window.kind == WindowKind.EXPANDED) state.listAt else -1, state.stack.getOrNull(state.listAt), state.stack.first())
+    Box(Modifier.fillMaxSize().background(goatty.bg.c)) {
+        AnimatedContent(
+            shown, Modifier.fillMaxSize(),
+            transitionSpec = {
+                val side = if (state.backwards) -1 else 1
+                (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { side * it / 12 }) togetherWith
+                    (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -side * it / 12 })
+            },
+            // The navigation stays where it is.
+            contentKey = { if (rail && !it.screen.alone) RAIL else if (it.place) PLACE else it.screen.toString() },
+            label = "screen",
+        ) { now ->
+            when {
+                rail && !now.screen.alone -> Row {
+                    Rail(now.first, state::goTo)
+                    AnimatedContent(
+                        now, Modifier.weight(1f).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)),
+                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(90)) }, contentKey = { if (it.listAt >= 0) "list ${it.list}" else it.screen.toString() }, label = "page",
+                    ) { at ->
+                        if (at.listAt >= 0 && at.list != null) {
+                            SideBySide(window, { One(at.list) }, {
+                                // The first page beside a list has nowhere to go back to.
+                                val page = if (at.screen == at.list) state.beside(at.list) else at.screen
+                                val first = at.screen == at.list || state.stack.getOrNull(at.listAt + 1) == at.screen
+                                if (page != null) AnimatedContent(page, transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(80)) }, contentKey = { it.toString() }, label = "detail") { p ->
+                                    CompositionLocalProvider(LocalBeside provides first) { One(p) }
+                                }
+                            })
+                        } else {
+                            One(at.screen)
+                        }
+                    }
+                }
+                now.place -> Column {
+                    AnimatedContent(
+                        now.screen, Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars),
+                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(90)) }, contentKey = { it.toString() }, label = "place",
+                    ) { One(it) }
+                    Places(now.screen, state::goTo)
+                }
+                else -> One(now.screen)
+            }
+        }
+    }
+}
+
+private data class Shown(val screen: Screen, val place: Boolean, val listAt: Int, val list: Screen?, val first: Screen)
+
+/** Needs the whole window. */
+private val Screen.alone get() = this == Screen.Terminal || this is Screen.Output
+
+/** What's next to a list before something in it was picked. */
+private fun AppState.beside(list: Screen?): Screen? = when (list) {
+    Screen.Settings -> Screen.SettingsOf(dev.goatty.mobile.ui.settings.SettingsPage.APPEARANCE)
+    Screen.Hosts -> core.hosts.value.maxByOrNull { it.host.lastUsed }?.let { Screen.Host(it.host.id) }
+    else -> null
+}
+
+/** A list and its page. The gap between them is the fold's, if there is one. */
+@Composable
+private fun SideBySide(window: Window, list: @Composable () -> Unit, page: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val fold = window.hinge?.takeIf { it.upright }
+    Row(Modifier.fillMaxSize()) {
+        val width = fold?.let { with(density) { it.bounds.left.toDp() } - RAIL_WIDTH }?.takeIf { it > 240.dp } ?: 360.dp
+        Box(Modifier.width(width).fillMaxHeight().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End))) { list() }
+        Box(Modifier.width(fold?.let { with(density) { it.bounds.width.toDp() } }?.coerceAtLeast(1.dp) ?: 1.dp).fillMaxHeight().background(goatty.divider.c))
+        Box(Modifier.weight(1f).fillMaxHeight()) { page() }
+    }
+}
+
+/** Messages, over everything. */
+@Composable
+private fun Over(state: AppState) {
+    val hosts by state.core.hosts.collectAsStateWithLifecycle()
+    Box(Modifier.fillMaxSize()) {
+        // Over a terminal, the bottom is where one types.
+        val low = state.top != Screen.Terminal
+        Toasts(
+            state.toasts, hosts, Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = if (low) 0.dp else 44.dp),
+            onOpen = state::follow, onDismiss = { state.toasts.remove(it) },
+        )
+        SnackbarHost(
+            state.messages,
+            Modifier.align(if (low) Alignment.BottomCenter else Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).widthIn(max = 560.dp)
+                .padding(top = if (low) 0.dp else 44.dp, bottom = if (!low) 0.dp else if (state.atPlace) 72.dp else 64.dp),
+        ) {
+            Snackbar(it, shape = MaterialTheme.shapes.medium, containerColor = goatty.toast.c, contentColor = goatty.text.c, actionColor = goatty.accentText.c)
+        }
+    }
+}
+
 private const val PLACE = "place"
+private const val RAIL = "rail"
+private val RAIL_WIDTH = 80.dp
+
+private fun Screen.sign(): Pair<String, Int> = when (this) {
+    Screen.Home -> "Home" to R.drawable.ic_house
+    Screen.Hosts -> "Hosts" to R.drawable.ic_server
+    else -> "Settings" to R.drawable.ic_sliders
+}
+
+/** [Places] at the side, for windows that are wide or low. */
+@Composable
+fun Rail(current: Screen, onGo: (Screen) -> Unit = {}) {
+    NavigationRail(
+        Modifier.fillMaxHeight(), containerColor = goatty.sidebar.c, windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical),
+    ) {
+        Spacer(Modifier.weight(1f))
+        for (place in PLACES) {
+            val (label, icon) = place.sign()
+            NavigationRailItem(
+                place == current, { onGo(place) },
+                icon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) },
+                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = goatty.accentText.c, selectedTextColor = goatty.text.c, indicatorColor = goatty.accentSoft.c,
+                    unselectedIconColor = goatty.muted.c, unselectedTextColor = goatty.muted.c,
+                ),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+    }
+}
 
 /** The way to the places everything starts from. */
 @Composable
 fun Places(current: Screen, onGo: (Screen) -> Unit = {}) {
     ShortNavigationBar(containerColor = goatty.sidebar.c) {
         for (place in PLACES) {
-            val (label, icon) = when (place) {
-                Screen.Home -> "Home" to R.drawable.ic_house
-                Screen.Hosts -> "Hosts" to R.drawable.ic_server
-                else -> "Settings" to R.drawable.ic_sliders
-            }
+            val (label, icon) = place.sign()
             ShortNavigationBarItem(
                 place == current, { onGo(place) },
                 icon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) },
@@ -167,15 +295,14 @@ fun Places(current: Screen, onGo: (Screen) -> Unit = {}) {
     }
 }
 
-private val Screen.key get() = if (this is Screen.Terminal) TERMINAL else toString()
-
 @Composable
 private fun Show(state: AppState, screen: Screen) = when (screen) {
     Screen.Home -> HomeScreen(state)
     Screen.Hosts -> HostsScreen(state)
     is Screen.EditHost -> EditHostScreen(state, screen.id)
     is Screen.Host -> HostScreen(state, screen.id)
-    is Screen.Terminal -> TerminalScreen(state, screen.pane)
+    Screen.Terminal -> TerminalScreen(state)
+    Screen.Notices -> NoticesScreen(state)
     is Screen.Output -> OutputScreen(state, screen.pane, screen.last, screen.find)
     Screen.Keys -> KeysScreen(state)
     is Screen.Key -> KeyScreen(state, screen.id)
@@ -189,7 +316,7 @@ private fun Show(state: AppState, screen: Screen) = when (screen) {
 
 /** Something a program in a terminal did. */
 private suspend fun AppState.happened(context: Context, pane: ULong, event: PaneEvent, buzz: () -> Unit) {
-    val shown = (top as? Screen.Terminal)?.pane == pane
+    val shown = top == Screen.Terminal && terminal?.surfaces.orEmpty().any { it.pane == pane && it.view != null }
     val title = core.panes.value.find { it.id == pane }?.title.orEmpty()
     when (event) {
         PaneEvent.Bell -> if (shown) buzz()
@@ -198,11 +325,10 @@ private suspend fun AppState.happened(context: Context, pane: ULong, event: Pane
             if (event.notify) say(if (shown) "A program copied ${event.text.length} characters" else "$title copied ${event.text.length} characters")
         }
         PaneEvent.CopyDenied -> say("A program tried to use the clipboard. The settings don't allow it.")
-        is PaneEvent.Notification -> say(listOf(event.title, event.body).filter { it.isNotBlank() }.joinToString(": ").take(300))
         is PaneEvent.CommandLine -> commandLine.emit(pane to event.text)
         PaneEvent.Watching -> {}
-        // As on the desktop, a shell that ended well takes its tab along.
-        is PaneEvent.Exited -> if (event.code == 0u) closePane(pane, false)
+        // The core takes it out of its tab.
+        is PaneEvent.Exited -> {}
     }
 }
 

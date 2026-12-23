@@ -6,6 +6,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.Group
@@ -29,7 +30,7 @@ fun HostsScreen(state: AppState) {
             if (h.phase == Phase.Idle || h.phase is Phase.Failed) state.core.app.connect(h.host.id)
             state.go(Screen.Host(h.host.id))
         },
-        onShell = { state.openPane(it.host.id, null) },
+        onShell = { state.open(Target.Shell(it.host.id, null)) },
         onEdit = { state.go(Screen.EditHost(it.host.id)) },
         onAdd = { state.go(Screen.EditHost(null)) },
         onKeys = { state.go(Screen.Keys) },
@@ -57,7 +58,7 @@ fun HostsPage(
             return@Page
         }
         Group {
-            for (h in hosts.sortedByDescending { it.host.lastUsed }) {
+            for (h in hosts) {
                 Item(
                     hosts.nameOf(h.host), h.host.route, detailLines = 1, leading = { IconTile(h.icon(), badge = h.color()) },
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },

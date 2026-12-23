@@ -4,6 +4,15 @@ import androidx.annotation.DrawableRes
 import dev.goatty.mobile.BuildConfig
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.ConfirmPaste
+import dev.goatty.mobile.core.AppLock
+import dev.goatty.mobile.core.CloseBusy
+import dev.goatty.mobile.core.DataSaver
+import dev.goatty.mobile.core.KeepAlive
+import dev.goatty.mobile.core.NotifyRule
+import dev.goatty.mobile.core.ResumeWithin
+import dev.goatty.mobile.core.SizeOnOpen
+import dev.goatty.mobile.core.TabLook
+import dev.goatty.mobile.core.TabMark
 import dev.goatty.mobile.core.CtrlBackspaceSends
 import dev.goatty.mobile.core.Cursor
 import dev.goatty.mobile.core.FontFiles
@@ -84,9 +93,13 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
     KEYBOARD("Keyboard", R.drawable.ic_keyboard, "How typing works"),
     KEY_BAR("Key bar", R.drawable.ic_command, "Keys, height, vibration"),
     COMPOSER("Composer", R.drawable.ic_pencil, "Write first, then send"),
+    TABS("Tabs and panes", R.drawable.ic_columns_2, "Tab bar, terminal size, start"),
     TOUCH("Touch and screen", R.drawable.ic_hand, "Taps, gestures, volume keys"),
     CLIPBOARD("Copy and paste", R.drawable.ic_clipboard_paste, "Selecting, safe pasting"),
     MOUSE("Mouse and trackpad", R.drawable.ic_mouse_pointer, "Scrolling, clicks"),
+    NOTIFICATIONS("Notifications", R.drawable.ic_bell, "Agents and programs"),
+    DATA("Data and background", R.drawable.ic_activity, "Cellular, staying connected"),
+    SECURITY("Security and privacy", R.drawable.ic_shield, "App lock, screenshots"),
     TROUBLESHOOTING("Troubleshooting", R.drawable.ic_stethoscope, "Drawing times"),
     ;
 
@@ -163,6 +176,119 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                 ),
                 section("Privacy", Act("Forget sent texts", "Empties the composer's history", R.drawable.ic_trash, Deed.FORGET_COMPOSER, "history clear")),
             )
+            TABS -> listOf(
+                section(
+                    "When goatty opens",
+                    Pick(
+                        "Go back to where I was",
+                        listOf(
+                            Choice(ResumeWithin.NEVER, "Never", "Always start at Home"), Choice(ResumeWithin.HOUR, "Within an hour"), Choice(ResumeWithin.HALF_DAY, "Within 12 hours"),
+                            Choice(ResumeWithin.DAY, "Within a day"), Choice(ResumeWithin.ALWAYS, "Always"),
+                        ),
+                        "resume start launch workspace home", get = { it.resume },
+                    ) { copy(resume = it) },
+                ),
+                section(
+                    "Terminal size",
+                    Pick(
+                        "When a computer shows it too",
+                        listOf(Choice(SizeOnOpen.WATCH, "Leave its size", "Until I type or fit it to the phone"), Choice(SizeOnOpen.TAKE, "Fit to this phone", "The other window changes too")),
+                        "resize watch take desktop columns", get = { it.sizeOnOpen },
+                    ) { copy(sizeOnOpen = it) },
+                    Pick(
+                        "Smallest width", listOf(Choice(0u, "Off"), Choice(80u, "80"), Choice(100u, "100"), Choice(120u, "120")),
+                        "minimum columns wide pan scroll sideways", true, { it.minColumns },
+                    ) { copy(minColumns = it) },
+                ),
+                section(
+                    "Tab bar",
+                    Pick("Style", listOf(Choice(TabLook.MODERN, "Roomy"), Choice(TabLook.COMPACT, "Compact"), Choice(TabLook.SIDEBAR, "Sidebar", "On wide screens")), "tabs look sidebar vertical", get = { it.tabLook }) { copy(tabLook = it) },
+                    Toggle("Hide it with a single tab", words = "tabs", get = { it.hideSingleTab }) { copy(hideSingleTab = it) },
+                    Toggle("Program icons", words = "tabs logo", get = { it.tabIcons }) { copy(tabIcons = it) },
+                ),
+                section(
+                    "Marks on tabs",
+                    Pick(
+                        "News in other tabs", listOf(Choice(TabMark.FINISHED, "When a command finishes"), Choice(TabMark.OUTPUT, "On any output"), Choice(TabMark.OFF, "Never")),
+                        "activity dot mark", get = { it.markActivity },
+                    ) { copy(markActivity = it) },
+                    Toggle("Bell", words = "tab mark alert", get = { it.markBell }) { copy(markBell = it) },
+                ),
+                section(
+                    "Panes",
+                    Amount("Dim the others", 0f..60f, 5f, "inactive fade focus", { "${it.roundToInt()} %" }, { it.dimInactive.toFloat() }) { copy(dimInactive = it.roundToInt().toUInt()) },
+                    Amount("Floating pane width", 20f..100f, 5f, "size", { "${it.roundToInt()} %" }, { it.floatingWidth.toFloat() }) { copy(floatingWidth = it.roundToInt().toUInt()) },
+                    Amount("Floating pane height", 20f..100f, 5f, "size", { "${it.roundToInt()} %" }, { it.floatingHeight.toFloat() }) { copy(floatingHeight = it.roundToInt().toUInt()) },
+                ),
+                section(
+                    "Closing",
+                    Pick(
+                        "While a program is running", listOf(Choice(CloseBusy.ASK, "Ask"), Choice(CloseBusy.DETACH, "Keep it running", "Find it again at Home"), Choice(CloseBusy.CLOSE, "End it")),
+                        "close tab busy detach confirm", get = { it.closeBusy },
+                    ) { copy(closeBusy = it) },
+                ),
+            )
+            NOTIFICATIONS -> {
+                listOf(
+                    section(
+                        "Tell me when",
+                        Toggle("An agent needs me", words = "claude codex question permission waiting", get = { it.notifyWaiting }) { copy(notifyWaiting = it) },
+                        Toggle("An agent is done", words = "claude codex finished", get = { it.notifyDone }) { copy(notifyDone = it) },
+                        Toggle("A program sends a notification", words = "osc 9 777 bell", get = { it.notifyPrograms }) { copy(notifyPrograms = it) },
+                    ),
+                    section(
+                        "Where",
+                        // Outside of the app all of goatty's rules but one come to the same.
+                        Toggle("While I use other apps", "As notifications of this phone", "system android push background closed", { it.notifySystem != NotifyRule.NEVER }) { copy(notifySystem = if (it) NotifyRule.ALWAYS else NotifyRule.NEVER) },
+                        Pick(
+                            "While I use goatty", listOf(Choice(NotifyRule.ALWAYS, "Always"), Choice(NotifyRule.BACKGROUND, "When its tab isn't on screen"), Choice(NotifyRule.NEVER, "Never")),
+                            "in-app toast banner", get = { if (it.notifyInApp == NotifyRule.UNFOCUSED) NotifyRule.NEVER else it.notifyInApp },
+                        ) { copy(notifyInApp = it) },
+                    ),
+                    section(
+                        "Lock screen",
+                        Toggle("Show what they say", "Otherwise only that there's something", "private hidden text", { it.lockScreenText }) { copy(lockScreenText = it) },
+                    ),
+                )
+            }
+            DATA -> listOf(
+                section(
+                    "Data",
+                    Pick(
+                        "Save data", listOf(Choice(DataSaver.AUTO, "On cellular", "And other metered networks"), Choice(DataSaver.ON, "Always"), Choice(DataSaver.OFF, "Never")),
+                        "cellular mobile metered saver traffic", get = { it.dataSaver },
+                    ) { copy(dataSaver = it) },
+                ),
+                section(
+                    "In the background",
+                    Pick(
+                        "Stay connected for",
+                        listOf(
+                            Choice(KeepAlive.QUARTER_HOUR, "15 minutes"), Choice(KeepAlive.HOUR, "1 hour"), Choice(KeepAlive.FOUR_HOURS, "4 hours"),
+                            Choice(KeepAlive.ALWAYS, "Until I disconnect", "Uses more battery"),
+                        ),
+                        "battery service keep alive timeout", get = { it.keepAlive },
+                    ) { copy(keepAlive = it) },
+                ),
+            )
+            SECURITY -> listOf(
+                section(
+                    null,
+                    Pick(
+                        "Lock goatty",
+                        listOf(
+                            Choice(AppLock.OFF, "Never"), Choice(AppLock.ON_OPEN, "Whenever I leave it"), Choice(AppLock.AFTER_MINUTE, "After 1 minute"),
+                            Choice(AppLock.AFTER_FIVE, "After 5 minutes"), Choice(AppLock.AFTER_FIFTEEN, "After 15 minutes"),
+                        ),
+                        "app lock fingerprint face biometric pin", get = { it.appLock },
+                    ) { copy(appLock = it) },
+                ),
+                section(
+                    "Screen",
+                    Toggle("Hide it in the app switcher", words = "recent apps preview", get = { it.hideInSwitcher }) { copy(hideInSwitcher = it) },
+                    Toggle("Block screenshots", "Screen sharing shows nothing either", "recording capture", { it.blockScreenshots }) { copy(blockScreenshots = it) },
+                ),
+            )
             TOUCH -> listOf(
                 section(
                     "Taps",
@@ -184,7 +310,8 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                 section(
                     "Gestures",
                     Toggle("Pinch to change the text size", words = "zoom", get = { it.pinchZoom }) { copy(pinchZoom = it) },
-                    Toggle("Swipe between sessions", words = "tabs", get = { it.swipeSessions }) { copy(swipeSessions = it) },
+                    Toggle("Swipe between tabs", words = "sessions gesture", get = { it.swipeSessions }) { copy(swipeSessions = it) },
+                    Toggle("Swipe between panes", "Then on to the next tab", "splits gesture", { it.swipePanes }) { copy(swipePanes = it) },
                 ),
                 section(
                     "Phone",
@@ -238,8 +365,8 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
 class Shelf(val title: String, val pages: List<SettingsPage>, val links: List<Link> = emptyList())
 
 val SHELVES = listOf(
-    Shelf("Terminal", listOf(SettingsPage.APPEARANCE, SettingsPage.TOUCH, SettingsPage.CLIPBOARD)),
+    Shelf("Terminal", listOf(SettingsPage.APPEARANCE, SettingsPage.TABS, SettingsPage.TOUCH, SettingsPage.CLIPBOARD)),
     Shelf("Input", listOf(SettingsPage.KEYBOARD, SettingsPage.KEY_BAR, SettingsPage.COMPOSER, SettingsPage.MOUSE)),
-    Shelf("Connections", emptyList(), listOf(Link("SSH keys", R.drawable.ic_key_round, Screen.Keys, "login identity") { "Sign in without passwords" })),
-    Shelf("goatty", listOf(SettingsPage.TROUBLESHOOTING), listOf(Link("About", R.drawable.ic_info, Screen.About, "version licences source") { "Version ${BuildConfig.VERSION_NAME}" })),
+    Shelf("Connections", listOf(SettingsPage.NOTIFICATIONS, SettingsPage.DATA), listOf(Link("SSH keys", R.drawable.ic_key_round, Screen.Keys, "login identity") { "Sign in without passwords" })),
+    Shelf("goatty", listOf(SettingsPage.SECURITY, SettingsPage.TROUBLESHOOTING), listOf(Link("About", R.drawable.ic_info, Screen.About, "version licences source") { "Version ${BuildConfig.VERSION_NAME}" })),
 )

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -63,6 +65,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.res.painterResource
@@ -71,6 +75,10 @@ import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -112,50 +120,77 @@ fun Page(
     scroll: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().background(goatty.bg.c).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
+    val back = onBack.takeIf { !LocalBeside.current }
+    // On a phone on its side the title scrolls away, and what's below the page is beside it.
+    val low = LocalWindow.current.low
+    val head: @Composable () -> Unit = {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = if (big) 68.dp else 56.dp).padding(start = if (onBack != null) 4.dp else EDGE + 4.dp, end = 8.dp),
+            Modifier.fillMaxWidth().heightIn(min = if (big && !low) 68.dp else 56.dp).padding(start = if (back != null) 4.dp else EDGE + 4.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (onBack != null) IconAction(R.drawable.ic_arrow_left, "Back", goatty.text.c, onClick = onBack)
+            if (back != null) IconAction(R.drawable.ic_arrow_left, "Back", goatty.text.c, onClick = back)
             if (brand != null) {
                 brand()
                 Spacer(Modifier.weight(1f))
             } else {
                 Text(
-                    title, Modifier.weight(1f).padding(horizontal = if (onBack != null) 4.dp else 0.dp).semantics { heading() },
+                    title, Modifier.weight(1f).padding(horizontal = if (back != null) 4.dp else 0.dp).semantics { heading() },
                     goatty.text.c, style = if (big) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             actions()
         }
-        if (top != null) {
-            Box(Modifier.fillMaxWidth().padding(EDGE, 4.dp, EDGE, 8.dp), Alignment.Center) { Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) { top() } }
+    }
+    val away = low && scroll
+    Column(Modifier.fillMaxSize().background(goatty.bg.c).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
+        // Next to a list the title stands over what it's the title of.
+        if (!away) if (LocalBeside.current) Box(Modifier.fillMaxWidth(), Alignment.Center) { Box(Modifier.widthIn(max = 640.dp)) { head() } } else head()
+        if (top != null && !away) {
+            Box(Modifier.fillMaxWidth().padding(EDGE, 4.dp, EDGE, 8.dp), Alignment.Center) { Box(Modifier.widthIn(max = 640.dp - EDGE * 2).fillMaxWidth()) { top() } }
         }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            val base = Modifier.widthIn(max = 640.dp).fillMaxWidth()
+        val below = bottom != null && !low
+        Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.Center) {
+            val base = Modifier.widthIn(max = 640.dp).weight(1f, fill = false).fillMaxWidth()
             Column(
-                (if (scroll) base.verticalScroll(rememberScrollState()) else base).padding(horizontal = EDGE)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(if (bottom == null) WindowInsetsSides.Bottom else WindowInsetsSides.Horizontal)),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                (if (scroll) base.verticalScroll(rememberScrollState()) else base)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(if (below) WindowInsetsSides.Horizontal else WindowInsetsSides.Bottom)),
             ) {
-                content()
-                Spacer(Modifier.height(20.dp))
+                if (away) head()
+                Column(Modifier.padding(horizontal = EDGE), Arrangement.spacedBy(12.dp)) {
+                    if (away && top != null) top()
+                    content()
+                    Spacer(Modifier.height(20.dp))
+                }
+            }
+            if (bottom != null && low) {
+                Box(Modifier.width(260.dp).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(end = EDGE, top = 10.dp, bottom = 10.dp), Alignment.BottomCenter) { bottom() }
             }
         }
-        if (bottom != null) {
+        if (bottom != null && below) {
             Box(
                 Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(EDGE, 10.dp),
                 contentAlignment = Alignment.Center,
-            ) { Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) { bottom() } }
+            ) { Box(Modifier.widthIn(max = 640.dp - EDGE * 2).fillMaxWidth()) { bottom() } }
         }
     }
 }
+
+/** The page lies next to the list it was picked from: there's no way back to show. */
+val LocalBeside = staticCompositionLocalOf { false }
 
 /** What the group below it is about. */
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier.padding(start = 4.dp, top = 14.dp).semantics { heading() }, goatty.muted.c, style = MaterialTheme.typography.titleSmall)
+}
+
+/** With a button for the group on the same line. */
+@Composable
+fun SectionTitle(text: String, action: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f).semantics { heading() }, goatty.muted.c, style = MaterialTheme.typography.titleSmall)
+        action()
+    }
 }
 
 // ---- groups of rows ----
@@ -336,12 +371,12 @@ fun PrimaryButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Mo
 }
 
 @Composable
-fun QuietButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+fun QuietButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, busy: Boolean = false, onClick: () -> Unit) {
     Button(
-        onClick, modifier.heightIn(min = 50.dp), enabled, MaterialTheme.shapes.medium,
+        onClick, modifier.heightIn(min = 50.dp), enabled && !busy, MaterialTheme.shapes.medium,
         ButtonDefaults.buttonColors(containerColor = goatty.control.c, contentColor = if (danger) goatty.dangerTone.text.c else goatty.text.c),
         contentPadding = PaddingValues(horizontal = 18.dp),
-    ) { Label(text, icon, false, LocalContentColor.current) }
+    ) { Label(text, icon, busy, LocalContentColor.current) }
 }
 
 /** Something to know, and what can be done about it. Only trouble gets a color of its own. */
@@ -405,7 +440,7 @@ fun Field(
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,
-        keyboardOptions = keyboard, // ui-text: what Android's own password fields show
+        keyboardOptions = keyboard,
         singleLine = lines == 1,
         minLines = lines,
         maxLines = if (lines == 1) 1 else lines + 6,
@@ -426,7 +461,7 @@ fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, 
     OutlinedSecureTextField(
         state,
         // To other apps with accessibility access, Compose shows what was typed; Android's own fields show dots.
-        modifier.fillMaxWidth().semantics { if (!show) editableText = AnnotatedString("•".repeat(state.text.length)) },
+        modifier.fillMaxWidth().semantics { if (!show) editableText = AnnotatedString("•".repeat(state.text.length)) }, // ui-text: what Android's own password fields say
         label = { Text(label) },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,
@@ -450,6 +485,8 @@ fun Ask(
     dismiss: String = "Cancel",
     enabled: Boolean = true,
     outside: Boolean = true,
+    /** What [dismiss] does, if that's more than closing the question. */
+    onOther: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     AlertDialog(
@@ -460,12 +497,28 @@ fun Ask(
                 colors = ButtonDefaults.textButtonColors(contentColor = if (danger) goatty.dangerTone.text.c else goatty.accentText.c),
             ) { Text(confirm) }
         },
-        dismissButton = { TextButton(onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = goatty.muted.c)) { Text(dismiss) } },
+        dismissButton = { TextButton(onOther ?: onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = goatty.muted.c)) { Text(dismiss) } },
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp), content = content) },
         containerColor = goatty.dialog.c, titleContentColor = goatty.text.c, textContentColor = goatty.text.c,
         properties = DialogProperties(dismissOnClickOutside = outside),
     )
+}
+
+/** Asks for a name. */
+@Composable
+fun NameDialog(title: String, start: String, placeholder: String, hint: String? = null, confirm: String = "Save", onDismiss: () -> Unit, onName: (String) -> Unit) {
+    var name by remember { mutableStateOf(TextFieldValue(start, TextRange(0, start.length))) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Ask(title, confirm, { onName(name.text.trim()) }, onDismiss) {
+        OutlinedTextField(
+            name, { name = it }, Modifier.fillMaxWidth().focusRequester(focus), label = { Text("Name") }, singleLine = true,
+            placeholder = { Text(placeholder, color = goatty.faint.c, maxLines = 1, overflow = TextOverflow.Ellipsis) }, supportingText = hint?.let { { Text(it) } },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { onName(name.text.trim()) },
+            shape = MaterialTheme.shapes.small,
+        )
+    }
 }
 
 @Composable

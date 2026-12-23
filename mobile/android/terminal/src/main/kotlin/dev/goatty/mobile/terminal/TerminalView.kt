@@ -1,5 +1,6 @@
 package dev.goatty.mobile.terminal
 
+import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -121,7 +122,7 @@ class TerminalView(context: Context) : View(context) {
         val first = fonts == null
         options = next
         val grid = first || fonts !== faces || old.textSize != next.textSize || old.lineHeight != next.lineHeight ||
-            old.ligatures != next.ligatures || old.padding != next.padding
+            old.ligatures != next.ligatures || old.padding != next.padding || old.minColumns != next.minColumns
         fonts = faces
         if (grid) measureText()
         if (first || old.composing != next.composing) {
@@ -156,7 +157,7 @@ class TerminalView(context: Context) : View(context) {
     fun cellSize(): CellSize? {
         val m = metrics ?: return null
         if (width == 0 || height == 0) return null
-        val cols = floor((width - 2 * padding) / m.cellWidth).toInt().coerceAtLeast(2)
+        val cols = floor((width - 2 * padding) / m.cellWidth).toInt().coerceAtLeast(max(2, options.minColumns))
         val rows = floor((height - 2 * padding) / m.cellHeight).toInt().coerceAtLeast(1)
         return CellSize(cols.toUInt(), rows.toUInt(), m.cellWidth.toUInt(), m.cellHeight.toUInt())
     }
@@ -178,7 +179,7 @@ class TerminalView(context: Context) : View(context) {
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        if (oldw == 0 || w != oldw) resizeNow() else resizeSoon()
+        if (oldw == 0) resizeNow() else resizeSoon()
         systemGestureExclusionRects = emptyList()
     }
 
@@ -232,10 +233,21 @@ class TerminalView(context: Context) : View(context) {
         out.set(x.roundToInt(), y.roundToInt(), (x + m.cellWidth * s).roundToInt(), (y + m.cellHeight * s).roundToInt())
     }
 
+    /** How far the grid can be moved sideways; 0: it fits. */
+    private fun panLimit(m: Metrics) = if (!list.valid) 0f else (list.cols * m.cellWidth * scale(m) - (width - 2 * padding)).coerceAtLeast(0f)
+
+    internal val pans get() = metrics?.let { panLimit(it) > 0f } == true
+
+    /** Whether there's more to see when the finger moves by [dx]. */
+    internal fun canPan(dx: Float): Boolean {
+        val limit = panLimit(metrics ?: return false)
+        val at = panX.coerceIn(0f, limit)
+        return if (dx > 0) at > 0.5f else at < limit - 0.5f
+    }
+
     internal fun pan(dx: Float): Boolean {
-        val m = metrics ?: return false
-        val limit = list.cols * m.cellWidth * scale(m) - (width - 2 * padding)
-        if (!list.valid || limit <= 0f) return false
+        val limit = panLimit(metrics ?: return false)
+        if (limit <= 0f) return false
         panX = (panX.coerceIn(0f, limit) - dx).coerceIn(0f, limit)
         invalidate()
         return true
@@ -345,11 +357,11 @@ class TerminalView(context: Context) : View(context) {
         if (monitorCursor) tellCursor()
     }
 
-    /** While watching a wide grid: keep the cursor in sight when it moves. */
+    /** A grid wider than the view: keep the cursor in sight when it moves. */
     private var followed = -1
 
     private fun followCursor(m: Metrics, s: Float) {
-        if (!list.watching || list.caretCol < 0 || list.caretCol == followed) return
+        if (list.caretCol < 0 || list.caretCol == followed) return
         followed = list.caretCol
         val room = width - 2 * padding
         val x = list.caretCol * m.cellWidth * s
@@ -482,6 +494,12 @@ class TerminalView(context: Context) : View(context) {
     }
 
     private var refused = false
+
+    /** A short no, for what was typed into nothing. */
+    fun shake() {
+        if (translationX != 0f) return
+        ObjectAnimator.ofFloat(this, TRANSLATION_X, 0f, -7f * density, 6f * density, -4f * density, 2f * density, 0f).setDuration(240).start()
+    }
 
     private fun sendText(delete: Int, text: String) {
         if (!reachable()) {
