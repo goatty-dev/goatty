@@ -209,7 +209,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **New · M6** SSH certificates
 - [x] **New · M2** Keyboard-interactive login (one-time codes)
 - [x] **New · M2** Check host keys, block changed ones
-- [ ] **New · M6** Import and export `known_hosts`
+- [x] **New · M6** Import and export `known_hosts`
 - [x] **New · M6** Agent forwarding, off by default, confirmed per use
 - [ ] **Later · M9** FIDO security keys
 

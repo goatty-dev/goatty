@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -60,12 +60,16 @@ pub(crate) struct Goal {
     pub uid: Option<WorkspaceUid>,
     pub then: Then,
     pub error: Option<String>,
+    /// Its shell is being started.
     running: bool,
+    /// Tells it from the next one.
+    n: u64,
 }
 
 impl Goal {
     pub fn new(host: String, uid: Option<WorkspaceUid>, then: Then) -> Self {
-        Self { host, uid, then, error: None, running: false }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self { host, uid, then, error: None, running: false, n: NEXT.fetch_add(1, Ordering::Relaxed) }
     }
 }
 
@@ -491,15 +495,31 @@ impl Shared {
         }
         if let Some(cwd) = shell {
             let me = self.clone();
-            spawn("goatty-shell", move || match me.new_session(&goal.host, cwd, Placement::Tab { after: None }) {
-                Ok(()) => {
-                    me.desk.lock().goal = None;
-                    me.settle();
-                }
-                Err(e) => me.fail_goal(e.to_string()),
+            spawn("goatty-shell", move || {
+                let made = me.new_session(&goal.host, cwd, Placement::Tab { after: None });
+                me.shell_started(&goal, made);
             });
         }
         self.settle();
+    }
+
+    /// `made`: the new session, if it found no place.
+    fn shell_started(self: &Arc<Self>, goal: &Goal, made: Result<Option<SessionId>, CoreError>) {
+        {
+            let mut d = self.desk.lock();
+            // The user may want something else by now.
+            let Some(now) = d.goal.as_mut().filter(|g| g.n == goal.n) else { return };
+            now.running = false;
+            // `None`: the workspace went away meanwhile (`part_gone`).
+            match (made, now.uid) {
+                (Ok(Some(session)), None) => now.then = Then::Session(session),
+                (Ok(_), _) => d.goal = None,
+                (Err(_), None) => {}
+                (Err(e), Some(_)) => now.error = Some(e.to_string()),
+            }
+        }
+        self.settle();
+        self.proceed();
     }
 
     fn fail_goal(&self, why: String) {
@@ -509,8 +529,9 @@ impl Shared {
         self.told();
     }
 
-    /// Start a shell and put it somewhere. Blocks.
-    pub fn new_session(self: &Arc<Self>, host: &str, cwd: Option<String>, place: Placement) -> Result<(), CoreError> {
+    /// Start a shell and put it somewhere. Blocks. Returns the session if
+    /// the workspace was gone by then.
+    pub fn new_session(self: &Arc<Self>, host: &str, cwd: Option<String>, place: Placement) -> Result<Option<SessionId>, CoreError> {
         let (size, turn) = {
             let d = self.desk.lock();
             if !d.open.as_ref().and_then(|o| o.host(host)).is_some_and(|h| h.joined) {
@@ -536,7 +557,7 @@ impl Shared {
             // what still runs.
             if d.turn != turn {
                 pane.detach();
-                return Ok(());
+                return Ok(Some(session));
             }
             if let Some(open) = &mut d.open {
                 let there = open.insert(host, session, place);
@@ -546,11 +567,13 @@ impl Shared {
             }
             d.fresh.remove(host);
             d.managed.insert(pane.id());
+            // Before anybody sees a session without a pane and attaches a
+            // second one, which would then get all the output.
+            self.panes.lock().push(pane);
         }
-        self.panes.lock().push(pane);
         self.ctx.changed(Topic::Panes);
         self.settle();
-        Ok(())
+        Ok(None)
     }
 
     // ---- joining and leaving ----
@@ -703,8 +726,28 @@ impl Shared {
         self.proceed();
     }
 
+    /// A list came without the workspace that is open here. It may be from
+    /// before that was made, so ask again.
+    fn missing(self: &Arc<Self>, host: &str, id: goatty_proto::WorkspaceId, turn: u64) {
+        let Some(link) = self.conn(host).connection() else { return };
+        let (me, host) = (self.clone(), host.to_string());
+        spawn("goatty-missing", move || {
+            if !link.list_workspaces().is_ok_and(|list| list.iter().all(|w| w.id != id)) {
+                return;
+            }
+            {
+                let mut d = me.desk.lock();
+                if d.turn != turn || d.part(&host).is_none_or(|p| !p.joined || p.slice.id != id) {
+                    return;
+                }
+                me.part_gone(&mut d, &host);
+            }
+            me.sync_panes();
+        });
+    }
+
     /// The workspace has no part on this host anymore.
-    fn part_gone(&self, d: &mut Desk, host: &str) {
+    fn part_gone(self: &Arc<Self>, d: &mut Desk, host: &str) {
         let Some(open) = &mut d.open else { return };
         let old = open.ids();
         open.hosts.retain(|h| h.host != host);
@@ -712,8 +755,18 @@ impl Shared {
         if open.hosts.is_empty() {
             d.open = None;
             d.turn += 1;
-            d.goal = None;
-            d.note = Some("This workspace was closed.".into());
+            // Who asked for a shell doesn't care in which workspace.
+            d.goal = d.goal.take().filter(|g| matches!(g.then, Then::Shell { .. }) && g.error.is_none() && !d.fresh.contains(host));
+            if let Some(goal) = &mut d.goal {
+                goal.uid = None;
+                let (me, conn) = (self.clone(), self.conn(&goal.host));
+                spawn("goatty-refresh", move || {
+                    conn.refresh();
+                    me.proceed();
+                });
+            } else {
+                d.note = Some("This workspace was closed.".into());
+            }
         }
         self.told();
     }
@@ -747,22 +800,25 @@ impl Shared {
                 }
             });
         }
-        self.drop_managed(|_| true);
+        let gone = self.take_managed(&mut self.desk.lock(), |_| true);
+        self.let_go(gone);
         self.told();
     }
 
-    fn drop_managed(&self, which: impl Fn(&Pane) -> bool) {
-        let gone: Vec<Arc<Pane>> = {
-            let mut d = self.desk.lock();
-            let mut panes = self.panes.lock();
-            let gone: Vec<_> = panes.iter().filter(|p| d.managed.contains(&p.id()) && which(p)).cloned().collect();
-            panes.retain(|p| !gone.iter().any(|g| g.id() == p.id()));
-            for p in &gone {
-                d.managed.remove(&p.id());
-                d.sizes.insert((p.host.id.clone(), p.session()), p.wanted_size());
-            }
-            gone
-        };
+    /// Take away the terminals nobody needs, for [`Self::let_go`]. Which ones
+    /// is found out under the same lock, or a new one could be among them.
+    fn take_managed(&self, d: &mut Desk, which: impl Fn(&Pane) -> bool) -> Vec<Arc<Pane>> {
+        let mut panes = self.panes.lock();
+        let gone: Vec<_> = panes.iter().filter(|p| d.managed.contains(&p.id()) && which(p)).cloned().collect();
+        panes.retain(|p| !gone.iter().any(|g| g.id() == p.id()));
+        for p in &gone {
+            d.managed.remove(&p.id());
+            d.sizes.insert((p.host.id.clone(), p.session()), p.wanted_size());
+        }
+        gone
+    }
+
+    fn let_go(&self, gone: Vec<Arc<Pane>>) {
         for p in &gone {
             p.detach();
         }
@@ -1002,13 +1058,14 @@ impl Shared {
             let since = self.desk.lock().background_since;
             since.is_some_and(|t| t.elapsed() >= YIELD_AFTER)
         };
-        let panes = self.panes.lock().clone();
-        let find = |s: &Session| panes.iter().find(|p| p.host.id == s.0 && p.session() == s.1);
         let mut wanted: HashSet<Session> = HashSet::new();
         let mut jobs: HashMap<String, Vec<(SessionId, CellSize)>> = HashMap::new();
-        {
+        let gone = {
             let mut d = self.desk.lock();
             let d = &mut *d;
+            // Under the lock, or a new session's pane could be missing here.
+            let panes = self.panes.lock().clone();
+            let find = |s: &Session| panes.iter().find(|p| p.host.id == s.0 && p.session() == s.1);
             d.left.retain(|_, t| t.elapsed() < GRACE);
             let first = d.wanted_first();
             for (open, s) in d.open.iter().flat_map(|o| o.sessions().into_iter().map(move |s| (o, s))) {
@@ -1037,8 +1094,9 @@ impl Shared {
                 // What's on screen comes first over a slow link.
                 if first.contains(s) { list.insert(0, (s.1, size)) } else { list.push((s.1, size)) }
             }
-        }
-        self.drop_managed(|p| !wanted.contains(&(p.host.id.clone(), p.session())));
+            self.take_managed(d, |p| !wanted.contains(&(p.host.id.clone(), p.session())))
+        };
+        self.let_go(gone);
         for (host, list) in jobs {
             let me = self.clone();
             spawn("goatty-attach", move || me.attach(&host, &list));
@@ -1101,8 +1159,12 @@ impl Shared {
     }
 
     fn sync_panes_once_more(self: &Arc<Self>) {
-        let wanted: HashSet<Session> = self.desk.lock().open.iter().flat_map(Open::sessions).collect();
-        self.drop_managed(|p| !wanted.contains(&(p.host.id.clone(), p.session())));
+        let gone = {
+            let mut d = self.desk.lock();
+            let wanted: HashSet<Session> = d.open.iter().flat_map(Open::sessions).collect();
+            self.take_managed(&mut d, |p| !wanted.contains(&(p.host.id.clone(), p.session())))
+        };
+        self.let_go(gone);
     }
 
     // ---- what happens ----
@@ -1115,6 +1177,14 @@ impl Shared {
                 self.told();
             }
             Event::Lists { host } => {
+                let (sessions, at) = self.conn(&host).sessions();
+                let twins: Vec<_> = {
+                    let (conns, catalog) = (self.conns.lock(), self.ctx.catalog.lock());
+                    conns.iter().filter(|(id, _)| catalog.is_twin(&host, id)).map(|(_, c)| c.clone()).collect()
+                };
+                for twin in twins {
+                    twin.hear_sessions(sessions.clone(), at);
+                }
                 self.join(&host);
                 self.proceed();
                 self.told();
@@ -1171,10 +1241,10 @@ impl Shared {
                 let mut d = self.desk.lock();
                 let id = d.part(host).filter(|p| p.joined).map(|p| p.slice.id);
                 match (id, id.and_then(|id| list.iter().find(|w| w.id == id))) {
-                    (Some(_), None) => {
-                        self.part_gone(&mut d, host);
+                    (Some(id), None) => {
+                        let turn = d.turn;
                         drop(d);
-                        self.sync_panes();
+                        self.missing(host, id, turn);
                     }
                     (Some(_), Some(info)) => {
                         if let Some(open) = d.open.as_mut().filter(|o| info.name_updated_at > o.name_updated_at) {

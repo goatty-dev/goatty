@@ -120,6 +120,11 @@ impl Dialer {
         self.trouble.lock().clone()
     }
 
+    /// When it last got through to the host.
+    pub fn reached(&self) -> Option<Instant> {
+        *self.reached.lock()
+    }
+
     pub fn refused(&self) -> Option<(String, FailureKind)> {
         self.refused.lock().clone()
     }

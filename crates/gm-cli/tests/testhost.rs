@@ -236,6 +236,42 @@ fn goattyd_is_installed_after_consent() {
     in_host(forget);
 }
 
+/// Somebody changes goattyd on the computer while the phone is connected.
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_goattyd_that_is_gone_is_told_and_comes_back() {
+    let _upset = Upset(HOST.write());
+    const FORGET: &str = "pkill -u fresh goattyd; sleep 0.3; rm -rf /home/fresh/.local /home/fresh/.cache";
+    const BIN: &str = "/home/fresh/.local/share/goatty/bin";
+    let gone = format!("mv {BIN} {BIN}.kept && pkill -u fresh goattyd; true");
+    in_host(FORGET);
+    let p = phone("fresh");
+    assert!(matches!(p.connect().phase, Phase::NeedsDaemon { .. }));
+    p.app.install_daemon(p.host.clone(), false);
+    let until = |what: &str, f: &dyn Fn(&Phase) -> bool| {
+        let done = p.os.wait_for(Duration::from_secs(90), || f(&p.view().phase).then_some(()));
+        done.unwrap_or_else(|| panic!("{what}: {:?}", p.view().phase));
+    };
+    let missing = |p: &Phase| matches!(p, Phase::NeedsDaemon { problem: DaemonProblem::NotInstalled, size: Some(_), .. });
+
+    until("installed", &|p| *p == Phase::Connected);
+    in_host(&gone);
+    until("it's gone", &missing);
+    // Put right over there: nothing to do here.
+    in_host(&format!("mv {BIN}.kept {BIN}"));
+    until("it's back", &|p| *p == Phase::Connected);
+
+    in_host(&gone);
+    until("it's gone again", &missing);
+    p.app.install_daemon(p.host.clone(), false);
+    until("installed from here", &|p| *p == Phase::Connected);
+    let mut s = p.open(None, SIZE);
+    s.run("echo $((6 * 7))");
+    s.until("42");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+    in_host(FORGET);
+}
+
 #[test]
 #[ignore = "needs testhost/run.sh up"]
 fn a_new_host_key_stops_the_login() {

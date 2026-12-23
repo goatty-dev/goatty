@@ -1,6 +1,6 @@
 # goatty mobile: architecture and plan
 
-Status: **architecture settled and approved, M0 to M3 built and tried on a phone. M6 is built, and most of it was tried on a phone; what is open stands at the milestones in section 17** (2026-12-23). Uses goatty `9878eff` (pull request 673 on top of 0.4.6-rc.2, protocol v20).
+Status: **architecture settled and approved, M0 to M3 built and tried on a phone. M6 is built and was tried on a phone; what is open stands at the milestones in section 17** (2026-12-23). Uses goatty `9878eff` (pull request 673 on top of 0.4.6-rc.2, protocol v20).
 
 This file holds the architecture, the reasons for it, and the implementation plan. [`features.md`](features.md) tracks every goatty feature and setting and what happens to it on a phone.
 
@@ -974,8 +974,8 @@ Decided while building:
 - [ ] **M6.2** Tailscale with route check, pairing by scan and by six digits. Works on a phone. Open: a real scan with the camera (the reader is tested with drawn pictures), and Tailscale really off on cellular.
 - [x] **M6.3** Plain SSH tabs with jump hosts and a command on connect.
 - [x] **M6.4** Several routes per host.
-- [ ] **M6.5** Import keys, `ssh_config`, `known_hosts`. Built. `known_hosts` files weren't tried on a phone yet.
-- [x] **M6.6** Updating goattyd over Tailscale (v19).
+- [x] **M6.5** Import keys, `ssh_config`, `known_hosts`.
+- [x] **M6.6** Updating goattyd over Tailscale (v19). When goattyd on the computer changes under an open connection and no longer fits, the host's page says so and offers the update.
 
 **Done when:** each route works from a clean install with only on-screen help, and the app refuses a tailnet address outside the tunnel.
 

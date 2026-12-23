@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use goatty_client::{
-    Connection, Endpoint, RemoteProblem, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, TailnetTarget, remote,
+    Connection, Endpoint, RemoteProblem, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, TailnetTarget, VersionMismatch,
+    remote,
 };
 use goatty_net::api;
 use goatty_plain::{PlainHost, Start, Starter};
@@ -252,6 +253,8 @@ pub struct Shell {
     tried: Arc<Mutex<TriedKey>>,
     /// The last failure, for hosts without panes to tell about it.
     failure: Mutex<Option<Failure>>,
+    /// When a command last started there.
+    reached: Mutex<Option<Instant>>,
 }
 
 impl Shell {
@@ -302,6 +305,7 @@ impl RemoteShell for Shell {
         match self.login.exec(command, interactive) {
             Ok(e) => {
                 *self.failure.lock() = None;
+                *self.reached.lock() = Some(Instant::now());
                 let (stdin, stdout) = wire::wrap(Box::new(e.stdin), Box::new(e.stdout), self.policy.clone());
                 Ok(RemoteProcess {
                     stdin: Box::new(stdin),
@@ -685,6 +689,21 @@ impl HostConn {
         }
     }
 
+    /// goatty-client keeps trying when the goattyd there isn't one this app can
+    /// talk to anymore, and tells nobody why. Ask once more, for the host's
+    /// own page. `None`: it's something else, or fine by now.
+    fn ask_what_is_wrong(&self, conn: &Connection) -> Option<(Phase, Option<String>)> {
+        let Err(e) = Connection::open_once(conn.endpoint().clone(), &self.ctx.client_name, Some(Duration::from_secs(10))) else {
+            conn.reconnect();
+            return None;
+        };
+        if let (phase @ Phase::NeedsDaemon { .. }, platform) = explain(&e) {
+            return Some((phase, platform));
+        }
+        e.downcast_ref::<VersionMismatch>()?;
+        tailnet::explain(&e).map(|(why, kind)| (Phase::Failed { why, kind }, None))
+    }
+
     /// Ask goattyd there about its Tailscale. Blocks.
     pub(crate) fn tailscale(&self, request: &api::Request) -> Result<HostTailscale, CoreError> {
         tailnet::ask(&self.ctx, &*self.connection().ok_or(CoreError::NotConnected)?, request)
@@ -730,7 +749,14 @@ impl HostConn {
         let new = || {
             let (login, tried) = self.login(None)?;
             let policy = Arc::new(WirePolicy { ctx: self.ctx.clone(), host: self.id.clone() });
-            Some(Arc::new(Shell { policy, over: AtomicBool::new(false), login, tried, failure: Mutex::default() }))
+            Some(Arc::new(Shell {
+                policy,
+                over: AtomicBool::new(false),
+                login,
+                tried,
+                failure: Mutex::default(),
+                reached: Mutex::default(),
+            }))
         };
         let Some(shell) = shell.or_else(new) else { return };
         let mut target = if host.way == Way::Shell {
@@ -895,6 +921,23 @@ impl HostConn {
         if let Err(e) = read {
             log::info!("listing sessions: {e:#}");
         }
+    }
+
+    pub fn sessions(&self) -> (Vec<goatty_proto::SessionInfo>, Option<u64>) {
+        let s = self.state.lock();
+        (s.sessions.clone(), s.sessions_at)
+    }
+
+    /// The other way to the same goattyd has a newer list.
+    pub fn hear_sessions(&self, sessions: Vec<goatty_proto::SessionInfo>, at: Option<u64>) {
+        {
+            let mut s = self.state.lock();
+            if s.conn.is_none() || s.sessions == sessions {
+                return;
+            }
+            (s.sessions, s.sessions_at) = (sessions, at);
+        }
+        self.ctx.changed(Topic::Hosts);
     }
 
     fn read_lists(&self, conn: &Arc<Connection>) -> Result<()> {
@@ -1173,6 +1216,10 @@ impl HostConn {
     }
 }
 
+/// How long a host may be reached without a connection coming of it.
+const ODD: Duration = Duration::from_secs(3);
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+
 /// Follows a connection until it's replaced or closed, and tells the UI how
 /// it's doing. goatty-client reconnects by itself.
 fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
@@ -1180,6 +1227,8 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
     let mut last_list = Instant::now();
     let mut up_at = Instant::now();
     let mut front = true;
+    let mut asked: Option<Instant> = None;
+    let mut wrong = None;
     loop {
         // Nobody sees it in the background, and waking up costs battery.
         std::thread::sleep(Duration::from_millis(if front { 300 } else { 2000 }));
@@ -1191,11 +1240,13 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
         let up = conn.is_connected();
         if up {
             up_at = Instant::now();
+            (asked, wrong) = (None, None);
         }
         let (shell, dialer) = {
             let s = host.state.lock();
             (s.shell.clone(), s.dialer.clone())
         };
+        let mut reached = shell.as_ref().and_then(|s| *s.reached.lock());
         let mut failure = shell.and_then(|s| s.failure.lock().clone());
         let mut refused = None;
         if let Some(dialer) = dialer {
@@ -1204,6 +1255,13 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
                 host.ask_why_refused(&conn, &dialer);
             }
             refused = dialer.refused();
+            reached = dialer.reached();
+        }
+        // The way there is fine, yet no connection comes of it.
+        let odd = !up && failure.is_none() && refused.is_none() && reached.is_some_and(|t| t > up_at) && up_at.elapsed() > ODD;
+        if odd && asked.is_none_or(|t| t.elapsed() > ASK_AGAIN) {
+            wrong = host.ask_what_is_wrong(&conn);
+            asked = Some(Instant::now());
         }
         let mut changed_key = None;
         let now = match (up, failure) {
@@ -1216,6 +1274,7 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
                 Phase::Failed { why, kind }
             }
             (false, Some(Failure { why, needs_user: true, .. })) => Phase::NeedsUser { why },
+            (false, None) if let Some((phase, _)) = &wrong => phase.clone(),
             (false, f) => Phase::Reconnecting { why: f.map(|f| f.why).unwrap_or_default() },
         };
         if was.as_ref() != Some(&now) {
@@ -1223,7 +1282,14 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
                 host.remember_route();
             }
             let current = host.state.lock().phase.clone();
-            if current != now && !host.update(attempt, |s| (s.phase, s.changed_key) = (now.clone(), changed_key)) {
+            if current != now
+                && !host.update(attempt, |s| {
+                    (s.phase, s.changed_key) = (now.clone(), changed_key);
+                    if let Some((_, Some(platform))) = &wrong {
+                        s.platform = Some(platform.clone());
+                    }
+                })
+            {
                 return;
             }
             if up && was.is_some() {

@@ -290,7 +290,8 @@ impl Shared {
             (p.floating_width, p.floating_height)
         };
         let share = |v: f32| (v * 1000.0) as u32;
-        self.new_session(&host, self.folder(&host), Placement::Floating { tab, width: share(width), height: share(height) })
+        self.new_session(&host, self.folder(&host), Placement::Floating { tab, width: share(width), height: share(height) })?;
+        Ok(())
     }
 
     /// Blocks when it starts a shell.

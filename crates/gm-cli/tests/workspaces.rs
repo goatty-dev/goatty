@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::*;
@@ -21,6 +22,15 @@ use goatty_mobile_core::workspace::view::{TabView, WorkspaceView};
 use goatty_mobile_core::{NoticeKind, Pane};
 
 const SOON: Duration = Duration::from_secs(10);
+
+/// Ends the threads that watch it, also when the test fails.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 impl Phone {
     fn wait<T>(&self, what: &str, f: impl FnMut() -> Option<T>) -> T {
@@ -403,18 +413,12 @@ fn a_new_workspace_has_one_shell() {
     let _host = quiet();
     let p = phone("dev");
     p.connect();
-    struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
-    impl Drop for Stop<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
     // Lists that arrive while a workspace is joined are another reason to go on.
-    let done = std::sync::atomic::AtomicBool::new(false);
+    let done = AtomicBool::new(false);
     let made: Vec<_> = std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                while !done.load(Ordering::Relaxed) {
                     p.app.refresh(p.host.clone());
                 }
             });
@@ -430,6 +434,53 @@ fn a_new_workspace_has_one_shell() {
         p.app.close_workspace(uid, true).unwrap();
     }
     assert!(tabs.iter().all(|t| *t == Some(1)), "{tabs:?}");
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_shell_opens_right_after_all_others_died() {
+    let _upset = Upset(HOST.write());
+    let p = phone("dev");
+    for pause in [0, 5, 10, 15, 20, 30, 50, 80, 120, 200, 400, 1000] {
+        p.new_workspace("dies");
+        p.act(A::NewTab { host: None });
+        p.workspace("two tabs", |w| w.tabs.len() == 2 && w.saved);
+        p.app.leave_workspace();
+        std::thread::sleep(Duration::from_millis(300));
+        in_host("pkill -9 -u dev zsh");
+        std::thread::sleep(Duration::from_millis(pause));
+        p.app.open(Target::Shell { host: p.host.clone(), cwd: None }).unwrap();
+        p.wait("arrived", || p.app.opening().is_none().then_some(()));
+        std::thread::sleep(Duration::from_millis(300));
+        let w = p.workspace("a live shell", |w| w.tabs.iter().any(|t| Some(t.id) == w.active && attached(t)));
+        let session = w.tabs.iter().find(|t| Some(t.id) == w.active).unwrap().focused;
+        p.screen(session).run("echo alive");
+        p.screen(session).until("alive");
+        end(&p);
+    }
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_shell_opens_though_its_workspace_was_closed_meanwhile() {
+    let _upset = Upset(HOST.write());
+    let (p, other) = (phone("dev"), phone("dev"));
+    p.app.save_host(p.view().host, Some(PASSWORD.into())).unwrap();
+    let w = p.new_workspace("closed elsewhere");
+    p.app.leave_workspace();
+    p.wait("listed", || p.app.start_view().workspaces.iter().any(|c| c.uid == w.uid).then_some(()));
+    p.app.disconnect(p.host.clone());
+    // goattyd keeps the last one, so there's another.
+    other.new_workspace("stays");
+    other.app.close_workspace(w.uid.clone(), true).unwrap();
+
+    p.app.open(Target::Shell { host: p.host.clone(), cwd: None }).unwrap();
+    p.workspace("a shell somewhere else", |v| v.uid != w.uid && v.tabs.iter().any(|t| Some(t.id) == v.active && attached(t)));
+    p.wait("arrived", || p.app.opening().is_none().then_some(()));
+    let session = p.front().focused;
+    p.screen(session).run("echo $((40 + 2)) here");
+    p.screen(session).until("42 here");
+    end(&p);
 }
 
 #[test]
@@ -462,12 +513,8 @@ fn a_workspace_without_goattyd() {
     assert_eq!(p.app.workspace().unwrap().uid, w.uid);
 
     // The login ends, and with it everything that ran in it.
-    in_host("pkill -9 -f 'sshd-session: dev|sshd: dev'");
-    let left = p.os.wait_for(Duration::from_secs(20), || match p.app.workspace() {
-        Some(w) if !w.tabs.is_empty() => None,
-        other => Some(other),
-    });
-    assert!(matches!(left, Some(None)), "{left:#?}");
+    s.run("kill -9 $PPID");
+    p.wait("it's closed", || p.app.workspace().is_none().then_some(()));
     assert_eq!(p.app.take_note().as_deref(), Some("Shells on dev were cut off."));
     p.settle(SOON);
     p.wait("nothing to go back to", || p.app.start_view().workspaces.is_empty().then_some(()));
@@ -523,5 +570,43 @@ fn a_workspace_over_tailscale() {
     p.screen(tab.focused).run("echo awake");
     p.screen(tab.focused).until("awake");
 
+    end(&p);
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn what_a_new_shell_prints_is_seen() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.app.save_host(Host { way: Way::Shell, ..p.view().host }, Some(PASSWORD.into())).unwrap();
+    p.new_workspace("first words");
+    let over = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        // The app looks what's missing whenever anything happens.
+        let busy: Vec<_> = (0..3)
+            .map(|_| {
+                s.spawn(|| {
+                    while !over.load(Ordering::Relaxed) {
+                        p.app.set_area(SIZE, false);
+                        p.app.set_visible(vec![]);
+                    }
+                })
+            })
+            .collect();
+        let stop = Stop(&over);
+        for n in 2..=12 {
+            p.act(A::NewTab { host: None });
+            p.workspace("another tab", |w| w.tabs.len() == n && w.tabs.iter().all(attached));
+            let session = p.front().focused;
+            let mut screen = p.screen(session);
+            screen.run("echo $((40 + 2)) words");
+            screen.until("42 words");
+            assert_eq!(p.app.panes().iter().filter(|p| p.session == session).count(), 1);
+        }
+        drop(stop);
+        for b in busy {
+            b.join().unwrap();
+        }
+    });
     end(&p);
 }
