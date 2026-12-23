@@ -1,5 +1,5 @@
-//! `goattyd net …`: this host on the user's tailnet, through the running
-//! daemon (it owns the gateway and the pairing window).
+//! `goattyd net …`: this host on the local network (LAN) and/or the user's
+//! tailnet, through the running daemon (it owns the gateway and pairing window).
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, IsTerminal, Write};
@@ -15,25 +15,44 @@ use goatty_net::pairing::spaced;
 
 #[derive(Subcommand)]
 pub enum NetCmd {
-    /// Tailscale's state, whether this computer is available, the pairing window, paired devices.
+    /// Local network (LAN) and Tailscale state, pairing window, and paired devices.
     Status,
-    /// Make this computer available to your other devices on your tailnet (adds one `tailscale serve` route).
+    /// Make this computer discoverable and reachable on your local network (LAN) and/or Tailscale.
     Enable {
-        /// The tailnet port (default: 7422, or the one used before).
+        /// The TCP port (default: 7422, or the one used before).
         #[arg(long)]
         port: Option<u16>,
+        /// Enable local network (LAN) discovery and encrypted gateway.
+        #[arg(long)]
+        lan: bool,
+        /// Enable Tailscale Serve route.
+        #[arg(long)]
+        tailscale: bool,
     },
-    /// Remove goatty's Serve route. Paired devices stay paired.
-    Disable,
-    /// Allow a new device: enables tailnet access if needed, prints a one-time pairing code, and waits for a device.
+    /// Stop accepting remote connections (LAN, Tailscale, or both). Paired devices stay paired.
+    Disable {
+        /// Disable local network (LAN) only.
+        #[arg(long)]
+        lan: bool,
+        /// Disable Tailscale Serve only.
+        #[arg(long)]
+        tailscale: bool,
+    },
+    /// Allow a new device: enables LAN/Tailscale access if needed, prints pairing codes, and waits for a device.
     Pair {
         /// How long the window stays open, in seconds.
         #[arg(long, default_value_t = 300)]
         secs: u64,
-        /// The tailnet port (default: 7422, or the one used before).
+        /// The TCP port (default: 7422, or the one used before).
         #[arg(long)]
         port: Option<u16>,
-        /// Print the pairing code and return immediately, leaving the pairing window open in goattyd.
+        /// Enable local network (LAN) discovery for pairing.
+        #[arg(long)]
+        lan: bool,
+        /// Enable Tailscale Serve for pairing.
+        #[arg(long)]
+        tailscale: bool,
+        /// Print the pairing codes and return immediately, leaving the pairing window open in goattyd.
         #[arg(long)]
         no_wait: bool,
         /// Print only the raw `goatty-pair:…` pairing code and return immediately (for scripts).
@@ -55,7 +74,7 @@ pub enum NetCmd {
     Devices,
     /// Forget a paired device (the first 8 or more characters of its key, from `devices`).
     Revoke { key: String },
-    /// Turn availability off and forget every paired device.
+    /// Turn all remote availability off and forget every paired device.
     Leave,
 }
 
@@ -73,7 +92,7 @@ fn connect_or_start(client: &str) -> Result<Control> {
     Control::connect_local(client)
 }
 
-fn enable(c: &mut Control, port: Option<u16>) -> Result<NetStatus> {
+fn enable_tailscale(c: &mut Control, port: Option<u16>) -> Result<NetStatus> {
     match request(c, &Request::Enable { port }) {
         Ok(s) => Ok(s),
         Err(e) => {
@@ -95,21 +114,52 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
             let mut c = Control::connect_local(client)?;
             print_status(&request(&mut c, &Request::Status)?);
         }
-        NetCmd::Enable { port } => {
+        NetCmd::Enable { port, lan, tailscale } => {
             let mut c = connect_or_start(client)?;
-            let s = enable(&mut c, port)?;
-            println!("{}", route(&s));
+            let s = match (lan, tailscale) {
+                (true, false) => request(&mut c, &Request::EnableLan { port })?,
+                (false, true) => enable_tailscale(&mut c, port)?,
+                (true, true) => {
+                    let _ = request(&mut c, &Request::EnableLan { port })?;
+                    enable_tailscale(&mut c, port)?
+                }
+                (false, false) => {
+                    let current = request(&mut c, &Request::Status)?;
+                    if current.tailscale.running().is_some() {
+                        enable_tailscale(&mut c, port)?
+                    } else {
+                        bail!(
+                            "Tailscale isn't running. Pass `--lan` to share on your local network, or start Tailscale and run `goattyd net enable --tailscale`."
+                        );
+                    }
+                }
+            };
+            if s.lan_available {
+                println!("{}", lan_line(&s));
+            }
+            if s.available {
+                println!("{}", route(&s));
+            }
             println!("{}", st::rich("Pair a device with `goattyd net pair` here (or Settings → Network)."));
             maybe_print_service_tip();
         }
-        NetCmd::Disable => {
+        NetCmd::Disable { lan, tailscale } => {
             let mut c = Control::connect_local(client)?;
-            let s = request(&mut c, &Request::Disable)?;
-            println!("{}", route(&s));
+            let s = request(&mut c, &Request::Status)?;
+            let disable_lan = lan || (!lan && !tailscale && s.lan_available);
+            let disable_ts = tailscale || (!lan && !tailscale && s.available);
+            if disable_lan {
+                let _ = request(&mut c, &Request::DisableLan)?;
+                println!("Local network (LAN) sharing is off.");
+            }
+            if disable_ts || (!disable_lan && !disable_ts) {
+                let s = request(&mut c, &Request::Disable)?;
+                println!("{}", route(&s));
+            }
         }
-        NetCmd::Pair { secs, port, no_wait, token_only, qr } => {
+        NetCmd::Pair { secs, port, lan, tailscale, no_wait, token_only, qr } => {
             let mut c = connect_or_start(client)?;
-            pair(&mut c, secs, port, no_wait, token_only, qr)?;
+            pair(&mut c, secs, port, lan, tailscale, no_wait, token_only, qr)?;
         }
         NetCmd::Authorize { key, name } => {
             let mut c = connect_or_start(client)?;
@@ -134,7 +184,7 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
         NetCmd::Leave => {
             let mut c = Control::connect_local(client)?;
             request(&mut c, &Request::Leave)?;
-            println!("This computer isn't available on the tailnet any more, and no device is paired.");
+            println!("This computer isn't available on the network any more, and no device is paired.");
         }
     }
     Ok(())
@@ -151,7 +201,7 @@ fn maybe_print_service_tip() {
     }
 }
 
-/// The route's state, green when this computer is reachable, yellow when not.
+/// The Tailscale route's state, green when reachable, yellow when not.
 fn route(s: &NetStatus) -> String {
     let text = s.route.describe(s.port);
     match s.route {
@@ -161,27 +211,42 @@ fn route(s: &NetStatus) -> String {
     }
 }
 
+/// The LAN gateway's state.
+fn lan_line(s: &NetStatus) -> String {
+    if !s.lan_available {
+        return st::rich("off (`goattyd net enable --lan`)").to_string();
+    }
+    if s.lan_listening {
+        let ips = if s.lan_addrs.is_empty() { String::new() } else { format!(" ({})", s.lan_addrs.join(", ")) };
+        st::good(format!("discoverable on LAN, port {}{ips}", s.lan_port)).to_string()
+    } else if let Some(err) = &s.lan_error {
+        st::warn(err).to_string()
+    } else {
+        st::warn("LAN enabled, not listening").to_string()
+    }
+}
+
 fn print_status(s: &NetStatus) {
+    println!("{} {}", st::label("LAN", 10), lan_line(s));
     let mode = s.tailscale.running().map(|r| if r.tun { " (TUN)" } else { " (userspace networking)" }).unwrap_or_default();
     let ts = s.tailscale.describe();
     let ts = if s.tailscale.running().is_some() { st::good(ts).to_string() } else { st::warn(ts).to_string() };
     println!("{} {ts}{}", st::label("Tailscale", 10), st::dim(mode));
     if matches!(s.tailscale, goatty_net::tailscale::State::NotInstalled) {
-        println!(
-            "{} {}",
-            st::label("", 10),
-            st::dim("goatty reaches your other computers through Tailscale when you have it: https://tailscale.com/download")
-        );
+        println!("{} {}", st::label("", 10), st::dim("optional — reaches your computers away from home: https://tailscale.com/download"));
     }
     if s.available {
-        println!("{} {}", st::label("Here", 10), route(s));
-    } else {
-        println!("{} {}", st::label("Here", 10), st::rich("not available on the tailnet (`goattyd net enable` or `goattyd net pair`)"));
+        println!("{} {}", st::label("Tailnet", 10), route(s));
+    } else if s.tailscale.running().is_some() {
+        println!("{} {}", st::label("Tailnet", 10), st::rich("not available (`goattyd net enable --tailscale` or `goattyd net pair`)"));
     }
     println!("{} {}", st::label("Key", 10), st::name(short(&s.key)));
     match &s.pairing {
         Some(w) => {
             println!("{} {}", st::label("Pairing", 10), st::good(format!("open for {}:{:02}", w.secs_left / 60, w.secs_left % 60)));
+            if let Some(code) = &w.short_code {
+                println!("{} {}", st::label("Short code", 10), st::literal(code));
+            }
             if let Some(tok) = &w.token {
                 println!("{} {}", st::label("Code", 10), st::literal(tok));
             }
@@ -218,30 +283,81 @@ pub fn ago(secs: u64) -> String {
     }
 }
 
-fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only: bool, qr: bool) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn pair(
+    c: &mut Control,
+    secs: u64,
+    port: Option<u16>,
+    lan: bool,
+    tailscale: bool,
+    no_wait: bool,
+    token_only: bool,
+    qr: bool,
+) -> Result<()> {
     let current = request(c, &Request::Status)?;
-    if !current.available || port.is_some_and(|p| p != current.port) || current.route != RouteStatus::Active {
-        enable(c, port)?;
+    match (lan, tailscale) {
+        (true, false) => {
+            if !current.lan_available || !current.lan_listening || port.is_some_and(|p| p != current.lan_port) {
+                request(c, &Request::EnableLan { port })?;
+            }
+        }
+        (false, true) => {
+            if !current.available || port.is_some_and(|p| p != current.port) || current.route != RouteStatus::Active {
+                enable_tailscale(c, port)?;
+            }
+        }
+        (true, true) => {
+            if !current.lan_available || !current.lan_listening || port.is_some_and(|p| p != current.lan_port) {
+                request(c, &Request::EnableLan { port })?;
+            }
+            if !current.available || port.is_some_and(|p| p != current.port) || current.route != RouteStatus::Active {
+                enable_tailscale(c, port)?;
+            }
+        }
+        (false, false) => {
+            if current.available || current.lan_available {
+                // Respect whichever transport(s) the user already opted into.
+                if current.available && (port.is_some_and(|p| p != current.port) || current.route != RouteStatus::Active) {
+                    enable_tailscale(c, port)?;
+                }
+                if current.lan_available && (!current.lan_listening || port.is_some_and(|p| p != current.lan_port)) {
+                    request(c, &Request::EnableLan { port })?;
+                }
+            } else if current.tailscale.running().is_some() {
+                enable_tailscale(c, port)?;
+            } else {
+                bail!(
+                    "Tailscale isn't running and local-network (LAN) sharing is off. Pass `--lan` to pair over your local network, or start Tailscale first."
+                );
+            }
+        }
     }
     let before: BTreeMap<String, u64> = request(c, &Request::Status)?.devices.into_iter().map(|d| (d.key, d.paired_unix)).collect();
     let s = request(c, &Request::OpenPairing { secs: Some(secs) })?;
-    if !s.available {
-        bail!("this computer isn't available on the tailnet: `goattyd net enable` first");
+    if !s.available && !s.lan_available {
+        bail!("enable LAN (`goattyd net enable --lan`) or Tailscale (`goattyd net enable --tailscale`) first");
     }
     let token = s.pairing.as_ref().and_then(|w| w.token.clone());
+    let short_code = s.pairing.as_ref().and_then(|w| w.short_code.clone());
     if token_only {
-        let tok = token.context("couldn't build a pairing code (is Tailscale running?)")?;
+        let tok = token.context("couldn't build a pairing code (enable LAN or Tailscale first)")?;
         println!("{tok}");
         return Ok(());
     }
 
     let tty = std::io::stdout().is_terminal();
     let mins = secs.div_ceil(60);
-    let host_name = s.tailscale.running().map(|r| r.me.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("this host");
+    let host_name = s
+        .tailscale
+        .running()
+        .map(|r| r.me.name.as_str())
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .unwrap_or_else(goatty_client::tailnet::my_name);
     let interactive = !no_wait && std::io::stdin().is_terminal();
-    print!("{}", pair_instructions(host_name, &token, &short(&s.key), mins, tty, qr));
+    print!("{}", pair_instructions(&host_name, &short_code, &token, &short(&s.key), mins, tty, qr));
     if qr {
-        crate::qr::print(token.as_deref().context("couldn't build a pairing code (is Tailscale running?)")?)?;
+        crate::qr::print(token.as_deref().context("couldn't build a pairing code (enable LAN or Tailscale first)")?)?;
         println!();
     }
     if let Some(tok) = token.as_deref().filter(|_| tty) {
@@ -255,8 +371,6 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
 
     let copy_hint = if token.is_some() && tty { "c + Enter copies the code again · " } else { "" };
     println!("{} {}", st::heading("Waiting for a device…"), st::dim(format!("({copy_hint}Ctrl+C cancels)")));
-    // Lines from stdin, read on their own thread so the window can be
-    // watched meanwhile (`c` copies the code again; a pairing request asks y/N).
     let (tx, lines) = flume::unbounded::<String>();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -276,7 +390,6 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
                 }
             }
             Ok(_) | Err(flume::RecvTimeoutError::Timeout) => {}
-            // stdin closed: keep watching at the same pace.
             Err(flume::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(500)),
         }
         let s = match request(c, &Request::Status) {
@@ -315,14 +428,31 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, no_wait: bool, token_only
     result
 }
 
-/// What `goattyd net pair` prints: the code on a line of its own (nothing
+/// What `goattyd net pair` prints: the short code (for discovered devices /
+/// phones) and the full `goatty-pair:…` code on a line of its own (nothing
 /// else on that line, so a triple-click copies just the code), then where it
 /// goes. `tty` says the code was sent to the clipboard, `qr` that it's drawn
-/// below. Styled: print it
-/// through `cli_style`, which drops the colors without a terminal.
-fn pair_instructions(host_name: &str, token: &Option<String>, key: &str, mins: u64, tty: bool, qr: bool) -> String {
+/// below. Styled: print it through `cli_style`, which drops the colors without
+/// a terminal.
+fn pair_instructions(
+    host_name: &str,
+    short_code: &Option<String>,
+    token: &Option<String>,
+    key: &str,
+    mins: u64,
+    tty: bool,
+    qr: bool,
+) -> String {
     let host = st::name(host_name);
     let mut out = format!("{} on {host} for {mins} minute(s).\n\n", st::heading("Pairing is open"));
+    if let Some(sc) = short_code {
+        out.push_str(&format!(
+            "{} {}:\n\n    {}\n\n",
+            st::heading("Short code"),
+            st::dim("(pick this device in the client or phone app and enter this code)"),
+            st::literal(sc)
+        ));
+    }
     if let Some(tok) = token {
         let copied = if tty { " (copied to your clipboard, if your terminal allows it)" } else { "" };
         out.push_str(&format!("{}{}:\n\n    {}\n\n", st::heading("Pairing code"), st::dim(copied), st::literal(tok)));
@@ -366,16 +496,18 @@ mod tests {
     #[test]
     fn the_code_is_alone_on_its_line() {
         let tok = Some("goatty-pair:AbC-_d".to_string());
-        let out = st::plain(&pair_instructions("devbox", &tok, "ab12cd34", 5, false, false));
+        let sc = Some("H7K9-M2PR".to_string());
+        let out = st::plain(&pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, false, false));
         let lines: Vec<&str> = out.lines().filter(|l| l.contains("goatty-pair:")).collect();
         assert_eq!(lines, ["    goatty-pair:AbC-_d"], "{out}");
+        assert!(out.contains("    H7K9-M2PR"), "{out}");
         assert!(!out.contains("copied"), "{out}");
-        assert!(pair_instructions("devbox", &tok, "ab12cd34", 5, true, false).contains("copied to your clipboard"));
+        assert!(pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, true, false).contains("copied to your clipboard"));
         // Phones: how to get the QR code, or that it's there.
         assert_eq!(out.lines().filter(|l| l.contains("goattyd net pair --qr")).count(), 1, "{out}");
-        let drawn = st::plain(&pair_instructions("devbox", &tok, "ab12cd34", 5, false, true));
+        let drawn = st::plain(&pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, false, true));
         assert!(drawn.contains("QR code below") && !drawn.contains("--qr"), "{drawn}");
         // Without a code, it still says how to pair.
-        assert!(pair_instructions("devbox", &None, "ab12cd34", 5, false, false).contains("6-digit code"));
+        assert!(pair_instructions("devbox", &None, &None, "ab12cd34", 5, false, false).contains("6-digit code"));
     }
 }

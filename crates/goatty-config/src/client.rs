@@ -272,7 +272,8 @@ pub struct UpdateSettings {
     pub channel: UpdateChannel,
 }
 
-/// Other computers on the user's tailnet that run goatty (#15).
+/// Other computers on the local network (LAN) and the user's tailnet that
+/// run goatty (#15).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TailnetSettings {
@@ -280,13 +281,16 @@ pub struct TailnetSettings {
     /// in the host switcher. Reads `tailscale status` and probes goatty's
     /// port on online peers when the switcher opens.
     pub discover: bool,
+    /// Discover machines on the local network (LAN) running `goattyd` via
+    /// mDNS (`_goatty._tcp.local.`).
+    pub discover_lan: bool,
     /// Also other people's and tagged devices, not only the user's own.
     pub all_devices: bool,
 }
 
 impl Default for TailnetSettings {
     fn default() -> Self {
-        Self { discover: true, all_devices: false }
+        Self { discover: true, discover_lan: true, all_devices: false }
     }
 }
 

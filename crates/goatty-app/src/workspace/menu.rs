@@ -885,7 +885,7 @@ impl Workspace {
         }
         let tailnet: Vec<_> = crate::tailnet::current(cx).into_iter().filter(|e| e.paired).collect();
         if !tailnet.is_empty() {
-            hosts.push(Entry::Header("Tailnet".into()));
+            hosts.push(Entry::Header("Network".into()));
             for e in tailnet {
                 let host = HostRef::Tailnet { dns: e.dns.clone(), name: e.name.clone() };
                 hosts.push(Item::new(e.name.clone(), on_host(host, false)).icon(Icon::Globe).into());

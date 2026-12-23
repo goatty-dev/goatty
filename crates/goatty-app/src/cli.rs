@@ -25,8 +25,8 @@ pub struct RemoteArgs {
     #[arg(long, value_name = "CMD", conflicts_with_all = ["ssh", "tailnet", "wsl"])]
     pub via: Option<String>,
 
-    /// Use goattyd on a paired Tailscale host (name, MagicDNS, or IP).
-    #[arg(long, value_name = "HOST", conflicts_with_all = ["ssh", "via", "wsl"])]
+    /// Use goattyd on a paired LAN or Tailscale host (name, MagicDNS, or IP).
+    #[arg(long, visible_alias = "net", value_name = "HOST", conflicts_with_all = ["ssh", "via", "wsl"])]
     pub tailnet: Option<String>,
 
     /// Windows: use goattyd in the WSL distribution DISTRO (`wsl.exe -l` lists
@@ -235,23 +235,26 @@ impl IcatArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum NetCmd {
-    /// Show Tailscale status, paired hosts, and discovered peers running goatty.
-    #[command(visible_alias = "status")]
+    /// Show paired hosts and auto-discovered devices on your local network (LAN) and Tailscale.
+    #[command(visible_alias = "status", visible_alias = "discover")]
     List {
         /// Also list tagged and other people's devices on your tailnet.
         #[arg(long)]
         all: bool,
-        /// Skip probing tailnet peers; only show paired hosts.
+        /// Skip LAN and tailnet discovery; only show paired hosts.
         #[arg(long)]
         no_discover: bool,
     },
-    /// Pair with a remote computer on your tailnet: pass a `goatty-pair:…` code
-    /// from `goattyd net pair`, a Tailscale host[:port], or `--ssh HOST` to enable
-    /// Tailscale and pair over an existing SSH connection.
+    /// Pair with a remote computer on your LAN or tailnet: pass a `goatty-pair:…`
+    /// code, a short code (`XXXX-XXXX`), a discovered host or IP[:port], or
+    /// `--ssh HOST` to pair over an existing SSH connection.
     Pair {
-        /// A `goatty-pair:…` code, or a Tailscale hostname / MagicDNS / IP (optional :port). Asked for when left out.
+        /// A `goatty-pair:…` code, short code (`XXXX-XXXX`), or host / IP (optional :port). Asked for when left out.
         #[arg(value_name = "CODE_OR_HOST")]
         target: Option<String>,
+        /// Short pairing code (`XXXX-XXXX`) from the host, when pairing with a host name or IP.
+        #[arg(long, value_name = "SHORT_CODE", conflicts_with = "ssh")]
+        code: Option<String>,
         /// Pair a host reachable over SSH right now (enables Tailscale Serve and authorizes this device).
         #[arg(long, value_name = "SSH_HOST", conflicts_with = "target")]
         ssh: Option<String>,

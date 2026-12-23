@@ -19,7 +19,7 @@ use goatty_net::discovery::PROBE_TIMEOUT;
 use goatty_net::gateway::{self, Greeting, Probe};
 use goatty_net::identity::Identity;
 use goatty_net::link::{Closer, Deadline, DialTarget, Link};
-use goatty_net::pairing::{KnownHost, PairToken};
+use goatty_net::pairing::{KnownHost, PairToken, lan_host_id};
 use goatty_net::tailscale::is_tailnet_ip;
 
 use super::{CONNECT_TIMEOUT, now_unix};
@@ -72,25 +72,108 @@ pub fn probe(dialer: &dyn TailnetDialer, target: &DialTarget) -> Result<Probe> {
     Ok(o.answer)
 }
 
+/// Whether `target` (and the peer IP that answered, if known) refers to a
+/// Tailscale endpoint rather than a private LAN address.
+fn is_tailnet_endpoint(target: &DialTarget, peer_addr: Option<IpAddr>) -> bool {
+    if peer_addr.is_some() {
+        return true;
+    }
+    if !target.addr6.is_empty() || target.dns.ends_with(".ts.net") {
+        return true;
+    }
+    match target.addr.parse::<IpAddr>() {
+        Ok(ip) => is_tailnet_ip(&ip),
+        Err(_) => !target.dns.is_empty(),
+    }
+}
+
 /// Pair with the host whose one-time code (`goatty-pair:…`) is in `text`,
 /// introducing this device as `my_name`. `text` may hold more than the code
-/// ([`PairToken::find`]). The host must show the key from the code, and no one
-/// has to confirm anything there.
+/// ([`PairToken::find`]). Tries Tailscale first when present and falls back to
+/// the token's LAN address if Tailscale cannot be reached. The host must show
+/// the key from the code, and no one has to confirm anything there.
 pub fn pair_with_token(identity: &Identity, dialer: &dyn TailnetDialer, text: &str, my_name: &str) -> Result<KnownHost> {
     let token = PairToken::decode(PairToken::find(text).as_deref().unwrap_or(text))?;
-    let target = DialTarget::from(&token);
-    let o = open(dialer, &target, CONNECT_TIMEOUT, |r, w| gateway::pair_with_token(r, w, identity, my_name, &token))?;
+    let candidates = DialTarget::candidates_for_token(&token);
+    let mut opened = None;
+    let mut last_err = None;
+    for (target, _is_lan) in candidates {
+        match open(dialer, &target, CONNECT_TIMEOUT, |r, w| gateway::pair_with_token(r, w, identity, my_name, &token)) {
+            Ok(o) => {
+                opened = Some(o);
+                break;
+            }
+            Err(e) => {
+                if gateway::GatewayError::refusal(&e).is_some()
+                    || matches!(e.downcast_ref(), Some(gateway::GatewayError::HostKeyChanged { .. }))
+                {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    let o = match opened {
+        Some(o) => o,
+        None => return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no reachable address in pairing code"))),
+    };
     o.closer.close();
     let greeting = o.answer;
     let name = if token.name.is_empty() { shown_name(&greeting) } else { token.name.clone() };
     Ok(KnownHost {
-        dns: token.host_id().to_string(),
+        dns: token.host_id(),
         name: if name.is_empty() { token.display_name().to_string() } else { name },
         addr: token.addr,
         addr6: token.addr6,
         port: token.port,
         key: greeting.key,
         paired_unix: now_unix(),
+        lan_addr: (!token.lan_addr.is_empty()).then_some(token.lan_addr),
+        lan_port: (token.lan_port > 0).then_some(token.lan_port),
+        encrypted: greeting.eph.is_some(),
+        aliases: Vec::new(),
+    })
+}
+
+/// Pair with a discovered host at `target` in one step using its single-use
+/// short pairing code (`XXXX-XXXX`), introducing this device as `my_name`.
+pub fn pair_with_short_code(
+    identity: &Identity,
+    dialer: &dyn TailnetDialer,
+    target: &DialTarget,
+    expected_key: Option<&str>,
+    code: &str,
+    my_name: &str,
+) -> Result<KnownHost> {
+    let o = open(dialer, target, CONNECT_TIMEOUT, |r, w| gateway::pair_with_short_code(r, w, identity, my_name, expected_key, code))?;
+    o.closer.close();
+    let greeting = o.answer;
+    let name = shown_name(&greeting);
+    let is_tailnet = is_tailnet_endpoint(target, o.addr);
+    let (dns, addr, addr6, port, lan_addr, lan_port) = if is_tailnet {
+        (
+            target.host_id().to_string(),
+            if target.addr.is_empty() { o.addr.map(|ip| ip.to_string()).unwrap_or_default() } else { target.addr.clone() },
+            target.addr6.clone(),
+            target.port,
+            None,
+            None,
+        )
+    } else {
+        (lan_host_id(&greeting.key), String::new(), String::new(), 0, Some(target.host_id().to_string()), Some(target.port))
+    };
+    Ok(KnownHost {
+        dns,
+        name: if name.is_empty() { target.host_id().to_string() } else { name },
+        addr,
+        addr6,
+        port,
+        key: greeting.key,
+        paired_unix: now_unix(),
+        lan_addr,
+        lan_port,
+        encrypted: greeting.eph.is_some(),
+        aliases: Vec::new(),
     })
 }
 
@@ -118,14 +201,31 @@ impl Pairing {
         let o = open(dialer, target, CONNECT_TIMEOUT, |r, w| gateway::start_pairing(r, w, identity, my_name))?;
         let inner = o.answer;
         let name = shown_name(&inner.greeting);
+        let is_tailnet = is_tailnet_endpoint(target, o.addr);
+        let (dns, addr, addr6, port, lan_addr, lan_port) = if is_tailnet {
+            (
+                target.host_id().to_string(),
+                if target.addr.is_empty() { o.addr.map(|ip| ip.to_string()).unwrap_or_default() } else { target.addr.clone() },
+                target.addr6.clone(),
+                target.port,
+                None,
+                None,
+            )
+        } else {
+            (lan_host_id(&inner.greeting.key), String::new(), String::new(), 0, Some(target.host_id().to_string()), Some(target.port))
+        };
         let host = KnownHost {
-            dns: target.host_id().to_string(),
+            dns,
             name: if name.is_empty() { target.host_id().to_string() } else { name },
-            addr: if target.addr.is_empty() { o.addr.map(|ip| ip.to_string()).unwrap_or_default() } else { target.addr.clone() },
-            addr6: target.addr6.clone(),
-            port: target.port,
+            addr,
+            addr6,
+            port,
             key: inner.greeting.key.clone(),
             paired_unix: 0,
+            lan_addr,
+            lan_port,
+            encrypted: inner.greeting.eph.is_some(),
+            aliases: Vec::new(),
         };
         Ok(Self {
             code: inner.code.clone(),
@@ -200,13 +300,22 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (g, mut stream) = (g.clone(), stream.unwrap());
-                std::thread::spawn(move || {
-                    if let Ok(Accepted::Device(_)) = g.accept(&mut stream) {
+                std::thread::spawn(move || match g.accept(&mut stream) {
+                    Ok(Accepted::Device(_)) => {
                         let mut buf = [0u8; 64];
                         while let Ok(n @ 1..) = stream.read(&mut buf) {
                             let _ = stream.write_all(&buf[..n]);
                         }
                     }
+                    Ok(Accepted::EncryptedDevice(_, cipher)) => {
+                        let (mut r, mut w) = cipher.wrap(stream.try_clone().unwrap(), stream);
+                        let mut buf = [0u8; 64];
+                        while let Ok(n @ 1..) = r.read(&mut buf) {
+                            let _ = w.write_all(&buf[..n]);
+                            let _ = w.flush();
+                        }
+                    }
+                    _ => {}
                 });
             }
         });
@@ -241,6 +350,8 @@ mod tests {
             port: 7500,
             key: h.gateway.public_key(),
             secret: h.gateway.pairing_secret().unwrap(),
+            lan_addr: String::new(),
+            lan_port: 0,
         }
     }
 
@@ -267,6 +378,10 @@ mod tests {
                 port: 7500,
                 key: h.gateway.public_key(),
                 paired_unix: 0,
+                lan_addr: None,
+                lan_port: None,
+                encrypted: true,
+                aliases: Vec::new(),
             }
         );
         assert!(known.paired_unix > 0);
@@ -382,6 +497,10 @@ mod tests {
             port: 7422,
             key: String::new(),
             paired_unix: 0,
+            lan_addr: None,
+            lan_port: None,
+            encrypted: false,
+            aliases: Vec::new(),
         };
         let target = DialTarget::from(&known);
         let me = Arc::new(Identity::generate().unwrap());
@@ -398,5 +517,43 @@ mod tests {
         let since = Instant::now();
         assert!(probe(&d, &DialTarget::parse("100.64.0.1").unwrap()).is_err());
         assert!(since.elapsed() < PROBE_TIMEOUT * 3);
+    }
+
+    #[derive(Debug)]
+    struct LanOnlyDialer {
+        to: SocketAddr,
+        dialed: Mutex<Vec<DialTarget>>,
+    }
+
+    impl TailnetDialer for LanOnlyDialer {
+        fn dial(&self, target: &DialTarget, timeout: Duration) -> Result<TcpStream> {
+            self.dialed.lock().push(target.clone());
+            if target.addr.starts_with("100.") || target.dns.ends_with(".ts.net") {
+                anyhow::bail!("tailnet unavailable on this phone");
+            }
+            Ok(TcpStream::connect_timeout(&self.to, timeout)?)
+        }
+    }
+
+    #[test]
+    fn dual_token_and_host_fall_back_to_lan_on_embedded_client() {
+        let (h, me) = (host(), Arc::new(Identity::generate().unwrap()));
+        let d = Arc::new(LanOnlyDialer { to: h.addr, dialed: Mutex::default() });
+        h.gateway.open_pairing(Duration::from_secs(60));
+        let mut tok = token(&h);
+        tok.lan_addr = "192.168.1.42".into();
+        tok.lan_port = 7422;
+        let known = pair_with_token(&me, d.as_ref(), &tok.encode().unwrap(), "phone").unwrap();
+        assert_eq!(known.lan_addr.as_deref(), Some("192.168.1.42"));
+        assert_eq!(known.lan_port, Some(7422));
+        assert!(known.encrypted);
+        // Connecting falls back to LAN automatically when Tailscale fails.
+        let endpoint = Endpoint::Tailnet(TailnetTarget::embedded(me, known, d.clone()));
+        let mut t = endpoint.connect(false).unwrap();
+        t.writer.write_all(b"hello").unwrap();
+        let mut buf = [0u8; 5];
+        t.reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"hello");
+        assert!(d.dialed.lock().iter().any(|dt| dt.addr == "192.168.1.42"));
     }
 }

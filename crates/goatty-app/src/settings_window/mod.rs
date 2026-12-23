@@ -555,7 +555,7 @@ impl Page {
             Page::Snippets => "Commands with blanks to fill in",
             Page::Commands => "Your commands in the palette and on keys",
             Page::Hosts => "Servers you open over SSH",
-            Page::Network => "Your computers over Tailscale, without SSH",
+            Page::Network => "Connect over local network (LAN) or Tailscale, without SSH",
             Page::Sync => "The same shell setup on every machine",
             Page::Troubleshooting => "Shell status, startup time and problems",
             Page::Backup => "Export, import, earlier versions, reset",
@@ -601,7 +601,9 @@ impl Page {
             "workspace" | "tabs" | "panes" | "tabs and panes" | "restore" | "reboot" => Some(Page::Tabs),
             "notify" | "notification" => Some(Page::Notifications),
             "ssh" => Some(Page::Hosts),
-            "tailscale" | "tailnet" | "pair" | "pairing" => Some(Page::Network),
+            "tailscale" | "tailnet" | "lan" | "local" | "discover" | "discovery" | "mdns" | "pair" | "pairing" | "phone" => {
+                Some(Page::Network)
+            }
             "shared" | "shared config" => Some(Page::Sync),
             "path" | "env" | "variables" | "import" => Some(Page::Environment),
             "dotfiles" | "zshrc" | "bashrc" | "rc" | "ps1" | "powershell profile" | "shell profile" | "startup" => Some(Page::Shell),
@@ -625,6 +627,9 @@ impl Page {
             Page::Shell => "dotfiles shell profile startup files zshrc bashrc",
             Page::Environment => "path variables import",
             Page::Commands => "custom shortcuts palette",
+            Page::Network => {
+                "lan local network mdns bonjour autodiscovery discover devices tailscale tailnet pair pairing code phone mobile"
+            }
             Page::Sync => "shared config hosts",
             Page::Troubleshooting => "diagnostics doctor status problems",
             Page::Backup => "profile export import generations",

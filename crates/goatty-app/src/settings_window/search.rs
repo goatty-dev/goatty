@@ -277,16 +277,25 @@ pub const INDEX: &[Entry] = &[
         Page::Network,
         "Connect your computers",
         "Connect your computers",
-        "pair pairing add a computer show pairing code tailscale tailnet ssh headless vps server goattyd net pair token without ssh",
+        "pair pairing add a computer show pairing code lan local network mdns discover autodiscovery tailscale tailnet ssh headless vps server goattyd net pair token short code phone mobile without ssh",
     ),
     e(
         Page::Network,
         "Your computers",
         "Your computers",
-        "connect open paired hosts devices unpair revoke remove forget peers tailscale tailnet",
+        "connect open paired hosts discovered devices unpair revoke remove forget peers lan local network tailscale tailnet",
     ),
-    e(Page::Network, "Advanced", "Let paired computers open this one", "tailscale tailnet serve share available allow connections"),
-    e(Page::Network, "Advanced", "Port", "tailscale tailnet serve port"),
+    e(
+        Page::Network,
+        "Sharing",
+        "Discoverable on local network (LAN)",
+        "lan local network mdns bonjour discoverable share encrypted allow connections phone mobile",
+    ),
+    e(Page::Network, "Advanced", "Let paired computers open this one over Tailscale", "tailscale tailnet serve share available allow connections"),
+    e(Page::Network, "Advanced", "LAN port", "lan local network port gateway"),
+    e(Page::Network, "Advanced", "Tailscale port", "tailscale tailnet serve port"),
+    e(Page::Network, "Advanced", "Find computers on your local network (LAN)", "lan local network mdns discover autodiscovery peers switcher")
+        .keys(&["tailnet.discover_lan"]),
     e(Page::Network, "Advanced", "Find computers on your Tailscale network", "tailscale tailnet discover peers switcher")
         .keys(&["tailnet.discover"]),
     e(Page::Network, "Advanced", "Include tagged and shared devices", "tailscale tailnet tagged shared devices vps server other users")

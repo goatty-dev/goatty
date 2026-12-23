@@ -286,13 +286,17 @@ pub fn builtins() -> Vec<Command> {
         page("settings.sync", "Sync: the same shell setup on every machine", Page::Sync, &["shared", "config", "conflicts", "trust"]),
         page(
             "settings.network",
-            "Network: your computers over Tailscale, pairing",
+            "Network: local network (LAN) and Tailscale discovery, pairing",
             Page::Network,
-            &["tailscale", "tailnet", "pair", "devices", "remote"],
+            &["tailscale", "tailnet", "lan", "local", "mdns", "discover", "pair", "devices", "phone", "remote"],
         ),
-        Command::handler("tailnet.pair_host", "Tailnet", "Pair with a host or code…", crate::tailnet::ask_pair_host).keywords(&[
+        Command::handler("tailnet.pair_host", "Network", "Pair with a host or code…", crate::tailnet::ask_pair_host).keywords(&[
             "tailscale",
             "tailnet",
+            "lan",
+            "local",
+            "discover",
+            "phone",
             "pair",
             "headless",
             "vps",

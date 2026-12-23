@@ -27,10 +27,12 @@
 //! std only, no async: like the rest of goatty it uses threads.
 
 pub mod api;
+pub mod crypto;
 pub mod discovery;
 pub mod gateway;
 pub mod host;
 pub mod identity;
+pub mod lan;
 pub mod link;
 pub mod pairing;
 pub mod ssh_code;

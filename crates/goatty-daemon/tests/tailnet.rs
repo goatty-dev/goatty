@@ -307,3 +307,79 @@ fn headless_token_pairing_and_direct_remote_pairing() {
     let conn2 = Connection::open(Endpoint::Tailnet(target2), "test-direct").unwrap();
     assert_eq!(conn2.protocol_version(), goatty_proto::PROTOCOL_VERSION);
 }
+
+#[test]
+fn pair_with_short_code_and_run_session_over_encrypted_lan_without_tailscale() {
+    let dir = tempfile::Builder::new().prefix("goatty-lan-test-").tempdir().unwrap();
+    let sock = dir.path().join("d.sock");
+    let empty_bin = dir.path().join("emptybin");
+    std::fs::create_dir_all(&empty_bin).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_goattyd"))
+        .env("GOATTY_SOCKET", &sock)
+        .env("GOATTY_SHELL", "/bin/sh")
+        .env("RUST_LOG", "warn,rio_vt=error")
+        // Ensure no real `tailscale` is invoked in this LAN-only test.
+        .env("PATH", format!("{}:/usr/bin:/bin", empty_bin.display()))
+        .env("HOME", dir.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .spawn()
+        .unwrap();
+    let d = Daemon { child, sock, dir };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while UnixStream::connect(&d.sock).is_err() {
+        assert!(Instant::now() < deadline, "daemon did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    if goatty_net::lan::local_ipv4_addrs().is_empty() {
+        // Sandboxed test environment with no private LAN interface: skip.
+        return;
+    }
+
+    let mut c = Control::connect(&d.sock, "test-lan").unwrap();
+    // Enable LAN on an ephemeral port (0) without Tailscale.
+    let s = net(&mut c, &Request::EnableLan { port: Some(0) }).unwrap();
+    assert!(s.lan_available && s.lan_listening && s.lan_port > 0, "{s:?}");
+    let lan_port = s.lan_port;
+    let lan_addr = s.lan_addrs.first().expect("bound LAN IPv4 address").clone();
+    let host_key = s.key.clone();
+    // Bound only to private LAN interface(s), not 0.0.0.0 / loopback.
+    assert!(std::net::TcpStream::connect(("127.0.0.1", lan_port)).is_err(), "LAN gateway must not bind loopback/0.0.0.0");
+
+    // Open pairing window: yields a human-typable short code AND a v2 PairToken.
+    let s = net(&mut c, &Request::OpenPairing { secs: Some(120) }).unwrap();
+    let win = s.pairing.expect("pairing window open");
+    let short_code = win.short_code.expect("short code");
+
+    // Client with NO Tailscale binary at all pairs via the short code over direct LAN TCP.
+    let client = tempfile::tempdir().unwrap();
+    let paths = Paths::new(client.path().join("tailnet"));
+    let missing_ts = Tailscale::with_program(client.path().join("no-tailscale"));
+    let host = tailnet::pair_with_short_code_direct(&paths, &lan_addr, lan_port, Some(&host_key), &short_code, "phone").unwrap();
+    assert!(host.is_lan_only(), "{host:?}");
+    assert_eq!(host.lan_addr.as_deref(), Some(lan_addr.as_str()));
+    assert_eq!(host.lan_port, Some(lan_port));
+
+    // Open a real interactive session over the E2E-encrypted LAN connection!
+    let target =
+        TailnetTarget { dns: host.dns.clone(), name: host.name.clone(), paths: Some(paths.clone()), tailscale: missing_ts, embedded: None };
+    let conn = Connection::open(Endpoint::Tailnet(target), "test-lan-client").unwrap();
+    assert_eq!(conn.protocol_version(), goatty_proto::PROTOCOL_VERSION);
+    let size = WinSize { cols: 60, rows: 12, cell_width: 8, cell_height: 16 };
+    let tsize = TermSize { cols: 60, rows: 12, cell_width: 8, cell_height: 16 };
+    let sink = Arc::new(Sink { term: Mutex::new(Terminal::new(tsize, false, Arc::new(Palette::default())).0), events: Mutex::default() });
+    let id = conn.create(size, None, sink.clone()).unwrap();
+    conn.input(id, b"echo lan-encrypted-$((30+12))-ok\r");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sink.screen().contains("lan-encrypted-42-ok") {
+        assert!(Instant::now() < deadline, "no output over LAN; screen:\n{}", sink.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(conn);
+
+    // Disable LAN cleanly.
+    let s = net(&mut c, &Request::DisableLan).unwrap();
+    assert!(!s.lan_available && !s.lan_listening);
+}

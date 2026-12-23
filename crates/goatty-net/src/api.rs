@@ -19,6 +19,14 @@ pub enum Request {
     },
     /// Remove goatty's Serve route. Paired devices stay paired.
     Disable,
+    /// Make this host discoverable and reachable on the local network (LAN)
+    /// over an encrypted gateway TCP listener + mDNS (`_goatty._tcp.local.`).
+    EnableLan {
+        port: Option<u16>,
+    },
+    /// Stop listening and advertising on the local network (LAN). Paired
+    /// devices stay paired.
+    DisableLan,
     /// Accept pairing requests for `secs` (default 5 minutes).
     OpenPairing {
         secs: Option<u64>,
@@ -60,20 +68,39 @@ impl Reply {
     }
 }
 
-/// This host's availability on the tailnet.
+/// This host's availability on Tailscale and the local network (LAN).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetStatus {
     pub tailscale: State,
-    /// The user wants this host available.
+    /// The user wants this host available over Tailscale Serve.
     pub available: bool,
     pub port: u16,
     pub route: RouteStatus,
-    /// The gateway socket is listening.
+    /// The Tailscale gateway socket is listening.
     pub listening: bool,
     pub pairing: Option<PairingWindow>,
     pub devices: Vec<Device>,
     /// This host's public key (hex), for comparing by eye.
     pub key: String,
+    /// The user wants this host discoverable and reachable on the local network.
+    #[serde(default)]
+    pub lan_available: bool,
+    /// The LAN gateway TCP port.
+    #[serde(default = "default_port")]
+    pub lan_port: u16,
+    /// The encrypted LAN TCP listener is active.
+    #[serde(default)]
+    pub lan_listening: bool,
+    /// Local IPv4 addresses advertised on the LAN.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_addrs: Vec<String>,
+    /// Why the LAN listener isn't running, if `lan_available` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_error: Option<String>,
+}
+
+fn default_port() -> u16 {
+    crate::DEFAULT_PORT
 }
 
 impl NetStatus {
