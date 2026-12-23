@@ -52,10 +52,10 @@ private val FRAME = Regex("^[\\x{2500}-\\x{259F}\\s]+|[\\x{2500}-\\x{259F}\\s]+$
 private val SPACES = Regex("[\\s\\x{A0}]+")
 
 /** Everything up to a sign that nothing but a prompt has. */
-private val COMMAND = Regex("^.*?(?:[❯➜»⟩]|(?<=^|\\s)λ)\\s+(?=\\S)")
+private val COMMAND = Regex("^.*?(?:[❯➜»⟩]|(?<=^|\\s)λ)\\s+(?=\\S)") // ui-text: what prompts look like, never shown
 
 private const val USER = "[\\p{L}_][\\p{L}\\p{N}_.-]*@(?:[\\p{L}_][\\p{L}\\p{N}_.-]*|\\d+\\.\\d+\\.\\d+\\.\\d+)"
-private const val PATH = "(?:~[^\\s/:]*(?:/[^\\s:]*)?|(?:\\.{1,2}|…)?/[^\\s:]*|[A-Za-z]:[\\\\/]\\S*)"
+private const val PATH = "(?:~[^\\s/:]*(?:/[^\\s:]*)?|(?:\\.{1,2}|…)?/[^\\s:]*|[A-Za-z]:[\\\\/]\\S*)" // ui-text: what prompts look like, never shown
 
 /** `user@host:~/folder$ `, with a command after it. */
 private val AT_PLACE = Regex("^\\s*\\[?(?:$USER(?:[: ]\\s*\\S+)?|$PATH)\\]?\\s*[$%#>]\\s+(?=\\S)")
@@ -65,10 +65,10 @@ private val WITH_USER = Regex("^$USER(?::\\s*|\\s+)")
 private val STARTS_AT_PATH = Regex("^$PATH\\s+")
 
 /** Signs a prompt starts or ends with, and those it says how things are with. */
-private const val SIGNS = "❯➜λ»›⟩$%#>"
-private const val STATES = "✗✘✔✓⇡⇣⇕⇅±●○✚✖…"
-private val BEFORE = Regex("^(?:(?:[❯➜»›⟩]\\s*)|(?:[λ$%#>](?:\\s+|$)))+")
-private val AFTER = Regex("(?:\\s+[$SIGNS$STATES]+|[❯➜»⟩])+$")
+private const val SIGNS = "❯➜λ»›⟩$%#>" // ui-text: what prompts look like, never shown
+private const val STATES = "✗✘✔✓⇡⇣⇕⇅±●○✚✖…" // ui-text: what prompts look like, never shown
+private val BEFORE = Regex("^(?:(?:[❯➜»›⟩]\\s*)|(?:[λ$%#>](?:\\s+|$)))+") // ui-text: what prompts look like, never shown
+private val AFTER = Regex("(?:\\s+[$SIGNS$STATES]+|[❯➜»⟩])+$") // ui-text: what prompts look like, never shown
 
 /** What prompts say about a folder: branch, state, tools, time. */
 private val GIT = Regex("^on\\s+\\S+(?:\\s+(?:[\\[(]|via|is|took|at).*)?$|^(?:via|took)\\s.*|^git:\\(.*|^\\(.*\\).*|^\\[.*\\].*|^[$STATES$SIGNS]+$", RegexOption.IGNORE_CASE)

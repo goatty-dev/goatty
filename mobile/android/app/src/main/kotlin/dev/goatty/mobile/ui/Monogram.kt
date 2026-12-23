@@ -37,8 +37,8 @@ private fun firstSign(word: String): String {
     return word.substring(0, signs.next())
 }
 
-/** Of the terminal's colors those that don't look like trouble. */
-private val HUES = listOf(4, 5, 6, 2, 3)
+/** Of the terminal's colors those that don't look like trouble, and three between two of them: with few colors, two workspaces too often get the same. */
+private val HUES = listOf(4 to 4, 5 to 5, 6 to 6, 2 to 2, 3 to 3, 4 to 5, 5 to 3, 2 to 3)
 
 /** Which of [HUES] a workspace has, always the same one. */
 internal fun hueOf(uid: String): Int = Math.floorMod(uid.fold(7) { h, c -> h * 31 + c.code }.let { it xor (it ushr 15) }, HUES.size)
@@ -47,7 +47,8 @@ internal fun hueOf(uid: String): Int = Math.floorMod(uid.fold(7) { h, c -> h * 3
 @Composable
 fun Monogram(uid: String, name: String, size: Dp = 44.dp, shape: Shape = RoundedCornerShape(size * 0.3f)) {
     val colors = goatty
-    val hue = colors.terminal.getOrNull(HUES[hueOf(uid)])?.c ?: colors.accent.c
+    val (one, other) = HUES[hueOf(uid)]
+    val hue = lerp(colors.terminal.getOrNull(one)?.c ?: colors.accent.c, colors.terminal.getOrNull(other)?.c ?: colors.accent.c, 0.5f)
     val back = hue.copy(alpha = if (colors.dark) 0.24f else 0.18f).compositeOver(colors.card.c)
     val front = lerp(hue, if (colors.dark) Color.White else Color.Black, if (colors.dark) 0.35f else 0.45f)
     val text = monogram(name)
