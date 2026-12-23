@@ -233,21 +233,36 @@ fn watching_does_not_resize_the_other_window() {
     here.pane.resize(SIZE);
     p.act(A::NewTab { host: None });
     p.act(A::SelectIndex { index: 1 });
-    // Detaching, coming back and other tabs don't take it either.
-    p.act(A::DetachTab { tab: None });
-    p.act(A::Reattach { tab: None });
+    // Other tabs don't take it either.
     p.act(A::NewTab { host: None });
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!((there.pane.view().cols, there.pane.view().watching), (140, false));
     // Asked to, it does.
     let here = p.screen(session);
-    p.wait("the host told the phone", || here.pane.view().watching.then_some(()));
+    assert!(here.pane.view().watching);
     here.pane.claim_size();
     desktop.wait("the phone has it", || (there.pane.view().cols == SIZE.cols).then_some(()));
+    // A detached tab is gone from both. Whoever has it back first may have the
+    // size, and the other one knows.
+    p.act(A::SelectIndex { index: 1 });
+    assert_eq!(p.front().focused, session);
+    p.act(A::DetachTab { tab: None });
+    desktop.workspace("detached there too", |w| w.detached.len() == 1);
+    p.act(A::Reattach { tab: None });
+    let (there, here) = p.wait("they agree", || {
+        let of = |q: &Phone| q.app.panes().into_iter().find(|p| p.session == session).and_then(|p| q.app.pane(p.id));
+        let (there, here) = (of(&desktop)?, of(&p)?);
+        let (a, b) = (there.view(), here.view());
+        (a.cols == b.cols && a.watching != b.watching).then_some((there, here))
+    });
+    there.resize(wide);
+    here.resize(SIZE);
+    here.claim_size();
+    desktop.wait("the phone has it again", || (there.view().cols == SIZE.cols && there.view().watching).then_some(()));
     // After half a minute in the background, it's the desktop's again.
     p.app.set_foreground(false);
-    let back = desktop.os.wait_for(Duration::from_secs(75), || (there.pane.view().cols == 140).then_some(()));
-    assert!(back.is_some(), "{:?}", there.pane.view());
+    let back = desktop.os.wait_for(Duration::from_secs(75), || (there.view().cols == 140).then_some(()));
+    assert!(back.is_some(), "{:?}", there.view());
     end(&desktop);
 }
 

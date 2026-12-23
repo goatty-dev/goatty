@@ -1369,10 +1369,28 @@ impl Shared {
             time
         };
         if time {
-            let panes = self.panes.lock().clone();
-            for p in panes.iter().filter(|p| p.host.others_watch(p.session())) {
-                p.yield_size();
-            }
+            self.yield_sizes();
+        }
+    }
+
+    /// Nobody looks at this phone: others may have the size of what they show.
+    fn yield_sizes(&self) {
+        let mut on: HashMap<String, Vec<Arc<Pane>>> = HashMap::new();
+        for p in self.panes.lock().iter() {
+            on.entry(p.host.id.clone()).or_default().push(p.clone());
+        }
+        for panes in on.into_values() {
+            let ctx = self.ctx.clone();
+            spawn("goatty-yield", move || {
+                // In the background nobody keeps the list of who watches up to date.
+                panes[0].host.refresh();
+                for p in panes.iter().filter(|p| p.host.others_watch(p.session())) {
+                    if ctx.foreground.load(Ordering::Acquire) {
+                        return;
+                    }
+                    p.yield_size();
+                }
+            });
         }
     }
 }
@@ -1408,7 +1426,12 @@ fn look_after(shared: &Weak<Shared>, events: &flume::Receiver<Event>) {
         match events.recv_timeout(every.saturating_sub(ticked.elapsed())) {
             Ok(event) => {
                 let Some(s) = shared.upgrade() else { return };
+                let left = matches!(event, Event::Foreground(false));
                 s.handle(event);
+                if left {
+                    // The next look is right when sizes are to be let go.
+                    ticked = Instant::now();
+                }
             }
             Err(flume::RecvTimeoutError::Disconnected) => return,
             Err(flume::RecvTimeoutError::Timeout) => {
