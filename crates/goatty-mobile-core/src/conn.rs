@@ -137,6 +137,8 @@ pub struct HostView {
     pub tailscale_off: bool,
     /// goattyd there can be asked about its Tailscale.
     pub has_tailscale: bool,
+    /// The one of its other addresses that answered.
+    pub reached_at: Option<String>,
 }
 
 /// The saved key a login was made with, to tell a refused key from one that
@@ -571,7 +573,9 @@ impl HostConn {
         let Some(shell) = shell.or_else(new) else { return };
         let mut target = if host.way == Way::Shell {
             let shells = Shells { login: shell.login.clone(), forward_agent: host.forward_agent };
-            let plain = PlainHost::new(host.label(), &host.user, host.on_connect.clone(), Box::new(shells));
+            let (ctx, id) = (self.ctx.clone(), self.id.clone());
+            let on_connect = move || ctx.hosts.lock().get(&id).and_then(|h| h.on_connect.clone());
+            let plain = PlainHost::new(host.label(), &host.user, Box::new(on_connect), Box::new(shells));
             SshTarget::with_shell(&host.address, Arc::new(PlainShell { shell: shell.clone(), host: plain }))
         } else {
             SshTarget::with_shell(&host.address, shell.clone())
@@ -793,8 +797,16 @@ impl HostConn {
                 && (matches!(s.phase, Phase::Failed { kind: FailureKind::Tailscale, .. })
                     || s.dialer.as_ref().is_some_and(|d| d.trouble().is_some_and(|t| t.is_tailscale()))),
             has_tailscale: host.way != Way::Shell && s.phase == Phase::Connected,
+            reached_at: s
+                .shell
+                .as_ref()
+                .filter(|_| s.phase == Phase::Connected && host.way != Way::Tailscale && host.jump.is_none())
+                .and_then(|shell| shell.login.route())
+                .filter(|r| (&r.host, r.port) != (&host.address, host.port))
+                .map(|r| if r.port == host.port { r.host } else { format!("{}:{}", r.host, r.port) }),
             login: s.shell.as_ref().and_then(|s| s.way(host.key.as_ref())),
-            rtt_ms: s.conn.as_ref().and_then(|c| c.rtt()).map(|d| d.as_millis() as u32),
+            // Without goattyd it's the app itself that answers.
+            rtt_ms: s.conn.as_ref().filter(|_| host.way != Way::Shell).and_then(|c| c.rtt()).map(|d| d.as_millis() as u32),
             update_available: info.as_ref().is_some_and(|i| remote::is_older_version(&i.daemon_version, install::VERSION))
                 && s.platform.as_deref().is_some_and(|p| install::size_for(p).is_some()),
             hostname: info.as_ref().map(|i| i.hostname.clone()),

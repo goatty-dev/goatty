@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -272,11 +273,11 @@ fun KeyPage(
             PrimaryButton("Copy", R.drawable.ic_copy, Modifier.weight(1f), onClick = onCopy)
             QuietButton("Share", R.drawable.ic_upload, Modifier.weight(1f), onClick = onShare)
         }
-        Certificate(key.certificate, onCertificate)
         SectionTitle("QR code")
         Qr(key.publicKey)
         SectionTitle("Fingerprint")
         Code(key.fingerprint)
+        Certificate(key.certificate, onCertificate)
     }
 }
 
@@ -326,7 +327,7 @@ private fun AddCertificate(state: AppState, key: SshKey, close: () -> Unit) {
     }, close, enabled = text.isNotBlank(), outside = false) {
         Body("The file you got for the public key. Its name often ends in -cert.pub.", goatty.muted.c)
         Field(text, { text = it; error = null }, "Certificate", placeholder = "ssh-ed25519-cert-v01@openssh.com", lines = 4, mono = true, keyboard = PasswordText, error = error)
-        FromComputer(state) {
+        FromComputer(state, narrow = true) {
             text = it.trim()
             error = null
         }
@@ -337,7 +338,7 @@ private fun AddCertificate(state: AppState, key: SshKey, close: () -> Unit) {
 fun Qr(text: String, what: String = "The public key as a QR code") {
     val code: BitMatrix = remember(text) { QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 2)) }
     Box(Modifier.fillMaxWidth(), Alignment.Center) {
-        Canvas(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1f).background(Color.White).padding(4.dp).semantics { contentDescription = what }) {
+        Canvas(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1f).background(Color.White, MaterialTheme.shapes.medium).padding(4.dp).semantics { contentDescription = what }) {
             val cell = size.width / code.width
             for (y in 0 until code.height) for (x in 0 until code.width) {
                 if (code.get(x, y)) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))

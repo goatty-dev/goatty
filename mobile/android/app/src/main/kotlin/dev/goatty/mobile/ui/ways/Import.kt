@@ -73,14 +73,15 @@ fun Context.readText(uri: Uri, most: Int = 1024 * 1024): String = contentResolve
 
 /** Two ways for a file from a computer to get here. */
 @Composable
-fun FromComputer(state: AppState, onText: (String) -> Unit) {
+fun FromComputer(state: AppState, narrow: Boolean = false, onText: (String) -> Unit) {
     val context = LocalContext.current
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) state.run({ context.readText(uri) }, done = onText)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         QuietButton("Paste", R.drawable.ic_clipboard_paste, Modifier.weight(1f)) { onText(context.pasted()) }
-        PrimaryButton("Open file", R.drawable.ic_folder_open, Modifier.weight(1f)) { file.launch(arrayOf("*/*")) }
+        if (narrow) QuietButton("Open", R.drawable.ic_folder_open, Modifier.weight(1f)) { file.launch(arrayOf("*/*")) }
+        else PrimaryButton("Open file", R.drawable.ic_folder_open, Modifier.weight(1f)) { file.launch(arrayOf("*/*")) }
     }
 }
 
@@ -248,10 +249,13 @@ fun ImportedDialog(i: ImportedHostKeys, onDismiss: () -> Unit = {}) = Ask(
     if (i.skipped > 0u) Body(if (i.skipped == 1u) "1 line couldn't be read." else "${i.skipped} lines couldn't be read.")
     if (i.conflicts.isNotEmpty()) {
         Body("These have another key on this phone, which stays:", goatty.warningTone.text.c)
-        for (c in i.conflicts) Code("${c.host}\n${c.fingerprint}")
+        for (c in i.conflicts) Code("${knownName(c.host)}\n${c.fingerprint}")
     }
     if (i.added == 0u && i.known == 0u && i.skipped == 0u) Body("There are no host keys in this text.")
 }
+
+/** A host's name in a `known_hosts` file: "[box]:2222" with a port, and hashed so that nobody reads from it where one connects to. */
+fun knownName(host: String) = if (host.startsWith("|1|")) "Hidden name" else host.replace(Regex("""^\[(.*)]:(\d+)$"""), "$1, port $2")
 
 @Composable
 fun KnownHostsPage(known: List<KnownHostKey>?, onBack: () -> Unit = {}, onImport: () -> Unit = {}, onExport: () -> Unit = {}) {
@@ -269,8 +273,7 @@ fun KnownHostsPage(known: List<KnownHostKey>?, onBack: () -> Unit = {}, onImport
         Body("By these the app knows that a host is still the same one.", goatty.muted.c)
         Group {
             for (k in known) {
-                // Hashed in the file, so that nobody reads from it where one connects to.
-                Item(if (k.host.startsWith("|1|")) "Hidden name" else k.host, "${k.algorithm.removePrefix("ssh-")}\n${k.fingerprint}", detailLines = 3)
+                Item(knownName(k.host), "${k.algorithm.removePrefix("ssh-")}\n${k.fingerprint}", detailLines = 3)
             }
         }
     }

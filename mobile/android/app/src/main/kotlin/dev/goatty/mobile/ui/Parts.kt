@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -437,6 +439,8 @@ fun Field(
     keyboard: KeyboardOptions = KeyboardOptions.Default,
     lines: Int = 1,
     mono: Boolean = false,
+    /** What the keyboard's own button does, instead of moving on to the next field. */
+    onGo: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val below = error ?: hint
@@ -447,7 +451,8 @@ fun Field(
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,
-        keyboardOptions = keyboard,
+        keyboardOptions = if (onGo != null) keyboard.copy(imeAction = ImeAction.Go) else keyboard,
+        keyboardActions = if (onGo != null) KeyboardActions { onGo() } else KeyboardActions.Default,
         singleLine = lines == 1,
         minLines = lines,
         maxLines = if (lines == 1) 1 else lines + 6,
@@ -458,7 +463,7 @@ fun Field(
 
 /** For passwords: shows only the last character typed, or all of it on request. */
 @Composable
-fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, hint: String? = null, error: String? = null) {
+fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, hint: String? = null, error: String? = null, onGo: (() -> Unit)? = null) {
     var show by remember { mutableStateOf(false) }
     val below = error ?: hint
     // A password manager may fill it in, but not ask to keep it on top of our own question.
@@ -473,6 +478,8 @@ fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, 
         supportingText = below?.let { { Text(it) } },
         isError = error != null,
         textObfuscationMode = if (show) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Done),
+        onKeyboardAction = onGo?.let { go -> KeyboardActionHandler { go() } },
         trailingIcon = {
             IconAction(if (show) R.drawable.ic_eye_off else R.drawable.ic_eye, if (show) "Hide it" else "Show it") { show = !show }
         },
@@ -529,7 +536,7 @@ fun NameDialog(title: String, start: String, placeholder: String, hint: String? 
 }
 
 @Composable
-fun Body(text: String, color: Color = goatty.text.c) = Text(text, color = color, style = MaterialTheme.typography.bodyMedium)
+fun Body(text: String, color: Color = goatty.text.c, align: TextAlign? = null) = Text(text, color = color, modifier = if (align == null) Modifier else Modifier.fillMaxWidth(), textAlign = align, style = MaterialTheme.typography.bodyMedium)
 
 @Composable
 fun Code(text: String, modifier: Modifier = Modifier) {

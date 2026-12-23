@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -22,8 +24,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +80,7 @@ import dev.goatty.mobile.ui.ways.TailscaleOff
 import dev.goatty.mobile.ui.words
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** What the page can do; empty in previews and screenshots. */
@@ -195,17 +200,17 @@ fun HostScreen(state: AppState, id: String) {
                 state.run({
                     app.saveHost(view.host.copy(onConnect = TMUX), null)
                     state.core.reread(Topic.HOSTS)
-                }, { app.connect(id) })
+                })
             },
         ),
-        opening = opening != null, title = hosts.nameOf(view.host), data = data, at = hosts.indexOf(view), count = hosts.size,
+        opening = opening != null, title = hosts.nameOf(view.host), data = data, at = hosts.indexOf(view), count = hosts.size, through = hosts.through(view.host),
     )
 }
 
 @Composable
 fun HostPage(
     view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolean = false, title: String = view.host.label, startWithDetails: Boolean = false,
-    data: DataUse? = null, at: Int = 0, count: Int = 1,
+    data: DataUse? = null, at: Int = 0, count: Int = 1, through: String? = null,
 ) {
     var ask by remember { mutableStateOf<Any?>(null) }
     val phase = view.phase
@@ -277,7 +282,7 @@ fun HostPage(
         } else if (phase == Phase.Connected && view.sessionsAt != null) {
             Empty(R.drawable.ic_square_terminal, "No sessions", if (view.host.way == Way.SHELL) "A shell you start ends with the connection." else "A shell you start keeps running when you leave.")
         }
-        Details(view, startWithDetails, data, at, count, act) { ask = "color" }
+        Details(view, startWithDetails, data, at, count, through, act) { ask = "color" }
     }
     when (val a = ask) {
         is SessionView -> Ask("End ${a.name()}?", "End", { ask = null; act.end(a) }, { ask = null }, danger = true) {
@@ -352,10 +357,19 @@ private fun Head(view: HostView) {
 
 /** What's good to know once in a while. */
 @Composable
-private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int, count: Int, act: HostActions, onColor: () -> Unit) {
+private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int, count: Int, through: String?, act: HostActions, onColor: () -> Unit) {
     var open by rememberSaveable { mutableStateOf(startOpen) }
-    Group(Modifier.padding(top = 8.dp)) {
-        Item("Details", icon = R.drawable.ic_info, onClick = { open = !open }, trailing = {
+    // It opens downwards, where there may be no room for it.
+    val room = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    Group(Modifier.padding(top = 8.dp).bringIntoViewRequester(room)) {
+        Item("Details", icon = R.drawable.ic_info, onClick = {
+            open = !open
+            if (open) scope.launch {
+                withFrameNanos {}
+                room.bringIntoView()
+            }
+        }, trailing = {
             Glyph(if (open) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, if (open) "Hide" else "Show", 18.dp, goatty.faint.c, Modifier.padding(end = 6.dp))
         })
         if (open) {
@@ -365,6 +379,8 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
                     Way.SHELL -> "Over SSH, without goattyd"
                     Way.GOATTYD -> null
                 },
+                "Through" to through,
+                "Reached at" to view.reachedAt,
                 "Signed in with" to when (view.login) {
                     LoginWay.KEY -> "SSH key"
                     LoginWay.KEY_AND_MORE -> "SSH key and code"
@@ -372,7 +388,7 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
                     LoginWay.NOTHING -> "Nothing, none was asked for"
                     null -> null
                 },
-                "Hostname" to view.hostname,
+                "Hostname" to view.hostname.takeIf { view.host.way != Way.SHELL },
                 "System" to view.os?.replaceFirstChar(Char::uppercase),
                 "goattyd" to view.daemonVersion?.ifEmpty { null },
             )
@@ -435,7 +451,7 @@ const val TMUX = "tmux new -A -s goatty"
 private fun Plain(view: HostView, act: HostActions) {
     val command = view.host.onConnect
     if (command == null) {
-        Notice(goatty.accentTone, "Ends if the connection drops", "Shells here live only as long as the connection. goattyd keeps them, and so does tmux if the host has it.", R.drawable.ic_unlink) {
+        Notice(goatty.accentTone, "Shells end with the connection", "Shells here live only as long as the connection. goattyd keeps them, and so does tmux if the host has it.", R.drawable.ic_unlink) {
             QuietButton("Use goattyd", R.drawable.ic_package) { act.way(Way.GOATTYD) }
             QuietButton("Use tmux", R.drawable.ic_terminal, onClick = act.useTmux)
         }

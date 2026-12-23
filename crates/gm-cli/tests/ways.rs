@@ -3,7 +3,7 @@
 //!
 //!     cargo test -p gm-cli --test ways -- --include-ignored
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gm_cli::{Desktop, answer_all};
@@ -133,6 +133,7 @@ fn another_address_is_tried() {
         h.routes = vec![Address { address: "nowhere.invalid".into(), port: 22 }, Address { address: "127.0.0.1".into(), port: port() }];
     });
     p.connected();
+    assert_eq!(p.view().reached_at, Some(format!("127.0.0.1:{}", port())));
     // The one that worked is first from now on.
     let saved = p.os.wait_for(Duration::from_secs(5), || std::fs::read_to_string(p._dir.path().join("app/routes.json")).ok()).unwrap();
     assert!(saved.contains(&port().to_string()), "{saved}");
@@ -181,6 +182,9 @@ fn hosts_from_a_computer() {
     assert_eq!(p.app.known_hosts().len(), 2);
 }
 
+/// Updating restarts goattyd, which the others wouldn't survive.
+static RESTARTS: Mutex<()> = Mutex::new(());
+
 /// The test host's address in the tailnet (`TESTHOST_TAILNET` for run.sh),
 /// with goattyd's port there. This computer has to be in a tailnet.
 fn tailnet() -> Option<String> {
@@ -202,6 +206,7 @@ fn pairing_code(p: &Phone) -> String {
 #[test]
 #[ignore = "needs testhost/run.sh up, in a tailnet"]
 fn over_tailscale_with_a_code() {
+    let _alone = RESTARTS.lock();
     if tailnet().is_none() {
         return;
     }
@@ -256,6 +261,7 @@ fn over_tailscale_with_a_code() {
 #[test]
 #[ignore = "needs testhost/run.sh up, in a tailnet"]
 fn over_tailscale_with_six_digits() {
+    let _alone = RESTARTS.lock();
     let Some(address) = tailnet() else { return };
     let ssh = phone(|_| {});
     ssh.connected();
@@ -286,6 +292,7 @@ fn over_tailscale_with_six_digits() {
 #[test]
 #[ignore = "needs testhost/run.sh up, in a tailnet"]
 fn paired_over_ssh_and_updated_over_tailscale() {
+    let _alone = RESTARTS.lock();
     if tailnet().is_none() {
         return;
     }

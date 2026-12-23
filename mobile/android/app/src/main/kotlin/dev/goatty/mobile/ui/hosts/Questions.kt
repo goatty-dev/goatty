@@ -6,11 +6,17 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.core.Core
 import dev.goatty.mobile.core.KeyUse
@@ -69,19 +75,28 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
         is QuestionKind.Login -> {
             val fields = remember(q.id) { List(kind.fields.size) { TextFieldState() } }
             var keep by remember(q.id) { mutableStateOf(false) }
+            val first = remember(q.id) { FocusRequester() }
+            val focus = LocalFocusManager.current
+            val signIn = { answer(true, fields.map { it.text.toString() }, keep) }
+            LaunchedEffect(q.id) { if (fields.isNotEmpty()) first.requestFocus() }
             Ask(
-                kind.title.ifBlank { "Sign in to $host" }, "Sign in",
-                { answer(true, fields.map { it.text.toString() }, keep) }, { answer(false, emptyList(), false) }, outside = false,
+                kind.title.ifBlank { "Sign in to $host" }, "Sign in", signIn, { answer(false, emptyList(), false) }, outside = false,
             ) {
                 Body(q.asker, goatty.muted.c)
                 if (kind.retry) Body("That wasn't right. Try again.", goatty.dangerTone.text.c)
                 if (kind.instructions.isNotBlank()) Body(kind.instructions)
                 kind.fields.forEachIndexed { i, f ->
                     val label = f.text.trim().trimEnd(':').ifEmpty { "Answer" }
+                    val last = i == fields.lastIndex
+                    val go = { if (last) signIn() else focus.moveFocus(FocusDirection.Next) }
+                    val at = if (i == 0) Modifier.focusRequester(first) else Modifier
                     if (f.visible) {
-                        OutlinedTextField(fields[i], Modifier.fillMaxWidth(), label = { Text(label) }, keyboardOptions = PlainText, lineLimits = TextFieldLineLimits.SingleLine)
+                        OutlinedTextField(
+                            fields[i], at.fillMaxWidth(), label = { Text(label) }, keyboardOptions = if (last) PlainText.copy(imeAction = ImeAction.Go) else PlainText,
+                            onKeyboardAction = { go() }, lineLimits = TextFieldLineLimits.SingleLine,
+                        )
                     } else {
-                        Secret(fields[i], label)
+                        Secret(fields[i], label, at, onGo = { go() })
                     }
                 }
                 if (kind.canRemember) Check("Save it, encrypted on this phone", keep) { keep = it }

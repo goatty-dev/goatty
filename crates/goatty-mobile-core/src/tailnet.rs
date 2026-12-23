@@ -392,7 +392,10 @@ impl Pairing {
     /// host's id. Blocks.
     pub fn wait(&self) -> Result<String, CoreError> {
         let Some(mut p) = self.inner.lock().take() else { return Err(CoreError::Cancelled) };
-        let peer = p.wait().map_err(core_error)?;
+        let peer = p.wait().map_err(|e| {
+            let why = explain(&e).map_or_else(|| "The connection ended before the host confirmed. Try again.".into(), |(why, _)| why);
+            CoreError::Failed { why }
+        })?;
         self.app.paired(peer.into())
     }
 
@@ -402,12 +405,20 @@ impl Pairing {
 }
 
 /// Save a paired host, or its new key if it was saved before.
-pub(crate) fn save(ctx: &Ctx, peer: TailnetPeer) -> Result<String, CoreError> {
+pub(crate) fn save(ctx: &Ctx, mut peer: TailnetPeer) -> Result<String, CoreError> {
     let mut hosts = ctx.hosts.lock();
 
     let same = |h: &&Host| h.tailnet.as_ref().is_some_and(|p| p.key == peer.key || (!p.dns.is_empty() && p.dns == peer.dns));
     let mut host = hosts.all().iter().find(same).cloned().unwrap_or_else(|| Host::new("", crate::hosts::SSH_PORT, ""));
     host.way = Way::Tailscale;
+    // Found by its address this time: its name is worth more, that stays.
+    if let Some(old) = host.tailnet.take()
+        && old.key == peer.key
+        && peer.dns.parse::<IpAddr>().is_ok()
+        && old.dns.parse::<IpAddr>().is_err()
+    {
+        peer.dns = old.dns;
+    }
     if host.name.is_empty() {
         host.name = peer.name.clone();
     }

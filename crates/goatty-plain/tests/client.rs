@@ -128,7 +128,15 @@ struct Setup {
 
 fn local(on_connect: Option<&str>) -> Setup {
     let started = Arc::<Mutex<Vec<Start>>>::default();
-    let host = PlainHost::new("box", "me", on_connect.map(Into::into), Box::new(Local(started.clone())));
+    let host = PlainHost::new(
+        "box",
+        "me",
+        Box::new({
+            let c = on_connect.map(String::from);
+            move || c.clone()
+        }),
+        Box::new(Local(started.clone())),
+    );
     let connects = Arc::<AtomicUsize>::default();
     let phone = Phone { host: host.clone(), before: Box::new(|_| Ok(())), connects: connects.clone() };
     let conn = Connection::open(Endpoint::Ssh(SshTarget::with_shell("box", Arc::new(phone))), "test").unwrap();
@@ -253,7 +261,15 @@ fn testhost(user: &str, on_connect: Option<&str>) -> (Arc<Connection>, Login, te
     let port = std::env::var("TESTHOST_PORT").map_or(2200, |p| p.parse().unwrap());
     let ask = Trusting(Credential::Password(Zeroizing::new("goatty-test".into())));
     let login = Login::new(vec![Hop::new("t", "127.0.0.1", port, user)], Arc::new(ask), HostKeys::new(dir.path().join("known_hosts")));
-    let host = PlainHost::new("testhost", user, on_connect.map(Into::into), Box::new(OverSsh(login.clone())));
+    let host = PlainHost::new(
+        "testhost",
+        user,
+        Box::new({
+            let c = on_connect.map(String::from);
+            move || c.clone()
+        }),
+        Box::new(OverSsh(login.clone())),
+    );
     let l = login.clone();
     let phone = Phone { host, before: Box::new(move |i| Ok(l.connect(i)?)), connects: Arc::default() };
     let conn = Connection::open(Endpoint::Ssh(SshTarget::with_shell("testhost", Arc::new(phone))), "test").unwrap();

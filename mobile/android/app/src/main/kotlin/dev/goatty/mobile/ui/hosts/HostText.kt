@@ -30,11 +30,14 @@ fun List<HostView>.nameOf(host: Host): String = when {
 
 val Host.route get() = if (way == Way.TAILSCALE) address else "$user@$address" + if (port.toInt() == 22) "" else ":$port"
 
-/** How it's reached, if that isn't goattyd over SSH. */
-val Host.over get() = when (way) {
-    Way.GOATTYD -> null
-    Way.SHELL -> "Without goattyd"
-    Way.TAILSCALE -> "Over Tailscale"
+/** The host that [host] is reached through. */
+fun List<HostView>.through(host: Host): String? = host.jump?.let { id -> find { it.host.id == id } }?.let { nameOf(it.host) }
+
+/** For a line in a list, where a long name in Tailscale has no room. */
+fun List<HostView>.wayTo(host: Host): String = when {
+    host.way != Way.TAILSCALE -> host.route + through(host)?.let { " through $it" }.orEmpty()
+    host.name.isBlank() -> host.route
+    else -> "Over Tailscale"
 }
 
 /** A connection's state in a few words. */

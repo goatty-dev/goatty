@@ -157,7 +157,10 @@ fun PairScreen(state: AppState) {
     var failed by remember { mutableStateOf<Throwable?>(null) }
     val context = LocalContext.current
     // The host's page would show its question for nothing.
-    DisposableEffect(pairing) { onDispose { pairing?.cancel() } }
+    DisposableEffect(pairing) {
+        val shown = pairing
+        onDispose { shown?.cancel() }
+    }
     fun fail(why: Throwable) {
         busy = false
         pairing = null
@@ -228,20 +231,24 @@ fun PairPage(
             Body("On the computer, open goatty's settings, go to Network and choose Show pairing code. Or run this there:", goatty.muted.c)
             Code("goattyd net pair")
             Field(
-                address, onAddress, "Name or address in Tailscale", placeholder = "box.tail1234.ts.net", keyboard = PlainText,
+                address, onAddress, "Name or address in Tailscale", placeholder = "box.tail1234.ts.net", keyboard = PlainText, onGo = onStart.takeIf { address.isNotBlank() && !busy },
                 error = failed?.takeIf { it !is CoreException.TailscaleOff }?.words(),
             )
         } else {
             val (name, code) = shown
-            Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
-                IconTile(R.drawable.ic_smartphone, goatty.accentText.c, 60.dp, goatty.accentSoft.c)
-                Text("Does $name show the same digits?", color = goatty.text.c, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                Text(
-                    code, Modifier.semantics { contentDescription = code.toList().joinToString(" ") }, goatty.text.c, fontFamily = Mono, fontSize = 44.sp, letterSpacing = 2.sp,
-                )
-                Body(if (busy) "Now confirm on the computer too." else "If they differ, someone is in between. Then don't pair.", goatty.muted.c)
-            }
+            Digits("Does $name show the same digits?", code, if (busy) "Now confirm on the computer too." else "If they differ, someone is in between. Then don't pair.")
         }
+    }
+}
+
+/** Six digits to compare with those on another screen. */
+@Composable
+fun Digits(question: String, code: String, below: String, icon: Int = R.drawable.ic_monitor) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+        IconTile(icon, goatty.accentText.c, 60.dp, goatty.accentSoft.c)
+        Text(question, color = goatty.text.c, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        Text(code, Modifier.semantics { contentDescription = code.toList().joinToString(" ") }, goatty.text.c, fontFamily = Mono, fontSize = 44.sp, letterSpacing = 2.sp)
+        Body(below, goatty.muted.c, TextAlign.Center)
     }
 }
 

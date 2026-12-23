@@ -2,8 +2,10 @@
 //!
 //! ```text
 //! gm-cli [-J user@jump] user@host[:port] [ls | new | attach ID | install | set-up-key]
+//! gm-cli pair host[:port]
 //! ```
 //!
+//! `pair` asks a host over Tailscale and shows the six digits to compare there.
 //! `new` is the default. Leave with Ctrl+] (the session keeps running).
 //! State is kept in `$GM_CLI_DIR` (default `~/.cache/gm-cli`), not safely:
 //! it's for tests. `GM_CLI_PASSWORD` answers password questions.
@@ -44,6 +46,12 @@ fn run() -> Result<()> {
         None => PathBuf::from(std::env::var_os("HOME").context("HOME isn't set")?).join(".cache/gm-cli"),
     };
     let (app, desktop) = Desktop::app(dir)?;
+    if address == "pair" {
+        let pairing = app.start_pairing(command)?;
+        println!("{} asks for {}", pairing.name(), pairing.code());
+        println!("paired: {}", pairing.wait()?);
+        return Ok(());
+    }
     let jump = jump.map(|j| save(&app, &j, None)).transpose()?;
     let id = save(&app, &address, jump)?;
     app.connect(id.clone());

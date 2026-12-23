@@ -123,12 +123,15 @@ struct Client {
     watching: AtomicBool,
 }
 
+/// What to run on connect. It's asked each time, so it can change.
+pub type OnConnect = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// See the crate's documentation.
 pub struct PlainHost {
     me: Weak<Self>,
     info: HostInfo,
     starter: Box<dyn Starter>,
-    on_connect: Option<String>,
+    on_connect: OnConnect,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     workspaces: Mutex<Workspaces>,
     next: AtomicU64,
@@ -138,12 +141,12 @@ pub struct PlainHost {
 impl PlainHost {
     /// `on_connect`: run this in a terminal that is opened while there's no
     /// other one, `tmux new -A` for example.
-    pub fn new(hostname: &str, user: &str, on_connect: Option<String>, starter: Box<dyn Starter>) -> Arc<Self> {
+    pub fn new(hostname: &str, user: &str, on_connect: OnConnect, starter: Box<dyn Starter>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             info: HostInfo { hostname: hostname.into(), user: user.into(), ..HostInfo::default() },
             starter,
-            on_connect: on_connect.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+            on_connect,
             sessions: Mutex::default(),
             workspaces: Mutex::default(),
             next: AtomicU64::new(1),
@@ -226,7 +229,10 @@ impl PlainHost {
 
     /// Start a terminal and show it to `client`.
     fn create(&self, client: &Client, req: ReqId, size: WinSize, cwd: Option<String>, command: Option<String>) -> Result<()> {
-        let command = command.or_else(|| self.on_connect.clone().filter(|_| self.sessions.lock().is_empty()));
+        let command = command.or_else(|| {
+            let first = self.sessions.lock().is_empty();
+            first.then(|| (self.on_connect)()).flatten().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
+        });
         let shell = self.starter.start(&Start { size: session::ssh_size(size), cwd, command })?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let me = self.me.clone();

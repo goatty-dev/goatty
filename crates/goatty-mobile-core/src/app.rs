@@ -153,7 +153,7 @@ impl App {
         // What an open connection is made from.
         let made_from = |h: &Host| {
             let h = h.clone();
-            (h.address, h.port, h.user, h.jump, h.routes, h.way, h.on_connect, h.forward_agent)
+            (h.address, h.port, h.user, h.jump, h.routes, h.way, h.forward_agent)
         };
         let moved = old.is_some_and(|o| made_from(&o) != made_from(&host));
         let id = self.ctx.hosts.lock().put(host)?;

@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,7 +36,6 @@ import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
-import dev.goatty.mobile.ui.Mono
 import dev.goatty.mobile.ui.Notice
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Pill
@@ -210,20 +210,20 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
 @Composable
 private fun Pairing(p: PairingWindow, busy: Boolean, act: TailscaleActions) {
     for (r in p.requests) {
-        Notice(goatty.accentTone, "${r.name} wants to pair", "Only if it shows the same digits.", R.drawable.ic_smartphone) {
-            QuietButton("Refuse", R.drawable.ic_x, danger = true, enabled = !busy) { act.decide(r, false) }
-            PrimaryButton("The same", R.drawable.ic_check, enabled = !busy) { act.decide(r, true) }
+        Digits("Does ${r.name} show the same digits?", r.code, "It wants to pair with this host. If they differ, refuse.", R.drawable.ic_smartphone)
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+            QuietButton("Refuse", R.drawable.ic_x, Modifier.weight(1f), danger = true, enabled = !busy) { act.decide(r, false) }
+            PrimaryButton("The same", R.drawable.ic_check, Modifier.weight(1f), enabled = !busy) { act.decide(r, true) }
         }
-        Text(r.code, Modifier.fillMaxWidth(), goatty.text.c, fontFamily = Mono, style = MaterialTheme.typography.headlineLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
     val code = p.code
     if (code != null && p.requests.isEmpty()) {
         SectionTitle("Scan this with the other device")
         Qr(code, "The pairing code as a QR code")
         val left = p.secondsLeft.toInt()
-        Body("It works once, " + if (left > 60) "for ${(left + 59) / 60} more minutes." else "for less than a minute now.", goatty.muted.c)
+        Body("It works once, " + if (left > 60) "for ${(left + 59) / 60} more minutes." else "for less than a minute now.", goatty.muted.c, TextAlign.Center)
     }
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+    if (p.requests.isEmpty()) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
         QuietButton("Stop", R.drawable.ic_x, Modifier.weight(1f)) { act.pairing(false) }
         if (code != null) QuietButton("Copy the code", R.drawable.ic_copy, Modifier.weight(1.4f)) { act.copy(code) }
     }

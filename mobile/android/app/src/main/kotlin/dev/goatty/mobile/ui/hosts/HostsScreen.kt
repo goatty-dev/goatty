@@ -60,7 +60,7 @@ fun HostsPage(
         Group {
             for (h in hosts) {
                 Item(
-                    hosts.nameOf(h.host), listOfNotNull(h.host.route, h.host.over?.replaceFirstChar(Char::lowercase)).joinToString(", "), detailLines = 1, leading = { IconTile(h.icon(), badge = h.color()) },
+                    hosts.nameOf(h.host), hosts.wayTo(h.host), detailLines = 1, leading = { IconTile(h.icon(), badge = h.color()) },
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },
                     trailing = {
                         when (h.phase) {
