@@ -118,8 +118,8 @@ fun Stage(state: AppState, term: TerminalState, tab: TabView, tabs: List<TabView
         }
         val size = IntSize(constraints.maxWidth, constraints.maxHeight)
         val page = term.page(tab)
-        // Before anything is drawn, or the new tab is there for a moment and then comes in.
-        remember(page) { Snapshot.withoutReadObservation { pager.show(page, term::order) } }
+        // Before anything is drawn, or the new tab is there for a moment and then comes in. Does nothing for the page it knows.
+        Snapshot.withoutReadObservation { pager.show(page, term::order) }
         for (other in pager.still) key(other) {
             val its = tabs.find { it.id == other.tab }
             if (its != null) {

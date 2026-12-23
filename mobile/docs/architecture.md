@@ -327,13 +327,13 @@ Every gesture has a visible alternative.
 |---|---|
 | Tap | Focus, show the keyboard. A click if the program uses the mouse |
 | Tap on a link | Small sheet with the target: Open, Copy. Never opens at once |
-| Drag up or down | Scroll with inertia. In a full-screen program: wheel events or arrow keys, as on the desktop |
+| Drag up or down | Scroll with inertia. In a full-screen program: wheel events or arrow keys, as on the desktop. At the ends of the history the text gives way softly and springs back |
 | Long press | Select a word, with magnifier, handles and Copy / Paste / Search / Share |
 | Double tap, triple tap | Select word, select line |
 | Drag past the edge while selecting | Scrolls and keeps selecting |
 | Pinch | Text size, with the new column count shown |
 | Swipe left or right on the tab bar | Previous or next tab |
-| Swipe left or right in the terminal | Next pane, off for programs that use the mouse, can be turned off |
+| Swipe left or right in the terminal | Next pane of a split, else next tab, sticking to the finger like a page. Off for programs that use the mouse, can be turned off |
 | Two-finger tap | Terminal menu (the desktop's right click) |
 | Two-finger drag | Always scrolls goatty's history, even inside a mouse program |
 
@@ -441,11 +441,12 @@ If the user touches anything while connecting, the app stops changing the screen
 │   api · devbox · 2 min    [Go] │
 │                                │
 │ WORKSPACES                     │
-│ ┌──────────┐ ┌──────────┐      │
-│ │ ▤▥ goatty│ │ ▤ homelab│      │
-│ │ 4 tabs   │ │ 2 tabs   │      │
-│ │ ● devbox │ │ ○ nas    │      │
-│ └──────────┘ └──────────┘      │
+│ ┌──┐ goatty                    │
+│ │G │ 4 tabs  ● devbox  ⚑     … │
+│ └──┘ 5 min ago                 │
+│ ┌──┐ home lab                  │
+│ │HL│ 2 tabs  ○ nas           … │
+│ └──┘ Yesterday                 │
 │                                │
 │ STILL RUNNING                  │
 │ nvim · ~/api · devbox          │
@@ -458,7 +459,7 @@ If the user touches anything while connecting, the app stops changing the screen
 ```
 
 1. **Needs you:** agents that are blocked. Hidden when empty.
-2. **Workspaces:** card with layout miniature, name, hosts, tab count, last used.
+2. **Workspaces:** a row each, like everything else here, but larger and with a mark of its own: one or two letters of the name on a color that comes from the workspace and never changes (`ui/Monogram.kt`). Next to it the name, tabs, hosts with their state, last used, and a bookmark on the one that opens at the start. A button in the row has open at the start, rename and close.
 3. **Still running:** detached tabs and sessions that no workspace shows, so nothing is lost.
 4. **New shell:** every host with its connection state, one tap away. Adding and editing hosts is in Hosts.
 
@@ -470,7 +471,7 @@ Behaviour:
 - [ ] On Wi-Fi it contacts hosts used in the last 7 days, at most 4 at once. On cellular it contacts only the last-used host, and others on tap.
 - [ ] Slow or offline hosts show their state in their own row and never block the screen.
 - [ ] Search across hosts, workspaces, tabs and directories.
-- [ ] Reachable at any time from the workspace name in the tab bar.
+- [x] Reachable at any time from the workspace's mark in the tab bar. Holding it switches workspaces.
 - [ ] A small "Open here next time" option on long press pins a place as the start.
 
 ### First run
@@ -483,7 +484,8 @@ Three ways in, best first:
 
 ### Phone layout: one pane at a time
 
-- The tab bar scrolls sideways and shows program icons, agent state and activity marks as on the desktop.
+- The tab bar scrolls sideways and shows program icons, agent state and activity marks as on the desktop. It starts with the workspace's mark, without its name: there is no room for one. The name stands in the side tabs of wide windows and in the switcher.
+- **Tabs are pages** (`ui/terminal/Pager.kt`). The neighbor comes in beside the current one, sticks to the finger, and the background of the active tab glides along in the bar. A tap on a tab makes the same move. Only the page in front is a live terminal: the one beside it is drawn from its pane's last frame, and takes no touch, focus or size, so no shell is resized by a swipe. A tab that has no frame yet shows its icon and name.
 - A tab with splits shows **one pane**, plus a small map of the split. Tap the map to pick a pane.
 - Floating panes appear in the map as an overlay and open as a sheet.
 
@@ -678,6 +680,7 @@ goatty already knows when an agent waits, finishes, or a program sends a notific
 
 **Stage 1, connected (M5).** Local notifications while the app has a connection. Covers Android with its service.
 
+- [x] The app asks for the phone's permission when it makes sense: once, when a real host's terminal is on screen for the first time, with a word on what for (`ui/Allowed.kt`). Turning on one of its switches asks as well, and leads to the phone's settings if the phone doesn't ask anymore.
 - [ ] Same switches as the desktop: agent waits, agent done, programs.
 - [ ] Tap opens the exact tab. No notification for the pane on screen.
 - [ ] Android channels per kind. Grouped by host.
@@ -729,6 +732,8 @@ Rules for every screen. The parts are in `ui/Parts.kt`.
 - **Names say what happens.** "Copy output", not "Last command's output". An icon must fit the verb, not the thing.
 - **An icon stands alone only if everyone knows it**: back, close, add, edit, search. Ending a session is a word in a menu.
 - **It's called a host**, everywhere.
+- **Choosing one of several looks the same everywhere** (`ui/Choice.kt`): a sheet with a title on phones, a menu at its row on wide windows, the current one with a check. It closes on choosing. No list inside a dialog.
+- **A name is never a prompt.** Titles from programs, sessions and commands go through `ui/Names.kt`, which takes out prompt signs, symbols of special fonts and line breaks. If only a prompt or path is left, the program's name stands in, then the folder's, then "Shell".
 - **Sheets take part of the screen.** At most 72 % of its height. If a sheet scrolls, its rows scroll and only the handle moves the sheet.
 
 ### Sync
