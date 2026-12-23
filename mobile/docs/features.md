@@ -91,7 +91,8 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **New · M3** Tap, long press, double and triple tap, drag selection with handles and magnifier
 - [x] **New · M3** Pinch for text size
 - [x] **New · M3** Two-finger tap for the menu, two-finger drag for goatty's history
-- [ ] **New · M4** Swipe between tabs and panes
+- [x] **New · M4** Swipe between tabs, which follow the finger like pages
+- [ ] **New · M4** Swipe between the panes of a split
 - [x] **New · M3** Choose between touching the program and touching the text
 - [x] **New · M2** Direct typing: no autocorrect, no learning
 - [ ] **New · M3** Composing input for CJK, dead keys and glide typing. Built, and passes with simulated keyboards. Still to be tried with real Japanese, Chinese and Samsung keyboards
@@ -118,7 +119,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [ ] **New · M4** Continue the recent session directly
 - [ ] **New · M4** "Where do you want to jump in?" when there is none
 - [ ] **New · M4** Section: agents that need you
-- [ ] **New · M4** Section: workspaces with layout miniatures
+- [x] **New · M4** Section: workspaces, each with a mark of its own
 - [ ] **New · M4** Section: still running, not in any workspace
 - [ ] **New · M4** Section: hosts, with new shell in one tap. Built
 - [ ] **New · M4** Search everything
@@ -129,7 +130,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 ### Tabs
 
 - [ ] **Adapted · M4** Tab bar that scrolls, with long-press menu
-- [ ] **Same · M4** Program icons and automatic titles
+- [x] **Same · M4** Program icons and automatic titles, never a prompt
 - [ ] **Same · M4** Rename, move, duplicate, close, detach
 - [ ] **Same · M4** Groups per host with host colors
 - [ ] **Same · M4** Marks for activity, bell, finished commands
@@ -221,6 +222,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [ ] **Same · M4** Toasts in the app, with buttons
 - [ ] **Same · M4** Recent notifications
 - [ ] **Same · M5** System notifications for agents and programs
+- [x] **New · M5** Ask for the phone's permission when the first host's terminal is open, or when a switch is turned on
 - [ ] **New · M5** Tap opens the exact tab
 - [ ] **New · M5** Private text on the lock screen
 - [ ] **Later · M9** Push while not connected
