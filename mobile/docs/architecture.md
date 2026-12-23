@@ -1,6 +1,6 @@
 # goatty mobile: architecture and plan
 
-Status: **architecture settled and approved, M0 to M3 built and tried on a phone; M3b, the rework that followed from that, is built and waits for its try on a phone** (2026-12-22). Checked against goatty `4413cec` (0.4.6-rc.2, protocol v20).
+Status: **architecture settled and approved, M0 to M3 built and tried on a phone. M6 is built, and most of it was tried on a phone; what is open stands at the milestones in section 17** (2026-12-23). Uses goatty `9878eff` (pull request 673 on top of 0.4.6-rc.2, protocol v20).
 
 This file holds the architecture, the reasons for it, and the implementation plan. [`features.md`](features.md) tracks every goatty feature and setting and what happens to it on a phone.
 
@@ -199,6 +199,7 @@ goatty-mobile/
   core/                       Rust workspace
     crates/goatty-mobile-core/   hosts, connections, panes, key bar, settings, render lists
     crates/goatty-ssh/           russh: connect, auth, host keys, jump hosts, channels
+    crates/goatty-plain/         stands in for goattyd on hosts without it
     crates/goatty-mobile-ffi/    UniFFI surface + JNI frame access (no logic)
     crates/gm-cli/               command line client on the core, for tests without a phone
   android/
@@ -225,6 +226,7 @@ goatty-mobile/
 | Pairing and device identity | `goatty-net` |
 | Workspace layout, merge, fuzzy search, agent status, box drawing | new GPUI-free crates taken out of `goatty-app` (U4) |
 | SSH | `goatty-ssh` |
+| Terminals of a host without goattyd | `goatty-plain` |
 | Start screen, navigation state, key bar state, size policy, network policy | `goatty-mobile-core` |
 | Drawing, gestures, IME, vault, biometrics, service, notifications, files | platform code |
 
@@ -635,6 +637,7 @@ There is no daemon. `goatty-plain` stands in for one inside the app: it speaks g
 | Hostile paste | goatty's paste checks (`paste.confirm`) |
 | Tailnet traffic outside the tunnel | Route check, section 10 |
 | Another app opening `goatty://` links | Links only navigate |
+| Another app or a website opening `goatty-pair:` or `goatty-ssh:` links | They only open the question or the filled-in form, routes included. Nothing is sent before a yes |
 | Malicious update of goattyd | Checksums built into the app |
 
 ## 12. Cellular, background and battery

@@ -47,7 +47,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: core }
       - run: scripts/fetch-goattyd.sh /tmp/goattyd && testhost/run.sh up && testhost/run.sh goattyd /tmp/goattyd
-      - run: cargo test --locked -p goatty-ssh -p gm-cli -- --ignored --test-threads=1
+      - run: cargo test --locked -p goatty-ssh -p goatty-plain -p gm-cli -- --ignored --test-threads=1
         working-directory: core
 
   android:
