@@ -419,7 +419,7 @@ fun Scrolling(status: TerminalStatus, surface: TermSlot, term: TerminalState) {
             }
             Round(R.drawable.ic_chevron_down, "Next command") { term.jump(false) }
         }
-        Scrollbar(status, { surface.source?.scrollTo(it) }, Modifier.align(Alignment.CenterEnd))
+        Scrollbar(status, { surface.view?.scrollTo(it) }, Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -431,7 +431,7 @@ private fun Round(icon: Int, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Scrollbar(status: TerminalStatus, onScrollTo: (UInt) -> Unit, modifier: Modifier) {
+private fun Scrollbar(status: TerminalStatus, onScrollTo: (Int) -> Unit, modifier: Modifier) {
     BoxWithConstraints(modifier.fillMaxHeight().width(28.dp)) {
         val density = LocalDensity.current
         val track = with(density) { maxHeight.toPx() }
@@ -441,6 +441,10 @@ private fun Scrollbar(status: TerminalStatus, onScrollTo: (UInt) -> Unit, modifi
         val seat = room * (1f - status.offset.toFloat() / status.history.coerceAtLeast(1)).coerceIn(0f, 1f)
         var held by remember { mutableFloatStateOf(-1f) }
         val at = if (held >= 0f) held else seat
+        // Not all the way down: the bar would go away under the finger.
+        fun go() = onScrollTo(((1f - held / room) * now.history).roundToInt().coerceAtLeast(1))
+        // Held over lines that weren't here yet: they come while it waits there.
+        LaunchedEffect(status.history, status.offset) { if (held >= 0f) go() }
         Box(
             Modifier.offset { androidx.compose.ui.unit.IntOffset(0, at.roundToInt()) }.fillMaxWidth().height(with(density) { thumb.toDp() })
                 .pointerInput(room) {
@@ -450,8 +454,7 @@ private fun Scrollbar(status: TerminalStatus, onScrollTo: (UInt) -> Unit, modifi
                     ) { change, by ->
                         change.consume()
                         held = (held + by).coerceIn(0f, room)
-                        // Not all the way down: the bar would go away under the finger.
-                        onScrollTo(((1f - held / room) * now.history).roundToInt().coerceAtLeast(1).toUInt())
+                        go()
                     }
                 }
                 .semantics { contentDescription = "Scrollbar" },

@@ -48,8 +48,11 @@ interface TerminalHost {
     /** Pinched to [size]; the fingers are up when [done]. */
     fun onTextSize(size: Float, done: Boolean)
 
-    /** Swiped to the next (1) or the previous (-1) session. False: there's none. */
-    fun onSwipe(direction: Int): Boolean
+    /** A finger pulls the whole terminal sideways, by [dx] pixels since it started. */
+    fun onSwipe(dx: Float)
+
+    /** It let go with [velocity] pixels per second; null: it wants something else now. */
+    fun onSwiped(velocity: Float?)
 
     fun onStatus(status: TerminalStatus)
 

@@ -78,17 +78,19 @@ internal class Touch(private val view: TerminalView) {
         view.removeCallbacks(edge)
         stopFling()
         magnifier?.dismiss()
+        settleSwipe()
         doing = Doing.NOTHING
         closeToolbar()
-        settleSwipe()
+        settle()
     }
 
     // ---- fingers ----
 
     fun onTouch(e: MotionEvent): Boolean {
-        if (pane == null) return false
+        // Only a picture of a terminal: what's around it takes the touch.
+        if (pane == null || view.still) return false
         if (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE || e.isFromSource(InputDevice.SOURCE_MOUSE)) return onMouse(e)
-        velocity?.addMovement(e)
+        velocity?.follow(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> down(e)
             MotionEvent.ACTION_POINTER_DOWN -> secondDown(e)
@@ -103,10 +105,18 @@ internal class Touch(private val view: TerminalView) {
         return true
     }
 
+    /** Where the finger is on the screen: the view itself moves with a swipe. */
+    private fun VelocityTracker.follow(e: MotionEvent) {
+        val at = MotionEvent.obtain(e)
+        at.offsetLocation(e.rawX - e.x, e.rawY - e.y)
+        addMovement(at)
+        at.recycle()
+    }
+
     private fun down(e: MotionEvent) {
         view.parent?.requestDisallowInterceptTouchEvent(true)
         velocity?.recycle()
-        velocity = VelocityTracker.obtain().also { it.addMovement(e) }
+        velocity = VelocityTracker.obtain().also { it.follow(e) }
         val rolling = !scroller.isFinished
         stopFling()
         downX = e.x
@@ -139,10 +149,10 @@ internal class Touch(private val view: TerminalView) {
             Doing.SCROLLING -> scroll(dy, e)
             Doing.HISTORY -> two(e)
             Doing.TWO, Doing.PINCHING -> two(e)
-            Doing.SWIPING -> view.translationX = swipeOffset(e.rawX - swipeFrom)
+            Doing.SWIPING -> view.host?.onSwipe(e.rawX - swipeFrom)
             Doing.PANNING -> {
                 view.pan(dx)
-                if (dy != 0f) if (view.watching) view.scrollPixels(dy) else scroll(dy, e)
+                if (dy != 0f) if (view.watching) view.dragPixels(dy) else scroll(dy, e)
             }
             Doing.SELECTING, Doing.HANDLE -> dragSelection(e.x, e.y)
             else -> {}
@@ -166,17 +176,25 @@ internal class Touch(private val view: TerminalView) {
         lastY = e.y
     }
 
-    /** False when there's nothing more that way. */
+    /** The finger moves text of goatty's own history. */
+    val movesText get() = doing == Doing.SCROLLING || doing == Doing.HISTORY || doing == Doing.PANNING
+
+    /** False when there's nothing more that way. [e]: the finger; null: a fling. */
     private fun scroll(dy: Float, e: MotionEvent?): Boolean {
-        if (!programScrolls) return view.scrollPixels(dy)
+        if (!programScrolls) {
+            if (e == null) return view.scrollPixels(dy)
+            view.dragPixels(dy)
+            return true
+        }
         val h = view.metrics?.cellHeight ?: return false
         programLines += dy / h
         val lines = programLines.toInt()
         if (lines == 0) return true
         programLines -= lines
         val at = view.clamped(view.cellAt(e?.x ?: downX, e?.y ?: downY))
-        val went = pane?.scrollAt(lines, at, KeyMods())
-        return !(went is Scrolled.History && went.atEnd)
+        // It has a screen of its own but leaves scrolling to goatty: like any other text from here on.
+        if (pane?.scrollAt(lines, at, KeyMods()) is Scrolled.History) programScrolls = false
+        return true
     }
 
     private fun up(e: MotionEvent) {
@@ -186,8 +204,7 @@ internal class Touch(private val view: TerminalView) {
             Doing.SCROLLING, Doing.PANNING -> release(e)
             Doing.SWIPING -> endSwipe()
             Doing.SELECTING, Doing.HANDLE -> endSelecting()
-            Doing.TWO -> {}
-            else -> {}
+            else -> settle()
         }
         doing = Doing.NOTHING
         velocity?.recycle()
@@ -197,6 +214,7 @@ internal class Touch(private val view: TerminalView) {
     private fun release(e: MotionEvent) {
         val v = velocity ?: return
         v.computeCurrentVelocity(1000, config.scaledMaximumFlingVelocity.toFloat())
+        view.spring()
         if (abs(v.yVelocity) > config.scaledMinimumFlingVelocity && e.eventTime - downAt > 20) {
             flingY = 0
             scroller.fling(0, 0, 0, v.yVelocity.roundToInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
@@ -214,10 +232,14 @@ internal class Touch(private val view: TerminalView) {
         }
         val dy = scroller.currY - flingY
         flingY = scroller.currY
-        if (!scroll(dy.toFloat(), null)) {
-            stopFling()
-        } else {
+        // Older lines that are on their way may still come: it waits for them without moving anything.
+        if (scroll(dy.toFloat(), null) || (dy > 0 && view.awaitsOlder)) {
             view.postInvalidateOnAnimation()
+        } else {
+            val speed = scroller.currVelocity
+            stopFling()
+            view.align()
+            view.spring(if (dy > 0) speed else -speed)
         }
     }
 
@@ -228,18 +250,19 @@ internal class Touch(private val view: TerminalView) {
 
     private var settling: ValueAnimator? = null
 
-    /** Come to rest on whole lines. */
+    /** Come to rest: back from past an end, and on whole lines. */
     private fun settle() {
-        val m = view.metrics ?: return
-        val part = view.fractionOfLine
-        if (part == 0f || programScrolls) return
-        val way = (if (part > 0.5f) 1f - part else -part) * m.cellHeight * view.scale(m)
+        view.spring()
+        val way = view.toLine()
+        if (abs(way) < 0.5f || programScrolls) return
         var done = 0f
         settling = ValueAnimator.ofFloat(0f, way).setDuration(110).apply {
             addUpdateListener {
                 val at = it.animatedValue as Float
-                view.scrollPixels(at - done + if (at == way && way > 0) 0.5f else 0f)
+                view.scrollPixels(at - done)
                 done = at
+                // Many small steps don't add up to a whole line.
+                if (it.animatedFraction >= 1f) view.align()
             }
             start()
         }
@@ -359,7 +382,7 @@ internal class Touch(private val view: TerminalView) {
             }
         }
         when (doing) {
-            Doing.HISTORY -> view.scrollPixels(y - middleY)
+            Doing.HISTORY -> view.dragPixels(y - middleY)
             Doing.PINCHING -> if (view.watching) {
                 view.zoomBy(now / span)
                 span = now
@@ -412,29 +435,19 @@ internal class Touch(private val view: TerminalView) {
         }
     }
 
-    // ---- the next session ----
+    // ---- the next tab or pane ----
 
     private var swipeFrom = 0f
 
-    private fun swipeOffset(dx: Float) = dx * 0.6f
-
     private fun endSwipe() {
         val v = velocity
-        v?.computeCurrentVelocity(1000)
-        val far = abs(view.translationX) > view.width * 0.2f
-        val quick = abs(v?.xVelocity ?: 0f) > config.scaledMinimumFlingVelocity * 8 && (v!!.xVelocity > 0) == (view.translationX > 0)
-        if ((far || quick) && view.translationX != 0f) {
-            val direction = if (view.translationX < 0) 1 else -1
-            if (view.host?.onSwipe(direction) == true) {
-                haptic(HapticFeedbackConstants.CONTEXT_CLICK)
-                view.translationX = direction * view.width * 0.3f
-            }
-        }
-        settleSwipe()
+        v?.computeCurrentVelocity(1000, config.scaledMaximumFlingVelocity.toFloat())
+        view.host?.onSwiped(v?.xVelocity ?: 0f)
     }
 
+    /** Given up: it goes back to where it was. */
     private fun settleSwipe() {
-        if (view.translationX != 0f) view.animate().translationX(0f).setDuration(160).start()
+        if (doing == Doing.SWIPING) view.host?.onSwiped(null)
     }
 
     // ---- selecting ----
@@ -478,6 +491,7 @@ internal class Touch(private val view: TerminalView) {
     private val edge = object : Runnable {
         override fun run() {
             if (scrolling == 0 || (doing != Doing.SELECTING && doing != Doing.HANDLE && doing != Doing.MOUSE_SELECT)) return
+            view.align()
             pane?.scrollHistory(scrolling)
             updateSelection()
             view.postDelayed(this, EDGE_STEP)
@@ -778,7 +792,10 @@ internal class Touch(private val view: TerminalView) {
         wheel += steps * speed
         val lines = wheel.toInt()
         wheel -= lines
-        if (lines != 0) pane?.scrollAt(lines, view.clamped(view.cellAt(e.x, e.y)), modsOf(e.metaState))
+        if (lines != 0) {
+            stopFling()
+            if (pane?.scrollAt(lines, view.clamped(view.cellAt(e.x, e.y)), modsOf(e.metaState)) is Scrolled.History) view.align()
+        }
         return true
     }
 

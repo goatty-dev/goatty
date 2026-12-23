@@ -106,7 +106,11 @@ class TermSlot(private val term: TerminalState) : TerminalHost {
     override fun onAction(action: String): Boolean = term.onAction(action)
     override fun shortcut(key: KeyInput): String? = term.app.core.app.shortcut(key)
     override fun onTextSize(size: Float, done: Boolean) = term.textSize(size, done)
-    override fun onSwipe(direction: Int): Boolean = term.swipe(direction)
+    override fun onSwipe(dx: Float) {}
+    override fun onSwiped(velocity: Float?) {
+        term.swipe(if ((velocity ?: return) < 0) 1 else -1)
+    }
+
     override fun onStatus(status: TerminalStatus) {
         this.status = status
     }

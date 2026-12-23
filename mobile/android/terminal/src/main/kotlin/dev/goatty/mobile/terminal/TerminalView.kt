@@ -1,6 +1,7 @@
 package dev.goatty.mobile.terminal
 
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -22,6 +23,7 @@ import dev.goatty.mobile.core.CellPos
 import dev.goatty.mobile.core.CellSize
 import dev.goatty.mobile.core.LinkMark
 import dev.goatty.mobile.core.Scrolled
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -46,6 +48,15 @@ class TerminalView(context: Context) : View(context) {
         private set
     internal val metrics get() = painter.metrics
 
+    /** Only shows what a pane has: no touch, no typing, no say in the shell's size. */
+    var still = false
+        set(value) {
+            field = value
+            isFocusable = !value
+            isFocusableInTouchMode = !value
+            importantForAccessibility = if (value) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+
     /** The core has something new to draw. */
     @Volatile private var dirty = true
     private var forget = true
@@ -57,8 +68,11 @@ class TerminalView(context: Context) : View(context) {
     private var padding = 0f
     internal val touch = Touch(this)
 
-    /** Pixels the rows are moved down while scrolling between two lines. */
-    private var fraction = 0f
+    /** Between two lines, and past the first or the last one. */
+    private val travel = Travel()
+
+    /** Lines scrolled since the last frame, which the frame doesn't know of. */
+    private var ahead = 0
     private var zoom = 1f
     private var panX = 0f
     private val density = resources.displayMetrics.density
@@ -99,20 +113,21 @@ class TerminalView(context: Context) : View(context) {
 
     fun show(next: TerminalSource?) {
         if (source === next) return
-        source?.focus(false)
+        if (!still) source?.focus(false)
         touch.cancel()
         source = next
         painter.forget()
         list.clear()
         forget = true
-        fraction = 0f
+        travel.reset()
+        ahead = 0
         zoom = 1f
         panX = 0f
         status = null
         marks = emptyList()
         forgetTyped()
         access.reset()
-        next?.focus(hasWindowFocus() && isFocused)
+        if (!still) next?.focus(hasWindowFocus() && isFocused)
         if (width > 0) resizeNow()
         paneDirty()
     }
@@ -136,11 +151,10 @@ class TerminalView(context: Context) : View(context) {
     private fun measureText() {
         val faces = fonts ?: return
         val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, options.textSize, resources.displayMetrics)
-        val old = metrics
         painter.metrics = Metrics(faces, px, options.lineHeight, options.ligatures)
         // Whole pixels, or every edge is a blend of two colors.
         padding = (options.padding * density).roundToInt().toFloat()
-        if (old != null) fraction = fraction * metrics!!.cellHeight / old.cellHeight
+        travel.align()
         if (width > 0) resizeSoon()
         invalidate()
     }
@@ -175,7 +189,7 @@ class TerminalView(context: Context) : View(context) {
 
     private fun resizeNow() {
         removeCallbacks(resize)
-        cellSize()?.let { source?.resize(it) }
+        if (!still) cellSize()?.let { source?.resize(it) }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -207,7 +221,7 @@ class TerminalView(context: Context) : View(context) {
         return (padding - panX.coerceIn(0f, wide - room)).roundToInt().toFloat()
     }
 
-    private fun originY(m: Metrics) = (padding - lift(m) + fraction * scale(m)).roundToInt().toFloat()
+    private fun originY(m: Metrics) = (padding - lift(m) + travel.fraction * scale(m) + travel.pull).roundToInt().toFloat()
 
     /** The cell under a point, also outside the grid's rows. */
     internal fun cellAt(x: Float, y: Float): CellPos {
@@ -260,41 +274,81 @@ class TerminalView(context: Context) : View(context) {
 
     // ---- scrolling ----
 
-    /** Move the text by [dy] pixels, down for older output. False at an end. */
-    internal fun scrollPixels(dy: Float): Boolean {
-        val pane = source ?: return false
-        val m = metrics ?: return false
-        if (dy == 0f) return true
-        val h = m.cellHeight.toFloat()
-        var at = fraction + dy / scale(m)
-        val lines = floor(at / h).toInt()
-        var moved = true
-        if (lines != 0) {
-            val r = pane.scrollHistory(lines)
-            at -= lines * h
-            if (r is Scrolled.History && r.atEnd) {
-                at = 0f
-                moved = false
-            }
-        } else if (list.valid && dy > 0 && list.displayOffset >= list.history + list.unfetched) {
-            at = 0f
-            moved = false
-        }
-        fraction = at.coerceIn(0f, h - 0.01f)
+    /** Lines over and under the view that are here, not only at the host. */
+    private val above get() = if (list.valid) (list.history - list.displayOffset - ahead).coerceAtLeast(0) else 0
+    private val below get() = if (list.valid) (list.displayOffset + ahead).coerceAtLeast(0) else 0
+
+    /** Older lines are on their way: the first one here isn't the first one. */
+    internal val awaitsOlder get() = list.valid && list.unfetched > 0
+
+    /** Move the text by [dy] pixels, down for older output. Returns what an end was in the way of. */
+    private fun travelBy(dy: Float): Float {
+        val pane = source ?: return 0f
+        val m = metrics ?: return 0f
+        val s = scale(m)
+        val step = travel.by(dy / s, m.cellHeight.toFloat(), above, below)
+        if (step.lines != 0 && pane.scrollHistory(step.lines) is Scrolled.History) ahead += step.lines
         invalidate()
-        return moved
+        return step.rest * s
     }
 
-    internal val fractionOfLine get() = metrics?.let { fraction / it.cellHeight } ?: 0f
+    /** A fling moves the text by [dy]. False at an end. */
+    internal fun scrollPixels(dy: Float) = abs(travelBy(dy)) < 0.5f
+
+    /** A finger moves the text by [dy]. Past an end the text gives way, less and less. */
+    internal fun dragPixels(dy: Float) {
+        travel.give = GIVE * density
+        val left = travel.loosen(dy)
+        val rest = if (left != 0f) travelBy(left) else 0f
+        if (rest != 0f) travel.pullOn(rest)
+        invalidate()
+    }
+
+    /** The finger is gone, or a fling got to an end with [velocity]: back to where the text belongs. */
+    internal fun spring(velocity: Float = 0f) {
+        travel.give = GIVE * density
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            if (travel.pull != 0f) invalidate()
+            travel.release(0)
+            travel.spring(Long.MAX_VALUE)
+            return
+        }
+        travel.release(SystemClock.uptimeMillis(), if (velocity == 0f) 0f else travel.bump(velocity))
+        postInvalidateOnAnimation()
+    }
+
+    /** Pixels to the nearest whole line. */
+    internal fun toLine(): Float {
+        val m = metrics ?: return 0f
+        val part = travel.fraction
+        return (if (part > m.cellHeight / 2f) m.cellHeight - part else -part) * scale(m)
+    }
+
+    /** Whole lines, for what scrolls by lines. */
+    internal fun align() {
+        travel.align()
+        invalidate()
+    }
+
+    /** [lines] from the newest one, as far as they are here. */
+    fun scrollTo(lines: Int) {
+        touch.stopFling()
+        travel.reset()
+        source?.scrollTo(lines.toUInt())
+        invalidate()
+    }
 
     fun scrollToBottom() {
         touch.stopFling()
-        fraction = 0f
+        travel.reset()
         source?.scrollToBottom()
         invalidate()
     }
 
-    override fun computeScroll() = touch.fling()
+    override fun computeScroll() {
+        touch.fling()
+        if (travel.spring(SystemClock.uptimeMillis())) postInvalidateOnAnimation()
+    }
 
     // ---- drawing ----
 
@@ -306,9 +360,11 @@ class TerminalView(context: Context) : View(context) {
         val alive = list.read { into -> pane.frame(into, drop) }
         if (!alive) return
         forget = false
+        ahead = 0
         painter.take(list)
         stats.pulled(System.nanoTime() - start, painter.fresh)
-        if (list.displayOffset >= list.history && list.above == 0) fraction = 0f
+        // The oldest lines went away under it.
+        if (above == 0 && travel.fraction != 0f) travel.align()
         removeCallbacks(expire)
         if (list.predictionMs >= 0) postDelayed(expire, list.predictionMs + 1L)
         if (list.stateSeq != seenState) {
@@ -333,6 +389,12 @@ class TerminalView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         if (dirty) pull()
         val m = metrics
+        // What the finger pulled for has arrived.
+        if (m != null && touch.movesText) {
+            val lines = travel.adopt(m.cellHeight.toFloat(), above)
+            if (lines != 0) source?.scrollHistory(lines)
+            if (dirty) pull()
+        }
         if (m == null || !list.valid) return
         val start = System.nanoTime()
         // Compose lets a view draw outside of itself, over the bar above.
@@ -487,7 +549,7 @@ class TerminalView(context: Context) : View(context) {
     }
 
     private fun typed() {
-        fraction = 0f
+        travel.reset()
         touch.stopFling()
         stats.typed()
         restartBlink()
@@ -512,7 +574,7 @@ class TerminalView(context: Context) : View(context) {
 
     private fun moveCursor(by: Int) {
         val code = if (by < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        repeat(minOf(kotlin.math.abs(by), 200)) { press(KeyEvent(KeyEvent.ACTION_DOWN, code)) }
+        repeat(minOf(abs(by), 200)) { press(KeyEvent(KeyEvent.ACTION_DOWN, code)) }
     }
 
     /** The keyboard app finished an edit. */
@@ -679,5 +741,8 @@ class TerminalView(context: Context) : View(context) {
         private const val BLINK_FOR = 10_000L
         private const val RESIZE_DELAY = 90L
         private const val MIN_FIT = 0.4f
+
+        /** How far the text can be pulled past an end, in density-independent pixels. */
+        private const val GIVE = 72f
     }
 }
