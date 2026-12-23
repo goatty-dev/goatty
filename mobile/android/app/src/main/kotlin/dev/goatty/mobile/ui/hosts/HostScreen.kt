@@ -274,7 +274,7 @@ fun HostPage(
                     Item(
                         s.name(), detailLines = 1,
                         // Most have the same name and folder: how old one is tells it apart.
-                        below = { Facts { s.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }; if (s.created > 0u) Fact(R.drawable.ic_history, ago(s.created), whole = true) } },
+                        below = { Facts { s.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it), path = true) }; if (s.created > 0u) Fact(R.drawable.ic_history, ago(s.created), whole = true) } },
                         leading = { IconTile(if (here) R.drawable.ic_square_terminal else R.drawable.ic_terminal, if (here) goatty.accentText.c else goatty.muted.c) },
                         onClick = if (phase == Phase.Connected || here) { { act.open(s) } } else null,
                         trailing = {
@@ -298,9 +298,9 @@ fun HostPage(
                 ask = null
                 act.color(c)
             }
-            SheetTitle("Color of its tabs")
+            SheetTitle("Color")
             Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp)) {
-                Body("Shown in workspaces with tabs on several hosts.", goatty.muted.c)
+                Body("Marks the host and its tabs everywhere in the app.", goatty.muted.c)
                 for (row in listOf(1..6, 9..14)) {
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                         for (c in row) {
@@ -370,7 +370,7 @@ private fun HostMenu(view: HostView, act: HostActions) {
 private fun Head(view: HostView, through: String?) {
     val connected = view.phase == Phase.Connected
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-        IconTile(view.icon(), size = 56.dp)
+        HostTile(view, 56.dp, state = false)
         Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
             Text(view.host.route, color = goatty.text.c, fontFamily = Mono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (through != null) Body("Through $through", goatty.muted.c)

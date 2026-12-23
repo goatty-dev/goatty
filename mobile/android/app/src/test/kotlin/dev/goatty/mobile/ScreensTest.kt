@@ -39,7 +39,7 @@ import dev.goatty.mobile.ui.Locked
 import dev.goatty.mobile.ui.NoticesPage
 import dev.goatty.mobile.ui.Toasts
 import dev.goatty.mobile.ui.Window
-import dev.goatty.mobile.ui.terminal.AllTabs
+import dev.goatty.mobile.ui.terminal.WorkspacePage
 import dev.goatty.mobile.ui.terminal.PanesSheet
 import dev.goatty.mobile.ui.terminal.SideTabs
 import dev.goatty.mobile.ui.terminal.TabBar
@@ -139,7 +139,7 @@ class ScreensTest {
     )
 
     private fun view(host: Host, phase: Phase, sessions: List<SessionView> = emptyList(), update: Boolean = false, login: LoginWay? = LoginWay.KEY) =
-        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, login, sessions, 1uL)
+        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, login, sessions, 1uL, color = if (host.id == "a") 0xff88c0d0u else 0xffb48eadu)
 
     private fun pane(id: Int, title: String, link: PaneLink = PaneLink.Connected, state: ProgramState? = null, watching: Boolean = false) = PaneView(
         id.toULong(), "a", id.toULong(), title, "zsh", "/home/me/code", link, watching, 120u, 40u, "main",
@@ -313,15 +313,34 @@ class ScreensTest {
         }
     }
 
-    @Test fun menu() = shoot("menu") { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh"), "devbox", false, 12f, true) } }
+    @Test fun menu() = shoot("menu") { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh"), both[0], both, false, 12f, true) } }
 
-    @Test fun menuWatching() = shoot("menu-watching", light = true) { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh", watching = true).copy(lineEditing = false), "devbox", true, 12.5f, true) } }
+    @Test fun menuWatching() = shoot("menu-watching", light = true) { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh", watching = true).copy(lineEditing = false), both[0], both, true, 12.5f, true) } }
 
     private val both get() = listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Connected).copy(color = 0xffb48eadu))
 
-    @Test fun allTabs() = shoot("all-tabs") { Column(Modifier.padding(top = 24.dp)) { AllTabs(workspace, both, mapOf(3uL to "cargo test\n8 passed"), start.running) } }
+    private val away get() = listOf(both[0], both[1].copy(phase = Phase.NeedsUser("")), view(nas.copy(id = "c", name = "mini"), Phase.Idle).copy(color = 0xffa3be8cu))
 
-    @Test fun tabMenu() = shoot("tab-menu") { Column(Modifier.padding(top = 24.dp)) { TabMenu(workspace.tabs[1], "zsh", "devbox", 1, 5, true) } }
+    @Test fun workspace() = shoot("workspace") { WorkspacePage(workspace, both, start.running) }
+
+    @Test fun workspaceLight() = shoot("workspace-light", light = true) { WorkspacePage(workspace.copy(elsewhere = listOf(Elsewhere("studio", null))), away, start.running, pinned = true) }
+
+    @Test fun workspaceFind() {
+        shoot("workspace-find") { WorkspacePage(workspace, both, start.running, look = "docs") }
+        compose.onNodeWithText("Write the docs").assertExists()
+        compose.onNodeWithText("htop").assertDoesNotExist()
+    }
+
+    /** One host, one tab: nothing to look through. */
+    @Test fun workspaceSmall() {
+        shoot("workspace-small") { WorkspacePage(workspace.copy(hosts = workspace.hosts.take(1), tabs = workspace.tabs.take(1), detached = emptyList()), both, emptyList()) }
+        compose.onNodeWithContentDescription("Find a tab").assertDoesNotExist()
+    }
+
+    /** What an agent needs leaves the names readable on a small phone with big text. */
+    @Test @Config(qualifiers = "w320dp-h640dp-320dpi", fontScale = 1.3f) fun homeNarrow() = shoot("home-narrow") { HomePage(both, start) }
+
+    @Test fun tabMenu() = shoot("tab-menu") { Column(Modifier.padding(top = 24.dp)) { TabMenu(workspace.tabs[1], "zsh", both[0], both, 1, 5, true, look = "$ cargo test\n8 passed") } }
 
     @Test fun panes() = shoot("panes") { Column(Modifier.padding(top = 24.dp)) { PanesSheet(workspace.tabs[1], true) } }
 

@@ -995,7 +995,8 @@ impl HostConn {
             s.sessions = sessions;
             (changed, !std::mem::replace(&mut s.listed, true))
         };
-        if changed {
+        // It may have turned out to be a computer that's known over another way.
+        if (known && self.ctx.match_colors()) || changed {
             self.ctx.changed(Topic::Hosts);
         }
         if known || first {

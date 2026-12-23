@@ -25,6 +25,7 @@ import dev.goatty.mobile.background.text
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.Notice
 import dev.goatty.mobile.core.NoticeKind
+import dev.goatty.mobile.ui.hosts.HostFact
 import dev.goatty.mobile.ui.hosts.ago
 import dev.goatty.mobile.ui.hosts.nameOf
 
@@ -65,7 +66,7 @@ fun NoticesPage(notices: List<Notice>, hosts: List<HostView>, onBack: () -> Unit
                         val body = n.text()
                         if (body.isNotEmpty()) Text(body, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Facts {
-                            hosts.find { it.host.id == n.hostId }?.let { Fact(R.drawable.ic_server, hosts.nameOf(it.host)) }
+                            hosts.find { it.host.id == n.hostId }?.let { HostFact(it, hosts) }
                             Fact(R.drawable.ic_history, ago(n.at))
                         }
                     },

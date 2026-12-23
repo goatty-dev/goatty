@@ -461,7 +461,7 @@ If the user touches anything while connecting, the app stops changing the screen
 ```
 
 1. **Needs you:** agents that are blocked. Hidden when empty.
-2. **Workspaces:** a row each, like everything else here, but larger and with a mark of its own: one or two letters of the name on a color that comes from the workspace and never changes (`ui/Monogram.kt`). Next to it the name, tabs, hosts with their state, last used, and a bookmark on the one that opens at the start. A button in the row has open at the start, rename and close.
+2. **Workspaces:** a row each, like everything else here, but larger and with a mark of its own: one or two letters of the name on a color that comes from the workspace and never changes (`ui/Monogram.kt`). Next to it the name, its hosts in their colors, how many tabs, last used, and a bookmark on the one that opens at the start. A tap leads to all its tabs (below), not into the terminal. A button in the row has its last tab, open at the start, rename and close.
 3. **Still running:** detached tabs and sessions that no workspace shows, so nothing is lost.
 4. **New shell:** every host with its connection state, one tap away. Adding and editing hosts is in Hosts.
 
@@ -473,8 +473,23 @@ Behaviour:
 - [x] On Wi-Fi it contacts hosts used in the last 7 days, at most 4 at once. On cellular it contacts only the last-used host, and others on tap.
 - [x] Slow or offline hosts show their state in their own row and never block the screen.
 - [x] Search across hosts, workspaces, tabs and directories.
-- [x] Reachable at any time from the workspace's mark in the tab bar. Holding it switches workspaces.
 - [x] A small "Open here next time" option on long press pins a place as the start.
+
+### A workspace: all its tabs
+
+Most people have one workspace with many tabs, and a bar on a phone shows two of them. So every workspace has a page (`ui/terminal/WorkspaceScreen.kt`), and it's the way from the start screen into a terminal.
+
+- [x] The tabs as rows, by host: program, name, what an agent does or needs, folder, number of panes. The one in front is marked. Then what is detached, what runs in no tab, and hosts for a first tab.
+- [x] Opening it shows what was there last time at once, and connects its hosts meanwhile. A host that needs the user says so next to its name.
+- [x] From seven rows on there's a field that finds a tab by name, program, folder, host or state.
+- [x] The workspace's mark in the tab bar leads here, and from here back to the start screen. "All tabs" in the terminal's menu leads here too, and back to the terminal. Holding the mark switches workspaces.
+- [x] A tab's options start with the last lines of its terminal.
+
+### Host colors
+
+A host's color comes from its name, as in goatty on a computer, or is picked on its page. It's on the host's sign wherever there's one, and on the active tab. The connection's state is a dot of its own.
+
+- [x] One computer has one color. When a saved host turns out to be a computer that's known over another way, the one without a picked color takes over the other's, SSH first. Picking one is for both. goatty on a computer does the same when it pairs over SSH.
 
 ### First run
 
@@ -736,7 +751,7 @@ Not built. What it needs is in place, so it is an addition and not another restr
 
 Rules for every screen. The parts are in `ui/Parts.kt`.
 
-- **Say it once, and briefly.** A row has a title and at most one line below it. A state is a word in a `Pill`, not a sentence. What needs a paragraph belongs behind "Details" or into the docs.
+- **Say it once, and briefly.** A row has a title and at most one line below it. A state is a word in a `Pill`, not a sentence. If it can be two words, or the row is about names, it gets a line of its own (`ReportLine`): next to a name it leaves no room for it. What needs a paragraph belongs behind "Details" or into the docs.
 - **No signs from the keyboard as decoration.** No long dashes, arrows, middle dots, ellipses or curly quotes in texts. Facts next to each other are `Fact`s with icons. `scripts/ui-text.py` refuses such texts in CI.
 - **Rows live in a `Group`.** The gap between them separates them. There are no lines to place by hand.
 - **Every button has an icon.** One `PrimaryButton` per screen at most, for what one came for.

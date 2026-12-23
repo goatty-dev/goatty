@@ -43,14 +43,19 @@ private val HUES = listOf(4 to 4, 5 to 5, 6 to 6, 2 to 2, 3 to 3, 4 to 5, 5 to 3
 /** Which of [HUES] a workspace has, always the same one. */
 internal fun hueOf(uid: String): Int = Math.floorMod(uid.fold(7) { h, c -> h * 31 + c.code }.let { it xor (it ushr 15) }, HUES.size)
 
+/** What's drawn on a plate in [hue], and the plate. */
+@Composable
+fun shades(hue: Color): Pair<Color, Color> {
+    val dark = goatty.dark
+    return lerp(hue, if (dark) Color.White else Color.Black, if (dark) 0.35f else 0.45f) to hue.copy(alpha = if (dark) 0.24f else 0.18f).compositeOver(goatty.card.c)
+}
+
 /** A workspace's sign, the same wherever it's shown. */
 @Composable
 fun Monogram(uid: String, name: String, size: Dp = 44.dp, shape: Shape = RoundedCornerShape(size * 0.3f)) {
     val colors = goatty
     val (one, other) = HUES[hueOf(uid)]
-    val hue = lerp(colors.terminal.getOrNull(one)?.c ?: colors.accent.c, colors.terminal.getOrNull(other)?.c ?: colors.accent.c, 0.5f)
-    val back = hue.copy(alpha = if (colors.dark) 0.24f else 0.18f).compositeOver(colors.card.c)
-    val front = lerp(hue, if (colors.dark) Color.White else Color.Black, if (colors.dark) 0.35f else 0.45f)
+    val (front, back) = shades(lerp(colors.terminal.getOrNull(one)?.c ?: colors.accent.c, colors.terminal.getOrNull(other)?.c ?: colors.accent.c, 0.5f))
     val text = monogram(name)
     Box(Modifier.size(size).background(back, shape).clearAndSetSemantics {}, Alignment.Center) {
         // Part of a drawing: it doesn't grow with the phone's text size, or it wouldn't fit.

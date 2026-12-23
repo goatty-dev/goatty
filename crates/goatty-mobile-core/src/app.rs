@@ -198,6 +198,7 @@ impl App {
             platform,
             dir,
         };
+        ctx.match_colors();
         Ok(Arc::new(Self { core: Shared::new(Arc::new(ctx), heard), left: Mutex::default(), resting: Mutex::default() }))
     }
 
@@ -239,6 +240,7 @@ impl App {
         if moved {
             self.disconnect(id.clone());
         }
+        self.core.ctx.match_colors();
         self.core.ctx.changed(Topic::Hosts);
         Ok(id)
     }
@@ -378,12 +380,16 @@ impl App {
 
     /// One of the theme's 16 colors for its tabs; `None`: one from its name.
     pub fn set_host_color(&self, id: String, ansi: Option<u8>) -> Result<(), CoreError> {
-        let Some(label) = self.core.ctx.hosts.lock().get(&id).map(|h| h.label().to_string()) else { return Ok(()) };
+        let ctx = &self.core.ctx;
+        let labels = ctx.labels_of(&id);
         {
-            let mut s = self.core.ctx.settings.write();
-            s.set_host_color(&label, ansi);
+            let mut s = ctx.settings.write();
+            for label in &labels {
+                s.set_host_color(label, ansi);
+            }
             s.save()?;
         }
+        ctx.match_colors();
         self.core.ctx.changed(Topic::Hosts);
         self.core.ctx.changed(Topic::Workspaces);
         Ok(())
@@ -455,6 +461,8 @@ impl App {
         let conn = self.core.conn(&host).connection().ok_or(CoreError::NotConnected)?;
         let id = self.paired(tailnet::pair_over(&self.core.ctx, &conn)?)?;
         self.core.ctx.catalog.lock().set_twins(&host, &id, true);
+        self.core.ctx.match_colors();
+        self.core.ctx.changed(Topic::Hosts);
         Ok(id)
     }
 

@@ -540,6 +540,22 @@ impl Store {
         self.client.tabs.set_host_color(name, ansi.map(HostColor::Ansi));
     }
 
+    /// `names` are one computer: those without a color of their own get the
+    /// one it has already. True if that changes anything.
+    pub fn match_host_colors(&mut self, names: &[String]) -> bool {
+        let tabs = &mut self.client.tabs;
+        let Some(first) = names.first() else { return false };
+        let color = names.iter().find_map(|n| tabs.host_color(n)).unwrap_or_else(|| HostColor::automatic(first));
+        let mut changed = false;
+        for name in names {
+            if tabs.host_color(name).is_none() && HostColor::automatic(name) != color {
+                tabs.set_host_color(name, Some(color));
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn max_download(&self) -> u64 {
         self.client.links.remote_max_bytes()
     }
@@ -871,6 +887,27 @@ mod tests {
         assert_eq!(store.host_color("prod"), 0xff00_0000 | store.colors().ansi[1].0);
         store.set_host_color("prod", None);
         assert_eq!(store.host_color("prod"), own);
+    }
+
+    #[test]
+    fn one_computer_has_one_color() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        let own = store.host_color("dev");
+        let other = (0..).map(|i| format!("host{i}")).find(|n| store.host_color(n) != own).unwrap();
+        let both = ["dev".to_string(), other.clone()];
+        assert!(store.match_host_colors(&both));
+        assert_eq!((store.host_color("dev"), store.host_color(&other)), (own, own));
+        assert!(!store.match_host_colors(&both), "nothing left to do");
+        // The second one's was picked before they were known to be the same.
+        store.set_host_color("dev", None);
+        store.set_host_color(&other, Some(9));
+        assert!(store.match_host_colors(&both));
+        assert_eq!(store.host_color("dev"), store.host_color(&other));
+        // Two that were picked stay.
+        store.set_host_color("dev", Some(1));
+        assert!(!store.match_host_colors(&both));
+        assert_ne!(store.host_color("dev"), store.host_color(&other));
     }
 
     #[test]

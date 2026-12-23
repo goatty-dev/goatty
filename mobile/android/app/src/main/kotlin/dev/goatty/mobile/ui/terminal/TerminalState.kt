@@ -12,7 +12,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.goatty.mobile.core.CellPos
-import dev.goatty.mobile.core.CloseBusy
 import dev.goatty.mobile.core.FoundLink
 import dev.goatty.mobile.core.InputMode
 import dev.goatty.mobile.core.Jumped
@@ -50,9 +49,6 @@ import kotlinx.coroutines.launch
 /** What lies over the terminal. */
 sealed interface Sheet {
     data object Menu : Sheet
-
-    /** All tabs, with what's in them. */
-    data object Sessions : Sheet
 
     /** The panes of the tab in front, and what can be done with them. */
     data object Panes : Sheet
@@ -359,7 +355,7 @@ class TerminalState(val app: AppState, private val context: Context) {
         val tab = tab ?: return false
         val several = workspace.let { it != null && it.tabs.size > 1 }
         when (action) {
-            "list_sessions" -> sheet = Sheet.Sessions
+            "list_sessions" -> app.go(Screen.Workspace)
             "panes" -> sheet = Sheet.Panes
             "rename_tab" -> sheet = Sheet.Rename(tab.id)
             "merge_tab" -> if (several) sheet = Sheet.PickTab(true) else app.say("There's no other tab.")
@@ -386,27 +382,15 @@ class TerminalState(val app: AppState, private val context: Context) {
     }
 
     /** Ends what runs in it, after asking if something does. */
-    fun close(tab: TabView) = closing(tab.panes, tab.label, listOf(WorkspaceAction.CloseTab(tab.id)), listOf(WorkspaceAction.DetachTab(tab.id)))
+    fun close(tab: TabView) = closing(app, tab) { sheet = it }
 
     /** [pane], or the one in use. */
     fun closePane(pane: PaneSpot? = tab?.front) {
         val focus = WorkspaceAction.FocusPane(tab?.id ?: return, pane?.session ?: return)
-        closing(listOf(pane), pane.label(), listOf(focus, WorkspaceAction.ClosePane), listOf(focus, WorkspaceAction.DetachPane))
+        closing(app, listOf(pane), pane.label(), listOf(focus, WorkspaceAction.ClosePane), listOf(focus, WorkspaceAction.DetachPane)) { sheet = it }
     }
 
-    fun closeOthers(tab: TabView) = closing(
-        workspace?.tabs.orEmpty().filter { it.id != tab.id }.flatMap { it.panes }, "the other tabs",
-        listOf(WorkspaceAction.CloseOthers(tab.id)), listOf(WorkspaceAction.DetachOthers(tab.id)),
-    )
-
-    private fun closing(panes: List<PaneSpot>, name: String, close: List<WorkspaceAction>, detach: List<WorkspaceAction>) {
-        val runs = panes.any { it.busy && !it.ended }
-        when {
-            !runs || settings.closeBusy == CloseBusy.CLOSE -> app.actAll(close)
-            settings.closeBusy == CloseBusy.DETACH -> app.actAll(detach)
-            else -> sheet = Sheet.Close(name, close, detach)
-        }
-    }
+    fun closeOthers(tab: TabView) = closingOthers(app, tab, workspace) { sheet = it }
 
     private fun output(last: Boolean, find: String?) = app.go(Screen.Output(id, last, find))
 

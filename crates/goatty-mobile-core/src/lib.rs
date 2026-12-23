@@ -125,6 +125,33 @@ impl Ctx {
             settings::DataSaver::Off => false,
         }
     }
+
+    /// The names of every saved way to the computer `host`, those over SSH
+    /// first: goatty on a computer lets a host over Tailscale take over the
+    /// color it has over SSH too.
+    fn labels_of(&self, host: &str) -> Vec<String> {
+        let mut hosts = self.hosts.lock().all().to_vec();
+        {
+            let catalog = self.catalog.lock();
+            hosts.retain(|h| h.id == host || catalog.is_twin(host, &h.id));
+        }
+        hosts.sort_by_key(|h| h.way == hosts::Way::Tailscale);
+        hosts.iter().map(|h| h.label().to_string()).collect()
+    }
+
+    /// One computer has one color, whichever way leads to it. True if that
+    /// changes anything.
+    fn match_colors(&self) -> bool {
+        let ids: Vec<String> = self.hosts.lock().all().iter().map(|h| h.id.clone()).collect();
+        let labels: Vec<_> = ids.iter().map(|id| self.labels_of(id)).filter(|l| l.len() > 1).collect();
+        let mut settings = self.settings.write();
+        // Every one of them, not only up to the first that changes.
+        let changed = labels.iter().filter(|l| settings.match_host_colors(l)).count() > 0;
+        if changed && let Err(e) = settings.save() {
+            log::warn!("{e}");
+        }
+        changed
+    }
 }
 
 fn now_unix() -> u64 {

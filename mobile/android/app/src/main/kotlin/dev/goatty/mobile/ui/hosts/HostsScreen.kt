@@ -11,7 +11,6 @@ import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
-import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Pill
@@ -60,7 +59,7 @@ fun HostsPage(
         Group {
             for (h in hosts) {
                 Item(
-                    hosts.nameOf(h.host), hosts.wayTo(h.host), detailLines = 1, leading = { IconTile(h.icon(), badge = h.color()) },
+                    hosts.nameOf(h.host), hosts.wayTo(h.host), detailLines = 1, leading = { HostTile(h) },
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },
                     trailing = {
                         when (h.phase) {

@@ -19,124 +19,31 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.PaneSpot
-import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.ProgramIcon
 import dev.goatty.mobile.core.ProgramState
-import dev.goatty.mobile.core.RunningCard
 import dev.goatty.mobile.core.TabView
-import dev.goatty.mobile.core.WorkspaceView
-import dev.goatty.mobile.ui.Fact
-import dev.goatty.mobile.ui.Facts
-import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Mono
-import dev.goatty.mobile.ui.Pill
 import dev.goatty.mobile.ui.ProgramMark
 import dev.goatty.mobile.ui.ProgramTile
-import dev.goatty.mobile.ui.ReportPill
-import dev.goatty.mobile.ui.SectionTitle
-import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
-import dev.goatty.mobile.ui.hosts.DEMO
-import dev.goatty.mobile.ui.hosts.busy
-import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.Place
 import dev.goatty.mobile.ui.hosts.shortPath
 import dev.goatty.mobile.ui.label
 
-/** Every tab with a look inside, and what runs without one. */
-@Composable
-fun AllTabs(
-    ws: WorkspaceView,
-    hosts: List<HostView>,
-    previews: Map<ULong, String>,
-    /** Sessions of the workspace's hosts that are in no tab. */
-    loose: List<RunningCard>,
-    onTab: (TabView) -> Unit = {},
-    onOptions: (TabView) -> Unit = {},
-    onReattach: (TabView) -> Unit = {},
-    onEnd: (TabView) -> Unit = {},
-    onSession: (RunningCard) -> Unit = {},
-    onNew: (String) -> Unit = {},
-    /** A first tab on a host the workspace isn't on yet. */
-    onHost: (HostView) -> Unit = {},
-) {
-    val names = tabNames(ws.tabs)
-    Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
-        for (part in ws.hosts) {
-            val host = hosts.find { it.host.id == part.hostId }
-            val tabs = ws.tabs.filter { it.hostId == part.hostId }
-            SectionTitle(host?.let { hosts.nameOf(it.host) }.orEmpty()) {
-                if (host?.phase == Phase.Connected) IconAction(R.drawable.ic_plus, "New tab") { onNew(part.hostId) }
-            }
-            Group {
-                for (t in tabs) {
-                    Item(
-                        names[ws.tabs.indexOf(t)], leading = { ProgramTile(t.front?.icon ?: ProgramIcon.Terminal) },
-                        below = {
-                            Preview(previews[t.id].orEmpty(), t.front?.cwd)
-                            // Next to the name it would leave no room for it.
-                            ReportPill(t.report)
-                        },
-                        onClick = { onTab(t) }, onLongClick = { onOptions(t) },
-                        trailing = {
-                            if (t.id == ws.active) Pill("Shown", goatty.accentTone)
-                            IconAction(R.drawable.ic_ellipsis, "Tab options") { onOptions(t) }
-                        },
-                    )
-                }
-            }
-        }
-        if (ws.detached.isNotEmpty()) {
-            SectionTitle("Detached")
-            Group {
-                for (t in ws.detached) {
-                    Item(
-                        t.label, t.front?.cwd?.let(::shortPath), detailLines = 1, leading = { ProgramTile(t.front?.icon ?: ProgramIcon.Terminal) }, onClick = { onReattach(t) },
-                        trailing = {
-                            ReportPill(t.report)
-                            IconAction(R.drawable.ic_x, "End ${t.label}") { onEnd(t) }
-                        },
-                    )
-                }
-            }
-        }
-        if (loose.isNotEmpty()) {
-            SectionTitle("In no tab")
-            Group { for (r in loose) Item(r.label(), r.cwd?.let(::shortPath), detailLines = 1, leading = { ProgramTile(r.icon) }, onClick = { onSession(r) }) }
-        }
-        val others = hosts.filter { h -> h.host.id != DEMO && ws.hosts.none { it.hostId == h.host.id } }
-        if (others.isNotEmpty()) {
-            SectionTitle("New tab on another host")
-            Group {
-                for (h in others) {
-                    Item(hosts.nameOf(h.host), icon = R.drawable.ic_server, onClick = { onHost(h) }) {
-                        if (h.busy) Spinner() else Glyph(if (h.phase == Phase.Connected) R.drawable.ic_plus else R.drawable.ic_plug, null, 20.dp)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Preview(text: String, cwd: String?) {
-    if (text.isBlank()) {
-        if (cwd != null) Text(shortPath(cwd), color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        return
-    }
-    // ui-text: what the terminal shows, as it is
-    Text(text, color = goatty.muted.c, fontFamily = Mono, style = MaterialTheme.typography.labelSmall, maxLines = 4, softWrap = false, overflow = TextOverflow.Clip)
-}
+/** So many lines of a terminal say what it's about. */
+internal const val LOOK = 5
 
 /** What [TabMenu] can do; empty in pictures. */
 class TabActions(
@@ -153,15 +60,16 @@ class TabActions(
 )
 
 @Composable
-fun TabMenu(tab: TabView, name: String, host: String?, at: Int, count: Int, severalHosts: Boolean, act: TabActions = TabActions()) {
+fun TabMenu(
+    tab: TabView, name: String, host: HostView?, hosts: List<HostView>, at: Int, count: Int, severalHosts: Boolean, act: TabActions = TabActions(),
+    /** The last thing its terminal says. */
+    look: String = "",
+) {
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         ProgramTile(tab.front?.icon ?: ProgramIcon.Terminal)
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
             Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Facts {
-                if (host != null) Fact(R.drawable.ic_server, host)
-                tab.front?.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }
-            }
+            Place(host, hosts, tab.front?.cwd)
         }
         if (count > 1) {
             IconAction(R.drawable.ic_arrow_left, "Move left", goatty.text.c, at > 0) { act.move(-1) }
@@ -170,6 +78,11 @@ fun TabMenu(tab: TabView, name: String, host: String?, at: Int, count: Int, seve
     }
     val red = goatty.dangerTone.text.c
     Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
+        // ui-text: what the terminal shows, as it is
+        if (look.isNotBlank()) Text(
+            look, Modifier.fillMaxWidth().background(goatty.inset.c, MaterialTheme.shapes.medium).padding(12.dp).clearAndSetSemantics {},
+            goatty.muted.c, fontFamily = Mono, style = MaterialTheme.typography.labelSmall, maxLines = LOOK, softWrap = false, overflow = TextOverflow.Clip,
+        )
         Group {
             Item("Rename", icon = R.drawable.ic_tag, onClick = act.rename)
             Item("New tab in the same folder", icon = R.drawable.ic_folder_open, onClick = act.duplicate)

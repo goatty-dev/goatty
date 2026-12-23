@@ -50,22 +50,22 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.CloseBusy
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.LinkTarget
+import dev.goatty.mobile.core.PaneSpot
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.PasteWarning
 import dev.goatty.mobile.core.TabView
 import dev.goatty.mobile.core.Target
-import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.core.WorkspaceAction
 import dev.goatty.mobile.core.WorkspaceView
 import dev.goatty.mobile.core.joinLines
+import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Asking
 import dev.goatty.mobile.ui.Body
 import dev.goatty.mobile.ui.Code
-import dev.goatty.mobile.ui.Fact
-import dev.goatty.mobile.ui.Facts
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
@@ -83,8 +83,7 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
-import dev.goatty.mobile.ui.hosts.nameOf
-import dev.goatty.mobile.ui.hosts.shortPath
+import dev.goatty.mobile.ui.hosts.Place
 import dev.goatty.mobile.ui.hosts.size
 import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.words
@@ -114,68 +113,13 @@ fun Sheets(term: TerminalState, ws: WorkspaceView, tab: TabView, pane: PaneView?
         Sheet.Menu -> Bottom(close) {
             val settings by app.core.settings.collectAsStateWithLifecycle()
             TerminalMenu(
-                pane, hosts.find { it.host.id == tab.hostId }?.let { hosts.nameOf(it.host) }, term.status?.selection == true, settings.fontSize, term.touchProgram,
+                pane, hosts.find { it.host.id == tab.hostId }, hosts, term.status?.selection == true, settings.fontSize, term.touchProgram,
                 several = tab.panes.size > 1, onAction = ::does, onTouch = { term.touchProgram = it },
             )
         }
-        Sheet.Sessions -> Bottom(close) {
-            // What runs there without a tab shows up too.
-            LaunchedEffect(Unit) { app.run({ ws.hosts.forEach { app.core.app.refresh(it.hostId) } }) }
-            val start by app.core.start.collectAsStateWithLifecycle()
-            val previews by produceState(emptyMap<ULong, String>(), ws.tabs.map { it.front?.pane }) {
-                value = withContext(Dispatchers.IO) {
-                    ws.tabs.mapNotNull { t -> t.front?.pane?.let { app.core.app.pane(it) }?.let { t.id to lastLines(it.screenText()) } }.toMap()
-                }
-            }
-            LaunchedEffect(Unit) { app.core.reread(Topic.WORKSPACES) }
-            AllTabs(
-                ws, hosts, previews, start.running.filter { r -> r.workspace == null && ws.hosts.any { it.hostId == r.hostId } },
-                onTab = { act(WorkspaceAction.SelectTab(it.id)) },
-                onOptions = { term.sheet = Sheet.Tab(it.id) },
-                onReattach = { act(WorkspaceAction.Reattach(it.id)) },
-                onEnd = { app.act(WorkspaceAction.EndDetached(it.id)) },
-                onSession = {
-                    close()
-                    app.open(Target.Session(it.hostId, it.session))
-                },
-                onNew = { act(WorkspaceAction.NewTab(it)) },
-                onHost = {
-                    close()
-                    app.open(Target.AddHost(it.host.id))
-                },
-            )
-        }
-        is Sheet.Tab -> {
-            val t = ws.tabs.find { it.id == sheet.id }
-            if (t == null) term.sheet = null else Bottom(close) {
-                TabMenu(t, tabNames(ws.tabs)[ws.tabs.indexOf(t)], hosts.find { it.host.id == t.hostId }?.let { hosts.nameOf(it.host) }, ws.tabs.indexOf(t), ws.tabs.size, ws.hosts.size > 1, TabActions(
-                    rename = { term.sheet = Sheet.Rename(t.id) },
-                    duplicate = { act(WorkspaceAction.DuplicateTab(t.id)) },
-                    move = { app.act(WorkspaceAction.MoveTab(t.id, it)) },
-                    merge = { act(WorkspaceAction.MergeTab(t.id, tab.id)) }.takeIf { t.id != tab.id && t.hostId == tab.hostId },
-                    detach = { act(WorkspaceAction.DetachTab(t.id)) },
-                    detachOthers = { act(WorkspaceAction.DetachOthers(t.id)) },
-                    detachHost = {
-                        close()
-                        app.asking = Asking.DetachHost(t.hostId)
-                    },
-                    close = {
-                        close()
-                        term.close(t)
-                    },
-                    closeOthers = {
-                        close()
-                        term.closeOthers(t)
-                    },
-                ))
-            }
-        }
+        is Sheet.Tab, is Sheet.Rename, is Sheet.Close -> TabSheets(app, sheet, ws, hosts, tab) { if (it == null) term.closeSheet() else term.sheet = it }
         Sheet.Panes -> Bottom(close) {
             PanesSheet(tab, term.split || (LocalWindow.current.wide && tab.zoomed), onPane = { act(WorkspaceAction.FocusPane(tab.id, it.session)) }, onAction = ::does)
-        }
-        is Sheet.Rename -> {
-            val t = ws.tabs.find { it.id == sheet.id }
-            NameDialog("Rename the tab", t?.name.orEmpty(), t?.front?.label().orEmpty(), "Empty: named after what runs in it", onDismiss = close) { act(WorkspaceAction.RenameTab(sheet.id, it.ifBlank { null })) }
         }
         is Sheet.PickTab -> Bottom(close) {
             // Panes stay on their host.
@@ -194,23 +138,88 @@ fun Sheets(term: TerminalState, ws: WorkspaceView, tab: TabView, pane: PaneView?
             term.closeSheet()
             term.paste(it, true)
         }, onDismiss = close)
+    }
+}
+
+/** What's done with a single tab, over the terminal and over all of them. [front]: the one others can be brought into. */
+@Composable
+fun TabSheets(app: AppState, sheet: Sheet?, ws: WorkspaceView, hosts: List<HostView>, front: TabView?, show: (Sheet?) -> Unit) {
+    val close = { show(null) }
+    fun act(action: WorkspaceAction) {
+        close()
+        app.act(action)
+    }
+    when (sheet) {
+        is Sheet.Tab -> {
+            val t = ws.tabs.find { it.id == sheet.id }
+            if (t == null) LaunchedEffect(sheet) { close() } else Bottom(close) {
+                val look by produceState("", t.front?.pane) {
+                    value = withContext(Dispatchers.IO) { t.front?.pane?.let(app.core.app::pane)?.let { lastLines(it.screenText(), LOOK) }.orEmpty() }
+                }
+                val at = ws.tabs.indexOf(t)
+                TabMenu(t, tabNames(ws.tabs)[at], hosts.find { it.host.id == t.hostId }, hosts, at, ws.tabs.size, ws.hosts.size > 1, TabActions(
+                    rename = { show(Sheet.Rename(t.id)) },
+                    duplicate = { act(WorkspaceAction.DuplicateTab(t.id)) },
+                    move = { app.act(WorkspaceAction.MoveTab(t.id, it)) },
+                    merge = front?.takeIf { t.id != it.id && t.hostId == it.hostId }?.let { { act(WorkspaceAction.MergeTab(t.id, it.id)) } },
+                    detach = { act(WorkspaceAction.DetachTab(t.id)) },
+                    detachOthers = { act(WorkspaceAction.DetachOthers(t.id)) },
+                    detachHost = {
+                        close()
+                        app.asking = Asking.DetachHost(t.hostId)
+                    },
+                    close = {
+                        close()
+                        closing(app, t, show)
+                    },
+                    closeOthers = {
+                        close()
+                        closingOthers(app, t, ws, show)
+                    },
+                ), look)
+            }
+        }
+        is Sheet.Rename -> {
+            val t = ws.tabs.find { it.id == sheet.id }
+            NameDialog("Rename the tab", t?.name.orEmpty(), t?.front?.label().orEmpty(), "Empty: named after what runs in it", onDismiss = close) { act(WorkspaceAction.RenameTab(sheet.id, it.ifBlank { null })) }
+        }
         is Sheet.Close -> Ask(
             "Close ${sheet.name}?", "Close", danger = true, dismiss = "Keep it running",
             onConfirm = {
-                term.closeSheet()
+                close()
                 app.actAll(sheet.close)
             },
             onDismiss = close,
             onOther = {
-                term.closeSheet()
+                close()
                 app.actAll(sheet.detach)
             },
         ) { Body("Something still runs in it and would stop. If you keep it running, you find it under All tabs and on the start screen.") }
+        else -> {}
     }
 }
 
-/** The last thing a terminal says, for a preview. */
-internal fun lastLines(rows: List<String>, count: Int = 4): String = rows.map { it.trimEnd() }.dropLastWhile { it.isEmpty() }.takeLast(count).joinToString("\n")
+/** Ends what runs in it, after asking if something does. */
+fun closing(app: AppState, tab: TabView, show: (Sheet?) -> Unit) =
+    closing(app, tab.panes, tab.label, listOf(WorkspaceAction.CloseTab(tab.id)), listOf(WorkspaceAction.DetachTab(tab.id)), show)
+
+fun closingOthers(app: AppState, tab: TabView, ws: WorkspaceView?, show: (Sheet?) -> Unit) = closing(
+    app, ws?.tabs.orEmpty().filter { it.id != tab.id }.flatMap { it.panes }, "the other tabs",
+    listOf(WorkspaceAction.CloseOthers(tab.id)), listOf(WorkspaceAction.DetachOthers(tab.id)), show,
+)
+
+internal fun closing(app: AppState, panes: List<PaneSpot>, name: String, close: List<WorkspaceAction>, detach: List<WorkspaceAction>, show: (Sheet?) -> Unit) {
+    val runs = panes.any { it.busy && !it.ended }
+    val setting = app.core.settings.value.closeBusy
+    when {
+        !runs || setting == CloseBusy.CLOSE -> app.actAll(close)
+        setting == CloseBusy.DETACH -> app.actAll(detach)
+        else -> show(Sheet.Close(name, close, detach))
+    }
+}
+
+/** The last thing a terminal says, for a preview. An editor's empty lines say nothing. */
+internal fun lastLines(rows: List<String>, count: Int): String = rows.map { it.trimEnd() }.dropLastWhile { l -> l.none(Char::isLetterOrDigit) }.takeLast(count).joinToString("\n")
 
 private val STAYS = setOf("increase_font_size", "decrease_font_size", "reset_font_size")
 
@@ -263,7 +272,8 @@ internal class KeepScrolling(private val on: () -> Boolean) : NestedScrollConnec
 @Composable
 fun TerminalMenu(
     pane: PaneView?,
-    host: String?,
+    host: HostView?,
+    hosts: List<HostView>,
     selection: Boolean,
     textSize: Float,
     touchProgram: Boolean,
@@ -275,10 +285,7 @@ fun TerminalMenu(
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
             Text(pane?.label() ?: "Shell", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Facts {
-                if (host != null) Fact(R.drawable.ic_server, host)
-                pane?.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }
-            }
+            Place(host, hosts, pane?.cwd)
         }
         IconAction(R.drawable.ic_search, "Search everything") { onAction("command_palette") }
         IconAction(R.drawable.ic_sliders, "Settings") { onAction("open_settings") }

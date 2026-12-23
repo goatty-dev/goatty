@@ -48,6 +48,9 @@ sealed interface Screen {
     data object KnownHosts : Screen
     data class Host(val id: String) : Screen
 
+    /** The open workspace with all its tabs. */
+    data object Workspace : Screen
+
     /** The open workspace, or the way there. */
     data object Terminal : Screen
     data class Output(val pane: ULong, val last: Boolean, val find: String?) : Screen
@@ -147,7 +150,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         return if (at >= 0 && stack.drop(at + 1).none { it.whole }) at else -1
     }
 
-    private val Screen.whole get() = this == Screen.Terminal || this is Screen.Output || this == Screen.Notices
+    private val Screen.whole get() = this == Screen.Workspace || this == Screen.Terminal || this is Screen.Output || this == Screen.Notices
 
     /** What a list leads to, not what a page leads to. */
     private val Screen.listed get() = when (this) {
@@ -227,6 +230,17 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         return true
     }
 
+    /** From the terminal up to all the tabs, and from there back to where one came from. */
+    fun toWorkspace() {
+        if (top != Screen.Terminal) return go(Screen.Workspace)
+        if (wanted) core.app.stopOpening()
+        resuming = null
+        wanted = false
+        backwards = true
+        stack.removeAt(stack.lastIndex)
+        if (top != Screen.Workspace) stack.add(Screen.Workspace)
+    }
+
     fun say(text: String) {
         scope.launch {
             messages.currentSnackbarData?.dismiss()
@@ -260,6 +274,12 @@ class AppState(val core: Core, val scope: CoroutineScope) {
             move(Screen.Terminal)
         })
     }
+
+    /** All the tabs of a workspace. Its hosts connect meanwhile: one of the tabs is next. */
+    fun look(uid: String) = run({
+        core.app.open(Target.Workspace(uid, null))
+        core.reread(Topic.WORKSPACES)
+    }, done = { go(Screen.Workspace) })
 
     /** The workspace that was asked for is there. */
     fun arrived() {

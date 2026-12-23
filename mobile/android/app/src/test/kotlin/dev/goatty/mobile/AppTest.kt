@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -178,8 +179,20 @@ class AppTest {
 
         compose.onNodeWithContentDescription("Workspace ", substring = true).performClick()
         compose.waitForIdle()
-        assertEquals(Screen.Home, state.top)
+        assertEquals(listOf(Screen.Home, Screen.Workspace), state.stack.toList())
         compose.onNodeWithText(name).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.waitForIdle()
+        assertEquals(Screen.Home, state.top)
+        // The start page leads to all its tabs, and from there into one and back.
+        compose.onNodeWithText(name).performScrollTo().performClick()
+        until("the overview") { state.top == Screen.Workspace }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Options for ", substring = true).assertIsDisplayed()
+        compose.onNode(hasText("~", substring = true) and hasClickAction()).performClick()
+        until("the tab") { state.top == Screen.Terminal }
+        compose.runOnUiThread { state.back() }
+        assertEquals(listOf(Screen.Home, Screen.Workspace), state.stack.toList())
         core.app.closeWorkspace(core.workspace.value!!.uid, true)
         core.app.disconnect(id)
     }

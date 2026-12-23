@@ -133,11 +133,11 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Adapted · M4** Tab bar that scrolls, with long-press menu
 - [x] **Same · M4** Program icons and automatic titles, never a prompt
 - [x] **Same · M4** Rename, move, duplicate, close, detach
-- [x] **Same · M4** Groups per host with host colors
+- [x] **Same · M4** Groups per host with host colors, the same one over SSH and over Tailscale
 - [x] **Same · M4** Marks for activity, bell, finished commands
 - [x] **Same · M4** Agent state and progress on the tab
 - [x] **Same · M4** Reattach detached tabs
-- [x] **Adapted · M4** Tab overview with previews, instead of tab tooltips
+- [x] **Adapted · M4** A page with all tabs of a workspace, with search, instead of tab tooltips
 - [x] **Adapted · M4** Vertical tab sidebar on wide screens
 - [x] **New · M4** A layout for every window: landscape, tablets, foldables, split screen. Half-open folds were tried on an emulator
 

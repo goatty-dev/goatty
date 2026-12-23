@@ -36,6 +36,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
@@ -74,12 +75,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -121,6 +127,8 @@ fun Page(
     title: String,
     onBack: (() -> Unit)? = null,
     big: Boolean = false,
+    /** Goes before the title. */
+    sign: (@Composable () -> Unit)? = null,
     brand: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     bottom: (@Composable () -> Unit)? = null,
@@ -142,6 +150,10 @@ fun Page(
                 brand()
                 Spacer(Modifier.weight(1f))
             } else {
+                if (sign != null) {
+                    sign()
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(
                     title, Modifier.weight(1f).padding(horizontal = if (back != null) 4.dp else 0.dp).semantics { heading() },
                     goatty.text.c, style = if (big) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -225,7 +237,8 @@ fun NoGroup(content: @Composable () -> Unit) = CompositionLocalProvider(LocalInG
 
 /** The background of a row in a [Group]. Before `clickable`, so that touches show on it. */
 @Composable
-fun Modifier.tile(): Modifier = if (LocalInGroup.current) clip(RoundedCornerShape(4.dp)).background(goatty.card.c) else this
+fun Modifier.tile(on: Boolean = false): Modifier =
+    if (LocalInGroup.current) clip(RoundedCornerShape(4.dp)).background(if (on) goatty.accentSoft.c.compositeOver(goatty.card.c) else goatty.card.c) else this
 
 /** An icon on a small plate, which gives a list of places a firm left edge. */
 @Composable
@@ -254,6 +267,8 @@ fun Item(
     leading: (@Composable () -> Unit)? = null,
     /** In place of [detail]. */
     below: (@Composable () -> Unit)? = null,
+    /** The one in use, of several. */
+    on: Boolean = false,
     trailing: @Composable (RowScope.() -> Unit)? = null,
 ) {
     val tap = when {
@@ -262,7 +277,7 @@ fun Item(
         else -> Modifier
     }
     Row(
-        Modifier.fillMaxWidth().tile().then(tap).heightIn(min = 60.dp).padding(start = 16.dp, end = if (trailing != null) 10.dp else 16.dp, top = 10.dp, bottom = 10.dp),
+        Modifier.fillMaxWidth().tile(on).then(tap).then(if (on) Modifier.semantics { selected = true } else Modifier).heightIn(min = 60.dp).padding(start = 16.dp, end = if (trailing != null) 10.dp else 16.dp, top = 10.dp, bottom = 10.dp),
         Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {
         if (leading != null) leading() else if (icon != null) Glyph(icon, tint = iconTint)
@@ -364,12 +379,15 @@ fun Pill(text: String, tone: Tone = goatty.neutralTone, @DrawableRes icon: Int? 
     }
 }
 
-/** Where something is: an icon for what kind of place, and its name. [whole]: others make room for it. */
+/**
+ * Where something is: an icon for what kind of place, and its name. [whole]:
+ * others make room for it. [path]: its end says the most.
+ */
 @Composable
-fun RowScope.Fact(@DrawableRes icon: Int, text: String, grow: Boolean = false, whole: Boolean = false) {
-    Row(if (whole) Modifier else Modifier.weight(1f, fill = grow), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-        Glyph(icon, null, 13.dp, goatty.faint.c)
-        Text(text, color = goatty.muted.c, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+fun RowScope.Fact(@DrawableRes icon: Int, text: String, whole: Boolean = false, tint: Color = goatty.faint.c, path: Boolean = false, most: Dp = Dp.Unspecified) {
+    Row(if (whole) Modifier.widthIn(max = most) else Modifier.weight(1f, fill = false), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+        Glyph(icon, null, 13.dp, tint)
+        Text(text, color = goatty.muted.c, maxLines = 1, overflow = if (path) TextOverflow.StartEllipsis else TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -439,6 +457,26 @@ fun Dot(color: Color, size: Dp = 9.dp) = Box(Modifier.size(size).clip(CircleShap
 
 @Composable
 fun Spinner(size: Dp = 18.dp, color: Color = goatty.accent.c) = CircularProgressIndicator(Modifier.size(size), color, 2.dp)
+
+/** Leaves only what fits of a list on the same page. */
+@Composable
+fun FilterField(query: String, onChange: (String) -> Unit, hint: String) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(goatty.inset.c, MaterialTheme.shapes.medium).padding(start = 14.dp, end = 2.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+    ) {
+        Glyph(R.drawable.ic_search, null, 18.dp)
+        Box(Modifier.weight(1f), Alignment.CenterStart) {
+            if (query.isEmpty()) Text(hint, Modifier.clearAndSetSemantics {}, goatty.muted.c, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+            BasicTextField(
+                query, onChange, Modifier.fillMaxWidth().semantics { contentDescription = hint },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = goatty.text.c), singleLine = true, cursorBrush = SolidColor(goatty.accent.c),
+                keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            )
+        }
+        if (query.isNotEmpty()) IconAction(R.drawable.ic_x, "Clear") { onChange("") }
+    }
+}
 
 /** Keeps a whole field above the keyboard while typing in it; Compose only does that for the cursor. */
 @Composable

@@ -305,6 +305,11 @@ fn paired_over_ssh_and_updated_over_tailscale() {
     p.connected();
     let over = p.app.pair_over_ssh(p.host.clone()).unwrap();
     assert_ne!(over, p.host);
+    let color = |id: &str| p.app.hosts().into_iter().find(|h| h.host.id == id).unwrap().color;
+    assert_eq!(color(&over), color(&p.host), "it's one computer");
+    // Picked for one way, it's picked for both.
+    p.app.set_host_color(over.clone(), Some(9)).unwrap();
+    assert_eq!(color(&over), color(&p.host));
     p.host = over;
     p.settle();
     let pane = p.open();

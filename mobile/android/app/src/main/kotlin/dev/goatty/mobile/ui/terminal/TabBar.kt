@@ -98,7 +98,8 @@ import dev.goatty.mobile.ui.words
 
 /** What the tabs lead to; empty in pictures. */
 class BarActions(
-    val home: () -> Unit = {},
+    /** All of them on a page. */
+    val all: () -> Unit = {},
     val switch: () -> Unit = {},
     val select: (TabView) -> Unit = {},
     val options: (TabView) -> Unit = {},
@@ -110,7 +111,7 @@ class BarActions(
 )
 
 fun barActions(state: AppState, term: TerminalState) = BarActions(
-    home = { state.back() },
+    all = state::toWorkspace,
     switch = { state.finder = Finder.WORKSPACES },
     select = { state.act(WorkspaceAction.SelectTab(it.id)) },
     options = { term.sheet = Sheet.Tab(it.id) },
@@ -211,8 +212,7 @@ private fun Modifier.fades(list: LazyListState) = graphicsLayer { compositingStr
 private fun Modifier.glide(list: LazyListState, pager: Pager, active: ULong, tabs: List<TabView>, hosts: List<HostView>, upright: Boolean, wide: Dp? = null): Modifier {
     val back = goatty.control.c
     val shape = MaterialTheme.shapes.small
-    val several = tabs.distinctBy { it.hostId }.size > 1
-    fun line(tab: ULong) = if (several) tabs.find { it.id == tab }?.let { t -> hosts.find { it.host.id == t.hostId }?.color?.c } else null
+    fun line(tab: ULong) = tabs.find { it.id == tab }?.let { t -> hosts.find { it.host.id == t.hostId }?.color?.c }
     return drawBehind {
         val front = pager.front?.tab ?: active
         val beside = pager.beside?.tab ?: front
@@ -241,7 +241,7 @@ private fun Modifier.glide(list: LazyListState, pager: Pager, active: ULong, tab
     }
 }
 
-/** The workspace: leads to the start screen; held, to another workspace. */
+/** The workspace: leads to all its tabs; held, to another workspace. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Home(ws: WorkspaceView, act: BarActions, high: Dp, named: Boolean = false, modifier: Modifier = Modifier) {
@@ -249,7 +249,7 @@ private fun Home(ws: WorkspaceView, act: BarActions, high: Dp, named: Boolean = 
     // The whole height of the bar takes the finger, the tile shows it.
     Box(
         modifier.fillMaxHeight().combinedClickable(
-            touch, null, onClickLabel = "Start screen", role = Role.Button, onLongClickLabel = "Switch workspace", onLongClick = act.switch, onClick = act.home,
+            touch, null, onClickLabel = "All tabs", role = Role.Button, onLongClickLabel = "Switch workspace", onLongClick = act.switch, onClick = act.all,
         ).semantics(mergeDescendants = true) { contentDescription = "Workspace ${ws.name}" + if (ws.saved) "" else ", not saved on its host yet" },
         Alignment.CenterStart,
     ) {
@@ -283,7 +283,7 @@ private fun Sign(p: Piece.Sign, hosts: List<HostView>, modifier: Modifier, act: 
         modifier.clip(MaterialTheme.shapes.small).clickable(onClickLabel = if (p.folded) "Show its tabs" else "Fold its tabs") { act.fold(p.host) }.padding(horizontal = 8.dp),
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
     ) {
-        Dot(host?.color?.c ?: goatty.faint.c, 8.dp)
+        Glyph(R.drawable.ic_server, null, 13.dp, host?.color?.c ?: goatty.faint.c)
         Text(name, Modifier.weight(1f, fill = false), goatty.muted.c, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (p.folded) Text("${p.tabs}", color = goatty.faint.c, style = MaterialTheme.typography.labelMedium)
         if (host?.busy == true) Spinner(10.dp)
@@ -371,7 +371,7 @@ fun SideTabs(
         Column(Modifier.width(52.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             Home(ws, act, 34.dp, modifier = Modifier.height(48.dp))
             IconAction(R.drawable.ic_panel_left_open, "Show the tabs", onClick = onCollapse)
-            LazyColumn(Modifier.weight(1f).glide(list, pager, active, ws.tabs, emptyList(), true, 40.dp), list, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(Modifier.weight(1f).glide(list, pager, active, ws.tabs, hosts, true, 40.dp), list, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(ws.tabs, key = { keyOf(it.id) }) { t ->
                     Box(
                         Modifier.size(40.dp).clip(MaterialTheme.shapes.small).clickable { act.select(t) }

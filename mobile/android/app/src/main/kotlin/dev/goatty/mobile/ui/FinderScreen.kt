@@ -83,6 +83,8 @@ class Entry(
     val words: List<String> = emptyList(),
     val icon: Int = R.drawable.ic_terminal,
     val program: ProgramIcon? = null,
+    /** A host's own color. */
+    val tint: UInt? = null,
     /** The workspace it is, for its sign. */
     val workspace: String? = null,
     val go: () -> Unit = {},
@@ -108,7 +110,7 @@ fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceV
     }
     if (what != Finder.HOSTS) for (w in start.workspaces) {
         if (what == Finder.EVERYTHING && inTerminal && w.uid == ws.uid) continue
-        add(Entry("Workspace", w.name, w.hosts.joinToString(", ") { named(it.hostId) }, workspace = w.uid) { state.open(Target.Workspace(w.uid, null)) })
+        add(Entry("Workspace", w.name, w.hosts.joinToString(", ") { named(it.hostId) }, workspace = w.uid) { if (inTerminal) state.open(Target.Workspace(w.uid, null)) else state.look(w.uid) })
     }
     if (what == Finder.WORKSPACES) {
         add(Entry("", "New workspace", icon = R.drawable.ic_plus) { state.does("new_workspace") })
@@ -116,7 +118,7 @@ fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceV
     }
     if (what != Finder.WORKSPACES) for (h in hosts.sortedByDescending { it.host.lastUsed }) {
         // Into the workspace that's open; the host becomes a part of it.
-        add(Entry(if (what == Finder.HOSTS) "" else "New shell", hosts.nameOf(h.host), h.host.route, listOf("shell host ssh"), h.icon()) {
+        add(Entry(if (what == Finder.HOSTS) "" else "New shell", hosts.nameOf(h.host), h.host.route, listOf("shell host ssh"), h.icon(), tint = h.color) {
             state.open(if (inTerminal) Target.AddHost(h.host.id) else Target.Shell(h.host.id, null))
         })
     }
@@ -240,7 +242,7 @@ private fun Found(all: List<Entry>, hint: String, onClose: () -> Unit, start: St
                     Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(28.dp), Alignment.Center) {
-                        if (e.workspace != null) Monogram(e.workspace, e.name, 28.dp) else if (e.program != null) ProgramMark(e.program, 20.dp) else Glyph(e.icon)
+                        if (e.workspace != null) Monogram(e.workspace, e.name, 28.dp) else if (e.program != null) ProgramMark(e.program, 20.dp) else Glyph(e.icon, tint = e.tint?.c ?: goatty.muted.c)
                     }
                     Column(Modifier.weight(1f)) {
                         Text(marked(e.name, marked), color = goatty.text.c, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

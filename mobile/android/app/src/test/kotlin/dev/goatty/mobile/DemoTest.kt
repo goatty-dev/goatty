@@ -27,6 +27,7 @@ import dev.goatty.mobile.ui.Asking
 import dev.goatty.mobile.ui.Finder
 import dev.goatty.mobile.ui.Root
 import dev.goatty.mobile.ui.Screen
+import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.settings.SettingsPage
 import kotlinx.coroutines.CoroutineScope
@@ -117,7 +118,11 @@ class DemoTest(private val name: String, qualifiers: String) {
         compose.runOnUiThread { state.terminal!!.sheet = null }
         compose.runOnUiThread { state.terminal!!.onAction("list_sessions") }
         shoot("04-tabs")
-        compose.runOnUiThread { state.terminal!!.sheet = null }
+        assertEquals(Screen.Workspace, state.top)
+        // The one in front is a tap away, and so is the way back.
+        compose.onNodeWithText(front()!!.label, substring = true).performClick()
+        until("the terminal again") { state.top == Screen.Terminal && state.stack.count { it == Screen.Terminal } == 1 }
+        compose.waitForIdle()
 
         act(WorkspaceAction.Split(Side.DOWN))
         until("another pane") { front()?.panes?.size == 3 && front()!!.panes.all { it.pane != null } }
@@ -183,6 +188,10 @@ class DemoTest(private val name: String, qualifiers: String) {
         // Back into it, and out of it for good.
         compose.runOnUiThread { state.goTo(Screen.Home) }
         compose.onNodeWithText("Weather").performClick()
+        until("all its tabs") { state.top == Screen.Workspace }
+        compose.waitForIdle()
+        shoot("21-workspace")
+        compose.onNodeWithText(front()!!.label, substring = true).performClick()
         until("the terminal") { state.top == Screen.Terminal }
         compose.runOnUiThread { state.run({ core.app.forgetHost("demo") }) }
         until("no workspace") { core.workspace.value == null && state.top == Screen.Home }

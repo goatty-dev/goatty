@@ -4,13 +4,17 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -24,6 +28,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.goatty.mobile.R
@@ -122,10 +127,20 @@ fun ProgramReport.tone(): Tone = when (state) {
     ProgramState.IDLE -> goatty.neutralTone
 }
 
+/** On a line of its own: next to a name it would leave no room for it. */
 @Composable
-fun ReportPill(report: ProgramReport?) {
+fun ReportLine(report: ProgramReport?) {
     val words = report?.words() ?: return
-    Pill(words, report.tone(), if (report.state == ProgramState.BLOCKED) R.drawable.ic_hand else null)
+    val color = report.tone().text.c
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        when (report.state) {
+            ProgramState.WORKING -> Spinner(12.dp, color)
+            ProgramState.BLOCKED -> Glyph(R.drawable.ic_hand, null, 13.dp, color)
+            ProgramState.ERROR -> Glyph(R.drawable.ic_circle_x, null, 13.dp, color)
+            else -> Glyph(R.drawable.ic_circle_check, null, 13.dp, color)
+        }
+        Text(words, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 /** The dot for something that happened out of sight. */

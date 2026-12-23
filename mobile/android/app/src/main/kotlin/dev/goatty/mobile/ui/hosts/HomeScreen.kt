@@ -44,14 +44,11 @@ import dev.goatty.mobile.core.WorkspaceCard
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Asking
 import dev.goatty.mobile.ui.Brand
-import dev.goatty.mobile.ui.Dot
 import dev.goatty.mobile.ui.Fact
-import dev.goatty.mobile.ui.Facts
 import dev.goatty.mobile.ui.Finder
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
-import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.LocalWindow
 import dev.goatty.mobile.ui.Logo
@@ -63,7 +60,7 @@ import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.ProgramTile
 import dev.goatty.mobile.ui.QuietButton
-import dev.goatty.mobile.ui.ReportPill
+import dev.goatty.mobile.ui.ReportLine
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.Spinner
@@ -75,6 +72,8 @@ import dev.goatty.mobile.ui.tile
 /** What the start screen leads to; empty in pictures. */
 class HomeActions(
     val workspace: (WorkspaceCard) -> Unit = {},
+    /** Right into the tab it was left at. */
+    val lastTab: (WorkspaceCard) -> Unit = {},
     val pin: (WorkspaceCard) -> Unit = {},
     val rename: (WorkspaceCard) -> Unit = {},
     val close: (WorkspaceCard) -> Unit = {},
@@ -112,7 +111,8 @@ fun HomeScreen(state: AppState) {
     HomePage(
         hosts, start, settings.pinned, notices.size,
         HomeActions(
-            workspace = { state.open(Target.Workspace(it.uid, null)) },
+            workspace = { state.look(it.uid) },
+            lastTab = { state.open(Target.Workspace(it.uid, null)) },
             pin = { w -> state.run({ core.change { it.copy(pinned = if (it.pinned == w.uid) null else w.uid) } }) },
             rename = { state.asking = Asking.Rename(it.uid, it.name) },
             close = { state.asking = Asking.Close(it.uid, it.name) },
@@ -187,7 +187,7 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
         if (hosts.all { it.host.id == DEMO }) {
             Notice(goatty.accentTone, "Now with your own", "Any computer you reach over SSH.", R.drawable.ic_server) { PrimaryButton("Add a host", R.drawable.ic_plus, onClick = act.add) }
         }
-        val named = { id: String -> hosts.find { it.host.id == id }?.let { hosts.nameOf(it.host) } }
+        val on = { id: String -> hosts.find { it.host.id == id } }
         val (waiting, busy) = steady(start.agents) { "${it.hostId} ${it.session}" }.partition { it.report?.state == ProgramState.BLOCKED }
         for ((title, agents) in listOf("Needs you" to waiting, "Agents" to busy)) {
             if (agents.isEmpty()) continue
@@ -195,7 +195,13 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
             Group {
                 for (a in agents) Item(
                     a.label(),
-                    leading = { ProgramTile(a.icon) }, below = { Place(named(a.hostId), a.cwd) }, onClick = { act.agent(a) }, trailing = { ReportPill(a.report) },
+                    leading = { ProgramTile(a.icon) }, onClick = { act.agent(a) },
+                    below = {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            ReportLine(a.report)
+                            Place(on(a.hostId), hosts, a.cwd)
+                        }
+                    },
                 )
             }
         }
@@ -210,7 +216,7 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
             SectionTitle("Still running")
             Group {
                 for (r in running) Item(
-                    r.label(), leading = { ProgramTile(r.icon) }, below = { Place(named(r.hostId), r.cwd, r.created) }, onClick = { act.running(r) },
+                    r.label(), leading = { ProgramTile(r.icon) }, below = { Place(on(r.hostId), hosts, r.cwd, r.created) }, onClick = { act.running(r) },
                 )
             }
         }
@@ -218,7 +224,7 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
         Group {
             for (h in steady(hosts.sortedByDescending { it.host.lastUsed }) { it.host.id }) {
                 Item(
-                    hosts.nameOf(h.host), h.words().takeIf { h.phase != Phase.Connected }, leading = { IconTile(h.icon(), badge = h.color()) }, onClick = { act.shell(h) }, onLongClick = { act.host(h) },
+                    hosts.nameOf(h.host), h.words().takeIf { h.phase != Phase.Connected }, leading = { HostTile(h) }, onClick = { act.shell(h) }, onLongClick = { act.host(h) },
                     trailing = { if (h.busy) Spinner() else Glyph(if (h.phase == Phase.Connected) R.drawable.ic_plus else R.drawable.ic_plug, null, 20.dp) },
                 )
             }
@@ -241,17 +247,14 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
                 Text(w.name, Modifier.weight(1f, fill = false), goatty.text.c, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (pinned) Glyph(R.drawable.ic_bookmark, "Opens at the start", 15.dp, goatty.accentText.c)
             }
+            val on = w.hosts.mapNotNull { h -> hosts.find { it.host.id == h.hostId } }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Told(if (w.tabs == 1u) "1 tab" else "${w.tabs} tabs")
-                val on = w.hosts.mapNotNull { h -> hosts.find { it.host.id == h.hostId } }
                 // Two names fit next to each other on a phone, the rest is a number.
-                for (h in on.take(2)) Row(Modifier.weight(1f, fill = false), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                    Dot(h.color(), 7.dp)
-                    Told(hosts.nameOf(h.host))
-                }
+                for (h in on.take(2)) Fact(R.drawable.ic_server, hosts.nameOf(h.host), tint = h.color.c)
                 if (on.size > 2) Told("+${on.size - 2}")
             }
-            if (w.lastUsed > 0uL) Text(ago(w.lastUsed), color = goatty.faint.c, style = MaterialTheme.typography.bodySmall)
+            val tabs = if (w.tabs == 1u) "1 tab" else "${w.tabs} tabs"
+            Text(if (w.lastUsed > 0uL) "$tabs, ${ago(w.lastUsed)}" else tabs, color = goatty.faint.c, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
         Box {
             IconAction(R.drawable.ic_ellipsis, "Options for ${w.name}") { menu = true }
@@ -260,6 +263,7 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
                     menu = false
                     does(w)
                 }
+                MenuItem("Go to its last tab", R.drawable.ic_square_terminal, onClick = then(act.lastTab))
                 MenuItem(if (pinned) "Don't open at the start" else "Open at the start", R.drawable.ic_bookmark, onClick = then(act.pin))
                 MenuItem("Rename", R.drawable.ic_tag, onClick = then(act.rename))
                 MenuItem("Close", R.drawable.ic_x, danger = true, onClick = then(act.close))
@@ -270,14 +274,6 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
 
 @Composable
 private fun Told(text: String) = Text(text, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-
-/** The host and the folder something runs in. */
-@Composable
-private fun Place(host: String?, folder: String?, since: ULong = 0uL) = Facts {
-    if (!host.isNullOrEmpty()) Fact(R.drawable.ic_server, host)
-    if (!folder.isNullOrEmpty()) Fact(R.drawable.ic_folder_open, shortPath(folder))
-    if (since > 0uL) Fact(R.drawable.ic_history, ago(since), whole = true)
-}
 
 @Composable
 fun Welcome(onAdd: () -> Unit, onLookAround: () -> Unit = {}) {

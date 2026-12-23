@@ -82,6 +82,7 @@ import dev.goatty.mobile.ui.settings.SettingsScreen
 import dev.goatty.mobile.ui.settings.ThemesScreen
 import dev.goatty.mobile.ui.terminal.OutputScreen
 import dev.goatty.mobile.ui.terminal.TerminalScreen
+import dev.goatty.mobile.ui.terminal.WorkspaceScreen
 import dev.goatty.mobile.ui.ways.AddHostScreen
 import dev.goatty.mobile.ui.ways.HostTailscaleScreen
 import dev.goatty.mobile.ui.ways.ImportScreen
@@ -315,6 +316,7 @@ private fun Show(state: AppState, screen: Screen) = when (screen) {
     is Screen.HostTailscale -> HostTailscaleScreen(state, screen.id)
     Screen.KnownHosts -> KnownHostsScreen(state)
     is Screen.Host -> HostScreen(state, screen.id)
+    Screen.Workspace -> WorkspaceScreen(state)
     Screen.Terminal -> TerminalScreen(state)
     Screen.Notices -> NoticesScreen(state)
     is Screen.Output -> OutputScreen(state, screen.pane, screen.last, screen.find)

@@ -91,6 +91,7 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.DEMO
+import dev.goatty.mobile.ui.hosts.HostTile
 import dev.goatty.mobile.ui.hosts.busy
 import dev.goatty.mobile.ui.hosts.color
 import dev.goatty.mobile.ui.hosts.icon
@@ -262,7 +263,7 @@ fun ArrivingPage(name: String, host: HostView?, way: Opening?, modifier: Modifie
                 QuietButton("Other places", R.drawable.ic_house, onClick = onAgain)
                 return@Column
             }
-            IconTile(host?.icon() ?: R.drawable.ic_server, size = 56.dp)
+            if (host != null) HostTile(host, 56.dp, state = false) else IconTile(R.drawable.ic_server, size = 56.dp)
             if (name.isNotEmpty()) Text(name, color = goatty.text.c, style = MaterialTheme.typography.titleLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spinner(16.dp)
