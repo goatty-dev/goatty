@@ -750,59 +750,8 @@ impl Host {
             g
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let mut threads: Vec<(Ipv4Addr, std::thread::JoinHandle<()>)> = Vec::with_capacity(listeners.len());
-        for (bind_ip, listener) in listeners {
-            let (host, flag) = (Arc::downgrade(self), stop.clone());
-            let spawned = std::thread::Builder::new().name(format!("lan-gateway-accept-{bind_ip}")).spawn(move || {
-                while !flag.load(Ordering::SeqCst) {
-                    let accepted = listener.accept();
-                    if flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let Some(host) = host.upgrade() else { break };
-                    match accepted {
-                        Ok((stream, peer)) => {
-                            let _ = stream.set_nonblocking(false);
-                            if host.lan_bind_ip.is_none() && !lan::is_private_lan_ip(peer.ip()) && !peer.ip().is_loopback() {
-                                log::warn!("lan: rejected non-LAN peer {}", peer.ip());
-                                continue;
-                            }
-                            let _ = stream.set_nodelay(true);
-                            let Some(permit) = HandshakePermit::try_acquire(&host.handshakes, peer.ip()) else {
-                                log::warn!("lan: too many concurrent handshakes (peer {}); dropping connection", peer.ip());
-                                continue;
-                            };
-                            let _ = std::thread::Builder::new().name("lan-gateway-conn".into()).spawn(move || {
-                                host.serve_lan(stream, permit, lan_gen);
-                            });
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(25));
-                        }
-                        Err(e) => {
-                            log::warn!("lan gateway accept ({bind_ip}): {e}");
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                    }
-                }
-            });
-            match spawned {
-                Ok(t) => threads.push((bind_ip, t)),
-                Err(e) => {
-                    // Roll back any already-spawned accept threads unconditionally
-                    // (non-blocking listeners exit without relying on a wake-up connect).
-                    stop.store(true, Ordering::SeqCst);
-                    self.open.lock().active_lan_gen = None;
-                    for (_, t) in threads {
-                        if t.thread().id() != std::thread::current().id() {
-                            let _ = t.join();
-                        }
-                    }
-                    return Err(e.into());
-                }
-            }
-        }
-        let threads: Vec<std::thread::JoinHandle<()>> = threads.into_iter().map(|(_, t)| t).collect();
+        let threads = self
+            .spawn_lan_accept_threads(listeners, actual_port, lan_gen, &stop, |name, f| std::thread::Builder::new().name(name).spawn(f))?;
         let advertiser = if self.lan_mdns {
             let ad = self.build_lan_ad(actual_port, active_addrs.clone());
             match Advertiser::start(ad) {
@@ -821,6 +770,75 @@ impl Host {
         );
         *self.lan_listening.lock() = Some(LanListening { stop, port: actual_port, addrs: active_addrs, threads, advertiser });
         Ok(())
+    }
+
+    fn spawn_lan_accept_threads<S>(
+        self: &Arc<Self>,
+        listeners: Vec<(Ipv4Addr, TcpListener)>,
+        _port: u16,
+        lan_gen: u64,
+        stop: &Arc<AtomicBool>,
+        mut spawn: S,
+    ) -> Result<Vec<std::thread::JoinHandle<()>>>
+    where
+        S: FnMut(String, Box<dyn FnOnce() + Send>) -> io::Result<std::thread::JoinHandle<()>>,
+    {
+        let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::with_capacity(listeners.len());
+        for (bind_ip, listener) in listeners {
+            let (host, flag) = (Arc::downgrade(self), stop.clone());
+            let spawned = spawn(
+                format!("lan-gateway-accept-{bind_ip}"),
+                Box::new(move || {
+                    while !flag.load(Ordering::SeqCst) {
+                        let accepted = listener.accept();
+                        if flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let Some(host) = host.upgrade() else { break };
+                        match accepted {
+                            Ok((stream, peer)) => {
+                                let _ = stream.set_nonblocking(false);
+                                if host.lan_bind_ip.is_none() && !lan::is_private_lan_ip(peer.ip()) && !peer.ip().is_loopback() {
+                                    log::warn!("lan: rejected non-LAN peer {}", peer.ip());
+                                    continue;
+                                }
+                                let _ = stream.set_nodelay(true);
+                                let Some(permit) = HandshakePermit::try_acquire(&host.handshakes, peer.ip()) else {
+                                    log::warn!("lan: too many concurrent handshakes (peer {}); dropping connection", peer.ip());
+                                    continue;
+                                };
+                                let _ = std::thread::Builder::new().name("lan-gateway-conn".into()).spawn(move || {
+                                    host.serve_lan(stream, permit, lan_gen);
+                                });
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                            Err(e) => {
+                                log::warn!("lan gateway accept ({bind_ip}): {e}");
+                                std::thread::sleep(Duration::from_millis(50));
+                            }
+                        }
+                    }
+                }),
+            );
+            match spawned {
+                Ok(t) => threads.push(t),
+                Err(e) => {
+                    // Roll back any already-spawned accept threads unconditionally
+                    // (non-blocking listeners exit without relying on a wake-up connect).
+                    stop.store(true, Ordering::SeqCst);
+                    self.open.lock().active_lan_gen = None;
+                    for t in threads {
+                        if t.thread().id() != std::thread::current().id() {
+                            let _ = t.join();
+                        }
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(threads)
     }
 
     fn stop_lan_listener(&self, close_existing: bool) {
@@ -1304,6 +1322,43 @@ mod lan_tests {
         // Explicit --port on a busy port still returns an error.
         assert!(h.request(Request::EnableLan { port: Some(busy_port) }).into_result().is_err());
         drop(squatter);
+    }
+
+    #[test]
+    fn lan_spawn_failure_rolls_back_and_releases_earlier_port_without_wakeup() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = HostInfo { name: "homelab".into(), goatty: "0.4.6".into(), protocol: (7, 20) };
+        let ts = Tailscale::with_program(dir.path().join("no-tailscale"));
+        let h = Arc::new(
+            Host::new(ts, Paths::new(dir.path().join("tailnet")), dir.path().join("goattyd.gateway.sock"), info)
+                .unwrap()
+                .with_lan_test_config(Ipv4Addr::LOCALHOST, false),
+        );
+        let l1 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port1 = l1.local_addr().unwrap().port();
+        l1.set_nonblocking(true).unwrap();
+        let l2 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        l2.set_nonblocking(true).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        h.open.lock().active_lan_gen = Some(1);
+        let mut calls = 0usize;
+        let err = h
+            .spawn_lan_accept_threads(vec![(Ipv4Addr::LOCALHOST, l1), (Ipv4Addr::LOCALHOST, l2)], port1, 1, &stop, |name, f| {
+                calls += 1;
+                if calls == 2 {
+                    Err(io::Error::other("simulated thread spawn failure"))
+                } else {
+                    std::thread::Builder::new().name(name).spawn(f)
+                }
+            })
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("simulated thread spawn failure"), "{err:#}");
+        assert!(stop.load(Ordering::SeqCst));
+        assert!(h.open.lock().active_lan_gen.is_none());
+        // Earlier listener's port is released immediately without any wake-up connect.
+        let rebound = TcpListener::bind((Ipv4Addr::LOCALHOST, port1));
+        assert!(rebound.is_ok(), "earlier listener port {port1} was not released on rollback");
     }
 }
 
