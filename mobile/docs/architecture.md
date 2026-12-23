@@ -551,29 +551,29 @@ One SSH connection per host carries all channels. This needs a way to give `goat
 - goatty's gateway checks device keys but does **not** encrypt, because WireGuard does. The phone must therefore make sure the traffic really uses the tunnel.
 - `100.64.0.0/10` is not proof. Mobile carriers use the same range for their own networks, so with Tailscale off, such an address could lead into the carrier's network.
 
-- [x] Connect only when a VPN interface has a tailnet address **and** the route to the host uses it. Bind the socket to that network on Android, and look at its own address once more after connecting. Prefer the host's `fd7a:115c:a1e0::/48` address, which carriers don't use. (`tailnet.rs` and `Tailnet.kt`. Open: a try on cellular with Tailscale really off. So far the check was only told that it is.)
+- [x] Connect only when a VPN is Tailscale's **and** the route to the host uses it. Other VPNs give out addresses from 100.64.0.0/10 too, so only a `fd7a:115c:a1e0::/48` address counts as proof. Where Tailscale has IPv6 off, the route itself has to lead to other computers of a tailnet, and nowhere else. Bind the socket to that network on Android, and look at its own address once more after connecting. Prefer the host's `fd7a:115c:a1e0::/48` address, which carriers don't use. (`tailnet.rs` and `Tailnet.kt`. Open: a try on cellular with Tailscale really off. So far the check was only told that it is.)
 - [x] If Tailscale is off, say "Turn on Tailscale" with a button to its app. Never fall back silently. Once it's on, the app connects by itself.
 - [x] No device discovery in the first version: the desktop uses the Tailscale command line tool, which phones don't have. Pairing codes carry the address.
 - [ ] Later: embedded Tailscale (`libtailscale`), so no second app is needed.
 
 ### Pairing with a code
 
-A pairing code (`goattyd net pair --qr`) is single use and pairs with a goattyd in the tailnet. An SSH code (`goattyd ssh-code --qr`) carries **addresses, port, user and host key fingerprints**, never a private key: it fills in the form, and the app checks the host's key against it instead of asking. Both come from the camera, the clipboard or a link (`goatty-pair:`, `goatty-ssh:`), and nothing pairs or connects before the user said yes. Without a camera, both screens show the same six digits.
+A pairing code (`goattyd net pair --qr`) is single use and pairs with a goattyd in the tailnet. An SSH code (`goattyd ssh-code --qr`) carries **addresses, port, user and host key fingerprints**, never a private key: it fills in the form, and the app checks the host's key against it instead of asking. Both come from the camera, the clipboard or a link (`goatty-pair:`, `goatty-ssh:`), and nothing pairs or connects before the user said yes. A pairing code with a saved host's name but another key says that it replaces it. The keys of an SSH code only count for the addresses it named. If Tailscale is off, pairing goes on by itself once it's on. Without a camera, both screens show the same six digits.
 
 The phone can also do the host's part: a connected host's page **Tailscale** turns its availability on and off, lists and unpairs devices, shows a code for another device and compares its digits. A host that is connected over SSH can be paired from there without any code.
 
 ### Several routes to one host
 
 - [x] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered (`routes.json`).
-- [x] All routes must show the same pinned host key.
+- [x] All routes must show the same pinned host key. If one shows another, the warning names the address it came from.
 
 ### Plain SSH
 
 There is no daemon. `goatty-plain` stands in for one inside the app: it speaks goatty's protocol to the same client and runs the terminals in `goatty-term`, each on an SSH channel of its own. So tabs, scrolling and search are the same code as with goattyd. What it can't do is outlive the connection.
 
-- [x] The host's page says "Shells end with the connection" and offers goattyd, or tmux through a command that runs on connect. That command is read for each first terminal, so changing it doesn't sign out.
+- [x] The host's page says "Shells end with the connection" and offers goattyd, or tmux through a command that runs on connect. That command is read for each first terminal, so changing it doesn't sign out. Changes that do end shells are asked about before saving.
 - [x] Jump hosts, each with its own host key check and login. A host over Tailscale can't be one: there's no SSH.
-- [x] Agent forwarding ("Lend SSH keys") off by default, with a confirmation per use that says what is signed and with which key. Only without goattyd, whose terminals outlive the connection that would carry it.
+- [x] Agent forwarding ("Lend SSH keys") off by default, with a confirmation per use that says what is signed and with which key. The agent ends with the last shell that lends keys. Only without goattyd, whose terminals outlive the connection that would carry it.
 - [ ] Port forwarding (local) later.
 
 ### Installing or updating goattyd
@@ -614,8 +614,8 @@ There is no daemon. `goatty-plain` stands in for one inside the app: it speaks g
 ### Host keys
 
 - [x] First contact shows the fingerprint and how to check it on the computer. Codes from section 10 carry it already.
-- [x] A changed key blocks the connection. Replacing it takes a deliberate step and is never the default button.
-- [ ] Stored in OpenSSH `known_hosts` format. Import and export work. (Built and tested on a computer. On a phone the list was seen, not yet a file coming in or going out.)
+- [x] A changed key blocks the connection. If it's a jump host's, the warning names that host, and only its key is forgotten. Replacing it takes a deliberate step and is never the default button.
+- [ ] Stored in OpenSSH `known_hosts` format, listed with the hosts' names, and each can be forgotten. A key marked `@revoked` in an imported file is refused for every host its patterns cover. Import and export work. (Built and tested on a computer. On a phone the list was seen, not yet a file coming in or going out.)
 
 ### The app itself
 

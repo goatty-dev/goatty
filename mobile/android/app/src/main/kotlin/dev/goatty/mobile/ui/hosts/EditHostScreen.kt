@@ -25,6 +25,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -300,6 +302,7 @@ fun HostForm(
     /** A code brought the host's key along: nobody has to compare it. */
     checked: Boolean = false,
 ) {
+    val secret = remember { FocusRequester() }
     Page(
         if (old == null) "Add a host" else "Edit $old",
         onBack = act.back,
@@ -328,7 +331,7 @@ fun HostForm(
             Field(user, act.user, "User", Modifier.weight(1f), keyboard = PlainText)
             Field(port, act.port, "Port", Modifier.width(104.dp), keyboard = PlainText.copy(keyboardType = KeyboardType.Number))
         }
-        Field(name, act.name, "Name (optional)", placeholder = address.ifBlank { null }, keyboard = KeyboardOptions(imeAction = if (byKey) ImeAction.Done else ImeAction.Next))
+        Field(name, act.name, "Name (optional)", placeholder = address.ifBlank { null }, keyboard = KeyboardOptions(imeAction = ImeAction.Done), onNext = if (byKey) null else ({ secret.requestFocus() }))
         if (checked) Group { Item("The code has the host's key", "The app checks by itself that it's the right host.", R.drawable.ic_shield_check) }
 
         SectionTitle("Sign in with")
@@ -344,7 +347,7 @@ fun HostForm(
             if (savedPassword) SavedPassword("Used if the key is refused.", act.forgetPassword)
         } else {
             if (savedPassword) SavedPassword("Encrypted on this phone.", act.forgetPassword)
-            Secret(password, if (savedPassword) "New password" else "Password", hint = if (savedPassword) null else "Leave it empty to be asked each time.", onGo = { if (address.isNotBlank()) act.save(true) })
+            Secret(password, if (savedPassword) "New password" else "Password", Modifier.focusRequester(secret), hint = if (savedPassword) null else "Leave it empty to be asked each time.", onGo = { if (address.isNotBlank()) act.save(true) })
         }
 
         Group(Modifier.padding(top = 14.dp)) {

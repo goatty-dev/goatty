@@ -471,6 +471,8 @@ fun Field(
     mono: Boolean = false,
     /** What the keyboard's own button does, instead of moving on to the next field. */
     onGo: (() -> Unit)? = null,
+    /** Which field is next, where something else is in between. */
+    onNext: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val below = error ?: hint
@@ -481,8 +483,8 @@ fun Field(
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,
-        keyboardOptions = if (onGo != null) keyboard.copy(imeAction = ImeAction.Go) else keyboard,
-        keyboardActions = if (onGo != null) KeyboardActions { onGo() } else KeyboardActions.Default,
+        keyboardOptions = if (onGo != null) keyboard.copy(imeAction = ImeAction.Go) else if (onNext != null) keyboard.copy(imeAction = ImeAction.Next) else keyboard,
+        keyboardActions = (onGo ?: onNext)?.let { go -> KeyboardActions { go() } } ?: KeyboardActions.Default,
         singleLine = lines == 1,
         minLines = lines,
         maxLines = if (lines == 1) 1 else lines + 6,
