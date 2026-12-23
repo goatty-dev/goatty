@@ -6,11 +6,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
-import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Pill
@@ -29,9 +29,9 @@ fun HostsScreen(state: AppState) {
             if (h.phase == Phase.Idle || h.phase is Phase.Failed) state.core.app.connect(h.host.id)
             state.go(Screen.Host(h.host.id))
         },
-        onShell = { state.openPane(it.host.id, null) },
+        onShell = { state.open(Target.Shell(it.host.id, null)) },
         onEdit = { state.go(Screen.EditHost(it.host.id)) },
-        onAdd = { state.go(Screen.EditHost(null)) },
+        onAdd = { state.go(Screen.AddHost) },
         onKeys = { state.go(Screen.Keys) },
     )
 }
@@ -53,13 +53,13 @@ fun HostsPage(
         },
     ) {
         if (hosts.isEmpty()) {
-            Empty(R.drawable.ic_server, "No hosts yet", "Any computer you reach over SSH.") { PrimaryButton("Add a host", R.drawable.ic_plus, onClick = onAdd) }
+            Empty(R.drawable.ic_server, "No hosts yet", "Any computer you reach over SSH or Tailscale.") { PrimaryButton("Add a host", R.drawable.ic_plus, onClick = onAdd) }
             return@Page
         }
         Group {
-            for (h in hosts.sortedByDescending { it.host.lastUsed }) {
+            for (h in hosts) {
                 Item(
-                    hosts.nameOf(h.host), h.host.route, detailLines = 1, leading = { IconTile(h.icon(), badge = h.color()) },
+                    hosts.nameOf(h.host), hosts.wayTo(h.host), detailLines = 1, leading = { HostTile(h) },
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },
                     trailing = {
                         when (h.phase) {

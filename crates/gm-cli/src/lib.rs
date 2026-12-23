@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use goatty_mobile_core::questions::QuestionKind;
-use goatty_mobile_core::{App, AppConfig, CoreError, PaneEvent, Platform, PlatformError, Progress, Topic};
+use goatty_mobile_core::tailnet::TailnetWay;
+use goatty_mobile_core::{App, AppConfig, CoreError, Notice, PaneEvent, Platform, PlatformError, Progress, Topic};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{DerSignature, SigningKey};
 use p256::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey as _};
@@ -23,19 +24,31 @@ fn failed(e: impl std::fmt::Display) -> PlatformError {
 }
 
 /// What happened since the start, for whoever waits for it.
-#[derive(Default)]
 pub struct Desktop {
     vault: PathBuf,
     changes: Mutex<u64>,
     woken: Condvar,
     events: Mutex<Vec<(u64, PaneEvent)>>,
     dirty: Mutex<HashMap<u64, u64>>,
+    /// The notices shown now.
+    pub notices: Mutex<Vec<Notice>>,
     pub signatures: AtomicU64,
+    /// The desktop's own routes lead into the tailnet, if it's in one.
+    pub tailnet: Mutex<TailnetWay>,
 }
 
 impl Desktop {
     pub fn app(dir: PathBuf) -> Result<(Arc<App>, Arc<Self>), CoreError> {
-        let me = Arc::new(Self { vault: dir.join("vault"), ..Self::default() });
+        let me = Arc::new(Self {
+            vault: dir.join("vault"),
+            changes: Mutex::default(),
+            woken: Condvar::new(),
+            events: Mutex::default(),
+            dirty: Mutex::default(),
+            notices: Mutex::default(),
+            signatures: AtomicU64::new(0),
+            tailnet: Mutex::new(TailnetWay::Through { network: 0 }),
+        });
         std::fs::create_dir_all(&me.vault).map_err(|e| CoreError::Failed { why: e.to_string() })?;
         let config = AppConfig { dir: dir.join("app").to_string_lossy().into_owned(), device: "gm-cli".into() };
         Ok((App::new(config, me.clone())?, me))
@@ -95,6 +108,19 @@ impl Platform for Desktop {
         self.notify();
     }
 
+    fn notice(&self, notice: Notice) {
+        let mut all = self.notices.lock();
+        all.retain(|n| n.key != notice.key);
+        all.push(notice);
+        drop(all);
+        self.notify();
+    }
+
+    fn notice_over(&self, key: String) {
+        self.notices.lock().retain(|n| n.key != key);
+        self.notify();
+    }
+
     fn secret_get(&self, name: String, _: bool) -> Result<Option<Vec<u8>>, PlatformError> {
         match std::fs::read(self.file(&name)) {
             Ok(v) => Ok(Some(v)),
@@ -134,6 +160,10 @@ impl Platform for Desktop {
         Ok(signature.as_bytes().to_vec())
     }
 
+    fn tailnet_way(&self, _: String) -> TailnetWay {
+        *self.tailnet.lock()
+    }
+
     fn download(&self, url: String, path: String, progress: Arc<Progress>) -> Result<(), PlatformError> {
         let response = ureq::get(&url).call().map_err(failed)?;
         let total = response.body().content_length().unwrap_or(0);
@@ -160,7 +190,7 @@ pub fn answer_all(app: &App, password: &str) -> bool {
     let questions = app.questions();
     for q in &questions {
         let fields = match &q.kind {
-            QuestionKind::HostKey { .. } => vec![],
+            QuestionKind::HostKey { .. } | QuestionKind::UseKey { .. } => vec![],
             QuestionKind::Login { fields, .. } => vec![password.to_string(); fields.len()],
         };
         app.answer(q.id, true, fields, false);

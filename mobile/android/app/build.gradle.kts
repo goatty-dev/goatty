@@ -25,7 +25,10 @@ android {
         buildConfig = true
     }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug {
+            // -Pbeside=.check installs next to a debug app that another machine built and signed.
+            applicationIdSuffix = ".debug" + (findProperty("beside") ?: "")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -52,6 +55,8 @@ android {
             it.systemProperty("robolectric.graphicsMode", "NATIVE")
             it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
             it.maxHeapSize = "1500m"
+            // Where only the log is left, it has to say what went wrong.
+            it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             it.jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED")
         }
     }
@@ -63,11 +68,15 @@ dependencies {
     implementation(libs.androidx.core)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.lifecycle)
+    implementation(libs.androidx.window)
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
     implementation(libs.coroutines)
     implementation(libs.zxing)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

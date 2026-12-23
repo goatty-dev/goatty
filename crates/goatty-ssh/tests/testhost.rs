@@ -13,6 +13,13 @@ use parking_lot::Mutex;
 
 const PASSWORD: &str = "goatty-test";
 
+/// 2200 and 2201, unless another test host is meant (see `run.sh`). Others are
+/// ports inside it.
+fn port(port: u16) -> u16 {
+    let base = std::env::var("TESTHOST_PORT").map_or(2200, |p| p.parse().unwrap());
+    if port >= 2200 { base + port - 2200 } else { port }
+}
+
 fn script(args: &[&str]) {
     let run = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testhost/run.sh");
     assert!(Command::new(run).args(args).status().unwrap().success(), "run.sh {args:?}");
@@ -33,6 +40,11 @@ struct User {
     signer: Option<Signer>,
     signed: AtomicUsize,
     think: Duration,
+    /// What a code said about the host's keys.
+    expected: Vec<String>,
+    /// Lets programs on the host use the keys.
+    lend: bool,
+    uses: Mutex<Vec<KeyUse>>,
 }
 
 impl Ask for User {
@@ -60,10 +72,23 @@ impl Ask for User {
         self.signed.fetch_add(1, Ordering::Relaxed);
         self.signer.as_ref().ok_or("no key")?(data)
     }
+    fn expected_keys(&self, _: &Hop) -> Vec<String> {
+        self.expected.clone()
+    }
+    fn agent_keys(&self, _: &Hop) -> Vec<String> {
+        self.credentials.iter().filter_map(|c| if let Credential::Key(k) = c { Some(k.info().public) } else { None }).collect()
+    }
+    fn agent_key(&self, _: &goatty_ssh::KeyInfo) -> Option<Credential> {
+        self.credentials.first().cloned()
+    }
+    fn use_key(&self, request: &KeyUse) -> bool {
+        self.uses.lock().push(request.clone());
+        self.lend
+    }
 }
 
-fn hop(user: &str, port: u16) -> Hop {
-    Hop { id: format!("{user}:{port}"), host: "127.0.0.1".into(), port, user: user.into() }
+fn hop(user: &str, at: u16) -> Hop {
+    Hop::new(&format!("{user}:{at}"), "127.0.0.1", port(at), user)
 }
 
 struct Setup {
@@ -118,6 +143,18 @@ fn password_login_and_commands() {
     match s.login.exec("true", false) {
         Err(e @ Error::Denied { asked: false, .. }) => assert!(e.needs_user() && e.to_string().contains("Permission denied"), "{e}"),
         other => panic!("{:?}", other.err()),
+    }
+}
+
+#[test]
+#[ignore = "needs testhost"]
+fn a_refused_saved_password_is_told() {
+    for port in [2200, 2201] {
+        let wrong = Credential::Password(Zeroizing::new("old".into()));
+        let s = setup(vec![hop("dev", port)], User { credentials: vec![wrong], answers: vec!["nope", PASSWORD].into(), ..trusting() });
+        assert_eq!(output(&s.login, "whoami").0, "dev\n");
+        let asked: Vec<_> = s.user.questions.lock().iter().map(|q| (q.saved_refused, q.retry)).collect();
+        assert_eq!(asked, [(true, false), (false, true)], "{port}");
     }
 }
 
@@ -252,13 +289,13 @@ fn host_keys_are_enforced() {
     s.login.connect(true).unwrap();
     s.login.reset();
     let other = SoftwareKey::generate(KeyKind::Ed25519, "").unwrap().info();
-    std::fs::write(s.keys.path(), format!("[127.0.0.1]:2200 {}\n", other.public)).unwrap();
+    std::fs::write(s.keys.path(), format!("[127.0.0.1]:{} {}\n", port(2200), other.public)).unwrap();
     match s.login.exec("true", true).err().unwrap() {
-        Error::HostKeyChanged { saved, port: 2200, .. } => assert_eq!(saved, other.fingerprint),
+        Error::HostKeyChanged { saved, port: at, .. } if at == port(2200) => assert_eq!(saved, other.fingerprint),
         e => panic!("{e}"),
     }
     assert_eq!(s.user.host_questions.lock().len(), 1);
-    assert!(s.keys.forget("127.0.0.1", 2200).unwrap());
+    assert!(s.keys.forget("127.0.0.1", port(2200)).unwrap());
     s.login.connect(true).unwrap();
 }
 
@@ -320,4 +357,185 @@ fn nobody_listening() {
     let s = setup(vec![hop("dev", 1)], trusting());
     let e = s.login.exec("true", true).err().unwrap();
     assert!(matches!(e, Error::Unreachable { .. }) && !e.needs_user(), "{e}");
+}
+
+fn terminal(command: Option<&str>) -> Terminal {
+    Terminal {
+        term: "xterm-256color".into(),
+        size: Size { cols: 50, rows: 20, width: 500, height: 400 },
+        command: command.map(Into::into),
+        env: vec![("LC_GOATTY".into(), "1".into())],
+        forward_agent: false,
+    }
+}
+
+/// What a terminal prints until `end`.
+fn until(e: &mut Exec, end: &str) -> String {
+    let mut out = Vec::new();
+    let mut buf = [0; 4096];
+    loop {
+        let n = e.stdout.read(&mut buf).unwrap();
+        out.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&out);
+        if text.contains(end) || n == 0 {
+            return text.into_owned();
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs testhost"]
+fn a_shell_with_a_terminal() {
+    let s = setup(vec![hop("dev", 2200)], User { credentials: vec![password()], ..trusting() });
+    let mut e = s.login.shell(&terminal(None), true).unwrap();
+    e.stdin.write_all(b"echo \"size $(stty size) $TERM $LC_GOATTY end\"; stty -a | grep -o iutf8\n").unwrap();
+    assert!(until(&mut e, "1 end\r\n").contains("size 20 50 xterm-256color 1 end"));
+    e.control.resize(Size { cols: 80, rows: 24, width: 0, height: 0 });
+    std::thread::sleep(Duration::from_millis(300));
+    e.stdin.write_all(b"echo \"now $(stty size) end\"\n").unwrap();
+    assert!(until(&mut e, "24 80 end").contains("iutf8"));
+    e.stdin.write_all(b"exit 7\n").unwrap();
+    until(&mut e, "nothing");
+    assert_eq!(e.control.wait(Duration::from_secs(5)), Some(7));
+
+    let mut e = s.login.shell(&terminal(Some("tty && echo done")), true).unwrap();
+    assert!(until(&mut e, "nothing").contains("/dev/pts/"));
+
+    // It ends with the connection, without a code.
+    let mut e = s.login.shell(&terminal(None), true).unwrap();
+    s.login.reset();
+    until(&mut e, "nothing");
+    assert_eq!((e.control.wait(Duration::from_secs(5)), e.control.ended()), (None, true));
+}
+
+#[test]
+#[ignore = "needs testhost"]
+fn several_routes_with_one_key() {
+    let route = |host: &str, port| Route { host: host.into(), port };
+    let user = || User { credentials: vec![password()], ..trusting() };
+    let mut h = hop("dev", 2200);
+    h.host = "devbox".into();
+    h.routes = vec![route("nowhere.invalid", 22), route("127.0.0.1", 2999), route("127.0.0.1", port(2200))];
+    let s = setup(vec![h.clone()], user());
+    assert_eq!(output(&s.login, "whoami").0, "dev\n");
+    assert_eq!(s.login.route(), Some(route("127.0.0.1", port(2200))));
+    // One host, one key, whatever the route.
+    assert_eq!(s.keys.list().iter().map(|k| k.host.as_str()).collect::<Vec<_>>(), [format!("[devbox]:{}", port(2200))]);
+    s.login.reset();
+    h.routes.reverse();
+    let again = Login::new(vec![h], s.user.clone(), s.keys.clone());
+    assert_eq!(output(&again, "whoami").0, "dev\n");
+    assert_eq!(s.user.host_questions.lock().len(), 1);
+
+    // Something else has the first address here: it gets nothing, the next is tried.
+    let mut inner = Hop::new("inner", "inner", 22, "dev");
+    inner.routes = vec![route("127.0.0.1", 22)];
+    let through = |inner: Hop, s: &Setup| Login::new(vec![hop("dev", 2200), inner], s.user.clone(), s.keys.clone());
+    assert_eq!(output(&through(inner.clone(), &s), "whoami").0, "dev\n");
+    inner.routes = vec![route("127.0.0.1", 2300), route("127.0.0.1", 22)];
+    assert_eq!(output(&through(inner.clone(), &s), "whoami").0, "dev\n");
+    // With nothing else left it's an error, not a question.
+    inner.routes.truncate(1);
+    match through(inner, &s).exec("true", true) {
+        Err(Error::HostKeyChanged { .. }) => {}
+        other => panic!("{:?}", other.err()),
+    }
+}
+
+#[test]
+#[ignore = "needs testhost"]
+fn keys_from_a_code() {
+    let route = |port| Route { host: "127.0.0.1".into(), port };
+    let s = setup(vec![hop("dev", 2200)], User { credentials: vec![password()], ..trusting() });
+    s.login.connect(true).unwrap();
+    let right = s.keys.list()[0].fingerprint.clone();
+    let with = |expected: &str, ports: &[u16]| {
+        let mut inner = Hop::new("inner", "inner", 22, "dev");
+        inner.routes = ports.iter().map(|p| route(*p)).collect();
+        // Nobody would confirm a key here.
+        let user = User { credentials: vec![password()], expected: vec![expected.into()], ..User::default() };
+        setup(vec![hop("dev", 2200), inner], user)
+    };
+    // Something else has the first address: the code tells, the next is tried.
+    let s = with(&right, &[2300, 22]);
+    assert_eq!(output(&s.login, "whoami").0, "dev\n");
+    assert!(s.user.host_questions.lock().is_empty());
+    let s = with(&right, &[2300]);
+    assert!(matches!(s.login.exec("true", true), Err(Error::HostKeyUnexpected { .. })));
+    let s = with("SHA256:other", &[22]);
+    assert!(matches!(s.login.exec("true", true), Err(Error::HostKeyUnexpected { .. })));
+    assert!(s.keys.list().is_empty());
+}
+
+#[test]
+#[ignore = "needs testhost"]
+fn certificates() {
+    let dir = tempfile::tempdir().unwrap();
+    let keygen = |args: &[&str]| assert!(Command::new("ssh-keygen").current_dir(&dir).args(args).status().unwrap().success());
+    keygen(&["-q", "-t", "ed25519", "-N", "", "-f", "ca"]);
+    let read = |f: &str| std::fs::read_to_string(dir.path().join(f)).unwrap();
+    script(&["ca", read("ca.pub").trim()]);
+    for kind in ["ed25519", "rsa", "ecdsa"] {
+        let _ = std::fs::remove_file(dir.path().join("id"));
+        keygen(&["-q", "-t", kind, "-N", "", "-f", "id"]);
+        keygen(&["-q", "-s", "ca", "-I", "leon@work", "-n", "keyonly", "-V", "+1h", "-z", "7", "id.pub"]);
+        let certificate = Certificate::parse(&read("id-cert.pub")).unwrap();
+        let info = certificate.info();
+        assert_eq!((info.key_id.as_str(), info.serial, info.users.as_slice()), ("leon@work", 7, &["keyonly".to_string()][..]));
+        assert!(info.until.is_some() && certificate.is_for(&read("id.pub")) && !certificate.is_for(&read("ca.pub")));
+        let key = SoftwareKey::parse(&read("id"), None).unwrap().unwrap();
+        // The key alone isn't enough.
+        let s = setup(vec![hop("keyonly", 2200)], User { credentials: vec![Credential::Key(key.clone())], ..trusting() });
+        assert!(matches!(s.login.exec("true", true), Err(Error::Denied { .. })), "{kind}");
+        let certified = Credential::Certified { certificate: certificate.clone(), key: Box::new(Credential::Key(key)) };
+        let s = setup(vec![hop("keyonly", 2200)], User { credentials: vec![certified], ..trusting() });
+        assert_eq!(output(&s.login, "whoami").0, "keyonly\n", "{kind}");
+        if kind == "ecdsa" {
+            // The same with a key that never leaves the phone's key store.
+            let pem = dir.path().join("id");
+            keygen(&["-q", "-p", "-m", "PEM", "-N", "", "-f", "id"]);
+            let sign: Signer = Box::new(move |data| {
+                use std::process::Stdio;
+                let mut c = Command::new("openssl")
+                    .args(["dgst", "-sha256", "-sign"])
+                    .arg(&pem)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                c.stdin.take().unwrap().write_all(data).unwrap();
+                Ok(c.wait_with_output().unwrap().stdout)
+            });
+            let stored = Credential::Stored { id: "hw".into(), public: read("id.pub") };
+            let certified = Credential::Certified { certificate, key: Box::new(stored) };
+            let s = setup(vec![hop("keyonly", 2200)], User { credentials: vec![certified], signer: Some(sign), ..trusting() });
+            assert_eq!(output(&s.login, "whoami").0, "keyonly\n", "stored");
+        }
+    }
+    assert!(Certificate::parse(&read("id.pub")).unwrap_err().to_string().contains("isn't an SSH certificate"));
+}
+
+#[test]
+#[ignore = "needs testhost"]
+fn agent_forwarding_asks_every_time() {
+    for key in [KeyKind::Ed25519, KeyKind::EcdsaP256] {
+        let key = SoftwareKey::generate(key, "phone").unwrap();
+        script(&["key", &key.info().public]);
+        let user = User { credentials: vec![Credential::Key(key)], lend: true, ..trusting() };
+        let s = setup(vec![hop("dev", 2200)], user);
+        let ssh = "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes keyonly@127.0.0.1 whoami";
+        let mut t = terminal(Some(&format!("ssh-add -l; {ssh}; {ssh}; echo done")));
+        t.forward_agent = true;
+        let mut e = s.login.shell(&t, true).unwrap();
+        let text = until(&mut e, "done");
+        assert!(text.contains("phone (") && text.matches("keyonly\r\n").count() == 2, "{text}");
+        let uses = s.user.uses.lock().clone();
+        assert_eq!(uses.len(), 2);
+        assert_eq!(uses[0].purpose, KeyPurpose::Login { user: "keyonly".into() });
+        // Without being asked for, nothing is lent.
+        t.forward_agent = false;
+        let text = until(&mut s.login.shell(&t, true).unwrap(), "done");
+        assert!(!text.contains("phone ("), "{text}");
+        assert_eq!(s.user.uses.lock().len(), 2);
+    }
 }

@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::login::Live;
 use crate::runtime;
+use crate::shell::{Forwarding, Size};
 
 /// Messages (at most 32 KiB each) waiting for a reader. A reader that stops
 /// reading stops the host, through SSH's flow control.
@@ -78,9 +79,17 @@ struct End {
 pub struct Control {
     end: Arc<(Mutex<End>, Condvar)>,
     kill: watch::Sender<bool>,
+    /// Only the newest size matters.
+    size: watch::Sender<Option<Size>>,
 }
 
 impl Control {
+    /// Tell the host the terminal's new size. Nothing happens for a command
+    /// without a terminal.
+    pub fn resize(&self, size: Size) {
+        self.size.send_if_modified(|s| s.replace(size) != Some(size));
+    }
+
     /// Wait up to `timeout` for the end. `None`: still running, or it ended
     /// without a code (killed, or the connection was lost).
     pub fn wait(&self, timeout: Duration) -> Option<i32> {
@@ -106,12 +115,13 @@ impl Control {
 
 /// Drive `channel`, on which `exec` was requested. `live` keeps the login
 /// (and its jump hosts) up as long as the command runs.
-pub(crate) fn start(channel: Channel<Msg>, live: Arc<Live>) -> Exec {
+pub(crate) fn start(channel: Channel<Msg>, live: Arc<Live>, forwarding: Option<Forwarding>) -> Exec {
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(QUEUE);
     let (out_tx, out_rx) = mpsc::channel(QUEUE);
     let (err_tx, err_rx) = mpsc::channel(QUEUE);
     let (kill, mut killed) = watch::channel(false);
-    let control = Control { end: Arc::default(), kill };
+    let (size, mut sizes) = watch::channel(None);
+    let control = Control { end: Arc::default(), kill, size };
     let (mut reader, writer) = channel.split();
     let writer = Arc::new(writer);
 
@@ -123,6 +133,16 @@ pub(crate) fn start(channel: Channel<Msg>, live: Arc<Live>) -> Exec {
             }
         }
         let _ = w.eof().await;
+    });
+
+    let w = writer.clone();
+    let resize = runtime().spawn(async move {
+        while sizes.changed().await.is_ok() {
+            let Some(Size { cols, rows, width, height }) = *sizes.borrow_and_update() else { continue };
+            if w.window_change(cols, rows, width, height).await.is_err() {
+                return;
+            }
+        }
     });
 
     let end = control.end.clone();
@@ -152,6 +172,8 @@ pub(crate) fn start(channel: Channel<Msg>, live: Arc<Live>) -> Exec {
             _ = killed.wait_for(|k| *k) => {}
         }
         feed.abort();
+        resize.abort();
+        drop(forwarding);
         {
             let mut e = end.0.lock();
             e.ended = true;

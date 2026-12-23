@@ -18,8 +18,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,13 +43,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.LineAction
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.IconAction
+import dev.goatty.mobile.ui.Menu
+import dev.goatty.mobile.ui.MenuItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import kotlinx.coroutines.FlowPreview
@@ -164,14 +163,14 @@ fun ComposerBox(
             IconAction(R.drawable.ic_x, "Close the composer", onClick = onClose)
             Box {
                 IconAction(R.drawable.ic_history, "Sent before") { past = history() }
-                DropdownMenu(past != null, { past = null }, containerColor = goatty.menu.c) {
+                Menu(past != null, { past = null }) {
                     val all = past.orEmpty()
-                    if (all.isEmpty()) DropdownMenuItem({ Text("Nothing sent yet") }, { past = null }, enabled = false)
+                    if (all.isEmpty()) MenuItem("Nothing sent yet", null, enabled = false) { past = null }
                     for (t in all.take(20)) {
-                        DropdownMenuItem({ Text(t.trim(), maxLines = 2, overflow = TextOverflow.Ellipsis) }, {
+                        MenuItem(t.trim(), null, lines = 2) {
                             text.setTextAndPlaceCursorAtEnd(t)
                             past = null
-                        })
+                        }
                     }
                 }
             }

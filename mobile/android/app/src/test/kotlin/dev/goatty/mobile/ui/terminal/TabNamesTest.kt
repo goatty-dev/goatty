@@ -1,13 +1,17 @@
 package dev.goatty.mobile.ui.terminal
 
-import dev.goatty.mobile.core.PaneLink
-import dev.goatty.mobile.core.PaneView
+import dev.goatty.mobile.core.Area
+import dev.goatty.mobile.core.PaneSpot
+import dev.goatty.mobile.core.ProgramIcon
+import dev.goatty.mobile.core.TabView
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class TabNamesTest {
-    private fun pane(title: String, cwd: String?) =
-        PaneView(0uL, "a", 0uL, title, "zsh", cwd, PaneLink.Connected, false, 80u, 24u, null, null, true, true, false)
+    private fun pane(title: String, cwd: String?, name: String? = null) = TabView(
+        0uL, "a", name, listOf(PaneSpot("a", 1uL, 1uL, title, "zsh", cwd, ProgramIcon.Terminal, null, null, false, Area(0f, 0f, 1f, 1f), false, false, false, null)),
+        emptyList(), 1uL, false, null, null,
+    )
 
     @Test
     fun onlySameTitlesGetMore() {

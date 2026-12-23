@@ -1,5 +1,6 @@
 package dev.goatty.mobile.ui.settings
 
+import android.provider.Settings as Phone
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,36 +26,46 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.AppLock
+import dev.goatty.mobile.core.NotifyRule
 import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.ThemeChoice
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
-import dev.goatty.mobile.ui.ChoiceItem
+import dev.goatty.mobile.ui.Body
+import dev.goatty.mobile.ui.ChoiceRow
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Leads
+import dev.goatty.mobile.ui.Notice
 import dev.goatty.mobile.ui.Page
+import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.Segments
 import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hasScreenLock
+import dev.goatty.mobile.ui.notificationsAllowed
+import dev.goatty.mobile.ui.openNotificationSettings
+import dev.goatty.mobile.ui.rememberNotificationQuestion
 import dev.goatty.mobile.ui.terminal.Drafts
 import dev.goatty.mobile.ui.tile
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(state: AppState) {
     val settings by state.core.settings.collectAsStateWithLifecycle()
     // From a terminal it's a page like any other, with a way back.
-    SettingsHub(settings, if (state.atPlace) null else ({ state.back() })) { state.go(it) }
+    SettingsHub(settings, if (state.stack.first() == Screen.Settings) null else ({ state.back() })) { state.go(it) }
 }
 
 @Composable
@@ -75,8 +86,19 @@ fun SettingsOfScreen(state: AppState, page: SettingsPage) {
     val settings by state.core.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val themes by produceState(emptyList<ThemeChoice>()) { value = withContext(Dispatchers.Default) { state.core.app.themes() } }
+    var refused by remember { mutableStateOf(false) }
+    val ask = rememberNotificationQuestion(refused = { refused = true })
+    if (refused) Ask("Your phone keeps goatty silent", "Phone settings", {
+        refused = false
+        context.openNotificationSettings()
+    }, { refused = false }, dismiss = "Not now") { Body("Notifications are off in its settings.") }
     SettingsList(
-        page, settings, themes, { state.back() }, { state.go(it) }, { f -> state.run({ state.core.change(f) }) },
+        page, settings, themes, { state.back() }, { state.go(it) }, { f ->
+            val now = state.core.settings.value
+            if (f(now).tells().any { it !in now.tells() }) ask()
+            // Nobody could open it again.
+            if (now.appLock == AppLock.OFF && f(now).appLock != AppLock.OFF && !context.hasScreenLock()) state.say("Set a screen lock for this phone first.") else state.run({ state.core.change(f) })
+        },
         onDeed = {
             when (it) {
                 Deed.FORGET_COMPOSER -> {
@@ -87,6 +109,11 @@ fun SettingsOfScreen(state: AppState, page: SettingsPage) {
         },
     )
 }
+
+/** What it may notify about. */
+private fun Settings.tells() = listOfNotNull(
+    "waiting".takeIf { notifyWaiting }, "done".takeIf { notifyDone }, "programs".takeIf { notifyPrograms }, "system".takeIf { notifySystem != NotifyRule.NEVER },
+)
 
 @Composable
 fun SettingsList(
@@ -101,11 +128,23 @@ fun SettingsList(
     // Where a slider is while it's still held, for the preview.
     var trying by remember(s) { mutableStateOf<Settings?>(null) }
     Page(page.title, onBack, top = if (page == SettingsPage.APPEARANCE) ({ Preview(trying ?: s) }) else null) {
+        if (page == SettingsPage.NOTIFICATIONS) Silenced()
         for (section in page.sections) {
             section.title?.let { SectionTitle(it) }
             Group { for (x in section.settings) Row(x, s, themes, onGo, onChange, { trying = it }, onDeed) }
         }
     }
+}
+
+/** The phone has the last word on notifications: nothing below comes through without it. */
+@Composable
+private fun Silenced() {
+    val context = LocalContext.current
+    // Looked up again on the way back from the phone's settings.
+    val shown by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    if (remember(shown) { context.notificationsAllowed() }) return
+    val ask = rememberNotificationQuestion(refused = context::openNotificationSettings)
+    Notice(goatty.warningTone, "Your phone keeps goatty silent", "Until you allow it, nothing gets through.", R.drawable.ic_bell) { QuietButton("Allow", R.drawable.ic_bell, onClick = ask) }
 }
 
 @Composable
@@ -144,18 +183,7 @@ private fun <T> PickRow(x: Pick<T>, s: Settings, onChange: ((Settings) -> Settin
         }
         return
     }
-    var open by remember { mutableStateOf(false) }
-    Item(x.title, x.choices.find { it.value == now }?.label, onClick = { open = true })
-    if (open) {
-        Ask(x.title, null, {}, { open = false }) {
-            Column {
-                for (c in x.choices) ChoiceItem(c.label, c.detail, c.value == now) {
-                    pick(c.value)
-                    open = false
-                }
-            }
-        }
-    }
+    ChoiceRow(x.title, x.choices, now, onPick = pick)
 }
 
 /**

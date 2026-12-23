@@ -16,6 +16,34 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import dev.goatty.mobile.core.App
+import dev.goatty.mobile.core.Activity
+import dev.goatty.mobile.core.Agent
+import dev.goatty.mobile.core.AgentCard
+import dev.goatty.mobile.core.Area
+import dev.goatty.mobile.core.CardHost
+import dev.goatty.mobile.core.Elsewhere
+import dev.goatty.mobile.core.Notice
+import dev.goatty.mobile.core.NoticeKind
+import dev.goatty.mobile.core.PaneSpot
+import dev.goatty.mobile.core.ProgramIcon
+import dev.goatty.mobile.core.RunningCard
+import dev.goatty.mobile.core.StartView
+import dev.goatty.mobile.core.TabView
+import dev.goatty.mobile.core.WaitsFor
+import dev.goatty.mobile.core.WorkspaceCard
+import dev.goatty.mobile.core.WorkspaceHost
+import dev.goatty.mobile.core.WorkspaceView
+import dev.goatty.mobile.ui.Entry
+import dev.goatty.mobile.ui.FinderPage
+import dev.goatty.mobile.ui.Locked
+import dev.goatty.mobile.ui.NoticesPage
+import dev.goatty.mobile.ui.Toasts
+import dev.goatty.mobile.ui.Window
+import dev.goatty.mobile.ui.terminal.WorkspacePage
+import dev.goatty.mobile.ui.terminal.PanesSheet
+import dev.goatty.mobile.ui.terminal.SideTabs
+import dev.goatty.mobile.ui.terminal.TabBar
+import dev.goatty.mobile.ui.terminal.TabMenu
 import dev.goatty.mobile.core.AppConfig
 import dev.goatty.mobile.core.DaemonProblem
 import dev.goatty.mobile.core.FailureKind
@@ -38,6 +66,7 @@ import dev.goatty.mobile.core.QuestionField
 import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.core.SshKey
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.GoattyTheme
 import dev.goatty.mobile.ui.Places
 import dev.goatty.mobile.ui.Screen
@@ -61,9 +90,7 @@ import dev.goatty.mobile.ui.terminal.KeyBar
 import dev.goatty.mobile.ui.terminal.LinkBar
 import dev.goatty.mobile.ui.terminal.LinkContent
 import dev.goatty.mobile.ui.terminal.PasteDialog
-import dev.goatty.mobile.ui.terminal.Sessions
 import dev.goatty.mobile.ui.terminal.Sheet
-import dev.goatty.mobile.ui.terminal.Strip
 import dev.goatty.mobile.ui.terminal.TerminalMenu
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -83,6 +110,8 @@ import java.nio.file.Files
 class ScreensTest {
     @get:Rule val compose = createComposeRule()
     private lateinit var app: App
+    private val now = (System.currentTimeMillis() / 1000).toULong()
+    private val none = StartView(emptyList(), emptyList(), emptyList())
 
     @Before
     fun start() {
@@ -97,8 +126,8 @@ class ScreensTest {
         captureScreenRoboImage("build/screens/$name.png")
     }
 
-    private val devbox = Host("a", "devbox", "devbox.example.org", 22u, "me", "k", null, false, null, 20uL)
-    private val nas = Host("b", "", "192.168.1.20", 2222u, "admin", null, null, true, null, 10uL)
+    private val devbox = Host("a", "devbox", "devbox.example.org", 22u, "me", "k", null, false, null, 20uL, way = Way.GOATTYD)
+    private val nas = Host("b", "", "192.168.1.20", 2222u, "admin", null, null, true, null, 10uL, way = Way.GOATTYD)
 
     private fun session(id: Int, title: String, process: String, cwd: String, attached: Int = 0, pane: ULong? = null) =
         SessionView(id.toULong(), title, cwd, process, 80u, 24u, attached.toUInt(), 0uL, pane)
@@ -110,24 +139,54 @@ class ScreensTest {
     )
 
     private fun view(host: Host, phase: Phase, sessions: List<SessionView> = emptyList(), update: Boolean = false, login: LoginWay? = LoginWay.KEY) =
-        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, login, sessions, 1uL)
+        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, login, sessions, 1uL, color = if (host.id == "a") 0xff88c0d0u else 0xffb48eadu)
 
     private fun pane(id: Int, title: String, link: PaneLink = PaneLink.Connected, state: ProgramState? = null, watching: Boolean = false) = PaneView(
         id.toULong(), "a", id.toULong(), title, "zsh", "/home/me/code", link, watching, 120u, 40u, "main",
-        state?.let { ProgramReport("claude", it, null, null, null) }, true, true, false,
+        state?.let { ProgramReport("claude", it, null, null, null, null) }, true, true, false, ProgramIcon.Terminal, false,
     )
 
-    @Test fun welcome() = shoot("welcome") { HomePage(emptyList(), emptyList()) }
+    private val claude = ProgramIcon.Agent(Agent.CLAUDE_CODE)
+
+    private fun tab(id: Int, host: Host, title: String, icon: ProgramIcon = ProgramIcon.Terminal, state: ProgramState? = null, mark: Activity? = null, split: Boolean = false): TabView {
+        val report = state?.let { ProgramReport("claude", it, null, null, null, if (it == ProgramState.WORKING) 40u else null) }
+        fun spot(session: Int, title: String, area: Area) = PaneSpot(host.id, session.toULong(), null, title, "zsh", "/home/me/code/goatty", icon, report, mark, false, area, false, false, false, null)
+        val panes = if (split) listOf(spot(id, title, Area(0f, 0f, 0.5f, 1f)), spot(id + 50, "htop", Area(0.5f, 0f, 0.5f, 0.6f)), spot(id + 60, "logs", Area(0.5f, 0.6f, 0.5f, 0.4f))) else listOf(spot(id, title, Area(0f, 0f, 1f, 1f)))
+        return TabView(id.toULong(), host.id, null, panes, emptyList(), id.toULong(), false, report, mark)
+    }
+
+    private val workspace = WorkspaceView(
+        "w", "goatty", listOf(WorkspaceHost("a", true, 3u), WorkspaceHost("b", true, 1u)),
+        listOf(
+            tab(1, devbox, "Fix the tests", claude, ProgramState.BLOCKED), tab(2, devbox, "zsh", split = true), tab(3, devbox, "nvim main.rs", mark = Activity.FINISHED),
+            tab(4, nas, "htop", mark = Activity.BELL), tab(5, nas, "Write the docs", claude, ProgramState.WORKING),
+        ),
+        listOf(tab(9, devbox, "cargo watch")), 2uL, emptyList(), true,
+    )
+
+    private val start = StartView(
+        listOf(
+            WorkspaceCard("w", "goatty", listOf(CardHost("a", 3u, 20uL), CardHost("b", 1u, 20uL)), 4u, now - 120uL, workspace.tabs[1].panes.map { it.area }, false),
+            WorkspaceCard("x", "homelab", listOf(CardHost("b", 1u, 20uL)), 1u, now - 90_000uL, listOf(Area(0f, 0f, 1f, 1f)), false),
+        ),
+        listOf(RunningCard("a", 7uL, null, "htop", "htop", "/home/me", ProgramIcon.Terminal, 0uL, null, null, 1u)),
+        listOf(
+            AgentCard("a", 1uL, "w", 1uL, claude, "Claude Code", "Fix the tests", "/home/me/code/goatty", ProgramReport("claude", ProgramState.BLOCKED, WaitsFor.PERMISSION, null, "cargo test", null)),
+            AgentCard("b", 5uL, "w", 5uL, claude, "Claude Code", "Write the docs", "/home/me/code/docs", ProgramReport("claude", ProgramState.WORKING, null, null, "Reading", null)),
+        ),
+    )
+
+
+    @Test fun welcome() = shoot("welcome") { HomePage(emptyList(), none) }
 
     @Test fun home() = shoot("home") {
         HomePage(
-            listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Idle)),
-            listOf(pane(1, "claude: fix the tests", state = ProgramState.BLOCKED), pane(2, "zsh")),
+            listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Idle)), start, "x", 2,
         )
     }
 
     @Test fun homeLight() = shoot("home-light", light = true) {
-        HomePage(listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Failed("No route to host", FailureKind.NETWORK))), emptyList())
+        HomePage(listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Failed("No route to host", FailureKind.NETWORK))), none)
     }
 
     @Test fun host() = shoot("host") { HostPage(view(devbox, Phase.Connected, sessions, update = true), false, HostActions()) }
@@ -158,11 +217,11 @@ class ScreensTest {
     @Test fun installing() = shoot("installing") { HostPage(view(devbox, Phase.Installing(InstallStep.UPLOAD, 4_000_000uL, 9_400_000uL)), false, HostActions()) }
 
     @Test fun hostKey() = shoot("host-key") {
-        QuestionDialog(Question(1uL, "a", "me@devbox.example.org:22", QuestionKind.HostKey("ssh-ed25519", "SHA256:uNiVztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs", false)), "devbox") { _, _, _ -> }
+        QuestionDialog(Question(1uL, "a", "devbox", "me@devbox.example.org:22", QuestionKind.HostKey("ssh-ed25519", "SHA256:uNiVztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs", false))) { _, _, _ -> }
     }
 
     @Test fun login() = shoot("login") {
-        QuestionDialog(Question(1uL, "a", "me@devbox.example.org:22", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), true, true)), "devbox") { _, _, _ -> }
+        QuestionDialog(Question(1uL, "a", "devbox", "me@devbox.example.org:22", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), true, false, true))) { _, _, _ -> }
     }
 
     private val key = SshKey(
@@ -214,18 +273,37 @@ class ScreensTest {
 
     @Test fun settingsTouch() = shoot(SettingsPage.TOUCH)
 
+    @Test fun settingsTabs() = shoot(SettingsPage.TABS)
+
+    @Test fun settingsNotifications() = shoot(SettingsPage.NOTIFICATIONS)
+
+    @Test fun settingsData() = shoot(SettingsPage.DATA)
+
+    @Test fun settingsSecurity() = shoot(SettingsPage.SECURITY)
+
     @Test fun settingsMouse() = shoot(SettingsPage.MOUSE)
 
     @Test fun themes() = shoot("themes") { ThemesPage(app.settings(), app.themes()) }
 
     private val off = ModifierStates(ModifierState.OFF, ModifierState.OFF, ModifierState.OFF, ModifierState.OFF)
 
+    /** The other hosts of a workspace, not connected and not saved here. */
+    private fun tabsElsewhere(name: String, light: Boolean) = shoot(name, light) {
+        val ws = workspace.copy(tabs = workspace.tabs.take(1), hosts = workspace.hosts.take(1), active = 1uL, elsewhere = listOf(Elsewhere("nas", "b"), Elsewhere("mini", null)))
+        TabBar(ws, 1uL, listOf(view(devbox, Phase.Connected), view(nas, Phase.Idle)), app.settings(), emptyList(), Window(411.dp, 891.dp), true)
+    }
+
+    @Test fun tabsElsewhere() = tabsElsewhere("tabs-elsewhere", false)
+
+    @Test fun tabsElsewhereLight() = tabsElsewhere("tabs-elsewhere-light", true)
+
     @Test fun terminalParts() = shoot("terminal-parts") {
         Column(Modifier.fillMaxWidth()) {
-            val panes = listOf(pane(1, "claude: fix the tests", state = ProgramState.BLOCKED), pane(2, "zsh"), pane(3, "nvim main.rs"))
-            Strip(panes, 2uL)
+            val hosts = listOf(view(devbox, Phase.Connected), view(nas, Phase.Connected).copy(color = 0xffb48eadu))
+            TabBar(workspace, 2uL, hosts, app.settings(), emptyList(), Window(411.dp, 891.dp), true)
             LinkBar(pane(1, "x", PaneLink.Reconnecting), view(devbox, Phase.Reconnecting("No answer for 20 s")))
             LinkBar(pane(1, "x", watching = true), view(devbox, Phase.Connected))
+            LinkBar(pane(1, "x"), view(devbox, Phase.Connected), offline = true)
             LinkBar(pane(1, "x", PaneLink.NeedsUser), view(devbox, Phase.NeedsUser("")))
             LinkBar(pane(1, "x", PaneLink.Exited(1u)), view(devbox, Phase.Connected))
             LinkBar(pane(1, "x", PaneLink.Lost("This session is gone.")), view(devbox, Phase.Connected))
@@ -235,13 +313,52 @@ class ScreensTest {
         }
     }
 
-    @Test fun menu() = shoot("menu") { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh"), "devbox", false, 12f, true) } }
+    @Test fun menu() = shoot("menu") { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh"), both[0], both, false, 12f, true) } }
 
-    @Test fun menuWatching() = shoot("menu-watching", light = true) { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh", watching = true).copy(lineEditing = false), "devbox", true, 12.5f, true) } }
+    @Test fun menuWatching() = shoot("menu-watching", light = true) { Column(Modifier.padding(top = 24.dp)) { TerminalMenu(pane(1, "zsh", watching = true).copy(lineEditing = false), both[0], both, true, 12.5f, true) } }
 
-    @Test fun switching() = shoot("sessions") {
-        Column(Modifier.padding(top = 24.dp)) { Sessions(pane(3, "claude: fix the tests"), listOf(view(devbox, Phase.Connected, sessions)), listOf(pane(3, "claude: fix the tests"))) }
+    private val both get() = listOf(view(devbox, Phase.Connected, sessions), view(nas, Phase.Connected).copy(color = 0xffb48eadu))
+
+    private val away get() = listOf(both[0], both[1].copy(phase = Phase.NeedsUser("")), view(nas.copy(id = "c", name = "mini"), Phase.Idle).copy(color = 0xffa3be8cu))
+
+    @Test fun workspace() = shoot("workspace") { WorkspacePage(workspace, both, start.running) }
+
+    @Test fun workspaceLight() = shoot("workspace-light", light = true) { WorkspacePage(workspace.copy(elsewhere = listOf(Elsewhere("studio", null))), away, start.running, pinned = true) }
+
+    @Test fun workspaceFind() {
+        shoot("workspace-find") { WorkspacePage(workspace, both, start.running, look = "docs") }
+        compose.onNodeWithText("Write the docs").assertExists()
+        compose.onNodeWithText("htop").assertDoesNotExist()
     }
+
+    /** One host, one tab: nothing to look through. */
+    @Test fun workspaceSmall() {
+        shoot("workspace-small") { WorkspacePage(workspace.copy(hosts = workspace.hosts.take(1), tabs = workspace.tabs.take(1), detached = emptyList()), both, emptyList()) }
+        compose.onNodeWithContentDescription("Find a tab").assertDoesNotExist()
+    }
+
+    /** What an agent needs leaves the names readable on a small phone with big text. */
+    @Test @Config(qualifiers = "w320dp-h640dp-320dpi", fontScale = 1.3f) fun homeNarrow() = shoot("home-narrow") { HomePage(both, start) }
+
+    @Test fun tabMenu() = shoot("tab-menu") { Column(Modifier.padding(top = 24.dp)) { TabMenu(workspace.tabs[1], "zsh", both[0], both, 1, 5, true, look = "$ cargo test\n8 passed") } }
+
+    @Test fun panes() = shoot("panes") { Column(Modifier.padding(top = 24.dp)) { PanesSheet(workspace.tabs[1], true) } }
+
+    @Test fun sideTabs() = shoot("side-tabs", light = true) { SideTabs(workspace, 2uL, both, app.settings(), emptyList()) }
+
+    @Test fun finder() = shoot("finder") {
+        FinderPage(listOf(Entry("Tab", "Fix the tests", "goatty"), Entry("Workspace", "homelab", "nas"), Entry("", "Split to the right"), Entry("Settings", "Text size", "Appearance")), "Search everything", start = "te")
+    }
+
+    @Test fun notices() = shoot("notices") {
+        val n = Notice("a/1", NoticeKind.WAITING, "Claude Code needs permission", "cargo test --workspace", "a", 1uL, "w", 1uL, now - 60uL, true, false)
+        Box {
+            NoticesPage(listOf(n, n.copy(key = "b/5", kind = NoticeKind.DONE, title = "Claude Code is done", body = "The docs are written.", hostId = "b")), both)
+            Toasts(listOf(n), both, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
+        }
+    }
+
+    @Test fun locked() = shoot("locked") { Locked() }
 
     @Test fun paste() = shoot("paste") {
         PasteDialog(Sheet.Paste("curl -fsSL https://example.org/install.sh | \\\n  sh\u200b\n", listOf(PasteWarning.RunsCommands(1u), PasteWarning.DownloadToShell, PasteWarning.HiddenCharacters(1u))))

@@ -8,6 +8,46 @@ use crate::files;
 
 pub const SSH_PORT: u16 = 22;
 
+/// What a host is used through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// goattyd over SSH. Terminals survive a lost connection.
+    #[default]
+    Goattyd,
+    /// Shells over SSH, for hosts without goattyd.
+    Shell,
+    /// goattyd over Tailscale, without SSH ([`Host::tailnet`]).
+    Tailscale,
+}
+
+/// Another way to reach the same host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct Address {
+    pub address: String,
+    #[serde(default = "ssh_port")]
+    pub port: u16,
+}
+
+/// A host the phone is paired with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct TailnetPeer {
+    /// Its MagicDNS name.
+    pub dns: String,
+    /// Its address in the tailnet, at pairing.
+    pub address: String,
+    /// The IPv6 one, which nobody else uses.
+    #[serde(default)]
+    pub address6: String,
+    pub port: u16,
+    /// What it calls itself.
+    pub name: String,
+    /// Its goatty device key, pinned.
+    pub key: String,
+    /// When they were paired, in Unix seconds.
+    pub paired: u64,
+}
+
 /// A computer to connect to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct Host {
@@ -41,13 +81,64 @@ pub struct Host {
     #[serde(default)]
     #[uniffi(default = 0)]
     pub last_used: u64,
+    #[serde(default)]
+    pub way: Way,
+    /// Other addresses of the same host, the better ones first. They come
+    /// after `address`, unless another one worked here the last time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[uniffi(default = [])]
+    pub routes: Vec<Address>,
+    /// For [`Way::Shell`]: runs in the first terminal, `tmux new -A` for
+    /// example.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub on_connect: Option<String>,
+    /// For [`Way::Shell`]: programs there may ask for the phone's keys. Every
+    /// use is asked for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub forward_agent: bool,
+    /// For [`Way::Tailscale`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub tailnet: Option<TailnetPeer>,
+    /// The host keys its code named, checked at the first login instead of
+    /// asking the user to compare one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[uniffi(default = [])]
+    pub expected_keys: Vec<String>,
 }
+
+/// More addresses than anybody has for one host.
+const MAX_ROUTES: usize = 8;
 
 fn ssh_port() -> u16 {
     SSH_PORT
 }
 
 impl Host {
+    /// A host with goattyd over SSH. It isn't saved yet.
+    pub fn new(address: &str, port: u16, user: &str) -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            address: address.into(),
+            port,
+            user: user.into(),
+            key: None,
+            jump: None,
+            has_password: false,
+            daemon: None,
+            last_used: 0,
+            way: Way::Goattyd,
+            routes: vec![],
+            on_connect: None,
+            forward_agent: false,
+            tailnet: None,
+            expected_keys: vec![],
+        }
+    }
+
     pub fn label(&self) -> &str {
         if self.name.is_empty() { &self.address } else { &self.name }
     }
@@ -61,12 +152,38 @@ impl Host {
         for s in [&mut self.name, &mut self.address, &mut self.user] {
             *s = s.trim().to_string();
         }
-        self.daemon = self.daemon.take().map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
-        if self.address.is_empty() {
-            return Err("Enter the host's address.".into());
+        let tidy = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.daemon = tidy(self.daemon.take());
+        self.on_connect = tidy(self.on_connect.take());
+        if self.way == Way::Tailscale {
+            let peer = self.tailnet.as_ref().ok_or("Pair with this host first.")?;
+            self.address = if peer.dns.is_empty() { peer.address.clone() } else { peer.dns.clone() };
+            (self.key, self.jump) = (None, None);
+            self.routes.clear();
+            return Ok(());
         }
-        if self.address.contains(|c: char| c.is_whitespace() || c == '/' || c == '@' || c.is_control()) {
-            return Err("The address can't contain spaces, / or @.".into());
+        check_address(&self.address)?;
+        let mut seen = vec![(self.address.to_lowercase(), self.port)];
+        for mut r in std::mem::take(&mut self.routes) {
+            r.address = r.address.trim().to_string();
+            if r.address.is_empty() {
+                continue;
+            }
+            check_address(&r.address)?;
+            if r.port == 0 {
+                return Err("The port is a number from 1 to 65535.".into());
+            }
+            let name = (r.address.to_lowercase(), r.port);
+            if !seen.contains(&name) {
+                seen.push(name);
+                self.routes.push(r);
+            }
+        }
+        if self.routes.len() > MAX_ROUTES {
+            return Err("That's too many addresses for one host.".into());
+        }
+        if self.on_connect.as_ref().is_some_and(|c| c.contains(char::is_control)) {
+            return Err("The command on connect is one line.".into());
         }
         if self.user.is_empty() {
             return Err("Enter your user name on that host.".into());
@@ -79,6 +196,16 @@ impl Host {
         }
         Ok(())
     }
+}
+
+fn check_address(address: &str) -> Result<(), String> {
+    if address.is_empty() {
+        return Err("Enter the host's address.".into());
+    }
+    if address.contains(|c: char| c.is_whitespace() || c == '/' || c == '@' || c.is_control()) {
+        return Err("The address can't contain spaces, / or @.".into());
+    }
+    Ok(())
 }
 
 /// `user@host:port`, `ssh://user@host:port`, `ssh -p 2222 user@host` or just a
@@ -159,6 +286,9 @@ impl Hosts {
         if host.jump.as_ref().is_some_and(|j| !self.reaches(j, &host.id)) {
             return Err("That jump host leads back to this host.".into());
         }
+        if host.jump.as_ref().and_then(|j| self.get(j)).is_some_and(|j| j.way == Way::Tailscale) {
+            return Err("A jump host needs SSH. That one is only reached over Tailscale.".into());
+        }
         if host.id.is_empty() {
             host.id = crate::new_id();
         }
@@ -171,9 +301,18 @@ impl Hosts {
         Ok(id)
     }
 
+    /// Move a host in the list.
+    pub fn shift(&mut self, id: &str, by: i32) -> Result<(), String> {
+        let Some(at) = self.list.iter().position(|h| h.id == id) else { return Ok(()) };
+        let to = (at as i64 + i64::from(by)).clamp(0, self.list.len() as i64 - 1) as usize;
+        let host = self.list.remove(at);
+        self.list.insert(to, host);
+        self.save()
+    }
+
     /// Whether jumping through `from` works for host `avoid`: every hop is
     /// saved and none is `avoid`.
-    fn reaches(&self, from: &str, avoid: &str) -> bool {
+    pub(crate) fn reaches(&self, from: &str, avoid: &str) -> bool {
         let mut next = Some(from);
         for _ in 0..=self.list.len() {
             let Some(id) = next else { return true };
@@ -225,18 +364,25 @@ mod tests {
     use super::*;
 
     fn host(address: &str) -> Host {
-        Host {
-            id: String::new(),
-            name: String::new(),
-            address: address.into(),
-            port: 22,
-            user: "me".into(),
-            key: None,
-            jump: None,
-            has_password: false,
-            daemon: None,
-            last_used: 0,
-        }
+        Host::new(address, 22, "me")
+    }
+
+    #[test]
+    fn other_addresses_are_tidied() {
+        let route = |a: &str| Address { address: a.into(), port: 22 };
+        let mut h = Host { routes: vec![route(" 10.0.0.1 "), route("Box"), route(""), route("10.0.0.1")], ..host("box") };
+        h.check().unwrap();
+        assert_eq!(h.routes, [route("10.0.0.1")]);
+        assert!(Host { routes: vec![route("a b")], ..host("box") }.check().is_err());
+        assert!(Host { on_connect: Some("a\nb".into()), ..host("box") }.check().is_err());
+    }
+
+    #[test]
+    fn hosts_from_before_still_load() {
+        let h: Host = serde_json::from_str(r#"{"id":"1","address":"box","user":"me"}"#).unwrap();
+        assert_eq!((h.way, h.routes.len(), h.forward_agent), (Way::Goattyd, 0, false));
+        let text = serde_json::to_string(&h).unwrap();
+        assert!(!text.contains("routes") && !text.contains("tailnet"), "{text}");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use goatty_ssh::{Credential, KeyKind, SoftwareKey};
+use goatty_ssh::{Certificate, Credential, KeyKind, SoftwareKey};
 use serde::{Deserialize, Serialize};
 
 use crate::files;
@@ -30,6 +30,25 @@ pub struct SshKey {
     pub fingerprint: String,
     pub home: KeyHome,
     pub created: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub certificate: Option<KeyCertificate>,
+}
+
+/// A certificate for a key, signed by somebody the host trusts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct KeyCertificate {
+    /// The line in its file. Not secret.
+    pub text: String,
+    /// What the signer named it.
+    pub name: String,
+    /// Whom it logs in as. Empty: anybody.
+    pub users: Vec<String>,
+    /// In Unix seconds; `None`: no limit.
+    pub from: Option<u64>,
+    pub until: Option<u64>,
+    /// The fingerprint of the signer's key.
+    pub signed_by: String,
 }
 
 /// Why a key couldn't be made or imported.
@@ -100,6 +119,38 @@ impl Keys {
         }
     }
 
+    /// Add a certificate for the key, or take it away.
+    pub fn certify(&mut self, id: &str, text: Option<&str>) -> Result<SshKey, KeyError> {
+        let key = self.list.iter_mut().find(|k| k.id == id).ok_or_else(|| failed("That key is gone."))?;
+        key.certificate = match text {
+            Some(text) => {
+                let c = Certificate::parse(text).map_err(failed)?;
+                if !c.is_for(&key.public_key) {
+                    return Err(failed("This certificate is for another key."));
+                }
+                let i = c.info();
+                Some(KeyCertificate {
+                    text: c.to_openssh().map_err(failed)?,
+                    name: i.key_id,
+                    users: i.users,
+                    from: i.from,
+                    until: i.until,
+                    signed_by: i.signed_by,
+                })
+            }
+            None => None,
+        };
+        let key = key.clone();
+        files::save(&self.path, &self.list).map_err(failed)?;
+        Ok(key)
+    }
+
+    /// The key a certificate is for, if it's here.
+    pub fn for_certificate(&self, text: &str) -> Result<Option<&SshKey>, KeyError> {
+        let c = Certificate::parse(text).map_err(failed)?;
+        Ok(self.list.iter().find(|k| c.is_for(&k.public_key)))
+    }
+
     /// Forget the key and delete its private half.
     pub fn remove(&mut self, id: &str, platform: &dyn Platform) {
         if let Some(i) = self.list.iter().position(|k| k.id == id) {
@@ -153,7 +204,16 @@ fn describe(id: String, name: &str, home: KeyHome, info: goatty_ssh::KeyInfo) ->
         (other, _) => other.to_string(),
     };
     let name = [name.trim(), info.comment.trim(), &algorithm].into_iter().find(|n| !n.is_empty()).unwrap_or_default().to_string();
-    SshKey { id, name, algorithm, public_key: info.public, fingerprint: info.fingerprint, home, created: crate::now_unix() }
+    SshKey {
+        id,
+        name,
+        algorithm,
+        public_key: info.public,
+        fingerprint: info.fingerprint,
+        home,
+        created: crate::now_unix(),
+        certificate: None,
+    }
 }
 
 /// The comment in the public key, so it can be told apart in
@@ -164,8 +224,21 @@ fn comment(name: &str) -> String {
     if words.is_empty() { "goatty-mobile".into() } else { format!("goatty-{words}") }
 }
 
-/// The key, ready to log in with. `None`: it can't be read without asking.
+/// The key, ready to log in with, and its certificate if it has one. `None`:
+/// it can't be read without asking.
 pub fn credential(key: &SshKey, platform: &dyn Platform, interactive: bool) -> Result<Option<Credential>, PlatformError> {
+    let Some(plain) = bare_credential(key, platform, interactive)? else { return Ok(None) };
+    Ok(Some(match key.certificate.as_ref().map(|c| Certificate::parse(&c.text)) {
+        Some(Ok(certificate)) => Credential::Certified { certificate, key: Box::new(plain) },
+        Some(Err(e)) => {
+            log::warn!("the certificate of {}: {e}", key.name);
+            plain
+        }
+        None => plain,
+    }))
+}
+
+fn bare_credential(key: &SshKey, platform: &dyn Platform, interactive: bool) -> Result<Option<Credential>, PlatformError> {
     if key.home == KeyHome::Hardware {
         return Ok(Some(Credential::Stored { id: key.id.clone(), public: key.public_key.clone() }));
     }

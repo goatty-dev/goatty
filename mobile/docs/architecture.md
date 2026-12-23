@@ -1,6 +1,6 @@
 # goatty mobile: architecture and plan
 
-Status: **architecture settled and approved, M0 to M3 built and tried on a phone; M3b, the rework that followed from that, is built and waits for its try on a phone** (2026-12-22). Checked against goatty `4413cec` (0.4.6-rc.2, protocol v20).
+Status: **architecture settled and approved, M0 to M3 built and tried on a phone. M6 is built and was tried on a phone; what is open stands at the milestones in section 17** (2026-12-23). Uses goatty `9878eff` (pull request 673 on top of 0.4.6-rc.2, protocol v20).
 
 This file holds the architecture, the reasons for it, and the implementation plan. [`features.md`](features.md) tracks every goatty feature and setting and what happens to it on a phone.
 
@@ -199,6 +199,7 @@ goatty-mobile/
   core/                       Rust workspace
     crates/goatty-mobile-core/   hosts, connections, panes, key bar, settings, render lists
     crates/goatty-ssh/           russh: connect, auth, host keys, jump hosts, channels
+    crates/goatty-plain/         stands in for goattyd on hosts without it
     crates/goatty-mobile-ffi/    UniFFI surface + JNI frame access (no logic)
     crates/gm-cli/               command line client on the core, for tests without a phone
   android/
@@ -225,6 +226,7 @@ goatty-mobile/
 | Pairing and device identity | `goatty-net` |
 | Workspace layout, merge, fuzzy search, agent status, box drawing | new GPUI-free crates taken out of `goatty-app` (U4) |
 | SSH | `goatty-ssh` |
+| Terminals of a host without goattyd | `goatty-plain` |
 | Start screen, navigation state, key bar state, size policy, network policy | `goatty-mobile-core` |
 | Drawing, gestures, IME, vault, biometrics, service, notifications, files | platform code |
 
@@ -327,13 +329,13 @@ Every gesture has a visible alternative.
 |---|---|
 | Tap | Focus, show the keyboard. A click if the program uses the mouse |
 | Tap on a link | Small sheet with the target: Open, Copy. Never opens at once |
-| Drag up or down | Scroll with inertia. In a full-screen program: wheel events or arrow keys, as on the desktop |
+| Drag up or down | Scroll with inertia. In a full-screen program: wheel events or arrow keys, as on the desktop. At the ends of the history the text gives way softly and springs back |
 | Long press | Select a word, with magnifier, handles and Copy / Paste / Search / Share |
 | Double tap, triple tap | Select word, select line |
 | Drag past the edge while selecting | Scrolls and keeps selecting |
 | Pinch | Text size, with the new column count shown |
 | Swipe left or right on the tab bar | Previous or next tab |
-| Swipe left or right in the terminal | Next pane, off for programs that use the mouse, can be turned off |
+| Swipe left or right in the terminal | Next pane of a split, else next tab, sticking to the finger like a page. Off for programs that use the mouse, can be turned off |
 | Two-finger tap | Terminal menu (the desktop's right click) |
 | Two-finger drag | Always scrolls goatty's history, even inside a mouse program |
 
@@ -396,14 +398,14 @@ Three places in a navigation bar at the bottom. Everything else is a page on top
 
 | Place | What for |
 |---|---|
-| **Home** | Going on: open tabs, what still runs, a new shell in one tap. The start screen below grows here (M4.5) |
+| **Home** | Going on: the start screen below |
 | **Hosts** | Setting up: every host with its state, add, edit, SSH keys |
 | **Settings** | The pages of section 14 |
 
 - The bar is hidden in a terminal and on pages below a place. A terminal needs the height.
 - Back goes from Hosts and Settings to Home, and from Home out of the app.
 - Adding a host is a plus in the title of Hosts. A large button for it appears only while there is no host: it is needed once, not every day.
-- Workspaces (M4) live in Home, not in a fourth place. On wide and on low windows the bar becomes a rail at the side (M4.0).
+- Workspaces live in Home, not in a fourth place. On wide and on low windows the bar becomes a rail at the side.
 
 ### Opening logic
 
@@ -441,11 +443,12 @@ If the user touches anything while connecting, the app stops changing the screen
 │   api · devbox · 2 min    [Go] │
 │                                │
 │ WORKSPACES                     │
-│ ┌──────────┐ ┌──────────┐      │
-│ │ ▤▥ goatty│ │ ▤ homelab│      │
-│ │ 4 tabs   │ │ 2 tabs   │      │
-│ │ ● devbox │ │ ○ nas    │      │
-│ └──────────┘ └──────────┘      │
+│ ┌──┐ goatty                    │
+│ │G │ 4 tabs  ● devbox  ⚑     … │
+│ └──┘ 5 min ago                 │
+│ ┌──┐ home lab                  │
+│ │HL│ 2 tabs  ○ nas           … │
+│ └──┘ Yesterday                 │
 │                                │
 │ STILL RUNNING                  │
 │ nvim · ~/api · devbox          │
@@ -458,7 +461,7 @@ If the user touches anything while connecting, the app stops changing the screen
 ```
 
 1. **Needs you:** agents that are blocked. Hidden when empty.
-2. **Workspaces:** card with layout miniature, name, hosts, tab count, last used.
+2. **Workspaces:** a row each, like everything else here, but larger and with a mark of its own: one or two letters of the name on a color that comes from the workspace and never changes (`ui/Monogram.kt`). Next to it the name, its hosts in their colors, how many tabs, last used, and a bookmark on the one that opens at the start. A tap leads to all its tabs (below), not into the terminal. A button in the row has its last tab, open at the start, rename and close.
 3. **Still running:** detached tabs and sessions that no workspace shows, so nothing is lost.
 4. **New shell:** every host with its connection state, one tap away. Adding and editing hosts is in Hosts.
 
@@ -466,24 +469,40 @@ The drawing shows what goes where. The look follows the rules in section 14: ico
 
 Behaviour:
 
-- [ ] Cached content appears immediately with its age, then updates in place. Rows never jump under a finger.
-- [ ] On Wi-Fi it contacts hosts used in the last 7 days, at most 4 at once. On cellular it contacts only the last-used host, and others on tap.
-- [ ] Slow or offline hosts show their state in their own row and never block the screen.
-- [ ] Search across hosts, workspaces, tabs and directories.
-- [ ] Reachable at any time from the workspace name in the tab bar.
-- [ ] A small "Open here next time" option on long press pins a place as the start.
+- [x] Cached content appears immediately with its age, then updates in place. Rows never jump under a finger.
+- [x] On Wi-Fi it contacts hosts used in the last 7 days, at most 4 at once. On cellular it contacts only the last-used host, and others on tap.
+- [x] Slow or offline hosts show their state in their own row and never block the screen.
+- [x] Search across hosts, workspaces, tabs and directories.
+- [x] A small "Open here next time" option on long press pins a place as the start.
+
+### A workspace: all its tabs
+
+Most people have one workspace with many tabs, and a bar on a phone shows two of them. So every workspace has a page (`ui/terminal/WorkspaceScreen.kt`), and it's the way from the start screen into a terminal.
+
+- [x] The tabs as rows, by host: program, name, what an agent does or needs, folder, number of panes. The one in front is marked. Then what is detached, what runs in no tab, and hosts for a first tab.
+- [x] Opening it shows what was there last time at once, and connects its hosts meanwhile. A host that needs the user says so next to its name.
+- [x] From seven rows on there's a field that finds a tab by name, program, folder, host or state.
+- [x] The workspace's mark in the tab bar leads here, and from here back to the start screen. "All tabs" in the terminal's menu leads here too, and back to the terminal. Holding the mark switches workspaces.
+- [x] A tab's options start with the last lines of its terminal.
+
+### Host colors
+
+A host's color comes from its name, as in goatty on a computer, or is picked on its page. It's on the host's sign wherever there's one, and on the active tab. The connection's state is a dot of its own.
+
+- [x] One computer has one color. When a saved host turns out to be a computer that's known over another way, the one without a picked color takes over the other's, SSH first. Picking one is for both. goatty on a computer does the same when it pairs over SSH.
 
 ### First run
 
 Three ways in, best first:
 
-1. **Scan a code.** Run one command on the computer, point the camera at it (section 10).
+1. **Scan a code** (M6). Run one command on the computer, point the camera at it (section 10).
 2. **Connect with SSH.** Host, user, password once. The app then offers to set up its own key.
 3. **Look around.** An offline demo with a recorded session. App store reviewers need this too.
 
 ### Phone layout: one pane at a time
 
-- The tab bar scrolls sideways and shows program icons, agent state and activity marks as on the desktop.
+- The tab bar scrolls sideways and shows program icons, agent state and activity marks as on the desktop. It starts with the workspace's mark, without its name: there is no room for one. The name stands in the side tabs of wide windows and in the switcher.
+- **Tabs are pages** (`ui/terminal/Pager.kt`). The neighbor comes in beside the current one, sticks to the finger, and the background of the active tab glides along in the bar. A tap on a tab makes the same move. Only the page in front is a live terminal: the one beside it is drawn from its pane's last frame, and takes no touch, focus or size, so no shell is resized by a swipe. A tab that has no frame yet shows its icon and name.
 - A tab with splits shows **one pane**, plus a small map of the split. Tap the map to pick a pane.
 - Floating panes appear in the map as an overlay and open as a sheet.
 
@@ -509,7 +528,7 @@ The app has to look made for whatever it is on, not stretched. The layout follow
 
 New screens are built for this from the start: they take their layout from the window size class in one place and never measure the screen themselves. `ScreensTest` draws each of them at five sizes: 411 x 891 (phone), 891 x 411 (landscape), 673 x 841 (foldable), 800 x 1280 and 1280 x 800 (tablet).
 
-Today everything works at any size, but only the phone layout exists: pages are centered with at most 640 dp, and the bar is always at the bottom.
+`ui/Window.kt` is that one place. `DemoTest` draws the running app, with the demo host in it, at all five sizes.
 
 ### Terminal size: the phone must not wreck the desktop
 
@@ -522,6 +541,8 @@ A session has one size and one controlling client. A phone that takes control re
 | User taps **Fit to phone** or types | Takes the size, like the desktop's "Take over" |
 | Desktop is used again | The desktop takes it back by itself (existing behaviour), and the phone returns to watching |
 | App stays in the background for 30 s | Detaches and attaches again. goattyd then gives control to the other window, and the phone stays on as a watcher |
+
+After a network change the phone takes its size back. goattyd still counts the old, dead connection as another device for up to a minute, and without this the phone would watch itself (`Pane::reclaim_size`).
 
 This differs from the desktop, which takes the size as soon as a pane comes into view. A setting restores that. A second setting, **minimum columns** (off, 80, 100, 120), keeps programs wide and pans sideways.
 
@@ -549,27 +570,31 @@ One SSH connection per host carries all channels. This needs a way to give `goat
 - goatty's gateway checks device keys but does **not** encrypt, because WireGuard does. The phone must therefore make sure the traffic really uses the tunnel.
 - `100.64.0.0/10` is not proof. Mobile carriers use the same range for their own networks, so with Tailscale off, such an address could lead into the carrier's network.
 
-- [ ] Connect only when a VPN interface has a tailnet address **and** the route to the host uses it. Bind the socket to that network on Android. Prefer the host's `fd7a:115c:a1e0::/48` address, which carriers don't use.
-- [ ] If Tailscale is off, say "Turn on Tailscale" with a button to its app. Never fall back silently.
-- [ ] No device discovery in the first version: the desktop uses the Tailscale command line tool, which phones don't have. Pairing codes carry the address.
+- [x] Connect only when a VPN is Tailscale's **and** the route to the host uses it. Other VPNs give out addresses from 100.64.0.0/10 too, so only a `fd7a:115c:a1e0::/48` address counts as proof. Where Tailscale has IPv6 off, the route itself has to lead to other computers of a tailnet, and nowhere else. Bind the socket to that network on Android, and look at its own address once more after connecting. Prefer the host's `fd7a:115c:a1e0::/48` address, which carriers don't use. (`tailnet.rs` and `Tailnet.kt`. Open: a try on cellular with Tailscale really off. So far the check was only told that it is.)
+- [x] If Tailscale is off, say "Turn on Tailscale" with a button to its app. Never fall back silently. Once it's on, the app connects by itself.
+- [x] No device discovery in the first version: the desktop uses the Tailscale command line tool, which phones don't have. Pairing codes carry the address.
 - [ ] Later: embedded Tailscale (`libtailscale`), so no second app is needed.
 
 ### Pairing with a code
 
-`goattyd net pair` already makes single-use codes. Add a QR version (U6). An SSH code carries **address, port, user and host key fingerprint**, never a private key. The phone shows its public key, and the host's user confirms it.
+A pairing code (`goattyd net pair --qr`) is single use and pairs with a goattyd in the tailnet. An SSH code (`goattyd ssh-code --qr`) carries **addresses, port, user and host key fingerprints**, never a private key: it fills in the form, and the app checks the host's key against it instead of asking. Both come from the camera, the clipboard or a link (`goatty-pair:`, `goatty-ssh:`), and nothing pairs or connects before the user said yes. A pairing code with a saved host's name but another key says that it replaces it. The keys of an SSH code only count for the addresses it named. If Tailscale is off, pairing goes on by itself once it's on. Without a camera, both screens show the same six digits.
+
+The phone can also do the host's part: a connected host's page **Tailscale** turns its availability on and off, lists and unpairs devices, shows a code for another device and compares its digits. A host that is connected over SSH can be paired from there without any code.
 
 ### Several routes to one host
 
-- [ ] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered.
-- [ ] All routes must show the same pinned host key.
+- [x] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered (`routes.json`).
+- [x] All routes must show the same pinned host key. If one shows another, the warning names the address it came from.
+- [x] A computer saved twice, over SSH and over Tailscale, is one computer to workspaces: nothing is listed or opened twice, and when one way is gone, the other takes over within seconds. goattyd has no name for itself that both ways could ask for, so they are recognized by their sessions (number, process and start time), or by having been paired over SSH.
 
 ### Plain SSH
 
-There is no daemon, so the app feeds the SSH channel into the same `goatty-term` terminal and lets it answer terminal queries itself.
+There is no daemon. `goatty-plain` stands in for one inside the app: it speaks goatty's protocol to the same client and runs the terminals in `goatty-term`, each on an SSH channel of its own. So tabs, scrolling and search are the same code as with goattyd. What it can't do is outlive the connection. Such a host has workspaces too, for as long as the app is connected to it.
 
-- [ ] The tab says "Ends if the connection drops" and offers to install goattyd or run a command such as `tmux new -A` on connect.
-- [ ] Jump hosts, each with its own host key check and login.
-- [ ] Agent forwarding off by default, with a confirmation per use.
+- [x] The host's page says "Shells end with the connection" and offers goattyd, or tmux through a command that runs on connect. That command is read for each first terminal, so changing it doesn't sign out. Changes that do end shells are asked about before saving.
+- [x] After the time limit in the background, a host stays connected while shells run on it without goattyd. When its connection is lost, the app says that they were cut off.
+- [x] Jump hosts, each with its own host key check and login. A host over Tailscale can't be one: there's no SSH.
+- [x] Agent forwarding ("Lend SSH keys") off by default, with a confirmation per use that says what is signed and with which key. The agent ends with the last shell that lends keys. Only without goattyd, whose terminals outlive the connection that would carry it.
 - [ ] Port forwarding (local) later.
 
 ### Installing or updating goattyd
@@ -577,7 +602,7 @@ There is no daemon, so the app feeds the SSH channel into the same `goatty-term`
 - goattyd is 17 to 26 MB per platform in the 0.4.6-rc.2 release. It cannot be in the app for five platforms, and on cellular the upload matters.
 - [x] Default: **the host downloads it** from the GitHub release. The app sends the expected SHA-256, and the host checks it before use.
 - [x] If the host has no internet: the phone downloads, verifies and uploads it, after showing the size.
-- [ ] Tailscale hosts have no SSH. They use protocol v19 `InstallDaemon` with 1 MiB parts.
+- [x] Tailscale hosts have no SSH. They use protocol v19 `InstallDaemon` with 1 MiB parts.
 - [x] Checksums come from inside the app for the matching goattyd version, not from the same place as the download.
 - [x] Restarting a daemon that has sessions needs a clear confirmation.
 
@@ -604,14 +629,14 @@ There is no daemon, so the app feeds the SSH channel into the same `goatty-term`
 - [x] Share the public key by copy, QR code or share sheet.
 - [ ] Import OpenSSH, PEM and PuTTY keys from a file or by pasting, with passphrase. The clipboard is cleared after a paste.
 - [ ] Per host: which key, which user, password allowed or not.
-- [ ] Import hosts from an `~/.ssh/config` file, including `Port`, `User`, `ProxyJump` and `IdentityFile` names.
+- [x] Import hosts from an `~/.ssh/config` file, including `Port`, `User`, `ProxyJump` and `IdentityFile` names. What was left out (`Include`, `Match`) is said.
 - [ ] RSA (SHA-2), ECDSA, Ed25519 and certificates. FIDO security keys later.
 
 ### Host keys
 
 - [x] First contact shows the fingerprint and how to check it on the computer. Codes from section 10 carry it already.
-- [x] A changed key blocks the connection. Replacing it takes a deliberate step and is never the default button.
-- [ ] Stored in OpenSSH `known_hosts` format. Import and export work.
+- [x] A changed key blocks the connection. If it's a jump host's, the warning names that host, and only its key is forgotten. Replacing it takes a deliberate step and is never the default button.
+- [ ] Stored in OpenSSH `known_hosts` format, listed with the hosts' names, and each can be forgotten. A key marked `@revoked` in an imported file is refused for every host its patterns cover. Import and export work. (Built and tested on a computer. On a phone the list was seen, not yet a file coming in or going out.)
 
 ### The app itself
 
@@ -631,6 +656,7 @@ There is no daemon, so the app feeds the SSH channel into the same `goatty-term`
 | Hostile paste | goatty's paste checks (`paste.confirm`) |
 | Tailnet traffic outside the tunnel | Route check, section 10 |
 | Another app opening `goatty://` links | Links only navigate |
+| Another app or a website opening `goatty-pair:` or `goatty-ssh:` links | They only open the question or the filled-in form, routes included. Nothing is sent before a yes |
 | Malicious update of goattyd | Checksums built into the app |
 
 ## 12. Cellular, background and battery
@@ -641,15 +667,15 @@ Flow control with an adaptive window, skip-and-resync when a client falls behind
 
 ### What a phone needs on top
 
-- [ ] **Network change:** Android's default network callback and iOS's path monitor trigger an immediate reconnect, without waiting for backoff. (Built and tested for Android with the test host, not yet between real networks.)
-- [ ] **Waking up:** on return to the foreground, send a ping and reconnect if nothing arrives in about 2 seconds. goatty's normal limit is 20 seconds, which feels broken on a phone (U2).
-- [ ] **Honest state:** the last screen stays visible but dimmed. A thin bar says "Reconnecting…" with the reason. Typing is refused with a short shake, and the composer keeps text.
+- [x] **Network change:** Android's default network callback and iOS's path monitor trigger an immediate reconnect, without waiting for backoff. (Android: tried with the test host and between the emulator's Wi-Fi and cellular, under 3 seconds. Not yet between real networks.)
+- [x] **Waking up:** on return to the foreground, send a ping and reconnect if nothing arrives in about 2 seconds. goatty's normal limit is 20 seconds, which feels broken on a phone (U2).
+- [x] **Honest state:** the last screen stays visible but dimmed. A thin bar says "Reconnecting…" with the reason. Typing is refused with a short shake, and the composer keeps text.
 - [x] **Slow links:** prediction shows typed characters early above 30 ms, as on the desktop.
-- [ ] **Hidden panes:** on metered networks, only visible panes stream. Others are detached and reattached when shown. Agent state for hidden panes needs U3.
-- [ ] **Smaller first load:** fewer history lines on metered networks (500 instead of 2000), the rest on scroll.
-- [ ] **Live output is not compressed** in the protocol today. Try SSH compression (`zlib@openssh.com`), and consider U8.
-- [ ] **Data use** per host, shown in its details. A data saver switch: auto, on, off.
-- [ ] **No reconnect loops** without a network. Wait for the system to report one.
+- [x] **Hidden panes:** on metered networks, only visible panes stream. Others are detached and reattached when shown. Agent state for hidden panes needs U3.
+- [x] **Smaller first load:** fewer history lines on metered networks (500 instead of 2000), the rest on scroll.
+- [ ] **Live output is not compressed** in the protocol today. Try SSH compression (`zlib@openssh.com`), and consider U8. Not tried yet: it needs real numbers from M5.6 first.
+- [x] **Data use** per host, shown in its details. A data saver switch: auto, on, off. Not for hosts over Tailscale, where goatty's client talks to the socket directly and the app can't sit in between (needs U2): they show no data use, load the whole history, and ping every 5 s also in the background.
+- [x] **No reconnect loops** without a network. Wait for the system to report one.
 
 ### Background
 
@@ -663,10 +689,11 @@ iOS cannot hold a terminal connection in the background, and no design changes t
 
 **Android service type:** `specialUse`, with an explanation for Play review. Several SSH apps declare `remoteMessaging`, but Android documents that for passing text messages between devices, and Play's example is linking a messaging web client. `dataSync` has a daily time limit. Whether Play accepts our explanation is unknown until we submit, so M5 submits early to a test track.
 
-- [ ] Stop the service after a set time in the background (15 min, 1 h, 4 h, until I disconnect). Default 1 h.
-- [ ] Heartbeat: 5 s in the foreground, about 45 s in the background. goattyd drops a silent client after 60 s. A ping every 5 s would keep the radio awake (U2).
-- [ ] Draw nothing and stop prediction timers in the background.
-- [ ] Explain battery settings only on phones where the vendor kills services, and only after it happened.
+- [x] Stop the service after a set time in the background (15 min, 1 h, 4 h, until I disconnect). Default 1 h.
+- [x] Heartbeat: 5 s in the foreground, about 45 s in the background. goattyd drops a silent client after 60 s. A ping every 5 s would keep the radio awake (U2).
+- [x] Keep the processor awake only while an agent works, so that its question arrives, and at most as long as the connection is kept.
+- [x] Draw nothing and stop prediction timers in the background.
+- [x] Explain battery settings only on phones where the vendor kills services, and only after it happened.
 
 ### Later
 
@@ -678,10 +705,12 @@ goatty already knows when an agent waits, finishes, or a program sends a notific
 
 **Stage 1, connected (M5).** Local notifications while the app has a connection. Covers Android with its service.
 
-- [ ] Same switches as the desktop: agent waits, agent done, programs.
-- [ ] Tap opens the exact tab. No notification for the pane on screen.
-- [ ] Android channels per kind. Grouped by host.
-- [ ] A permission request may be answered from the notification only after unlocking and only with the full question shown. Off by default.
+- [x] The app asks for the phone's permission when it makes sense: once, when a real host's terminal is on screen for the first time, with a word on what for (`ui/Allowed.kt`). Turning on one of its switches asks as well, and leads to the phone's settings if the phone doesn't ask anymore.
+- [x] Same switches as the desktop: agent waits, agent done, programs.
+- [x] Tap opens the exact tab. No notification for the pane on screen.
+- [x] Android channels per kind. Grouped by host.
+- [x] Hidden texts on the lock screen are the app's own work: Android hides them only if the phone is set to. Titles are neutral while the phone is locked and complete once it is unlocked.
+- [ ] A permission request may be answered from the notification only after unlocking and only with the full question shown. Off by default. **Left out of M5:** goatty's report says that an agent waits and for what, not which keys answer it, so the app would have to guess what it types into a program. The tap leads to the question instead.
 
 **Stage 2, push (M9).** Needed for iOS and for a phone that is not connected.
 
@@ -722,13 +751,15 @@ Not built. What it needs is in place, so it is an addition and not another restr
 
 Rules for every screen. The parts are in `ui/Parts.kt`.
 
-- **Say it once, and briefly.** A row has a title and at most one line below it. A state is a word in a `Pill`, not a sentence. What needs a paragraph belongs behind "Details" or into the docs.
+- **Say it once, and briefly.** A row has a title and at most one line below it. A state is a word in a `Pill`, not a sentence. If it can be two words, or the row is about names, it gets a line of its own (`ReportLine`): next to a name it leaves no room for it. What needs a paragraph belongs behind "Details" or into the docs.
 - **No signs from the keyboard as decoration.** No long dashes, arrows, middle dots, ellipses or curly quotes in texts. Facts next to each other are `Fact`s with icons. `scripts/ui-text.py` refuses such texts in CI.
 - **Rows live in a `Group`.** The gap between them separates them. There are no lines to place by hand.
 - **Every button has an icon.** One `PrimaryButton` per screen at most, for what one came for.
 - **Names say what happens.** "Copy output", not "Last command's output". An icon must fit the verb, not the thing.
 - **An icon stands alone only if everyone knows it**: back, close, add, edit, search. Ending a session is a word in a menu.
 - **It's called a host**, everywhere.
+- **Choosing one of several looks the same everywhere** (`ui/Choice.kt`): a sheet with a title on phones, a menu at its row on wide windows, the current one with a check. It closes on choosing. No list inside a dialog.
+- **A name is never a prompt.** Titles from programs, sessions and commands go through `ui/Names.kt`, which takes out prompt signs, symbols of special fonts and line breaks. If only a prompt or path is left, the program's name stands in, then the folder's, then "Shell".
 - **Sheets take part of the screen.** At most 72 % of its height. If a sheet scrolls, its rows scroll and only the handle moves the sheet.
 
 ### Sync
@@ -742,8 +773,8 @@ Rules for every screen. The parts are in `ui/Parts.kt`.
 These are proposals for the goatty repo. Nothing there has been changed. The milestone in brackets needs the change first.
 
 - [x] **U1 Embedded SSH client** (`goatty-client`, before M2). `SshTarget` runs its commands with the system's `ssh`. Add a `RemoteShell` trait it can use instead. Then the proxy command, Windows detection, install, restart and error diagnosis work on a phone unchanged.
-- [ ] **U2 Connection control** (`goatty-client`, before M5). `network_changed()`, `probe(timeout)` and a heartbeat interval that can change at run time.
-- [ ] **U3 Status without output** (protocol, before M5 if possible). Subscribe to agent state, title, program, bell and notifications of a session without its output. Saves data on cellular and is the base for push. New message at the end of the enum, new protocol version.
+- [ ] **U2 Connection control** (`goatty-client`). `network_changed()`, `probe(timeout)` and a heartbeat interval that can change at run time. **Not needed for M5:** `wire.rs` sits between `goatty-client` and the connection. In the background it answers the client's pings itself and sends a real one every 45 seconds. It also asks for less history on metered networks. U2 would make it smaller.
+- [ ] **U3 Status without output** (protocol, before M5 if possible). Subscribe to agent state, title, program, bell and notifications of a session without its output. Saves data on cellular and is the base for push. **Open:** until then, hidden panes on metered networks tell nothing about their agents while they are not shown. New message at the end of the enum, new protocol version.
 - [ ] **U4 GPUI-free crates** (`goatty-app`). `box_drawing.rs` and `links.rs` before M3, the rest before M4. Start with the parts that barely touch GPUI:
 
   | Part | Lines | GPUI mentions |
@@ -757,9 +788,9 @@ These are proposals for the goatty repo. Nothing there has been changed. The mil
   | `workspace/store.rs` | 737 | 10 |
   | `workspace/sync.rs`, `multi.rs`, `shared_sync.rs` | 5905 | 287 |
 
-  The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. The desktop must use the new crates too, or they will drift.
-- [ ] **U5 Injectable identity and address** (`goatty-net`, before M6). `Identity` from bytes held by a vault, and pairing or login with a plain address instead of a `Tailscale` command line object.
-- [ ] **U6 Codes for phones** (`goattyd`, before M6). `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
+  The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. **That is how M4 did it** (`core/crates/goatty-mobile-core/src/workspace`). Two races found there while saving may exist in the desktop's loop as well and are worth a look. The desktop must use the new crates too, or they will drift.
+- [ ] **U5 Injectable identity and address** (`goatty-net`, before M6). Written, in goatty's pull request 673; the core uses its commit until it's merged. `Identity` from bytes held by a vault, and pairing or login with a plain address instead of a `Tailscale` command line object.
+- [ ] **U6 Codes for phones** (`goattyd`, before M6). Written, in the same pull request. `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
 - [ ] **U7 Compatibility promise** (protocol, before the first store release). Client and daemon already negotiate: both use the lower of their two versions, as long as it is inside `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`. New messages therefore don't lock anyone out. Only raising the minimum does, as v20 did (minimum and newest are both 20 today). Proposal: after the first store release, the minimum stays at least 6 months behind, tested in goatty's CI.
 - [ ] **U8 Compressed live output** (protocol, later). Only if measurements on cellular show a real gain.
 - [x] **U9 Android build fixes** (`goatty-term`, before M1). `media.rs` uses `shm_open` and `shm_unlink`, which Android lacks. Turn that image path off there.
@@ -917,38 +948,49 @@ A tick here means built and checked by tests and screenshots. The phone has the 
 
 ### M4: Workspaces and the start screen (L)
 
-- [ ] **M4.0** Window size classes in one place, the rail, list and page next to each other, landscape, and `ScreensTest` at five sizes (section 9, Every screen). First, so that everything below is built on it.
-- [ ] **M4.1** The rest of U4 merged in goatty and used by the desktop, or our own save loop as described there.
-- [ ] **M4.2** Join, show, save and merge workspaces. Live updates.
-- [ ] **M4.3** Tab bar with icons, agent state, activity.
-- [ ] **M4.4** One pane at a time with the split map, floating panes.
-- [ ] **M4.5** Home becomes the start screen: needs you, workspaces, still running, new shell. Resume logic, first run, demo.
-- [ ] **M4.6** Size policy: watch, Fit to phone, minimum columns.
-- [ ] **M4.7** Command palette, workspace and host switchers.
-- [ ] **M4.8** Workspaces that span several hosts.
-- [ ] **M4.9** The terminal on wide windows: splits with dividers, floating panes, tab sidebar. Hinges and half-open foldables. Tried on a tablet and a foldable, real or emulated.
+- [x] **M4.0** Window size classes in one place, the rail, list and page next to each other, landscape, and `ScreensTest` at five sizes (section 9, Every screen). First, so that everything below is built on it.
+- [x] **M4.1** Our own save loop as described in U4. The shared crates come later.
+- [x] **M4.2** Join, show, save and merge workspaces. Live updates.
+- [x] **M4.3** Tab bar with icons, agent state, activity.
+- [x] **M4.4** One pane at a time with the split map, floating panes.
+- [x] **M4.5** Home becomes the start screen: needs you, workspaces, still running, new shell. Resume logic, first run, demo.
+- [x] **M4.6** Size policy: watch, Fit to phone, minimum columns.
+- [x] **M4.7** Command palette, workspace and host switchers.
+- [x] **M4.8** Workspaces that span several hosts.
+- [x] **M4.9** The terminal on wide windows: splits with dividers, floating panes, tab sidebar. Hinges and half-open foldables. Tried on an emulated tablet and foldable, also half open.
 
 **Done when:** phone and desktop edit the same workspace at the same time without losing a tab, merges match goatty's test cases, only *Fit to phone* or typing resizes a desktop window in use, and every screen passes a look at all five sizes.
 
+**State on 2026-12-22:** all of it holds, in `gm-cli/tests/workspaces.rs` (two clients on one real goattyd), in `DemoTest` and on an emulator with Android 16. The "desktop" in these tests is a second client of this core, not goatty itself, and no real phone has run it yet.
+
+Decided while building:
+
+- goattyd before 0.4.0 has no workspaces a phone can share. The app says that it needs an update instead of working halfway.
+- Joining a workspace that is gone makes goattyd show the one used last. The app checks which one it got, and leaves it alone.
+- The demo is a host inside the app, with its own small goattyd. Everything the app does with a host works there, without a network.
+- `goatty://` links only lead to settings pages. Unknown ones say so.
+
 ### M5: Cellular, background, notifications (L)
 
-- [ ] **M5.1** U2 merged. Network changes, fast wake-up, background heartbeat.
-- [ ] **M5.2** Foreground service, time limit, Play test track with the `specialUse` explanation.
-- [ ] **M5.3** Data saver, hidden panes, data use per host. U3 if merged.
-- [ ] **M5.4** Local notifications for agents and programs.
-- [ ] **M5.5** App lock, hidden previews, encrypted last screen.
-- [ ] **M5.6** Battery and data measured over a normal day.
+- [x] **M5.1** Network changes, fast wake-up, background heartbeat.
+- [ ] **M5.2** Foreground service, time limit (both done), Play test track with the `specialUse` explanation (needs the developer account).
+- [x] **M5.3** Data saver, hidden panes, data use per host. Without U3.
+- [x] **M5.4** Local notifications for agents and programs.
+- [x] **M5.5** App lock, hidden previews, encrypted last screen.
+- [ ] **M5.6** Battery and data measured over a normal day, on a phone.
 
 **Done when:** all bad-network profiles pass, resume meets its budget, and a day of real cellular use shows no stuck connection.
 
+**State on 2026-12-22:** the profiles (120 ms with loss, 1 Mbit/s, outages) pass in the tests and in the app. After an outage of 50 seconds it is back 7 seconds after the network. Resume was measured in M3 and is within its budget. **Open are the parts that need a phone:** M5.6 and with it the day of cellular use, fingerprints, what vendors' battery savers do, and Play.
+
 ### M6: Every way to connect (L)
 
-- [ ] **M6.1** U5 and U6 merged.
-- [ ] **M6.2** Tailscale with route check, pairing by scan and by six digits.
-- [ ] **M6.3** Plain SSH tabs with jump hosts and a command on connect.
-- [ ] **M6.4** Several routes per host.
-- [ ] **M6.5** Import keys, `ssh_config`, `known_hosts`.
-- [ ] **M6.6** Updating goattyd over Tailscale (v19).
+- [ ] **M6.1** U5 and U6 merged. Written and used from their branch (goatty's pull request 673).
+- [ ] **M6.2** Tailscale with route check, pairing by scan and by six digits. Works on a phone. Open: a real scan with the camera (the reader is tested with drawn pictures), and Tailscale really off on cellular.
+- [x] **M6.3** Plain SSH tabs with jump hosts and a command on connect.
+- [x] **M6.4** Several routes per host.
+- [x] **M6.5** Import keys, `ssh_config`, `known_hosts`.
+- [x] **M6.6** Updating goattyd over Tailscale (v19). When goattyd on the computer changes under an open connection and no longer fits, the host's page says so and offers the update.
 
 **Done when:** each route works from a clean install with only on-screen help, and the app refuses a tailnet address outside the tunnel.
 

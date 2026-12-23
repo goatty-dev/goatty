@@ -11,14 +11,16 @@ publish = false
 
 [workspace.dependencies]
 goatty-ssh = { path = "crates/goatty-ssh" }
+goatty-plain = { path = "crates/goatty-plain" }
 goatty-mobile-core = { path = "crates/goatty-mobile-core" }
 
-# goatty itself: the protocol, the terminal, the connection to goattyd. All four
+# goatty itself: the protocol, the terminal, the connection to goattyd. All
 # from the same commit. To build against a local checkout, see docs/development.md.
-goatty-client = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
-goatty-config = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
-goatty-proto = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
-goatty-term = { git = "https://github.com/goatty-dev/goatty", rev = "4413cecb627f2aefc10ad205061c2b784f44a850" }
+goatty-client = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-config = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-net = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-proto = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
+goatty-term = { git = "https://github.com/goatty-dev/goatty", rev = "9878eff218e556ef85e5f0114c68e31bfde07e91" }
 
 anyhow = "1"
 log = "0.4"
@@ -32,6 +34,9 @@ tempfile = "3"
 flume = "0.12"
 regex = "1"
 sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+data-encoding = "2"
 jni = { version = "0.22.5", default-features = false }
 uniffi = "0.33.0"
 
@@ -51,6 +56,7 @@ russh = { version = "0.66.2", default-features = false, features = [
     "key-encryption",
     "hash-sha1",
 ] }
+socket2 = "0.6"
 tokio = { version = "1.55", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 
 [workspace.lints.rust]

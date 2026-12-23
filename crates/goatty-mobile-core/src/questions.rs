@@ -11,6 +11,20 @@ pub struct QuestionField {
     pub visible: bool,
 }
 
+/// What a program says it needs a key for.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum KeyUse {
+    /// To log in somewhere, as this user. The request doesn't say where.
+    Login {
+        user: String,
+    },
+    /// To sign something, a commit (`git`) or a file (`file`).
+    Signature {
+        namespace: String,
+    },
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum QuestionKind {
     /// First contact: is this really the computer?
@@ -27,8 +41,17 @@ pub enum QuestionKind {
         fields: Vec<QuestionField>,
         /// The last answer was wrong.
         retry: bool,
+        /// The saved password was wrong, and nothing was answered since.
+        saved_refused: bool,
         /// The app can save it.
         can_remember: bool,
+    },
+    /// A program on the host wants to use one of the phone's keys.
+    UseKey {
+        /// The key's name in the app.
+        key: String,
+        fingerprint: String,
+        purpose: KeyUse,
     },
 }
 
@@ -37,9 +60,19 @@ pub struct Question {
     pub id: u64,
     /// The computer being connected to.
     pub host_id: String,
+    /// The name of the one that asks: `host_id`'s, or that of a jump host on
+    /// the way.
+    pub name: String,
     /// Who asks: `user@address`, maybe a jump host on the way.
     pub asker: String,
     pub kind: QuestionKind,
+}
+
+/// Who a question comes from: see [`Question`].
+pub struct Who {
+    pub host_id: String,
+    pub name: String,
+    pub asker: String,
 }
 
 pub struct Answer {
@@ -57,13 +90,13 @@ pub struct Questions(Mutex<(u64, Vec<Pending>)>);
 
 impl Questions {
     /// Show a question and wait for its answer; `None`: cancelled.
-    pub fn ask(&self, host_id: &str, asker: String, kind: QuestionKind, changed: impl Fn()) -> Option<Answer> {
+    pub fn ask(&self, who: Who, kind: QuestionKind, changed: impl Fn()) -> Option<Answer> {
         let (tx, rx) = flume::bounded(1);
         {
             let mut inner = self.0.lock();
             inner.0 += 1;
             let id = inner.0;
-            inner.1.push(Pending { question: Question { id, host_id: host_id.into(), asker, kind }, reply: tx });
+            inner.1.push(Pending { question: Question { id, host_id: who.host_id, name: who.name, asker: who.asker, kind }, reply: tx });
         }
         changed();
         let answer = rx.recv().ok().flatten();
@@ -103,7 +136,7 @@ mod tests {
         let (tx, rx) = flume::unbounded();
         let q = q.clone();
         let t = std::thread::spawn(move || {
-            q.ask(host, "me@host".into(), host_key(), || {
+            q.ask(Who { host_id: host.into(), name: host.into(), asker: "me@host".into() }, host_key(), || {
                 let _ = tx.send(());
             })
             .map(|a| a.remember)

@@ -2,17 +2,31 @@ package dev.goatty.mobile.ui
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import dev.goatty.mobile.core.CellSize
-import dev.goatty.mobile.ui.settings.SettingsPage
 import dev.goatty.mobile.core.Core
 import dev.goatty.mobile.core.CoreException
+import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.KeyException
+import dev.goatty.mobile.core.Notice
+import dev.goatty.mobile.core.NoticeKind
+import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.Resume
+import dev.goatty.mobile.core.Settings
+import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.core.WorkspaceAction
+import dev.goatty.mobile.ui.settings.SettingsPage
+import dev.goatty.mobile.ui.terminal.TerminalState
+import dev.goatty.mobile.ui.terminal.forgetLastScreen
+import dev.goatty.mobile.ui.terminal.keepLastScreen
+import dev.goatty.mobile.ui.ways.PairCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,9 +36,25 @@ sealed interface Screen {
     data object Home : Screen
     data object Hosts : Screen
     data class EditHost(val id: String?) : Screen
+
+    /** The ways to add one. */
+    data object AddHost : Screen
+    data object Scan : Screen
+
+    /** With six digits. */
+    data object Pair : Screen
+    data object Import : Screen
+    data class HostTailscale(val id: String) : Screen
+    data object KnownHosts : Screen
     data class Host(val id: String) : Screen
-    data class Terminal(val pane: ULong) : Screen
+
+    /** The open workspace with all its tabs. */
+    data object Workspace : Screen
+
+    /** The open workspace, or the way there. */
+    data object Terminal : Screen
     data class Output(val pane: ULong, val last: Boolean, val find: String?) : Screen
+    data object Notices : Screen
     data object Keys : Screen
     data class Key(val id: String) : Screen
     data object Settings : Screen
@@ -41,25 +71,64 @@ val PLACES = listOf(Screen.Home, Screen.Hosts, Screen.Settings)
 /** What went wrong, in the words of whoever knows. */
 fun Throwable.words(): String = when (this) {
     is CoreException.NotConnected -> "This host isn't connected."
+    is CoreException.TailscaleOff -> "Tailscale is off on this phone."
     is CoreException.Failed -> why
     is KeyException.Failed -> why
     is KeyException.Duplicate -> "You already have this key. It's called $name."
-    is KeyException.NeedsPassphrase -> "This key has a passphrase. Enter it below."
+    is KeyException.NeedsPassphrase -> "Enter the key's passphrase."
     else -> message ?: javaClass.simpleName
 }
 
 /** The user closed a prompt: nothing to report. */
 val Throwable.isCancel get() = this is CoreException.Cancelled || this is KeyException.Cancelled
 
+/** A question about workspaces, over whatever is on screen. */
+sealed interface Asking {
+    data class NewWorkspace(val host: String?) : Asking
+    data class Rename(val uid: String, val name: String) : Asking
+    data class Close(val uid: String, val name: String) : Asking
+
+    /** Leave [host] out of the open workspace. */
+    data class DetachHost(val host: String) : Asking
+}
+
+/** What the search looks through. */
+enum class Finder { EVERYTHING, WORKSPACES, HOSTS }
+
 class AppState(val core: Core, val scope: CoroutineScope) {
     val stack = mutableStateListOf<Screen>(Screen.Home)
     val messages = SnackbarHostState()
+    val lock = Lock(core.settings.value.appLock)
 
     /** The command line of a pane, after it was asked for. */
     val commandLine = MutableSharedFlow<Pair<ULong, String>>(extraBufferCapacity = 4)
 
-    /** The size of the last terminal on screen, so a new one starts with it. */
-    var lastSize by mutableStateOf<CellSize?>(null)
+    /** The terminal on screen. */
+    var terminal: TerminalState? = null
+
+    /** Hosts the user disconnected: nobody contacts them again but the user. */
+    val left = mutableSetOf<String>()
+
+    var asking by mutableStateOf<Asking?>(null)
+    var finder by mutableStateOf<Finder?>(null)
+
+    /** A code to pair with, until it's answered. */
+    var code by mutableStateOf<PairCode?>(null)
+
+    /** A new host whose form is about to open, filled in from a code. */
+    var draft: Host? = null
+        set(value) {
+            field = value
+            // The form may be open already.
+            if (value != null) drafts++
+        }
+
+    /** Counts what came for the form. */
+    var drafts by mutableIntStateOf(0)
+        private set
+
+    /** Notices over the app now, newest first. */
+    val toasts = mutableStateListOf<Notice>()
 
     val top get() = stack.last()
 
@@ -70,18 +139,69 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     var backwards by mutableStateOf(false)
         private set
 
+    // ---- moving around ----
+
+    /** List and page are next to each other. */
+    var pairs by mutableStateOf(false)
+
+    /** The list that the page on top belongs to. */
+    val listAt: Int get() {
+        val at = stack.indexOfLast { it == Screen.Hosts || it == Screen.Settings }
+        return if (at >= 0 && stack.drop(at + 1).none { it.whole }) at else -1
+    }
+
+    private val Screen.whole get() = this == Screen.Workspace || this == Screen.Terminal || this is Screen.Output || this == Screen.Notices
+
+    /** What a list leads to, not what a page leads to. */
+    private val Screen.listed get() = when (this) {
+        is Screen.Host, is Screen.SettingsOf, Screen.Keys, Screen.About -> true
+        Screen.AddHost -> true
+        else -> false
+    }
+
     fun go(screen: Screen) {
+        wanted = false
+        move(screen)
+    }
+
+    private fun move(screen: Screen) {
         backwards = false
         if (stack.last() == screen) return
-        if (screen is Screen.Terminal) {
-            // One terminal at a time: sessions are switched, not stacked.
-            stack.removeAll { it is Screen.Terminal || it is Screen.Output }
+        if (screen == Screen.Terminal) {
+            // There's one terminal: what lies over it was left for it.
+            val at = stack.indexOf(Screen.Terminal)
+            if (at >= 0) {
+                while (stack.lastIndex > at) stack.removeAt(stack.lastIndex)
+                return
+            }
+        }
+        if (pairs && screen.listed) {
+            // Next to its list, one page takes the place of another.
+            val at = listAt
+            if (at >= 0) while (stack.lastIndex > at) stack.removeAt(stack.lastIndex)
         }
         stack.add(screen)
     }
 
+    /** To [screen], and from there back to where the steps before it began. */
+    fun replace(screen: Screen) {
+        while (stack.size > 1 && top in STEPS) stack.removeAt(stack.lastIndex)
+        go(screen)
+    }
+
+    /** Hosts have been added or changed: out of the form, and to [host] if it's of interest now. */
+    fun toHosts(host: String? = null) {
+        val changed = (top as? Screen.EditHost)?.id != null
+        while (stack.size > 1 && (top in STEPS || top is Screen.EditHost)) stack.removeAt(stack.lastIndex)
+        when {
+            host != null -> go(Screen.Host(host))
+            !changed && Screen.Hosts !in stack -> goTo(Screen.Hosts)
+        }
+    }
+
     /** To one of [PLACES], leaving everything else. Terminals stay open. */
     fun goTo(place: Screen) {
+        wanted = false
         backwards = !atPlace || PLACES.indexOf(place) < PLACES.indexOf(stack.first())
         if (stack.size == 1 && top == place) return
         stack[0] = place
@@ -93,6 +213,14 @@ class AppState(val core: Core, val scope: CoroutineScope) {
 
     fun back(): Boolean {
         if (!canGoBack) return false
+        if (top == Screen.Terminal) {
+            // Only the way there is given up: what's open stays open.
+            if (wanted || core.workspace.value == null) core.app.stopOpening()
+            resuming = null
+        }
+        wanted = false
+        // The page next to a list is no step of its own.
+        if (pairs && listAt >= 0 && stack.lastIndex == listAt + 1) stack.removeAt(stack.lastIndex)
         if (atPlace) {
             goTo(Screen.Home)
             return true
@@ -100,6 +228,17 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         backwards = true
         stack.removeAt(stack.lastIndex)
         return true
+    }
+
+    /** From the terminal up to all the tabs, and from there back to where one came from. */
+    fun toWorkspace() {
+        if (top != Screen.Terminal) return go(Screen.Workspace)
+        if (wanted) core.app.stopOpening()
+        resuming = null
+        wanted = false
+        backwards = true
+        stack.removeAt(stack.lastIndex)
+        if (top != Screen.Workspace) stack.add(Screen.Workspace)
     }
 
     fun say(text: String) {
@@ -117,41 +256,208 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         }
     }
 
-    var opening by mutableStateOf(false)
+    // ---- workspaces ----
+
+    /** The user asked to go somewhere and hasn't moved since: the app may take them there. */
+    var wanted by mutableStateOf(false)
         private set
 
-    /** A shell the user just started: it wants to be typed in. */
-    var fresh: ULong? = null
+    /** What the app opened by itself, until it's there. */
+    var resuming by mutableStateOf<Resume?>(null)
 
-    fun openPane(host: String, session: ULong?, cwd: String? = null) {
-        if (opening) return
-        opening = true
-        val size = lastSize ?: CellSize(50u, 40u, 0u, 0u)
-        run(
-            {
-                core.app.openPane(host, session, size, cwd).id().also { core.reread(Topic.PANES) }
-            },
-            done = {
-                opening = false
-                if (session == null) fresh = it
-                go(Screen.Terminal(it))
-            },
-            failed = {
-                opening = false
-                say(it.words())
-            },
-        )
+    fun open(target: Target) {
+        run({
+            core.app.open(target)
+            core.reread(Topic.WORKSPACES)
+        }, done = {
+            wanted = true
+            move(Screen.Terminal)
+        })
     }
 
-    fun closePane(id: ULong, end: Boolean) {
-        val at = core.panes.value.indexOfFirst { it.id == id }
-        val next = core.panes.value.filter { it.id != id }.let { it.getOrNull(at) ?: it.lastOrNull() }
-        if (top == Screen.Terminal(id)) {
-            if (next != null) go(Screen.Terminal(next.id)) else back()
+    /** All the tabs of a workspace. Its hosts connect meanwhile: one of the tabs is next. */
+    fun look(uid: String) = run({
+        core.app.open(Target.Workspace(uid, null))
+        core.reread(Topic.WORKSPACES)
+    }, done = { go(Screen.Workspace) })
+
+    /** The workspace that was asked for is there. */
+    fun arrived() {
+        if (!wanted) return
+        wanted = false
+        if (top is Screen.Host) move(Screen.Terminal)
+    }
+
+    /** The host needs something before it can be used, which its page is for. */
+    fun showHost(id: String) {
+        if (!wanted || top != Screen.Terminal) return
+        move(Screen.Host(id))
+    }
+
+    fun lookAround() = run({
+        core.app.lookAround()
+        core.reread(Topic.WORKSPACES)
+    }, done = {
+        wanted = true
+        move(Screen.Terminal)
+    })
+
+    private val actions = Channel<WorkspaceAction>(Channel.UNLIMITED)
+
+    init {
+        scope.launch(Dispatchers.IO) { for (a in actions) runCatching { core.app.act(a) }.onFailure { say(it.words()) }.also { core.reread(Topic.WORKSPACES) } }
+    }
+
+    /** Change the open workspace. What starts or ends something waits for its host, the rest is quick and stays in order. */
+    fun act(action: WorkspaceAction) {
+        when (action) {
+            is WorkspaceAction.NewTab, is WorkspaceAction.DuplicateTab, is WorkspaceAction.Split, WorkspaceAction.NewFloating,
+            is WorkspaceAction.CloseTab, is WorkspaceAction.CloseOthers, is WorkspaceAction.EndDetached, WorkspaceAction.ClosePane,
+            -> run({
+                core.app.act(action)
+                core.reread(Topic.WORKSPACES)
+            })
+            else -> actions.trySend(action)
         }
+    }
+
+    /** Several that belong together, one after the other. */
+    fun actAll(all: List<WorkspaceAction>) = run({
+        for (a in all) core.app.act(a)
+        core.reread(Topic.WORKSPACES)
+    })
+
+    /** One of goatty's actions that needs no terminal. False: it isn't one. */
+    fun does(name: String): Boolean {
+        when (name) {
+            "open_settings" -> go(Screen.Settings)
+            "switch_workspace" -> goTo(Screen.Home)
+            "command_palette" -> finder = Finder.EVERYTHING
+            "connect_to_host" -> if (core.hosts.value.isEmpty()) go(Screen.AddHost) else finder = Finder.HOSTS
+            "new_workspace" -> asking = Asking.NewWorkspace(core.workspace.value?.hosts?.firstOrNull()?.hostId)
+            "next_workspace", "previous_workspace" -> {
+                run({ core.app.stepWorkspace(if (name == "next_workspace") 1 else -1).also { core.reread(Topic.WORKSPACES) } }, done = {
+                    if (it) move(Screen.Terminal) else say("There's no other workspace.")
+                })
+            }
+            "rename_workspace" -> core.workspace.value?.let { asking = Asking.Rename(it.uid, it.name) }
+            "close_workspace" -> core.workspace.value?.let { asking = Asking.Close(it.uid, it.name) }
+            "show_recent_notifications" -> go(Screen.Notices)
+            "press_notification_button" -> toasts.firstOrNull()?.let(::follow) ?: core.notices.value.firstOrNull()?.let(::follow) ?: say("No notifications")
+            "dismiss_notifications" -> dismissAll()
+            else -> return false
+        }
+        return true
+    }
+
+    // ---- notices ----
+
+    fun dismissAll() {
+        toasts.clear()
         run({
-            core.app.closePane(id, end)
-            core.reread(Topic.PANES)
+            core.app.dismissNotices()
+            core.reread(Topic.WORKSPACES)
         })
+    }
+
+    /** To where a notice came from. */
+    fun follow(n: Notice) {
+        toasts.removeAll { it.key == n.key }
+        open(Target.Session(n.hostId, n.session))
+    }
+
+    fun toast(n: Notice) {
+        toasts.removeAll { it.key == n.key }
+        toasts.add(0, n)
+        while (toasts.size > MOST_TOASTS) toasts.removeAt(toasts.lastIndex)
+        scope.launch {
+            // Somebody who waits stays until it's answered.
+            delay(if (n.kind == NoticeKind.WAITING) 20_000 else 7_000)
+            toasts.remove(n)
+        }
+    }
+
+    // ---- coming in ----
+
+    private var started = false
+
+    /** What a notification or a link asked for while the app was locked. */
+    private var asked: (() -> Unit)? = null
+
+    fun enter(what: () -> Unit) {
+        // The place somebody pointed at comes before the one of last time.
+        started = true
+        if (lock.locked) asked = what else what()
+    }
+
+    /** Where the app goes by itself, once it may. */
+    fun start() {
+        asked?.let {
+            asked = null
+            it()
+            return
+        }
+        if (started) return
+        started = true
+        val pinned = core.settings.value.pinned != null
+        val resume = core.app.resume()
+        if (resume == null) forgetLastScreen(core)
+        // Whoever left from the start screen comes back to it.
+        if (resume == null || !(pinned || core.prefs.getBoolean(IN_TERMINAL, false))) return
+        resuming = resume
+        run({
+            core.app.open(Target.Workspace(resume.uid, resume.tab))
+            core.reread(Topic.WORKSPACES)
+        }, done = {
+            wanted = true
+            move(Screen.Terminal)
+        })
+    }
+
+    // ---- the background ----
+
+    /** The connections were closed after a while in the background. */
+    private var rested = false
+
+    fun rest() {
+        rested = true
+        run(core.app::rest)
+    }
+
+    /** The user said so: nothing connects again by itself. */
+    fun disconnectAll() {
+        val all = core.hosts.value.filter { it.phase != Phase.Idle }.map { it.host.id }
+        left += all
+        run({ all.forEach(core.app::disconnect) })
+    }
+
+    /** The app is on screen again. */
+    fun returned(settings: Settings) {
+        if (!rested) return
+        rested = false
+        if (Screen.Terminal !in stack) return
+        // It connects again by itself, unless that was too long ago to still be of interest.
+        val resume = core.app.resume()
+        if (resume != null) resuming = resume else {
+            goTo(Screen.Home)
+            run(core.app::leaveWorkspace)
+        }
+    }
+
+    /** The app leaves the screen. */
+    fun leave() {
+        // It never got past the lock: where it was last time still counts.
+        if (!started || asked != null) return
+        core.prefs.edit().putBoolean(IN_TERMINAL, Screen.Terminal in stack).apply()
+        val terminal = terminal
+        if (top == Screen.Terminal && terminal != null && core.workspace.value != null) keepLastScreen(core, terminal) else if (Screen.Terminal !in stack) forgetLastScreen(core)
+    }
+
+    private companion object {
+        const val IN_TERMINAL = "in_terminal"
+        const val MOST_TOASTS = 3
+
+        /** Steps on the way to a new host. */
+        val STEPS = setOf(Screen.AddHost, Screen.Scan, Screen.Pair, Screen.Import)
     }
 }

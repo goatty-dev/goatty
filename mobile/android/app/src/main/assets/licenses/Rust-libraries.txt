@@ -93,6 +93,7 @@ glob 0.3.4: MIT OR Apache-2.0
 goatty-client 0.4.6-rc.2: MIT OR Apache-2.0
 goatty-config 0.4.6-rc.2: MIT OR Apache-2.0
 goatty-net 0.4.6-rc.2: MIT OR Apache-2.0
+goatty-plain 0.1.0: MIT OR Apache-2.0
 goatty-proto 0.4.6-rc.2: MIT OR Apache-2.0
 goatty-term 0.4.6-rc.2: MIT OR Apache-2.0
 goblin 0.8.2: MIT

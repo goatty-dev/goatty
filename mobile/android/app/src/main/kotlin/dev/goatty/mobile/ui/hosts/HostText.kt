@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.InstallStep
@@ -13,8 +14,10 @@ import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.ProgramState
 import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.nameOf
 
 val Host.label get() = name.ifBlank { address }
 
@@ -25,22 +28,39 @@ fun List<HostView>.nameOf(host: Host): String = when {
     else -> "${host.name} (${host.route})"
 }
 
-val Host.route get() = "$user@$address" + if (port.toInt() == 22) "" else ":$port"
+val Host.route get() = if (way == Way.TAILSCALE) address else "$user@$address" + if (port.toInt() == 22) "" else ":$port"
+
+/** The host that [host] is reached through. */
+fun List<HostView>.through(host: Host): String? = host.jump?.let { id -> find { it.host.id == id } }?.let { nameOf(it.host) }
+
+/** For a line in a list, where a long name in Tailscale has no room. */
+fun List<HostView>.wayTo(host: Host): String = when {
+    host.way != Way.TAILSCALE -> through(host)?.let { "Through $it" } ?: host.route
+    host.name.isBlank() -> host.route
+    else -> "Over Tailscale"
+}
 
 /** A connection's state in a few words. */
-fun HostView.words(): String = when (phase) {
+fun HostView.words(): String = when (val phase = phase) {
     Phase.Idle -> "Not connected"
     Phase.Connecting -> "Connecting"
     Phase.Connected -> "Connected"
-    is Phase.Reconnecting -> "Reconnecting"
+    is Phase.Reconnecting -> if (tailscaleOff) "Tailscale is off" else "Reconnecting"
     is Phase.NeedsUser -> "Needs you to sign in"
-    is Phase.Failed -> "Couldn't connect"
+    is Phase.Failed -> when (phase.kind) {
+        FailureKind.HOST_KEY_CHANGED -> "Its key has changed"
+        FailureKind.HOST_KEY_UNEXPECTED -> "Not the key its code said"
+        FailureKind.DENIED -> "Sign-in refused"
+        FailureKind.TAILSCALE -> "Tailscale is off"
+        FailureKind.NOT_PAIRED -> "Not paired anymore"
+        else -> "Couldn't connect"
+    }
     is Phase.NeedsDaemon -> "Needs goattyd"
     is Phase.Installing -> "Installing goattyd"
 }
 
 /** Something is going on that ends by itself. */
-val HostView.busy get() = phase == Phase.Connecting || phase is Phase.Reconnecting || phase is Phase.Installing
+val HostView.busy get() = phase == Phase.Connecting || (phase is Phase.Reconnecting && !tailscaleOff) || phase is Phase.Installing
 
 fun HostView.icon() = when (os) {
     "macos" -> R.drawable.ic_command
@@ -78,7 +98,18 @@ fun PaneView.color(): Color = when {
 fun shortPath(path: String): String =
     path.replaceFirst(Regex("^(/home/[^/]+|/Users/[^/]+|/root)(?=/|$)"), "~")
 
-fun SessionView.name(): String = title.ifBlank { process ?: "Shell" }
+fun SessionView.name(): String = nameOf(title, process, cwd)
 
 @Composable
 fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())
+
+/** How long ago, for something that happened at [at] (Unix time). */
+fun ago(at: ULong, now: Long = System.currentTimeMillis() / 1000): String {
+    val s = (now - at.toLong()).coerceAtLeast(0)
+    return when {
+        s < 90 -> "Just now"
+        s < 90 * 60 -> "${(s + 30) / 60} min ago"
+        s < 36 * 3600 -> "${(s + 1800) / 3600} h ago"
+        else -> "${(s + 43_200) / 86_400} days ago"
+    }
+}

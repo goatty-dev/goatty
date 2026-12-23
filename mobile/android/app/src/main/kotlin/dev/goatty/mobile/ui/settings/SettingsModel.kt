@@ -3,17 +3,27 @@ package dev.goatty.mobile.ui.settings
 import androidx.annotation.DrawableRes
 import dev.goatty.mobile.BuildConfig
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.AppLock
+import dev.goatty.mobile.core.CloseBusy
 import dev.goatty.mobile.core.ConfirmPaste
 import dev.goatty.mobile.core.CtrlBackspaceSends
 import dev.goatty.mobile.core.Cursor
+import dev.goatty.mobile.core.DataSaver
 import dev.goatty.mobile.core.FontFiles
 import dev.goatty.mobile.core.InputMode
+import dev.goatty.mobile.core.KeepAlive
 import dev.goatty.mobile.core.LinkMouse
 import dev.goatty.mobile.core.LinkTap
 import dev.goatty.mobile.core.MenuClick
+import dev.goatty.mobile.core.NotifyRule
 import dev.goatty.mobile.core.Prediction
 import dev.goatty.mobile.core.ProgramClipboard
+import dev.goatty.mobile.core.ResumeWithin
 import dev.goatty.mobile.core.Settings
+import dev.goatty.mobile.core.SizeOnOpen
+import dev.goatty.mobile.core.TabLook
+import dev.goatty.mobile.core.TabMark
+import dev.goatty.mobile.ui.Option
 import dev.goatty.mobile.ui.Screen
 import kotlin.math.roundToInt
 
@@ -37,11 +47,9 @@ class Toggle(
     val set: Settings.(Boolean) -> Settings,
 ) : Setting
 
-class Choice<T>(val value: T, val label: String, val detail: String? = null)
-
 class Pick<T>(
     override val title: String,
-    val choices: List<Choice<T>>,
+    val choices: List<Option<T>>,
     override val words: String = "",
     /** Short enough to show all choices next to each other. */
     val inline: Boolean = false,
@@ -84,9 +92,13 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
     KEYBOARD("Keyboard", R.drawable.ic_keyboard, "How typing works"),
     KEY_BAR("Key bar", R.drawable.ic_command, "Keys, height, vibration"),
     COMPOSER("Composer", R.drawable.ic_pencil, "Write first, then send"),
+    TABS("Tabs and panes", R.drawable.ic_columns_2, "Tab bar, terminal size, start"),
     TOUCH("Touch and screen", R.drawable.ic_hand, "Taps, gestures, volume keys"),
     CLIPBOARD("Copy and paste", R.drawable.ic_clipboard_paste, "Selecting, safe pasting"),
     MOUSE("Mouse and trackpad", R.drawable.ic_mouse_pointer, "Scrolling, clicks"),
+    NOTIFICATIONS("Notifications", R.drawable.ic_bell, "Agents and programs"),
+    DATA("Data and background", R.drawable.ic_activity, "Cellular, staying connected"),
+    SECURITY("Security and privacy", R.drawable.ic_shield, "App lock, screenshots"),
     TROUBLESHOOTING("Troubleshooting", R.drawable.ic_stethoscope, "Drawing times"),
     ;
 
@@ -107,7 +119,7 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                 ),
                 section(
                     "Cursor",
-                    Pick("Shape", listOf(Choice(Cursor.BLOCK, "Block"), Choice(Cursor.BAR, "Bar"), Choice(Cursor.UNDERLINE, "Underline")), "cursor caret", true, { it.cursor }) { copy(cursor = it) },
+                    Pick("Shape", listOf(Option(Cursor.BLOCK, "Block"), Option(Cursor.BAR, "Bar"), Option(Cursor.UNDERLINE, "Underline")), "cursor caret", true, { it.cursor }) { copy(cursor = it) },
                     Toggle("Blink", words = "cursor", get = { it.cursorBlink }) { copy(cursorBlink = it) },
                 ),
             )
@@ -117,18 +129,18 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                     Pick(
                         "Typing",
                         listOf(
-                            Choice(InputMode.DIRECT, "Keys", "Every key goes to the terminal at once"),
-                            Choice(InputMode.COMPOSING, "Words", "With suggestions and swiping, for every language"),
-                            Choice(InputMode.COMPOSER, "Composer", "A text field, sent as a whole"),
+                            Option(InputMode.DIRECT, "Keys", "Every key goes to the terminal at once"),
+                            Option(InputMode.COMPOSING, "Words", "With suggestions and swiping, for every language"),
+                            Option(InputMode.COMPOSER, "Composer", "A text field, sent as a whole"),
                         ),
                         "input mode ime autocorrect swipe", get = { it.inputMode },
                     ) { copy(inputMode = it) },
                     Pick(
                         "Show typed text early",
                         listOf(
-                            Choice(Prediction.AUTO, "On slow connections"),
-                            Choice(Prediction.ALWAYS, "Always"),
-                            Choice(Prediction.NEVER, "Never", "Only what the host has answered"),
+                            Option(Prediction.AUTO, "On slow connections"),
+                            Option(Prediction.ALWAYS, "Always"),
+                            Option(Prediction.NEVER, "Never", "Only what the host has answered"),
                         ),
                         "prediction local echo latency lag", get = { it.prediction },
                     ) { copy(prediction = it) },
@@ -136,7 +148,7 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                 section(
                     "Shortcuts",
                     Pick(
-                        "Ctrl+Backspace sends", listOf(Choice(CtrlBackspaceSends.ESC_BACKSPACE, "Esc, Backspace"), Choice(CtrlBackspaceSends.CTRL_W, "Ctrl+W"), Choice(CtrlBackspaceSends.CTRL_H, "Ctrl+H")),
+                        "Ctrl+Backspace sends", listOf(Option(CtrlBackspaceSends.ESC_BACKSPACE, "Esc, Backspace"), Option(CtrlBackspaceSends.CTRL_W, "Ctrl+W"), Option(CtrlBackspaceSends.CTRL_H, "Ctrl+H")),
                         "delete word", get = { it.ctrlBackspace },
                     ) { copy(ctrlBackspace = it) },
                     Toggle("Ctrl+Delete sends Alt+D", words = "delete word", get = { it.ctrlDeleteAltD }) { copy(ctrlDeleteAltD = it) },
@@ -163,20 +175,133 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                 ),
                 section("Privacy", Act("Forget sent texts", "Empties the composer's history", R.drawable.ic_trash, Deed.FORGET_COMPOSER, "history clear")),
             )
+            TABS -> listOf(
+                section(
+                    "When goatty opens",
+                    Pick(
+                        "Go back to where I was",
+                        listOf(
+                            Option(ResumeWithin.NEVER, "Never", "Always start at Home"), Option(ResumeWithin.HOUR, "Within an hour"), Option(ResumeWithin.HALF_DAY, "Within 12 hours"),
+                            Option(ResumeWithin.DAY, "Within a day"), Option(ResumeWithin.ALWAYS, "Always"),
+                        ),
+                        "resume start launch workspace home", get = { it.resume },
+                    ) { copy(resume = it) },
+                ),
+                section(
+                    "Terminal size",
+                    Pick(
+                        "When a computer shows it too",
+                        listOf(Option(SizeOnOpen.WATCH, "Leave its size", "Until I type or fit it to the phone"), Option(SizeOnOpen.TAKE, "Fit to this phone", "The other window changes too")),
+                        "resize watch take desktop columns", get = { it.sizeOnOpen },
+                    ) { copy(sizeOnOpen = it) },
+                    Pick(
+                        "Smallest width", listOf(Option(0u, "Off"), Option(80u, "80"), Option(100u, "100"), Option(120u, "120")),
+                        "minimum columns wide pan scroll sideways", true, { it.minColumns },
+                    ) { copy(minColumns = it) },
+                ),
+                section(
+                    "Tab bar",
+                    Pick("Style", listOf(Option(TabLook.MODERN, "Roomy"), Option(TabLook.COMPACT, "Compact"), Option(TabLook.SIDEBAR, "Sidebar", "On wide screens")), "tabs look sidebar vertical", get = { it.tabLook }) { copy(tabLook = it) },
+                    Toggle("Hide it with a single tab", words = "tabs", get = { it.hideSingleTab }) { copy(hideSingleTab = it) },
+                    Toggle("Program icons", words = "tabs logo", get = { it.tabIcons }) { copy(tabIcons = it) },
+                ),
+                section(
+                    "Marks on tabs",
+                    Pick(
+                        "News in other tabs", listOf(Option(TabMark.FINISHED, "When a command finishes"), Option(TabMark.OUTPUT, "On any output"), Option(TabMark.OFF, "Never")),
+                        "activity dot mark", get = { it.markActivity },
+                    ) { copy(markActivity = it) },
+                    Toggle("Bell", words = "tab mark alert", get = { it.markBell }) { copy(markBell = it) },
+                ),
+                section(
+                    "Panes",
+                    Amount("Dim the others", 0f..60f, 5f, "inactive fade focus", { "${it.roundToInt()} %" }, { it.dimInactive.toFloat() }) { copy(dimInactive = it.roundToInt().toUInt()) },
+                    Amount("Floating pane width", 20f..100f, 5f, "size", { "${it.roundToInt()} %" }, { it.floatingWidth.toFloat() }) { copy(floatingWidth = it.roundToInt().toUInt()) },
+                    Amount("Floating pane height", 20f..100f, 5f, "size", { "${it.roundToInt()} %" }, { it.floatingHeight.toFloat() }) { copy(floatingHeight = it.roundToInt().toUInt()) },
+                ),
+                section(
+                    "Closing",
+                    Pick(
+                        "While a program is running", listOf(Option(CloseBusy.ASK, "Ask"), Option(CloseBusy.DETACH, "Keep it running", "Find it again at Home"), Option(CloseBusy.CLOSE, "End it")),
+                        "close tab busy detach confirm", get = { it.closeBusy },
+                    ) { copy(closeBusy = it) },
+                ),
+            )
+            NOTIFICATIONS -> {
+                listOf(
+                    section(
+                        "Tell me when",
+                        Toggle("An agent needs me", words = "claude codex question permission waiting", get = { it.notifyWaiting }) { copy(notifyWaiting = it) },
+                        Toggle("An agent is done", words = "claude codex finished", get = { it.notifyDone }) { copy(notifyDone = it) },
+                        Toggle("A program sends a notification", words = "osc 9 777 bell", get = { it.notifyPrograms }) { copy(notifyPrograms = it) },
+                    ),
+                    section(
+                        "Where",
+                        // Outside of the app all of goatty's rules but one come to the same.
+                        Toggle("While I use other apps", "As notifications of this phone", "system android push background closed", { it.notifySystem != NotifyRule.NEVER }) { copy(notifySystem = if (it) NotifyRule.ALWAYS else NotifyRule.NEVER) },
+                        Pick(
+                            "While I use goatty", listOf(Option(NotifyRule.ALWAYS, "Always"), Option(NotifyRule.BACKGROUND, "When its tab isn't on screen"), Option(NotifyRule.NEVER, "Never")),
+                            "in-app toast banner", get = { if (it.notifyInApp == NotifyRule.UNFOCUSED) NotifyRule.NEVER else it.notifyInApp },
+                        ) { copy(notifyInApp = it) },
+                    ),
+                    section(
+                        "Lock screen",
+                        Toggle("Show what they say", "Otherwise only that there's something", "private hidden text", { it.lockScreenText }) { copy(lockScreenText = it) },
+                    ),
+                )
+            }
+            DATA -> listOf(
+                section(
+                    "Data",
+                    Pick(
+                        "Save data", listOf(Option(DataSaver.AUTO, "On cellular", "And other metered networks"), Option(DataSaver.ON, "Always"), Option(DataSaver.OFF, "Never")),
+                        "cellular mobile metered saver traffic", get = { it.dataSaver },
+                    ) { copy(dataSaver = it) },
+                ),
+                section(
+                    "In the background",
+                    Pick(
+                        "Stay connected for",
+                        listOf(
+                            Option(KeepAlive.QUARTER_HOUR, "15 minutes"), Option(KeepAlive.HOUR, "1 hour"), Option(KeepAlive.FOUR_HOURS, "4 hours"),
+                            Option(KeepAlive.ALWAYS, "Until I disconnect", "Uses more battery"),
+                        ),
+                        "battery service keep alive timeout", get = { it.keepAlive },
+                    ) { copy(keepAlive = it) },
+                ),
+            )
+            SECURITY -> listOf(
+                section(
+                    null,
+                    Pick(
+                        "Lock goatty",
+                        listOf(
+                            Option(AppLock.OFF, "Never"), Option(AppLock.ON_OPEN, "Whenever I leave it"), Option(AppLock.AFTER_MINUTE, "After 1 minute"),
+                            Option(AppLock.AFTER_FIVE, "After 5 minutes"), Option(AppLock.AFTER_FIFTEEN, "After 15 minutes"),
+                        ),
+                        "app lock fingerprint face biometric pin", get = { it.appLock },
+                    ) { copy(appLock = it) },
+                ),
+                section(
+                    "Screen",
+                    Toggle("Hide it in the app switcher", words = "recent apps preview", get = { it.hideInSwitcher }) { copy(hideInSwitcher = it) },
+                    Toggle("Block screenshots", "Screen sharing shows nothing either", "recording capture", { it.blockScreenshots }) { copy(blockScreenshots = it) },
+                ),
+            )
             TOUCH -> listOf(
                 section(
                     "Taps",
                     Pick(
-                        "Tap on a link", listOf(Choice(LinkTap.ASK, "Show where it goes"), Choice(LinkTap.OPEN, "Open web pages at once"), Choice(LinkTap.OFF, "Nothing")),
+                        "Tap on a link", listOf(Option(LinkTap.ASK, "Show where it goes"), Option(LinkTap.OPEN, "Open web pages at once"), Option(LinkTap.OFF, "Nothing")),
                         "url open", get = { it.linkTap },
                     ) { copy(linkTap = it) },
                     Pick(
                         "Two-finger tap",
                         listOf(
-                            Choice(MenuClick.MENU, "Terminal menu", "Programs that use the mouse get the click"),
-                            Choice(MenuClick.ALWAYS, "Terminal menu, always"),
-                            Choice(MenuClick.PASTE, "Copy or paste"),
-                            Choice(MenuClick.OFF, "Nothing"),
+                            Option(MenuClick.MENU, "Terminal menu", "Programs that use the mouse get the click"),
+                            Option(MenuClick.ALWAYS, "Terminal menu, always"),
+                            Option(MenuClick.PASTE, "Copy or paste"),
+                            Option(MenuClick.OFF, "Nothing"),
                         ),
                         "right click context menu", get = { it.menuClick },
                     ) { copy(menuClick = it) },
@@ -184,7 +309,8 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                 section(
                     "Gestures",
                     Toggle("Pinch to change the text size", words = "zoom", get = { it.pinchZoom }) { copy(pinchZoom = it) },
-                    Toggle("Swipe between sessions", words = "tabs", get = { it.swipeSessions }) { copy(swipeSessions = it) },
+                    Toggle("Swipe between tabs", words = "sessions gesture", get = { it.swipeSessions }) { copy(swipeSessions = it) },
+                    Toggle("Swipe between panes", "Then on to the next tab", "splits gesture", { it.swipePanes }) { copy(swipePanes = it) },
                 ),
                 section(
                     "Phone",
@@ -198,7 +324,7 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                     Toggle("Copy when selecting", words = "auto selection", get = { it.autoCopy }) { copy(autoCopy = it) },
                     Toggle("Unselect after copying", words = "clear selection", get = { it.clearAfterCopy }) { copy(clearAfterCopy = it) },
                     Pick(
-                        "Programs may copy", listOf(Choice(ProgramClipboard.NOTIFY, "Yes, and tell me"), Choice(ProgramClipboard.QUIET, "Yes"), Choice(ProgramClipboard.DENY, "No")),
+                        "Programs may copy", listOf(Option(ProgramClipboard.NOTIFY, "Yes, and tell me"), Option(ProgramClipboard.QUIET, "Yes"), Option(ProgramClipboard.DENY, "No")),
                         "osc 52 clipboard access", get = { it.programClipboard },
                     ) { copy(programClipboard = it) },
                 ),
@@ -207,9 +333,9 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                     Pick(
                         "Ask before pasting",
                         listOf(
-                            Choice(ConfirmPaste.SUSPICIOUS, "When it looks risky", "Commands and hidden characters"),
-                            Choice(ConfirmPaste.MULTILINE, "Also for several lines"),
-                            Choice(ConfirmPaste.NEVER, "Never"),
+                            Option(ConfirmPaste.SUSPICIOUS, "When it looks risky", "Commands and hidden characters"),
+                            Option(ConfirmPaste.MULTILINE, "Also for several lines"),
+                            Option(ConfirmPaste.NEVER, "Never"),
                         ),
                         "confirm warning safety multiline", get = { it.confirmPaste },
                     ) { copy(confirmPaste = it) },
@@ -223,7 +349,7 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                 ),
                 section(
                     "Clicks",
-                    Pick("Open links with", listOf(Choice(LinkMouse.CTRL_CLICK, "Ctrl+click"), Choice(LinkMouse.CLICK, "Click"), Choice(LinkMouse.OFF, "Nothing")), "url", true, { it.linkMouse }) { copy(linkMouse = it) },
+                    Pick("Open links with", listOf(Option(LinkMouse.CTRL_CLICK, "Ctrl+click"), Option(LinkMouse.CLICK, "Click"), Option(LinkMouse.OFF, "Nothing")), "url", true, { it.linkMouse }) { copy(linkMouse = it) },
                     Toggle("Middle click pastes", words = "primary selection", get = { it.middleClickPastes }) { copy(middleClickPastes = it) },
                 ),
             )
@@ -238,8 +364,8 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
 class Shelf(val title: String, val pages: List<SettingsPage>, val links: List<Link> = emptyList())
 
 val SHELVES = listOf(
-    Shelf("Terminal", listOf(SettingsPage.APPEARANCE, SettingsPage.TOUCH, SettingsPage.CLIPBOARD)),
+    Shelf("Terminal", listOf(SettingsPage.APPEARANCE, SettingsPage.TABS, SettingsPage.TOUCH, SettingsPage.CLIPBOARD)),
     Shelf("Input", listOf(SettingsPage.KEYBOARD, SettingsPage.KEY_BAR, SettingsPage.COMPOSER, SettingsPage.MOUSE)),
-    Shelf("Connections", emptyList(), listOf(Link("SSH keys", R.drawable.ic_key_round, Screen.Keys, "login identity") { "Sign in without passwords" })),
-    Shelf("goatty", listOf(SettingsPage.TROUBLESHOOTING), listOf(Link("About", R.drawable.ic_info, Screen.About, "version licences source") { "Version ${BuildConfig.VERSION_NAME}" })),
+    Shelf("Connections", listOf(SettingsPage.NOTIFICATIONS, SettingsPage.DATA), listOf(Link("SSH keys", R.drawable.ic_key_round, Screen.Keys, "login identity") { "Sign in without passwords" })),
+    Shelf("goatty", listOf(SettingsPage.SECURITY, SettingsPage.TROUBLESHOOTING), listOf(Link("About", R.drawable.ic_info, Screen.About, "version licences source") { "Version ${BuildConfig.VERSION_NAME}" })),
 )

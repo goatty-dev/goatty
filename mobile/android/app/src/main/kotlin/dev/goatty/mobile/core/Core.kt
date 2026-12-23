@@ -1,10 +1,16 @@
 package dev.goatty.mobile.core
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings.Global
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,18 +19,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The shared core and its state as flows. The core says what changed; the
  * values are read again in the background.
  */
-class Core(context: Context) : Platform {
-    private val vault = Vault(File(context.noBackupFilesDir, "vault"))
+class Core(val context: Context) : Platform {
+    val vault = Vault(File(context.noBackupFilesDir, "vault"))
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val topics = Topic.entries.associateWith { Channel<Unit>(Channel.CONFLATED) }
     private val views = ConcurrentHashMap<ULong, () -> Unit>()
@@ -33,6 +37,9 @@ class Core(context: Context) : Platform {
         Native.startLog(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
         check(Native.layoutVersion() == Native.LAYOUT) { "The app and its core don't fit together. Install the app again." }
     }
+
+    /** What only this app has to remember, and no setting. */
+    val prefs: SharedPreferences = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 
     val dir = File(context.filesDir, "core")
     val app = App(AppConfig(dir.path, deviceName(context)), this)
@@ -45,6 +52,10 @@ class Core(context: Context) : Platform {
     private val colorsState = MutableStateFlow(app.colors())
     private val layoutState = MutableStateFlow(app.keyLayout())
     private val modifiersState = MutableStateFlow(app.modifiers())
+    private val workspaceState = MutableStateFlow(app.workspace())
+    private val openingState = MutableStateFlow(app.opening())
+    private val startState = MutableStateFlow(app.startView())
+    private val noticesState = MutableStateFlow(app.recentNotices())
 
     val hosts: StateFlow<List<HostView>> = hostsState
     val panes: StateFlow<List<PaneView>> = panesState
@@ -55,24 +66,67 @@ class Core(context: Context) : Platform {
     val keyLayout: StateFlow<KeyLayout> = layoutState
     val modifiers: StateFlow<ModifierStates> = modifiersState
 
+    /** The open workspace. */
+    val workspace: StateFlow<WorkspaceView?> = workspaceState
+
+    /** Where the app is on its way to. */
+    val opening: StateFlow<Opening?> = openingState
+
+    /** What the start screen shows. Only kept up to date while somebody looks. */
+    val start: StateFlow<StartView> = startState
+    val notices: StateFlow<List<Notice>> = noticesState
+
+    private val networkState = MutableStateFlow<NetworkState?>(null)
+
+    /** Null: the phone hasn't said anything yet. */
+    val network: StateFlow<NetworkState?> = networkState
+
+    /** Something to tell the user now. */
+    val told = MutableSharedFlow<Notice>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** The key of a notice that has been seen or answered. */
+    val over = MutableSharedFlow<String>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
     /** Bells, clipboard writes and the like, with the pane they're from. */
     val events = MutableSharedFlow<Pair<ULong, PaneEvent>>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    /** Whether the app is in front, in the order it happened. */
-    val foreground = Channel<Boolean>(Channel.CONFLATED)
+    private val frontState = MutableStateFlow(false)
+
+    /** Whether the app is in front. */
+    val inFront: StateFlow<Boolean> = frontState
+
+    /** What the core still has to hear of it, in the order it happened. */
+    private val foreground = Channel<Boolean>(Channel.CONFLATED)
+
+    fun toFront(on: Boolean) {
+        frontState.value = on
+        foreground.trySend(on)
+    }
 
     init {
         scope.launch { for (on in foreground) app.setForeground(on) }
         for ((topic, channel) in topics) scope.launch { for (x in channel) read(topic) }
+        // What happened while nobody looked.
+        scope.launch { startState.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { if (it) read(Topic.WORKSPACES) } }
         watchNetwork(context)
     }
 
+    // One at a time: what was read first must not replace what was read last.
+    @Synchronized
     private fun read(topic: Topic) {
         when (topic) {
-            Topic.HOSTS -> hostsState.value = app.hosts()
+            Topic.HOSTS -> {
+                hostsState.value = app.hosts()
+                readWorkspaces()
+            }
             Topic.PANES -> {
                 panesState.value = app.panes()
                 hostsState.value = app.hosts()
+                readWorkspaces()
+            }
+            Topic.WORKSPACES -> {
+                noticesState.value = app.recentNotices()
+                readWorkspaces()
             }
             Topic.QUESTIONS -> questionsState.value = app.questions()
             Topic.KEYS -> keysState.value = app.keys()
@@ -83,6 +137,13 @@ class Core(context: Context) : Platform {
             }
             Topic.MODIFIERS -> modifiersState.value = app.modifiers()
         }
+    }
+
+    private fun readWorkspaces() {
+        // In this order: whoever sees that it's over finds the workspace there.
+        workspaceState.value = app.workspace()
+        openingState.value = app.opening()
+        if (startState.subscriptionCount.value > 0) startState.value = app.startView()
     }
 
     /** Read [topic] now, for something the user just did. */
@@ -105,20 +166,37 @@ class Core(context: Context) : Platform {
     // ---- the network ----
 
     private fun watchNetwork(context: Context) {
+        val states = Channel<Pair<NetworkState, Boolean>>(Channel.UNLIMITED)
+        scope.launch {
+            for ((state, switched) in states) {
+                app.setNetwork(state, switched)
+                networkState.value = state
+            }
+        }
         val manager = context.getSystemService(ConnectivityManager::class.java)
         manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             private var current: Network? = null
-            private var lost = false
+            private var known: NetworkState? = null
+            private var moved = false
 
             override fun onAvailable(network: Network) {
-                val moved = lost || (current != null && current != network)
+                moved = moved || known?.online == false || (current != null && current != network)
                 current = network
-                lost = false
-                if (moved) scope.launch { app.networkChanged() }
+            }
+
+            /** Always comes right after [onAvailable], and again when it changes. */
+            override fun onCapabilitiesChanged(network: Network, can: NetworkCapabilities) {
+                val now = NetworkState(true, !can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED), can.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+                if (now == known && !moved) return
+                known = now
+                states.trySend(now to moved)
+                moved = false
             }
 
             override fun onLost(network: Network) {
-                lost = true
+                val now = (known ?: NetworkState(false, false, false)).copy(online = false)
+                known = now
+                states.trySend(now to false)
             }
         })
     }
@@ -137,6 +215,14 @@ class Core(context: Context) : Platform {
         events.tryEmit(pane to event)
     }
 
+    override fun notice(notice: Notice) {
+        told.tryEmit(notice)
+    }
+
+    override fun noticeOver(key: String) {
+        over.tryEmit(key)
+    }
+
     override fun secretGet(name: String, interactive: Boolean) = guard { vault.get(name) }
 
     override fun secretPut(name: String, value: ByteArray) = guard { vault.put(name, value) }
@@ -148,6 +234,8 @@ class Core(context: Context) : Platform {
     override fun deleteKey(id: String) = vault.deleteKey(id)
 
     override fun sign(id: String, data: ByteArray) = guard { vault.sign(id, data) }
+
+    override fun tailnetWay(address: String) = context.tailnetWay(address)
 
     override fun download(url: String, path: String, progress: Progress) = guard {
         val connection = URL(url).openConnection() as HttpURLConnection

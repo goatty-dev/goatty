@@ -13,9 +13,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
-use crate::hostkeys::Check;
+use crate::hostkeys::{Check, tidy};
 use crate::keys::fingerprint;
-use crate::{Error, Exec, HostKeys, Result, SoftwareKey, auth, connect, exec, runtime};
+use crate::{Certificate, Error, Exec, HostKeys, KeyInfo, Result, SoftwareKey, agent, auth, connect, exec, runtime, shell::Terminal};
 
 /// Key exchange and one login step, not counting time spent on questions.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -28,9 +28,30 @@ const CHANNEL_TIMEOUT: Duration = Duration::from_secs(6);
 pub struct Hop {
     /// The app's id for the saved host: which secrets belong to it.
     pub id: String,
+    /// With `port`, also the name its key is saved under, whatever the route.
     pub host: String,
     pub port: u16,
     pub user: String,
+    /// Where to reach it, the best first. They race, and all of them must
+    /// show the same host key. Empty: only `host` and `port`.
+    pub routes: Vec<Route>,
+}
+
+/// One address of a host.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Route {
+    pub host: String,
+    pub port: u16,
+}
+
+impl Hop {
+    pub fn new(id: &str, host: &str, port: u16, user: &str) -> Self {
+        Self { id: id.into(), host: host.into(), port, user: user.into(), routes: Vec::new() }
+    }
+
+    fn ways(&self) -> Vec<Route> {
+        if self.routes.is_empty() { vec![Route { host: self.host.clone(), port: self.port }] } else { self.routes.clone() }
+    }
 }
 
 /// Something to log in with.
@@ -44,6 +65,12 @@ pub enum Credential {
         id: String,
         public: String,
     },
+    /// A key with a certificate for it. Where the certificate is refused, the
+    /// key is tried on its own.
+    Certified {
+        certificate: Certificate,
+        key: Box<Credential>,
+    },
 }
 
 impl fmt::Debug for Credential {
@@ -52,6 +79,7 @@ impl fmt::Debug for Credential {
             Credential::Password(_) => f.write_str("Password(…)"),
             Credential::Key(k) => k.fmt(f),
             Credential::Stored { id, .. } => write!(f, "Stored({id})"),
+            Credential::Certified { certificate, key } => write!(f, "Certified({}, {key:?})", certificate.info().key_id),
         }
     }
 }
@@ -93,6 +121,8 @@ pub struct Question {
     pub prompts: Vec<Prompt>,
     /// The last answer was wrong.
     pub retry: bool,
+    /// The saved password was wrong, and nothing was answered since.
+    pub saved_refused: bool,
     /// It's the account's password, which can be saved.
     pub can_remember: bool,
 }
@@ -104,12 +134,41 @@ pub struct Reply {
     pub remember: bool,
 }
 
+/// A program on a host wants to use one of the phone's keys (agent
+/// forwarding).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyUse {
+    /// The host the request came from. Anyone with root there can make it.
+    pub hop: Hop,
+    pub key: KeyInfo,
+    pub purpose: KeyPurpose,
+}
+
+/// What the request says the signature is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyPurpose {
+    /// An SSH login as this user. Where to isn't known.
+    Login {
+        user: String,
+    },
+    /// A signature for a file or a commit (`git`, `file`).
+    Signature {
+        namespace: String,
+    },
+    Unknown,
+}
+
 /// What only the user or the platform can answer. Called on threads that may
 /// block for as long as it takes.
 pub trait Ask: Send + Sync + 'static {
     /// What to log in with, in the order to try. `interactive: false`: only
     /// what is available without asking for a fingerprint or the like.
     fn credentials(&self, hop: &Hop, interactive: bool) -> Vec<Credential>;
+    /// The fingerprints of the host's keys, if they are known from somewhere
+    /// safe. Then nobody is asked: a key that isn't among them is refused.
+    fn expected_keys(&self, _hop: &Hop) -> Vec<String> {
+        Vec::new()
+    }
     /// Should this host be trusted from now on?
     fn host_key(&self, question: &HostKeyQuestion) -> bool;
     /// `None`: the user cancelled.
@@ -121,6 +180,20 @@ pub trait Ask: Send + Sync + 'static {
     fn sign(&self, id: &str, data: &[u8]) -> std::result::Result<Vec<u8>, String>;
     /// Text the host shows before the login.
     fn banner(&self, _hop: &Hop, _text: &str) {}
+    /// The keys programs on the host may ask for, while a shell with
+    /// [`Terminal::forward_agent`](crate::Terminal::forward_agent) is open:
+    /// their `authorized_keys` lines.
+    fn agent_keys(&self, _hop: &Hop) -> Vec<String> {
+        Vec::new()
+    }
+    /// Such a program wants a signature. Asked every time.
+    fn use_key(&self, _request: &KeyUse) -> bool {
+        false
+    }
+    /// The key itself, once the user agreed to its use.
+    fn agent_key(&self, _key: &KeyInfo) -> Option<Credential> {
+        None
+    }
 }
 
 /// Counts open questions, so time limits only count time spent on the
@@ -160,6 +233,13 @@ impl Clock {
 /// What russh calls during a connection to one hop.
 pub(crate) struct Events {
     hop: Hop,
+    /// The address in use, of several maybe.
+    at: String,
+    /// Another route is left: a key that isn't the saved one means that
+    /// something else has this address here, and is no reason to stop.
+    more: bool,
+    /// Shells with agent forwarding that are open on this connection.
+    forwarding: Arc<AtomicUsize>,
     ask: Arc<dyn Ask>,
     host_keys: HostKeys,
     interactive: bool,
@@ -179,11 +259,28 @@ impl Events {
             PublicKeyOrCertificate::Certificate(_) => return Err(Error::HostKeyUnknown { host: hop.host.clone() }),
         };
         let check = self.host_keys.check(&hop.host, hop.port, &key)?;
+        let expected = self.ask.expected_keys(hop);
         match check {
             Check::Known => Ok(()),
+            Check::Unknown | Check::OtherTypes if !expected.is_empty() => {
+                if !expected.contains(&fingerprint(&key)) {
+                    return Err(Error::HostKeyUnexpected {
+                        host: hop.host.clone(),
+                        port: hop.port,
+                        at: self.at.as_str().into(),
+                        fingerprint: fingerprint(&key),
+                    });
+                }
+                self.host_keys.add(&hop.host, hop.port, &key)
+            }
+            Check::Revoked => {
+                Err(Error::Key(format!("Host key verification failed: the key {} of {} is marked as revoked", fingerprint(&key), hop.host)))
+            }
+            Check::OtherTypes if self.more => Err(Error::HostKeyUnknown { host: hop.host.clone() }),
             Check::Changed { saved } => Err(Error::HostKeyChanged {
                 host: hop.host.clone(),
                 port: hop.port,
+                at: self.at.as_str().into(),
                 algorithm: key.algorithm().as_str().into(),
                 fingerprint: fingerprint(&key),
                 saved,
@@ -225,6 +322,23 @@ impl client::Handler for Events {
         tokio::task::spawn_blocking(move || ask.banner(&hop, &text));
         Ok(())
     }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), russh::Error> {
+        // Only what a shell asked for: a host can try this at any time.
+        if self.forwarding.load(Ordering::Acquire) == 0 {
+            log::warn!("{} wanted to use the phone's keys without being allowed to", self.hop.host);
+            reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        }
+        reply.accept().await;
+        tokio::spawn(agent::serve(channel.into_stream(), self.ask.clone(), self.hop.clone(), self.forwarding.clone()));
+        Ok(())
+    }
 }
 
 /// An established login. The jump hosts' connections carry the next one's.
@@ -233,6 +347,10 @@ pub(crate) struct Live {
     hops: Vec<Handle<Events>>,
     /// How the destination was logged in to.
     by: LoggedIn,
+    /// How the first hop was reached.
+    route: Route,
+    /// See [`Events::forwarding`], of the destination.
+    pub(crate) forwarding: Arc<AtomicUsize>,
 }
 
 impl Live {
@@ -253,6 +371,7 @@ struct Inner {
     live: tokio::sync::Mutex<Option<Arc<Live>>>,
     /// How the newest login went.
     by: Mutex<Option<LoggedIn>>,
+    route: Mutex<Option<Route>>,
     /// Changes when everything in progress should stop.
     stop: watch::Sender<u64>,
 }
@@ -274,9 +393,10 @@ impl Login {
     pub fn new(mut hops: Vec<Hop>, ask: Arc<dyn Ask>, host_keys: HostKeys) -> Self {
         assert!(!hops.is_empty(), "a login needs a host");
         for h in &mut hops {
-            // Host names ignore case, the known_hosts file doesn't. Brackets
-            // are how people write IPv6 addresses.
-            h.host = h.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+            h.host = tidy(&h.host);
+            for r in &mut h.routes {
+                r.host = tidy(&r.host);
+            }
         }
         Self(Arc::new(Inner {
             hops,
@@ -284,6 +404,7 @@ impl Login {
             host_keys,
             live: tokio::sync::Mutex::new(None),
             by: Mutex::new(None),
+            route: Mutex::new(None),
             stop: watch::Sender::new(0),
         }))
     }
@@ -297,16 +418,51 @@ impl Login {
         *self.0.by.lock()
     }
 
+    /// Which of the first hop's routes the last login took; `None` before that.
+    pub fn route(&self) -> Option<Route> {
+        self.0.route.lock().clone()
+    }
+
+    /// Open a terminal on the destination, as `ssh -t host` would, logging in
+    /// first if needed. It ends when the connection does.
+    pub fn shell(&self, terminal: &Terminal, interactive: bool) -> Result<Exec> {
+        self.block_on(self.open(Some(terminal), "", interactive))
+    }
+
     /// Run `command` on the destination, as `ssh host <command>` would,
     /// logging in first if needed. `interactive: false`: fail instead of
     /// asking the user anything.
     pub fn exec(&self, command: &str, interactive: bool) -> Result<Exec> {
-        self.block_on(self.exec_async(command, interactive))
+        self.block_on(self.open(None, command, interactive))
     }
 
     /// Log in without running anything.
     pub fn connect(&self, interactive: bool) -> Result<()> {
         self.block_on(async { self.live(interactive).await.map(|_| ()) })
+    }
+
+    /// Whether the login still answers. One that doesn't is dropped, and what
+    /// runs over it ends. Blocks for a few seconds at most.
+    pub fn check(&self) -> bool {
+        runtime().block_on(async {
+            let Ok(slot) = tokio::time::timeout(CHANNEL_TIMEOUT, self.0.live.lock()).await else { return true };
+            let Some(live) = slot.clone() else { return false };
+            drop(slot);
+            let Some(target) = live.target() else { return false };
+            let answers = match tokio::time::timeout(CHANNEL_TIMEOUT, target.channel_open_session()).await {
+                Ok(Ok(channel)) => {
+                    let _ = channel.close().await;
+                    true
+                }
+                // It says no, so it's there.
+                Ok(Err(russh::Error::ChannelOpenFailure(_))) => true,
+                _ => false,
+            };
+            if !answers {
+                self.reset();
+            }
+            answers
+        })
     }
 
     /// Give up on what is in progress ([`Self::exec`] returns
@@ -335,15 +491,21 @@ impl Login {
         })
     }
 
-    async fn exec_async(&self, command: &str, interactive: bool) -> Result<Exec> {
+    async fn open(&self, terminal: Option<&Terminal>, command: &str, interactive: bool) -> Result<Exec> {
         let host = &self.destination().host;
         for fresh in [false, true] {
             let live = self.live(interactive).await?;
             let Some(target) = live.target() else { break };
             match tokio::time::timeout(CHANNEL_TIMEOUT, target.channel_open_session()).await {
                 Ok(Ok(channel)) => {
-                    channel.exec(true, command).await.map_err(|e| Error::from_russh(host, e))?;
-                    return Ok(exec::start(channel, live));
+                    let forwards = match terminal {
+                        Some(t) => t.start(&channel, &live).await.map_err(|e| Error::from_russh(host, e))?,
+                        None => {
+                            channel.exec(true, command).await.map_err(|e| Error::from_russh(host, e))?;
+                            None
+                        }
+                    };
+                    return Ok(exec::start(channel, live, forwards));
                 }
                 // The host answered: a new login wouldn't change that.
                 Ok(Err(russh::Error::ChannelOpenFailure(why))) => {
@@ -382,6 +544,7 @@ impl Login {
         let live = Arc::new(live.map_err(|(e, _)| e)?);
         *slot = Some(live.clone());
         *self.0.by.lock() = Some(live.by);
+        *self.0.route.lock() = Some(live.route.clone());
         Ok(live)
     }
 
@@ -390,42 +553,93 @@ impl Login {
     async fn log_in(&self, interactive: bool) -> std::result::Result<Live, (Error, bool)> {
         let mut hops: Vec<Handle<Events>> = Vec::new();
         let mut by = LoggedIn::default();
+        let mut taken = None;
+        let mut forwarding = Arc::default();
         for hop in &self.0.hops {
             let confirmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let handle = async {
-                match hops.last() {
-                    None => self.hop(hop, connect::tcp(&hop.host, hop.port).await?, interactive, &confirmed).await,
-                    Some(before) => {
-                        let open = before.channel_open_direct_tcpip(hop.host.as_str(), hop.port.into(), "127.0.0.1", 0);
-                        let channel = tokio::time::timeout(HANDSHAKE_TIMEOUT, open)
-                            .await
-                            .map_err(|_| Error::Timeout { host: hop.host.clone() })?
-                            .map_err(|e| Error::Unreachable {
-                                host: hop.host.clone(),
-                                why: format!("the jump host couldn't connect: {e}"),
-                            })?;
-                        self.hop(hop, channel.into_stream(), interactive, &confirmed).await
+            let mut ways = hop.ways();
+            // Another computer can have the address here that this host has at
+            // home: then the next route may be the right one.
+            let mut first: Option<Error> = None;
+            let (handle, accepted, route) = loop {
+                let r = self.reach(hops.last(), hop, &mut ways, interactive, &confirmed, &mut forwarding).await;
+                match r {
+                    Ok(done) => break done,
+                    Err(e) if !ways.is_empty() && e.may_be_another_host() && !confirmed.load(Ordering::Acquire) => {
+                        log::info!("{e}; trying the other ways to {}", hop.host);
+                        // Of several, a changed key is what the user must know.
+                        if first.as_ref().is_none_or(|f| !matches!(f, Error::HostKeyChanged { .. })) {
+                            first = Some(e);
+                        }
+                    }
+                    Err(e) => {
+                        let e = match first {
+                            Some(f) if matches!(f, Error::HostKeyChanged { .. }) || e.is_unreachable() => f,
+                            _ => e,
+                        };
+                        return Err((e, confirmed.load(Ordering::Acquire)));
                     }
                 }
             };
-            let (handle, accepted) = handle.await.map_err(|e| (e, confirmed.load(Ordering::Acquire)))?;
+            taken.get_or_insert(route);
             hops.push(handle);
             by = accepted;
         }
-        Ok(Live { hops, by })
+        let route = taken.expect("a login has a hop");
+        Ok(Live { hops, by, route, forwarding })
+    }
+
+    /// One try at `hop`, over the first of `ways` that answers, which is then
+    /// taken out of the list.
+    async fn reach(
+        &self,
+        before: Option<&Handle<Events>>,
+        hop: &Hop,
+        ways: &mut Vec<Route>,
+        interactive: bool,
+        confirmed: &Arc<std::sync::atomic::AtomicBool>,
+        forwarding: &mut Arc<AtomicUsize>,
+    ) -> Result<(Handle<Events>, LoggedIn, Route)> {
+        let Some(before) = before else {
+            let (stream, i) = match connect::first(ways).await {
+                Ok(r) => r,
+                Err(e) => {
+                    ways.clear();
+                    return Err(e);
+                }
+            };
+            let route = ways.remove(i);
+            let (handle, by) = self.hop((hop, &route), stream, interactive, confirmed, !ways.is_empty(), forwarding).await?;
+            return Ok((handle, by, route));
+        };
+        let route = ways.remove(0);
+        let open = before.channel_open_direct_tcpip(route.host.as_str(), route.port.into(), "127.0.0.1", 0);
+        let channel =
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, open).await.map_err(|_| Error::Timeout { host: hop.host.clone() })?.map_err(|e| {
+                log::info!("from the jump host to {}: {e}", hop.host);
+                Error::Unreachable { host: hop.host.clone(), why: "can't be reached from the jump host".into() }
+            })?;
+        let (handle, by) = self.hop((hop, &route), channel.into_stream(), interactive, confirmed, !ways.is_empty(), forwarding).await?;
+        Ok((handle, by, route))
     }
 
     async fn hop(
         &self,
-        hop: &Hop,
+        (hop, at): (&Hop, &Route),
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         interactive: bool,
         confirmed: &Arc<std::sync::atomic::AtomicBool>,
+        more: bool,
+        forwarding: &mut Arc<AtomicUsize>,
     ) -> Result<(Handle<Events>, LoggedIn)> {
+        *forwarding = Arc::default();
         let clock = Clock::default();
         let failed = Arc::new(Mutex::new(None));
         let events = Events {
             hop: hop.clone(),
+            at: at.host.clone(),
+            more,
+            forwarding: forwarding.clone(),
             ask: self.0.ask.clone(),
             host_keys: self.0.host_keys.clone(),
             interactive,

@@ -1147,7 +1147,7 @@ dependencies = [
 [[package]]
 name = "goatty-client"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "flume",
@@ -1163,7 +1163,7 @@ dependencies = [
 [[package]]
 name = "goatty-config"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1182,6 +1182,8 @@ dependencies = [
  "flume",
  "goatty-client",
  "goatty-config",
+ "goatty-net",
+ "goatty-plain",
  "goatty-proto",
  "goatty-ssh",
  "goatty-term",
@@ -1191,6 +1193,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-width",
@@ -1211,7 +1214,7 @@ dependencies = [
 [[package]]
 name = "goatty-net"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1223,12 +1226,28 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows-sys 0.101.0",
+ "zeroize",
+]
+
+[[package]]
+name = "goatty-plain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flume",
+ "goatty-client",
+ "goatty-proto",
+ "goatty-ssh",
+ "goatty-term",
+ "log",
+ "parking_lot 0.13.0",
+ "tempfile",
 ]
 
 [[package]]
 name = "goatty-proto"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "postcard",
@@ -1243,9 +1262,12 @@ dependencies = [
 name = "goatty-ssh"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
+ "hmac",
  "log",
  "parking_lot 0.13.0",
  "russh",
+ "sha1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1255,7 +1277,7 @@ dependencies = [
 [[package]]
 name = "goatty-term"
 version = "0.4.6-rc.2"
-source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"
+source = "git+https://github.com/goatty-dev/goatty?rev=9878eff218e556ef85e5f0114c68e31bfde07e91#9878eff218e556ef85e5f0114c68e31bfde07e91"
 dependencies = [
  "anyhow",
  "base64",

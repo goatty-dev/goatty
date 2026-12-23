@@ -142,6 +142,11 @@ pub fn install(
     remote::install(target, &file)
 }
 
+/// The goattyd for `platform` as a file on this phone.
+pub fn file_for(platform: &str, dir: &Path, os: &dyn Platform, step: impl Fn(InstallStep, Option<Arc<Progress>>)) -> Result<PathBuf> {
+    fetch(build(platform).with_context(|| format!("there's no goattyd for {platform}"))?, dir, os, &step)
+}
+
 /// The build's file on this phone, downloaded unless it's there.
 fn fetch(build: &Build, dir: &Path, os: &dyn Platform, step: &impl Fn(InstallStep, Option<Arc<Progress>>)) -> Result<PathBuf> {
     let dir = dir.join("goattyd").join(VERSION);

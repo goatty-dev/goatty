@@ -2,8 +2,10 @@
 //!
 //! ```text
 //! gm-cli [-J user@jump] user@host[:port] [ls | new | attach ID | install | set-up-key]
+//! gm-cli pair host[:port]
 //! ```
 //!
+//! `pair` asks a host over Tailscale and shows the six digits to compare there.
 //! `new` is the default. Leave with Ctrl+] (the session keeps running).
 //! State is kept in `$GM_CLI_DIR` (default `~/.cache/gm-cli`), not safely:
 //! it's for tests. `GM_CLI_PASSWORD` answers password questions.
@@ -44,13 +46,21 @@ fn run() -> Result<()> {
         None => PathBuf::from(std::env::var_os("HOME").context("HOME isn't set")?).join(".cache/gm-cli"),
     };
     let (app, desktop) = Desktop::app(dir)?;
+    if address == "pair" {
+        let pairing = app.start_pairing(command)?;
+        println!("{} asks for {}", pairing.name(), pairing.code());
+        println!("paired: {}", pairing.wait()?);
+        return Ok(());
+    }
     let jump = jump.map(|j| save(&app, &j, None)).transpose()?;
     let id = save(&app, &address, jump)?;
     app.connect(id.clone());
     let host = connected(&app, &desktop, &id, command == "install")?;
     match command.as_str() {
         "ls" => {
-            for s in &host.sessions {
+            // The list comes a moment after the connection.
+            let listed = || app.hosts().into_iter().find(|h| h.host.id == id).map(|h| h.sessions).filter(|s| !s.is_empty());
+            for s in desktop.wait_for(Duration::from_secs(2), listed).unwrap_or_default() {
                 println!("{}\t{}x{}\t{}\t{}", s.id, s.cols, s.rows, s.process.as_deref().unwrap_or("-"), s.title);
             }
         }
@@ -79,18 +89,7 @@ fn save(app: &App, address: &str, jump: Option<String>) -> Result<String> {
     let port = parsed.port.unwrap_or(22);
     let user = parsed.user.or_else(|| std::env::var("USER").ok()).context("whose login? (user@host)")?;
     let old = app.hosts().into_iter().map(|h| h.host).find(|h| h.address == parsed.address && h.port == port && h.user == user);
-    let host = old.unwrap_or(Host {
-        id: String::new(),
-        name: String::new(),
-        address: parsed.address,
-        port,
-        user,
-        key: None,
-        jump: None,
-        has_password: false,
-        daemon: None,
-        last_used: 0,
-    });
+    let host = old.unwrap_or_else(|| Host::new(&parsed.address, port, &user));
     Ok(app.save_host(Host { jump, ..host }, None)?)
 }
 
@@ -119,6 +118,10 @@ fn connected(app: &Arc<App>, desktop: &Desktop, id: &str, install: bool) -> Resu
                     };
                     let fields = fields.iter().map(answer).collect::<Result<Vec<_>>>()?;
                     app.answer(q.id, true, fields, false);
+                }
+                QuestionKind::UseKey { key, .. } => {
+                    let yes = ask(&format!("A program on {} wants to use the key {key}. Allow it? [y/N] ", q.asker), true)?;
+                    app.answer(q.id, yes.trim() == "y", vec![], false);
                 }
             }
         }

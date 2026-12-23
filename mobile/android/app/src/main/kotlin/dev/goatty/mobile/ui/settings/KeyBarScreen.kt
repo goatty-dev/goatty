@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,19 +51,20 @@ import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
+import dev.goatty.mobile.ui.ChoiceRow
 import dev.goatty.mobile.ui.Field
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
-import dev.goatty.mobile.ui.Item
-import dev.goatty.mobile.ui.Leads
+import dev.goatty.mobile.ui.Menu
+import dev.goatty.mobile.ui.MenuItem
+import dev.goatty.mobile.ui.Option
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
-import dev.goatty.mobile.ui.hosts.Choose
 import dev.goatty.mobile.ui.hosts.PlainText
 import dev.goatty.mobile.ui.terminal.KeyBar
 import dev.goatty.mobile.ui.terminal.icon
@@ -154,15 +153,14 @@ fun KeyBarScreen(state: AppState) {
         actions = {
             Box {
                 IconAction(R.drawable.ic_ellipsis, "More") { menu = true }
-                DropdownMenu(menu, { menu = false }, containerColor = goatty.menu.c) {
-                    for ((label, what, icon) in listOf(
-                        Triple("Share layout", "share", R.drawable.ic_upload), Triple("Import layout", "import", R.drawable.ic_download), Triple("Reset layout", "reset", R.drawable.ic_rotate_ccw),
-                    )) {
-                        DropdownMenuItem({ Text(label) }, {
-                            menu = false
-                            if (what == "share") context.share(app.exportKeyLayout()) else ask = what
-                        }, leadingIcon = { Glyph(icon, null, 18.dp) })
+                Menu(menu, { menu = false }) {
+                    fun then(what: () -> Unit) = {
+                        menu = false
+                        what()
                     }
+                    MenuItem("Share layout", R.drawable.ic_upload, onClick = then { context.share(app.exportKeyLayout()) })
+                    MenuItem("Import layout", R.drawable.ic_download, onClick = then { ask = "import" })
+                    MenuItem("Reset layout", R.drawable.ic_rotate_ccw, onClick = then { ask = "reset" })
                 }
             }
         },
@@ -174,8 +172,7 @@ fun KeyBarScreen(state: AppState) {
     ) {
         Body("Tap a key to change it. Drag its handle to move it.", goatty.muted.c)
         for ((at, title) in layout.places()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionTitle(title, Modifier.weight(1f))
+            SectionTitle(title) {
                 if (at.part == Part.PROGRAM) IconAction(R.drawable.ic_pencil, "Change the programs") { ask = at }
                 if (!(at.part == Part.ALWAYS && layout.rows.size == 1)) IconAction(R.drawable.ic_trash, "Remove this row") { save(layout.without(at)) }
             }
@@ -340,7 +337,6 @@ private fun EditKey(
     var action by remember { mutableStateOf((old.action as? KeyAction.App)?.action ?: actions.first().action) }
     var variants by remember { mutableStateOf(old.variants.map { it.label to it.action }) }
     var to by remember { mutableStateOf(row) }
-    var pick by remember { mutableStateOf<String?>(null) }
 
     val chordOk = kind != Kind.KEY || isChord(value)
     val made = when (kind) {
@@ -368,7 +364,12 @@ private fun EditKey(
             }
         },
     ) {
-        Group { Item("It sends", kind.label, onClick = { pick = "kind" }, trailing = { Leads() }) }
+        Group {
+            ChoiceRow("It sends", Kind.entries.map { Option(it, it.label) }, kind) {
+                if (it != kind) value = ""
+                kind = it
+            }
+        }
         when (kind) {
             Kind.KEY -> Field(
                 value, { value = it }, "Key", placeholder = "ctrl-c", mono = true, keyboard = PlainText,
@@ -376,12 +377,12 @@ private fun EditKey(
                 error = if (value.isNotEmpty() && !chordOk) "Unknown key" else null,
             )
             Kind.TEXT -> Field(value, { value = it }, "Text", mono = true, lines = 2, hint = "A new line presses Enter, \\e is Escape.", keyboard = PlainText.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Default))
-            Kind.MODIFIER -> Group { Item("Modifier", modifier.name.lowercase().replaceFirstChar(Char::uppercase), onClick = { pick = "modifier" }, trailing = { Leads() }) }
+            Kind.MODIFIER -> Group { ChoiceRow("Modifier", ModifierKey.entries.map { Option(it, it.name.lowercase().replaceFirstChar(Char::uppercase)) }, modifier) { modifier = it } }
             Kind.ARROWS -> Body("Tap a side for one step, pull to repeat.", goatty.muted.c)
-            Kind.APP -> Group { Item("Action", actions.find { it.action == action }?.label, onClick = { pick = "action" }, trailing = { Leads() }) }
+            Kind.APP -> Group { ChoiceRow("Action", actions.map { Option(it.action, it.label) }, action) { action = it } }
         }
         Field(label, { label = it }, "Label", placeholder = fallback.ifBlank { null })
-        Group { Item("Where", places.find { it.first == to }?.second, onClick = { pick = "row" }, trailing = { Leads() }) }
+        Group { ChoiceRow("Where", places.map { (at, name) -> Option(at, name) }, to) { to = it } }
         if (kind != Kind.MODIFIER && kind != Kind.ARROWS) {
             SectionTitle("When held")
             variants.forEachIndexed { i, (l, a) ->
@@ -400,14 +401,5 @@ private fun EditKey(
             }
             QuietButton("Add", R.drawable.ic_plus) { variants = variants + ("" to KeyAction.Key("")) }
         }
-    }
-    when (pick) {
-        "kind" -> Choose("It sends", Kind.entries.map { it to it.label }, kind, { pick = null }) {
-            if (it != kind) value = ""
-            kind = it
-        }
-        "modifier" -> Choose("Modifier", ModifierKey.entries.map { it to it.name.lowercase().replaceFirstChar(Char::uppercase) }, modifier, { pick = null }) { modifier = it }
-        "action" -> Choose("Action", actions.map { it.action to it.label }, action, { pick = null }) { action = it }
-        "row" -> Choose("Where", places, to, { pick = null }) { to = it }
     }
 }

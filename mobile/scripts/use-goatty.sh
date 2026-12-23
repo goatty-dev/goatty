@@ -16,7 +16,7 @@ goatty=$(cd "$1" && pwd)
 mkdir -p "$root/core/.cargo"
 {
   echo '[patch."https://github.com/goatty-dev/goatty"]'
-  for crate in client config proto term; do
+  for crate in client config net proto term; do
     echo "goatty-$crate = { path = \"$goatty/crates/goatty-$crate\" }"
   done
 } > "$config"

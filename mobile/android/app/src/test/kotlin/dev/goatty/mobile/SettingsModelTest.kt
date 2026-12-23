@@ -51,10 +51,10 @@ class SettingsModelTest {
             assertEquals(x.title, 1, names.first().size)
             reached += names.first()
         }
-        // These have pages of their own.
+        // These have pages of their own, or are changed where they are.
         val pages = all.filterIsInstance<Link>().map { it.to }
         assertTrue(Screen.Themes in pages && Screen.Fonts in pages)
-        val own = listOf("theme", "followSystem", "themeLight", "themeDark", "font", "fontFallbacks")
+        val own = listOf("theme", "followSystem", "themeLight", "themeDark", "font", "fontFallbacks", "sidebarWidth", "sidebarCollapsed", "pinned")
         assertEquals(start.fields().keys.sorted(), (reached + own).sorted())
     }
 

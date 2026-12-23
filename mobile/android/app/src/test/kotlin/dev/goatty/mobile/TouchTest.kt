@@ -39,9 +39,11 @@ class TouchTest {
         override fun onAction(action: String): Boolean = all.add(action)
         override fun shortcut(key: KeyInput): String? = null
         override fun onTextSize(size: Float, done: Boolean) { all += if (done) "size $size!" else "size $size" }
-        override fun onSwipe(direction: Int): Boolean = all.add("swipe $direction")
+        override fun onSwipe(dx: Float) { (if (dx < 0) "to the left" else "to the right").let { if (all.lastOrNull() != it) all += it } }
+        override fun onSwiped(velocity: Float?) { all += if (velocity == null) "given up" else "let go" }
         override fun onStatus(status: TerminalStatus) { this.status = status }
         override fun onRefused() { all += "refused" }
+        override fun onTouched() {}
         override fun modifierHeld() = false
         override fun takeCtrl() = false
     }
@@ -176,7 +178,7 @@ class TouchTest {
         draw()
         after(1000)
         drag(900f to 700f, 600f to 700f, 200f to 700f)
-        assertEquals("to the left is the next session", listOf("swipe 1"), seen.all)
+        assertEquals("sideways is for the tabs", listOf("to the left", "let go"), seen.all)
     }
 
     @Test
