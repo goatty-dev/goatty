@@ -100,7 +100,19 @@ fun HostTailscaleScreen(state: AppState, id: String) {
             available = { on -> change { app.setAvailable(id, on) } },
             pairing = { on -> change { app.setPairingOpen(id, on) } },
             decide = { r, yes -> change { app.decidePairing(id, r.id, yes) } },
-            revoke = { d -> change { app.revokeDevice(id, d.key) } },
+            revoke = { d ->
+                if (d.thisPhone && host.way == Way.TAILSCALE) {
+                    busy = true
+                    state.run({ app.unpairThisPhone(id) }, done = {
+                        busy = false
+                        state.say("Unpaired")
+                        state.back()
+                    }, failed = {
+                        busy = false
+                        state.say(it.words())
+                    })
+                } else change { app.revokeDevice(id, d.key) }
+            },
             thisPhone = {
                 busy = true
                 state.run({ app.pairOverSsh(id).also { state.core.reread(Topic.HOSTS) } }, done = {

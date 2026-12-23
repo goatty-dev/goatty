@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -62,13 +65,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.editableText
@@ -87,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.Tone
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 
 @Composable
@@ -427,6 +434,23 @@ fun Dot(color: Color, size: Dp = 9.dp) = Box(Modifier.size(size).clip(CircleShap
 @Composable
 fun Spinner(size: Dp = 18.dp, color: Color = goatty.accent.c) = CircularProgressIndicator(Modifier.size(size), color, 2.dp)
 
+/** Keeps a whole field above the keyboard while typing in it; Compose only does that for the cursor. */
+@Composable
+private fun Modifier.wholeInView(): Modifier {
+    val field = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val keyboard = WindowInsets.ime
+    val density = LocalDensity.current
+    if (focused) LaunchedEffect(keyboard, density) {
+        snapshotFlow { keyboard.getBottom(density) }.collectLatest {
+            // Once the page has its new height.
+            withFrameNanos { }
+            field.bringIntoView()
+        }
+    }
+    return bringIntoViewRequester(field).onFocusChanged { focused = it.hasFocus }
+}
+
 @Composable
 fun Field(
     value: String,
@@ -445,7 +469,7 @@ fun Field(
 ) {
     val below = error ?: hint
     OutlinedTextField(
-        value, onChange, modifier.fillMaxWidth(),
+        value, onChange, modifier.wholeInView().fillMaxWidth(),
         textStyle = MaterialTheme.typography.bodyLarge.let { if (mono) it.copy(fontFamily = Mono) else it },
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },
@@ -473,7 +497,7 @@ fun Secret(state: TextFieldState, label: String, modifier: Modifier = Modifier, 
     OutlinedSecureTextField(
         state,
         // To other apps with accessibility access, Compose shows what was typed; Android's own fields show dots.
-        modifier.fillMaxWidth().semantics { if (!show) editableText = AnnotatedString("•".repeat(state.text.length)) }, // ui-text: what Android's own password fields say
+        modifier.wholeInView().fillMaxWidth().semantics { if (!show) editableText = AnnotatedString("•".repeat(state.text.length)) }, // ui-text: what Android's own password fields say
         label = { Text(label) },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,

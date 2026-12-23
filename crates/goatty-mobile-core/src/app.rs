@@ -329,6 +329,11 @@ impl App {
         self.ask_tailscale(&host, Request::Revoke { key })
     }
 
+    /// Make a host that is connected over Tailscale forget this phone.
+    pub fn unpair_this_phone(&self, host: String) -> Result<(), CoreError> {
+        self.conn(&host).unpair()
+    }
+
     // ---- questions ----
 
     pub fn questions(&self) -> Vec<Question> {

@@ -241,7 +241,7 @@ fn over_tailscale_with_a_code() {
     run(&pane, "echo again-$((40 + 2))");
     p.until(&pane, "again-42");
 
-    // Revoked: an open connection may go on, but no new one.
+    // Revoked: an older goattyd leaves an open connection alone, but takes no new one.
     let devices = ssh.app.host_tailscale(ssh.host.clone()).unwrap().devices;
     let mine = p.app.host_tailscale(p.host.clone()).unwrap().devices.into_iter().find(|d| d.this_phone).unwrap();
     assert!(devices.iter().any(|d| d.key == mine.key && !d.this_phone));
@@ -256,6 +256,10 @@ fn over_tailscale_with_a_code() {
     p.settle();
     run(&pane, "echo back-$((40 + 2))");
     p.until(&pane, "back-42");
+
+    // The phone can end it too, even though that ends its own connection.
+    p.app.unpair_this_phone(p.host.clone()).unwrap();
+    p.os.wait_for(Duration::from_secs(40), || refused(&p).then_some(())).unwrap_or_else(|| panic!("{:?}", p.view().phase));
 }
 
 #[test]

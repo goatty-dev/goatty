@@ -565,6 +565,31 @@ impl HostConn {
         tailnet::ask(&self.ctx, &*self.connection().ok_or(CoreError::NotConnected)?, request)
     }
 
+    /// Make a host forget this phone, over the connection that ends with it.
+    /// Blocks.
+    pub(crate) fn unpair(&self) -> Result<(), CoreError> {
+        let conn = self.connection().ok_or(CoreError::NotConnected)?;
+        let key = tailnet::identity(&self.ctx).map_err(CoreError::failed)?.public();
+        let Err(e) = tailnet::ask(&self.ctx, &conn, &api::Request::Revoke { key }) else {
+            // An older goattyd leaves the connection open.
+            conn.force_disconnect();
+            return Ok(());
+        };
+        // A newer one closes it before it can answer. Whether it did what it
+        // was asked shows when the phone tries to come back.
+        let asked = Instant::now();
+        while asked.elapsed() < Duration::from_secs(20) {
+            if matches!(self.phase(), Phase::Failed { kind: FailureKind::NotPaired, .. }) {
+                return Ok(());
+            }
+            if asked.elapsed() > Duration::from_secs(1) && conn.is_connected() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err(e)
+    }
+
     fn open(self: Arc<Self>, attempt: u64, shell: Option<Arc<Shell>>) {
         let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned() else { return };
         if host.way == Way::Tailscale {
