@@ -11,6 +11,7 @@ import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.Pane
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.QuestionKind
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.terminal.FontSet
 import dev.goatty.mobile.terminal.PaneSource
 import dev.goatty.mobile.terminal.TerminalOptions
@@ -41,7 +42,7 @@ class LiveShell(options: TerminalOptions = TerminalOptions(textSize = 12f)) {
     init {
         assumeTrue(System.getenv("GOATTY_TESTHOST") == "1")
         app = App(AppConfig(Files.createTempDirectory("core").toString(), "Test phone"), QuietPlatform)
-        host = app.saveHost(Host("", "testhost", "127.0.0.1", 2200u, "dev", null, null, false, null, 0uL), null)
+        host = app.saveHost(Host("", "testhost", "127.0.0.1", 2200u, "dev", null, null, false, null, 0uL, way = Way.GOATTYD), null)
         app.connect(host)
         waitFor("connecting") {
             for (q in app.questions()) app.answer(q.id, true, if (q.kind is QuestionKind.Login) listOf("goatty-test") else emptyList(), false)

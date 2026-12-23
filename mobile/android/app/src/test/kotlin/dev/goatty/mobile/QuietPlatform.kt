@@ -5,6 +5,7 @@ import dev.goatty.mobile.core.PaneEvent
 import dev.goatty.mobile.core.Platform
 import dev.goatty.mobile.core.PlatformException
 import dev.goatty.mobile.core.Progress
+import dev.goatty.mobile.core.TailnetWay
 import dev.goatty.mobile.core.Topic
 
 /** A phone without a keystore or a network. */
@@ -20,5 +21,6 @@ object QuietPlatform : Platform {
     override fun createKey(id: String): ByteArray = throw PlatformException.Failed("no keystore")
     override fun deleteKey(id: String) {}
     override fun sign(id: String, data: ByteArray): ByteArray = throw PlatformException.Failed("no keystore")
+    override fun tailnetWay(address: String): TailnetWay = TailnetWay.Off
     override fun download(url: String, path: String, progress: Progress) = throw PlatformException.Failed("no network")
 }

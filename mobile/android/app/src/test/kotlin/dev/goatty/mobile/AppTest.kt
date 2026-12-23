@@ -28,6 +28,7 @@ import dev.goatty.mobile.core.KeyAction
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.Target
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.terminal.TerminalView
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Root
@@ -77,7 +78,7 @@ class AppTest {
         core = Core(compose.activity)
         state = AppState(core, CoroutineScope(SupervisorJob() + Handler(Looper.getMainLooper()).asCoroutineDispatcher()))
         compose.setContent { Root(state) }
-        val id = core.app.saveHost(Host("", "testhost", "127.0.0.1", 2200u, "dev", null, null, false, null, 0uL), null)
+        val id = core.app.saveHost(Host("", "testhost", "127.0.0.1", 2200u, "dev", null, null, false, null, 0uL, way = Way.GOATTYD), null)
         core.app.connect(id)
         until("connected") {
             for (q in core.app.questions()) {

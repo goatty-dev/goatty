@@ -3,11 +3,12 @@ package dev.goatty.mobile.ui.hosts
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.Way
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class HostTextTest {
-    private fun host(id: String, name: String, address: String, port: Int = 22) = Host(id, name, address, port.toUShort(), "me", null, null, false, null, 0uL)
+    private fun host(id: String, name: String, address: String, port: Int = 22) = Host(id, name, address, port.toUShort(), "me", null, null, false, null, 0uL, way = Way.GOATTYD)
 
     @Test
     fun equalNamesSayTheWay() {

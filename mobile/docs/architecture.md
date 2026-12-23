@@ -551,27 +551,29 @@ One SSH connection per host carries all channels. This needs a way to give `goat
 - goatty's gateway checks device keys but does **not** encrypt, because WireGuard does. The phone must therefore make sure the traffic really uses the tunnel.
 - `100.64.0.0/10` is not proof. Mobile carriers use the same range for their own networks, so with Tailscale off, such an address could lead into the carrier's network.
 
-- [ ] Connect only when a VPN interface has a tailnet address **and** the route to the host uses it. Bind the socket to that network on Android. Prefer the host's `fd7a:115c:a1e0::/48` address, which carriers don't use.
-- [ ] If Tailscale is off, say "Turn on Tailscale" with a button to its app. Never fall back silently.
-- [ ] No device discovery in the first version: the desktop uses the Tailscale command line tool, which phones don't have. Pairing codes carry the address.
+- [x] Connect only when a VPN interface has a tailnet address **and** the route to the host uses it. Bind the socket to that network on Android, and look at its own address once more after connecting. Prefer the host's `fd7a:115c:a1e0::/48` address, which carriers don't use. (`tailnet.rs` and `Tailnet.kt`. Open: a try on cellular with Tailscale really off. So far the check was only told that it is.)
+- [x] If Tailscale is off, say "Turn on Tailscale" with a button to its app. Never fall back silently. Once it's on, the app connects by itself.
+- [x] No device discovery in the first version: the desktop uses the Tailscale command line tool, which phones don't have. Pairing codes carry the address.
 - [ ] Later: embedded Tailscale (`libtailscale`), so no second app is needed.
 
 ### Pairing with a code
 
-`goattyd net pair` already makes single-use codes. Add a QR version (U6). An SSH code carries **address, port, user and host key fingerprint**, never a private key. The phone shows its public key, and the host's user confirms it.
+A pairing code (`goattyd net pair --qr`) is single use and pairs with a goattyd in the tailnet. An SSH code (`goattyd ssh-code --qr`) carries **addresses, port, user and host key fingerprints**, never a private key: it fills in the form, and the app checks the host's key against it instead of asking. Both come from the camera, the clipboard or a link (`goatty-pair:`, `goatty-ssh:`), and nothing pairs or connects before the user said yes. Without a camera, both screens show the same six digits.
+
+The phone can also do the host's part: a connected host's page **Tailscale** turns its availability on and off, lists and unpairs devices, shows a code for another device and compares its digits. A host that is connected over SSH can be paired from there without any code.
 
 ### Several routes to one host
 
-- [ ] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered.
-- [ ] All routes must show the same pinned host key.
+- [x] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered (`routes.json`).
+- [x] All routes must show the same pinned host key.
 
 ### Plain SSH
 
-There is no daemon, so the app feeds the SSH channel into the same `goatty-term` terminal and lets it answer terminal queries itself.
+There is no daemon. `goatty-plain` stands in for one inside the app: it speaks goatty's protocol to the same client and runs the terminals in `goatty-term`, each on an SSH channel of its own. So tabs, scrolling and search are the same code as with goattyd. What it can't do is outlive the connection.
 
-- [ ] The tab says "Ends if the connection drops" and offers to install goattyd or run a command such as `tmux new -A` on connect.
-- [ ] Jump hosts, each with its own host key check and login.
-- [ ] Agent forwarding off by default, with a confirmation per use.
+- [x] The host's page says "Shells end with the connection" and offers goattyd, or tmux through a command that runs on connect. That command is read for each first terminal, so changing it doesn't sign out.
+- [x] Jump hosts, each with its own host key check and login. A host over Tailscale can't be one: there's no SSH.
+- [x] Agent forwarding ("Lend SSH keys") off by default, with a confirmation per use that says what is signed and with which key. Only without goattyd, whose terminals outlive the connection that would carry it.
 - [ ] Port forwarding (local) later.
 
 ### Installing or updating goattyd
@@ -579,7 +581,7 @@ There is no daemon, so the app feeds the SSH channel into the same `goatty-term`
 - goattyd is 17 to 26 MB per platform in the 0.4.6-rc.2 release. It cannot be in the app for five platforms, and on cellular the upload matters.
 - [x] Default: **the host downloads it** from the GitHub release. The app sends the expected SHA-256, and the host checks it before use.
 - [x] If the host has no internet: the phone downloads, verifies and uploads it, after showing the size.
-- [ ] Tailscale hosts have no SSH. They use protocol v19 `InstallDaemon` with 1 MiB parts.
+- [x] Tailscale hosts have no SSH. They use protocol v19 `InstallDaemon` with 1 MiB parts.
 - [x] Checksums come from inside the app for the matching goattyd version, not from the same place as the download.
 - [x] Restarting a daemon that has sessions needs a clear confirmation.
 
@@ -606,14 +608,14 @@ There is no daemon, so the app feeds the SSH channel into the same `goatty-term`
 - [x] Share the public key by copy, QR code or share sheet.
 - [ ] Import OpenSSH, PEM and PuTTY keys from a file or by pasting, with passphrase. The clipboard is cleared after a paste.
 - [ ] Per host: which key, which user, password allowed or not.
-- [ ] Import hosts from an `~/.ssh/config` file, including `Port`, `User`, `ProxyJump` and `IdentityFile` names.
+- [x] Import hosts from an `~/.ssh/config` file, including `Port`, `User`, `ProxyJump` and `IdentityFile` names. What was left out (`Include`, `Match`) is said.
 - [ ] RSA (SHA-2), ECDSA, Ed25519 and certificates. FIDO security keys later.
 
 ### Host keys
 
 - [x] First contact shows the fingerprint and how to check it on the computer. Codes from section 10 carry it already.
 - [x] A changed key blocks the connection. Replacing it takes a deliberate step and is never the default button.
-- [ ] Stored in OpenSSH `known_hosts` format. Import and export work.
+- [ ] Stored in OpenSSH `known_hosts` format. Import and export work. (Built and tested on a computer. On a phone the list was seen, not yet a file coming in or going out.)
 
 ### The app itself
 
@@ -763,8 +765,8 @@ These are proposals for the goatty repo. Nothing there has been changed. The mil
   | `workspace/sync.rs`, `multi.rs`, `shared_sync.rs` | 5905 | 287 |
 
   The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. The desktop must use the new crates too, or they will drift.
-- [ ] **U5 Injectable identity and address** (`goatty-net`, before M6). `Identity` from bytes held by a vault, and pairing or login with a plain address instead of a `Tailscale` command line object.
-- [ ] **U6 Codes for phones** (`goattyd`, before M6). `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
+- [ ] **U5 Injectable identity and address** (`goatty-net`, before M6). Written, in goatty's pull request 673; the core uses its commit until it's merged. `Identity` from bytes held by a vault, and pairing or login with a plain address instead of a `Tailscale` command line object.
+- [ ] **U6 Codes for phones** (`goattyd`, before M6). Written, in the same pull request. `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
 - [ ] **U7 Compatibility promise** (protocol, before the first store release). Client and daemon already negotiate: both use the lower of their two versions, as long as it is inside `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`. New messages therefore don't lock anyone out. Only raising the minimum does, as v20 did (minimum and newest are both 20 today). Proposal: after the first store release, the minimum stays at least 6 months behind, tested in goatty's CI.
 - [ ] **U8 Compressed live output** (protocol, later). Only if measurements on cellular show a real gain.
 - [x] **U9 Android build fixes** (`goatty-term`, before M1). `media.rs` uses `shm_open` and `shm_unlink`, which Android lacks. Turn that image path off there.
@@ -948,12 +950,12 @@ A tick here means built and checked by tests and screenshots. The phone has the 
 
 ### M6: Every way to connect (L)
 
-- [ ] **M6.1** U5 and U6 merged.
-- [ ] **M6.2** Tailscale with route check, pairing by scan and by six digits.
-- [ ] **M6.3** Plain SSH tabs with jump hosts and a command on connect.
-- [ ] **M6.4** Several routes per host.
-- [ ] **M6.5** Import keys, `ssh_config`, `known_hosts`.
-- [ ] **M6.6** Updating goattyd over Tailscale (v19).
+- [ ] **M6.1** U5 and U6 merged. Written and used from their branch (goatty's pull request 673).
+- [ ] **M6.2** Tailscale with route check, pairing by scan and by six digits. Works on a phone. Open: a real scan with the camera (the reader is tested with drawn pictures), and Tailscale really off on cellular.
+- [x] **M6.3** Plain SSH tabs with jump hosts and a command on connect.
+- [x] **M6.4** Several routes per host.
+- [ ] **M6.5** Import keys, `ssh_config`, `known_hosts`. Built. `known_hosts` files weren't tried on a phone yet.
+- [x] **M6.6** Updating goattyd over Tailscale (v19).
 
 **Done when:** each route works from a clean install with only on-screen help, and the app refuses a tailnet address outside the tunnel.
 

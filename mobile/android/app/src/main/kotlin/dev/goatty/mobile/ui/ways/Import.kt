@@ -173,7 +173,7 @@ fun ImportPage(
     ) {
         Group { for (h in found.hosts) FoundRow(h, h.alias in picked) { onPick(h.alias, it) } }
         if (taken.any { it.user == null }) {
-            Field(user, onUser, "User", placeholder = "For hosts that don't name one", error = error, keyboard = PlainText)
+            Field(user, onUser, "User on hosts that don't name one", error = error, keyboard = PlainText)
         } else if (error != null) {
             Body(error, goatty.dangerTone.text.c)
         }

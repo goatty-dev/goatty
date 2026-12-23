@@ -65,6 +65,7 @@ import dev.goatty.mobile.core.QuestionField
 import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.core.SshKey
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.GoattyTheme
 import dev.goatty.mobile.ui.Places
 import dev.goatty.mobile.ui.Screen
@@ -124,8 +125,8 @@ class ScreensTest {
         captureScreenRoboImage("build/screens/$name.png")
     }
 
-    private val devbox = Host("a", "devbox", "devbox.example.org", 22u, "me", "k", null, false, null, 20uL)
-    private val nas = Host("b", "", "192.168.1.20", 2222u, "admin", null, null, true, null, 10uL)
+    private val devbox = Host("a", "devbox", "devbox.example.org", 22u, "me", "k", null, false, null, 20uL, way = Way.GOATTYD)
+    private val nas = Host("b", "", "192.168.1.20", 2222u, "admin", null, null, true, null, 10uL, way = Way.GOATTYD)
 
     private fun session(id: Int, title: String, process: String, cwd: String, attached: Int = 0, pane: ULong? = null) =
         SessionView(id.toULong(), title, cwd, process, 80u, 24u, attached.toUInt(), 0uL, pane)

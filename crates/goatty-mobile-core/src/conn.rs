@@ -134,10 +134,13 @@ pub struct HostView {
     /// When `sessions` was read, in Unix seconds.
     pub sessions_at: Option<u64>,
     /// It can't be reached because Tailscale is off on the phone.
+    #[uniffi(default)]
     pub tailscale_off: bool,
     /// goattyd there can be asked about its Tailscale.
+    #[uniffi(default)]
     pub has_tailscale: bool,
     /// The one of its other addresses that answered.
+    #[uniffi(default)]
     pub reached_at: Option<String>,
 }
 

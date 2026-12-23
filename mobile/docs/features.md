@@ -175,22 +175,22 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 ## 4. Connections and hosts
 
 - [x] **Adapted · M2** goattyd over SSH, with SSH built into the app
-- [ ] **Same · M6** goattyd over Tailscale with paired devices
+- [x] **Same · M6** goattyd over Tailscale with paired devices
 - [ ] **New · M6** Refuse a tailnet address outside the tunnel
-- [ ] **Adapted · M6** Plain SSH for hosts without goattyd
+- [x] **Adapted · M6** Plain SSH for hosts without goattyd
 - [x] **Same · M2** Detect the host's system and goattyd version
 - [x] **Same · M2** Install or update goattyd after consent
-- [ ] **Same · M6** Update goattyd without SSH (v19)
+- [x] **Same · M6** Update goattyd without SSH (v19)
 - [x] **Same · M2** Reconnect by itself and reattach all tabs
 - [ ] **New · M5** Instant reconnect after a network change or wake-up
 - [ ] **New · M5** Data saver, data use per host
-- [ ] **New · M6** Several routes per host
+- [x] **New · M6** Several routes per host
 - [ ] **Same · M4** Host switcher with search
 - [ ] **Same · M4** Host names, colors, order
-- [ ] **Adapted · M6** Hosts from `~/.ssh/config`: import a file
+- [x] **Adapted · M6** Hosts from `~/.ssh/config`: import a file
 - [ ] **New · M6** Pair by QR code
-- [ ] **Same · M6** Pair by six digits, confirmed on both screens
-- [ ] **Adapted · M6** Make a host available on Tailscale, see and revoke paired devices
+- [x] **Same · M6** Pair by six digits, confirmed on both screens
+- [x] **Adapted · M6** Make a host available on Tailscale, see and revoke paired devices
 - [ ] **Later · M9** Tailscale built into the app
 - [ ] **Adapted · M6** Windows hosts over SSH and Tailscale
 - [ ] **Adapted · M7** WSL distributions behind a Windows host, if goattyd runs in them
@@ -205,11 +205,11 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **New · M2** "Set up a key for me"
 - [x] **New · M2** Encrypted passwords
 - [x] **New · M6** Import OpenSSH, PEM and PuTTY keys
-- [ ] **New · M6** SSH certificates
+- [x] **New · M6** SSH certificates
 - [x] **New · M2** Keyboard-interactive login (one-time codes)
 - [x] **New · M2** Check host keys, block changed ones
 - [ ] **New · M6** Import and export `known_hosts`
-- [ ] **New · M6** Agent forwarding, off by default, confirmed per use
+- [x] **New · M6** Agent forwarding, off by default, confirmed per use
 - [ ] **Later · M9** FIDO security keys
 
 ## 5. Agents and notifications
@@ -438,7 +438,7 @@ Defaults are goatty's unless the note says otherwise.
 
 ### Connections, notifications, updates
 
-- [ ] **Adapted · M6** `ssh.discover` Desktop reads `~/.ssh/config`. Phones import it
+- [x] **Adapted · M6** `ssh.discover` Desktop reads `~/.ssh/config`. Phones import it
 - [x] **Adapted · M2** `ssh.hosts` Host, name, plain. Login details are stored beside it in `mobile.json`
 - [ ] **Adapted · M4** `ssh.open_in` Always a tab on phones
 - [x] **Same · M3** `ssh.local_echo` `auto`, `always`, `never`
@@ -582,7 +582,7 @@ New. Names of later milestones are proposals. Built ones have the name they have
 - [ ] **New · M5** `security.hide_in_switcher`, `security.block_screenshots`
 - [ ] **New · M5** `security.lock_screen_text` Hidden (default) or shown
 - [x] **New · M2** `hosts.json` Address, user, key id, jump host. Never a secret. Several routes come with M6
-- [ ] **New · M6** `hosts.<id>.on_connect` Command for plain SSH
+- [x] **New · M6** `hosts.<id>.on_connect` Command for plain SSH
 - [ ] **New · M9** `push.<host>` Off by default
 
 ## 12. Settings pages
@@ -653,7 +653,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [ ] **M4** `ListWorkspaces`, `JoinWorkspace`, `LeaveWorkspace`, `CreateWorkspace`, `SaveWorkspace`, `RenameWorkspace`, `CloseWorkspace`, `GetWorkspace`, `SetWorkspacePeers`
 - [x] **M3** `StatPath`
 - [ ] **M7** `ReadFile`, `Run`
-- [ ] **M6** `Net`, `Platform`, `InstallDaemon`, `Restart`
+- [x] **M6** `Net`, `Platform`, `InstallDaemon`, `Restart`
 - [ ] **M7** `GetHostSettings`, `SetHostSettings`, `ListGenerations`, `Rollback`, `ReloadShells`
 - [ ] **M7** `Plugin`, `Shell`, `Shared`
 - `SendInput`, `Shutdown` Used by the command line tool. Not used by the app
@@ -668,7 +668,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [ ] **M4** `Workspaces`, `Joined`, `WorkspaceSaved`, `WorkspaceLayout`, `LayoutChanged`, `WorkspacesChanged`
 - [x] **M3** `PathStat`
 - [ ] **M7** `FileData`
-- [ ] **M6** `Net`, `Platform`, `Installed`
+- [x] **M6** `Net`, `Platform`, `Installed`
 - [ ] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
 - [ ] **M7** `Plugin`, `Shell`, `Shared`
 - `RetiredLayout`, `RetiredLayouts` Retired. Ignored
