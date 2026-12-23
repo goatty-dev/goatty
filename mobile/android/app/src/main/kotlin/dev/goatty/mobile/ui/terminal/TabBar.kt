@@ -117,7 +117,7 @@ fun barActions(state: AppState, term: TerminalState) = BarActions(
     new = { state.act(WorkspaceAction.NewTab(null)) },
     panes = { term.sheet = Sheet.Panes },
     menu = { term.sheet = Sheet.Menu },
-    connect = { e -> e.hostId?.let { state.core.app.connect(it) } ?: state.go(Screen.EditHost(null)) },
+    connect = { e -> e.hostId?.let { state.core.app.connect(it) } ?: state.go(Screen.AddHost) },
     fold = { if (it in term.folded) term.folded -= it else term.folded += it },
 )
 

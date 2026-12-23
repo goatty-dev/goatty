@@ -9,6 +9,7 @@ coroutines = "1.11.0"
 window = "1.5.0"
 jna = "5.19.1"
 zxing = "3.6.0"
+camera = "1.7.0"
 junit = "4.13.2"
 robolectric = "4.18.1"
 roborazzi = "1.82.0"
@@ -28,6 +29,9 @@ androidx-window = { module = "androidx.window:window", version.ref = "window" }
 coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 zxing = { module = "com.google.zxing:core", version.ref = "zxing" }
+camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camera" }
+camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camera" }
+camera-view = { module = "androidx.camera:camera-view", version.ref = "camera" }
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 roborazzi = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = "roborazzi" }

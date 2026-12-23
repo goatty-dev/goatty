@@ -14,6 +14,7 @@ import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.ProgramState
 import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.nameOf
@@ -27,18 +28,27 @@ fun List<HostView>.nameOf(host: Host): String = when {
     else -> "${host.name} (${host.route})"
 }
 
-val Host.route get() = "$user@$address" + if (port.toInt() == 22) "" else ":$port"
+val Host.route get() = if (way == Way.TAILSCALE) address else "$user@$address" + if (port.toInt() == 22) "" else ":$port"
+
+/** How it's reached, if that isn't goattyd over SSH. */
+val Host.over get() = when (way) {
+    Way.GOATTYD -> null
+    Way.SHELL -> "Without goattyd"
+    Way.TAILSCALE -> "Over Tailscale"
+}
 
 /** A connection's state in a few words. */
 fun HostView.words(): String = when (val phase = phase) {
     Phase.Idle -> "Not connected"
     Phase.Connecting -> "Connecting"
     Phase.Connected -> "Connected"
-    is Phase.Reconnecting -> "Reconnecting"
+    is Phase.Reconnecting -> if (tailscaleOff) "Tailscale is off" else "Reconnecting"
     is Phase.NeedsUser -> "Needs you to sign in"
     is Phase.Failed -> when (phase.kind) {
         FailureKind.HOST_KEY_CHANGED -> "Its key has changed"
         FailureKind.DENIED -> "Sign-in refused"
+        FailureKind.TAILSCALE -> "Tailscale is off"
+        FailureKind.NOT_PAIRED -> "Not paired anymore"
         else -> "Couldn't connect"
     }
     is Phase.NeedsDaemon -> "Needs goattyd"
@@ -46,7 +56,7 @@ fun HostView.words(): String = when (val phase = phase) {
 }
 
 /** Something is going on that ends by itself. */
-val HostView.busy get() = phase == Phase.Connecting || phase is Phase.Reconnecting || phase is Phase.Installing
+val HostView.busy get() = phase == Phase.Connecting || (phase is Phase.Reconnecting && !tailscaleOff) || phase is Phase.Installing
 
 fun HostView.icon() = when (os) {
     "macos" -> R.drawable.ic_command

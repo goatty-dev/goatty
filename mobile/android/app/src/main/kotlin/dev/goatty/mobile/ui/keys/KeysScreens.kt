@@ -1,7 +1,7 @@
 package dev.goatty.mobile.ui.keys
 
-import android.content.ClipboardManager
 import android.content.Context
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -35,6 +35,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.KeyCertificate
 import dev.goatty.mobile.core.KeyException
 import dev.goatty.mobile.core.KeyHome
 import dev.goatty.mobile.core.SshKey
@@ -52,6 +53,7 @@ import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Leads
 import dev.goatty.mobile.ui.Page
+import dev.goatty.mobile.ui.Pill
 import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
@@ -63,6 +65,9 @@ import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.PasswordText
 import dev.goatty.mobile.ui.hosts.label
 import dev.goatty.mobile.ui.terminal.share
+import dev.goatty.mobile.ui.ways.FromComputer
+import dev.goatty.mobile.ui.ways.pasted
+import dev.goatty.mobile.ui.ways.readText
 import dev.goatty.mobile.ui.words
 
 fun SshKey.icon() = if (home == KeyHome.HARDWARE) R.drawable.ic_shield_check else R.drawable.ic_key_round
@@ -76,7 +81,7 @@ fun KeyHome.words() = when (this) {
 fun KeysScreen(state: AppState) {
     val keys by state.core.keys.collectAsStateWithLifecycle()
     var adding by remember { mutableStateOf<String?>(null) }
-    KeysPage(keys, { state.back() }, { state.go(Screen.Key(it.id)) }, { adding = "create" }, { adding = "import" })
+    KeysPage(keys, { state.back() }, { state.go(Screen.Key(it.id)) }, { adding = "create" }, { adding = "import" }, { state.go(Screen.KnownHosts) })
     when (adding) {
         "create" -> CreateKey(state) { adding = null }
         "import" -> ImportKey(state) { adding = null }
@@ -84,7 +89,7 @@ fun KeysScreen(state: AppState) {
 }
 
 @Composable
-fun KeysPage(keys: List<SshKey>, onBack: () -> Unit = {}, onKey: (SshKey) -> Unit = {}, onCreate: () -> Unit = {}, onImport: () -> Unit = {}) {
+fun KeysPage(keys: List<SshKey>, onBack: () -> Unit = {}, onKey: (SshKey) -> Unit = {}, onCreate: () -> Unit = {}, onImport: () -> Unit = {}, onHostKeys: () -> Unit = {}) {
     Page(
         "SSH keys", onBack,
         bottom = {
@@ -99,10 +104,11 @@ fun KeysPage(keys: List<SshKey>, onBack: () -> Unit = {}, onKey: (SshKey) -> Uni
         } else {
             Group {
                 for (k in keys) {
-                    Item(k.name, k.home.words(), leading = { IconTile(k.icon()) }, onClick = { onKey(k) }, trailing = { Leads() })
+                    Item(k.name, if (k.certificate == null) k.home.words() else "${k.home.words()}, with a certificate", leading = { IconTile(k.icon()) }, onClick = { onKey(k) }, trailing = { Leads() })
                 }
             }
         }
+        Group { Item("Host keys", "Which hosts you confirmed", R.drawable.ic_server, onClick = onHostKeys, trailing = { Leads() }) }
     }
 }
 
@@ -145,18 +151,7 @@ private fun ImportKey(state: AppState, close: () -> Unit) {
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         state.run(
-            {
-                context.contentResolver.openInputStream(uri)!!.use { input ->
-                    val head = ByteArray(64 * 1024)
-                    var n = 0
-                    while (n < head.size) {
-                        val r = input.read(head, n, head.size - n)
-                        if (r < 0) break
-                        n += r
-                    }
-                    head.decodeToString(0, n)
-                }
-            },
+            { context.readText(uri, 64 * 1024) },
             done = {
                 text = it
                 error = null
@@ -186,8 +181,7 @@ private fun ImportKey(state: AppState, close: () -> Unit) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuietButton("Paste", R.drawable.ic_clipboard_paste) {
-                val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
-                text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                text = context.pasted()
                 error = null
             }
             QuietButton("Open file", R.drawable.ic_folder_open) { file.launch(arrayOf("*/*")) }
@@ -217,6 +211,7 @@ fun KeyScreen(state: AppState, id: String) {
             state.say("Copied the public key")
         },
         onShare = { context.share(key.publicKey) }, onRename = { ask = "rename" }, onDelete = { ask = "delete" },
+        onCertificate = { ask = if (it) "certificate" else "no certificate" },
     )
     when (ask) {
         "rename" -> {
@@ -229,6 +224,14 @@ fun KeyScreen(state: AppState, id: String) {
                 })
             }, { ask = null }, enabled = name.isNotBlank()) { Field(name, { name = it }, "Name") }
         }
+        "certificate" -> AddCertificate(state, key) { ask = null }
+        "no certificate" -> Ask("Remove the certificate?", "Remove", {
+            ask = null
+            state.run({
+                state.core.app.removeCertificate(id)
+                state.core.reread(Topic.KEYS)
+            })
+        }, { ask = null }, danger = true) { Body("The key stays. Hosts that only trust the certificate refuse it from then on.") }
         "delete" -> Ask("Delete ${key.name}?", "Delete", {
             ask = null
             state.run({
@@ -251,6 +254,8 @@ fun KeyPage(
     onShare: () -> Unit = {},
     onRename: () -> Unit = {},
     onDelete: () -> Unit = {},
+    /** Add one, or take it away. */
+    onCertificate: (add: Boolean) -> Unit = {},
 ) {
     Page(key.name, onBack, actions = {
         IconAction(R.drawable.ic_pencil, "Rename", onClick = onRename)
@@ -267,6 +272,7 @@ fun KeyPage(
             PrimaryButton("Copy", R.drawable.ic_copy, Modifier.weight(1f), onClick = onCopy)
             QuietButton("Share", R.drawable.ic_upload, Modifier.weight(1f), onClick = onShare)
         }
+        Certificate(key.certificate, onCertificate)
         SectionTitle("QR code")
         Qr(key.publicKey)
         SectionTitle("Fingerprint")
@@ -274,11 +280,64 @@ fun KeyPage(
     }
 }
 
+/** What a certificate says, or what one is for. */
 @Composable
-private fun Qr(text: String) {
+private fun Certificate(c: KeyCertificate?, onChange: (add: Boolean) -> Unit) {
+    SectionTitle("Certificate")
+    if (c == null) {
+        Body("Some companies sign keys instead of adding them to every host.", goatty.muted.c)
+        QuietButton("Add a certificate", R.drawable.ic_badge_check) { onChange(true) }
+        return
+    }
+    val dates = DateFormat.getMediumDateFormat(LocalContext.current)
+    val now = System.currentTimeMillis() / 1000
+    val (state, tone) = when {
+        c.until?.let { it.toLong() < now } == true -> "Expired" to goatty.dangerTone
+        c.from?.let { it.toLong() > now } == true -> "Not valid yet" to goatty.warningTone
+        else -> "Valid" to goatty.successTone
+    }
+    Group {
+        Item(
+            c.name.ifBlank { "Certificate" }, c.until?.let { "Until ${dates.format(it.toLong() * 1000)}" } ?: "Without an end", R.drawable.ic_badge_check,
+            trailing = {
+                Pill(state, tone)
+                IconAction(R.drawable.ic_trash, "Remove the certificate") { onChange(false) }
+            },
+        )
+        Item("Signs in as", c.users.joinToString().ifEmpty { "Any user" }, R.drawable.ic_user_round)
+        Item("Signed by", c.signedBy, R.drawable.ic_shield_check, detailLines = 3)
+    }
+    QuietButton("Replace it", R.drawable.ic_refresh) { onChange(true) }
+}
+
+@Composable
+private fun AddCertificate(state: AppState, key: SshKey, close: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    Ask("Certificate for ${key.name}", "Add", {
+        state.run(
+            { state.core.app.addCertificate(key.id, text).also { state.core.reread(Topic.KEYS) } },
+            done = {
+                close()
+                state.say("${key.name} has a certificate now")
+            },
+            failed = { error = it.words() },
+        )
+    }, close, enabled = text.isNotBlank(), outside = false) {
+        Body("The file you got for the public key. Its name often ends in -cert.pub.", goatty.muted.c)
+        Field(text, { text = it; error = null }, "Certificate", placeholder = "ssh-ed25519-cert-v01@openssh.com", lines = 4, mono = true, keyboard = PasswordText, error = error)
+        FromComputer(state) {
+            text = it.trim()
+            error = null
+        }
+    }
+}
+
+@Composable
+fun Qr(text: String, what: String = "The public key as a QR code") {
     val code: BitMatrix = remember(text) { QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 2)) }
     Box(Modifier.fillMaxWidth(), Alignment.Center) {
-        Canvas(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1f).background(Color.White).padding(4.dp).semantics { contentDescription = "The public key as a QR code" }) {
+        Canvas(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1f).background(Color.White).padding(4.dp).semantics { contentDescription = what }) {
             val cell = size.width / code.width
             for (y in 0 until code.height) for (x in 0 until code.width) {
                 if (code.get(x, y)) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))

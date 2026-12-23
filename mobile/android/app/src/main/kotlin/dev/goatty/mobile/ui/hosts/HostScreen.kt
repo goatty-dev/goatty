@@ -42,6 +42,8 @@ import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.core.Way
+import dev.goatty.mobile.core.openTailscale
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
@@ -53,6 +55,7 @@ import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
+import dev.goatty.mobile.ui.Leads
 import dev.goatty.mobile.ui.Menu
 import dev.goatty.mobile.ui.MenuItem
 import dev.goatty.mobile.ui.Mono
@@ -69,6 +72,7 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.terminal.Bottom
 import dev.goatty.mobile.ui.tile
+import dev.goatty.mobile.ui.ways.TailscaleOff
 import dev.goatty.mobile.ui.words
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -91,6 +95,14 @@ class HostActions(
     val move: (Int) -> Unit = {},
     val resetData: () -> Unit = {},
     val back: () -> Unit = {},
+    val openTailscale: () -> Unit = {},
+    /** Who may open it over Tailscale. */
+    val tailscale: () -> Unit = {},
+    val pairAgain: () -> Unit = {},
+    /** Use it through goattyd, or without. */
+    val way: (Way) -> Unit = {},
+    /** Let `tmux` keep the terminals. */
+    val useTmux: () -> Unit = {},
 )
 
 @Composable
@@ -120,6 +132,7 @@ fun HostScreen(state: AppState, id: String) {
         }
     }
     val app = state.core.app
+    val context = LocalContext.current
     HostPage(
         view, keyBusy,
         HostActions(
@@ -174,6 +187,16 @@ fun HostScreen(state: AppState, id: String) {
                 state.run({ app.resetDataUse(id) }, { counted++ })
             },
             back = { state.back() },
+            openTailscale = context::openTailscale,
+            tailscale = { state.go(Screen.HostTailscale(id)) },
+            pairAgain = { state.go(Screen.Scan) },
+            way = { way -> state.run({ app.setWay(id, way); state.core.reread(Topic.HOSTS) }) },
+            useTmux = {
+                state.run({
+                    app.saveHost(view.host.copy(onConnect = TMUX), null)
+                    state.core.reread(Topic.HOSTS)
+                }, { app.connect(id) })
+            },
         ),
         opening = opening != null, title = hosts.nameOf(view.host), data = data, at = hosts.indexOf(view), count = hosts.size,
     )
@@ -209,7 +232,7 @@ fun HostPage(
             is Phase.NeedsUser -> Notice(goatty.warningTone, "Sign in again", phase.why.ifBlank { "The connection dropped." }, R.drawable.ic_lock) {
                 PrimaryButton("Sign in", R.drawable.ic_lock, onClick = act.connect)
             }
-            is Phase.Reconnecting -> if (phase.why.isNotEmpty()) Body(phase.why, goatty.muted.c)
+            is Phase.Reconnecting -> if (view.tailscaleOff) TailscaleOff(act.openTailscale) else if (phase.why.isNotEmpty()) Body(phase.why, goatty.muted.c)
             is Phase.NeedsDaemon -> Daemon(view, phase, act) { ask = "end sessions" }
             is Phase.Installing -> Group {
                 Item(phase.step.words(), if (phase.total > 0u) "${size(phase.done)} of ${size(phase.total)}" else null)
@@ -223,9 +246,10 @@ fun HostPage(
                     QuietButton("Update", R.drawable.ic_download) { act.install(false) }
                 }
             }
+            if (view.host.way == Way.SHELL) Plain(view, act)
             // Only what this login showed: a saved key may not be welcome there anymore.
             when {
-                demo || view.login == LoginWay.NOTHING -> {}
+                demo || view.login == LoginWay.NOTHING || view.host.way == Way.TAILSCALE -> {}
                 view.host.key == null -> Notice(goatty.accentTone, "Sign in without a password", "Makes a key on this phone and adds it to the host.", R.drawable.ic_shield_check) {
                     QuietButton("Set up a key", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
                 }
@@ -251,7 +275,7 @@ fun HostPage(
                 }
             }
         } else if (phase == Phase.Connected && view.sessionsAt != null) {
-            Empty(R.drawable.ic_square_terminal, "No sessions", "A shell you start keeps running when you leave.")
+            Empty(R.drawable.ic_square_terminal, "No sessions", if (view.host.way == Way.SHELL) "A shell you start ends with the connection." else "A shell you start keeps running when you leave.")
         }
         Details(view, startWithDetails, data, at, count, act) { ask = "color" }
     }
@@ -336,6 +360,11 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
         })
         if (open) {
             val facts = listOf(
+                "Connected" to when (view.host.way) {
+                    Way.TAILSCALE -> "Over Tailscale"
+                    Way.SHELL -> "Over SSH, without goattyd"
+                    Way.GOATTYD -> null
+                },
                 "Signed in with" to when (view.login) {
                     LoginWay.KEY -> "SSH key"
                     LoginWay.KEY_AND_MORE -> "SSH key and code"
@@ -345,7 +374,7 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
                 },
                 "Hostname" to view.hostname,
                 "System" to view.os?.replaceFirstChar(Char::uppercase),
-                "goattyd" to view.daemonVersion,
+                "goattyd" to view.daemonVersion?.ifEmpty { null },
             )
             if (facts.any { it.second != null }) Column(Modifier.fillMaxWidth().tile().padding(16.dp), Arrangement.spacedBy(12.dp)) {
                 for ((name, value) in facts) {
@@ -363,6 +392,7 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
                     R.drawable.ic_activity, trailing = { if (all > 0u) IconAction(R.drawable.ic_rotate_ccw, "Count from zero", onClick = act.resetData) },
                 )
             }
+            if (view.hasTailscale && view.host.id != DEMO) Item("Tailscale", "Paired devices, and whether it's open to them", R.drawable.ic_waypoints, onClick = act.tailscale, trailing = { Leads() })
             Item("Color", icon = R.drawable.ic_palette, onClick = onColor, trailing = { Box(Modifier.padding(end = 6.dp)) { Dot(view.color.c, 16.dp) } })
             if (count > 1) Item("Place in the list", "${at + 1} of $count", R.drawable.ic_list, trailing = {
                 IconAction(R.drawable.ic_chevron_up, "Move up", goatty.text.c, at > 0) { act.move(-1) }
@@ -375,7 +405,16 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
 @Composable
 private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHostKey: () -> Unit) {
     when (phase.kind) {
-        FailureKind.HOST_KEY_CHANGED -> Notice(
+        FailureKind.TAILSCALE -> TailscaleOff(act.openTailscale)
+        FailureKind.NOT_PAIRED -> Notice(goatty.warningTone, "Not paired anymore", "The host doesn't know this phone. Someone unpaired it, or goatty was set up anew there.", R.drawable.ic_unlink) {
+            PrimaryButton("Pair again", R.drawable.ic_scan_qr_code, onClick = act.pairAgain)
+        }
+        FailureKind.HOST_KEY_CHANGED -> if (view.host.way == Way.TAILSCALE) Notice(
+            goatty.dangerTone, "This may not be your host", "It shows another key than when you paired. If goatty was set up anew there, pair again with a code from the computer itself.", R.drawable.ic_triangle_alert,
+        ) {
+            QuietButton("Leave", R.drawable.ic_arrow_left, onClick = act.back)
+            QuietButton("Pair again", R.drawable.ic_scan_qr_code, danger = true, onClick = act.pairAgain)
+        } else Notice(
             goatty.dangerTone, "This may not be your host",
             "It shows another key than last time. It was reinstalled, or someone is listening in. No password was sent.", R.drawable.ic_triangle_alert,
         ) {
@@ -385,6 +424,23 @@ private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHos
         FailureKind.DENIED -> Notice(goatty.dangerTone, "Sign-in refused", phase.why, R.drawable.ic_lock) { Again(act, true) }
         FailureKind.NETWORK -> Notice(goatty.dangerTone, "Can't reach ${view.host.address}", phase.why, R.drawable.ic_globe) { Again(act, true) }
         FailureKind.OTHER -> Notice(goatty.dangerTone, "That didn't work", phase.why, R.drawable.ic_circle_x) { Again(act, false) }
+    }
+}
+
+/** Keeps terminals where goattyd isn't: joins the one that's there, or starts it. */
+const val TMUX = "tmux new -A -s goatty"
+
+/** What to expect of a host without goattyd, and what helps. */
+@Composable
+private fun Plain(view: HostView, act: HostActions) {
+    val command = view.host.onConnect
+    if (command == null) {
+        Notice(goatty.accentTone, "Ends if the connection drops", "Shells here live only as long as the connection. goattyd keeps them, and so does tmux if the host has it.", R.drawable.ic_unlink) {
+            QuietButton("Use goattyd", R.drawable.ic_package) { act.way(Way.GOATTYD) }
+            QuietButton("Use tmux", R.drawable.ic_terminal, onClick = act.useTmux)
+        }
+    } else {
+        Group { Item("Runs on connect", command, R.drawable.ic_play, onClick = act.edit, trailing = { Leads() }) }
     }
 }
 
@@ -407,9 +463,11 @@ private fun Daemon(view: HostView, phase: Phase.NeedsDaemon, act: HostActions, o
                     Item("${size(available)} for ${phase.system}", icon = R.drawable.ic_download)
                 }
                 PrimaryButton("Install", R.drawable.ic_download, Modifier.fillMaxWidth()) { act.install(false) }
+                QuietButton("Use it without goattyd", R.drawable.ic_terminal, Modifier.fillMaxWidth()) { act.way(Way.SHELL) }
             } else {
-                Body("There's no ready-made goattyd for ${phase.system.ifEmpty { "this system" }}. Install it there yourself, then try again.", goatty.muted.c)
-                PrimaryButton("Try again", R.drawable.ic_refresh, Modifier.fillMaxWidth(), onClick = act.connect)
+                Body("There's no ready-made goattyd for ${phase.system.ifEmpty { "this system" }}. Install it there yourself and try again, or use plain shells.", goatty.muted.c)
+                PrimaryButton("Use it without goattyd", R.drawable.ic_terminal, Modifier.fillMaxWidth()) { act.way(Way.SHELL) }
+                QuietButton("Try again", R.drawable.ic_refresh, Modifier.fillMaxWidth(), onClick = act.connect)
             }
         }
         is DaemonProblem.TooOld -> {

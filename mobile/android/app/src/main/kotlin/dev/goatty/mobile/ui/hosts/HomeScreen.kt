@@ -120,7 +120,7 @@ fun HomeScreen(state: AppState) {
             running = { state.open(Target.Session(it.hostId, it.session)) },
             shell = { state.open(Target.Shell(it.host.id, null)) },
             host = { state.go(Screen.Host(it.host.id)) },
-            add = { state.go(Screen.EditHost(null)) },
+            add = { state.go(Screen.AddHost) },
             lookAround = state::lookAround,
             search = { state.finder = Finder.EVERYTHING },
             notices = { state.go(Screen.Notices) },

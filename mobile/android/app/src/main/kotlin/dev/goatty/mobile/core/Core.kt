@@ -235,6 +235,8 @@ class Core(val context: Context) : Platform {
 
     override fun sign(id: String, data: ByteArray) = guard { vault.sign(id, data) }
 
+    override fun tailnetWay(address: String) = context.tailnetWay(address)
+
     override fun download(url: String, path: String, progress: Progress) = guard {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000

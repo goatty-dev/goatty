@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.core.Core
+import dev.goatty.mobile.core.KeyUse
 import dev.goatty.mobile.core.Question
 import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.ui.Ask
@@ -46,6 +47,24 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
             Body("To see it there, run:", goatty.muted.c)
             val file = kind.algorithm.removePrefix("ssh-").substringBefore("-").let { if (it == "sha2" || it.startsWith("ecdsa")) "ecdsa" else it }
             Code("ssh-keygen -lf /etc/ssh/ssh_host_${file}_key.pub")
+        }
+        is QuestionKind.UseKey -> {
+            val purpose = kind.purpose
+            Ask(
+                "Use your key on $host?", "Allow once",
+                { answer(true, emptyList(), false) }, { answer(false, emptyList(), false) }, outside = false, dismiss = "Refuse",
+            ) {
+                Body(
+                    when (purpose) {
+                        is KeyUse.Login -> "A program there wants to sign in to another computer as ${purpose.user}."
+                        is KeyUse.Signature -> if (purpose.namespace == "git") "A program there wants to sign a Git commit or tag." else "A program there wants to sign something for ${purpose.namespace}."
+                        KeyUse.Unknown -> "A program there wants a signature and doesn't say what for."
+                    },
+                    if (purpose == KeyUse.Unknown) goatty.warningTone.text.c else goatty.text.c,
+                )
+                Code("${kind.key}\n${kind.fingerprint}")
+                Body("The key itself stays on this phone. Refuse it if you didn't just start something that needs it.", goatty.muted.c)
+            }
         }
         is QuestionKind.Login -> {
             val fields = remember(q.id) { List(kind.fields.size) { TextFieldState() } }

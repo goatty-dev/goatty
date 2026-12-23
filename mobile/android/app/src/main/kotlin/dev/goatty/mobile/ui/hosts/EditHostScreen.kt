@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -27,9 +28,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.Address
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.SshKey
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.core.parseAddress
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
@@ -50,6 +53,7 @@ import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.Secret
 import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.Segments
+import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.keys.words
@@ -63,10 +67,13 @@ fun EditHostScreen(state: AppState, id: String?) {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
     val keys by state.core.keys.collectAsStateWithLifecycle()
     val old = remember(id) { hosts.find { it.host.id == id }?.host }
-    var name by rememberSaveable { mutableStateOf(old?.name.orEmpty()) }
-    var address by rememberSaveable { mutableStateOf(old?.address.orEmpty()) }
-    var port by rememberSaveable { mutableStateOf((old?.port ?: 22u).toString()) }
-    var user by rememberSaveable { mutableStateOf(old?.user.orEmpty()) }
+    // What a scanned code says about a new host.
+    val draft = remember { state.draft.also { state.draft = null }.takeIf { id == null } }
+    val from = old ?: draft
+    var name by rememberSaveable { mutableStateOf(from?.name.orEmpty()) }
+    var address by rememberSaveable { mutableStateOf(from?.address.orEmpty()) }
+    var port by rememberSaveable { mutableStateOf((from?.port ?: 22u).toString()) }
+    var user by rememberSaveable { mutableStateOf(from?.user.orEmpty()) }
     // Not saveable: a password doesn't belong in the saved state.
     val password = remember { TextFieldState() }
     var forgetPassword by rememberSaveable { mutableStateOf(false) }
@@ -75,7 +82,9 @@ fun EditHostScreen(state: AppState, id: String?) {
     var byKey by rememberSaveable { mutableStateOf(old?.key != null) }
     var jump by rememberSaveable { mutableStateOf(old?.jump) }
     var daemon by rememberSaveable { mutableStateOf(old?.daemon.orEmpty()) }
-    var advanced by rememberSaveable { mutableStateOf(old?.jump != null || old?.daemon != null) }
+    var more by rememberSaveable(stateSaver = More.Saver) { mutableStateOf(from?.let(::More) ?: More()) }
+    val expected = rememberSaveable { from?.expectedKeys.orEmpty() }
+    var advanced by rememberSaveable { mutableStateOf(old?.jump != null || old?.daemon != null || (old != null && more != More())) }
     var error by remember { mutableStateOf<String?>(null) }
     var keyError by remember { mutableStateOf(false) }
     var inAddress by remember { mutableStateOf(false) }
@@ -103,24 +112,29 @@ fun EditHostScreen(state: AppState, id: String?) {
             keyError = true
             return
         }
+        val others = more.routes.filter { it.isNotBlank() }.map { r -> parseAddress(r).let { Address(it.address, it.port ?: number) } }
         val host = Host(
             id = old?.id.orEmpty(), name = name, address = address, port = number, user = user, key = key.takeIf { byKey }, jump = jump,
             daemon = daemon.ifBlank { null }, lastUsed = old?.lastUsed ?: 0uL,
+            way = if (old?.way == Way.TAILSCALE) Way.TAILSCALE else if (more.kept) Way.GOATTYD else Way.SHELL, routes = others,
+            onConnect = more.onConnect.ifBlank { null }, forwardAgent = more.forwardAgent, tailnet = old?.tailnet, expectedKeys = expected,
         )
         val secret = password.text.toString().ifEmpty { if (forgetPassword) "" else null }
         state.run(
             { state.core.app.saveHost(host, secret).also { state.core.reread(Topic.HOSTS) } },
             done = {
-                state.back()
+                state.toHosts(it.takeIf { connect })
                 if (connect) {
                     state.core.app.connect(it)
-                    state.go(Screen.Host(it))
                 }
             },
             failed = { error = it.words() },
         )
     }
 
+    if (old?.way == Way.TAILSCALE) {
+        TailscaleHostForm(old, name, error, { name = it }, { save(false) }, { pick = "delete" }, { state.back() })
+    } else {
     val saved = old?.hasPassword == true && !forgetPassword
     HostForm(
         old?.label, address, error, user, port, name, byKey, keys, key, keyError, password, saved, advanced,
@@ -135,9 +149,12 @@ fun EditHostScreen(state: AppState, id: String?) {
             },
             key = { key = it; keyError = false }, keys = { state.go(Screen.Keys) },
             forgetPassword = { forgetPassword = true }, advanced = { advanced = !advanced }, jump = { jump = it }, daemon = { daemon = it },
+            more = { more = it },
         ),
-        listOf(Option(null, "Directly")) + hosts.filter { it.host.id != id }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) },
+        listOf(Option(null, "Directly")) + hosts.filter { it.host.id != id && it.host.way != Way.TAILSCALE }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) },
+        more, checked = expected.isNotEmpty() && old == null,
     )
+    }
 
     when (pick) {
         "delete" -> Ask(
@@ -152,7 +169,50 @@ fun EditHostScreen(state: AppState, id: String?) {
                     },
                 )
             },
-        ) { Body("Its address and password are deleted from this phone. Sessions on the host keep running.") }
+        ) {
+            Body(
+                when (old?.way) {
+                    Way.TAILSCALE -> "Its address is deleted from this phone. Sessions on the host keep running. To use it again, pair again."
+                    Way.SHELL -> "Its address and password are deleted from this phone. Open shells end."
+                    else -> "Its address and password are deleted from this phone. Sessions on the host keep running."
+                },
+            )
+        }
+    }
+}
+
+/** What most hosts don't need. */
+data class More(
+    /** goattyd keeps the terminals. */
+    val kept: Boolean = true,
+    /** Other addresses, as typed. */
+    val routes: List<String> = emptyList(),
+    val onConnect: String = "",
+    val forwardAgent: Boolean = false,
+) {
+    constructor(h: Host) : this(
+        h.way != Way.SHELL,
+        h.routes.map { r -> if (r.port == h.port) r.address else if (':' in r.address) "[${r.address}]:${r.port}" else "${r.address}:${r.port}" },
+        h.onConnect.orEmpty(), h.forwardAgent,
+    )
+
+    companion object {
+        val Saver = listSaver<More, Any>({ listOf(it.kept, it.onConnect, it.forwardAgent) + it.routes }, { More(it[0] as Boolean, it.drop(3).map { r -> r as String }, it[1] as String, it[2] as Boolean) })
+    }
+}
+
+/** A paired host has an address of its own and no password: there's little to change. */
+@Composable
+fun TailscaleHostForm(host: Host, name: String, error: String? = null, onName: (String) -> Unit = {}, onSave: () -> Unit = {}, onDelete: () -> Unit = {}, onBack: () -> Unit = {}) {
+    Page(
+        "Edit ${host.label}", onBack, actions = { IconAction(R.drawable.ic_trash, "Remove this host", onClick = onDelete) },
+        bottom = { PrimaryButton("Save", R.drawable.ic_save, Modifier.fillMaxWidth(), onClick = onSave) },
+    ) {
+        Field(name, onName, "Name", placeholder = host.tailnet?.name, error = error)
+        Group {
+            Item("Address in Tailscale", host.address, R.drawable.ic_waypoints)
+            Item("Paired", "This phone's key opens it. There is no password.", R.drawable.ic_link)
+        }
     }
 }
 
@@ -172,6 +232,7 @@ class FormActions(
     val advanced: () -> Unit = {},
     val jump: (String?) -> Unit = {},
     val daemon: (String) -> Unit = {},
+    val more: (More) -> Unit = {},
 )
 
 @Composable
@@ -195,6 +256,9 @@ fun HostForm(
     act: FormActions = FormActions(),
     /** What [jump] can be. */
     ways: List<Option<String?>> = listOf(Option(null, "Directly")),
+    more: More = More(),
+    /** A code brought the host's key along: nobody has to compare it. */
+    checked: Boolean = false,
 ) {
     Page(
         if (old == null) "Add a host" else "Edit $old",
@@ -221,6 +285,7 @@ fun HostForm(
             Field(port, act.port, "Port", Modifier.width(104.dp), keyboard = PlainText.copy(keyboardType = KeyboardType.Number))
         }
         Field(name, act.name, "Name (optional)", placeholder = address.ifBlank { null })
+        if (checked) Group { Item("The code has the host's key", "The app checks by itself that it's the right host.", R.drawable.ic_shield_check) }
 
         SectionTitle("Sign in with")
         Segments(listOf(false to "Password", true to "SSH key"), byKey, icons = listOf(R.drawable.ic_lock, R.drawable.ic_key_round), onPick = act.byKey)
@@ -242,9 +307,26 @@ fun HostForm(
             Item("Advanced", icon = R.drawable.ic_sliders, onClick = act.advanced, trailing = {
                 Glyph(if (advanced) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, if (advanced) "Hide" else "Show", 18.dp, goatty.faint.c, Modifier.padding(end = 6.dp))
             })
-            if (advanced) ChoiceRow("Connect through", ways, jump, R.drawable.ic_server, act.jump)
+            if (advanced) {
+                ChoiceRow("Connect through", ways, jump, R.drawable.ic_server, act.jump)
+                SwitchItem("Keep terminals running", if (more.kept) "With goattyd, which the app can install" else "Without goattyd they end with the connection", more.kept, R.drawable.ic_square_terminal) { act.more(more.copy(kept = it)) }
+                if (!more.kept) SwitchItem("Lend SSH keys", "Programs there may ask to use your keys. You confirm each time.", more.forwardAgent, R.drawable.ic_key_round) { act.more(more.copy(forwardAgent = it)) }
+            }
         }
-        if (advanced) Field(daemon, act.daemon, "Path of goattyd", placeholder = "Found by itself", keyboard = PlainText, mono = true)
+        if (advanced) {
+            if (more.kept) {
+                Field(daemon, act.daemon, "Path of goattyd", placeholder = "Found by itself", keyboard = PlainText, mono = true)
+            } else {
+                Field(more.onConnect, { act.more(more.copy(onConnect = it)) }, "Run on connect", placeholder = TMUX, hint = "In the first terminal. With tmux, what runs there stays.", keyboard = PlainText, mono = true)
+            }
+            SectionTitle("Other addresses")
+            Body("The same host by another name, at home and away for example. The app takes the one that answers.", goatty.muted.c)
+            more.routes.forEachIndexed { i, r ->
+                fun put(text: String?) = act.more(more.copy(routes = more.routes.toMutableList().apply { if (text == null) removeAt(i) else set(i, text) }))
+                Field(r, ::put, "Address ${i + 2}", placeholder = "box.example.com:2222", keyboard = PlainText, trailing = { IconAction(R.drawable.ic_x, "Remove this address") { put(null) } })
+            }
+            if (more.routes.size < 7) QuietButton("Add an address", R.drawable.ic_plus) { act.more(more.copy(routes = more.routes + "")) }
+        }
     }
 }
 

@@ -19,26 +19,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.ShortNavigationBarItemDefaults
@@ -49,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -82,6 +82,13 @@ import dev.goatty.mobile.ui.settings.SettingsScreen
 import dev.goatty.mobile.ui.settings.ThemesScreen
 import dev.goatty.mobile.ui.terminal.OutputScreen
 import dev.goatty.mobile.ui.terminal.TerminalScreen
+import dev.goatty.mobile.ui.ways.AddHostScreen
+import dev.goatty.mobile.ui.ways.HostTailscaleScreen
+import dev.goatty.mobile.ui.ways.ImportScreen
+import dev.goatty.mobile.ui.ways.KnownHostsScreen
+import dev.goatty.mobile.ui.ways.PairQuestion
+import dev.goatty.mobile.ui.ways.PairScreen
+import dev.goatty.mobile.ui.ways.ScanScreen
 
 @Composable
 fun Root(state: AppState) {
@@ -129,6 +136,7 @@ fun Root(state: AppState) {
             Over(state)
             state.finder?.let { FinderScreen(state, it) }
             WorkspaceDialogs(state)
+            PairQuestion(state)
             Questions(core)
         }
     }
@@ -300,6 +308,12 @@ private fun Show(state: AppState, screen: Screen) = when (screen) {
     Screen.Home -> HomeScreen(state)
     Screen.Hosts -> HostsScreen(state)
     is Screen.EditHost -> EditHostScreen(state, screen.id)
+    Screen.AddHost -> AddHostScreen(state)
+    Screen.Scan -> ScanScreen(state)
+    Screen.Pair -> PairScreen(state)
+    Screen.Import -> ImportScreen(state)
+    is Screen.HostTailscale -> HostTailscaleScreen(state, screen.id)
+    Screen.KnownHosts -> KnownHostsScreen(state)
     is Screen.Host -> HostScreen(state, screen.id)
     Screen.Terminal -> TerminalScreen(state)
     Screen.Notices -> NoticesScreen(state)

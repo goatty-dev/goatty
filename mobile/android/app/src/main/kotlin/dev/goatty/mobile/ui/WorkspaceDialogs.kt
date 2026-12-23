@@ -25,7 +25,7 @@ fun WorkspaceDialogs(state: AppState) {
             val on = host
             if (hosts.isEmpty()) {
                 state.asking = null
-                state.go(Screen.EditHost(null))
+                state.go(Screen.AddHost)
             } else if (on == null) {
                 // Closing itself after a choice isn't giving up.
                 Choice("New workspace on", hosts.sortedByDescending { it.host.lastUsed }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) }, null, { if (host == null) close() }) { host = it }

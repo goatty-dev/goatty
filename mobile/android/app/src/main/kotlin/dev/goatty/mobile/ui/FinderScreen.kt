@@ -120,7 +120,7 @@ fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceV
             state.open(if (inTerminal) Target.AddHost(h.host.id) else Target.Shell(h.host.id, null))
         })
     }
-    if (what == Finder.HOSTS) add(Entry("", "Add a host", icon = R.drawable.ic_plus) { state.go(Screen.EditHost(null)) })
+    if (what == Finder.HOSTS) add(Entry("", "Add a host", icon = R.drawable.ic_plus) { state.go(Screen.AddHost) })
     if (what == Finder.EVERYTHING) {
         val terminal = state.terminal.takeIf { inTerminal }
         val tab = ws?.tabs?.find { it.id == ws.active }

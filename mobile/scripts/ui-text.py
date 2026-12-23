@@ -27,7 +27,7 @@ def strings(path: Path):
         return
     if path.suffix == ".rs":
         text = text.split("#[cfg(test)]\nmod tests")[0]
-    text = re.sub(r"(?m)^\s*(//|\*|/\*).*$", "", text)
+    text = re.sub(r"(?m)^[ \t]*(//|\*|/\*).*$", "", text)
     for m in STRING.finditer(text):
         yield text[: m.start()].count("\n") + 1, m[1] or m[2] or ""
 

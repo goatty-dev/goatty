@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.goatty.mobile.core.Core
 import dev.goatty.mobile.core.CoreException
+import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.KeyException
 import dev.goatty.mobile.core.Notice
 import dev.goatty.mobile.core.NoticeKind
@@ -20,6 +21,7 @@ import dev.goatty.mobile.ui.settings.SettingsPage
 import dev.goatty.mobile.ui.terminal.TerminalState
 import dev.goatty.mobile.ui.terminal.forgetLastScreen
 import dev.goatty.mobile.ui.terminal.keepLastScreen
+import dev.goatty.mobile.ui.ways.PairCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -33,6 +35,16 @@ sealed interface Screen {
     data object Home : Screen
     data object Hosts : Screen
     data class EditHost(val id: String?) : Screen
+
+    /** The ways to add one. */
+    data object AddHost : Screen
+    data object Scan : Screen
+
+    /** With six digits. */
+    data object Pair : Screen
+    data object Import : Screen
+    data class HostTailscale(val id: String) : Screen
+    data object KnownHosts : Screen
     data class Host(val id: String) : Screen
 
     /** The open workspace, or the way there. */
@@ -55,6 +67,7 @@ val PLACES = listOf(Screen.Home, Screen.Hosts, Screen.Settings)
 /** What went wrong, in the words of whoever knows. */
 fun Throwable.words(): String = when (this) {
     is CoreException.NotConnected -> "This host isn't connected."
+    is CoreException.TailscaleOff -> "Tailscale is off on this phone."
     is CoreException.Failed -> why
     is KeyException.Failed -> why
     is KeyException.Duplicate -> "You already have this key. It's called $name."
@@ -95,6 +108,12 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     var asking by mutableStateOf<Asking?>(null)
     var finder by mutableStateOf<Finder?>(null)
 
+    /** A code to pair with, until it's answered. */
+    var code by mutableStateOf<PairCode?>(null)
+
+    /** A new host whose form is about to open, filled in from a code. */
+    var draft: Host? = null
+
     /** Notices over the app now, newest first. */
     val toasts = mutableStateListOf<Notice>()
 
@@ -124,6 +143,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     private val Screen.listed get() = when (this) {
         is Screen.Host, is Screen.SettingsOf, Screen.Keys, Screen.About -> true
         is Screen.EditHost -> id == null
+        Screen.AddHost -> true
         else -> false
     }
 
@@ -149,6 +169,22 @@ class AppState(val core: Core, val scope: CoroutineScope) {
             if (at >= 0) while (stack.lastIndex > at) stack.removeAt(stack.lastIndex)
         }
         stack.add(screen)
+    }
+
+    /** To [screen], and from there back to where the steps before it began. */
+    fun replace(screen: Screen) {
+        while (stack.size > 1 && top in STEPS) stack.removeAt(stack.lastIndex)
+        go(screen)
+    }
+
+    /** Hosts have been added or changed: out of the form, and to [host] if it's of interest now. */
+    fun toHosts(host: String? = null) {
+        val changed = (top as? Screen.EditHost)?.id != null
+        while (stack.size > 1 && (top in STEPS || top is Screen.EditHost)) stack.removeAt(stack.lastIndex)
+        when {
+            host != null -> go(Screen.Host(host))
+            !changed && Screen.Hosts !in stack -> goTo(Screen.Hosts)
+        }
     }
 
     /** To one of [PLACES], leaving everything else. Terminals stay open. */
@@ -268,7 +304,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
             "open_settings" -> go(Screen.Settings)
             "switch_workspace" -> goTo(Screen.Home)
             "command_palette" -> finder = Finder.EVERYTHING
-            "connect_to_host" -> if (core.hosts.value.isEmpty()) go(Screen.EditHost(null)) else finder = Finder.HOSTS
+            "connect_to_host" -> if (core.hosts.value.isEmpty()) go(Screen.AddHost) else finder = Finder.HOSTS
             "new_workspace" -> asking = Asking.NewWorkspace(core.workspace.value?.hosts?.firstOrNull()?.hostId)
             "next_workspace", "previous_workspace" -> {
                 run({ core.app.stepWorkspace(if (name == "next_workspace") 1 else -1).also { core.reread(Topic.WORKSPACES) } }, done = {
@@ -391,5 +427,8 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     private companion object {
         const val IN_TERMINAL = "in_terminal"
         const val MOST_TOASTS = 3
+
+        /** Steps on the way to a new host. */
+        val STEPS = setOf(Screen.AddHost, Screen.Scan, Screen.Pair, Screen.Import)
     }
 }

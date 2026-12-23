@@ -72,6 +72,9 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.coroutines)
     implementation(libs.zxing)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

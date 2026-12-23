@@ -1,6 +1,7 @@
 package dev.goatty.mobile.ui
 
 import dev.goatty.mobile.ui.settings.SettingsPage
+import dev.goatty.mobile.ui.ways.useCode
 
 /**
  * Where a `goatty://` link leads. Anyone can make one, so all they do is show
@@ -32,6 +33,8 @@ fun linkTarget(link: String): Screen? {
 }
 
 fun AppState.follow(link: String) {
+    // A code that the phone's own camera app found. It's asked about first.
+    if (link.startsWith("goatty-pair:") || link.startsWith("goatty-ssh:")) return useCode(link)
     val to = linkTarget(link)
     when {
         to == null -> say("goatty doesn't know this link. Maybe it needs an update.")

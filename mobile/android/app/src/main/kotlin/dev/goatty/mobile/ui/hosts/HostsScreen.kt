@@ -32,7 +32,7 @@ fun HostsScreen(state: AppState) {
         },
         onShell = { state.open(Target.Shell(it.host.id, null)) },
         onEdit = { state.go(Screen.EditHost(it.host.id)) },
-        onAdd = { state.go(Screen.EditHost(null)) },
+        onAdd = { state.go(Screen.AddHost) },
         onKeys = { state.go(Screen.Keys) },
     )
 }
@@ -54,13 +54,13 @@ fun HostsPage(
         },
     ) {
         if (hosts.isEmpty()) {
-            Empty(R.drawable.ic_server, "No hosts yet", "Any computer you reach over SSH.") { PrimaryButton("Add a host", R.drawable.ic_plus, onClick = onAdd) }
+            Empty(R.drawable.ic_server, "No hosts yet", "Any computer you reach over SSH or Tailscale.") { PrimaryButton("Add a host", R.drawable.ic_plus, onClick = onAdd) }
             return@Page
         }
         Group {
             for (h in hosts) {
                 Item(
-                    hosts.nameOf(h.host), h.host.route, detailLines = 1, leading = { IconTile(h.icon(), badge = h.color()) },
+                    hosts.nameOf(h.host), listOfNotNull(h.host.route, h.host.over?.replaceFirstChar(Char::lowercase)).joinToString(", "), detailLines = 1, leading = { IconTile(h.icon(), badge = h.color()) },
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },
                     trailing = {
                         when (h.phase) {
