@@ -317,7 +317,7 @@ private fun Show(state: AppState, screen: Screen) = when (screen) {
 /** Something a program in a terminal did. */
 private suspend fun AppState.happened(context: Context, pane: ULong, event: PaneEvent, buzz: () -> Unit) {
     val shown = top == Screen.Terminal && terminal?.surfaces.orEmpty().any { it.pane == pane && it.view != null }
-    val title = core.panes.value.find { it.id == pane }?.title.orEmpty()
+    val title = core.panes.value.find { it.id == pane }?.label() ?: "A program"
     when (event) {
         PaneEvent.Bell -> if (shown) buzz()
         is PaneEvent.Copy -> {

@@ -20,6 +20,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.background.name
+import dev.goatty.mobile.background.text
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.Notice
 import dev.goatty.mobile.core.NoticeKind
@@ -58,9 +60,10 @@ fun NoticesPage(notices: List<Notice>, hosts: List<HostView>, onBack: () -> Unit
         Group {
             for (n in notices) {
                 Item(
-                    n.title, leading = { IconTile(n.kind.icon(), n.kind.tint()) }, onClick = { onOpen(n) },
+                    n.name(), leading = { IconTile(n.kind.icon(), n.kind.tint()) }, onClick = { onOpen(n) },
                     below = {
-                        if (n.body.isNotBlank()) Text(n.body, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        val body = n.text()
+                        if (body.isNotEmpty()) Text(body, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Facts {
                             hosts.find { it.host.id == n.hostId }?.let { Fact(R.drawable.ic_server, hosts.nameOf(it.host)) }
                             Fact(R.drawable.ic_history, ago(n.at))
@@ -82,8 +85,8 @@ fun Toasts(toasts: List<Notice>, hosts: List<HostView>, modifier: Modifier = Mod
                     Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                         Glyph(n.kind.icon(), null, 20.dp, n.kind.tint())
                         Column(Modifier.weight(1f)) {
-                            Text(n.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val more = n.body.ifBlank { hosts.find { it.host.id == n.hostId }?.let { hosts.nameOf(it.host) }.orEmpty() }
+                            Text(n.name(), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val more = n.text().ifEmpty { hosts.find { it.host.id == n.hostId }?.let { hosts.nameOf(it.host) }.orEmpty() }
                             if (more.isNotEmpty()) Text(more, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         IconAction(R.drawable.ic_x, "Dismiss") { onDismiss(n) }

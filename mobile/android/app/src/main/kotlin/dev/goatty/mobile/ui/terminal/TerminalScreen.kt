@@ -79,6 +79,7 @@ import dev.goatty.mobile.terminal.CellMeasure
 import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalStatus
 import dev.goatty.mobile.ui.AppState
+import dev.goatty.mobile.ui.AskForNotifications
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
@@ -89,6 +90,7 @@ import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hosts.DEMO
 import dev.goatty.mobile.ui.hosts.busy
 import dev.goatty.mobile.ui.hosts.color
 import dev.goatty.mobile.ui.hosts.icon
@@ -171,11 +173,11 @@ fun TerminalScreen(state: AppState) {
             val half = hinge?.takeIf { it.upright && tab.dividers.none { d -> d.path.isEmpty() && d.upright } }
             val aside = half != null || (window.wide && settings.tabLook == TabLook.SIDEBAR)
             val alone = settings.hideSingleTab && ws.tabs.size < 2 && ws.elsewhere.isEmpty()
-            if (roomy && !aside && !alone) TabBar(ws, tab.id, hosts, settings, term.folded, window, splitMap = !(window.wide && !tab.zoomed), act = bar)
+            if (roomy && !aside && !alone) TabBar(ws, tab.id, hosts, settings, term.folded, window, splitMap = !(window.wide && !tab.zoomed), act = bar, pager = term.pager)
             Row(if (desk == null) Modifier.weight(1f) else Modifier.weight(1f, fill = true)) {
                 if (aside && !alone) {
                     SideTabs(
-                        ws, tab.id, hosts, settings, term.folded, bar,
+                        ws, tab.id, hosts, settings, term.folded, bar, term.pager,
                         width = half?.let { with(density) { it.bounds.left.toDp() } }, collapsed = settings.sidebarCollapsed && half == null,
                         onWidth = { w -> state.run({ core.change { it.copy(sidebarWidth = w) } }) }, onCollapse = { term.onAction("toggle_tab_sidebar") },
                     )
@@ -193,7 +195,7 @@ fun TerminalScreen(state: AppState) {
                     }
                     // Programs stay wide only where a pane has the screen for itself.
                     val look = StageLook(settings, if (side) options.copy(minColumns = 0) else options, fonts)
-                    Stage(state, term, tab, hosts, panes, look, splits)
+                    Stage(state, term, tab, ws.tabs, hosts, panes, look, splits)
                     if (way != null) Going(way, hosts, Modifier.align(Alignment.TopCenter)) { state.run({ core.app.stopOpening() }) }
                     val resume = state.resuming
                     if (resume != null && pane?.link != PaneLink.Connected) Returning(state, resume, hosts)
@@ -226,6 +228,8 @@ fun TerminalScreen(state: AppState) {
             below()
         }
     }
+    val real = pane?.link == PaneLink.Connected && front?.hostId != DEMO
+    AskForNotifications(state, ready = real && term.sheet == null && state.asking == null && state.finder == null && !arriving)
     if (tab != null && ws != null) Sheets(term, ws, tab, pane, hosts, panes)
 }
 
@@ -419,7 +423,7 @@ fun Scrolling(status: TerminalStatus, surface: TermSlot, term: TerminalState) {
             }
             Round(R.drawable.ic_chevron_down, "Next command") { term.jump(false) }
         }
-        Scrollbar(status, { surface.source?.scrollTo(it) }, Modifier.align(Alignment.CenterEnd))
+        Scrollbar(status, { surface.view?.scrollTo(it) }, Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -431,7 +435,7 @@ private fun Round(icon: Int, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Scrollbar(status: TerminalStatus, onScrollTo: (UInt) -> Unit, modifier: Modifier) {
+private fun Scrollbar(status: TerminalStatus, onScrollTo: (Int) -> Unit, modifier: Modifier) {
     BoxWithConstraints(modifier.fillMaxHeight().width(28.dp)) {
         val density = LocalDensity.current
         val track = with(density) { maxHeight.toPx() }
@@ -441,6 +445,10 @@ private fun Scrollbar(status: TerminalStatus, onScrollTo: (UInt) -> Unit, modifi
         val seat = room * (1f - status.offset.toFloat() / status.history.coerceAtLeast(1)).coerceIn(0f, 1f)
         var held by remember { mutableFloatStateOf(-1f) }
         val at = if (held >= 0f) held else seat
+        // Not all the way down: the bar would go away under the finger.
+        fun go() = onScrollTo(((1f - held / room) * now.history).roundToInt().coerceAtLeast(1))
+        // Held over lines that weren't here yet: they come while it waits there.
+        LaunchedEffect(status.history, status.offset) { if (held >= 0f) go() }
         Box(
             Modifier.offset { androidx.compose.ui.unit.IntOffset(0, at.roundToInt()) }.fillMaxWidth().height(with(density) { thumb.toDp() })
                 .pointerInput(room) {
@@ -450,8 +458,7 @@ private fun Scrollbar(status: TerminalStatus, onScrollTo: (UInt) -> Unit, modifi
                     ) { change, by ->
                         change.consume()
                         held = (held + by).coerceIn(0f, room)
-                        // Not all the way down: the bar would go away under the finger.
-                        onScrollTo(((1f - held / room) * now.history).roundToInt().coerceAtLeast(1).toUInt())
+                        go()
                     }
                 }
                 .semantics { contentDescription = "Scrollbar" },

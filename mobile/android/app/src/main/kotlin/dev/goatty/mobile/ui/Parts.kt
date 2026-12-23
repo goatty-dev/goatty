@@ -48,7 +48,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -209,6 +208,10 @@ fun Group(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
     }
 }
 
+/** Dialogs, sheets and menus opened from a row aren't part of its group. */
+@Composable
+fun NoGroup(content: @Composable () -> Unit) = CompositionLocalProvider(LocalInGroup provides false, content = content)
+
 /** The background of a row in a [Group]. Before `clickable`, so that touches show on it. */
 @Composable
 fun Modifier.tile(): Modifier = if (LocalInGroup.current) clip(RoundedCornerShape(4.dp)).background(goatty.card.c) else this
@@ -283,18 +286,22 @@ fun SwitchItem(title: String, detail: String? = null, on: Boolean, @DrawableRes 
     }
 }
 
-/** One of several choices. */
+/** One of several choices; the current one has the accent and a check. */
 @Composable
-fun ChoiceItem(title: String, detail: String? = null, selected: Boolean, onClick: () -> Unit) {
+fun ChoiceItem(title: String, detail: String? = null, selected: Boolean, @DrawableRes icon: Int? = null, onClick: () -> Unit) {
+    val inGroup = LocalInGroup.current
     Row(
-        Modifier.fillMaxWidth().tile().selectable(selected, role = Role.RadioButton, onClick = onClick).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().then(if (inGroup) Modifier.tile() else Modifier.clip(MaterialTheme.shapes.medium)).selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 56.dp).padding(horizontal = if (inGroup) 16.dp else 12.dp, vertical = 10.dp),
         Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {
-        RadioButton(selected, null)
+        if (icon != null) Glyph(icon, tint = if (selected) goatty.accentText.c else goatty.muted.c)
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-            Text(title, color = goatty.text.c, style = MaterialTheme.typography.bodyLarge)
+            Text(title, color = if (selected) goatty.accentText.c else goatty.text.c, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
         }
+        // Its place stays, or the text would move with the choice.
+        if (selected) Glyph(R.drawable.ic_check, null, 20.dp, goatty.accentText.c) else Spacer(Modifier.width(20.dp))
     }
 }
 
@@ -499,7 +506,7 @@ fun Ask(
         },
         dismissButton = { TextButton(onOther ?: onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = goatty.muted.c)) { Text(dismiss) } },
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp), content = content) },
+        text = { NoGroup { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp), content = content) } },
         containerColor = goatty.dialog.c, titleContentColor = goatty.text.c, textContentColor = goatty.text.c,
         properties = DialogProperties(dismissOnClickOutside = outside),
     )

@@ -106,7 +106,8 @@ class TermSlot(private val term: TerminalState) : TerminalHost {
     override fun onAction(action: String): Boolean = term.onAction(action)
     override fun shortcut(key: KeyInput): String? = term.app.core.app.shortcut(key)
     override fun onTextSize(size: Float, done: Boolean) = term.textSize(size, done)
-    override fun onSwipe(direction: Int): Boolean = term.swipe(direction)
+    override fun onSwipe(dx: Float) = term.swipe(dx)
+    override fun onSwiped(velocity: Float?) = term.swiped(velocity)
     override fun onStatus(status: TerminalStatus) {
         this.status = status
     }
@@ -139,9 +140,6 @@ class TerminalState(val app: AppState, private val context: Context) {
     /** The text size while it changes; 0: not now. */
     var sizing by mutableFloatStateOf(0f)
     var keyboardShown = false
-
-    /** Several panes are next to each other. */
-    var split = false
 
     /** Tabs of these hosts are folded away in the tab bar. */
     val folded = mutableStateListOf<String>()
@@ -225,21 +223,55 @@ class TerminalState(val app: AppState, private val context: Context) {
         }
     }
 
-    /** To the pane next to this one, and after the last one to the next tab. */
-    fun swipe(direction: Int): Boolean {
-        val tab = tab ?: return false
-        if (settings.swipePanes && !split) {
-            val panes = tab.panes.filter { !it.hidden }
-            val next = panes.getOrNull(panes.indexOfFirst { it.session == tab.focused } + direction)
-            if (next != null) {
-                app.act(WorkspaceAction.FocusPane(tab.id, next.session))
-                return true
-            }
-        }
+    // ---- from tab to tab ----
+
+    val pager = Pager()
+
+    /** Tabs' panes are next to each other, where the window has room for that. */
+    var splits = false
+
+    /** Several panes are next to each other. */
+    val split get() = splits && tab.let { it != null && !it.zoomed && it.panes.size > 1 }
+
+    /** The pane that was in use before a floating one, of each tab. */
+    private val tiled = mutableMapOf<ULong, ULong>()
+
+    /** The pane behind a floating one, or the one in front. */
+    fun under(tab: TabView): PaneSpot? {
+        val front = tab.front ?: return null
+        if (!front.floating) return front.also { tiled[tab.id] = it.session }
+        return tab.panes.filter { !it.floating }.run { find { it.session == tiled[tab.id] } ?: firstOrNull() } ?: front
+    }
+
+    fun page(tab: TabView) = Page(tab.id, if (splits && !tab.zoomed) null else under(tab)?.session)
+
+    /** Its place in the row of all tabs and their panes. */
+    fun order(page: Page): Int? {
         val tabs = workspace?.tabs.orEmpty()
-        val next = if (settings.swipeSessions) tabs.getOrNull(tabs.indexOfFirst { it.id == tab.id } + direction) else null
-        app.act(WorkspaceAction.SelectTab(next?.id ?: return false))
-        return true
+        val i = tabs.indexOfFirst { it.id == page.tab }
+        val pane = tabs.getOrNull(i)?.panes?.indexOfFirst { page.pane == null || it.session == page.pane } ?: return null
+        return if (pane < 0) null else i * 1000 + pane
+    }
+
+    /** The pane next to this one, and after the last one the next tab. */
+    private fun next(page: Page, direction: Int): Page? {
+        val tabs = workspace?.tabs.orEmpty()
+        val at = tabs.indexOfFirst { it.id == page.tab }
+        if (at < 0) return null
+        if (settings.swipePanes && page.pane != null) {
+            val panes = tabs[at].panes.filter { !it.floating }
+            panes.getOrNull(panes.indexOfFirst { it.session == page.pane } + direction)?.let { return Page(page.tab, it.session) }
+        }
+        return if (settings.swipeSessions) tabs.getOrNull(at + direction)?.let(::page) else null
+    }
+
+    fun swipe(dx: Float) = pager.drag(dx, ::next)
+
+    fun swiped(velocity: Float?) {
+        val before = pager.front
+        val page = pager.release(velocity) ?: return
+        val pane = page.pane
+        app.act(if (pane != null && page.tab == before?.tab) WorkspaceAction.FocusPane(page.tab, pane) else WorkspaceAction.SelectTab(page.tab))
     }
 
     private var toldAt = 0L

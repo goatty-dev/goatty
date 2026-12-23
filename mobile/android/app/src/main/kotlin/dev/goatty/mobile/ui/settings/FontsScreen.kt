@@ -15,8 +15,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +42,7 @@ import dev.goatty.mobile.R
 import dev.goatty.mobile.core.Cursor
 import dev.goatty.mobile.core.FontFiles
 import dev.goatty.mobile.core.Settings
+import dev.goatty.mobile.terminal.TerminalView
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
@@ -52,6 +55,7 @@ import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import kotlinx.coroutines.delay
 
 @Composable
 fun FontsScreen(state: AppState) {
@@ -113,6 +117,15 @@ private fun FontRow(name: String, detail: String, on: Boolean, onPick: () -> Uni
 fun Preview(s: Settings, version: Int = 0) {
     val context = LocalContext.current
     val font = remember(s.font, s.fontFallbacks, version) { FontFamily(FontFiles.set(context, s.font, s.fontFallbacks).face(0)) }
+    // Like the terminal's, but without its rest after a while: here it's what one looks at.
+    var lit by remember { mutableStateOf(true) }
+    LaunchedEffect(s.cursorBlink, s.cursor) {
+        lit = true
+        while (s.cursorBlink) {
+            delay(TerminalView.BLINK)
+            lit = !lit
+        }
+    }
     val g = goatty
     val style = TextStyle(
         g.terminal[16].c, s.fontSize.sp, fontFamily = font, lineHeight = (s.fontSize * s.lineHeight).sp,
@@ -142,11 +155,12 @@ fun Preview(s: Settings, version: Int = 0) {
                     Text(
                         " ",
                         Modifier.drawBehind {
+                            if (!lit) return@drawBehind
                             val thick = 2.dp.toPx()
                             when (s.cursor) {
-                                Cursor.BLOCK -> drawRect(g.accent.c)
-                                Cursor.BAR -> drawRect(g.accent.c, size = Size(thick, size.height))
-                                Cursor.UNDERLINE -> drawRect(g.accent.c, Offset(0f, size.height - thick), Size(size.width, thick))
+                                Cursor.BLOCK -> drawRect(g.terminal[18].c)
+                                Cursor.BAR -> drawRect(g.terminal[18].c, size = Size(thick, size.height))
+                                Cursor.UNDERLINE -> drawRect(g.terminal[18].c, Offset(0f, size.height - thick), Size(size.width, thick))
                             }
                         },
                         style = style,
