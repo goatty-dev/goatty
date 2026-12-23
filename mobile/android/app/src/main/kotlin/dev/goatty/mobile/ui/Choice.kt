@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -43,8 +44,10 @@ class Option<out T>(val value: T, val label: String, val detail: String? = null,
 @Composable
 fun <T> ChoiceRow(title: String, options: List<Option<T>>, chosen: T, @DrawableRes icon: Int? = null, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    // Or the keyboard comes back over it once something is chosen.
+    val focus = LocalFocusManager.current
     Box {
-        Item(title, options.find { it.value == chosen }?.label, icon, onClick = { open = true }, trailing = {
+        Item(title, options.find { it.value == chosen }?.label, icon, onClick = { focus.clearFocus(); open = true }, trailing = {
             Glyph(R.drawable.ic_chevrons_up_down, null, 16.dp, goatty.faint.c, Modifier.padding(end = 6.dp))
         })
         if (open) Choice(title, options, chosen, { open = false }, anchored = true, onPick)

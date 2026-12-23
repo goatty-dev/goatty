@@ -274,7 +274,7 @@ fun HostPage(
                     Item(
                         s.name(), detailLines = 1,
                         // Most have the same name and folder: how old one is tells it apart.
-                        below = { Facts { s.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }; if (s.created > 0u) Fact(R.drawable.ic_history, ago(s.created)) } },
+                        below = { Facts { s.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }; if (s.created > 0u) Fact(R.drawable.ic_history, ago(s.created), whole = true) } },
                         leading = { IconTile(if (here) R.drawable.ic_square_terminal else R.drawable.ic_terminal, if (here) goatty.accentText.c else goatty.muted.c) },
                         onClick = if (phase == Phase.Connected || here) { { act.open(s) } } else null,
                         trailing = {

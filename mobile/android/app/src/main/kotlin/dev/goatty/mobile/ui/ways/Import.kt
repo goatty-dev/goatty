@@ -44,6 +44,7 @@ import dev.goatty.mobile.ui.ChoiceRow
 import dev.goatty.mobile.ui.Code
 import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.Field
+import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.Item
@@ -179,10 +180,13 @@ fun ImportPage(
     val files = taken.mapNotNull { it.keyFile }.distinct()
     Page(
         "Import hosts", onBack,
-        bottom = {
-            PrimaryButton(if (picked.size == 1) "Add 1 host" else "Add ${picked.size} hosts", R.drawable.ic_plus, Modifier.fillMaxWidth(), enabled = picked.isNotEmpty(), busy = busy, onClick = onAdd)
+        bottom = if (found.hosts.all { it.known }) null else {
+            {
+                PrimaryButton(if (picked.isEmpty()) "Choose hosts to add" else if (picked.size == 1) "Add 1 host" else "Add ${picked.size} hosts", R.drawable.ic_plus.takeIf { picked.isNotEmpty() }, Modifier.fillMaxWidth(), enabled = picked.isNotEmpty(), busy = busy, onClick = onAdd)
+            }
         },
     ) {
+        if (found.hosts.all { it.known }) Body("You already have all of these.", goatty.muted.c)
         Group { for (h in found.hosts) FoundRow(h, h.alias in picked) { onPick(h.alias, it) } }
         if (taken.any { it.needsUser }) {
             Field(user, onUser, "User on hosts that don't name one", error = error, keyboard = PlainText)
@@ -207,12 +211,13 @@ fun ImportPage(
 @Composable
 private fun FoundRow(h: FoundHost, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().tile().toggleable(on, role = Role.Checkbox, onValueChange = onChange).heightIn(min = 60.dp).padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().tile().then(if (h.known) Modifier else Modifier.toggleable(on, role = Role.Checkbox, onValueChange = onChange)).heightIn(min = 60.dp).padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
-        Checkbox(on, null, Modifier.padding(8.dp))
+        // There's nothing to choose about one that's here already.
+        if (h.known) Glyph(R.drawable.ic_check, null, 20.dp, goatty.faint.c, Modifier.padding(10.dp)) else Checkbox(on, null, Modifier.padding(8.dp))
         androidx.compose.foundation.layout.Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-            Text(h.alias, color = goatty.text.c, style = MaterialTheme.typography.bodyLarge)
+            Text(h.alias, color = if (h.known) goatty.muted.c else goatty.text.c, style = MaterialTheme.typography.bodyLarge)
             val way = (h.user?.let { "$it@" } ?: "") + h.address + if (h.port.toInt() == 22) "" else ":${h.port}"
             Text(if (h.jumps.isEmpty()) way else "$way through ${h.jumps.joinToString(", ")}", color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
             h.command?.let { Text("Runs on connect: $it", color = goatty.muted.c, style = MaterialTheme.typography.bodySmall) }

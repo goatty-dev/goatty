@@ -72,7 +72,7 @@ fun Throwable.words(): String = when (this) {
     is CoreException.Failed -> why
     is KeyException.Failed -> why
     is KeyException.Duplicate -> "You already have this key. It's called $name."
-    is KeyException.NeedsPassphrase -> "This key has a passphrase. Enter it below."
+    is KeyException.NeedsPassphrase -> "Enter the key's passphrase."
     else -> message ?: javaClass.simpleName
 }
 

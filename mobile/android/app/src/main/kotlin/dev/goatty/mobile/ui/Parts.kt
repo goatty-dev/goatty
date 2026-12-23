@@ -364,10 +364,10 @@ fun Pill(text: String, tone: Tone = goatty.neutralTone, @DrawableRes icon: Int? 
     }
 }
 
-/** Where something is: an icon for what kind of place, and its name. */
+/** Where something is: an icon for what kind of place, and its name. [whole]: others make room for it. */
 @Composable
-fun RowScope.Fact(@DrawableRes icon: Int, text: String, grow: Boolean = false) {
-    Row(Modifier.weight(1f, fill = grow), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+fun RowScope.Fact(@DrawableRes icon: Int, text: String, grow: Boolean = false, whole: Boolean = false) {
+    Row(if (whole) Modifier else Modifier.weight(1f, fill = grow), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
         Glyph(icon, null, 13.dp, goatty.faint.c)
         Text(text, color = goatty.muted.c, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
     }
@@ -476,8 +476,11 @@ fun Field(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val below = error ?: hint
+    // What the app filled in is gone on with at its end.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     OutlinedTextField(
-        value, onChange, modifier.wholeInView().fillMaxWidth(),
+        field, { field = it; if (it.text != value) onChange(it.text) }, modifier.wholeInView().fillMaxWidth(),
         textStyle = MaterialTheme.typography.bodyLarge.let { if (mono) it.copy(fontFamily = Mono) else it },
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },

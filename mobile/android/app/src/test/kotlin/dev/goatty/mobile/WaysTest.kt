@@ -59,6 +59,7 @@ import dev.goatty.mobile.ui.hosts.More
 import dev.goatty.mobile.ui.hosts.QuestionDialog
 import dev.goatty.mobile.ui.hosts.wayTo
 import dev.goatty.mobile.ui.keys.KeyPage
+import dev.goatty.mobile.ui.keys.holdsPrivateKey
 import dev.goatty.mobile.ui.ways.AddHostPage
 import dev.goatty.mobile.ui.ways.CodeReader
 import dev.goatty.mobile.ui.ways.HostTailscalePage
@@ -74,7 +75,9 @@ import dev.goatty.mobile.ui.ways.knownName
 import dev.goatty.mobile.ui.ways.namesOfKeys
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -281,6 +284,15 @@ class WaysTest {
         )
     }
 
+    @Test fun hostsThatAreHereAlreadyAreNoChoice() {
+        val picked = mutableListOf<String>()
+        val here = FoundHost("old", "192.168.1.20", 22u, "admin", emptyList(), null, null, false, false, true, emptyList())
+        shoot("import-known") { ImportPage(FoundHosts(listOf(here), emptyList(), 0u), onPick = { name, _ -> picked += name }) }
+        compose.onNodeWithText("old").performClick()
+        assertEquals(emptyList<String>(), picked)
+        compose.onNodeWithText("You already have all of these.").assertIsDisplayed()
+    }
+
     @Test fun knownHosts() {
         shoot("known-hosts") { KnownHostsPage(listOf(KnownHostKey("[box.example.org]:2222", "ssh-ed25519", "SHA256:JBm+7x0nc9C5YsJk9vtoYRZT3mD93CB5Wj4uhT2K0w0"), KnownHostKey("|1|abc=|def=", "ssh-rsa", "SHA256:x")), names = listOf(view(Host(id = "d", name = "My box", address = "Box.example.org", port = 2222u, user = "me", way = Way.GOATTYD), Phase.Idle)).namesOfKeys()) }
         compose.onNodeWithText("My box").assertIsDisplayed()
@@ -316,5 +328,11 @@ class WaysTest {
         // The last row's padding isn't there on some phones.
         assertEquals(text, reader.read(picture(text, 704).copyOf(704 * 480 - 64), 704, 640, 480))
         assertNull(reader.read(ByteArray(640 * 480) { 120 }, 640, 640, 480))
+    }
+
+    @Test fun privateKeysAreRecognized() {
+        assertTrue(holdsPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----"))
+        assertTrue(holdsPrivateKey("PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nAAAA\nPrivate-MAC: 00"))
+        assertFalse(holdsPrivateKey("ssh-ed25519 AAAA laptop"))
     }
 }

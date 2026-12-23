@@ -374,7 +374,7 @@ fun LinkBar(pane: PaneView, host: HostView?, onSignIn: () -> Unit = {}, onClose:
         }
         PaneLink.NeedsUser -> Bar("Sign in to $name again", goatty.warningTone.back(), "Sign in", onSignIn)
         is PaneLink.Lost -> Bar(link.why.ifEmpty { "This session is gone." }, goatty.dangerTone.back(), "Close", onClose)
-        is PaneLink.Exited -> Bar("The shell ended" + (link.code?.let { " with code $it" } ?: ""), goatty.neutralTone.back(), "Close", onClose, "New shell", onNew)
+        is PaneLink.Exited -> Bar(link.code?.let { "Ended with code $it" } ?: "The shell ended", goatty.neutralTone.back(), "Close", onClose, "New shell", onNew)
     }
 }
 

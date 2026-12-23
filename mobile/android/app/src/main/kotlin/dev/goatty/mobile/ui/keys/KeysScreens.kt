@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,9 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
@@ -43,6 +42,7 @@ import dev.goatty.mobile.core.KeyException
 import dev.goatty.mobile.core.KeyHome
 import dev.goatty.mobile.core.SshKey
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.core.fileName
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
@@ -143,6 +143,15 @@ private fun CreateKey(state: AppState, close: () -> Unit) {
     }
 }
 
+/** Whether there's a private key in [text], also in PuTTY's format, which ends with this line. */
+fun holdsPrivateKey(text: String) = "PRIVATE KEY-----" in text || "Private-MAC:" in text
+
+/** The private key that was chosen. */
+@Composable
+fun PickedKey(from: String, onRemove: () -> Unit = {}) = Group {
+    Item("Private key", from, R.drawable.ic_key_round, trailing = { IconAction(R.drawable.ic_x, "Choose another one", onClick = onRemove) })
+}
+
 @Composable
 private fun ImportKey(state: AppState, close: () -> Unit) {
     val context = LocalContext.current
@@ -150,15 +159,23 @@ private fun ImportKey(state: AppState, close: () -> Unit) {
     // Neither of these is kept anywhere but in memory.
     var text by remember { mutableStateOf("") }
     val passphrase = remember { TextFieldState() }
+    var from by remember { mutableStateOf("") }
     var needs by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    fun take(what: String, where: String) {
+        text = what
+        from = where
+        needs = false
+        error = null
+        passphrase.clearText()
+    }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         state.run(
-            { context.readText(uri, 64 * 1024) },
-            done = {
-                text = it
-                error = null
+            { context.readText(uri, 64 * 1024) to context.fileName(uri) },
+            done = { (key, called) ->
+                take(key, "From ${called ?: "a file"}")
+                if (name.isBlank()) name = called.orEmpty().removeSuffix(".pem").removeSuffix(".key").removeSuffix(".ppk")
             },
         )
     }
@@ -173,26 +190,26 @@ private fun ImportKey(state: AppState, close: () -> Unit) {
                 state.say("${it.name} is saved")
             },
             failed = {
+                // Asking for it the first time isn't an error.
+                error = if (it is KeyException.NeedsPassphrase && !needs) null else it.words()
                 if (it is KeyException.NeedsPassphrase) needs = true
-                error = it.words()
             },
         )
     }, close, enabled = text.isNotBlank(), outside = false) {
         Field(name, { name = it }, "Name")
-        Field(
-            // Apps with accessibility access hear that there is one, not what it is.
-            text, { text = it; error = null }, "Private key", Modifier.semantics { if (text.isNotEmpty()) editableText = AnnotatedString("A key with ${text.length} characters") }, placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----", lines = 4, mono = true,
-            keyboard = PasswordText.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Default), error = error.takeIf { !needs },
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuietButton("Paste", R.drawable.ic_clipboard_paste) {
-                text = context.pasted(secret = true)
-                error = null
+        if (holdsPrivateKey(text)) {
+            // Nobody needs to see it, least of all over the user's shoulder.
+            PickedKey(from) { take("", "") }
+            if (!needs) error?.let { Body(it, goatty.dangerTone.text.c) }
+        } else {
+            Field(text, { if (holdsPrivateKey(it)) take(it, "Pasted") else take(it, "") }, "Private key", placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----", lines = 4, mono = true, keyboard = PasswordText.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Default), error = error)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuietButton("Paste", R.drawable.ic_clipboard_paste) { take(context.pasted(secret = true), "Pasted") }
+                QuietButton("Open file", R.drawable.ic_folder_open) { file.launch(arrayOf("*/*")) }
             }
-            QuietButton("Open file", R.drawable.ic_folder_open) { file.launch(arrayOf("*/*")) }
         }
         if (needs) {
-            Secret(passphrase, "Passphrase", error = error)
+            Secret(passphrase, "Passphrase", hint = "This key is protected with one.", error = error)
         }
     }
 }

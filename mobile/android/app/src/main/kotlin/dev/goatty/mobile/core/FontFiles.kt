@@ -7,6 +7,10 @@ import android.provider.OpenableColumns
 import dev.goatty.mobile.terminal.FontSet
 import java.io.File
 
+/** What a file somebody chose is called. */
+fun Context.fileName(of: Uri): String? =
+    contentResolver.query(of, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+
 /** Fonts the user imported, by file name. The settings refer to them by it. */
 object FontFiles {
     private fun dir(context: Context) = File(context.filesDir, "fonts")
@@ -33,9 +37,7 @@ object FontFiles {
 
     /** Copies a font file into the app. Throws with a reason if it isn't one. */
     fun import(context: Context, from: Uri): Imported {
-        val shown = context.contentResolver.query(from, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: from.lastPathSegment ?: "font"
+        val shown = context.fileName(from) ?: from.lastPathSegment ?: "font"
         val name = shown.substringAfterLast('/').replace(Regex("[^A-Za-z0-9 ._+-]"), "_").trimStart('.').ifEmpty { "font.ttf" }.takeLast(80)
         val to = File(dir(context).apply { mkdirs() }, name)
         val temp = File.createTempFile("font", null, context.filesDir)
