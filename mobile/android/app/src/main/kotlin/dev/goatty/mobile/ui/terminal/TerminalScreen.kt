@@ -79,6 +79,7 @@ import dev.goatty.mobile.terminal.CellMeasure
 import dev.goatty.mobile.terminal.TerminalOptions
 import dev.goatty.mobile.terminal.TerminalStatus
 import dev.goatty.mobile.ui.AppState
+import dev.goatty.mobile.ui.AskForNotifications
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
@@ -89,6 +90,7 @@ import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hosts.DEMO
 import dev.goatty.mobile.ui.hosts.busy
 import dev.goatty.mobile.ui.hosts.color
 import dev.goatty.mobile.ui.hosts.icon
@@ -171,11 +173,11 @@ fun TerminalScreen(state: AppState) {
             val half = hinge?.takeIf { it.upright && tab.dividers.none { d -> d.path.isEmpty() && d.upright } }
             val aside = half != null || (window.wide && settings.tabLook == TabLook.SIDEBAR)
             val alone = settings.hideSingleTab && ws.tabs.size < 2 && ws.elsewhere.isEmpty()
-            if (roomy && !aside && !alone) TabBar(ws, tab.id, hosts, settings, term.folded, window, splitMap = !(window.wide && !tab.zoomed), act = bar)
+            if (roomy && !aside && !alone) TabBar(ws, tab.id, hosts, settings, term.folded, window, splitMap = !(window.wide && !tab.zoomed), act = bar, pager = term.pager)
             Row(if (desk == null) Modifier.weight(1f) else Modifier.weight(1f, fill = true)) {
                 if (aside && !alone) {
                     SideTabs(
-                        ws, tab.id, hosts, settings, term.folded, bar,
+                        ws, tab.id, hosts, settings, term.folded, bar, term.pager,
                         width = half?.let { with(density) { it.bounds.left.toDp() } }, collapsed = settings.sidebarCollapsed && half == null,
                         onWidth = { w -> state.run({ core.change { it.copy(sidebarWidth = w) } }) }, onCollapse = { term.onAction("toggle_tab_sidebar") },
                     )
@@ -193,7 +195,7 @@ fun TerminalScreen(state: AppState) {
                     }
                     // Programs stay wide only where a pane has the screen for itself.
                     val look = StageLook(settings, if (side) options.copy(minColumns = 0) else options, fonts)
-                    Stage(state, term, tab, hosts, panes, look, splits)
+                    Stage(state, term, tab, ws.tabs, hosts, panes, look, splits)
                     if (way != null) Going(way, hosts, Modifier.align(Alignment.TopCenter)) { state.run({ core.app.stopOpening() }) }
                     val resume = state.resuming
                     if (resume != null && pane?.link != PaneLink.Connected) Returning(state, resume, hosts)
@@ -226,6 +228,8 @@ fun TerminalScreen(state: AppState) {
             below()
         }
     }
+    val real = pane?.link == PaneLink.Connected && front?.hostId != DEMO
+    AskForNotifications(state, ready = real && term.sheet == null && state.asking == null && state.finder == null && !arriving)
     if (tab != null && ws != null) Sheets(term, ws, tab, pane, hosts, panes)
 }
 
