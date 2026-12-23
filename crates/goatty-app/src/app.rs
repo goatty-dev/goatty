@@ -514,6 +514,7 @@ mod tests {
                 name: "box".into(),
                 paths: None,
                 tailscale: goatty_net::tailscale::Tailscale::system(),
+                embedded: None,
             }),
             ..local_plan(AttachMode::Join(None))
         });

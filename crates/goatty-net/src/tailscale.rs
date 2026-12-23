@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -447,6 +448,11 @@ impl Node {
         self.addrs.first().map(String::as_str)
     }
 
+    /// Its IPv6 address, when [`Self::addr`] is another one.
+    pub fn addr6(&self) -> Option<&str> {
+        self.addrs.iter().skip(1).map(String::as_str).find(|a| a.contains(':'))
+    }
+
     /// Stable identifier for this node: its MagicDNS name, falling back to its
     /// Tailscale IP (when MagicDNS is off) or host name.
     pub fn host_id(&self) -> &str {
@@ -457,6 +463,23 @@ impl Node {
         } else {
             &self.name
         }
+    }
+}
+
+/// Tailscale's IPv6 range, `fd7a:115c:a1e0::/48`.
+pub const TAILNET_V6_PREFIX: u128 = 0xfd7a_115c_a1e0 << 80;
+
+/// Whether `ip` is in Tailscale's IPv6 range.
+pub fn is_tailnet_v6(ip: &Ipv6Addr) -> bool {
+    ip.to_bits() >> 80 == TAILNET_V6_PREFIX >> 80
+}
+
+/// Whether `ip` is in one of the ranges tailnets use: `100.64.0.0/10` (which
+/// carriers use too) or `fd7a:115c:a1e0::/48`.
+pub fn is_tailnet_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.to_bits() >> 22 == Ipv4Addr::new(100, 64, 0, 0).to_bits() >> 22,
+        IpAddr::V6(v6) => is_tailnet_v6(v6),
     }
 }
 
@@ -716,6 +739,23 @@ pub(crate) mod tests {
         assert_eq!(parse_host_port("100.64.0.1:7422"), ("100.64.0.1".into(), Some(7422)));
         assert_eq!(parse_host_port("[fd7a::1]:7500"), ("fd7a::1".into(), Some(7500)));
         assert_eq!(parse_host_port("fd7a::1"), ("fd7a::1".into(), None));
+    }
+
+    #[test]
+    fn tailnet_ranges() {
+        for (ip, tailnet) in [
+            ("100.64.0.1", true),
+            ("100.127.255.255", true),
+            ("100.128.0.1", false),
+            ("100.63.0.1", false),
+            ("192.168.1.4", false),
+            ("fd7a:115c:a1e0::1", true),
+            ("fd7a:115c:a1e0:ffff::1", true),
+            ("fd7a:115c:a1e1::1", false),
+            ("fe80::1", false),
+        ] {
+            assert_eq!(is_tailnet_ip(&ip.parse().unwrap()), tailnet, "{ip}");
+        }
     }
 
     #[test]

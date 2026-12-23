@@ -580,6 +580,7 @@ impl WindowLaunch {
                     name,
                     paths: crate::tailnet::paths(),
                     tailscale: goatty_net::tailscale::Tailscale::system(),
+                    embedded: None,
                 }),
                 false,
             ),

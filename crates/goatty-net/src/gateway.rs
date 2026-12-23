@@ -1070,6 +1070,7 @@ mod tests {
             version: 1,
             dns: "desk.tail1.ts.net".into(),
             addr: "100.64.0.1".into(),
+            addr6: String::new(),
             name: "desk".into(),
             port: 7422,
             key: g.public_key(),

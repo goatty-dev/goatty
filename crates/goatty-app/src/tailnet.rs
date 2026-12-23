@@ -838,7 +838,15 @@ mod tests {
     }
 
     fn known(name: &str) -> KnownHost {
-        KnownHost { dns: format!("{name}.ts.net"), name: name.into(), addr: String::new(), port: 7422, key: "k".into(), paired_unix: 0 }
+        KnownHost {
+            dns: format!("{name}.ts.net"),
+            name: name.into(),
+            addr: String::new(),
+            addr6: String::new(),
+            port: 7422,
+            key: "k".into(),
+            paired_unix: 0,
+        }
     }
 
     #[test]
