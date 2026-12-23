@@ -865,6 +865,13 @@ impl SettingsWindow {
         if let Some(p) = self.route_problem(ui, s, cx) {
             sec = sec.child(p);
         }
+        for p in &w.withdrawn {
+            sec = sec.child(
+                row(ui, format!("{} cancelled the pairing", p.name))
+                    .icon(Icon::CircleX)
+                    .desc("It isn't paired. To try again, start on that device and compare the new code."),
+            );
+        }
         if w.pending.is_empty() {
             let name = s.tailscale.running().map_or(label, |r| r.me.name.as_str());
             return Some(sec.child(row(ui, "Waiting for the other device…").icon(Icon::Loader).desc(format!(

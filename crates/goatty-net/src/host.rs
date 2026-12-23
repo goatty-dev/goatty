@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{NetStatus, Reply, Request, RouteStatus};
 use crate::crypto::SessionCipher;
-use crate::gateway::{Accepted, Gateway, HostInfo, PAIRING_WINDOW};
+use crate::gateway::{Accepted, ClientStream, Gateway, HostInfo, PAIRING_WINDOW};
 use crate::lan::{self, Advertiser, LanAdvertisement};
 use crate::pairing::{Device, PairToken};
 use crate::tailscale::{Route, ServeError, Tailscale, Target};
@@ -227,6 +227,13 @@ impl Write for DeadlineStream<'_> {
         let rem = self.remaining()?;
         let _ = self.inner.set_write_timeout(Some(rem));
         self.inner.flush()
+    }
+}
+
+impl ClientStream for DeadlineStream<'_> {
+    /// Not subject to the deadline, which a human approval wait outlives.
+    fn hung_up(&mut self) -> bool {
+        self.inner.hung_up()
     }
 }
 
@@ -1262,6 +1269,51 @@ mod lan_tests {
         // Disable LAN stops the listener cleanly.
         let s = h.request(Request::DisableLan).into_result().unwrap();
         assert!(!s.lan_available && !s.lan_listening);
+    }
+
+    /// Six digits over the encrypted LAN listener, whose reads and writes have
+    /// a deadline: a human wait outlives it, and cancelling frees the slots.
+    #[test]
+    fn lan_pairing_with_six_digits_waits_and_notices_a_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = HostInfo { name: "homelab".into(), goatty: "0.4.6".into(), protocol: (7, 20) };
+        let ts = Tailscale::with_program(dir.path().join("no-tailscale"));
+        let timeout = Duration::from_millis(400);
+        let h = Arc::new(
+            Host::new(ts, Paths::new(dir.path().join("tailnet")), dir.path().join("goattyd.gateway.sock"), info)
+                .unwrap()
+                .with_lan_test_config(Ipv4Addr::LOCALHOST, false)
+                .with_handshake_timeout(timeout),
+        );
+        h.start(Box::new(|_, _, _| {}));
+        let s = h.request(Request::EnableLan { port: Some(0) }).into_result().unwrap();
+        h.request(Request::OpenPairing { secs: None }).into_result().unwrap();
+        let me = Identity::generate().unwrap();
+        let start = || {
+            let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, s.lan_port)).unwrap();
+            let mut r = BufReader::new(tcp.try_clone().unwrap());
+            let p = crate::gateway::start_pairing(&mut r, &mut &tcp, &me, "phone").unwrap();
+            (p, r, tcp)
+        };
+        let window = || h.status().pairing.unwrap();
+
+        let (_, r, tcp) = start();
+        std::thread::sleep(timeout * 2);
+        assert_eq!(window().pending.len(), 1, "a slow user isn't a hang-up");
+        drop((r, tcp));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !window().pending.is_empty() || h.handshakes.lock().total > 0 {
+            assert!(Instant::now() < deadline, "still asking about a phone that cancelled");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(window().withdrawn.len(), 1);
+
+        let (p, mut r, _tcp) = start();
+        std::thread::sleep(timeout * 2);
+        let id = window().pending[0].id;
+        h.request(Request::Decide { id, accept: true }).into_result().unwrap();
+        p.wait(&mut r).unwrap();
+        assert_eq!(h.status().devices[0].key, me.public());
     }
 
     #[test]

@@ -21,8 +21,10 @@ use goatty_net::api::{NetStatus, Reply, Request};
 use goatty_net::gateway::{GatewayError, Refusal};
 use goatty_net::identity::Identity;
 use goatty_net::link::DialTarget;
-use goatty_net::pairing::PairToken;
+use goatty_net::pairing::{PairToken, spaced};
 use goatty_proto::WinSize;
+use goatty_term::TermSize;
+use goatty_term::pty::{Pty, ShellCommand};
 use parking_lot::Mutex;
 
 const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../goatty-net/tests/fake-tailscale.sh");
@@ -220,7 +222,7 @@ fn a_phone_pairs_with_six_digits() {
     net(&mut c, &Request::OpenPairing { secs: None });
     assert!(embedded::probe(dialer.as_ref(), &target).unwrap().pairing);
 
-    // Cancelled on the phone: the host never lists it.
+    // Cancelled on the phone: the host never lists it as a device.
     let mut pairing = Pairing::start(&me, dialer.as_ref(), &target, "phone").unwrap();
     let cancel = pairing.canceller();
     let waiting = std::thread::spawn(move || pairing.wait());
@@ -251,6 +253,84 @@ fn a_phone_pairs_with_six_digits() {
     drop(conn);
     let e = Connection::open(endpoint, "phone").err().unwrap();
     assert_eq!(GatewayError::refusal(&e), Some(Refusal::NotPaired), "{e:#}");
+}
+
+/// The digits differed on the phone, or it went away: the host stops asking,
+/// and a confirmation that comes too late pairs nothing.
+#[test]
+fn a_phone_that_cancels_isnt_asked_about_any_more() {
+    let d = start_daemon();
+    let mut c = Control::connect(&d.sock, "test").unwrap();
+    net(&mut c, &Request::Enable { port: None });
+    net(&mut c, &Request::OpenPairing { secs: None });
+    let dialer = phone(&d);
+    let me = Arc::new(Identity::generate().unwrap());
+    let target = DialTarget::parse("desk.tail1.ts.net").unwrap();
+    let start = || Pairing::start(&me, dialer.as_ref(), &target, "phone").unwrap();
+    let window = |c: &mut Control| net(c, &Request::Status).pairing.unwrap();
+
+    let pairing = start();
+    let asked = window(&mut c).pending;
+    assert_eq!((asked.len(), asked[0].code.as_str()), (1, pairing.code.as_str()));
+    drop(pairing);
+    wait_for("the withdrawal", || window(&mut c).pending.is_empty());
+    assert_eq!(window(&mut c).withdrawn, asked);
+    let late = c.net(serde_json::to_string(&Request::Decide { id: asked[0].id, accept: true }).unwrap()).unwrap();
+    let e = serde_json::from_str::<Reply>(&late).unwrap().into_result().unwrap_err();
+    assert_eq!(e.to_string(), "phone cancelled the pairing");
+    assert!(net(&mut c, &Request::Status).devices.is_empty());
+
+    // Trying again works, and nothing is said about the first time then.
+    let mut pairing = start();
+    let again = window(&mut c);
+    assert!(again.withdrawn.is_empty() && again.pending[0].code == pairing.code, "{again:?}");
+    let s = net(&mut c, &Request::Decide { id: again.pending[0].id, accept: true });
+    assert_eq!(s.devices[0].key, me.public(), "saved by the time the user hears of it");
+    pairing.wait().unwrap();
+}
+
+/// `goattyd net pair` in a terminal: the open question is taken back, and the
+/// next one is answered as usual.
+#[test]
+fn the_terminal_stops_asking_when_the_phone_cancels() {
+    let d = start_daemon();
+    let mut cmd = ShellCommand::new(env!("CARGO_BIN_EXE_goattyd").into(), vec!["net".into(), "pair".into()], Vec::new());
+    for (k, v) in goattyd(&d.root).get_envs() {
+        let k = k.to_str().unwrap().to_string();
+        match v {
+            Some(v) => cmd.env.push((k, v.to_str().unwrap().into())),
+            None => cmd.env_remove.push(k),
+        }
+    }
+    cmd.cwd = Some(d.root.clone());
+    let (pty, mut out) = Pty::spawn(&cmd, TermSize { cols: 200, rows: 50, cell_width: 8, cell_height: 16 }).unwrap();
+    let screen = Arc::new(Sink::default());
+    let feed = screen.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = out.read(&mut buf) {
+            feed.feed(&buf[..n]);
+        }
+    });
+    let shows = |text: &str| goatty_config::cli_style::plain(&String::from_utf8_lossy(&screen.bytes.lock())).contains(text);
+    wait_for("the pairing window", || shows("Waiting for a device"));
+
+    let dialer = phone(&d);
+    let me = Arc::new(Identity::generate().unwrap());
+    let target = DialTarget::parse("desk.tail1.ts.net").unwrap();
+    let start = || Pairing::start(&me, dialer.as_ref(), &target, "phone").unwrap();
+    let question = |p: &Pairing| format!("Does its screen show {}?", spaced(&p.code));
+
+    let pairing = start();
+    wait_for("the question", || shows(&question(&pairing)));
+    drop(pairing);
+    wait_for("the end of the question", || shows("phone cancelled the pairing."));
+
+    let mut pairing = start();
+    wait_for("the second question", || shows(&question(&pairing)));
+    pty.input().unwrap().write(b"y\r").unwrap();
+    pairing.wait().unwrap();
+    wait_for("the result", || shows("Paired with phone."));
 }
 
 #[test]

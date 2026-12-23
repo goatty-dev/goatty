@@ -10,6 +10,7 @@ use clap::Subcommand;
 use goatty_client::Control;
 use goatty_config::cli_style::{self as st, eprintln, print, println};
 use goatty_net::api::{NetStatus, Request, RouteStatus};
+use goatty_net::gateway::PendingPair;
 use goatty_net::identity::short;
 use goatty_net::pairing::spaced;
 
@@ -380,31 +381,71 @@ fn pair(
             }
         }
     });
+    let copy_again = || {
+        if let Some(tok) = token.as_deref().filter(|_| tty) {
+            copy_to_clipboard(tok);
+            println!("{}", st::good("Copied the pairing code again."));
+        }
+    };
+    let result = wait_for_device(c, &before, &lines, copy_again);
+    let _ = request(c, &Request::ClosePairing);
+    result
+}
+
+/// While the pairing window is open, ask about each device that wants to pair,
+/// until one is paired. Keeps looking at the window while a question waits for
+/// its answer, so it's taken back when the device cancels.
+fn wait_for_device(c: &mut Control, before: &BTreeMap<String, u64>, lines: &flume::Receiver<String>, copy_again: impl Fn()) -> Result<()> {
     let mut seen = HashSet::new();
-    let result = loop {
-        match lines.recv_timeout(Duration::from_millis(500)) {
-            Ok(line) if line.trim().eq_ignore_ascii_case("c") => {
-                if let Some(tok) = token.as_deref().filter(|_| tty) {
-                    copy_to_clipboard(tok);
-                    println!("{}", st::good("Copied the pairing code again."));
+    let mut asking: Option<PendingPair> = None;
+    loop {
+        let line = match lines.recv_timeout(Duration::from_millis(500)) {
+            Ok(line) => Some(line),
+            Err(flume::RecvTimeoutError::Timeout) => None,
+            Err(flume::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(Duration::from_millis(500));
+                // Nobody can answer any more: that's a no.
+                asking.is_some().then(String::new)
+            }
+        };
+        match (line, asking.take()) {
+            (Some(answer), Some(p)) => {
+                let accept = matches!(answer.trim(), "y" | "Y" | "yes");
+                match request(c, &Request::Decide { id: p.id, accept }) {
+                    Ok(_) if accept => {
+                        println!("{} {}.", st::good("Paired with"), st::name(&p.name));
+                        return Ok(());
+                    }
+                    Ok(_) => println!("{}", st::warn("Rejected.")),
+                    Err(e) => println!("{} {e:#}", st::error("error:")),
                 }
             }
-            Ok(_) | Err(flume::RecvTimeoutError::Timeout) => {}
-            Err(flume::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(500)),
+            (Some(line), None) if line.trim().eq_ignore_ascii_case("c") => copy_again(),
+            (_, question) => asking = question,
         }
-        let s = match request(c, &Request::Status) {
-            Ok(s) => s,
-            Err(e) => break Err(e),
-        };
+        let s = request(c, &Request::Status)?;
+        // What follows goes below an open question.
+        let below = if asking.is_some() { "\n" } else { "" };
         if let Some(added) = s.devices.iter().find(|d| before.get(&d.key).is_none_or(|&prev| d.paired_unix > prev)) {
-            println!("{} {} {}", st::good("Paired with"), st::name(&added.name), st::dim(format!("({}).", short(&added.key))));
-            break Ok(());
+            println!("{below}{} {} {}", st::good("Paired with"), st::name(&added.name), st::dim(format!("({}).", short(&added.key))));
+            return Ok(());
         }
         let Some(window) = s.pairing else {
-            println!("{}", st::warn("The pairing window closed."));
-            break Ok(());
+            println!("{below}{}", st::warn("The pairing window closed."));
+            return Ok(());
         };
+        if let Some(p) = asking.take_if(|p| !window.pending.iter().any(|q| q.id == p.id)) {
+            // Answered elsewhere (Settings → Network), unless goattyd says otherwise.
+            let what = if window.withdrawn.iter().any(|w| w.id == p.id) { "cancelled the pairing." } else { "isn't waiting any more." };
+            println!("{below}{} {}", st::name(&p.name), st::warn(what));
+            // An answer on its way to this question isn't one to the next.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if asking.is_some() {
+            continue;
+        }
         let Some(p) = window.pending.into_iter().find(|p| seen.insert(p.id)) else { continue };
+        while lines.try_recv().is_ok() {}
         print!(
             "\n{} {} wants to pair. Does its screen show {}? {} ",
             st::name(&p.name),
@@ -413,19 +454,8 @@ fn pair(
             st::dim("[y/N]")
         );
         std::io::stdout().flush()?;
-        let answer = lines.recv().unwrap_or_default();
-        let accept = matches!(answer.trim(), "y" | "Y" | "yes");
-        match request(c, &Request::Decide { id: p.id, accept }) {
-            Ok(_) if accept => {
-                println!("{} {}.", st::good("Paired with"), st::name(&p.name));
-                break Ok(());
-            }
-            Ok(_) => println!("{}", st::warn("Rejected.")),
-            Err(e) => println!("{} {e:#}", st::error("error:")),
-        }
-    };
-    let _ = request(c, &Request::ClosePairing);
-    result
+        asking = Some(p);
+    }
 }
 
 /// What `goattyd net pair` prints: the short code (for discovered devices /
