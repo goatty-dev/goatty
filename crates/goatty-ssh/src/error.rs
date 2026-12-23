@@ -39,6 +39,12 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+/// The reason without the system's number for it, "(os error 104)".
+pub(crate) fn plain(why: impl fmt::Display) -> String {
+    let why = why.to_string();
+    why.split(" (os error ").next().unwrap_or_default().to_owned()
+}
+
 impl Error {
     /// The user has to do something (confirm a key, log in) before another
     /// try can work.
@@ -47,7 +53,7 @@ impl Error {
     }
 
     pub(crate) fn closed(host: &str, why: impl fmt::Display) -> Self {
-        Error::Closed { host: host.into(), why: why.to_string() }
+        Error::Closed { host: host.into(), why: plain(why) }
     }
 
     pub(crate) fn from_russh(host: &str, e: russh::Error) -> Self {
@@ -61,5 +67,17 @@ impl Error {
             E::IO(e) => Error::closed(host, e),
             e => Error::closed(host, e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasons_are_for_people() {
+        let e = Error::from_russh("devbox", russh::Error::IO(std::io::Error::from_raw_os_error(104)));
+        assert_eq!(e.to_string(), "devbox closed the connection: Connection reset by peer");
+        assert_eq!(plain("no route"), "no route");
     }
 }

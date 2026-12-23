@@ -11,6 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY entrypoint.sh /usr/local/bin/
 COPY sshd_config /etc/ssh/sshd_config
 RUN chmod +x /usr/local/bin/entrypoint.sh \
- && for u in dev twofactor keyonly fresh; do useradd -m -s /bin/bash $u; echo "$u:goatty-test" | chpasswd; done
+ && for u in dev second twofactor keyonly fresh; do useradd -m -s /bin/bash $u; echo "$u:goatty-test" | chpasswd; done
 EXPOSE 22 2222
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

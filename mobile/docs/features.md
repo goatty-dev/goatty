@@ -15,6 +15,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 | *Desktop only* | Makes no sense on a phone. No checkbox, because there is nothing to build |
 
 - `M3` is the milestone in the plan. Tick a box when it works on **Android** and its check passes. iOS has its own list at the end, because the shared core brings most of it along.
+- M4 and M5 were ticked on 2026-12-22 after trying them on an **emulator** (Android 16, phone, foldable and tablet sizes) against the test host. A real phone on a real cellular network has not had its say yet. What is still open for it stands at the item and in `architecture.md`, M5.6.
 - Desktop-only values are kept in the settings file and never deleted.
 
 ## Contents
@@ -70,7 +71,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Adapted · M3** Tap shows the target first, then Open or Copy
 - [x] **Same · M3** Remote file paths are checked on the host before they look like links
 - [ ] **Adapted · M7** Open a remote file: preview text and images, or share to another app
-- [ ] **Same · M4** `goatty://` links only navigate
+- [x] **Same · M4** `goatty://` links only navigate, from other apps and from OSC 8 links in a terminal
 
 ### Clipboard and paste
 
@@ -91,7 +92,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **New · M3** Tap, long press, double and triple tap, drag selection with handles and magnifier
 - [x] **New · M3** Pinch for text size
 - [x] **New · M3** Two-finger tap for the menu, two-finger drag for goatty's history
-- [ ] **New · M4** Swipe between tabs and panes
+- [x] **New · M4** Swipe between tabs and panes
 - [x] **New · M3** Choose between touching the program and touching the text
 - [x] **New · M2** Direct typing: no autocorrect, no learning
 - [ ] **New · M3** Composing input for CJK, dead keys and glide typing. Built, and passes with simulated keyboards. Still to be tried with real Japanese, Chinese and Samsung keyboards
@@ -115,60 +116,60 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 ### Start
 
 - [ ] **New · M3** Navigation bar: Home, Hosts, Settings. Built, to be tried on a phone
-- [ ] **New · M4** Continue the recent session directly
-- [ ] **New · M4** "Where do you want to jump in?" when there is none
-- [ ] **New · M4** Section: agents that need you
-- [ ] **New · M4** Section: workspaces with layout miniatures
-- [ ] **New · M4** Section: still running, not in any workspace
-- [ ] **New · M4** Section: hosts, with new shell in one tap. Built
-- [ ] **New · M4** Search everything
-- [ ] **New · M4** Pin a place as the start
-- [ ] **Adapted · M4** First-run setup for a phone: scan, SSH, look around
-- [ ] **New · M4** Offline demo
+- [x] **New · M4** Continue the recent session directly
+- [x] **New · M4** "Where do you want to jump in?" when there is none
+- [x] **New · M4** Section: agents that need you
+- [x] **New · M4** Section: workspaces with layout miniatures
+- [x] **New · M4** Section: still running, not in any workspace
+- [x] **New · M4** Section: hosts, with new shell in one tap
+- [x] **New · M4** Search everything
+- [x] **New · M4** Pin a place as the start
+- [x] **Adapted · M4** First-run setup for a phone: SSH, look around. Scanning a code comes with pairing (M6)
+- [x] **New · M4** Offline demo
 
 ### Tabs
 
-- [ ] **Adapted · M4** Tab bar that scrolls, with long-press menu
-- [ ] **Same · M4** Program icons and automatic titles
-- [ ] **Same · M4** Rename, move, duplicate, close, detach
-- [ ] **Same · M4** Groups per host with host colors
-- [ ] **Same · M4** Marks for activity, bell, finished commands
-- [ ] **Same · M4** Agent state and progress on the tab
-- [ ] **Same · M4** Reattach detached tabs
-- [ ] **Adapted · M4** Tab overview with previews, instead of tab tooltips
-- [ ] **Adapted · M4** Vertical tab sidebar on wide screens
-- [ ] **New · M4** A layout for every window: landscape, tablets, foldables, split screen
+- [x] **Adapted · M4** Tab bar that scrolls, with long-press menu
+- [x] **Same · M4** Program icons and automatic titles
+- [x] **Same · M4** Rename, move, duplicate, close, detach
+- [x] **Same · M4** Groups per host with host colors
+- [x] **Same · M4** Marks for activity, bell, finished commands
+- [x] **Same · M4** Agent state and progress on the tab
+- [x] **Same · M4** Reattach detached tabs
+- [x] **Adapted · M4** Tab overview with previews, instead of tab tooltips
+- [x] **Adapted · M4** Vertical tab sidebar on wide screens
+- [x] **New · M4** A layout for every window: landscape, tablets, foldables, split screen. Half-open folds were tried on an emulator
 
 ### Panes
 
-- [ ] **Adapted · M4** Phone: one pane at a time with a split map
-- [ ] **Same · M4** Tablet: real splits with draggable dividers
-- [ ] **Same · M4** Split in four directions, close, zoom, equalize
-- [ ] **Adapted · M4** Move, swap and rotate panes from the pane menu
-- [ ] **Adapted · M4** Floating panes: sheet on phones, floating on tablets
-- [ ] **Same · M4** Ask before closing a running program
-- [ ] **Same · M4** Exited panes show the exit code
+- [x] **Adapted · M4** Phone: one pane at a time with a split map
+- [x] **Same · M4** Tablet: real splits with draggable dividers
+- [x] **Same · M4** Split in four directions, close, zoom, equalize
+- [x] **Adapted · M4** Move, swap and rotate panes from the pane menu
+- [x] **Adapted · M4** Floating panes: sheet on phones, floating on tablets
+- [x] **Same · M4** Ask before closing a running program
+- [x] **Same · M4** Exited panes show the exit code
 
 ### Terminal size
 
-- [ ] **Same · M4** "Sized by another window · Take over"
-- [ ] **New · M4** Watch at the desktop's size without changing it
-- [ ] **New · M4** Fit to phone
-- [ ] **New · M4** Minimum columns with sideways panning
+- [x] **Same · M4** "Sized by another device", with "Fit to phone" to take over
+- [x] **New · M4** Watch at the desktop's size without changing it
+- [x] **New · M4** Fit to phone
+- [x] **New · M4** Minimum columns with sideways panning
 
 ### Workspaces
 
-- [ ] **Same · M4** Shared live with every desktop window
-- [ ] **Same · M4** Simultaneous edits merge without losing tabs
-- [ ] **Same · M4** Create, rename, close, switch
-- [ ] **Same · M4** Workspaces that span several hosts
-- [ ] **Same · M4** Hosts of a workspace that are not connected appear as tap-to-connect
-- [ ] **Same · M4** Active tab, focus, zoom and scroll stay on this device
+- [x] **Same · M4** Shared live with every desktop window
+- [x] **Same · M4** Simultaneous edits merge without losing tabs
+- [x] **Same · M4** Create, rename, close, switch
+- [x] **Same · M4** Workspaces that span several hosts. "All tabs" offers a first tab on another host
+- [x] **Same · M4** Hosts of a workspace that are not connected appear as tap-to-connect
+- [x] **Same · M4** Active tab, focus, zoom and scroll stay on this device
 
 ### Command palette
 
-- [ ] **Adapted · M4** Full-screen palette with goatty's fuzzy search
-- [ ] **Same · M4** All actions, tabs, hosts, workspaces, settings
+- [x] **Adapted · M4** Full-screen palette with goatty's fuzzy search
+- [x] **Same · M4** All actions, tabs, hosts, workspaces, settings
 - [ ] **Same · M7** Plugin commands and custom commands with their input fields
 
 ## 4. Connections and hosts
@@ -181,11 +182,11 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Same · M2** Install or update goattyd after consent
 - [ ] **Same · M6** Update goattyd without SSH (v19)
 - [x] **Same · M2** Reconnect by itself and reattach all tabs
-- [ ] **New · M5** Instant reconnect after a network change or wake-up
-- [ ] **New · M5** Data saver, data use per host
+- [x] **New · M5** Instant reconnect after a network change or wake-up
+- [x] **New · M5** Data saver, data use per host
 - [ ] **New · M6** Several routes per host
-- [ ] **Same · M4** Host switcher with search
-- [ ] **Same · M4** Host names, colors, order
+- [x] **Same · M4** Host switcher with search
+- [x] **Same · M4** Host names, colors, order
 - [ ] **Adapted · M6** Hosts from `~/.ssh/config`: import a file
 - [ ] **New · M6** Pair by QR code
 - [ ] **Same · M6** Pair by six digits, confirmed on both screens
@@ -196,7 +197,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Same · M6** Jump hosts
 - [ ] **Later · M9** Port forwarding, open a host's port in the browser
 - [ ] **Later · M9** Send a photo or file to the host
-- [ ] **Same · M4** List and end sessions on a host
+- [x] **Same · M4** List and end sessions on a host
 
 ### SSH keys and passwords
 
@@ -213,16 +214,16 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 
 ## 5. Agents and notifications
 
-- [ ] **Same · M4** Agent logo, working, blocked, done and failed on tabs
-- [ ] **Same · M4** Kind of question: permission, question, login
-- [ ] **Same · M4** Progress line
-- [ ] **Same · M4** Ring and pill on the pane that waits
-- [ ] **New · M4** List of all agents across hosts
-- [ ] **Same · M4** Toasts in the app, with buttons
-- [ ] **Same · M4** Recent notifications
-- [ ] **Same · M5** System notifications for agents and programs
-- [ ] **New · M5** Tap opens the exact tab
-- [ ] **New · M5** Private text on the lock screen
+- [x] **Same · M4** Agent logo, working, blocked, done and failed on tabs
+- [x] **Same · M4** Kind of question: permission, question, login
+- [x] **Same · M4** Progress line
+- [x] **Same · M4** Ring and pill on the pane that waits
+- [x] **New · M4** List of all agents across hosts
+- [x] **Same · M4** Toasts in the app. A tap goes to the tab, the cross dismisses
+- [x] **Same · M4** Recent notifications
+- [x] **Same · M5** System notifications for agents and programs. Permissions are answered in the terminal, not from the notification
+- [x] **New · M5** Tap opens the exact tab
+- [x] **New · M5** Private text on the lock screen
 - [ ] **Later · M9** Push while not connected
 - [ ] **Later · M9** Live Activity, widgets
 - [ ] **Same · M7** Install agent hooks on the host (Claude Code, Codex, Copilot CLI, Antigravity, OpenCode)
@@ -245,10 +246,10 @@ These run on the host. The app shows and edits them.
 
 ## 7. App security
 
-- [ ] **New · M5** App lock with biometrics or device code
-- [ ] **New · M5** Hide content in the app switcher
-- [ ] **New · M5** Block screenshots (optional)
-- [ ] **New · M5** Encrypted last screen, deleted on detach
+- [x] **New · M5** App lock with biometrics or device code. Tried with a PIN, not with a finger
+- [x] **New · M5** Hide content in the app switcher
+- [x] **New · M5** Block screenshots (optional)
+- [x] **New · M5** Encrypted last screen, deleted on detach
 - [x] **New · M2** Secrets excluded from backups, logs and exports
 
 ## 8. Actions
@@ -288,75 +289,75 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 
 ### goatty
 
-- [ ] **Same · M4** `open_settings` Settings
-- [ ] **Same · M4** `command_palette` Command palette
-- [ ] **Same · M4** `connect_to_host` Connect to a host
+- [x] **Same · M4** `open_settings` Settings
+- [x] **Same · M4** `command_palette` Command palette
+- [x] **Same · M4** `connect_to_host` Connect to a host
 - [ ] **Same · M7** `snippets` Find and fill in a snippet
-- [ ] **Same · M4** `list_sessions` Sessions on this host
+- [x] **Same · M4** `list_sessions` Sessions on this host
 - [ ] **Same · M7** `reload_shells` Reload running shells
 - [x] **Adapted · M3** `context_menu` Terminal menu: two-finger tap or key. A phone's own choice of entries, not the desktop's list
 - `open_folder` Open in the file manager. *Desktop only*
 
 ### Notifications
 
-- [ ] **Same · M4** `dismiss_notifications` Dismiss all
-- [ ] **Same · M4** `press_notification_button` Press the newest one's main button
-- [ ] **Same · M4** `show_recent_notifications` Recent notifications
+- [x] **Same · M4** `dismiss_notifications` Dismiss all
+- [x] **Same · M4** `press_notification_button` Go to what the newest one is about
+- [x] **Same · M4** `show_recent_notifications` Recent notifications
 
 ### Workspaces
 
-- [ ] **Adapted · M4** `switch_workspace` Opens the start screen
-- [ ] **Same · M4** `next_workspace` Next
-- [ ] **Same · M4** `previous_workspace` Previous
-- [ ] **Same · M4** `new_workspace` New
-- [ ] **Same · M4** `rename_workspace` Rename
-- [ ] **Same · M4** `close_workspace` Close
+- [x] **Adapted · M4** `switch_workspace` Opens the start screen
+- [x] **Same · M4** `next_workspace` Next
+- [x] **Same · M4** `previous_workspace` Previous
+- [x] **Same · M4** `new_workspace` New
+- [x] **Same · M4** `rename_workspace` Rename
+- [x] **Same · M4** `close_workspace` Close
 
 ### Tabs
 
-- [ ] **Same · M4** `new_tab` New tab
-- [ ] **Same · M4** `close_tab` Close
-- [ ] **Same · M4** `detach_tab` Detach, keep running
-- [ ] **Same · M4** `next_tab` Next
-- [ ] **Same · M4** `previous_tab` Previous
-- [ ] **Same · M4** `move_tab_left` Move left
-- [ ] **Same · M4** `move_tab_right` Move right
-- [ ] **Same · M4** `select_tab_1`, `select_tab_2`, `select_tab_3`, `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`, `select_tab_8` Go to a tab by number
-- [ ] **Same · M4** `select_last_tab` Last tab
-- [ ] **Same · M4** `rename_tab` Rename
-- [ ] **Same · M4** `duplicate_tab` New shell in the same folder
-- [ ] **Same · M4** `close_other_tabs` Close the others
-- [ ] **Same · M4** `detach_other_tabs` Detach the others
-- [ ] **Same · M4** `detach_host` Detach from this host
-- [ ] **Same · M4** `reattach_detached` Reattach what was detached last
-- [ ] **Same · M4** `merge_tab` Bring another tab into this one
-- [ ] **Adapted · M4** `toggle_tab_sidebar` Fold the sidebar (wide screens)
-- [ ] **Adapted · M4** `toggle_vertical_tabs` Vertical or horizontal tabs (wide screens)
-- [ ] **Same · M4** `next_host` Next host's tabs
-- [ ] **Same · M4** `previous_host` Previous host's tabs
-- [ ] **Same · M4** `show_only_this_host` Fold the other hosts
-- [ ] **Same · M4** `show_all_hosts` Show every host
+- [x] **Same · M4** `new_tab` New tab
+- [x] **Same · M4** `close_tab` Close
+- [x] **Same · M4** `detach_tab` Detach, keep running
+- [x] **Same · M4** `next_tab` Next
+- [x] **Same · M4** `previous_tab` Previous
+- [x] **Same · M4** `move_tab_left` Move left
+- [x] **Same · M4** `move_tab_right` Move right
+- [x] **Same · M4** `select_tab_1`, `select_tab_2`, `select_tab_3`, `select_tab_4`, `select_tab_5`, `select_tab_6`, `select_tab_7`, `select_tab_8` Go to a tab by number
+- [x] **Same · M4** `select_last_tab` Last tab
+- [x] **Same · M4** `rename_tab` Rename
+- [x] **Same · M4** `duplicate_tab` New shell in the same folder
+- [x] **Same · M4** `close_other_tabs` Close the others
+- [x] **Same · M4** `detach_other_tabs` Detach the others
+- [x] **Same · M4** `detach_host` Detach from this host
+- [x] **Same · M4** `reattach_detached` Reattach what was detached last
+- [x] **Same · M4** `merge_tab` Bring another tab into this one
+- [x] **Adapted · M4** `toggle_tab_sidebar` Fold the sidebar (wide screens)
+- [x] **Adapted · M4** `toggle_vertical_tabs` Vertical or horizontal tabs (wide screens)
+- [x] **Same · M4** `next_host` Next host's tabs
+- [x] **Same · M4** `previous_host` Previous host's tabs
+- [x] **Same · M4** `show_only_this_host` Fold the other hosts
+- [x] **Same · M4** `show_all_hosts` Show every host
 - [ ] **Later · M8** `new_window` New window (iPad, tablets)
 - [ ] **Later · M8** `move_tab_to_new_window` Move the tab to a new window (iPad, tablets)
 
 ### Panes
 
-- [ ] **Same · M4** `close_pane` Close
-- [ ] **Same · M4** `detach_pane` Detach, keep running
-- [ ] **Same · M4** `split_right`, `split_down`, `split_left`, `split_up` Split
-- [ ] **Same · M4** `focus_pane_left`, `focus_pane_right`, `focus_pane_up`, `focus_pane_down` Focus by direction. Phones also use the split map
-- [ ] **Same · M4** `take_session_size` Fit to phone
-- [ ] **Adapted · M4** `resize_pane_left`, `resize_pane_right`, `resize_pane_up`, `resize_pane_down` Move the divider (wide screens)
-- [ ] **Adapted · M4** `toggle_pane_zoom` Always zoomed on phones
-- [ ] **Same · M4** `equalize_panes` Same size for all
-- [ ] **Same · M4** `swap_pane_left`, `swap_pane_right`, `swap_pane_up`, `swap_pane_down` Swap
-- [ ] **Same · M4** `move_pane_to_new_tab` Move to a new tab
-- [ ] **Same · M4** `move_pane_to_tab` Move to another tab
-- [ ] **Same · M4** `rotate_panes`, `rotate_panes_back` Rotate
-- [ ] **Same · M4** `toggle_floating_panes` Show or hide floating panes
-- [ ] **Same · M4** `new_floating_pane` New floating pane
-- [ ] **Same · M4** `minimize_floating_pane` Minimize
-- [ ] **Same · M4** `toggle_pane_floating` Float or embed
+- [x] **Same · M4** `close_pane` Close
+- [x] **Same · M4** `detach_pane` Detach, keep running
+- [x] **Same · M4** `split_right`, `split_down`, `split_left`, `split_up` Split
+- [x] **Same · M4** `focus_pane_left`, `focus_pane_right`, `focus_pane_up`, `focus_pane_down` Focus by direction. Phones also use the split map
+- [x] **Same · M4** `take_session_size` Fit to phone
+- [x] **Adapted · M4** `resize_pane_left`, `resize_pane_right`, `resize_pane_up`, `resize_pane_down` Move the divider (wide screens)
+- [x] **Adapted · M4** `toggle_pane_zoom` Always zoomed on phones
+- [x] **Same · M4** `equalize_panes` Same size for all
+- [x] **Same · M4** `swap_pane_left`, `swap_pane_right`, `swap_pane_up`, `swap_pane_down` Swap
+- [x] **Same · M4** `move_pane_to_new_tab` Move to a new tab
+- [x] **Same · M4** `move_pane_to_tab` Move to another tab
+- [x] **Same · M4** `rotate_panes`, `rotate_panes_back` Rotate
+- [x] **Same · M4** `toggle_floating_panes` Show or hide floating panes
+- [x] **Same · M4** `new_floating_pane` New floating pane
+- [x] **Same · M4** `minimize_floating_pane` Minimize
+- [x] **Same · M4** `toggle_pane_floating` Float or embed
 
 ### From other sources
 
@@ -393,19 +394,20 @@ Defaults are goatty's unless the note says otherwise.
 
 ### Tabs and panes
 
-- [ ] **Adapted · M4** `tabs.style` `modern`, `compact`, `vertical`. Vertical only on wide screens
-- [ ] **Same · M4** `tabs.show` `always` or `multiple`
-- [ ] **Same · M4** `tabs.icons` Program icons
-- [ ] **Same · M4** `tabs.mark_bell` Mark the bell
-- [ ] **Same · M4** `tabs.mark_activity` `finished`, `output`, `off`
-- [ ] **Same · M4** `tabs.host_colors` Color per host
-- [ ] **Adapted · M4** `tabs.sidebar_width` 140 to 480, wide screens
-- [ ] **Adapted · M4** `tabs.sidebar_collapsed` Wide screens
-- [ ] **Adapted · M4** `panes.dim_inactive` 0 to 0.6, wide screens
-- [ ] **Same · M4** `panes.close_running` `ask`, `detach`, `close`
-- [ ] **Adapted · M4** `panes.floating_width` Wide screens
-- [ ] **Adapted · M4** `panes.floating_height` Wide screens
-- [ ] **Adapted · M4** `workspace.on_launch` `reattach`, `reattach_local`, `new`. Replaced by `start.*` on phones
+- [x] **Adapted · M4** `tabs.style` `modern`, `compact`, `vertical`. Vertical only on wide screens
+- [x] **Same · M4** `tabs.show` `always` or `multiple`
+- [x] **Same · M4** `tabs.icons` Program icons
+- [x] **Same · M4** `tabs.mark_bell` Mark the bell
+- [x] **Same · M4** `tabs.mark_activity` `finished`, `output`, `off`
+- [x] **Same · M4** `tabs.host_colors` Color per host
+- [x] **Adapted · M4** `tabs.sidebar_width` 140 to 480, wide screens
+- [x] **Adapted · M4** `tabs.sidebar_collapsed` Wide screens
+- [x] **Adapted · M4** `panes.dim_inactive` 0 to 0.6, wide screens
+- [ ] **Adapted · M7** `panes.focus_follows_mouse` For a mouse on wide screens. Came to goatty after `4413cec`
+- [x] **Same · M4** `panes.close_running` `ask`, `detach`, `close`
+- [x] **Adapted · M4** `panes.floating_width` Wide screens
+- [x] **Adapted · M4** `panes.floating_height` Wide screens
+- [x] **Adapted · M4** `workspace.on_launch` `reattach`, `reattach_local`, `new`. Replaced by `start.*` on phones
 - `tabs.scroll_to_switch` Mouse wheel on the tab bar. *Desktop only*
 
 ### Clipboard, mouse, links
@@ -438,15 +440,15 @@ Defaults are goatty's unless the note says otherwise.
 
 - [ ] **Adapted · M6** `ssh.discover` Desktop reads `~/.ssh/config`. Phones import it
 - [x] **Adapted · M2** `ssh.hosts` Host, name, plain. Login details are stored beside it in `mobile.json`
-- [ ] **Adapted · M4** `ssh.open_in` Always a tab on phones
+- [x] **Adapted · M4** `ssh.open_in` Always a tab on phones
 - [x] **Same · M3** `ssh.local_echo` `auto`, `always`, `never`
 - [ ] **Later · M9** `tailnet.discover` Needs built-in Tailscale
 - [ ] **Later · M9** `tailnet.all_devices` Needs built-in Tailscale
-- [ ] **Same · M4** `notifications.in_app` `never`, `unfocused`, `background`, `always`
-- [ ] **Adapted · M5** `notifications.system` Android channels and iOS permission apply on top
-- [ ] **Same · M5** `notifications.agent_waiting` An agent waits
-- [ ] **Same · M5** `notifications.agent_done` An agent finished
-- [ ] **Same · M5** `notifications.programs` A program asks to notify
+- [x] **Same · M4** `notifications.in_app` `never`, `unfocused`, `background`, `always`
+- [x] **Adapted · M5** `notifications.system` Android channels and iOS permission apply on top
+- [x] **Same · M5** `notifications.agent_waiting` An agent waits
+- [x] **Same · M5** `notifications.agent_done` An agent finished
+- [x] **Same · M5** `notifications.programs` A program asks to notify
 - [ ] **Same · M7** `plugins.notify_updates` Plugin updates
 - `updates.mode` Stores update the app. *Desktop only*
 - `updates.channel` Use the store's beta track. *Desktop only*
@@ -560,8 +562,8 @@ Edited on the phone, applied on the host through the protocol. All are **Same** 
 
 New. Names of later milestones are proposals. Built ones have the name they have in the file.
 
-- [ ] **New · M4** `start.resume` `never`, `1h`, `12h` (default), `1d`, `always`
-- [ ] **New · M4** `start.pinned` A place to open instead of asking
+- [x] **New · M4** `start.resume` `never`, `1h`, `12h` (default), `1d`, `always`
+- [x] **New · M4** `start.pinned` A place to open instead of asking
 - [x] **New · M3** `keys` (rows, further rows, rows for programs) and `key_height` Key bar
 - [ ] **New · M7** `keybar.per_host` Layouts by host. Rows for programs are there already
 - [x] **New · M3** `haptics`, `key_repeat_ms` Feel
@@ -569,16 +571,16 @@ New. Names of later milestones are proposals. Built ones have the name they have
 - [x] **New · M3** `composer_enter` Send with or without Enter
 - [x] **New · M3** `composer_for_agents` Off by default
 - [x] **New · M3** `link_tap` `ask` (default), `open`, `off`
-- [ ] **New · M4** `touch.swipe_panes` Swipe between panes
+- [x] **New · M4** `touch.swipe_panes` Swipe between panes
 - [x] **New · M3** `pinch_zoom` Pinch for text size
 - [x] **New · M3** `swipe_sessions`, `volume_keys_resize`, `hide_bar_with_keyboard`, `keep_screen_on`, `show_stats` Small switches
-- [ ] **New · M4** `size.on_open` `watch` (default) or `take`
-- [ ] **New · M4** `size.min_columns` Off (default), 80, 100, 120
-- [ ] **New · M5** `network.data_saver` `auto` (default), `on`, `off`
-- [ ] **New · M5** `network.background` 15 min, 1 h (default), 4 h, until disconnected
-- [ ] **New · M5** `security.app_lock` Off, on open, after 1, 5 or 15 min
-- [ ] **New · M5** `security.hide_in_switcher`, `security.block_screenshots`
-- [ ] **New · M5** `security.lock_screen_text` Hidden (default) or shown
+- [x] **New · M4** `size.on_open` `watch` (default) or `take`
+- [x] **New · M4** `size.min_columns` Off (default), 80, 100, 120
+- [x] **New · M5** `network.data_saver` `auto` (default), `on`, `off`
+- [x] **New · M5** `network.background` 15 min, 1 h (default), 4 h, until disconnected
+- [x] **New · M5** `security.app_lock` Off, on open, after 1, 5 or 15 min
+- [x] **New · M5** `security.hide_in_switcher`, `security.block_screenshots`
+- [x] **New · M5** `security.lock_screen_text` Hidden (default) or shown
 - [x] **New · M2** `hosts.json` Address, user, key id, jump host. Never a secret. Several routes come with M6
 - [ ] **New · M6** `hosts.<id>.on_connect` Command for plain SSH
 - [ ] **New · M9** `push.<host>` Off by default
@@ -634,8 +636,8 @@ The desktop's pages, and where they go:
 - [ ] **Adapted · M7** Backup & reset: export and import a profile through the share sheet
 - [ ] **Adapted · M7** About: app, core and protocol versions, licences
 - [x] **New · M3** Key bar
-- [ ] **New · M5** Security & privacy
-- [ ] **New · M5** Data & battery
+- [x] **New · M5** Security and privacy
+- [x] **New · M5** Data and background
 
 ## 13. Protocol messages
 
@@ -647,8 +649,8 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M1** `ListSessions`, `Create`, `Attach`, `Detach`
 - [x] **M1** `Input`, `Resize`, `Ack`
 - [x] **M2** `FetchHistory`, `SetPalette`
-- [ ] **M4** `TakeSize`, `Kill`
-- [ ] **M4** `ListWorkspaces`, `JoinWorkspace`, `LeaveWorkspace`, `CreateWorkspace`, `SaveWorkspace`, `RenameWorkspace`, `CloseWorkspace`, `GetWorkspace`, `SetWorkspacePeers`
+- [x] **M4** `TakeSize`, `Kill`
+- [x] **M4** `ListWorkspaces`, `JoinWorkspace`, `LeaveWorkspace`, `CreateWorkspace`, `SaveWorkspace`, `RenameWorkspace`, `CloseWorkspace`, `GetWorkspace`, `SetWorkspacePeers`
 - [x] **M3** `StatPath`
 - [ ] **M7** `ReadFile`, `Run`
 - [ ] **M6** `Net`, `Platform`, `InstallDaemon`, `Restart`
@@ -662,8 +664,8 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M1** `Hello`, `Pong`, `Ok`, `Error`, `FlowWindow`, `Zstd`
 - [x] **M1** `Sessions`, `Attached`, `Output`, `Resync`, `Exited`
 - [x] **M2** `TopLine`, `History`, `Process`, `Cwd`
-- [ ] **M4** `SizeControl`
-- [ ] **M4** `Workspaces`, `Joined`, `WorkspaceSaved`, `WorkspaceLayout`, `LayoutChanged`, `WorkspacesChanged`
+- [x] **M4** `SizeControl`
+- [x] **M4** `Workspaces`, `Joined`, `WorkspaceSaved`, `WorkspaceLayout`, `LayoutChanged`, `WorkspacesChanged`
 - [x] **M3** `PathStat`
 - [ ] **M7** `FileData`
 - [ ] **M6** `Net`, `Platform`, `Installed`

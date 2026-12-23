@@ -14,17 +14,22 @@ use goatty_term::input::{self, LineEdit, MouseAction, MouseButton};
 use goatty_term::paste::{self, PasteRisk};
 use goatty_term::predict::Predictor;
 use goatty_term::{
-    Frame, HistoryRows, Palette, PromptJump, PromptJumped, SelectKind, SelectionRange, StatusState, TermMode, TermSize, Terminal, UiEvent,
+    BlockedKind, Frame, HistoryRows, Palette, ProgramStatus, PromptJump, PromptJumped, SelectKind, SelectionRange, StatusRecord,
+    StatusState, TermMode, TermSize, Terminal, UiEvent,
 };
 use parking_lot::{Mutex, RwLock};
 
+use crate::agent::{self, Identity};
 use crate::conn::HostConn;
+use crate::icons::{ProgramIcon, is_shell};
 use crate::input::{KeyCode, KeyInput, KeyMods};
 use crate::keybar::KeyAction;
 use crate::links::{self, FoundLink, LinkMark, LinkTarget, Resolved};
 use crate::output::Output;
 use crate::platform::{PaneEvent, Topic};
 use crate::render::{self, Encoder, Extras};
+use crate::settings::TabMark;
+use crate::workspace::Event;
 use crate::{CoreError, Ctx, chord};
 
 /// The panes by id, for the drawing calls that come without an object.
@@ -61,10 +66,33 @@ pub enum ProgramState {
     Error,
 }
 
+/// What a waiting program waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WaitsFor {
+    Permission,
+    Answer,
+    SignIn,
+}
+
+/// What happened in a tab while it wasn't on screen, least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+pub enum Activity {
+    Output,
+    /// A command finished well, …
+    Finished,
+    /// … or not.
+    Failed,
+    Bell,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ProgramReport {
+    /// The program's name for people.
     pub app: Option<String>,
     pub state: ProgramState,
+    /// Known only for some programs that wait.
+    #[uniffi(default = None)]
+    pub waits_for: Option<WaitsFor>,
     pub title: Option<String>,
     pub message: Option<String>,
     pub percent: Option<u8>,
@@ -91,6 +119,9 @@ pub struct PaneView {
     /// The program handles taps and drags itself.
     pub uses_mouse: bool,
     pub full_screen: bool,
+    pub icon: ProgramIcon,
+    /// Something other than the shell runs in it.
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -103,6 +134,12 @@ pub struct CellSize {
 }
 
 impl CellSize {
+    /// A part of it, for a pane of a split.
+    pub(crate) fn part(self, w: f32, h: f32) -> Self {
+        let part = |n: u32, share: f32| ((n as f32 * share) as u32).max(1);
+        Self { cols: part(self.cols, w), rows: part(self.rows, h), ..self }
+    }
+
     fn term(self) -> TermSize {
         let n = |v: u32| v.min(u16::MAX.into()) as u16;
         TermSize { cols: n(self.cols.max(2)), rows: n(self.rows.max(1)), cell_width: n(self.cell_width), cell_height: n(self.cell_height) }
@@ -231,6 +268,13 @@ struct Meta {
 /// How long an unfinished frame may keep the last one on screen.
 const HOLD_LIMIT: Duration = Duration::from_millis(150);
 
+/// How many sizes of its own a pane remembers: a keyboard and a bar that come
+/// and go while the network does.
+const OWN_SIZES: usize = 6;
+
+/// After attaching, output isn't news for this long.
+const QUIET: Duration = Duration::from_secs(3);
+
 #[derive(Default)]
 struct Drawing {
     frame: Frame,
@@ -264,11 +308,29 @@ pub struct Pane {
     /// Another client controls the session's size: the terminal stays at the
     /// session's size.
     watching: AtomicBool,
+    /// The link broke while this client set the size, and it isn't known yet
+    /// who sets it on the new one.
+    had_size: AtomicBool,
+    /// The last sizes this client asked for, newest last. What it asks for
+    /// while the link is dead never arrives.
+    own_sizes: Mutex<Vec<(u16, u16)>>,
     drawing: Mutex<Drawing>,
     /// Since when a program holds back a frame it's still writing
     /// (synchronized output). Locked while the terminal takes output.
     held: Mutex<Option<Instant>>,
     focused: AtomicBool,
+    seen: Mutex<Seen>,
+}
+
+/// What the user has seen of a pane, for the marks on its tab.
+#[derive(Default)]
+struct Seen {
+    on_screen: bool,
+    mark: Option<Activity>,
+    /// The newest report they saw; `done` and `error` go away then.
+    report: u64,
+    /// The first output after attaching is what was there before.
+    quiet_until: Option<Instant>,
 }
 
 /// goatty-client's reader thread feeds the pane through this.
@@ -309,6 +371,33 @@ impl PaneSink for Sink {
     }
 }
 
+/// The report that deserves the most attention among those `keep` accepts.
+fn report(status: &ProgramStatus, process: Option<&str>, keep: impl Fn(&StatusRecord) -> bool) -> Option<ProgramReport> {
+    if let Some(r) = status.top(keep) {
+        return Some(ProgramReport {
+            app: agent::who(r, status, process).as_ref().map(|w: &Identity| w.name().to_string()),
+            state: match r.state {
+                StatusState::Idle => ProgramState::Idle,
+                StatusState::Working => ProgramState::Working,
+                StatusState::Blocked => ProgramState::Blocked,
+                StatusState::Done => ProgramState::Done,
+                StatusState::Error => ProgramState::Error,
+            },
+            waits_for: r.kind.map(|k| match k {
+                BlockedKind::Permission => WaitsFor::Permission,
+                BlockedKind::Question => WaitsFor::Answer,
+                BlockedKind::Auth => WaitsFor::SignIn,
+            }),
+            title: r.title.clone(),
+            message: r.msg.clone(),
+            percent: r.progress,
+        });
+    }
+    let p = status.progress?;
+    let state = if p.state == goatty_term::ProgressState::Error { ProgramState::Error } else { ProgramState::Working };
+    Some(ProgramReport { app: None, state, waits_for: None, title: None, message: None, percent: p.percent })
+}
+
 fn win(s: TermSize) -> WinSize {
     WinSize { cols: s.cols, rows: s.rows, cell_width: s.cell_width, cell_height: s.cell_height }
 }
@@ -342,9 +431,12 @@ impl Pane {
             predictor: Mutex::new(Predictor::new()),
             size: Mutex::new(size),
             watching: AtomicBool::new(false),
+            had_size: AtomicBool::new(false),
+            own_sizes: Mutex::new(vec![(size.cols, size.rows)]),
             drawing: Mutex::default(),
             held: Mutex::default(),
             focused: AtomicBool::new(false),
+            seen: Mutex::new(Seen { quiet_until: Some(Instant::now() + QUIET), ..Seen::default() }),
         });
         PANES.write().insert(id, Arc::downgrade(&pane));
         pane
@@ -370,6 +462,101 @@ impl Pane {
         conn.attach_many(vec![request]).pop().unwrap_or(Ok(()))?;
         pane.apply_settings();
         Ok(pane)
+    }
+
+    /// [`Self::attach`] for several sessions of a host in one go.
+    pub(crate) fn attach_all(
+        host: &Arc<HostConn>,
+        ctx: &Arc<Ctx>,
+        conn: &Arc<Connection>,
+        wanted: &[(u64, CellSize)],
+    ) -> Vec<(u64, anyhow::Result<Arc<Self>>)> {
+        let panes: Vec<_> = wanted.iter().map(|&(session, size)| Self::new(host, ctx, conn, session, size.term())).collect();
+        let request = |p: &Arc<Self>| AttachRequest { session: p.session(), size: win(*p.size.lock()), sink: p.sink.clone() };
+        let results = conn.attach_many(panes.iter().map(request).collect());
+        let done = panes.into_iter().zip(results).map(|(p, r)| {
+            let session = p.session();
+            (session, r.map(|()| p))
+        });
+        done.inspect(|(_, r)| {
+            if let Ok(p) = r {
+                p.apply_settings();
+            }
+        })
+        .collect()
+    }
+
+    /// Let another window have the size: attach again, behind it. Blocks.
+    pub(crate) fn yield_size(&self) {
+        if self.watching.load(Ordering::Acquire) || *self.link.lock() != PaneLink::Connected {
+            return;
+        }
+        self.seen.lock().quiet_until = Some(Instant::now() + QUIET);
+        self.detach();
+        let request = AttachRequest { session: self.session(), size: win(*self.size.lock()), sink: self.sink.clone() };
+        if let Some(Err(e)) = self.conn.attach_many(vec![request]).pop() {
+            log::info!("attaching session {} again: {e:#}", self.session());
+        }
+    }
+
+    /// Whether this is about the connection the host has now.
+    pub(crate) fn is_on(&self, conn: &Arc<Connection>) -> bool {
+        Arc::ptr_eq(&self.conn, conn)
+    }
+
+    /// The user sees it, or not anymore.
+    pub(crate) fn set_on_screen(&self, on: bool) -> bool {
+        let latest = self.terminal.program_status().latest;
+        let mut seen = self.seen.lock();
+        let changed = seen.on_screen != on || (on && (seen.mark.is_some() || seen.report != latest));
+        seen.on_screen = on;
+        if on {
+            (seen.mark, seen.report) = (None, latest);
+        }
+        changed
+    }
+
+    fn mark(&self, activity: Activity) -> bool {
+        let mut seen = self.seen.lock();
+        let early = seen.quiet_until.is_some_and(|t| Instant::now() < t);
+        if early || seen.on_screen && self.ctx.foreground.load(Ordering::Acquire) || seen.mark >= Some(activity) {
+            return false;
+        }
+        seen.mark = Some(activity);
+        true
+    }
+
+    /// What happened since it was last on screen, as far as the settings care.
+    pub(crate) fn activity(&self) -> Option<Activity> {
+        let mark = self.seen.lock().mark?;
+        let settings = self.ctx.settings.read();
+        let tabs = &settings.view_marks();
+        match mark {
+            Activity::Bell => tabs.0,
+            Activity::Finished | Activity::Failed => tabs.1 != TabMark::Off,
+            Activity::Output => tabs.1 == TabMark::Output,
+        }
+        .then_some(mark)
+    }
+
+    /// Its report for a tab: `done` and `error` only until they were seen.
+    pub(crate) fn news(&self, view: &PaneView) -> Option<ProgramReport> {
+        let status = self.terminal.program_status();
+        let seen = self.seen.lock().report;
+        let old = |r: &goatty_term::StatusRecord| matches!(r.state, StatusState::Done | StatusState::Error) && r.seq <= seen;
+        if status.records.is_empty() { view.report.clone() } else { report(&status, view.process.as_deref(), |r| !old(r)) }
+    }
+
+    /// Who a report of its programs is from.
+    pub(crate) fn identity(&self, record: &StatusRecord) -> Option<Identity> {
+        let process = self.meta.lock().process.clone();
+        agent::who(record, &self.terminal.program_status(), process.as_deref())
+    }
+
+    /// The size it was last asked to have, to ask for it again.
+    pub(crate) fn wanted_size(&self) -> CellSize {
+        let s = *self.size.lock();
+        CellSize { cols: s.cols.into(), rows: s.rows.into(), cell_width: s.cell_width.into(), cell_height: s.cell_height.into() }
     }
 
     /// Theme, cursor and input settings, at the start and when they change.
@@ -411,8 +598,9 @@ impl Pane {
 
     // ---- what comes from the host ----
 
-    fn wake(&self) {
-        if !self.dirty.swap(true, Ordering::AcqRel) {
+    pub(crate) fn wake(&self) {
+        // Nobody looks: it's drawn when the app comes back.
+        if self.ctx.foreground.load(Ordering::Acquire) && !self.dirty.swap(true, Ordering::AcqRel) {
             self.ctx.platform.pane_dirty(self.id);
         }
     }
@@ -434,8 +622,11 @@ impl Pane {
         };
         self.predictor.lock().output(&self.terminal, Instant::now());
         let after = (self.terminal.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN), self.terminal.line_editing());
+        let marked = self.mark(Activity::Output);
         if self.drain_events() || before != after {
             self.state_changed();
+        } else if marked {
+            self.ctx.changed(Topic::Workspaces);
         }
         if redraw {
             self.wake();
@@ -456,7 +647,10 @@ impl Pane {
                     self.meta.lock().title = None;
                     changed = true;
                 }
-                UiEvent::Bell => tell(PaneEvent::Bell),
+                UiEvent::Bell => {
+                    changed |= self.mark(Activity::Bell);
+                    tell(PaneEvent::Bell);
+                }
                 // The primary selection is a desktop thing.
                 UiEvent::ClipboardStore { text, .. } => {
                     let allowed = self.ctx.settings.read().program_copy();
@@ -465,9 +659,17 @@ impl Pane {
                         p => PaneEvent::Copy { text, notify: p == ProgramCopy::Notify },
                     });
                 }
-                UiEvent::Notification { title, body } => tell(PaneEvent::Notification { title, body }),
+                UiEvent::Notification { title, body } => self.ctx.send(Event::Asked { pane: self.id, title, body }),
                 UiEvent::CommandLine(text) => tell(PaneEvent::CommandLine { text }),
-                UiEvent::CwdChanged | UiEvent::CommandFinished { .. } | UiEvent::Status { .. } => changed = true,
+                UiEvent::CommandFinished { exit } => {
+                    self.mark(if exit.is_none_or(|e| e == 0) { Activity::Finished } else { Activity::Failed });
+                    changed = true;
+                }
+                UiEvent::Status { news } => {
+                    self.ctx.send(Event::Status { pane: self.id, news });
+                    changed = true;
+                }
+                UiEvent::CwdChanged => changed = true,
                 UiEvent::Exit => {}
             }
         }
@@ -481,17 +683,32 @@ impl Pane {
             E::Disconnected(_) => {
                 *self.link.lock() = PaneLink::Reconnecting;
                 self.predictor.lock().reset();
+                if !self.watching.load(Ordering::Acquire) {
+                    self.had_size.store(true, Ordering::Release);
+                }
             }
             E::NeedsReconnect(_) => *self.link.lock() = PaneLink::NeedsUser,
             E::Reconnected => {
                 self.predictor.lock().reset();
+                self.seen.lock().quiet_until = Some(Instant::now() + QUIET);
                 *self.link.lock() = PaneLink::Connected;
                 // A daemon from before size control says nothing about it.
                 if !self.conn.supports_size_control() {
                     self.set_controlling();
                 }
             }
-            E::SizeControl { controlling: true, .. } => self.set_controlling(),
+            E::SizeControl { controlling: true, .. } => {
+                self.had_size.store(false, Ordering::Release);
+                self.set_controlling();
+            }
+            // On a new network the old link dies without saying so, and
+            // goattyd waits a minute before it believes that. Until then the
+            // size belongs to a client that was us.
+            E::SizeControl { cols, rows, .. }
+                if self.had_size.swap(false, Ordering::AcqRel) && self.own_sizes.lock().contains(&(cols, rows)) =>
+            {
+                self.reclaim_size();
+            }
             E::SizeControl { cols, rows, .. } => {
                 let size = self.size.lock();
                 let news = !self.watching.swap(true, Ordering::AcqRel);
@@ -508,6 +725,7 @@ impl Pane {
             E::Exited(code) => {
                 *self.link.lock() = PaneLink::Exited { code };
                 self.ctx.platform.pane_event(self.id, PaneEvent::Exited { code });
+                self.ctx.send(Event::PaneEnded { pane: self.id, code });
             }
             E::Process(name) => self.meta.lock().process = name,
             E::Cwd(cwd) => self.meta.lock().cwd = cwd,
@@ -575,6 +793,19 @@ impl Pane {
         p.set_visible(setting.wanted(slow));
         let timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);
         p.input(&self.terminal, bytes, Instant::now(), timeout);
+    }
+
+    /// Take the size back, as soon as the new link has the session.
+    fn reclaim_size(&self) {
+        let (conn, session) = (self.conn.clone(), self.session());
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                if conn.take_size(session) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
     }
 
     /// This client sets the session's size (again).
@@ -718,29 +949,13 @@ impl Pane {
     pub fn view(&self) -> PaneView {
         let meta = self.meta.lock();
         let status = self.terminal.program_status();
-        let record = status.top(|_| true);
-        let report = record.map(|r| ProgramReport {
-            app: r.app.clone(),
-            state: match r.state {
-                StatusState::Idle => ProgramState::Idle,
-                StatusState::Working => ProgramState::Working,
-                StatusState::Blocked => ProgramState::Blocked,
-                StatusState::Done => ProgramState::Done,
-                StatusState::Error => ProgramState::Error,
-            },
-            title: r.title.clone(),
-            message: r.msg.clone(),
-            percent: r.progress,
-        });
-        let report = report.or_else(|| {
-            let p = status.progress?;
-            let state = if p.state == goatty_term::ProgressState::Error { ProgramState::Error } else { ProgramState::Working };
-            Some(ProgramReport { app: None, state, title: None, message: None, percent: p.percent })
-        });
+        let report = report(&status, meta.process.as_deref(), |_| true);
+        let icon = agent::icon(&status, meta.process.as_deref());
         let (cols, rows) = self.terminal.size();
         let mode = self.terminal.mode();
         let (title, process, cwd) = (meta.title.clone(), meta.process.clone(), meta.cwd.clone());
         drop(meta);
+        let busy = process.as_deref().is_some_and(|p| !is_shell(p)) && !self.exited();
         PaneView {
             id: self.id,
             host_id: self.host.id.clone(),
@@ -757,6 +972,8 @@ impl Pane {
             line_editing: self.terminal.line_editing(),
             uses_mouse: mode.intersects(TermMode::MOUSE_MODE),
             full_screen: mode.contains(TermMode::ALT_SCREEN),
+            icon,
+            busy,
         }
     }
 
@@ -1080,6 +1297,13 @@ impl Pane {
             return;
         }
         *size = new;
+        {
+            let mut own = self.own_sizes.lock();
+            if own.len() == OWN_SIZES {
+                own.remove(0);
+            }
+            own.push((new.cols, new.rows));
+        }
         if !self.watching.load(Ordering::Acquire) {
             self.predictor.lock().reset();
             self.terminal.resize(new);

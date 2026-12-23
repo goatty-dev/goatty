@@ -9,11 +9,12 @@
 #   run.sh outage      drop every packet the host sends
 #   run.sh ok          normal network again
 #   run.sh rotate-keys new SSH host keys, as after a reinstall
-#   run.sh goattyd FILE    install this goattyd for user dev
+#   run.sh goattyd FILE    install this goattyd for users dev and second
 #   run.sh key LINE    let users dev and keyonly log in with this public key
 #   run.sh codes       make all one-time codes of `twofactor` valid again
 #
-# User `dev`, password `goatty-test`. Others: `fresh` (no goattyd), `keyonly`,
+# User `dev`, password `goatty-test`, and `second` for tests with two hosts.
+# Others: `fresh` (no goattyd), `keyonly`,
 # `twofactor` (password, then a code from 10000001 to 10000060).
 set -eu
 name=goatty-mobile-testhost
@@ -33,7 +34,9 @@ case "${1:-}" in
   outage) in_host tc qdisc replace dev eth0 root netem loss 100% ;;
   ok) in_host tc qdisc del dev eth0 root 2>/dev/null || true ;;
   goattyd)
-    docker exec -i "$name" sh -c 'umask 022; d=/home/dev/.local; mkdir -p $d/bin; cat > $d/bin/goattyd; chmod 755 $d/bin/goattyd; chown -R dev:dev $d' <"$2" ;;
+    for u in dev second; do
+      docker exec -i "$name" sh -c "umask 022; d=/home/$u/.local; mkdir -p \$d/bin; cat > \$d/bin/goattyd; chmod 755 \$d/bin/goattyd; chown -R $u:$u \$d" <"$2"
+    done ;;
   rotate-keys) in_host sh -c 'rm -f /etc/ssh/ssh_host_*; ssh-keygen -q -A; pkill -HUP -o -x sshd' ;;
   codes) in_host sh -c 'f=/home/twofactor/.google_authenticator; { echo JBSWY3DPEHPK3PXP; echo "\" TOTP_AUTH"; seq 10000001 10000060; } > $f; chown twofactor $f; chmod 400 $f' ;;
   key)
@@ -42,5 +45,5 @@ case "${1:-}" in
 $2
 KEY
     done ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,21p' "$0"; exit 2 ;;
 esac

@@ -50,7 +50,9 @@ fn run() -> Result<()> {
     let host = connected(&app, &desktop, &id, command == "install")?;
     match command.as_str() {
         "ls" => {
-            for s in &host.sessions {
+            // The list comes a moment after the connection.
+            let listed = || app.hosts().into_iter().find(|h| h.host.id == id).map(|h| h.sessions).filter(|s| !s.is_empty());
+            for s in desktop.wait_for(Duration::from_secs(2), listed).unwrap_or_default() {
                 println!("{}\t{}x{}\t{}\t{}", s.id, s.cols, s.rows, s.process.as_deref().unwrap_or("-"), s.title);
             }
         }

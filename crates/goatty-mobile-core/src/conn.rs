@@ -1,7 +1,7 @@
 //! One saved computer: its login, its goattyd connection, and what the UI
 //! shows about both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -15,9 +15,13 @@ use parking_lot::Mutex;
 use crate::hosts::Host;
 use crate::install::{self, InstallStep};
 use crate::keys;
+use crate::network::DataUse;
 use crate::platform::{Progress, Topic};
 use crate::questions::{QuestionField, QuestionKind};
-use crate::{Ctx, now_unix};
+use crate::workspace::Event;
+use crate::workspace::catalog::has_workspaces;
+use crate::workspace::saved::Layout;
+use crate::{Ctx, demo, now_unix, wire};
 
 /// What went wrong with a connection, for the right words and buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -124,6 +128,9 @@ pub struct HostView {
     pub sessions: Vec<SessionView>,
     /// When `sessions` was read, in Unix seconds.
     pub sessions_at: Option<u64>,
+    /// The host's color on its tabs, as `0xAARRGGBB`.
+    #[uniffi(default = 0)]
+    pub color: u32,
 }
 
 /// The saved key a login was made with, to tell a refused key from one that
@@ -135,8 +142,31 @@ struct TriedKey {
     works: bool,
 }
 
+/// What [`wire`] asks about the app, for one host.
+struct WirePolicy {
+    ctx: Arc<Ctx>,
+    host: String,
+}
+
+impl wire::Policy for WirePolicy {
+    fn in_background(&self) -> bool {
+        !self.ctx.foreground.load(Ordering::Acquire)
+    }
+
+    fn saves_data(&self) -> bool {
+        self.ctx.saves_data()
+    }
+
+    fn count(&self, received: usize, sent: usize) {
+        self.ctx.usage.add(&self.host, received, sent, self.ctx.network.get().cellular);
+    }
+}
+
 /// The app's SSH client as goatty-client's way to run commands.
 pub struct Shell {
+    policy: Arc<WirePolicy>,
+    /// The user disconnected: don't wait for a network.
+    over: AtomicBool,
     login: Login,
     tried: Arc<Mutex<TriedKey>>,
     /// The last failure, for hosts without panes to tell about it.
@@ -184,12 +214,17 @@ impl RemoteProcessControl for Process {
 
 impl RemoteShell for Shell {
     fn exec(&self, command: &str, interactive: bool) -> Result<RemoteProcess> {
+        self.policy.ctx.network.wait(|| self.over.load(Ordering::Acquire));
+        if self.over.load(Ordering::Acquire) {
+            return Err(goatty_ssh::Error::Cancelled.into());
+        }
         match self.login.exec(command, interactive) {
             Ok(e) => {
                 *self.failure.lock() = None;
+                let (stdin, stdout) = wire::wrap(Box::new(e.stdin), Box::new(e.stdout), self.policy.clone());
                 Ok(RemoteProcess {
-                    stdin: Box::new(e.stdin),
-                    stdout: Box::new(e.stdout),
+                    stdin: Box::new(stdin),
+                    stdout: Box::new(stdout),
                     stderr: Box::new(e.stderr),
                     control: Box::new(Process(e.control)),
                 })
@@ -295,6 +330,8 @@ struct State {
     platform: Option<String>,
     sessions: Vec<goatty_proto::SessionInfo>,
     sessions_at: Option<u64>,
+    /// It said what it has since this connection was made.
+    listed: bool,
     progress: Option<Arc<Progress>>,
     /// Counts connects and disconnects: a slow connect that was given up on
     /// must not change anything anymore.
@@ -306,6 +343,8 @@ pub struct HostConn {
     pub id: String,
     state: Mutex<State>,
     refreshing: AtomicBool,
+    /// Held while this app's view changes what it shows there.
+    pub(crate) view_order: Mutex<()>,
 }
 
 fn platform_name(p: &remote::Platform) -> String {
@@ -318,7 +357,21 @@ fn platform_name(p: &remote::Platform) -> String {
 
 impl HostConn {
     pub(crate) fn new(ctx: Arc<Ctx>, id: &str) -> Arc<Self> {
-        Arc::new(Self { ctx, id: id.into(), state: Mutex::default(), refreshing: AtomicBool::new(false) })
+        Arc::new(Self { ctx, id: id.into(), state: Mutex::default(), refreshing: AtomicBool::new(false), view_order: Mutex::default() })
+    }
+
+    /// Whether the workspaces it has are known, not only remembered.
+    pub(crate) fn has_listed(&self) -> bool {
+        self.state.lock().listed
+    }
+
+    /// Whether another client shows this session too.
+    pub(crate) fn others_watch(&self, session: u64) -> bool {
+        self.state.lock().sessions.iter().any(|s| s.id == session && s.attached > 1)
+    }
+
+    pub(crate) fn data_use(&self) -> DataUse {
+        self.ctx.usage.of(&self.id)
     }
 
     pub fn connection(&self) -> Option<Arc<Connection>> {
@@ -360,6 +413,7 @@ impl HostConn {
 
     /// `shell`: go on with this login instead of asking for everything again.
     fn connect_with(self: &Arc<Self>, shell: Option<Arc<Shell>>) {
+        self.ctx.network.nudge();
         let attempt = {
             let mut s = self.state.lock();
             match s.phase {
@@ -395,9 +449,17 @@ impl HostConn {
     }
 
     fn open(self: Arc<Self>, attempt: u64, shell: Option<Arc<Shell>>) {
+        if self.id == demo::ID {
+            match Connection::open(Endpoint::Ssh(demo::target()), &self.ctx.client_name) {
+                Ok(conn) => self.opened(attempt, conn),
+                Err(e) => log::error!("the demo: {e:#}"),
+            }
+            return;
+        }
         let new = || {
             let (login, tried) = self.login(None)?;
-            Some(Arc::new(Shell { login, tried, failure: Mutex::default() }))
+            let policy = Arc::new(WirePolicy { ctx: self.ctx.clone(), host: self.id.clone() });
+            Some(Arc::new(Shell { policy, over: AtomicBool::new(false), login, tried, failure: Mutex::default() }))
         };
         let Some(shell) = shell.or_else(new) else { return };
         let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned() else { return };
@@ -420,7 +482,22 @@ impl HostConn {
     }
 
     fn opened(self: &Arc<Self>, attempt: u64, conn: Arc<Connection>) {
-        let platform = conn.remote_probe().and_then(|p| p.platform.target()).map(str::to_string);
+        let probe = conn.remote_probe();
+        let platform = probe.as_ref().and_then(|p| p.platform.target()).map(str::to_string);
+        let version = conn.host().daemon_version;
+        if !has_workspaces(&version) {
+            // Everything here is made of workspaces, and updating keeps what
+            // runs there.
+            self.update(attempt, |s| {
+                s.phase = Phase::NeedsDaemon {
+                    problem: DaemonProblem::TooOld { version: Some(version) },
+                    system: probe.as_ref().map(|p| platform_name(&p.platform)).unwrap_or_default(),
+                    size: platform.as_deref().and_then(install::size_for),
+                };
+                s.platform = platform;
+            });
+            return;
+        }
         let taken = self.update(attempt, |s| {
             s.phase = Phase::Connected;
             s.conn = Some(conn.clone());
@@ -430,6 +507,7 @@ impl HostConn {
             return;
         }
         self.ctx.hosts.lock().edit(&self.id, |h| h.last_used = now_unix());
+        self.ctx.send(Event::Up);
         self.refresh();
         let weak = Arc::downgrade(self);
         let watch = Arc::downgrade(&conn);
@@ -439,6 +517,9 @@ impl HostConn {
     /// Close the connection. Sessions keep running on the computer.
     pub fn disconnect(&self) {
         self.ctx.questions.cancel(&self.id);
+        if self.id == demo::ID {
+            demo::let_go();
+        }
         let old = {
             let mut s = self.state.lock();
             s.attempt += 1;
@@ -449,6 +530,8 @@ impl HostConn {
             std::mem::replace(&mut *s, State { attempt, ..State::default() })
         };
         if let Some(shell) = &old.shell {
+            shell.over.store(true, Ordering::Release);
+            self.ctx.network.nudge();
             shell.login.reset();
         }
         drop(old);
@@ -456,29 +539,54 @@ impl HostConn {
         self.ctx.changed(Topic::Hosts);
     }
 
-    /// Read the sessions again. Blocks on the network.
+    /// Read the sessions and workspaces again. Blocks on the network.
     pub fn refresh(&self) {
         let Some(conn) = self.connection().filter(|c| c.is_connected()) else { return };
         if self.refreshing.swap(true, Ordering::AcqRel) {
             return;
         }
-        let list = conn.list_sessions();
+        let read = self.read_lists(&conn);
         self.refreshing.store(false, Ordering::Release);
-        match list {
-            Ok(list) => {
-                let changed = {
-                    let mut s = self.state.lock();
-                    s.sessions_at = Some(now_unix());
-                    let changed = s.sessions != list;
-                    s.sessions = list;
-                    changed
-                };
-                if changed {
-                    self.ctx.changed(Topic::Hosts);
-                }
-            }
-            Err(e) => log::info!("listing sessions: {e:#}"),
+        if let Err(e) = read {
+            log::info!("listing sessions: {e:#}");
         }
+    }
+
+    fn read_lists(&self, conn: &Arc<Connection>) -> Result<()> {
+        // At the same time: that's one round trip less.
+        let (sessions, workspaces) = std::thread::scope(|s| {
+            let sessions = s.spawn(|| conn.list_sessions());
+            let workspaces = conn.list_workspaces();
+            (sessions.join().unwrap_or_else(|_| Err(anyhow::anyhow!("listing panicked"))), workspaces)
+        });
+        let (sessions, workspaces) = (sessions?, workspaces?);
+        let outdated = self.ctx.catalog.lock().outdated(&self.id, &workspaces);
+        let mut layouts = HashMap::new();
+        for id in outdated {
+            if let Some(l) = conn.get_workspace(id)? {
+                let alive: HashSet<u64> = l.sessions.iter().copied().collect();
+                layouts.insert(id, Layout::parse(&l.json, &alive));
+            }
+        }
+        // Another connection since: its lists are newer.
+        if !self.connection().is_some_and(|c| Arc::ptr_eq(&c, conn)) {
+            return Ok(());
+        }
+        let known = self.ctx.catalog.lock().update(&self.id, now_unix(), &sessions, &workspaces, &layouts);
+        let (changed, first) = {
+            let mut s = self.state.lock();
+            s.sessions_at = Some(now_unix());
+            let changed = s.sessions != sessions;
+            s.sessions = sessions;
+            (changed, !std::mem::replace(&mut s.listed, true))
+        };
+        if changed {
+            self.ctx.changed(Topic::Hosts);
+        }
+        if known || first {
+            self.ctx.send(Event::Lists { host: self.id.clone() });
+        }
+        Ok(())
     }
 
     /// The network changed (Wi-Fi to cellular, a tunnel came up), or the app
@@ -532,6 +640,7 @@ impl HostConn {
             pane: panes.get(&(self.id.clone(), i.id)).copied(),
         });
         HostView {
+            color: self.ctx.settings.read().host_color(host.label()),
             sessions: sessions.collect(),
             sessions_at: s.sessions_at,
             login: s.shell.as_ref().and_then(|s| s.way(host.key.as_ref())),
@@ -626,9 +735,12 @@ impl HostConn {
 fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
     let mut was = None;
     let mut last_list = Instant::now();
+    let mut front = true;
     loop {
-        std::thread::sleep(Duration::from_millis(300));
+        // Nobody sees it in the background, and waking up costs battery.
+        std::thread::sleep(Duration::from_millis(if front { 300 } else { 2000 }));
         let (Some(host), Some(conn)) = (host.upgrade(), conn.upgrade()) else { return };
+        front = host.ctx.foreground.load(Ordering::Acquire);
         if host.state.lock().attempt != attempt {
             return;
         }
@@ -645,12 +757,14 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
                 return;
             }
             if up && was.is_some() {
+                host.ctx.send(Event::Up);
                 host.refresh();
             }
             was = Some(now);
         }
         // Titles and programs of sessions that aren't open here.
-        if up && host.ctx.foreground.load(Ordering::Acquire) && last_list.elapsed() > Duration::from_secs(5) {
+        let every = Duration::from_secs(if host.ctx.saves_data() { 15 } else { 5 });
+        if up && front && last_list.elapsed() > every {
             last_list = Instant::now();
             host.refresh();
         }

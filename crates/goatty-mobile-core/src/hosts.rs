@@ -171,6 +171,15 @@ impl Hosts {
         Ok(id)
     }
 
+    /// Move a host in the list.
+    pub fn shift(&mut self, id: &str, by: i32) -> Result<(), String> {
+        let Some(at) = self.list.iter().position(|h| h.id == id) else { return Ok(()) };
+        let to = (at as i64 + i64::from(by)).clamp(0, self.list.len() as i64 - 1) as usize;
+        let host = self.list.remove(at);
+        self.list.insert(to, host);
+        self.save()
+    }
+
     /// Whether jumping through `from` works for host `avoid`: every hop is
     /// saved and none is `avoid`.
     fn reaches(&self, from: &str, avoid: &str) -> bool {

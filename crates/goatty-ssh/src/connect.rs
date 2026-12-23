@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
+use crate::error::plain;
 use crate::{Error, Result};
 
 /// How long all attempts together may take.
@@ -18,7 +19,7 @@ const STAGGER: Duration = Duration::from_millis(250);
 pub(crate) async fn tcp(host: &str, port: u16) -> Result<TcpStream> {
     let work = async {
         let addrs: Vec<SocketAddr> =
-            tokio::net::lookup_host((host, port)).await.map_err(|e| Error::Resolve { host: host.into(), why: e.to_string() })?.collect();
+            tokio::net::lookup_host((host, port)).await.map_err(|e| Error::Resolve { host: host.into(), why: plain(e) })?.collect();
         if addrs.is_empty() {
             return Err(Error::Resolve { host: host.into(), why: "it has no address".into() });
         }
@@ -48,7 +49,7 @@ async fn race(host: &str, addrs: Vec<SocketAddr>) -> Result<TcpStream> {
         tokio::select! {
             Some(done) = tries.join_next() => match done {
                 Ok(Ok(stream)) => return Ok(stream),
-                Ok(Err(e)) => last = e.to_string(),
+                Ok(Err(e)) => last = plain(e),
                 Err(e) => last = e.to_string(),
             },
             () = stagger => {}
