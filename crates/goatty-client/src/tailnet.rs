@@ -4,6 +4,8 @@
 //!
 //! Outbound connections use plain TCP to the peer's tailnet address when
 //! Tailscale has a TUN device, else `tailscale nc` (`goatty_net::link`).
+//! Clients without the `tailscale` command open the TCP connection themselves
+//! and keep the key and the hosts themselves: [`embedded`].
 
 use std::io::{BufReader, Read, Write};
 use std::time::Duration;
@@ -12,13 +14,15 @@ use anyhow::{Context, Result, bail};
 use goatty_net::api::{NetStatus, Request, RouteStatus};
 use goatty_net::gateway::{self, GatewayError, Refusal};
 use goatty_net::identity::Identity;
-use goatty_net::link::{self, Deadline, Mode};
+use goatty_net::link::{self, Deadline, DialTarget, Link, Mode};
 use goatty_net::pairing::{KnownHost, KnownHosts, PairToken};
 use goatty_net::tailscale::{Node, Permission, State, Status, Tailscale, parse_host_port};
 use goatty_net::{DEFAULT_PORT, Paths};
 use parking_lot::Mutex;
 
 use crate::transport::{CloseHandle, Closer, StderrTail, TailnetTarget, Transport};
+
+pub mod embedded;
 
 /// How long connecting plus the gateway handshake may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -41,9 +45,13 @@ fn route(ts: &Tailscale, dns: &str, fallback: Option<&KnownHost>, name: &str) ->
 }
 
 /// Open a transport to a paired host: the gateway handshake (with this
-/// computer's device key; the host must show the key pinned when pairing),
-/// then the goatty protocol.
+/// device's key; the host must show the key pinned when pairing), then the
+/// goatty protocol.
 pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
+    if let Some(e) = &t.embedded {
+        let l = Link::tcp(e.dialer.dial(&DialTarget::from(&e.host), CONNECT_TIMEOUT)?)?;
+        return authenticate(l, &e.identity, &e.host.key);
+    }
     let paths = t.paths.as_ref().context("no $HOME: goatty keeps this computer's tailnet key there")?;
     let hosts = KnownHosts::load(&paths.hosts())?;
     let Some(host) = hosts.get(&t.dns).or_else(|| hosts.find(&t.dns)).cloned() else {
@@ -55,12 +63,17 @@ pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
     let identity = Identity::load_or_create(&paths.key())?;
     let (mode, addr) = route(&t.tailscale, &t.dns, Some(&host), &t.name)?;
     let l = link::open(&t.tailscale, mode, &addr, host.port, CONNECT_TIMEOUT)?;
+    authenticate(l, &identity, &host.key)
+}
+
+/// The gateway handshake on `l` with a host whose key must be `pinned`.
+fn authenticate(l: Link, identity: &Identity, pinned: &str) -> Result<Transport> {
     let stderr = l.stderr.clone();
     let mut reader = BufReader::with_capacity(256 << 10, l.reader);
     let mut writer = l.writer;
     {
         let _deadline = Deadline::start(&l.closer, CONNECT_TIMEOUT);
-        if let Err(e) = gateway::authenticate(&mut reader, &mut writer, &identity, &host.key) {
+        if let Err(e) = gateway::authenticate(&mut reader, &mut writer, identity, pinned) {
             l.closer.close();
             let said = stderr.lock().last().cloned();
             return Err(match said {
@@ -251,6 +264,7 @@ impl Pairing {
                 dns,
                 name,
                 addr: self.node.addr().unwrap_or_default().to_string(),
+                addr6: String::new(),
                 port: self.port,
                 key: self.key.clone(),
                 paired_unix: now_unix(),
@@ -315,7 +329,7 @@ pub fn pair_with_token(ts: &Tailscale, paths: &Paths, token_str: &str, my_name: 
         .map(|p| p.name.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| if !greeting.name.is_empty() { greeting.name.clone() } else { token.display_name().to_string() });
-    pin_host(paths, KnownHost { dns, name, addr, port: token.port, key: greeting.key, paired_unix: now_unix() })
+    pin_host(paths, KnownHost { dns, name, addr, addr6: String::new(), port: token.port, key: greeting.key, paired_unix: now_unix() })
 }
 
 /// Outcome of pairing a remote host through an already-authenticated control
@@ -400,6 +414,7 @@ pub fn pair_via_remote(
             dns: remote_dns.clone(),
             name: remote_name.clone(),
             addr: remote_addr.clone(),
+            addr6: String::new(),
             port: remote_port,
             key: remote_key.clone(),
             paired_unix: now_unix(),

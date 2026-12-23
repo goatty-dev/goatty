@@ -3514,6 +3514,7 @@ mod tests {
             name: "workstation".into(),
             paths: crate::tailnet::paths(),
             tailscale: goatty_net::tailscale::Tailscale::system(),
+            embedded: None,
         });
         assert_eq!(
             resolve_pane_folder(None, Some(&tailnet), Some("me@workstation"), Some(PathBuf::from("/home/me"))),

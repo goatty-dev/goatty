@@ -17,12 +17,17 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use goatty_net::identity::Identity;
+use goatty_net::link::DialTarget;
+use goatty_net::pairing::KnownHost;
+use goatty_net::tailscale::Tailscale;
 use goatty_proto::StreamOpts;
 use parking_lot::{Condvar, Mutex};
 
@@ -57,7 +62,46 @@ pub struct TailnetTarget {
     /// goatty's tailnet files on this computer (device key, pinned hosts);
     /// `None` without `$HOME` (never a shared temporary directory).
     pub paths: Option<goatty_net::Paths>,
-    pub tailscale: goatty_net::tailscale::Tailscale,
+    pub tailscale: Tailscale,
+    /// The key, the pinned host and the connection come from the client
+    /// itself ([`TailnetTarget::embedded`]): `paths` and `tailscale` aren't used.
+    pub embedded: Option<EmbeddedTailnet>,
+}
+
+/// What a client brings along to reach a paired host without the `tailscale`
+/// command and without goatty's files (goatty's mobile apps).
+#[derive(Debug, Clone)]
+pub struct EmbeddedTailnet {
+    /// This device's key, the one the host was paired with.
+    pub identity: Arc<Identity>,
+    /// The host as pairing returned it ([`crate::tailnet::embedded`]).
+    pub host: KnownHost,
+    pub dialer: Arc<dyn TailnetDialer>,
+}
+
+impl TailnetTarget {
+    /// A paired host reached through the client's own [`TailnetDialer`].
+    pub fn embedded(identity: Arc<Identity>, host: KnownHost, dialer: Arc<dyn TailnetDialer>) -> Self {
+        Self {
+            dns: host.dns.clone(),
+            name: host.name.clone(),
+            paths: None,
+            tailscale: Tailscale::with_program("tailscale"),
+            embedded: Some(EmbeddedTailnet { identity, host, dialer }),
+        }
+    }
+}
+
+/// Opens connections to tailnet hosts, for clients that must do it themselves
+/// (a phone binds the socket to the VPN's network first).
+pub trait TailnetDialer: std::fmt::Debug + Send + Sync {
+    /// Connect to `target` over the tailnet, giving up after `timeout`. Called
+    /// for every connection, automatic reconnects included, never on the UI
+    /// thread. The target may have a name, an IPv4 address, an IPv6 address or
+    /// several of them; which to try, and in what order, is up to the dialer.
+    /// An error comes back from [`Endpoint::connect`] as it is, so callers can
+    /// downcast it.
+    fn dial(&self, target: &DialTarget, timeout: Duration) -> Result<TcpStream>;
 }
 
 /// How an [`SshTarget`]'s commands reach it.

@@ -9,13 +9,14 @@
 //! screens (except with a chance of one in a million per attempt, and the
 //! host allows ten attempts per pairing window).
 
+use std::net::Ipv6Addr;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{hex, identity, unhex};
+use crate::{hex, identity, tailscale, text_code, unhex};
 
 /// Prefix for single-use headless pairing codes (`goatty-pair:...`).
 pub const PAIR_TOKEN_PREFIX: &str = "goatty-pair:";
@@ -34,6 +35,11 @@ pub struct PairToken {
     pub dns: String,
     /// Tailscale IP address when the token was created.
     pub addr: String,
+    /// Its tailnet IPv6 address too (`fd7a:115c:a1e0:…`), when it has one:
+    /// phones need it where the carrier uses 100.64.0.0/10 itself. Empty in
+    /// codes from hosts older than 0.4.6.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub addr6: String,
     /// Friendly Tailscale host name.
     pub name: String,
     /// Serve TCP port on the host.
@@ -54,25 +60,7 @@ impl PairToken {
     /// the code: the whole `goatty net pair goatty-pair:…` line, quotes, or a
     /// code wrapped across terminal lines. `None` when there's no code.
     pub fn find(s: &str) -> Option<String> {
-        let at = s.find(PAIR_TOKEN_PREFIX)?;
-        let rest = &s[at + PAIR_TOKEN_PREFIX.len()..];
-        let is_code = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=');
-        let mut lines = rest.split('\n');
-        let first = lines.next().unwrap_or_default();
-        let end = first.find(|c: char| !is_code(c)).unwrap_or(first.len());
-        let mut payload = first[..end].to_string();
-        // A code wrapped across terminal lines continues on the next lines,
-        // each nothing but code; anything else after it ends the code.
-        if first[end..].trim().is_empty() {
-            for line in lines {
-                let line = line.trim();
-                if line.is_empty() || !line.chars().all(is_code) {
-                    break;
-                }
-                payload.push_str(line);
-            }
-        }
-        (!payload.is_empty()).then(|| format!("{PAIR_TOKEN_PREFIX}{payload}"))
+        text_code::find(s, PAIR_TOKEN_PREFIX)
     }
 
     /// Stable identifier for pinning this host in `hosts.json`: MagicDNS name,
@@ -116,13 +104,20 @@ impl PairToken {
         buf.extend_from_slice(&self.port.to_be_bytes());
         buf.extend_from_slice(&key);
         buf.extend_from_slice(&secret);
-        for field in [&self.dns, &self.addr, &self.name] {
+        let mut name = self.name.clone();
+        // An address that doesn't fit is left out: the code works without it.
+        if let Some(hidden) = hidden_addr6(&self.addr6)
+            && name.len() + hidden.len() <= usize::from(u8::MAX)
+        {
+            name.push_str(&hidden);
+        }
+        for field in [&self.dns, &self.addr, &name] {
             let bytes = field.as_bytes();
             let len = u8::try_from(bytes.len()).map_err(|_| anyhow::anyhow!("pairing code field too long"))?;
             buf.push(len);
             buf.extend_from_slice(bytes);
         }
-        Ok(format!("{PAIR_TOKEN_PREFIX}{}", b64url_encode(&buf)))
+        Ok(format!("{PAIR_TOKEN_PREFIX}{}", text_code::b64url_encode(&buf)))
     }
 
     /// Decode a `goatty-pair:<base64url>` string. Whitespace inside the payload
@@ -131,7 +126,7 @@ impl PairToken {
         let trimmed = input.trim();
         let rest = trimmed.strip_prefix(PAIR_TOKEN_PREFIX).context("not a goatty pairing code (expected `goatty-pair:…`)")?;
         let compact: String = rest.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        let buf = b64url_decode(&compact).context("corrupted pairing code")?;
+        let buf = text_code::b64url_decode(&compact).context("corrupted pairing code")?;
         if buf.len() < 1 + 2 + 32 + 16 + 3 {
             bail!("pairing code is incomplete");
         }
@@ -155,75 +150,50 @@ impl PairToken {
             let end = at + usize::from(len);
             let slice = buf.get(at..end).context("pairing code is truncated")?;
             at = end;
-            let s = std::str::from_utf8(slice).context("pairing code contains invalid UTF-8")?;
-            Ok(s.chars().filter(|c| !c.is_control()).collect())
+            std::str::from_utf8(slice).map(str::to_string).context("pairing code contains invalid UTF-8")
         };
-        let dns = read_str()?.trim_end_matches('.').to_string();
-        let addr = read_str()?;
+        let visible = |s: &str| -> String { s.chars().filter(|c| !c.is_control()).collect() };
+        let dns = visible(&read_str()?).trim_end_matches('.').to_string();
+        let addr = visible(&read_str()?);
         let name = read_str()?;
+        let addr6 = shown_addr6(&name).unwrap_or_default();
+        let name = visible(&name);
         if at != buf.len() {
             bail!("pairing code has unexpected trailing bytes");
         }
         if dns.is_empty() && addr.is_empty() {
             bail!("pairing code has no host address");
         }
-        Ok(Self { version, dns, addr, name, port, key, secret })
+        Ok(Self { version, dns, addr, addr6, name, port, key, secret })
     }
 }
 
-const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+// The IPv6 address in a version 1 code. A version 1 decoder refuses bytes
+// after the last field and any other version, so a new field would lock every
+// goatty before 0.4.6 out of new hosts' codes. But it drops control characters
+// from the fields it reads: the address follows the name as control characters,
+// which old clients drop and new ones read. `ADDR6_MARK`, then the 80 bits
+// after Tailscale's fixed /48 prefix, 5 bits per character (U+0000–U+001F).
 
-fn b64url_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = chunk.get(1).copied().map_or(0, u32::from);
-        let b2 = chunk.get(2).copied().map_or(0, u32::from);
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(B64URL[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(B64URL[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(B64URL[((triple >> 6) & 0x3f) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(B64URL[(triple & 0x3f) as usize] as char);
-        }
-    }
-    out
+const ADDR6_MARK: char = '\u{7f}';
+const ADDR6_CHARS: usize = 16;
+
+/// `addr6` as control characters; `None` when it isn't a tailnet IPv6 address.
+fn hidden_addr6(addr6: &str) -> Option<String> {
+    let ip: Ipv6Addr = addr6.parse().ok().filter(tailscale::is_tailnet_v6)?;
+    let bits = ip.to_bits();
+    let chars = (0..ADDR6_CHARS).rev().map(|i| char::from((bits >> (5 * i)) as u8 & 0x1f));
+    Some(std::iter::once(ADDR6_MARK).chain(chars).collect())
 }
 
-fn b64url_val(b: u8) -> Option<u32> {
-    match b {
-        b'A'..=b'Z' => Some(u32::from(b - b'A')),
-        b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
-        b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
-        b'-' => Some(62),
-        b'_' => Some(63),
-        _ => None,
+/// The address [`hidden_addr6`] put at the end of a code's name field.
+fn shown_addr6(name: &str) -> Option<String> {
+    let (_, hidden) = name.rsplit_once(ADDR6_MARK)?;
+    if hidden.len() != ADDR6_CHARS || hidden.bytes().any(|b| b > 0x1f) {
+        return None;
     }
-}
-
-fn b64url_decode(s: &str) -> Result<Vec<u8>> {
-    let s = s.trim_end_matches('=');
-    let bytes = s.as_bytes();
-    if bytes.len() % 4 == 1 {
-        bail!("bad base64url length");
-    }
-    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
-    for chunk in bytes.chunks(4) {
-        let v0 = b64url_val(chunk[0]).context("bad base64url character")?;
-        let v1 = b64url_val(chunk[1]).context("bad base64url character")?;
-        let v2 = chunk.get(2).map(|&b| b64url_val(b).context("bad base64url character")).transpose()?;
-        let v3 = chunk.get(3).map(|&b| b64url_val(b).context("bad base64url character")).transpose()?;
-        out.push(((v0 << 2) | (v1 >> 4)) as u8);
-        if let Some(v2) = v2 {
-            out.push((((v1 & 0x0f) << 4) | (v2 >> 2)) as u8);
-            if let Some(v3) = v3 {
-                out.push((((v2 & 0x03) << 6) | v3) as u8);
-            }
-        }
-    }
-    Ok(out)
+    let low = hidden.bytes().fold(0u128, |bits, b| bits << 5 | u128::from(b));
+    Some(Ipv6Addr::from_bits(tailscale::TAILNET_V6_PREFIX | low).to_string())
 }
 
 /// The 6-digit code for a pairing between `host_key` and `client_key`
@@ -301,6 +271,12 @@ pub struct KnownHost {
     pub name: String,
     /// Its tailnet address when it paired (used when the status can't be read).
     pub addr: String,
+    /// Its tailnet IPv6 address, when `addr` is IPv4 and the host said it in
+    /// its pairing code. Only clients that dial themselves use it
+    /// ([`crate::link::DialTarget`]): with Tailscale's CLI, its live status
+    /// has the addresses.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub addr6: String,
     pub port: u16,
     /// Its public key (hex): a host that shows another is refused.
     pub key: String,
@@ -395,6 +371,7 @@ mod tests {
             dns: "box.ts.net".into(),
             name: "box".into(),
             addr: "100.1.2.3".into(),
+            addr6: String::new(),
             port: 7422,
             key: "c".repeat(64),
             paired_unix: 1,
@@ -416,6 +393,7 @@ mod tests {
             version: 1,
             dns: "vps.tail1234.ts.net".into(),
             addr: "100.64.0.9".into(),
+            addr6: String::new(),
             name: "vps".into(),
             port: 7500,
             key: "ab".repeat(32),
@@ -444,5 +422,57 @@ mod tests {
         assert_eq!(PairToken::find(&format!("{encoded}\nPaste it there.")).as_deref(), Some(encoded.as_str()));
         assert_eq!(PairToken::find("devbox:7422"), None);
         assert_eq!(PairToken::find("goatty-pair:"), None);
+    }
+
+    /// The strings version 1 decoders before 0.4.6 read from a code, the way
+    /// they did it: exact length, then control characters dropped.
+    fn as_an_old_client_reads(code: &str) -> Vec<String> {
+        let buf = text_code::b64url_decode(code.strip_prefix(PAIR_TOKEN_PREFIX).unwrap()).unwrap();
+        assert_eq!(buf[0], 1);
+        let (mut at, mut fields) = (51, Vec::new());
+        for _ in 0..3 {
+            let end = at + 1 + usize::from(buf[at]);
+            let s = std::str::from_utf8(&buf[at + 1..end]).unwrap();
+            fields.push(s.chars().filter(|c| !c.is_control()).collect());
+            at = end;
+        }
+        assert_eq!(at, buf.len(), "old clients refuse trailing bytes");
+        fields
+    }
+
+    #[test]
+    fn a_code_carries_ipv6_past_old_clients() {
+        let v4_only = PairToken {
+            version: 1,
+            dns: "vps.tail1234.ts.net".into(),
+            addr: "100.64.0.9".into(),
+            addr6: String::new(),
+            name: "vps".into(),
+            port: 7422,
+            key: "ab".repeat(32),
+            secret: "cd".repeat(16),
+        };
+        for addr6 in ["fd7a:115c:a1e0::1", "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240", "fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff"] {
+            for name in ["vps", ""] {
+                let tok = PairToken { addr6: addr6.into(), name: name.into(), ..v4_only.clone() };
+                let code = tok.encode().unwrap();
+                assert_eq!(PairToken::decode(&code).unwrap(), tok);
+                assert_eq!(as_an_old_client_reads(&code), ["vps.tail1234.ts.net", "100.64.0.9", name]);
+            }
+        }
+        // An old host's code has none, and looks as it always did.
+        let old = v4_only.encode().unwrap();
+        assert_eq!(old.len(), PAIR_TOKEN_PREFIX.len() + (54 + 19 + 10 + 3usize).div_ceil(3) * 4 - 1);
+        assert_eq!(PairToken::decode(&old).unwrap().addr6, "");
+        // Only Tailscale's range travels; anything else is left out.
+        let other = PairToken { addr6: "2001:db8::1".into(), ..v4_only.clone() };
+        assert_eq!(other.encode().unwrap(), old);
+        // A name too long to add it: the code still works.
+        let long = PairToken { addr6: "fd7a:115c:a1e0::1".into(), name: "n".repeat(250), ..v4_only };
+        assert_eq!(PairToken::decode(&long.encode().unwrap()).unwrap().addr6, "");
+        // Control characters that aren't an address.
+        assert_eq!(shown_addr6("vps\u{7f}\u{1}\u{2}"), None);
+        assert_eq!(shown_addr6(&format!("vps\u{7f}{}", "a".repeat(16))), None);
+        assert_eq!(shown_addr6(&format!("vps\u{7f}{}", "é".repeat(8))), None);
     }
 }

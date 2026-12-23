@@ -2356,6 +2356,7 @@ dependencies = [
  "log",
  "mimalloc",
  "parking_lot 0.13.0",
+ "qrcodegen",
  "serde",
  "serde_json",
  "tempfile",
@@ -2378,6 +2379,7 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "windows-sys 0.101.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -4986,6 +4988,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"

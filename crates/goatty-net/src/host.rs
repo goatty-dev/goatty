@@ -294,6 +294,7 @@ impl Host {
                     version: 1,
                     dns: ts.me.dns.clone(),
                     addr: ts.me.addr().unwrap_or_default().to_string(),
+                    addr6: ts.me.addr6().unwrap_or_default().to_string(),
                     name: ts.me.name.clone(),
                     port: state.port,
                     key: key.clone(),
