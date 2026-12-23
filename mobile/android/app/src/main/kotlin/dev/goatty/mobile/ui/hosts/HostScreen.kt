@@ -242,6 +242,7 @@ fun HostPage(
             is Phase.Installing -> Group {
                 Item(phase.step.words(), if (phase.total > 0u) "${size(phase.done)} of ${size(phase.total)}" else null)
                 if (phase.total > 0u) LinearProgressIndicator({ (phase.done.toFloat() / phase.total.toFloat()).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+                else LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             else -> {}
         }
