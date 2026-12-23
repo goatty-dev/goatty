@@ -298,7 +298,7 @@ fun TerminalMenu(
             Item("Text size", icon = R.drawable.ic_case_sensitive, trailing = {
                 Stepper("${(textSize * 10).toInt() / 10f}".removeSuffix(".0"), "Smaller text", "Bigger text", { onAction("decrease_font_size") }, { onAction("increase_font_size") })
             })
-            if (pane?.usesMouse == true) SwitchItem("Touch controls the program", "Off: touch scrolls and selects", touchProgram, R.drawable.ic_hand, onTouch)
+            if (pane?.usesMouse == true) SwitchItem("Touch controls the program", "Off: touch scrolls and selects", touchProgram, R.drawable.ic_hand, onChange = onTouch)
             Item("Read last output", "Full screen, with search", R.drawable.ic_file_text, onClick = { onAction("view_last_output") })
         }
         if (pane?.lineEditing == true) {

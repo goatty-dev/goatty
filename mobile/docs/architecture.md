@@ -570,12 +570,14 @@ The phone can also do the host's part: a connected host's page **Tailscale** tur
 
 - [x] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered (`routes.json`).
 - [x] All routes must show the same pinned host key. If one shows another, the warning names the address it came from.
+- [x] A computer saved twice, over SSH and over Tailscale, is one computer to workspaces: nothing is listed or opened twice, and when one way is gone, the other takes over within seconds. goattyd has no name for itself that both ways could ask for, so they are recognized by their sessions (number, process and start time), or by having been paired over SSH.
 
 ### Plain SSH
 
-There is no daemon. `goatty-plain` stands in for one inside the app: it speaks goatty's protocol to the same client and runs the terminals in `goatty-term`, each on an SSH channel of its own. So tabs, scrolling and search are the same code as with goattyd. What it can't do is outlive the connection.
+There is no daemon. `goatty-plain` stands in for one inside the app: it speaks goatty's protocol to the same client and runs the terminals in `goatty-term`, each on an SSH channel of its own. So tabs, scrolling and search are the same code as with goattyd. What it can't do is outlive the connection. Such a host has workspaces too, for as long as the app is connected to it.
 
 - [x] The host's page says "Shells end with the connection" and offers goattyd, or tmux through a command that runs on connect. That command is read for each first terminal, so changing it doesn't sign out. Changes that do end shells are asked about before saving.
+- [x] After the time limit in the background, a host stays connected while shells run on it without goattyd. When its connection is lost, the app says that they were cut off.
 - [x] Jump hosts, each with its own host key check and login. A host over Tailscale can't be one: there's no SSH.
 - [x] Agent forwarding ("Lend SSH keys") off by default, with a confirmation per use that says what is signed and with which key. The agent ends with the last shell that lends keys. Only without goattyd, whose terminals outlive the connection that would carry it.
 - [ ] Port forwarding (local) later.
@@ -657,7 +659,7 @@ Flow control with an adaptive window, skip-and-resync when a client falls behind
 - [x] **Hidden panes:** on metered networks, only visible panes stream. Others are detached and reattached when shown. Agent state for hidden panes needs U3.
 - [x] **Smaller first load:** fewer history lines on metered networks (500 instead of 2000), the rest on scroll.
 - [ ] **Live output is not compressed** in the protocol today. Try SSH compression (`zlib@openssh.com`), and consider U8. Not tried yet: it needs real numbers from M5.6 first.
-- [x] **Data use** per host, shown in its details. A data saver switch: auto, on, off.
+- [x] **Data use** per host, shown in its details. A data saver switch: auto, on, off. Not for hosts over Tailscale, whose connection goatty's client opens and encrypts by itself: they show no data use, load the whole history, and ping every 5 s also in the background.
 - [x] **No reconnect loops** without a network. Wait for the system to report one.
 
 ### Background

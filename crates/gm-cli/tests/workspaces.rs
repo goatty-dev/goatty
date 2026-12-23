@@ -399,6 +399,41 @@ fn the_data_saver_attaches_only_what_is_seen() {
 
 #[test]
 #[ignore = "needs testhost/run.sh up"]
+fn a_new_workspace_has_one_shell() {
+    let _host = quiet();
+    let p = phone("dev");
+    p.connect();
+    struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    // Lists that arrive while a workspace is joined are another reason to go on.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let made: Vec<_> = std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    p.app.refresh(p.host.clone());
+                }
+            });
+        }
+        let _stop = Stop(&done);
+        (0..12).map(|i| p.new_workspace(&format!("one {i}")).uid).collect()
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    p.app.refresh(p.host.clone());
+    let cards = p.app.start_view().workspaces;
+    let tabs: Vec<_> = made.iter().map(|uid| cards.iter().find(|c| c.uid == *uid).map(|c| c.tabs)).collect();
+    for uid in made {
+        p.app.close_workspace(uid, true).unwrap();
+    }
+    assert!(tabs.iter().all(|t| *t == Some(1)), "{tabs:?}");
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
 fn a_workspace_without_goattyd() {
     let _host = quiet();
     let p = phone("dev");

@@ -424,6 +424,7 @@ impl Shared {
             return;
         };
         self.show(uid, &goal.host);
+        let (asked, then) = (goal.host.clone(), goal.then.clone());
         // What's open came over the other way.
         if let Some(twin) = self.desk.lock().open.as_ref().filter(|o| o.host(&goal.host).is_none()).and_then(|o| self.twin(o, &goal.host)) {
             goal.host = twin;
@@ -434,6 +435,11 @@ impl Shared {
             let mut d = self.desk.lock();
             let d = &mut *d;
             let (Some(open), Some(goal)) = (&mut d.open, &mut d.goal) else { return };
+            // Several threads come here. Another one may have started the
+            // shell already, or the user wants something else by now.
+            if goal.running || goal.then != then || ![&host, &asked].contains(&&goal.host) || goal.uid.is_some_and(|u| u != uid) {
+                return;
+            }
             goal.uid = Some(uid);
             goal.host = host;
             let joined = open.host(&goal.host).is_some_and(|h| h.joined);

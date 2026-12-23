@@ -43,13 +43,14 @@ scripts/fetch-goattyd.sh /tmp/goattyd
 testhost/run.sh goattyd /tmp/goattyd
 
 cd core
-cargo test -p goatty-ssh -p gm-cli -- --ignored --test-threads=1
+cargo test -p goatty-ssh -p goatty-plain -p gm-cli -- --ignored --test-threads=1
 ```
 
 `run.sh up` makes a new container, so install goattyd again after it.
 
 - `gm-cli/tests/testhost.rs`: connecting, terminals, bad networks, sizes.
 - `gm-cli/tests/workspaces.rs`: several clients that edit one workspace at the same time, workspaces over two hosts (users `dev` and `second`), resting in the background, agents.
+- `gm-cli/tests/ways.rs`: Tailscale, hosts without goattyd, several addresses, imports. The tests over Tailscale need `TESTHOST_TAILNET` (see `run.sh`) and pass without a word otherwise.
 - `gm-cli/tests/demo.rs`: the demo host. Needs no container.
 
 These tests log in, lose the network for 30 seconds, change host keys, install goattyd and more. They only use the container, never a goattyd of yours. `testhost/run.sh` without arguments lists what it can do, a slow cellular link for example.
@@ -67,6 +68,7 @@ cd android
 ./gradlew :app:installDebug                    # arm64 phones
 ./gradlew :app:installDebug -Pabis=x86_64      # an emulator
 ./gradlew :terminal:testDebugUnitTest :app:testDebugUnitTest
+./gradlew --no-parallel --max-workers=1 …      # with 8 GB of memory, and never lint and a build in one go
 ```
 
 Gradle builds the Rust library and the bindings itself.
