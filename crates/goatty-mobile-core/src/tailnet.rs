@@ -27,6 +27,7 @@ use parking_lot::Mutex;
 
 use crate::conn::FailureKind;
 use crate::hosts::{Address, Host, TailnetPeer, Way};
+use crate::network::Network;
 use crate::platform::Platform;
 use crate::{App, CoreError, Ctx};
 
@@ -61,6 +62,9 @@ pub(crate) enum DialError {
 /// Opens connections through the tunnel, and only there.
 pub(crate) struct Dialer {
     platform: Arc<dyn Platform>,
+    /// Wait for the phone to have one, until nobody wants it anymore.
+    network: Option<Arc<Network>>,
+    over: AtomicBool,
     /// Why the last try failed; the connection retries by itself and doesn't
     /// say.
     trouble: Mutex<Option<DialError>>,
@@ -88,7 +92,28 @@ impl std::fmt::Debug for Dialer {
 
 impl Dialer {
     pub fn new(ctx: &Ctx) -> Arc<Self> {
-        Arc::new(Self { platform: ctx.platform.clone(), trouble: Mutex::default(), reached: Mutex::default(), refused: Mutex::default() })
+        Arc::new(Self::with(ctx, None))
+    }
+
+    /// For a connection that's meant to last.
+    pub fn lasting(ctx: &Ctx) -> Arc<Self> {
+        Arc::new(Self::with(ctx, Some(ctx.network.clone())))
+    }
+
+    fn with(ctx: &Ctx, network: Option<Arc<Network>>) -> Self {
+        Self {
+            platform: ctx.platform.clone(),
+            network,
+            over: AtomicBool::new(false),
+            trouble: Mutex::default(),
+            reached: Mutex::default(),
+            refused: Mutex::default(),
+        }
+    }
+
+    /// The user disconnected: don't wait for a network.
+    pub fn end(&self) {
+        self.over.store(true, Ordering::Release);
     }
 
     pub fn trouble(&self) -> Option<DialError> {
@@ -160,6 +185,10 @@ impl Dialer {
 
 impl TailnetDialer for Dialer {
     fn dial(&self, target: &DialTarget, timeout: Duration) -> Result<TcpStream> {
+        if let Some(network) = &self.network {
+            network.wait(|| self.over.load(Ordering::Acquire));
+            anyhow::ensure!(!self.over.load(Ordering::Acquire), "disconnected");
+        }
         let r = self.connect(target, timeout);
         *self.trouble.lock() = r.as_ref().err().cloned();
         *self.reached.lock() = r.is_ok().then(Instant::now);

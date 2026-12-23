@@ -10,17 +10,23 @@
 
 uniffi::setup_scaffolding!();
 
-mod app;
+pub mod agent;
+pub mod app;
 mod chord;
 pub mod conn;
+pub mod demo;
 mod files;
+pub mod fuzzy;
 pub mod hosts;
+pub mod icons;
 pub mod import;
 pub mod input;
 mod install;
 pub mod keybar;
 pub mod keys;
 pub mod links;
+pub mod network;
+mod notices;
 pub mod output;
 pub mod pane;
 pub mod platform;
@@ -31,6 +37,8 @@ pub mod settings;
 pub mod shapes;
 pub mod tailnet;
 pub mod theme;
+mod wire;
+pub mod workspace;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,7 +49,7 @@ pub use app::{App, AppConfig, AppDescription};
 pub use install::{InstallStep, VERSION as DAEMON_VERSION};
 pub use pane::Pane;
 use parking_lot::{Mutex, RwLock};
-pub use platform::{PaneEvent, Platform, PlatformError, Progress, Topic};
+pub use platform::{Notice, NoticeKind, PaneEvent, Platform, PlatformError, Progress, Topic};
 
 /// Why something didn't work, in words for the user.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -93,11 +101,29 @@ pub(crate) struct Ctx {
     modifiers: Mutex<keybar::Modifiers>,
     questions: questions::Questions,
     foreground: AtomicBool,
+    network: Arc<network::Network>,
+    usage: network::Usage,
+    catalog: Mutex<workspace::catalog::Catalog>,
+    /// To the thread that looks after the open workspace.
+    events: flume::Sender<workspace::Event>,
 }
 
 impl Ctx {
     fn changed(&self, topic: Topic) {
         self.platform.changed(topic);
+    }
+
+    fn send(&self, event: workspace::Event) {
+        let _ = self.events.send(event);
+    }
+
+    /// Only what's on screen may use data.
+    fn saves_data(&self) -> bool {
+        match self.settings.read().mobile.data_saver {
+            settings::DataSaver::Auto => self.network.metered(),
+            settings::DataSaver::On => true,
+            settings::DataSaver::Off => false,
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
+use crate::error::plain;
 use crate::{Error, Result, Route};
 
 /// How long all attempts together may take.
@@ -74,7 +75,7 @@ fn words(e: &std::io::Error, port: u16) -> String {
         K::ConnectionRefused => format!("refuses connections on port {port}. Is SSH on there, and on this port?"),
         K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown | K::AddrNotAvailable => "can't be reached from this network".into(),
         K::TimedOut => "didn't answer in time".into(),
-        _ => format!("can't be reached: {}", e.to_string().split(" (os error").next().unwrap_or_default()),
+        _ => format!("can't be reached: {}", plain(e)),
     }
 }
 

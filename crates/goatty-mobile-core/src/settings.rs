@@ -7,6 +7,7 @@ use goatty_config::{
     ClientSettings, CtrlBackspace, CtrlDelete, CursorShape, LinkClick, LocalEcho, MiddleClick, Padding, PasteConfirm, ProgramCopy,
     Renderer, RightClick, ThemeColors, ThemeLibrary,
 };
+use goatty_config::{CloseRunning, HostColor, NotifyWhen, PaneSettings, TabActivity, TabBarShow, TabSettings, TabStyle};
 use goatty_term::input::KeyOptions;
 use goatty_term::{CursorKind, Palette};
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,113 @@ pub enum LinkTap {
     Off,
 }
 
+/// How the tabs look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum TabLook {
+    #[default]
+    Modern,
+    Compact,
+    /// A list at the side. Only in wide windows; elsewhere it's `Modern`.
+    Sidebar,
+}
+
+/// What marks a tab that isn't on screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum TabMark {
+    /// A command finished.
+    #[default]
+    Finished,
+    Output,
+    Off,
+}
+
+/// Closing a pane or a tab with a program in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum CloseBusy {
+    #[default]
+    Ask,
+    Detach,
+    Close,
+}
+
+/// When a notification comes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum NotifyRule {
+    Never,
+    /// While another app is in front.
+    #[default]
+    Unfocused,
+    /// While the pane isn't on screen.
+    Background,
+    Always,
+}
+
+/// How old a session may be for the app to open right in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeWithin {
+    Never,
+    Hour,
+    #[default]
+    HalfDay,
+    Day,
+    Always,
+}
+
+impl ResumeWithin {
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::Never => 0,
+            Self::Hour => 3600,
+            Self::HalfDay => 12 * 3600,
+            Self::Day => 24 * 3600,
+            Self::Always => u64::MAX,
+        }
+    }
+}
+
+/// Opening a session that another window has the size of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum SizeOnOpen {
+    #[default]
+    Watch,
+    Take,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DataSaver {
+    /// On metered networks.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// How long connections stay open after leaving the app.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepAlive {
+    QuarterHour,
+    #[default]
+    Hour,
+    FourHours,
+    /// Until the user disconnects.
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum AppLock {
+    #[default]
+    Off,
+    OnOpen,
+    AfterMinute,
+    AfterFive,
+    AfterFifteen,
+}
+
 /// Everything the settings screen shows. Read and written as a whole.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Settings {
@@ -162,6 +270,75 @@ pub struct Settings {
     pub composer_enter: bool,
     /// Drawing times and link numbers over the terminal.
     pub show_stats: bool,
+    // tabs and panes (goatty's own)
+    pub tab_look: TabLook,
+    /// The tab bar hides with a single tab.
+    pub hide_single_tab: bool,
+    pub tab_icons: bool,
+    pub mark_bell: bool,
+    pub mark_activity: TabMark,
+    pub sidebar_width: f32,
+    pub sidebar_collapsed: bool,
+    /// How much panes without focus fade, in percent.
+    pub dim_inactive: u32,
+    pub close_busy: CloseBusy,
+    /// A new floating pane's size, in percent of the tab.
+    pub floating_width: u32,
+    pub floating_height: u32,
+    // notifications (goatty's own)
+    pub notify_in_app: NotifyRule,
+    pub notify_system: NotifyRule,
+    pub notify_waiting: bool,
+    pub notify_done: bool,
+    pub notify_programs: bool,
+    // start, size, network and privacy: the phone's
+    pub resume: ResumeWithin,
+    /// The workspace to open instead of the start screen, by its id.
+    pub pinned: Option<String>,
+    pub swipe_panes: bool,
+    pub size_on_open: SizeOnOpen,
+    /// 0: as many as fit.
+    pub min_columns: u32,
+    pub data_saver: DataSaver,
+    pub keep_alive: KeepAlive,
+    pub app_lock: AppLock,
+    pub hide_in_switcher: bool,
+    pub block_screenshots: bool,
+    /// Notifications say on the lock screen what they're about.
+    pub lock_screen_text: bool,
+}
+
+impl From<NotifyWhen> for NotifyRule {
+    fn from(w: NotifyWhen) -> Self {
+        match w {
+            NotifyWhen::Never => Self::Never,
+            NotifyWhen::Unfocused => Self::Unfocused,
+            NotifyWhen::Background => Self::Background,
+            NotifyWhen::Always => Self::Always,
+        }
+    }
+}
+
+impl From<NotifyRule> for NotifyWhen {
+    fn from(w: NotifyRule) -> Self {
+        match w {
+            NotifyRule::Never => Self::Never,
+            NotifyRule::Unfocused => Self::Unfocused,
+            NotifyRule::Background => Self::Background,
+            NotifyRule::Always => Self::Always,
+        }
+    }
+}
+
+fn percent(share: f32) -> u32 {
+    (share * 100.0).round() as u32
+}
+
+/// Only when it's another percentage, so a finer value from a file stays.
+fn set_percent(share: &mut f32, to: u32, least: f32, most: f32) {
+    if percent(*share) != to {
+        *share = (to as f32 / 100.0).clamp(least, most);
+    }
 }
 
 pub const MIN_FONT_SIZE: f32 = 6.0;
@@ -187,6 +364,17 @@ pub struct Mobile {
     pub volume_keys_resize: bool,
     pub composer_enter: bool,
     pub show_stats: bool,
+    pub resume: ResumeWithin,
+    pub pinned: Option<String>,
+    pub swipe_panes: bool,
+    pub size_on_open: SizeOnOpen,
+    pub min_columns: u32,
+    pub data_saver: DataSaver,
+    pub keep_alive: KeepAlive,
+    pub app_lock: AppLock,
+    pub hide_in_switcher: bool,
+    pub block_screenshots: bool,
+    pub lock_screen_text: bool,
     pub keys: KeyLayout,
 }
 
@@ -207,6 +395,17 @@ impl Default for Mobile {
             volume_keys_resize: false,
             composer_enter: true,
             show_stats: false,
+            resume: ResumeWithin::default(),
+            pinned: None,
+            swipe_panes: true,
+            size_on_open: SizeOnOpen::default(),
+            min_columns: 0,
+            data_saver: DataSaver::default(),
+            keep_alive: KeepAlive::default(),
+            app_lock: AppLock::default(),
+            hide_in_switcher: true,
+            block_screenshots: false,
+            lock_screen_text: false,
             keys: KeyLayout::default(),
         }
     }
@@ -318,6 +517,29 @@ impl Store {
         self.client.clipboard.programs
     }
 
+    /// Whether tabs mark the bell, and what else they mark.
+    pub fn view_marks(&self) -> (bool, TabMark) {
+        let view = self.view();
+        (view.mark_bell, view.mark_activity)
+    }
+
+    pub fn client(&self) -> &ClientSettings {
+        &self.client
+    }
+
+    /// A host's color: the one chosen for it, else from its name.
+    pub fn host_color(&self, name: &str) -> u32 {
+        match self.client.tabs.host_color(name).unwrap_or_else(|| HostColor::automatic(name)) {
+            HostColor::Ansi(n) => 0xff00_0000 | self.colors().ansi[usize::from(n) % 16].0,
+            HostColor::Custom(c) => 0xff00_0000 | c.0,
+        }
+    }
+
+    /// `ansi`: one of the theme's colors; `None`: from its name again.
+    pub fn set_host_color(&mut self, name: &str, ansi: Option<u8>) {
+        self.client.tabs.set_host_color(name, ansi.map(HostColor::Ansi));
+    }
+
     pub fn max_download(&self) -> u64 {
         self.client.links.remote_max_bytes()
     }
@@ -400,6 +622,45 @@ impl Store {
             volume_keys_resize: m.volume_keys_resize,
             composer_enter: m.composer_enter,
             show_stats: m.show_stats,
+            tab_look: match c.tabs.style {
+                TabStyle::Modern => TabLook::Modern,
+                TabStyle::Compact => TabLook::Compact,
+                TabStyle::Vertical => TabLook::Sidebar,
+            },
+            hide_single_tab: c.tabs.show == TabBarShow::Multiple,
+            tab_icons: c.tabs.icons,
+            mark_bell: c.tabs.mark_bell,
+            mark_activity: match c.tabs.mark_activity {
+                TabActivity::Finished => TabMark::Finished,
+                TabActivity::Output => TabMark::Output,
+                TabActivity::Off => TabMark::Off,
+            },
+            sidebar_width: c.tabs.sidebar_width,
+            sidebar_collapsed: c.tabs.sidebar_collapsed,
+            dim_inactive: percent(c.panes.dim_inactive),
+            close_busy: match c.panes.close_running {
+                CloseRunning::Ask => CloseBusy::Ask,
+                CloseRunning::Detach => CloseBusy::Detach,
+                CloseRunning::Close => CloseBusy::Close,
+            },
+            floating_width: percent(c.panes.floating_width),
+            floating_height: percent(c.panes.floating_height),
+            notify_in_app: c.notifications.in_app.into(),
+            notify_system: c.notifications.system.into(),
+            notify_waiting: c.notifications.agent_waiting,
+            notify_done: c.notifications.agent_done,
+            notify_programs: c.notifications.programs,
+            resume: m.resume,
+            pinned: m.pinned.clone(),
+            swipe_panes: m.swipe_panes,
+            size_on_open: m.size_on_open,
+            min_columns: m.min_columns,
+            data_saver: m.data_saver,
+            keep_alive: m.keep_alive,
+            app_lock: m.app_lock,
+            hide_in_switcher: m.hide_in_switcher,
+            block_screenshots: m.block_screenshots,
+            lock_screen_text: m.lock_screen_text,
         }
     }
 
@@ -463,6 +724,34 @@ impl Store {
             LinkMouse::Click => LinkClick::Click,
             LinkMouse::Off => LinkClick::Off,
         };
+        c.tabs.style = match s.tab_look {
+            TabLook::Modern => TabStyle::Modern,
+            TabLook::Compact => TabStyle::Compact,
+            TabLook::Sidebar => TabStyle::Vertical,
+        };
+        c.tabs.show = if s.hide_single_tab { TabBarShow::Multiple } else { TabBarShow::Always };
+        (c.tabs.icons, c.tabs.mark_bell) = (s.tab_icons, s.mark_bell);
+        c.tabs.mark_activity = match s.mark_activity {
+            TabMark::Finished => TabActivity::Finished,
+            TabMark::Output => TabActivity::Output,
+            TabMark::Off => TabActivity::Off,
+        };
+        c.tabs.sidebar_width = s.sidebar_width.clamp(TabSettings::MIN_SIDEBAR_WIDTH, TabSettings::MAX_SIDEBAR_WIDTH);
+        c.tabs.sidebar_collapsed = s.sidebar_collapsed;
+        set_percent(&mut c.panes.dim_inactive, s.dim_inactive, 0.0, PaneSettings::MAX_DIM);
+        c.panes.close_running = match s.close_busy {
+            CloseBusy::Ask => CloseRunning::Ask,
+            CloseBusy::Detach => CloseRunning::Detach,
+            CloseBusy::Close => CloseRunning::Close,
+        };
+        let (least, most) = (PaneSettings::MIN_FLOATING_SIZE, PaneSettings::MAX_FLOATING_SIZE);
+        set_percent(&mut c.panes.floating_width, s.floating_width, least, most);
+        set_percent(&mut c.panes.floating_height, s.floating_height, least, most);
+        c.notifications.in_app = s.notify_in_app.into();
+        c.notifications.system = s.notify_system.into();
+        c.notifications.agent_waiting = s.notify_waiting;
+        c.notifications.agent_done = s.notify_done;
+        c.notifications.programs = s.notify_programs;
         for issue in c.validate() {
             log::info!("settings: {issue:?}");
         }
@@ -481,6 +770,17 @@ impl Store {
         m.volume_keys_resize = s.volume_keys_resize;
         m.composer_enter = s.composer_enter;
         m.show_stats = s.show_stats;
+        m.resume = s.resume;
+        m.pinned = s.pinned;
+        m.swipe_panes = s.swipe_panes;
+        m.size_on_open = s.size_on_open;
+        m.min_columns = s.min_columns.min(400);
+        m.data_saver = s.data_saver;
+        m.keep_alive = s.keep_alive;
+        m.app_lock = s.app_lock;
+        m.hide_in_switcher = s.hide_in_switcher;
+        m.block_screenshots = s.block_screenshots;
+        m.lock_screen_text = s.lock_screen_text;
     }
 }
 
@@ -513,6 +813,33 @@ mod tests {
             link_tap: LinkTap::Open,
             font_fallbacks: vec!["Noto Sans JP".into()],
             padding: 10.0,
+            tab_look: TabLook::Sidebar,
+            hide_single_tab: true,
+            tab_icons: false,
+            mark_bell: false,
+            mark_activity: TabMark::Output,
+            sidebar_width: 300.0,
+            sidebar_collapsed: true,
+            dim_inactive: 35,
+            close_busy: CloseBusy::Detach,
+            floating_width: 60,
+            floating_height: 55,
+            notify_in_app: NotifyRule::Never,
+            notify_system: NotifyRule::Always,
+            notify_waiting: false,
+            notify_done: false,
+            notify_programs: false,
+            resume: ResumeWithin::Day,
+            pinned: Some("main".into()),
+            swipe_panes: false,
+            size_on_open: SizeOnOpen::Take,
+            min_columns: 100,
+            data_saver: DataSaver::On,
+            keep_alive: KeepAlive::Always,
+            app_lock: AppLock::AfterFive,
+            hide_in_switcher: false,
+            block_screenshots: true,
+            lock_screen_text: true,
             ..first
         };
         store.apply(changed.clone());
@@ -532,6 +859,18 @@ mod tests {
             assert_eq!(0xff00_0000 | store.palette().background.to_u32(), theme.background);
             assert_eq!(ui.terminal.len(), 21);
         }
+    }
+
+    #[test]
+    fn hosts_have_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path());
+        let own = store.host_color("prod");
+        assert_eq!(own, store.host_color("prod"));
+        store.set_host_color("prod", Some(1));
+        assert_eq!(store.host_color("prod"), 0xff00_0000 | store.colors().ansi[1].0);
+        store.set_host_color("prod", None);
+        assert_eq!(store.host_color("prod"), own);
     }
 
     #[test]

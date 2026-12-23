@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use goatty_mobile_core::questions::QuestionKind;
 use goatty_mobile_core::tailnet::TailnetWay;
-use goatty_mobile_core::{App, AppConfig, CoreError, PaneEvent, Platform, PlatformError, Progress, Topic};
+use goatty_mobile_core::{App, AppConfig, CoreError, Notice, PaneEvent, Platform, PlatformError, Progress, Topic};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{DerSignature, SigningKey};
 use p256::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey as _};
@@ -30,6 +30,8 @@ pub struct Desktop {
     woken: Condvar,
     events: Mutex<Vec<(u64, PaneEvent)>>,
     dirty: Mutex<HashMap<u64, u64>>,
+    /// The notices shown now.
+    pub notices: Mutex<Vec<Notice>>,
     pub signatures: AtomicU64,
     /// The desktop's own routes lead into the tailnet, if it's in one.
     pub tailnet: Mutex<TailnetWay>,
@@ -43,6 +45,7 @@ impl Desktop {
             woken: Condvar::new(),
             events: Mutex::default(),
             dirty: Mutex::default(),
+            notices: Mutex::default(),
             signatures: AtomicU64::new(0),
             tailnet: Mutex::new(TailnetWay::Through { network: 0 }),
         });
@@ -102,6 +105,19 @@ impl Platform for Desktop {
 
     fn pane_event(&self, pane: u64, event: PaneEvent) {
         self.events.lock().push((pane, event));
+        self.notify();
+    }
+
+    fn notice(&self, notice: Notice) {
+        let mut all = self.notices.lock();
+        all.retain(|n| n.key != notice.key);
+        all.push(notice);
+        drop(all);
+        self.notify();
+    }
+
+    fn notice_over(&self, key: String) {
+        self.notices.lock().retain(|n| n.key != key);
         self.notify();
     }
 

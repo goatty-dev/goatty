@@ -124,9 +124,10 @@ fun HostScreen(state: AppState, id: String) {
     var keyBusy by remember { mutableStateOf(false) }
     val opening by state.core.opening.collectAsStateWithLifecycle()
     var counted by remember { mutableIntStateOf(0) }
-    val data by produceState<DataUse?>(null, id, counted) {
+    val data by produceState<DataUse?>(null, id, counted, view.host.way) {
         while (true) {
-            value = withContext(Dispatchers.IO) { state.core.app.dataUse(id) }
+            // What Tailscale carries isn't counted.
+            value = if (view.host.way == Way.TAILSCALE) null else withContext(Dispatchers.IO) { state.core.app.dataUse(id) }
             delay(2_000)
         }
     }

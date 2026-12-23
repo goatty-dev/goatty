@@ -1,0 +1,1330 @@
+//! The open workspace on the network: joining it on its hosts, saving, taking
+//! what others changed, and attaching its terminals.
+//!
+//! State changes happen under [`Shared::desk`], which is never held while
+//! waiting for a host. What waits runs on threads of its own and checks
+//! afterwards that the same workspace is still open ([`Desk::turn`]).
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use goatty_client::{Connection, ReplyLost, WorkspaceEvent, WorkspaceSink};
+use goatty_proto::{SaveOutcome, SessionId, ViewId, WorkspaceInfo, WorkspaceLayout, WorkspacePeer, WorkspaceUid};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+use super::Event;
+use super::catalog::{KnownWorkspace, is_peer};
+use super::saved;
+use super::slice::{After, SaveFailure, Slice};
+use super::tabs::{HostTabs, Open, Placement};
+use crate::conn::HostConn;
+use crate::hosts::{Host, Way};
+use crate::icons::ProgramIcon;
+use crate::notices::Notices;
+use crate::pane::{CellSize, Pane};
+use crate::platform::Topic;
+use crate::settings::SizeOnOpen;
+use crate::{CoreError, Ctx, files, now_unix};
+
+/// Where data is dear, a pane keeps its place for this long after leaving
+/// the screen: people switch back and forth.
+const GRACE: Duration = Duration::from_secs(15);
+/// After this long in the background, another window may have the size.
+const YIELD_AFTER: Duration = Duration::from_secs(30);
+/// Tries to save on top of somebody else's changes when leaving.
+const LAST_SAVES: usize = 5;
+
+type Session = (String, SessionId);
+
+/// What to do once the workspace is there.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Then {
+    /// Show it; an empty one gets a shell.
+    Show,
+    Tab(u64),
+    Session(SessionId),
+    Shell {
+        cwd: Option<String>,
+    },
+}
+
+/// Where the user wants to go, until they are there.
+#[derive(Debug, Clone)]
+pub(crate) struct Goal {
+    pub host: String,
+    /// `None`: whichever the host used last.
+    pub uid: Option<WorkspaceUid>,
+    pub then: Then,
+    pub error: Option<String>,
+    running: bool,
+}
+
+impl Goal {
+    pub fn new(host: String, uid: Option<WorkspaceUid>, then: Then) -> Self {
+        Self { host, uid, then, error: None, running: false }
+    }
+}
+
+/// `recent.json`: where the user was.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Recent {
+    pub uid: Option<WorkspaceUid>,
+    pub name: String,
+    pub host: String,
+    pub tab: u64,
+    pub session: SessionId,
+    pub at: u64,
+    /// The terminal's size, to ask for the right one before anything is drawn.
+    pub area: Option<(u32, u32, u32, u32)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Desk {
+    pub open: Option<Open>,
+    pub goal: Option<Goal>,
+    /// Counts the workspaces opened and left.
+    turn: u64,
+    /// The terminal's whole area, and whether splits show side by side in it.
+    area: Option<CellSize>,
+    splits: bool,
+    visible: Vec<Session>,
+    /// When a pane left the screen.
+    left: HashMap<Session, Instant>,
+    sizes: HashMap<Session, CellSize>,
+    attaching: HashSet<Session>,
+    /// Panes this file attached, and may drop.
+    managed: HashSet<u64>,
+    /// Hosts whose part is still being made: empty isn't over yet.
+    fresh: HashSet<String>,
+    pub note: Option<String>,
+    recent: Recent,
+    background_since: Option<Instant>,
+    yielded: bool,
+}
+
+pub(crate) struct Shared {
+    pub ctx: Arc<Ctx>,
+    pub conns: Mutex<HashMap<String, Arc<HostConn>>>,
+    /// Open terminals, in the order they were opened.
+    pub panes: Mutex<Vec<Arc<Pane>>>,
+    pub desk: Mutex<Desk>,
+    pub notices: Mutex<Notices>,
+    recent_file: PathBuf,
+    /// This app's one view, to goattyd.
+    view: ViewId,
+}
+
+struct Sink {
+    ctx: Arc<Ctx>,
+    host: String,
+}
+
+impl WorkspaceSink for Sink {
+    fn workspace(&self, conn: usize, event: WorkspaceEvent) {
+        self.ctx.send(Event::Workspace { host: self.host.clone(), conn, event });
+    }
+}
+
+enum Join {
+    There(u64),
+    Make { uid: WorkspaceUid, name: String, at: u64 },
+}
+
+pub(crate) fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(f) {
+        log::error!("starting a thread: {e}");
+    }
+}
+
+/// Whether asking again later may help: the host itself said nothing.
+fn is_link_trouble(e: &anyhow::Error, conn: &Connection) -> bool {
+    e.downcast_ref::<ReplyLost>().is_some() || !conn.is_connected()
+}
+
+impl Desk {
+    fn size_for(&self, host: &str, session: SessionId) -> CellSize {
+        let key = (host.to_string(), session);
+        if let Some(&size) = self.sizes.get(&key) {
+            return size;
+        }
+        let area = self.area();
+        if !self.splits {
+            return area;
+        }
+        let tab = self.open.as_ref().and_then(|o| o.tab(o.tab_of(host, session)?)).map(|(_, t)| t);
+        let floating = tab.and_then(|t| t.floating.iter().find(|f| f.session == session)).map(|f| f.rect());
+        let tiled = || tab?.tree.layout(super::layout::Rect::FULL).0.into_iter().find(|(s, _)| *s == session).map(|(_, r)| r);
+        floating.or_else(tiled).map_or(area, |r| area.part(r.w, r.h))
+    }
+
+    pub fn area(&self) -> CellSize {
+        self.area.unwrap_or(CellSize { cols: 80, rows: 24, cell_width: 0, cell_height: 0 })
+    }
+
+    fn part(&mut self, host: &str) -> Option<&mut HostTabs> {
+        self.open.as_mut()?.host_mut(host)
+    }
+
+    pub fn is_visible(&self, host: &str, session: SessionId) -> bool {
+        self.visible.iter().any(|(h, s)| h == host && *s == session)
+    }
+
+    /// The panes on screen, or the one that will be.
+    fn wanted_first(&self) -> Vec<Session> {
+        if !self.visible.is_empty() {
+            return self.visible.clone();
+        }
+        self.open.as_ref().and_then(Open::front).map(|(h, _, s)| (h, s)).into_iter().collect()
+    }
+}
+
+impl Shared {
+    pub fn new(ctx: Arc<Ctx>, events: flume::Receiver<Event>) -> Arc<Self> {
+        let recent_file = ctx.dir.join("recent.json");
+        let recent: Recent = files::load(&recent_file);
+        let area = recent.area.map(|(cols, rows, cell_width, cell_height)| CellSize { cols, rows, cell_width, cell_height });
+        let me = Arc::new(Self {
+            ctx,
+            conns: Mutex::default(),
+            panes: Mutex::default(),
+            desk: Mutex::new(Desk { recent, area, ..Desk::default() }),
+            notices: Mutex::default(),
+            recent_file,
+            view: saved::new_id(),
+        });
+        let weak = Arc::downgrade(&me);
+        spawn("goatty-workspace", move || look_after(&weak, &events));
+        me
+    }
+
+    pub fn conn(&self, id: &str) -> Arc<HostConn> {
+        self.conns.lock().entry(id.to_string()).or_insert_with(|| HostConn::new(self.ctx.clone(), id)).clone()
+    }
+
+    pub fn pane_of(&self, host: &str, session: SessionId) -> Option<Arc<Pane>> {
+        self.panes.lock().iter().find(|p| p.host.id == host && p.session() == session).cloned()
+    }
+
+    /// The saved hosts, only one for each goattyd: `first`, or else the one
+    /// that's connected, or was last.
+    pub fn one_way(&self, first: Option<&str>) -> Vec<String> {
+        let saved = self.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.last_used)).collect::<Vec<_>>();
+        let open: Vec<String> = self.desk.lock().open.iter().flat_map(|o| o.hosts.iter().map(|h| h.host.clone())).collect();
+        let mut hosts: Vec<_> =
+            saved.into_iter().map(|(id, used)| (Some(id.as_str()) == first, self.is_linked(&id), open.contains(&id), used, id)).collect();
+        hosts.sort_by_key(|h| std::cmp::Reverse((h.0, h.1, h.2, h.3)));
+        self.ctx.catalog.lock().one_way(hosts.into_iter().map(|h| h.4).collect())
+    }
+
+    fn is_linked(&self, host: &str) -> bool {
+        self.conns.lock().get(host).and_then(|c| c.connection()).is_some_and(|c| c.is_connected())
+    }
+
+    /// A host of the open workspace that leads to the same goattyd as `host`.
+    fn twin(&self, open: &Open, host: &str) -> Option<String> {
+        let catalog = self.ctx.catalog.lock();
+        open.hosts.iter().find(|h| catalog.is_twin(&h.host, host)).map(|h| h.host.clone())
+    }
+
+    /// The other way to a host of the open workspace takes over when the one
+    /// in use is gone.
+    fn change_ways(self: &Arc<Self>) {
+        let lost: Vec<String> = {
+            let d = self.desk.lock();
+            d.open.iter().flat_map(|o| o.hosts.iter().map(|h| h.host.clone())).collect()
+        };
+        for host in lost.iter().filter(|h| !self.is_linked(h)) {
+            let others: Vec<String> = self.conns.lock().keys().filter(|h| !lost.contains(h)).cloned().collect();
+            let twin = others.into_iter().find(|o| self.is_linked(o) && self.ctx.catalog.lock().is_twin(host, o));
+            if let Some(twin) = twin {
+                self.join(&twin);
+            }
+        }
+    }
+
+    fn saved_host(&self, id: &str) -> Option<Host> {
+        self.ctx.hosts.lock().get(id).cloned()
+    }
+
+    pub fn host_label(&self, id: &str) -> String {
+        self.saved_host(id).map(|h| h.label().to_string()).unwrap_or_default()
+    }
+
+    fn told(&self) {
+        self.ctx.changed(Topic::Workspaces);
+    }
+
+    /// The start screen and the next start know what's open now.
+    fn follow(&self) {
+        let d = self.desk.lock();
+        let Some(open) = &d.open else { return };
+        let mut catalog = self.ctx.catalog.lock();
+        for part in open.hosts.iter().filter(|h| h.joined) {
+            let known = KnownWorkspace {
+                id: part.slice.id,
+                uid: open.uid,
+                name: open.name.clone(),
+                name_updated_at: open.name_updated_at,
+                active: saved::now_ms(),
+                revision: part.slice.revision,
+                layout: part.slice.mine.clone(),
+                peers: vec![],
+            };
+            catalog.follow(&part.host, known);
+        }
+    }
+
+    // ---- opening ----
+
+    /// The workspace somebody used last on `host`.
+    fn last_used_on(&self, host: &str) -> Option<WorkspaceUid> {
+        let catalog = self.ctx.catalog.lock();
+        catalog.host(host)?.workspaces.iter().max_by_key(|w| (w.active, std::cmp::Reverse(w.id))).map(|w| w.uid)
+    }
+
+    fn holding(&self, host: &str, session: SessionId) -> Option<WorkspaceUid> {
+        let catalog = self.ctx.catalog.lock();
+        catalog.host(host)?.workspaces.iter().find(|w| w.layout.sessions().contains(&session)).map(|w| w.uid)
+    }
+
+    /// Go somewhere. Returns at once.
+    pub fn go(self: &Arc<Self>, goal: Goal) {
+        let host = goal.host.clone();
+        {
+            let mut d = self.desk.lock();
+            d.note = None;
+            d.goal = Some(goal);
+        }
+        self.conn(&host).connect();
+        self.proceed();
+        self.told();
+    }
+
+    /// A new workspace, on `host` at first.
+    pub fn go_new(self: &Arc<Self>, host: String, name: Option<String>) {
+        self.leave();
+        let uid = WorkspaceUid::random();
+        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.ctx.catalog.lock().next_name());
+        {
+            let mut d = self.desk.lock();
+            d.turn += 1;
+            d.fresh.insert(host.clone());
+            let part = HostTabs { host: host.clone(), slice: Slice::default(), joined: false, joining: false };
+            d.open = Some(Open::new(uid, name, saved::now_ms(), vec![part]));
+        }
+        self.go(Goal::new(host.clone(), Some(uid), Then::Shell { cwd: None }));
+        self.join(&host);
+    }
+
+    /// Bring another host into the open workspace, with a shell there.
+    pub fn go_add(self: &Arc<Self>, mut host: String) {
+        let uid = {
+            let mut d = self.desk.lock();
+            let Some(open) = &d.open else { return };
+            let uid = open.uid;
+            if let Some(twin) = self.twin(open, &host) {
+                host = twin;
+            }
+            if d.part(&host).is_none() {
+                d.fresh.insert(host.clone());
+                let part = HostTabs { host: host.clone(), slice: Slice::default(), joined: false, joining: false };
+                if let Some(o) = &mut d.open {
+                    o.hosts.push(part);
+                }
+            }
+            uid
+        };
+        self.go(Goal::new(host.clone(), Some(uid), Then::Shell { cwd: None }));
+        self.join(&host);
+    }
+
+    pub fn stop_going(&self) {
+        let mut d = self.desk.lock();
+        d.goal = None;
+        // A part that was only being made, and never was.
+        let unmade: Vec<String> = d.fresh.drain().collect();
+        if let Some(o) = &mut d.open {
+            o.hosts.retain(|h| h.joined || !unmade.contains(&h.host));
+            if o.hosts.is_empty() {
+                d.open = None;
+                d.turn += 1;
+            }
+        }
+        drop(d);
+        self.told();
+    }
+
+    /// Show workspace `uid` as far as it's known, and join it where it's
+    /// connected.
+    fn show(self: &Arc<Self>, uid: WorkspaceUid, first: &str) {
+        if self.desk.lock().open.as_ref().is_some_and(|o| o.uid == uid) {
+            self.connect_parts();
+            return;
+        }
+        self.leave();
+        let (parts, name): (Vec<(String, KnownWorkspace)>, _) = {
+            let catalog = self.ctx.catalog.lock();
+            (catalog.parts(uid).into_iter().map(|(h, w)| (h.clone(), w.clone())).collect(), catalog.name(uid))
+        };
+        let ways = self.one_way(Some(first));
+        let parts = parts.into_iter().filter(|(h, _)| ways.contains(h));
+        let hosts = parts.map(|(host, w)| HostTabs { host, slice: Slice::cached(w.id, w.layout), joined: false, joining: false });
+        let (name, name_updated_at) = name.unwrap_or_default();
+        let mut open = Open::new(uid, name, name_updated_at, hosts.collect());
+        {
+            let mut d = self.desk.lock();
+            if d.recent.uid == Some(uid) {
+                open.select(d.recent.tab);
+            }
+            d.turn += 1;
+            d.open = Some(open);
+        }
+        self.connect_parts();
+        self.told();
+    }
+
+    pub fn connect_parts(self: &Arc<Self>) {
+        let hosts: Vec<String> = self.desk.lock().open.iter().flat_map(|o| o.hosts.iter().map(|h| h.host.clone())).collect();
+        for host in hosts {
+            self.conn(&host).connect();
+            self.join(&host);
+        }
+    }
+
+    /// One step towards the goal; called whenever something changed.
+    fn proceed(self: &Arc<Self>) {
+        let Some(mut goal) = self.desk.lock().goal.clone().filter(|g| !g.running && g.error.is_none()) else { return };
+        let conn = self.conn(&goal.host);
+        let uid = match goal.uid {
+            Some(uid) => Some(uid),
+            None => {
+                let open = {
+                    let d = self.desk.lock();
+                    d.open.as_ref().filter(|o| o.host(&goal.host).is_some()).map(|o| o.uid)
+                };
+                match goal.then {
+                    // Where it is already; else where one works there anyway.
+                    Then::Session(s) => {
+                        self.holding(&goal.host, s).or_else(|| if conn.has_listed() { self.last_used_on(&goal.host) } else { None })
+                    }
+                    Then::Shell { .. } => open.or_else(|| self.last_used_on(&goal.host)),
+                    _ => self.last_used_on(&goal.host),
+                }
+            }
+        };
+        let Some(uid) = uid else {
+            if conn.has_listed() {
+                self.fail_goal("This host has no workspace.".into());
+            }
+            return;
+        };
+        self.show(uid, &goal.host);
+        // What's open came over the other way.
+        if let Some(twin) = self.desk.lock().open.as_ref().filter(|o| o.host(&goal.host).is_none()).and_then(|o| self.twin(o, &goal.host)) {
+            goal.host = twin;
+        }
+        let host = goal.host.clone();
+        let mut shell = None;
+        {
+            let mut d = self.desk.lock();
+            let d = &mut *d;
+            let (Some(open), Some(goal)) = (&mut d.open, &mut d.goal) else { return };
+            goal.uid = Some(uid);
+            goal.host = host;
+            let joined = open.host(&goal.host).is_some_and(|h| h.joined);
+            let anywhere = open.host(&goal.host).is_none();
+            let done = match goal.then.clone() {
+                Then::Show if open.active().is_some() => true,
+                Then::Show if joined => {
+                    shell = Some(None);
+                    false
+                }
+                Then::Tab(tab) if open.select(tab) => true,
+                Then::Tab(tab) if joined || anywhere => {
+                    if !open.reattach(Some(tab)) {
+                        d.note = Some("That tab was closed.".into());
+                    }
+                    true
+                }
+                Then::Session(s) => match open.tab_of(&goal.host, s) {
+                    Some(tab) => {
+                        open.select(tab);
+                        open.focus(tab, s);
+                        true
+                    }
+                    None if joined => {
+                        let detached =
+                            open.host(&goal.host).and_then(|h| h.slice.mine.detached.iter().find(|t| t.contains_session(s))).map(|t| t.id);
+                        match detached {
+                            Some(tab) => {
+                                open.reattach(Some(tab));
+                                open.focus(tab, s);
+                            }
+                            None => drop(open.insert(&goal.host, s, Placement::Tab { after: None })),
+                        }
+                        true
+                    }
+                    None => false,
+                },
+                Then::Shell { cwd } if joined => {
+                    shell = Some(cwd);
+                    false
+                }
+                _ => false,
+            };
+            if done {
+                d.goal = None;
+            } else if shell.is_some() {
+                goal.running = true;
+            }
+        }
+        if let Some(cwd) = shell {
+            let me = self.clone();
+            spawn("goatty-shell", move || match me.new_session(&goal.host, cwd, Placement::Tab { after: None }) {
+                Ok(()) => {
+                    me.desk.lock().goal = None;
+                    me.settle();
+                }
+                Err(e) => me.fail_goal(e.to_string()),
+            });
+        }
+        self.settle();
+    }
+
+    fn fail_goal(&self, why: String) {
+        if let Some(g) = &mut self.desk.lock().goal {
+            (g.error, g.running) = (Some(why), false);
+        }
+        self.told();
+    }
+
+    /// Start a shell and put it somewhere. Blocks.
+    pub fn new_session(self: &Arc<Self>, host: &str, cwd: Option<String>, place: Placement) -> Result<(), CoreError> {
+        let (size, turn) = {
+            let d = self.desk.lock();
+            if !d.open.as_ref().and_then(|o| o.host(host)).is_some_and(|h| h.joined) {
+                return Err(CoreError::NotConnected);
+            }
+            let area = d.area();
+            let size = match place {
+                Placement::Split { dir, .. } if d.splits => match dir.axis() {
+                    super::layout::Axis::Horizontal => area.part(0.5, 1.0),
+                    super::layout::Axis::Vertical => area.part(1.0, 0.5),
+                },
+                Placement::Floating { width, height, .. } if d.splits => area.part(width as f32 / 1000.0, height as f32 / 1000.0),
+                _ => area,
+            };
+            (size, d.turn)
+        };
+        let pane = Pane::create(&self.conn(host), &self.ctx, size, cwd)?;
+        let session = pane.session();
+        {
+            let mut d = self.desk.lock();
+            let d = &mut *d;
+            // Meanwhile another workspace was opened: the shell stays among
+            // what still runs.
+            if d.turn != turn {
+                pane.detach();
+                return Ok(());
+            }
+            if let Some(open) = &mut d.open {
+                let there = open.insert(host, session, place);
+                if there.is_none() {
+                    open.insert(host, session, Placement::Tab { after: None });
+                }
+            }
+            d.fresh.remove(host);
+            d.managed.insert(pane.id());
+        }
+        self.panes.lock().push(pane);
+        self.ctx.changed(Topic::Panes);
+        self.settle();
+        Ok(())
+    }
+
+    // ---- joining and leaving ----
+
+    /// Join the open workspace on `host` if it's time to.
+    fn join(self: &Arc<Self>, host: &str) {
+        let conn = self.conn(host);
+        if !conn.has_listed() {
+            return;
+        }
+        let Some(link) = conn.connection().filter(|c| c.is_connected()) else { return };
+        let known: Vec<(WorkspaceUid, u64)> = {
+            let catalog = self.ctx.catalog.lock();
+            catalog.host(host).map(|h| h.workspaces.iter().map(|w| (w.uid, w.id)).collect()).unwrap_or_default()
+        };
+        let (how, turn) = {
+            let mut d = self.desk.lock();
+            let d = &mut *d;
+            let Some(open) = &mut d.open else { return };
+            let id = known.iter().find(|(uid, _)| *uid == open.uid).map(|(_, id)| *id);
+            let (uid, name, at) = (open.uid, open.name.clone(), open.name_updated_at);
+            if let Some(twin) = self.twin(open, host) {
+                if let Some(at) = open.hosts.iter().position(|h| h.host == host) {
+                    // One way is enough.
+                    let old = open.ids();
+                    let part = open.hosts.remove(at);
+                    open.settle_active(&old);
+                    if part.joined {
+                        link.leave_workspace(self.view);
+                    }
+                    self.told();
+                }
+                if self.is_linked(&twin) {
+                    return;
+                }
+                // The tabs are the same, and so are changes that wait there.
+                if let Some(part) = open.host_mut(&twin) {
+                    (part.host, part.joined, part.joining) = (host.to_string(), false, false);
+                }
+                if let Some(g) = d.goal.as_mut().filter(|g| g.host == twin) {
+                    g.host = host.to_string();
+                }
+            }
+            if open.host(host).is_none() {
+                // Somebody brought this host in, or it wasn't known before.
+                let Some(id) = id else { return };
+                open.hosts.push(HostTabs {
+                    host: host.into(),
+                    slice: Slice::cached(id, saved::Layout::default()),
+                    joined: false,
+                    joining: false,
+                });
+            }
+            let Some(part) = open.host_mut(host) else { return };
+            if part.joined || part.joining {
+                return;
+            }
+            let how = match id {
+                Some(id) => Join::There(id),
+                None if d.fresh.contains(host) => Join::Make { uid, name, at },
+                None => {
+                    self.part_gone(d, host);
+                    return;
+                }
+            };
+            part.joining = true;
+            (how, d.turn)
+        };
+        let me = self.clone();
+        let host = host.to_string();
+        spawn("goatty-join", move || {
+            // One after another: a view shows what it joined last.
+            let _order = conn.view_order.lock();
+            if me.desk.lock().turn != turn {
+                return;
+            }
+            let sink = Arc::new(Sink { ctx: me.ctx.clone(), host: host.clone() });
+            let joined = match how {
+                Join::There(id) => link.join_workspace(me.view, Some(id), sink),
+                Join::Make { uid, name, at } => link.create_workspace(me.view, Some(uid), Some(name), at, sink),
+            };
+            me.joined(&host, &link, turn, joined);
+        });
+    }
+
+    fn joined(self: &Arc<Self>, host: &str, link: &Arc<Connection>, turn: u64, joined: anyhow::Result<(WorkspaceInfo, WorkspaceLayout)>) {
+        let mut rename = None;
+        // Of a workspace that's gone, goattyd shows the one used last instead.
+        // That isn't ours to change.
+        let other = joined.as_ref().is_ok_and(|(info, _)| {
+            let d = self.desk.lock();
+            d.turn == turn && d.open.as_ref().is_some_and(|o| o.uid != info.uid)
+        });
+        if other {
+            link.leave_workspace(self.view);
+            self.conn(host).refresh();
+            self.part_gone(&mut self.desk.lock(), host);
+            return;
+        }
+        if joined.as_ref().is_err_and(|e| !is_link_trouble(e, link)) {
+            // Most likely it was closed since the list was read.
+            self.conn(host).refresh();
+            let mut d = self.desk.lock();
+            let uid = d.open.as_ref().filter(|_| d.turn == turn).map(|o| o.uid);
+            let listed = |uid| self.ctx.catalog.lock().parts(uid).iter().any(|(h, _)| *h == host);
+            if uid.is_some_and(|uid| !listed(uid)) && !d.fresh.contains(host) {
+                self.part_gone(&mut d, host);
+                return;
+            }
+        }
+        {
+            let mut d = self.desk.lock();
+            if d.turn != turn {
+                if d.part(host).is_none() {
+                    link.leave_workspace(self.view);
+                }
+                return;
+            }
+            let d = &mut *d;
+            let Some(open) = &mut d.open else { return };
+            let old = open.ids();
+            let Some(part) = open.host_mut(host) else { return };
+            part.joining = false;
+            match joined {
+                Ok((info, layout)) => {
+                    part.joined = true;
+                    part.slice.rejoined(&layout);
+                    if info.name_updated_at > open.name_updated_at {
+                        (open.name, open.name_updated_at) = (info.name, info.name_updated_at);
+                    } else if info.name_updated_at < open.name_updated_at && info.name != open.name {
+                        rename = Some((layout.id, open.name.clone(), open.name_updated_at));
+                    }
+                    open.settle_active(&old);
+                }
+                Err(e) if is_link_trouble(&e, link) => {}
+                Err(e) => {
+                    log::warn!("joining a workspace: {e:#}");
+                    if let Some(g) = d.goal.as_mut().filter(|g| g.host == host) {
+                        g.error = Some(format!("{e:#}"));
+                    }
+                }
+            }
+        }
+        if let Some((id, name, at)) = rename {
+            let link = link.clone();
+            spawn("goatty-rename", move || drop(link.rename_workspace(id, name, at)));
+        }
+        self.publish_peers();
+        self.settle();
+        self.proceed();
+    }
+
+    /// The workspace has no part on this host anymore.
+    fn part_gone(&self, d: &mut Desk, host: &str) {
+        let Some(open) = &mut d.open else { return };
+        let old = open.ids();
+        open.hosts.retain(|h| h.host != host);
+        open.settle_active(&old);
+        if open.hosts.is_empty() {
+            d.open = None;
+            d.turn += 1;
+            d.goal = None;
+            d.note = Some("This workspace was closed.".into());
+        }
+        self.told();
+    }
+
+    /// Stop showing the open workspace. What wasn't saved yet still is.
+    pub fn leave(self: &Arc<Self>) {
+        let open = {
+            let mut d = self.desk.lock();
+            d.turn += 1;
+            d.fresh.clear();
+            d.visible.clear();
+            d.left.clear();
+            d.open.take()
+        };
+        let Some(open) = open else { return };
+        for part in open.hosts.into_iter().filter(|h| h.joined) {
+            let conn = self.conn(&part.host);
+            let Some(link) = conn.connection() else { continue };
+            let view = self.view;
+            spawn("goatty-leave", move || {
+                let _order = conn.view_order.lock();
+                let mut slice = part.slice;
+                for _ in 0..LAST_SAVES {
+                    if !matches!(save_once(&link, view, &mut slice), Some(After::Continue)) {
+                        break;
+                    }
+                }
+                // Another one may be joined by now, which left this one.
+                if link.shown_workspace(view) == Some(slice.id) {
+                    link.leave_workspace(view);
+                }
+            });
+        }
+        self.drop_managed(|_| true);
+        self.told();
+    }
+
+    fn drop_managed(&self, which: impl Fn(&Pane) -> bool) {
+        let gone: Vec<Arc<Pane>> = {
+            let mut d = self.desk.lock();
+            let mut panes = self.panes.lock();
+            let gone: Vec<_> = panes.iter().filter(|p| d.managed.contains(&p.id()) && which(p)).cloned().collect();
+            panes.retain(|p| !gone.iter().any(|g| g.id() == p.id()));
+            for p in &gone {
+                d.managed.remove(&p.id());
+                d.sizes.insert((p.host.id.clone(), p.session()), p.wanted_size());
+            }
+            gone
+        };
+        for p in &gone {
+            p.detach();
+        }
+        if !gone.is_empty() {
+            self.ctx.changed(Topic::Panes);
+        }
+    }
+
+    /// Every host tells the others' names to clients that don't know them.
+    fn publish_peers(self: &Arc<Self>) {
+        let parts: Vec<(String, u64, u32)> = {
+            let d = self.desk.lock();
+            let Some(open) = &d.open else { return };
+            open.hosts.iter().filter(|h| h.joined).map(|h| (h.host.clone(), h.slice.id, h.slice.mine.tabs.len() as u32)).collect()
+        };
+        if parts.len() < 2 {
+            return;
+        }
+        let peer = |host: &str, tabs: u32| {
+            let h = self.saved_host(host)?;
+            let dns = h.address.ends_with(".ts.net").then(|| h.address.clone());
+            Some(WorkspacePeer {
+                host_id: String::new(),
+                label: h.label().into(),
+                tailnet_dns: dns,
+                ssh_host: Some(format!("{}@{}", h.user, h.address)),
+                tabs,
+            })
+        };
+        for (host, id, _) in &parts {
+            let known = {
+                let catalog = self.ctx.catalog.lock();
+                catalog.host(host).and_then(|h| h.workspaces.iter().find(|w| w.id == *id)).map(|w| w.peers.clone()).unwrap_or_default()
+            };
+            let mut peers = known.clone();
+            for (other, _, tabs) in parts.iter().filter(|(o, _, _)| o != host) {
+                let (Some(h), Some(new)) = (self.saved_host(other), peer(other, *tabs)) else { continue };
+                if !peers.iter().any(|p| is_peer(p, &h)) {
+                    peers.push(new);
+                }
+            }
+            let (id, link) = (*id, self.conn(host).connection());
+            if let Some(link) = link.filter(|_| peers != known) {
+                spawn("goatty-peers", move || drop(link.set_workspace_peers(id, peers)));
+            }
+        }
+    }
+
+    // ---- saving, and what follows from changes ----
+
+    /// After any change: save it, attach what's new, remember where the user
+    /// is, and tell the UI.
+    pub fn settle(self: &Arc<Self>) {
+        let hosts: Vec<String> = {
+            let mut d = self.desk.lock();
+            let d = &mut *d;
+            let hosts = d.open.iter().flat_map(|o| o.hosts.iter().filter(|h| h.joined).map(|h| h.host.clone())).collect();
+            d.fresh.retain(|h| d.open.as_ref().and_then(|o| o.host(h)).is_some_and(|p| p.slice.mine.tabs.is_empty()));
+            hosts
+        };
+        for host in &hosts {
+            self.save(host);
+        }
+        self.close_if_over();
+        self.sync_panes();
+        self.remember();
+        self.follow();
+        self.told();
+    }
+
+    /// The last tab is closed: there's nothing left to show.
+    fn close_if_over(self: &Arc<Self>) {
+        let over = {
+            let mut d = self.desk.lock();
+            let d = &mut *d;
+            let Some(open) = &mut d.open else { return };
+            let fresh = &d.fresh;
+            if d.goal.is_none() && open.hosts.len() > 1 {
+                open.hosts.retain(|h| fresh.contains(&h.host) || !(h.joined && h.slice.is_over()));
+            }
+            d.goal.is_none() && open.hosts.iter().all(|h| h.joined && h.slice.mine.tabs.is_empty() && !fresh.contains(&h.host))
+        };
+        if over {
+            self.leave();
+        }
+    }
+
+    fn save(self: &Arc<Self>, host: &str) {
+        let Some(link) = self.conn(host).connection() else { return };
+        let turn = {
+            let mut d = self.desk.lock();
+            let turn = d.turn;
+            let Some(open) = d.open.as_mut().filter(|o| !o.dragging) else { return };
+            let Some(part) = open.host_mut(host).filter(|p| p.joined && !p.slice.is_saved()) else { return };
+            // Only one save at a time.
+            if part.slice.is_saving() {
+                return;
+            }
+            turn
+        };
+        let (me, host) = (self.clone(), host.to_string());
+        spawn("goatty-save", move || me.save_all(&host, &link, turn));
+    }
+
+    fn save_all(self: &Arc<Self>, host: &str, link: &Connection, turn: u64) {
+        loop {
+            let save = {
+                let mut d = self.desk.lock();
+                if d.turn != turn {
+                    return;
+                }
+                let Some(save) = d.part(host).filter(|p| p.joined).and_then(|p| p.slice.next_save()) else { break };
+                save
+            };
+            let result = send_save(link, self.view, &save);
+            let mut d = self.desk.lock();
+            if d.turn != turn {
+                return;
+            }
+            let Some(open) = &mut d.open else { return };
+            let old = open.ids();
+            let Some(part) = open.host_mut(host) else { return };
+            let after = part.slice.saved(result);
+            open.settle_active(&old);
+            match after {
+                After::Continue => {}
+                After::Retry => {
+                    drop(d);
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                After::Wait => return,
+                After::Refused => break,
+                After::Gone => {
+                    self.part_gone(&mut d, host);
+                    drop(d);
+                    self.sync_panes();
+                    return;
+                }
+            }
+        }
+        self.close_if_over();
+        self.sync_panes();
+        self.follow();
+        self.told();
+    }
+
+    fn remember(&self) {
+        let mut d = self.desk.lock();
+        let Some((host, tab, session)) = d.open.as_ref().and_then(Open::front) else {
+            // Its session ended while the user looked: nothing to return to.
+            if d.open.is_none() && d.goal.is_none() && d.recent.uid.is_some() && self.ctx.foreground.load(Ordering::Acquire) {
+                d.recent.uid = None;
+                self.write_recent(&d.recent);
+            }
+            return;
+        };
+        let (uid, name) = d.open.as_ref().map(|o| (o.uid, o.name.clone())).unwrap_or_default();
+        let area = d.area.map(|a| (a.cols, a.rows, a.cell_width, a.cell_height));
+        let new = Recent { uid: Some(uid), name, host, tab, session, at: d.recent.at, area };
+        if new != d.recent {
+            d.recent = Recent { at: now_unix(), ..new };
+            self.write_recent(&d.recent);
+        }
+    }
+
+    fn write_recent(&self, recent: &Recent) {
+        if let Err(e) = files::save(&self.recent_file, recent) {
+            log::warn!("saving where the user was: {e}");
+        }
+    }
+
+    pub fn recent(&self) -> Recent {
+        self.desk.lock().recent.clone()
+    }
+
+    // ---- the terminals ----
+
+    pub fn set_area(self: &Arc<Self>, area: CellSize, splits: bool) {
+        {
+            let mut d = self.desk.lock();
+            if d.area == Some(area) && d.splits == splits {
+                return;
+            }
+            // What was asked for in another window is no use in this one.
+            d.sizes.clear();
+            (d.area, d.splits) = (Some(area), splits);
+        }
+        self.remember();
+        self.sync_panes();
+    }
+
+    /// The panes the user sees now.
+    pub fn set_visible(self: &Arc<Self>, now: Vec<Session>) {
+        let (gone, new) = {
+            let mut d = self.desk.lock();
+            let old = std::mem::replace(&mut d.visible, now.clone());
+            let gone: Vec<Session> = old.iter().filter(|s| !now.contains(s)).cloned().collect();
+            for s in &gone {
+                d.left.insert(s.clone(), Instant::now());
+            }
+            let new: Vec<Session> = now.iter().filter(|s| !old.contains(s)).cloned().collect();
+            (gone, new)
+        };
+        let mut changed = false;
+        for (host, session) in &gone {
+            if let Some(p) = self.pane_of(host, *session) {
+                changed |= p.set_on_screen(false);
+            }
+        }
+        for (host, session) in &now {
+            if let Some(p) = self.pane_of(host, *session) {
+                changed |= p.set_on_screen(true);
+                if new.iter().any(|(h, s)| h == host && s == session) {
+                    self.first_look(&p);
+                }
+            }
+            self.notice_seen(host, *session);
+        }
+        self.sync_panes();
+        if changed {
+            self.told();
+        }
+    }
+
+    fn first_look(&self, pane: &Pane) {
+        let take = self.ctx.settings.read().mobile.size_on_open == SizeOnOpen::Take;
+        if take {
+            pane.claim_size();
+        }
+    }
+
+    /// Attach the sessions the open workspace needs here, and let go of the
+    /// others.
+    pub fn sync_panes(self: &Arc<Self>) {
+        let saves = self.ctx.saves_data();
+        let away = {
+            let since = self.desk.lock().background_since;
+            since.is_some_and(|t| t.elapsed() >= YIELD_AFTER)
+        };
+        let panes = self.panes.lock().clone();
+        let find = |s: &Session| panes.iter().find(|p| p.host.id == s.0 && p.session() == s.1);
+        let mut wanted: HashSet<Session> = HashSet::new();
+        let mut jobs: HashMap<String, Vec<(SessionId, CellSize)>> = HashMap::new();
+        {
+            let mut d = self.desk.lock();
+            let d = &mut *d;
+            d.left.retain(|_, t| t.elapsed() < GRACE);
+            let first = d.wanted_first();
+            for (open, s) in d.open.iter().flat_map(|o| o.sessions().into_iter().map(move |s| (o, s))) {
+                let joined = open.host(&s.0).is_some_and(|h| h.joined);
+                let shown = first.contains(&s);
+                // Away, only agents still have something to tell.
+                let agent = || {
+                    find(&s)
+                        .is_some_and(|p| matches!(p.view().icon, ProgramIcon::Agent { .. } | ProgramIcon::Bot) || p.view().report.is_some())
+                };
+                let keep = !saves || if away { agent() } else { shown || d.left.contains_key(&s) };
+                if keep && (joined || shown || find(&s).is_some()) {
+                    wanted.insert(s);
+                }
+            }
+            for s in &wanted {
+                let Some(link) = self.conns.lock().get(&s.0).and_then(|c| c.connection()).filter(|l| l.is_connected()) else { continue };
+                // One of an earlier connection shows nothing new anymore.
+                let there = find(s).is_some_and(|p| p.is_on(&link));
+                if there || d.attaching.contains(s) {
+                    continue;
+                }
+                let size = d.size_for(&s.0, s.1);
+                d.attaching.insert(s.clone());
+                let list = jobs.entry(s.0.clone()).or_default();
+                // What's on screen comes first over a slow link.
+                if first.contains(s) { list.insert(0, (s.1, size)) } else { list.push((s.1, size)) }
+            }
+        }
+        self.drop_managed(|p| !wanted.contains(&(p.host.id.clone(), p.session())));
+        for (host, list) in jobs {
+            let me = self.clone();
+            spawn("goatty-attach", move || me.attach(&host, &list));
+        }
+    }
+
+    fn attach(self: &Arc<Self>, host: &str, list: &[(SessionId, CellSize)]) {
+        let conn = self.conn(host);
+        let done = match conn.connection() {
+            Some(link) => {
+                let done = Pane::attach_all(&conn, &self.ctx, &link, list);
+                Some((link, done))
+            }
+            None => None,
+        };
+        let mut ended = Vec::new();
+        {
+            let mut d = self.desk.lock();
+            for (session, _) in list {
+                d.attaching.remove(&(host.to_string(), *session));
+            }
+            let Some((link, done)) = done else { return };
+            let mut panes = self.panes.lock();
+            for (session, result) in done {
+                match result {
+                    Ok(pane) => {
+                        let old = panes.iter().position(|p| p.host.id == host && p.session() == session);
+                        if let Some(i) = old {
+                            let old = panes.remove(i);
+                            d.managed.remove(&old.id());
+                        }
+                        d.managed.insert(pane.id());
+                        pane.set_on_screen(d.is_visible(host, session));
+                        if d.is_visible(host, session) {
+                            self.first_look(&pane);
+                        }
+                        panes.push(pane);
+                    }
+                    Err(e) if is_link_trouble(&e, &link) => {}
+                    Err(e) => {
+                        log::info!("session {session}: {e:#}");
+                        ended.push(session);
+                    }
+                }
+            }
+            // Before joining, the tabs are only what was there last time.
+            let joined = d.part(host).is_some_and(|p| p.joined);
+            if let Some(open) = d.open.as_mut().filter(|_| joined && !ended.is_empty()) {
+                open.remove_sessions(host, &ended);
+            }
+        }
+        self.ctx.changed(Topic::Panes);
+        if ended.is_empty() {
+            self.told()
+        } else {
+            self.settle()
+        }
+        // Another workspace may be open by now.
+        self.sync_panes_once_more();
+    }
+
+    fn sync_panes_once_more(self: &Arc<Self>) {
+        let wanted: HashSet<Session> = self.desk.lock().open.iter().flat_map(Open::sessions).collect();
+        self.drop_managed(|p| !wanted.contains(&(p.host.id.clone(), p.session())));
+    }
+
+    // ---- what happens ----
+
+    fn handle(self: &Arc<Self>, event: Event) {
+        match event {
+            // The pane on screen can come before the lists.
+            Event::Up => {
+                self.sync_panes();
+                self.told();
+            }
+            Event::Lists { host } => {
+                self.join(&host);
+                self.proceed();
+                self.told();
+            }
+            Event::Workspace { host, conn, event } => self.workspace_event(&host, conn, event),
+            Event::PaneEnded { pane, code } => self.pane_ended(pane, code),
+            Event::Status { pane, news } => self.status(pane, news.as_ref()),
+            Event::Asked { pane, title, body } => self.asked(pane, &title, &body),
+            Event::Foreground(on) => {
+                {
+                    let mut d = self.desk.lock();
+                    d.background_since = if on { None } else { Some(Instant::now()) };
+                    d.yielded = false;
+                    if d.recent.uid.is_some() && d.open.is_some() {
+                        d.recent.at = now_unix();
+                        self.write_recent(&d.recent);
+                    }
+                }
+                if on {
+                    let shown: Vec<Session> = self.desk.lock().visible.clone();
+                    for (host, session) in shown {
+                        if let Some(p) = self.pane_of(&host, session) {
+                            p.set_on_screen(true);
+                        }
+                        self.notice_seen(&host, session);
+                    }
+                    self.sync_panes();
+                } else {
+                    self.keep();
+                }
+            }
+        }
+    }
+
+    fn workspace_event(self: &Arc<Self>, host: &str, conn: usize, event: WorkspaceEvent) {
+        if self.conn(host).connection().is_none_or(|c| c.key() != conn) {
+            return;
+        }
+        match event {
+            WorkspaceEvent::Changed(layout) => {
+                let mut d = self.desk.lock();
+                let Some(open) = &mut d.open else { return };
+                let (old, hold) = (open.ids(), open.dragging);
+                let changed = open.host_mut(host).is_some_and(|p| p.joined && p.slice.remote(layout, hold));
+                open.settle_active(&old);
+                drop(d);
+                if changed {
+                    self.settle();
+                } else {
+                    self.save(host);
+                }
+            }
+            WorkspaceEvent::List { list, .. } => {
+                let mut d = self.desk.lock();
+                let id = d.part(host).filter(|p| p.joined).map(|p| p.slice.id);
+                match (id, id.and_then(|id| list.iter().find(|w| w.id == id))) {
+                    (Some(_), None) => {
+                        self.part_gone(&mut d, host);
+                        drop(d);
+                        self.sync_panes();
+                    }
+                    (Some(_), Some(info)) => {
+                        if let Some(open) = d.open.as_mut().filter(|o| info.name_updated_at > o.name_updated_at) {
+                            (open.name, open.name_updated_at) = (info.name.clone(), info.name_updated_at);
+                        }
+                    }
+                    _ => {}
+                }
+                let conn = self.conn(host);
+                spawn("goatty-refresh", move || conn.refresh());
+                self.told();
+            }
+            WorkspaceEvent::Rejoined { info, layout } => {
+                let mut d = self.desk.lock();
+                let Some(open) = &mut d.open else { return };
+                if info.uid != open.uid {
+                    // It was closed meanwhile, and goattyd gave us another.
+                    self.part_gone(&mut d, host);
+                    if d.open.is_some()
+                        && let Some(link) = self.conn(host).connection()
+                    {
+                        link.leave_workspace(self.view);
+                    }
+                } else {
+                    let old = open.ids();
+                    if info.name_updated_at > open.name_updated_at {
+                        (open.name, open.name_updated_at) = (info.name, info.name_updated_at);
+                    }
+                    if let Some(part) = open.host_mut(host) {
+                        part.joined = true;
+                        part.slice.rejoined(&layout);
+                    }
+                    open.settle_active(&old);
+                }
+                drop(d);
+                self.settle();
+            }
+        }
+    }
+
+    fn pane_ended(self: &Arc<Self>, pane: u64, code: Option<u32>) {
+        let Some(p) = self.panes.lock().iter().find(|p| p.id() == pane).cloned() else { return };
+        let (host, session) = (p.host.id.clone(), p.session());
+        self.notice_seen(&host, session);
+        // One that failed stays with its last words until it's closed.
+        if code.is_some_and(|c| c != 0) {
+            return self.told();
+        }
+        let removed = {
+            let mut d = self.desk.lock();
+            let removed = d.open.as_mut().is_some_and(|o| o.remove_sessions(&host, &[session]));
+            if removed && code.is_none() && self.saved_host(&host).is_some_and(|h| h.way == Way::Shell) {
+                // Nothing kept it when the login ended.
+                d.note = Some(format!("Shells on {} were cut off.", self.host_label(&host)));
+            }
+            removed
+        };
+        if removed {
+            self.settle();
+        }
+        let conn = p.host.clone();
+        spawn("goatty-refresh", move || conn.refresh());
+    }
+
+    /// The host was disconnected by the user, or its connection replaced.
+    /// Its connection is closed for now, and its tabs stay.
+    pub fn host_rests(self: &Arc<Self>, host: &str) {
+        if let Some(part) = self.desk.lock().part(host) {
+            (part.joined, part.joining) = (false, false);
+        }
+        self.told();
+    }
+
+    pub fn host_left(self: &Arc<Self>, host: &str) {
+        {
+            let mut d = self.desk.lock();
+            if let Some(part) = d.part(host) {
+                (part.joined, part.joining) = (false, false);
+            }
+            if d.goal.as_ref().is_some_and(|g| g.host == host) {
+                d.goal = None;
+            }
+            let shown = d.open.as_ref().is_some_and(|o| o.hosts.iter().any(|h| h.host != host));
+            if !shown && d.open.as_ref().is_some_and(|o| o.host(host).is_some()) {
+                // It was the only one: there's nothing to come back to.
+                d.open = None;
+                d.turn += 1;
+            }
+        }
+        self.told();
+    }
+
+    /// Write what's worth keeping: the app may be gone any moment.
+    fn keep(&self) {
+        self.ctx.usage.save();
+        self.ctx.catalog.lock().save_if_changed();
+    }
+
+    fn tick(self: &Arc<Self>) {
+        self.change_ways();
+        self.sync_panes();
+        self.keep();
+        let time = {
+            let mut d = self.desk.lock();
+            let time = !d.yielded && d.background_since.is_some_and(|t| t.elapsed() >= YIELD_AFTER);
+            d.yielded |= time;
+            time
+        };
+        if time {
+            let panes = self.panes.lock().clone();
+            for p in panes.iter().filter(|p| p.host.others_watch(p.session())) {
+                p.yield_size();
+            }
+        }
+    }
+}
+
+fn send_save(link: &Connection, view: ViewId, save: &super::slice::Save) -> Result<SaveOutcome, SaveFailure> {
+    let sessions = save.layout.sessions();
+    link.save_workspace(view, save.id, save.base, save.layout.tabs.len() as u32, sessions, save.layout.to_json()).map_err(|e| {
+        if !link.is_connected() {
+            SaveFailure::Disconnected
+        } else if e.downcast_ref::<ReplyLost>().is_some() {
+            SaveFailure::NoReply
+        } else {
+            log::warn!("saving a workspace: {e:#}");
+            SaveFailure::Refused
+        }
+    })
+}
+
+fn save_once(link: &Connection, view: ViewId, slice: &mut Slice) -> Option<After> {
+    let save = slice.next_save()?;
+    Some(slice.saved(send_save(link, view, &save)))
+}
+
+/// The thread behind [`Shared`]: ends with it.
+fn look_after(shared: &Weak<Shared>, events: &flume::Receiver<Event>) {
+    let mut ticked = Instant::now();
+    loop {
+        let every = match shared.upgrade() {
+            Some(s) if s.ctx.foreground.load(Ordering::Acquire) => Duration::from_secs(5),
+            Some(_) => Duration::from_secs(30),
+            None => return,
+        };
+        match events.recv_timeout(every.saturating_sub(ticked.elapsed())) {
+            Ok(event) => {
+                let Some(s) = shared.upgrade() else { return };
+                s.handle(event);
+            }
+            Err(flume::RecvTimeoutError::Disconnected) => return,
+            Err(flume::RecvTimeoutError::Timeout) => {
+                let Some(s) = shared.upgrade() else { return };
+                ticked = Instant::now();
+                s.tick();
+            }
+        }
+    }
+}

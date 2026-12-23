@@ -12,6 +12,7 @@ use goatty_mobile_core::hosts::{Address, Host, Way};
 use goatty_mobile_core::import::KeyChoice;
 use goatty_mobile_core::keybar::KeyAction;
 use goatty_mobile_core::keys::KeyHome;
+use goatty_mobile_core::network::NetworkState;
 use goatty_mobile_core::pane::{CellSize, PaneLink};
 use goatty_mobile_core::questions::{KeyUse, QuestionKind};
 use goatty_mobile_core::tailnet::{FoundCode, TailnetWay};
@@ -93,7 +94,7 @@ fn a_host_without_goattyd() {
     assert_eq!(p.view().sessions.len(), 2);
 
     // The network says it changed, but the login is fine: nothing ends.
-    p.app.network_changed();
+    p.app.set_network(NetworkState { online: true, metered: false, cellular: false }, true);
     std::thread::sleep(Duration::from_secs(1));
     run(&first, "echo still here");
     p.until(&first, "still here");
@@ -236,7 +237,7 @@ fn over_tailscale_with_a_code() {
     p.app.drop_link(p.host.clone());
     p.os.wait_for(Duration::from_secs(15), || p.view().tailscale_off.then_some(())).expect("says that Tailscale is off");
     *p.os.tailnet.lock() = TailnetWay::Through { network: 0 };
-    p.app.network_changed();
+    p.app.set_network(NetworkState { online: true, metered: false, cellular: false }, true);
     p.settle();
     run(&pane, "echo again-$((40 + 2))");
     p.until(&pane, "again-42");

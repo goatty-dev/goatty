@@ -1,29 +1,35 @@
 //! The object the UI holds.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use goatty_net::api::Request;
+use goatty_proto::WorkspaceUid;
 use parking_lot::{Mutex, RwLock};
 use zeroize::Zeroizing;
 
-use crate::conn::{HostConn, HostView, Phase};
+use crate::conn::{HostView, Phase};
 use crate::hosts::{Host, Hosts, TailnetPeer, Way};
 use crate::import::{self, FoundHosts, ImportedHostKeys, KeyChoice, KnownHostKey};
 use crate::input::KeyInput;
 use crate::keybar::{APP_ACTIONS, KeyLayout, Modifier, ModifierStates, Modifiers, ProgramRow};
 use crate::keys::{self, KeyError, KeyHome, Keys, SshKey};
+use crate::network::{DataUse, NetworkState, Usage};
 use crate::pane::{CellSize, Pane, PaneView};
-use crate::platform::{Platform, Topic};
+use crate::platform::{Notice, Platform, Topic};
 use crate::questions::{Answer, Question, Questions};
 use crate::routes::Routes;
 use crate::settings::{Settings, Store, ThemeChoice};
 use crate::tailnet::{self, FoundCode, HostTailscale, Pairing};
 use crate::theme::UiColors;
-use crate::{CoreError, Ctx, chord};
+use crate::workspace::Event;
+use crate::workspace::act::WorkspaceAction;
+use crate::workspace::catalog::Catalog;
+use crate::workspace::desk::{Goal, Shared, Then};
+use crate::workspace::view::{Opening, Resume, StartView, WorkspaceView};
+use crate::{CoreError, Ctx, chord, demo};
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AppConfig {
@@ -42,29 +48,65 @@ pub struct AppDescription {
 
 #[derive(uniffi::Object)]
 pub struct App {
-    ctx: Arc<Ctx>,
-    conns: Mutex<HashMap<String, Arc<HostConn>>>,
-    /// Open terminals, in the order they were opened.
-    panes: Mutex<Vec<Arc<Pane>>>,
+    core: Arc<Shared>,
     left: Mutex<Option<Instant>>,
+    /// Hosts that were let go in the background.
+    resting: Mutex<Vec<String>>,
+}
+
+/// A place to go.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Target {
+    Workspace {
+        uid: String,
+        tab: Option<u64>,
+    },
+    /// The workspace that was used last there.
+    Host {
+        host: String,
+    },
+    Session {
+        host: String,
+        session: u64,
+    },
+    /// A new shell, in the workspace that was used last there.
+    Shell {
+        host: String,
+        cwd: Option<String>,
+    },
+    NewWorkspace {
+        host: String,
+        name: Option<String>,
+    },
+    /// A shell on another host, in the open workspace.
+    AddHost {
+        host: String,
+    },
+}
+
+/// A pane on screen.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Shown {
+    pub host_id: String,
+    pub session: u64,
+}
+
+fn uid(text: &str) -> Result<WorkspaceUid, CoreError> {
+    text.parse().map_err(|_| CoreError::from("This isn't a workspace.".to_string()))
 }
 
 impl App {
-    fn conn(&self, id: &str) -> Arc<HostConn> {
-        self.conns.lock().entry(id.to_string()).or_insert_with(|| HostConn::new(self.ctx.clone(), id)).clone()
-    }
-
     /// Lose the link to a host as a bad network would, for tests.
     #[doc(hidden)]
     pub fn drop_link(&self, id: String) {
-        if let Some(conn) = self.conn(&id).connection() {
+        if let Some(conn) = self.core.conn(&id).connection() {
             conn.force_disconnect();
         }
     }
 
     fn drop_panes(&self, host: &str) {
         let gone: Vec<_> = {
-            let mut panes = self.panes.lock();
+            let mut panes = self.core.panes.lock();
             let (gone, kept) = std::mem::take(&mut *panes).into_iter().partition(|p| p.host.id == host);
             *panes = kept;
             gone
@@ -73,14 +115,14 @@ impl App {
             p.detach();
         }
         if !gone.is_empty() {
-            self.ctx.changed(Topic::Panes);
+            self.core.ctx.changed(Topic::Panes);
         }
     }
 
     /// Save a host that was paired with, and connect.
     pub(crate) fn paired(&self, peer: TailnetPeer) -> Result<String, CoreError> {
-        let old: Vec<_> = self.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.tailnet.clone())).collect();
-        let id = tailnet::save(&self.ctx, peer.clone())?;
+        let old: Vec<_> = self.core.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.tailnet.clone())).collect();
+        let id = tailnet::save(&self.core.ctx, peer.clone())?;
         // An open connection only believes the key it was made with.
         if old.iter().any(|(o, p)| {
             *o == id
@@ -90,29 +132,41 @@ impl App {
         }) {
             self.disconnect(id.clone());
         }
-        self.conn(&id).connect();
+        self.core.conn(&id).connect();
         Ok(id)
     }
 
     fn ask_tailscale(&self, host: &str, request: Request) -> Result<HostTailscale, CoreError> {
-        self.conn(host).tailscale(&request)
+        self.core.conn(host).tailscale(&request)
     }
 
     fn add_key(&self, key: SshKey) -> Result<SshKey, KeyError> {
         let made = key.clone();
-        let added = self.ctx.keys.lock().add(key);
+        let added = self.core.ctx.keys.lock().add(key);
         if added.is_err() {
-            keys::discard(&made, &*self.ctx.platform);
+            keys::discard(&made, &*self.core.ctx.platform);
         }
-        self.ctx.changed(Topic::Keys);
+        self.core.ctx.changed(Topic::Keys);
         added
     }
 
+    /// The host to connect first for a workspace: the one with the tab, else
+    /// the one that was used last.
+    fn host_for(&self, uid: WorkspaceUid, tab: Option<u64>) -> Option<String> {
+        let ways = self.core.one_way(None);
+        let catalog = self.core.ctx.catalog.lock();
+        let parts: Vec<_> = catalog.parts(uid).into_iter().filter(|(h, _)| ways.contains(h)).collect();
+        let with = parts.iter().find(|(_, w)| w.layout.tabs.iter().chain(&w.layout.detached).any(|t| Some(t.id) == tab));
+        with.or_else(|| parts.iter().max_by_key(|(_, w)| w.active)).map(|(h, _)| (*h).clone())
+    }
+
     fn settings_changed(&self) {
-        for p in self.panes.lock().iter() {
+        for p in self.core.panes.lock().iter() {
             p.apply_settings();
         }
-        self.ctx.changed(Topic::Settings);
+        self.core.sync_panes();
+        self.core.ctx.changed(Topic::Workspaces);
+        self.core.ctx.changed(Topic::Settings);
     }
 }
 
@@ -124,7 +178,12 @@ impl App {
         std::fs::create_dir_all(&dir).map_err(CoreError::failed)?;
         // Files fetched for viewing last for one run.
         let _ = std::fs::remove_dir_all(dir.join("downloads"));
+        let (events, heard) = flume::unbounded();
         let ctx = Ctx {
+            network: Arc::default(),
+            usage: Usage::load(dir.join("usage.json")),
+            catalog: Mutex::new(Catalog::load(dir.join("workspaces.json"))),
+            events,
             host_keys: goatty_ssh::HostKeys::new(dir.join("known_hosts")),
             hosts: Mutex::new(Hosts::load(dir.join("hosts.json"))),
             routes: Mutex::new(Routes::load(dir.join("routes.json"))),
@@ -139,58 +198,77 @@ impl App {
             platform,
             dir,
         };
-        Ok(Arc::new(Self { ctx: Arc::new(ctx), conns: Mutex::default(), panes: Mutex::default(), left: Mutex::default() }))
+        Ok(Arc::new(Self { core: Shared::new(Arc::new(ctx), heard), left: Mutex::default(), resting: Mutex::default() }))
     }
 
     // ---- computers ----
 
     pub fn hosts(&self) -> Vec<HostView> {
-        let hosts = self.ctx.hosts.lock().all().to_vec();
-        let panes = self.panes.lock().iter().map(|p| ((p.host.id.clone(), p.session()), p.id())).collect();
-        hosts.into_iter().map(|h| self.conn(&h.id).view(h, &panes)).collect()
+        let hosts = self.core.ctx.hosts.lock().all().to_vec();
+        let panes = self.core.panes.lock().iter().map(|p| ((p.host.id.clone(), p.session()), p.id())).collect();
+        hosts.into_iter().map(|h| self.core.conn(&h.id).view(h, &panes)).collect()
     }
 
     /// How many open shells end if `host` is saved like this. Those that
     /// goattyd keeps don't, they are only shown again.
     pub fn shells_ended_by(&self, host: Host) -> u32 {
-        let Some(old) = self.ctx.hosts.lock().get(&host.id).cloned() else { return 0 };
+        let Some(old) = self.core.ctx.hosts.lock().get(&host.id).cloned() else { return 0 };
         if old.way != Way::Shell || made_from(&old) == made_from(&host) {
             return 0;
         }
-        self.panes.lock().iter().filter(|p| p.host.id == host.id && !p.exited()).count() as u32
+        self.core.panes.lock().iter().filter(|p| p.host.id == host.id && !p.exited()).count() as u32
     }
 
     /// Add a computer, or change one. `password`: save it in the vault; an
     /// empty one forgets it. Returns the computer's id.
     pub fn save_host(&self, mut host: Host, password: Option<String>) -> Result<String, CoreError> {
-        let old = self.ctx.hosts.lock().get(&host.id).cloned();
+        let old = self.core.ctx.hosts.lock().get(&host.id).cloned();
         host.has_password = old.as_ref().is_some_and(|h| h.has_password);
         let moved = old.is_some_and(|o| made_from(&o) != made_from(&host));
-        let id = self.ctx.hosts.lock().put(host)?;
+        let id = self.core.ctx.hosts.lock().put(host)?;
         if let Some(password) = password {
             let name = Host::password_secret(&id);
             let keep = !password.is_empty();
             if keep {
-                self.ctx.platform.secret_put(name, password.into_bytes()).map_err(CoreError::failed)?;
+                self.core.ctx.platform.secret_put(name, password.into_bytes()).map_err(CoreError::failed)?;
             } else {
-                self.ctx.platform.secret_delete(name);
+                self.core.ctx.platform.secret_delete(name);
             }
-            self.ctx.hosts.lock().edit(&id, |h| h.has_password = keep);
+            self.core.ctx.hosts.lock().edit(&id, |h| h.has_password = keep);
         }
         if moved {
             self.disconnect(id.clone());
         }
-        self.ctx.changed(Topic::Hosts);
+        self.core.ctx.changed(Topic::Hosts);
         Ok(id)
     }
 
+    /// Show what the app does without a real host ([`crate::demo`]).
+    pub fn look_around(&self) -> Result<(), CoreError> {
+        {
+            let mut hosts = self.core.ctx.hosts.lock();
+            if hosts.get(demo::ID).is_none() {
+                hosts.put(demo::host())?;
+            }
+        }
+        self.core.ctx.changed(Topic::Hosts);
+        self.open(Target::Workspace { uid: demo::UID.to_string(), tab: None })
+            .or_else(|_| self.open(Target::Host { host: demo::ID.into() }))
+    }
+
     pub fn forget_host(&self, id: String) -> Result<(), CoreError> {
-        self.ctx.hosts.lock().remove(&id)?;
+        self.core.ctx.hosts.lock().remove(&id)?;
         self.disconnect(id.clone());
-        self.conns.lock().remove(&id);
-        self.ctx.platform.secret_delete(Host::password_secret(&id));
-        self.ctx.routes.lock().forget(&id);
-        self.ctx.changed(Topic::Hosts);
+        if id == demo::ID {
+            demo::start_over();
+        }
+        self.core.conns.lock().remove(&id);
+        self.core.ctx.catalog.lock().forget(&id);
+        self.core.ctx.usage.forget(&id);
+        self.core.ctx.routes.lock().forget(&id);
+        self.core.ctx.platform.secret_delete(Host::password_secret(&id));
+        self.core.ctx.changed(Topic::Hosts);
+        self.core.ctx.changed(Topic::Workspaces);
         Ok(())
     }
 
@@ -198,49 +276,49 @@ impl App {
     /// ([`Way::Goattyd`]), and connect that way. The login goes on.
     pub fn set_way(&self, id: String, way: Way) {
         self.drop_panes(&id);
-        self.conn(&id).set_way(way);
-        self.ctx.changed(Topic::Hosts);
+        self.core.conn(&id).set_way(way);
+        self.core.ctx.changed(Topic::Hosts);
     }
 
     // ---- from a computer ----
 
     /// The hosts in an `~/.ssh/config`, to choose from.
     pub fn read_ssh_config(&self, text: String) -> Result<FoundHosts, CoreError> {
-        import::read(&text, &self.ctx.hosts.lock())
+        import::read(&text, &self.core.ctx.hosts.lock())
     }
 
     /// The saved key that a key file on the computer probably is.
     pub fn guess_key(&self, file: String) -> Option<String> {
-        import::guess_key(&file, self.ctx.keys.lock().all())
+        import::guess_key(&file, self.core.ctx.keys.lock().all())
     }
 
     /// Save hosts of an `~/.ssh/config` by their names there, and the jump
     /// hosts they need. `user`: for those that don't say. Returns the ids of
     /// the new ones; with an error, nothing was saved.
     pub fn import_hosts(&self, text: String, names: Vec<String>, user: String, keys: Vec<KeyChoice>) -> Result<Vec<String>, CoreError> {
-        let added = import::add(&text, &names, &user, &keys, &mut self.ctx.hosts.lock());
-        self.ctx.changed(Topic::Hosts);
+        let added = import::add(&text, &names, &user, &keys, &mut self.core.ctx.hosts.lock());
+        self.core.ctx.changed(Topic::Hosts);
         added
     }
 
     /// The host keys that were confirmed.
     pub fn known_hosts(&self) -> Vec<KnownHostKey> {
-        self.ctx.host_keys.list().into_iter().map(Into::into).collect()
+        self.core.ctx.host_keys.list().into_iter().map(Into::into).collect()
     }
 
     /// Forget one entry of [`Self::known_hosts`].
     pub fn remove_known_host(&self, key: KnownHostKey) -> Result<(), CoreError> {
-        self.ctx.host_keys.remove(&key.host, &key.fingerprint).map_err(CoreError::failed)
+        self.core.ctx.host_keys.remove(&key.host, &key.fingerprint).map_err(CoreError::failed)
     }
 
     /// As a `known_hosts` file.
     pub fn export_known_hosts(&self) -> Result<String, CoreError> {
-        self.ctx.host_keys.export().map_err(CoreError::failed)
+        self.core.ctx.host_keys.export().map_err(CoreError::failed)
     }
 
     /// Trust the host keys in a `known_hosts` file too.
     pub fn import_known_hosts(&self, text: String) -> Result<ImportedHostKeys, CoreError> {
-        let i = self.ctx.host_keys.import(&text).map_err(CoreError::failed)?;
+        let i = self.core.ctx.host_keys.import(&text).map_err(CoreError::failed)?;
         let conflicts = i.conflicts.into_iter().map(Into::into).collect();
         Ok(ImportedHostKeys { added: i.added, known: i.known, conflicts, skipped: i.skipped })
     }
@@ -250,43 +328,96 @@ impl App {
     /// ([`crate::HostView::changed_key`]), that one's. The next connect shows
     /// the new key.
     pub fn forget_host_key(&self, id: String) -> Result<(), CoreError> {
-        let id = self.conn(&id).changed_key().map_or(id, |k| k.host_id);
-        let host = self.ctx.hosts.lock().get(&id).cloned();
+        let id = self.core.conn(&id).changed_key().map_or(id, |k| k.host_id);
+        let host = self.core.ctx.hosts.lock().get(&id).cloned();
         if let Some(h) = host {
-            self.ctx.host_keys.forget(&h.address, h.port).map_err(CoreError::failed)?;
-            self.ctx.hosts.lock().edit(&id, |h| h.expected_keys.clear());
+            self.core.ctx.host_keys.forget(&h.address, h.port).map_err(CoreError::failed)?;
+            self.core.ctx.hosts.lock().edit(&id, |h| h.expected_keys.clear());
         }
         Ok(())
     }
 
     pub fn connect(&self, id: String) {
-        self.conn(&id).connect();
+        self.core.conn(&id).connect();
     }
 
     /// Also closes the computer's terminals here. They keep running there.
     pub fn disconnect(&self, id: String) {
         self.drop_panes(&id);
-        self.conn(&id).disconnect();
+        self.core.conn(&id).disconnect();
+        self.core.host_left(&id);
+    }
+
+    /// Shells of a computer without goattyd are open. They end with the link.
+    fn has_mortal_shells(&self, host: &str) -> bool {
+        let plain = self.core.ctx.hosts.lock().get(host).is_some_and(|h| h.way == Way::Shell);
+        plain && self.core.panes.lock().iter().any(|p| p.host.id == host && !p.exited())
+    }
+
+    /// Let go of the connections, as after a while in the background. The
+    /// open workspace stays, and coming to the front connects again. Only
+    /// those stay that shells depend on.
+    pub fn rest(&self) {
+        let ids: Vec<String> = {
+            let conns = self.core.conns.lock();
+            conns.iter().filter(|(_, c)| c.connection().is_some()).map(|(id, _)| id.clone()).collect()
+        };
+        let ids: Vec<String> = ids.into_iter().filter(|id| !self.has_mortal_shells(id)).collect();
+        for id in &ids {
+            self.drop_panes(id);
+            self.core.conn(id).disconnect();
+            self.core.host_rests(id);
+        }
+        self.resting.lock().extend(ids);
+    }
+
+    /// One of the theme's 16 colors for its tabs; `None`: one from its name.
+    pub fn set_host_color(&self, id: String, ansi: Option<u8>) -> Result<(), CoreError> {
+        let Some(label) = self.core.ctx.hosts.lock().get(&id).map(|h| h.label().to_string()) else { return Ok(()) };
+        {
+            let mut s = self.core.ctx.settings.write();
+            s.set_host_color(&label, ansi);
+            s.save()?;
+        }
+        self.core.ctx.changed(Topic::Hosts);
+        self.core.ctx.changed(Topic::Workspaces);
+        Ok(())
+    }
+
+    /// Move a host up or down in the list.
+    pub fn move_host(&self, id: String, by: i32) -> Result<(), CoreError> {
+        self.core.ctx.hosts.lock().shift(&id, by)?;
+        self.core.ctx.changed(Topic::Hosts);
+        Ok(())
+    }
+
+    /// How much data went to and from it.
+    pub fn data_use(&self, id: String) -> DataUse {
+        self.core.conn(&id).data_use()
+    }
+
+    pub fn reset_data_use(&self, id: String) {
+        self.core.ctx.usage.forget(&id);
     }
 
     /// Read the computer's sessions again. Blocks.
     pub fn refresh(&self, id: String) {
-        self.conn(&id).refresh();
+        self.core.conn(&id).refresh();
     }
 
     /// Install or update goattyd there, after the user agreed.
     /// `end_sessions`: also if the running one has to stop for it.
     pub fn install_daemon(&self, id: String, end_sessions: bool) {
-        self.conn(&id).install(end_sessions);
+        self.core.conn(&id).install(end_sessions);
     }
 
     /// End a session, open here or not. Blocks.
     pub fn end_session(&self, id: String, session: u64) -> Result<(), CoreError> {
-        let pane = self.panes.lock().iter().find(|p| p.host.id == id && p.session() == session).map(|p| p.id());
+        let pane = self.core.panes.lock().iter().find(|p| p.host.id == id && p.session() == session).map(|p| p.id());
         if let Some(pane) = pane {
             return self.close_pane(pane, true);
         }
-        let conn = self.conn(&id);
+        let conn = self.core.conn(&id);
         conn.connection().ok_or(CoreError::NotConnected)?.kill(session)?;
         conn.refresh();
         Ok(())
@@ -296,19 +427,19 @@ impl App {
 
     /// What a scanned or pasted code is for. Nothing is saved yet.
     pub fn read_code(&self, text: String) -> Result<FoundCode, CoreError> {
-        tailnet::read_code(&text, self.ctx.hosts.lock().all())
+        tailnet::read_code(&text, self.core.ctx.hosts.lock().all())
     }
 
     /// Pair with the host whose code is in `text`, save it and connect.
     /// Returns its id. Blocks.
     pub fn pair_with_code(&self, text: String) -> Result<String, CoreError> {
-        self.paired(tailnet::pair_with_code(&self.ctx, &text)?)
+        self.paired(tailnet::pair_with_code(&self.core.ctx, &text)?)
     }
 
     /// Pair with the host at `address` (in the tailnet) by comparing six
     /// digits. Its pairing has to be open. Blocks.
     pub fn start_pairing(self: Arc<Self>, address: String) -> Result<Arc<Pairing>, CoreError> {
-        let ctx = self.ctx.clone();
+        let ctx = self.core.ctx.clone();
         Pairing::start(self, &ctx, &address)
     }
 
@@ -316,8 +447,10 @@ impl App {
     /// its own: makes it available there and pairs. Returns the new one's id.
     /// Blocks.
     pub fn pair_over_ssh(&self, host: String) -> Result<String, CoreError> {
-        let conn = self.conn(&host).connection().ok_or(CoreError::NotConnected)?;
-        self.paired(tailnet::pair_over(&self.ctx, &conn)?)
+        let conn = self.core.conn(&host).connection().ok_or(CoreError::NotConnected)?;
+        let id = self.paired(tailnet::pair_over(&self.core.ctx, &conn)?)?;
+        self.core.ctx.catalog.lock().set_twins(&host, &id, true);
+        Ok(id)
     }
 
     /// Whether a connected host is available on Tailscale, and to whom.
@@ -349,30 +482,30 @@ impl App {
 
     /// Make a host that is connected over Tailscale forget this phone.
     pub fn unpair_this_phone(&self, host: String) -> Result<(), CoreError> {
-        self.conn(&host).unpair()
+        self.core.conn(&host).unpair()
     }
 
     // ---- questions ----
 
     pub fn questions(&self) -> Vec<Question> {
-        self.ctx.questions.list()
+        self.core.ctx.questions.list()
     }
 
     /// `accept: false` cancels the login.
     pub fn answer(&self, question: u64, accept: bool, fields: Vec<String>, remember: bool) {
         let fields = fields.into_iter().map(Zeroizing::new).collect();
-        self.ctx.questions.answer(question, accept.then_some(Answer { fields, remember }));
+        self.core.ctx.questions.answer(question, accept.then_some(Answer { fields, remember }));
     }
 
     // ---- keys ----
 
     pub fn keys(&self) -> Vec<SshKey> {
-        self.ctx.keys.lock().all().to_vec()
+        self.core.ctx.keys.lock().all().to_vec()
     }
 
     /// Blocks.
     pub fn create_key(&self, name: String, home: KeyHome) -> Result<SshKey, KeyError> {
-        let key = keys::generate(&name, home, &*self.ctx.platform)?;
+        let key = keys::generate(&name, home, &*self.core.ctx.platform)?;
         self.add_key(key)
     }
 
@@ -380,13 +513,13 @@ impl App {
     pub fn import_key(&self, name: String, text: String, passphrase: Option<String>) -> Result<SshKey, KeyError> {
         let text = Zeroizing::new(text);
         let passphrase = passphrase.map(Zeroizing::new);
-        let key = keys::import(&name, &text, passphrase.as_ref().map(|p| p.as_str()), &*self.ctx.platform)?;
+        let key = keys::import(&name, &text, passphrase.as_ref().map(|p| p.as_str()), &*self.core.ctx.platform)?;
         self.add_key(key)
     }
 
     pub fn rename_key(&self, id: String, name: String) {
-        self.ctx.keys.lock().rename(&id, &name);
-        self.ctx.changed(Topic::Keys);
+        self.core.ctx.keys.lock().rename(&id, &name);
+        self.core.ctx.changed(Topic::Keys);
     }
 
     /// Add a certificate for a key. Without `key`, it finds the key itself.
@@ -394,31 +527,32 @@ impl App {
         let id = match key {
             Some(id) => id,
             None => {
-                let keys = self.ctx.keys.lock();
+                let keys = self.core.ctx.keys.lock();
                 let found = keys.for_certificate(&text)?.map(|k| k.id.clone());
                 found.ok_or_else(|| KeyError::Failed { why: "This certificate is for a key that isn't here. Add the key first.".into() })?
             }
         };
-        let done = self.ctx.keys.lock().certify(&id, Some(&text));
-        self.ctx.changed(Topic::Keys);
+        let done = self.core.ctx.keys.lock().certify(&id, Some(&text));
+        self.core.ctx.changed(Topic::Keys);
         done
     }
 
     pub fn remove_certificate(&self, key: String) -> Result<(), KeyError> {
-        self.ctx.keys.lock().certify(&key, None)?;
-        self.ctx.changed(Topic::Keys);
+        self.core.ctx.keys.lock().certify(&key, None)?;
+        self.core.ctx.changed(Topic::Keys);
         Ok(())
     }
 
     /// Computers that used it ask for a password again.
     pub fn delete_key(&self, id: String) {
-        self.ctx.keys.lock().remove(&id, &*self.ctx.platform);
-        let users: Vec<String> = self.ctx.hosts.lock().all().iter().filter(|h| h.key.as_ref() == Some(&id)).map(|h| h.id.clone()).collect();
+        self.core.ctx.keys.lock().remove(&id, &*self.core.ctx.platform);
+        let users: Vec<String> =
+            self.core.ctx.hosts.lock().all().iter().filter(|h| h.key.as_ref() == Some(&id)).map(|h| h.id.clone()).collect();
         for host in users {
-            self.ctx.hosts.lock().edit(&host, |h| h.key = None);
+            self.core.ctx.hosts.lock().edit(&host, |h| h.key = None);
         }
-        self.ctx.changed(Topic::Keys);
-        self.ctx.changed(Topic::Hosts);
+        self.core.ctx.changed(Topic::Keys);
+        self.core.ctx.changed(Topic::Hosts);
     }
 
     /// "Set up a key for me": put a key on a connected computer and check that
@@ -426,7 +560,7 @@ impl App {
     /// there's none yet. Blocks.
     pub fn set_up_key(&self, host: String, key: Option<String>) -> Result<SshKey, CoreError> {
         let (known, own) = {
-            let keys = self.ctx.keys.lock();
+            let keys = self.core.ctx.keys.lock();
             let known = key.as_ref().and_then(|id| keys.get(id).cloned());
             (known, keys.all().iter().find(|k| k.home == KeyHome::Hardware).cloned())
         };
@@ -441,7 +575,7 @@ impl App {
                 (made.map_err(CoreError::failed)?, true)
             }
         };
-        if let Err(e) = self.conn(&host).set_up_key(&key) {
+        if let Err(e) = self.core.conn(&host).set_up_key(&key) {
             if fresh {
                 self.delete_key(key.id.clone());
             }
@@ -455,30 +589,30 @@ impl App {
     /// Open a session of a connected computer, or a new shell in `cwd`.
     /// Blocks.
     pub fn open_pane(&self, host: String, session: Option<u64>, size: CellSize, cwd: Option<String>) -> Result<Arc<Pane>, CoreError> {
-        let conn = self.conn(&host);
+        let conn = self.core.conn(&host);
         let pane = match session {
             Some(id) => {
-                let open = self.panes.lock().iter().find(|p| p.host.id == host && p.session() == id).cloned();
+                let open = self.core.panes.lock().iter().find(|p| p.host.id == host && p.session() == id).cloned();
                 if let Some(p) = open {
                     return Ok(p);
                 }
-                Pane::attach(&conn, &self.ctx, id, size)?
+                Pane::attach(&conn, &self.core.ctx, id, size)?
             }
-            None => Pane::create(&conn, &self.ctx, size, cwd)?,
+            None => Pane::create(&conn, &self.core.ctx, size, cwd)?,
         };
-        self.panes.lock().push(pane.clone());
-        self.ctx.changed(Topic::Panes);
+        self.core.panes.lock().push(pane.clone());
+        self.core.ctx.changed(Topic::Panes);
         conn.refresh();
         Ok(pane)
     }
 
     pub fn panes(&self) -> Vec<PaneView> {
-        let panes = self.panes.lock().clone();
+        let panes = self.core.panes.lock().clone();
         panes.iter().map(|p| p.view()).collect()
     }
 
     pub fn pane(&self, id: u64) -> Option<Arc<Pane>> {
-        self.panes.lock().iter().find(|p| p.id() == id).cloned()
+        self.core.panes.lock().iter().find(|p| p.id() == id).cloned()
     }
 
     /// Close a terminal here. `end`: also end its session; otherwise it keeps
@@ -488,56 +622,180 @@ impl App {
         if end {
             pane.kill()?;
         }
-        self.panes.lock().retain(|p| p.id() != id);
+        self.core.panes.lock().retain(|p| p.id() != id);
         pane.detach();
-        self.ctx.changed(Topic::Panes);
+        self.core.ctx.changed(Topic::Panes);
         let conn = pane.host.clone();
         std::thread::spawn(move || conn.refresh());
         Ok(())
+    }
+
+    // ---- workspaces ----
+
+    /// Go to a place, connecting on the way ([`App::opening`]). Returns at
+    /// once.
+    pub fn open(&self, target: Target) -> Result<(), CoreError> {
+        match target {
+            Target::Workspace { uid: text, tab } => {
+                let uid = uid(&text)?;
+                let host = self.host_for(uid, tab).ok_or_else(|| CoreError::from("This workspace isn't there anymore.".to_string()))?;
+                self.core.go(Goal::new(host, Some(uid), tab.map_or(Then::Show, Then::Tab)));
+            }
+            Target::Host { host } => self.core.go(Goal::new(host, None, Then::Show)),
+            Target::Session { host, session } => self.core.go(Goal::new(host, None, Then::Session(session))),
+            Target::Shell { host, cwd } => self.core.go(Goal::new(host, None, Then::Shell { cwd })),
+            Target::NewWorkspace { host, name } => self.core.go_new(host, name),
+            Target::AddHost { host } => self.core.go_add(host),
+        }
+        Ok(())
+    }
+
+    /// Where the app is on its way to.
+    pub fn opening(&self) -> Option<Opening> {
+        self.core.opening()
+    }
+
+    pub fn stop_opening(&self) {
+        self.core.stop_going();
+    }
+
+    pub fn workspace(&self) -> Option<WorkspaceView> {
+        self.core.workspace()
+    }
+
+    /// Stop showing the open workspace. Everything in it keeps running.
+    pub fn leave_workspace(&self) {
+        self.core.leave();
+    }
+
+    /// Connect the open workspace's hosts again.
+    pub fn connect_workspace(&self) {
+        self.core.connect_parts();
+    }
+
+    /// Blocks when it starts a shell.
+    pub fn act(&self, action: WorkspaceAction) -> Result<(), CoreError> {
+        self.core.act(action)
+    }
+
+    /// Blocks.
+    pub fn rename_workspace(&self, workspace: String, name: String) -> Result<(), CoreError> {
+        self.core.rename_workspace(uid(&workspace)?, &name)
+    }
+
+    /// `end`: also what runs in it. Blocks.
+    pub fn close_workspace(&self, workspace: String, end: bool) -> Result<(), CoreError> {
+        self.core.close_workspace(uid(&workspace)?, end)
+    }
+
+    /// Open the next one, or with a negative `by` one before.
+    pub fn step_workspace(&self, by: i32) -> bool {
+        let Some(uid) = self.core.neighbor_workspace(by) else { return false };
+        let Some(host) = self.host_for(uid, None) else { return false };
+        self.core.go(Goal::new(host, Some(uid), Then::Show));
+        true
+    }
+
+    pub fn start_view(&self) -> StartView {
+        self.core.start()
+    }
+
+    /// Where the app should open instead of the start screen.
+    pub fn resume(&self) -> Option<Resume> {
+        self.core.resume()
+    }
+
+    /// Something the user should know, like that a session ended. Once.
+    pub fn take_note(&self) -> Option<String> {
+        self.core.desk.lock().note.take()
+    }
+
+    /// The terminal's whole area. `splits`: a tab's panes show side by side
+    /// in it.
+    pub fn set_area(&self, size: CellSize, splits: bool) {
+        self.core.set_area(size, splits);
+    }
+
+    /// The panes on screen now.
+    pub fn set_visible(&self, panes: Vec<Shown>) {
+        self.core.set_visible(panes.into_iter().map(|p| (p.host_id, p.session)).collect());
+    }
+
+    // ---- notifications ----
+
+    /// Newest first.
+    pub fn recent_notices(&self) -> Vec<Notice> {
+        self.core.recent_notices()
+    }
+
+    pub fn dismiss_notices(&self) {
+        self.core.dismiss_notices();
     }
 
     // ---- the phone ----
 
     /// The app came to the front or left it.
     pub fn set_foreground(&self, on: bool) {
-        self.ctx.foreground.store(on, Ordering::Release);
+        if self.core.ctx.foreground.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
+        self.core.ctx.send(Event::Foreground(on));
         let mut left = self.left.lock();
         if !on {
             *left = Some(Instant::now());
             return;
         }
+        for id in std::mem::take(&mut *self.resting.lock()) {
+            self.core.conn(&id).connect();
+        }
+        for p in self.core.panes.lock().iter() {
+            p.wake();
+        }
         // Away for a moment only: the links are fine.
         if left.take().is_none_or(|t| t.elapsed() < Duration::from_secs(5)) {
             return;
         }
-        for conn in self.conns.lock().values() {
+        for conn in self.core.conns.lock().values() {
             if conn.phase() == Phase::Connected {
                 let conn = conn.clone();
                 std::thread::spawn(move || {
-                    conn.check_alive(Duration::from_secs(3));
+                    conn.check_alive(Duration::from_secs(2));
                     conn.refresh();
                 });
             }
         }
     }
 
-    /// The phone's way to the internet changed.
-    pub fn network_changed(&self) {
-        for conn in self.conns.lock().values() {
-            let conn = conn.clone();
-            std::thread::spawn(move || conn.network_changed());
+    /// What the phone knows about its network. `switched`: it's another one,
+    /// so the connections over the last one are dead.
+    pub fn set_network(&self, state: NetworkState, switched: bool) {
+        let before = self.core.ctx.network.get();
+        self.core.ctx.network.set(state);
+        if switched && state.online {
+            for conn in self.core.conns.lock().values().map(Arc::clone) {
+                // Asking whether a link still answers takes seconds.
+                std::thread::spawn(move || conn.network_changed());
+            }
         }
+        if before.metered != state.metered {
+            self.core.sync_panes();
+        }
+    }
+
+    /// Whether only what's on screen uses data now.
+    pub fn saves_data(&self) -> bool {
+        self.core.ctx.saves_data()
     }
 
     // ---- settings ----
 
     pub fn settings(&self) -> Settings {
-        self.ctx.settings.read().view()
+        self.core.ctx.settings.read().view()
     }
 
     pub fn set_settings(&self, settings: Settings) -> Result<(), CoreError> {
         {
-            let mut store = self.ctx.settings.write();
+            let mut store = self.core.ctx.settings.write();
             store.apply(settings);
             store.save()?;
         }
@@ -547,24 +805,24 @@ impl App {
 
     /// The phone's dark mode, for themes that follow it.
     pub fn set_system_dark(&self, dark: bool) {
-        let changed = self.ctx.settings.write().set_system_dark(dark);
+        let changed = self.core.ctx.settings.write().set_system_dark(dark);
         if changed {
             self.settings_changed();
         }
     }
 
     pub fn colors(&self) -> UiColors {
-        self.ctx.settings.read().ui_colors()
+        self.core.ctx.settings.read().ui_colors()
     }
 
     pub fn themes(&self) -> Vec<ThemeChoice> {
-        self.ctx.settings.read().themes()
+        self.core.ctx.settings.read().themes()
     }
 
     // ---- the key bar ----
 
     pub fn key_layout(&self) -> KeyLayout {
-        self.ctx.settings.read().mobile.keys.clone()
+        self.core.ctx.settings.read().mobile.keys.clone()
     }
 
     pub fn default_key_layout(&self) -> KeyLayout {
@@ -574,17 +832,17 @@ impl App {
     pub fn set_key_layout(&self, layout: KeyLayout) -> Result<(), CoreError> {
         layout.check()?;
         {
-            let mut store = self.ctx.settings.write();
+            let mut store = self.core.ctx.settings.write();
             store.mobile.keys = layout;
             store.save()?;
         }
-        self.ctx.changed(Topic::Settings);
+        self.core.ctx.changed(Topic::Settings);
         Ok(())
     }
 
     /// The layout as text, to share or keep.
     pub fn export_key_layout(&self) -> String {
-        serde_json::to_string_pretty(&self.ctx.settings.read().mobile.keys).unwrap_or_default()
+        serde_json::to_string_pretty(&self.core.ctx.settings.read().mobile.keys).unwrap_or_default()
     }
 
     pub fn parse_key_layout(&self, text: String) -> Result<KeyLayout, CoreError> {
@@ -604,36 +862,36 @@ impl App {
 
     /// The extra keys for the program in front.
     pub fn program_row(&self, program: Option<String>) -> Option<ProgramRow> {
-        self.ctx.settings.read().mobile.keys.program_row(program.as_deref()).cloned()
+        self.core.ctx.settings.read().mobile.keys.program_row(program.as_deref()).cloned()
     }
 
     pub fn modifiers(&self) -> ModifierStates {
-        self.ctx.modifiers.lock().states()
+        self.core.ctx.modifiers.lock().states()
     }
 
     /// A finger went down on a modifier, …
     pub fn modifier_down(&self, modifier: Modifier) {
-        self.ctx.modifiers.lock().press(modifier);
-        self.ctx.changed(Topic::Modifiers);
+        self.core.ctx.modifiers.lock().press(modifier);
+        self.core.ctx.changed(Topic::Modifiers);
     }
 
     /// … and up again; `cancelled`: it slid away.
     pub fn modifier_up(&self, modifier: Modifier, cancelled: bool) {
         {
-            let mut m = self.ctx.modifiers.lock();
+            let mut m = self.core.ctx.modifiers.lock();
             if cancelled { m.cancel(modifier) } else { m.release(modifier, Instant::now()) }
         }
-        self.ctx.changed(Topic::Modifiers);
+        self.core.ctx.changed(Topic::Modifiers);
     }
 
     pub fn clear_modifiers(&self) {
-        self.ctx.modifiers.lock().clear();
-        self.ctx.changed(Topic::Modifiers);
+        self.core.ctx.modifiers.lock().clear();
+        self.core.ctx.changed(Topic::Modifiers);
     }
 
     /// goatty's shortcut for a hardware key press, by its action name.
     pub fn shortcut(&self, key: KeyInput) -> Option<String> {
-        self.ctx.settings.read().action_for(&chord::spell(&key)?)
+        self.core.ctx.settings.read().action_for(&chord::spell(&key)?)
     }
 }
 

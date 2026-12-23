@@ -11,6 +11,7 @@ docs/       The plan, the features, this file
 ## What you need
 
 - Rust (stable), with `rustup target add aarch64-linux-android`
+- For an emulator also `rustup target add x86_64-linux-android`
 - `cargo install cargo-ndk`
 - JDK 21, and the Android SDK with `platforms;android-37.2`, `build-tools;36.0.0` and `ndk;28.2.13676358`
 - Docker for the test host
@@ -45,12 +46,18 @@ cd core
 cargo test -p goatty-ssh -p gm-cli -- --ignored --test-threads=1
 ```
 
+`run.sh up` makes a new container, so install goattyd again after it.
+
+- `gm-cli/tests/testhost.rs`: connecting, terminals, bad networks, sizes.
+- `gm-cli/tests/workspaces.rs`: several clients that edit one workspace at the same time, workspaces over two hosts (users `dev` and `second`), resting in the background, agents.
+- `gm-cli/tests/demo.rs`: the demo host. Needs no container.
+
 These tests log in, lose the network for 30 seconds, change host keys, install goattyd and more. They only use the container, never a goattyd of yours. `testhost/run.sh` without arguments lists what it can do, a slow cellular link for example.
 
 `gm-cli` is the core without a phone:
 
 ```sh
-cargo run -p gm-cli -- --help
+cargo run -p gm-cli -- dev@127.0.0.1:2200 ls   # also: new, attach ID, install
 ```
 
 ## Android
@@ -65,11 +72,14 @@ cd android
 Gradle builds the Rust library and the bindings itself.
 
 - `ScreensTest` draws every screen with the real core on the desktop. With `-Proborazzi.test.record=true` the pictures land in `android/app/build/screens`.
+- `DemoTest` runs the whole app with the demo host at five window sizes. Its pictures land in `android/app/build/screens/size`.
 - `ShellTest` draws a real shell from the test host with the real view: `GOATTY_TESTHOST=1 ./gradlew :app:testDebugUnitTest -Proborazzi.test.record=true`.
 - To connect a phone on USB to the test host: `adb reverse tcp:2200 tcp:2200`, then add `dev@127.0.0.1:2200` with the password `goatty-test`.
 - **Settings, Troubleshooting, Show drawing times** puts frame times and typing latency over the terminal.
 
-The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed next to a release.
+The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed next to a release. If one from another machine is on the phone already, `-Pbeside=.check` gives yours a further id instead of replacing it.
+
+The emulator reports a hardware keyboard, which hides the key bar: **Settings, Key bar, Hide the key bar** brings it back.
 
 ## Checks
 
@@ -79,6 +89,7 @@ The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed
 | `scripts/features.py ../goatty` | Every action, setting and protocol message of goatty must be in `features.md`. |
 | `scripts/ui-text.py` | Refuses dashes, arrows, dots and other signs used as decoration in the app's texts. In CI. |
 | `scripts/icons.py ../goatty/crates/goatty-app/assets/icons` | Converts goatty's icons for Android. |
+| `scripts/agent-icons.sh ../goatty/crates/goatty-app/assets/agents` | Turns goatty's logos of coding agents into pictures for Android. |
 | `scripts/ios-framework.sh` | Builds `GoattyCore.xcframework`. Needs a Mac. |
 
 ## Rules

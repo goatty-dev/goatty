@@ -398,14 +398,14 @@ Three places in a navigation bar at the bottom. Everything else is a page on top
 
 | Place | What for |
 |---|---|
-| **Home** | Going on: open tabs, what still runs, a new shell in one tap. The start screen below grows here (M4.5) |
+| **Home** | Going on: the start screen below |
 | **Hosts** | Setting up: every host with its state, add, edit, SSH keys |
 | **Settings** | The pages of section 14 |
 
 - The bar is hidden in a terminal and on pages below a place. A terminal needs the height.
 - Back goes from Hosts and Settings to Home, and from Home out of the app.
 - Adding a host is a plus in the title of Hosts. A large button for it appears only while there is no host: it is needed once, not every day.
-- Workspaces (M4) live in Home, not in a fourth place. On wide and on low windows the bar becomes a rail at the side (M4.0).
+- Workspaces live in Home, not in a fourth place. On wide and on low windows the bar becomes a rail at the side.
 
 ### Opening logic
 
@@ -469,18 +469,18 @@ The drawing shows what goes where. The look follows the rules in section 14: ico
 
 Behaviour:
 
-- [ ] Cached content appears immediately with its age, then updates in place. Rows never jump under a finger.
-- [ ] On Wi-Fi it contacts hosts used in the last 7 days, at most 4 at once. On cellular it contacts only the last-used host, and others on tap.
-- [ ] Slow or offline hosts show their state in their own row and never block the screen.
-- [ ] Search across hosts, workspaces, tabs and directories.
+- [x] Cached content appears immediately with its age, then updates in place. Rows never jump under a finger.
+- [x] On Wi-Fi it contacts hosts used in the last 7 days, at most 4 at once. On cellular it contacts only the last-used host, and others on tap.
+- [x] Slow or offline hosts show their state in their own row and never block the screen.
+- [x] Search across hosts, workspaces, tabs and directories.
 - [x] Reachable at any time from the workspace's mark in the tab bar. Holding it switches workspaces.
-- [ ] A small "Open here next time" option on long press pins a place as the start.
+- [x] A small "Open here next time" option on long press pins a place as the start.
 
 ### First run
 
 Three ways in, best first:
 
-1. **Scan a code.** Run one command on the computer, point the camera at it (section 10).
+1. **Scan a code** (M6). Run one command on the computer, point the camera at it (section 10).
 2. **Connect with SSH.** Host, user, password once. The app then offers to set up its own key.
 3. **Look around.** An offline demo with a recorded session. App store reviewers need this too.
 
@@ -513,7 +513,7 @@ The app has to look made for whatever it is on, not stretched. The layout follow
 
 New screens are built for this from the start: they take their layout from the window size class in one place and never measure the screen themselves. `ScreensTest` draws each of them at five sizes: 411 x 891 (phone), 891 x 411 (landscape), 673 x 841 (foldable), 800 x 1280 and 1280 x 800 (tablet).
 
-Today everything works at any size, but only the phone layout exists: pages are centered with at most 640 dp, and the bar is always at the bottom.
+`ui/Window.kt` is that one place. `DemoTest` draws the running app, with the demo host in it, at all five sizes.
 
 ### Terminal size: the phone must not wreck the desktop
 
@@ -526,6 +526,8 @@ A session has one size and one controlling client. A phone that takes control re
 | User taps **Fit to phone** or types | Takes the size, like the desktop's "Take over" |
 | Desktop is used again | The desktop takes it back by itself (existing behaviour), and the phone returns to watching |
 | App stays in the background for 30 s | Detaches and attaches again. goattyd then gives control to the other window, and the phone stays on as a watcher |
+
+After a network change the phone takes its size back. goattyd still counts the old, dead connection as another device for up to a minute, and without this the phone would watch itself (`Pane::reclaim_size`).
 
 This differs from the desktop, which takes the size as soon as a pane comes into view. A setting restores that. A second setting, **minimum columns** (off, 80, 100, 120), keeps programs wide and pans sideways.
 
@@ -648,15 +650,15 @@ Flow control with an adaptive window, skip-and-resync when a client falls behind
 
 ### What a phone needs on top
 
-- [ ] **Network change:** Android's default network callback and iOS's path monitor trigger an immediate reconnect, without waiting for backoff. (Built and tested for Android with the test host, not yet between real networks.)
-- [ ] **Waking up:** on return to the foreground, send a ping and reconnect if nothing arrives in about 2 seconds. goatty's normal limit is 20 seconds, which feels broken on a phone (U2).
-- [ ] **Honest state:** the last screen stays visible but dimmed. A thin bar says "Reconnecting…" with the reason. Typing is refused with a short shake, and the composer keeps text.
+- [x] **Network change:** Android's default network callback and iOS's path monitor trigger an immediate reconnect, without waiting for backoff. (Android: tried with the test host and between the emulator's Wi-Fi and cellular, under 3 seconds. Not yet between real networks.)
+- [x] **Waking up:** on return to the foreground, send a ping and reconnect if nothing arrives in about 2 seconds. goatty's normal limit is 20 seconds, which feels broken on a phone (U2).
+- [x] **Honest state:** the last screen stays visible but dimmed. A thin bar says "Reconnecting…" with the reason. Typing is refused with a short shake, and the composer keeps text.
 - [x] **Slow links:** prediction shows typed characters early above 30 ms, as on the desktop.
-- [ ] **Hidden panes:** on metered networks, only visible panes stream. Others are detached and reattached when shown. Agent state for hidden panes needs U3.
-- [ ] **Smaller first load:** fewer history lines on metered networks (500 instead of 2000), the rest on scroll.
-- [ ] **Live output is not compressed** in the protocol today. Try SSH compression (`zlib@openssh.com`), and consider U8.
-- [ ] **Data use** per host, shown in its details. A data saver switch: auto, on, off.
-- [ ] **No reconnect loops** without a network. Wait for the system to report one.
+- [x] **Hidden panes:** on metered networks, only visible panes stream. Others are detached and reattached when shown. Agent state for hidden panes needs U3.
+- [x] **Smaller first load:** fewer history lines on metered networks (500 instead of 2000), the rest on scroll.
+- [ ] **Live output is not compressed** in the protocol today. Try SSH compression (`zlib@openssh.com`), and consider U8. Not tried yet: it needs real numbers from M5.6 first.
+- [x] **Data use** per host, shown in its details. A data saver switch: auto, on, off.
+- [x] **No reconnect loops** without a network. Wait for the system to report one.
 
 ### Background
 
@@ -670,10 +672,11 @@ iOS cannot hold a terminal connection in the background, and no design changes t
 
 **Android service type:** `specialUse`, with an explanation for Play review. Several SSH apps declare `remoteMessaging`, but Android documents that for passing text messages between devices, and Play's example is linking a messaging web client. `dataSync` has a daily time limit. Whether Play accepts our explanation is unknown until we submit, so M5 submits early to a test track.
 
-- [ ] Stop the service after a set time in the background (15 min, 1 h, 4 h, until I disconnect). Default 1 h.
-- [ ] Heartbeat: 5 s in the foreground, about 45 s in the background. goattyd drops a silent client after 60 s. A ping every 5 s would keep the radio awake (U2).
-- [ ] Draw nothing and stop prediction timers in the background.
-- [ ] Explain battery settings only on phones where the vendor kills services, and only after it happened.
+- [x] Stop the service after a set time in the background (15 min, 1 h, 4 h, until I disconnect). Default 1 h.
+- [x] Heartbeat: 5 s in the foreground, about 45 s in the background. goattyd drops a silent client after 60 s. A ping every 5 s would keep the radio awake (U2).
+- [x] Keep the processor awake only while an agent works, so that its question arrives, and at most as long as the connection is kept.
+- [x] Draw nothing and stop prediction timers in the background.
+- [x] Explain battery settings only on phones where the vendor kills services, and only after it happened.
 
 ### Later
 
@@ -686,10 +689,11 @@ goatty already knows when an agent waits, finishes, or a program sends a notific
 **Stage 1, connected (M5).** Local notifications while the app has a connection. Covers Android with its service.
 
 - [x] The app asks for the phone's permission when it makes sense: once, when a real host's terminal is on screen for the first time, with a word on what for (`ui/Allowed.kt`). Turning on one of its switches asks as well, and leads to the phone's settings if the phone doesn't ask anymore.
-- [ ] Same switches as the desktop: agent waits, agent done, programs.
-- [ ] Tap opens the exact tab. No notification for the pane on screen.
-- [ ] Android channels per kind. Grouped by host.
-- [ ] A permission request may be answered from the notification only after unlocking and only with the full question shown. Off by default.
+- [x] Same switches as the desktop: agent waits, agent done, programs.
+- [x] Tap opens the exact tab. No notification for the pane on screen.
+- [x] Android channels per kind. Grouped by host.
+- [x] Hidden texts on the lock screen are the app's own work: Android hides them only if the phone is set to. Titles are neutral while the phone is locked and complete once it is unlocked.
+- [ ] A permission request may be answered from the notification only after unlocking and only with the full question shown. Off by default. **Left out of M5:** goatty's report says that an agent waits and for what, not which keys answer it, so the app would have to guess what it types into a program. The tap leads to the question instead.
 
 **Stage 2, push (M9).** Needed for iOS and for a phone that is not connected.
 
@@ -752,8 +756,8 @@ Rules for every screen. The parts are in `ui/Parts.kt`.
 These are proposals for the goatty repo. Nothing there has been changed. The milestone in brackets needs the change first.
 
 - [x] **U1 Embedded SSH client** (`goatty-client`, before M2). `SshTarget` runs its commands with the system's `ssh`. Add a `RemoteShell` trait it can use instead. Then the proxy command, Windows detection, install, restart and error diagnosis work on a phone unchanged.
-- [ ] **U2 Connection control** (`goatty-client`, before M5). `network_changed()`, `probe(timeout)` and a heartbeat interval that can change at run time.
-- [ ] **U3 Status without output** (protocol, before M5 if possible). Subscribe to agent state, title, program, bell and notifications of a session without its output. Saves data on cellular and is the base for push. New message at the end of the enum, new protocol version.
+- [ ] **U2 Connection control** (`goatty-client`). `network_changed()`, `probe(timeout)` and a heartbeat interval that can change at run time. **Not needed for M5:** `wire.rs` sits between `goatty-client` and the connection. In the background it answers the client's pings itself and sends a real one every 45 seconds. It also asks for less history on metered networks. U2 would make it smaller.
+- [ ] **U3 Status without output** (protocol, before M5 if possible). Subscribe to agent state, title, program, bell and notifications of a session without its output. Saves data on cellular and is the base for push. **Open:** until then, hidden panes on metered networks tell nothing about their agents while they are not shown. New message at the end of the enum, new protocol version.
 - [ ] **U4 GPUI-free crates** (`goatty-app`). `box_drawing.rs` and `links.rs` before M3, the rest before M4. Start with the parts that barely touch GPUI:
 
   | Part | Lines | GPUI mentions |
@@ -767,7 +771,7 @@ These are proposals for the goatty repo. Nothing there has been changed. The mil
   | `workspace/store.rs` | 737 | 10 |
   | `workspace/sync.rs`, `multi.rs`, `shared_sync.rs` | 5905 | 287 |
 
-  The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. The desktop must use the new crates too, or they will drift.
+  The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. **That is how M4 did it** (`core/crates/goatty-mobile-core/src/workspace`). Two races found there while saving may exist in the desktop's loop as well and are worth a look. The desktop must use the new crates too, or they will drift.
 - [ ] **U5 Injectable identity and address** (`goatty-net`, before M6). Written, in goatty's pull request 673; the core uses its commit until it's merged. `Identity` from bytes held by a vault, and pairing or login with a plain address instead of a `Tailscale` command line object.
 - [ ] **U6 Codes for phones** (`goattyd`, before M6). Written, in the same pull request. `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
 - [ ] **U7 Compatibility promise** (protocol, before the first store release). Client and daemon already negotiate: both use the lower of their two versions, as long as it is inside `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`. New messages therefore don't lock anyone out. Only raising the minimum does, as v20 did (minimum and newest are both 20 today). Proposal: after the first store release, the minimum stays at least 6 months behind, tested in goatty's CI.
@@ -927,29 +931,40 @@ A tick here means built and checked by tests and screenshots. The phone has the 
 
 ### M4: Workspaces and the start screen (L)
 
-- [ ] **M4.0** Window size classes in one place, the rail, list and page next to each other, landscape, and `ScreensTest` at five sizes (section 9, Every screen). First, so that everything below is built on it.
-- [ ] **M4.1** The rest of U4 merged in goatty and used by the desktop, or our own save loop as described there.
-- [ ] **M4.2** Join, show, save and merge workspaces. Live updates.
-- [ ] **M4.3** Tab bar with icons, agent state, activity.
-- [ ] **M4.4** One pane at a time with the split map, floating panes.
-- [ ] **M4.5** Home becomes the start screen: needs you, workspaces, still running, new shell. Resume logic, first run, demo.
-- [ ] **M4.6** Size policy: watch, Fit to phone, minimum columns.
-- [ ] **M4.7** Command palette, workspace and host switchers.
-- [ ] **M4.8** Workspaces that span several hosts.
-- [ ] **M4.9** The terminal on wide windows: splits with dividers, floating panes, tab sidebar. Hinges and half-open foldables. Tried on a tablet and a foldable, real or emulated.
+- [x] **M4.0** Window size classes in one place, the rail, list and page next to each other, landscape, and `ScreensTest` at five sizes (section 9, Every screen). First, so that everything below is built on it.
+- [x] **M4.1** Our own save loop as described in U4. The shared crates come later.
+- [x] **M4.2** Join, show, save and merge workspaces. Live updates.
+- [x] **M4.3** Tab bar with icons, agent state, activity.
+- [x] **M4.4** One pane at a time with the split map, floating panes.
+- [x] **M4.5** Home becomes the start screen: needs you, workspaces, still running, new shell. Resume logic, first run, demo.
+- [x] **M4.6** Size policy: watch, Fit to phone, minimum columns.
+- [x] **M4.7** Command palette, workspace and host switchers.
+- [x] **M4.8** Workspaces that span several hosts.
+- [x] **M4.9** The terminal on wide windows: splits with dividers, floating panes, tab sidebar. Hinges and half-open foldables. Tried on an emulated tablet and foldable, also half open.
 
 **Done when:** phone and desktop edit the same workspace at the same time without losing a tab, merges match goatty's test cases, only *Fit to phone* or typing resizes a desktop window in use, and every screen passes a look at all five sizes.
 
+**State on 2026-12-22:** all of it holds, in `gm-cli/tests/workspaces.rs` (two clients on one real goattyd), in `DemoTest` and on an emulator with Android 16. The "desktop" in these tests is a second client of this core, not goatty itself, and no real phone has run it yet.
+
+Decided while building:
+
+- goattyd before 0.4.0 has no workspaces a phone can share. The app says that it needs an update instead of working halfway.
+- Joining a workspace that is gone makes goattyd show the one used last. The app checks which one it got, and leaves it alone.
+- The demo is a host inside the app, with its own small goattyd. Everything the app does with a host works there, without a network.
+- `goatty://` links only lead to settings pages. Unknown ones say so.
+
 ### M5: Cellular, background, notifications (L)
 
-- [ ] **M5.1** U2 merged. Network changes, fast wake-up, background heartbeat.
-- [ ] **M5.2** Foreground service, time limit, Play test track with the `specialUse` explanation.
-- [ ] **M5.3** Data saver, hidden panes, data use per host. U3 if merged.
-- [ ] **M5.4** Local notifications for agents and programs.
-- [ ] **M5.5** App lock, hidden previews, encrypted last screen.
-- [ ] **M5.6** Battery and data measured over a normal day.
+- [x] **M5.1** Network changes, fast wake-up, background heartbeat.
+- [ ] **M5.2** Foreground service, time limit (both done), Play test track with the `specialUse` explanation (needs the developer account).
+- [x] **M5.3** Data saver, hidden panes, data use per host. Without U3.
+- [x] **M5.4** Local notifications for agents and programs.
+- [x] **M5.5** App lock, hidden previews, encrypted last screen.
+- [ ] **M5.6** Battery and data measured over a normal day, on a phone.
 
 **Done when:** all bad-network profiles pass, resume meets its budget, and a day of real cellular use shows no stuck connection.
+
+**State on 2026-12-22:** the profiles (120 ms with loss, 1 Mbit/s, outages) pass in the tests and in the app. After an outage of 50 seconds it is back 7 seconds after the network. Resume was measured in M3 and is within its budget. **Open are the parts that need a phone:** M5.6 and with it the day of cellular use, fingerprints, what vendors' battery savers do, and Play.
 
 ### M6: Every way to connect (L)
 

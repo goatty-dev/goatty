@@ -30,6 +30,8 @@ pub enum Topic {
     Panes,
     /// Questions waiting for the user ([`crate::App::questions`]).
     Questions,
+    /// The open workspace, and what the start screen shows.
+    Workspaces,
     Keys,
     Settings,
     /// Modifiers held on the key bar.
@@ -48,11 +50,6 @@ pub enum PaneEvent {
     },
     /// A program tried to, and the settings don't allow it.
     CopyDenied,
-    /// Untrusted text from a program: show it as plain text.
-    Notification {
-        title: String,
-        body: String,
-    },
     /// The command line asked for with [`crate::Pane::line_edit`].
     CommandLine {
         text: String,
@@ -62,6 +59,38 @@ pub enum PaneEvent {
     Exited {
         code: Option<u32>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NoticeKind {
+    /// A coding agent waits for the user.
+    Waiting,
+    /// It finished.
+    Done,
+    Failed,
+    /// A program asked for a notification.
+    Program,
+}
+
+/// Plain text, cleaned of anything that could disguise it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Notice {
+    /// One per pane.
+    pub key: String,
+    pub kind: NoticeKind,
+    pub title: String,
+    pub body: String,
+    pub host_id: String,
+    pub session: u64,
+    /// The workspace the pane is in, to go there.
+    pub workspace: Option<String>,
+    pub tab: Option<u64>,
+    /// In Unix seconds.
+    pub at: u64,
+    /// Show it in the app, …
+    pub in_app: bool,
+    /// … or as one of the system's.
+    pub system: bool,
 }
 
 /// Implemented by the app. Methods are called on the core's own threads and
@@ -75,6 +104,12 @@ pub trait Platform: Send + Sync {
     /// ready. Not called again until then.
     fn pane_dirty(&self, pane: u64);
     fn pane_event(&self, pane: u64, event: PaneEvent);
+
+    /// Something to tell the user, in the app or outside it. One with the
+    /// same `key` replaces the last.
+    fn notice(&self, notice: Notice);
+    /// It's settled, or the user saw the pane.
+    fn notice_over(&self, key: String);
 
     /// A secret from the encrypted store. `interactive: false`: `None`
     /// rather than asking for a fingerprint.

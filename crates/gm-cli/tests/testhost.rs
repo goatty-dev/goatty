@@ -2,145 +2,20 @@
 //!
 //!     cargo test -p gm-cli -- --include-ignored
 
-use std::path::Path;
-use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use gm_cli::paint::{Painter, Picture};
-use gm_cli::{Desktop, answer_all};
-use goatty_mobile_core::conn::{DaemonProblem, FailureKind, HostView, LoginWay, Phase};
-use goatty_mobile_core::hosts::Host;
+use gm_cli::answer_all;
+use goatty_mobile_core::conn::{DaemonProblem, FailureKind, LoginWay, Phase};
 use goatty_mobile_core::keybar::KeyAction;
 use goatty_mobile_core::keys::KeyHome;
+use goatty_mobile_core::network::NetworkState;
 use goatty_mobile_core::pane::{CellPos, CellSize, Granularity, Jumped, LineAction, PaneLink, Scrolled};
 use goatty_mobile_core::settings::{ProgramClipboard, Settings};
-use goatty_mobile_core::{App, DAEMON_VERSION, Pane, PaneEvent};
-use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use goatty_mobile_core::{DAEMON_VERSION, PaneEvent};
 
-const PASSWORD: &str = "goatty-test";
-const SIZE: CellSize = CellSize { cols: 60, rows: 20, cell_width: 10, cell_height: 20 };
-
-/// Held for writing by tests that change the host's network or keys.
-static HOST: RwLock<()> = RwLock::new(());
-
-/// 2200 and 2201, unless another test host is meant (see `run.sh`).
-fn port(port: u16) -> u16 {
-    std::env::var("TESTHOST_PORT").map_or(port, |p| p.parse::<u16>().unwrap() + port - 2200)
-}
-
-fn testhost(what: &str) {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testhost/run.sh");
-    assert!(Command::new("sh").arg(script).arg(what).status().unwrap().success(), "run.sh {what}");
-}
-
-fn in_host(script: &str) -> String {
-    let out = Command::new("docker")
-        .args(["exec", &std::env::var("TESTHOST_NAME").unwrap_or("goatty-mobile-testhost".into()), "sh", "-c", script])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-struct Phone {
-    app: Arc<App>,
-    os: Arc<Desktop>,
-    host: String,
-    dir: tempfile::TempDir,
-}
-
-fn phone(user: &str) -> Phone {
-    let dir = tempfile::tempdir().unwrap();
-    let (app, os) = Desktop::app(dir.path().to_path_buf()).unwrap();
-    let host = Host::new("127.0.0.1", port(2200), user);
-    let host = app.save_host(host, None).unwrap();
-    Phone { app, os, host, dir }
-}
-
-impl Phone {
-    fn view(&self) -> HostView {
-        self.app.hosts().into_iter().find(|h| h.host.id == self.host).unwrap()
-    }
-
-    /// Connect, answering questions, until something is settled.
-    fn connect(&self) -> HostView {
-        self.app.connect(self.host.clone());
-        self.settle(Duration::from_secs(30))
-    }
-
-    fn settle(&self, limit: Duration) -> HostView {
-        let settled = self.os.wait_for(limit, || {
-            answer_all(&self.app, PASSWORD);
-            let v = self.view();
-            (!matches!(v.phase, Phase::Connecting | Phase::Installing { .. } | Phase::Reconnecting { .. })).then_some(v)
-        });
-        settled.unwrap_or_else(|| panic!("still {:?}", self.view().phase))
-    }
-
-    fn open(&self, session: Option<u64>, size: CellSize) -> Screen<'_> {
-        let pane = self.app.open_pane(self.host.clone(), session, size, None).unwrap();
-        Screen { phone: self, pane, painter: Painter::default(), last: None }
-    }
-}
-
-struct Screen<'a> {
-    phone: &'a Phone,
-    pane: Arc<Pane>,
-    painter: Painter,
-    last: Option<Picture>,
-}
-
-impl Screen<'_> {
-    fn draw(&mut self) -> &Picture {
-        let mut buf = vec![0; 1 << 12];
-        let n = loop {
-            match self.pane.frame(&mut buf, false) {
-                Ok(n) => break n,
-                Err(n) => buf.resize(n, 0),
-            }
-        };
-        self.last.insert(self.painter.paint(&buf[..n]))
-    }
-
-    /// Draw until the screen has `what` as a line of its own.
-    fn until(&mut self, what: &str) {
-        self.until_within(what, Duration::from_secs(10));
-    }
-
-    fn until_within(&mut self, what: &str, limit: Duration) {
-        let os = self.phone.os.clone();
-        let seen = os.wait_for(limit, || self.draw().text.iter().any(|l| l == what).then_some(()));
-        assert!(seen.is_some(), "no {what:?} in\n{}", self.draw().text.join("\n"));
-    }
-
-    fn run(&self, line: &str) {
-        self.pane.text(0, line.to_string());
-        self.pane.bar(KeyAction::Key { key: "enter".into() }, false);
-    }
-
-    fn link(&self) -> PaneLink {
-        self.pane.view().link
-    }
-
-    fn wait_link(&self, limit: Duration, want: &PaneLink) {
-        let reached = self.phone.os.wait_for(limit, || (self.link() == *want).then_some(()));
-        assert!(reached.is_some(), "{:?} instead of {want:?}", self.link());
-    }
-}
-
-fn quiet() -> RwLockReadGuard<'static, ()> {
-    HOST.read()
-}
-
-/// Puts the network back in order also when the test fails.
-struct Upset(#[expect(dead_code)] RwLockWriteGuard<'static, ()>);
-
-impl Drop for Upset {
-    fn drop(&mut self) {
-        testhost("ok");
-    }
-}
+mod common;
+use common::*;
 
 #[test]
 #[ignore = "needs testhost/run.sh up"]
@@ -215,12 +90,42 @@ fn a_changed_network_reconnects_at_once() {
     s.run("echo before");
     s.until("before");
     let start = Instant::now();
-    p.app.network_changed();
+    p.app.set_network(NetworkState { online: true, metered: false, cellular: false }, true);
     p.os.wait_for(Duration::from_secs(5), || (s.link() != PaneLink::Connected).then_some(()));
     s.wait_link(Duration::from_secs(10), &PaneLink::Connected);
     println!("moved to another network in {:?}", start.elapsed());
     s.run("echo after");
     s.until("after");
+    p.app.close_pane(s.pane.id(), true).unwrap();
+}
+
+/// On cellular the old connection can't say goodbye: for the host it's another
+/// device that still has the terminal's size.
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn the_size_stays_ours_when_the_old_link_lingers() {
+    let _upset = Upset(HOST.write());
+    let p = phone("dev");
+    p.connect();
+    p.app.save_host(p.view().host, Some(PASSWORD.into())).unwrap();
+    let mut s = p.open(None, SIZE);
+    s.run("echo before");
+    s.until("before");
+    in_host("pkill -STOP -u dev sshd");
+    // Something comes or goes on the screen meanwhile.
+    s.pane.resize(CellSize { rows: SIZE.rows - 2, ..SIZE });
+    p.app.set_network(NetworkState { online: true, metered: true, cellular: true }, true);
+    p.os.wait_for(Duration::from_secs(5), || (s.link() != PaneLink::Connected).then_some(()));
+    s.wait_link(Duration::from_secs(10), &PaneLink::Connected);
+    std::thread::sleep(Duration::from_secs(1));
+    let watching = s.pane.view().watching;
+    // It goes on in the new size without a word about it.
+    s.pane.resize(CellSize { cols: SIZE.cols, rows: SIZE.rows - 3, ..SIZE });
+    s.run("stty size");
+    let rows = SIZE.rows - 3;
+    s.until(&format!("{rows} {}", SIZE.cols));
+    in_host("pkill -CONT -u dev sshd");
+    assert!(!watching);
     p.app.close_pane(s.pane.id(), true).unwrap();
 }
 
@@ -231,7 +136,7 @@ fn without_a_saved_password_reconnecting_asks() {
     let p = phone("dev");
     p.connect();
     let s = p.open(None, SIZE);
-    p.app.network_changed();
+    p.app.set_network(NetworkState { online: true, metered: false, cellular: false }, true);
     let phase = p.os.wait_for(Duration::from_secs(20), || match p.view().phase {
         Phase::NeedsUser { why } => Some(why),
         _ => None,
