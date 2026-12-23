@@ -102,3 +102,14 @@ fun SessionView.name(): String = nameOf(title, process, cwd)
 
 @Composable
 fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())
+
+/** How long ago, for something that happened at [at] (Unix time). */
+fun ago(at: ULong, now: Long = System.currentTimeMillis() / 1000): String {
+    val s = (now - at.toLong()).coerceAtLeast(0)
+    return when {
+        s < 90 -> "Just now"
+        s < 90 * 60 -> "${(s + 30) / 60} min ago"
+        s < 36 * 3600 -> "${(s + 1800) / 3600} h ago"
+        else -> "${(s + 43_200) / 86_400} days ago"
+    }
+}

@@ -55,6 +55,7 @@ import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Leads
+import dev.goatty.mobile.ui.LocalWindow
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Pill
 import dev.goatty.mobile.ui.PrimaryButton
@@ -298,6 +299,8 @@ private fun Certificate(c: KeyCertificate?, onChange: (add: Boolean) -> Unit) {
     val (state, tone) = when {
         c.until?.let { it.toLong() < now } == true -> "Expired" to goatty.dangerTone
         c.from?.let { it.toLong() > now } == true -> "Not valid yet" to goatty.warningTone
+        c.until?.let { it.toLong() < now + 24 * 3600 } == true -> "Ends in a day" to goatty.warningTone
+        c.until?.let { it.toLong() < now + 7 * 24 * 3600 } == true -> "Ends soon" to goatty.warningTone
         else -> "Valid" to goatty.successTone
     }
     Group {
@@ -341,7 +344,7 @@ private fun AddCertificate(state: AppState, key: SshKey, close: () -> Unit) {
 fun Qr(text: String, what: String = "The public key as a QR code") {
     val code: BitMatrix = remember(text) { QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 2)) }
     Box(Modifier.fillMaxWidth(), Alignment.Center) {
-        Canvas(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1f).background(Color.White, MaterialTheme.shapes.medium).padding(4.dp).semantics { contentDescription = what }) {
+        Canvas(Modifier.widthIn(max = if (LocalWindow.current.low) 220.dp else 280.dp).fillMaxWidth().aspectRatio(1f).background(Color.White, MaterialTheme.shapes.medium).padding(4.dp).semantics { contentDescription = what }) {
             val cell = size.width / code.width
             for (y in 0 until code.height) for (x in 0 until code.width) {
                 if (code.get(x, y)) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))

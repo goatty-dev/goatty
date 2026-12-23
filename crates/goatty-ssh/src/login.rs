@@ -233,6 +233,8 @@ impl Clock {
 /// What russh calls during a connection to one hop.
 pub(crate) struct Events {
     hop: Hop,
+    /// The address in use, of several maybe.
+    at: String,
     /// Another route is left: a key that isn't the saved one means that
     /// something else has this address here, and is no reason to stop.
     more: bool,
@@ -262,7 +264,12 @@ impl Events {
             Check::Known => Ok(()),
             Check::Unknown | Check::OtherTypes if !expected.is_empty() => {
                 if !expected.contains(&fingerprint(&key)) {
-                    return Err(Error::HostKeyUnexpected { host: hop.host.clone(), port: hop.port, fingerprint: fingerprint(&key) });
+                    return Err(Error::HostKeyUnexpected {
+                        host: hop.host.clone(),
+                        port: hop.port,
+                        at: self.at.as_str().into(),
+                        fingerprint: fingerprint(&key),
+                    });
                 }
                 self.host_keys.add(&hop.host, hop.port, &key)
             }
@@ -273,6 +280,7 @@ impl Events {
             Check::Changed { saved } => Err(Error::HostKeyChanged {
                 host: hop.host.clone(),
                 port: hop.port,
+                at: self.at.as_str().into(),
                 algorithm: key.algorithm().as_str().into(),
                 fingerprint: fingerprint(&key),
                 saved,
@@ -601,22 +609,23 @@ impl Login {
                 }
             };
             let route = ways.remove(i);
-            let (handle, by) = self.hop(hop, stream, interactive, confirmed, !ways.is_empty(), forwarding).await?;
+            let (handle, by) = self.hop((hop, &route), stream, interactive, confirmed, !ways.is_empty(), forwarding).await?;
             return Ok((handle, by, route));
         };
         let route = ways.remove(0);
         let open = before.channel_open_direct_tcpip(route.host.as_str(), route.port.into(), "127.0.0.1", 0);
-        let channel = tokio::time::timeout(HANDSHAKE_TIMEOUT, open)
-            .await
-            .map_err(|_| Error::Timeout { host: hop.host.clone() })?
-            .map_err(|e| Error::Unreachable { host: hop.host.clone(), why: format!("the jump host couldn't connect: {e}") })?;
-        let (handle, by) = self.hop(hop, channel.into_stream(), interactive, confirmed, !ways.is_empty(), forwarding).await?;
+        let channel =
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, open).await.map_err(|_| Error::Timeout { host: hop.host.clone() })?.map_err(|e| {
+                log::info!("from the jump host to {}: {e}", hop.host);
+                Error::Unreachable { host: hop.host.clone(), why: "can't be reached from the jump host".into() }
+            })?;
+        let (handle, by) = self.hop((hop, &route), channel.into_stream(), interactive, confirmed, !ways.is_empty(), forwarding).await?;
         Ok((handle, by, route))
     }
 
     async fn hop(
         &self,
-        hop: &Hop,
+        (hop, at): (&Hop, &Route),
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         interactive: bool,
         confirmed: &Arc<std::sync::atomic::AtomicBool>,
@@ -628,6 +637,7 @@ impl Login {
         let failed = Arc::new(Mutex::new(None));
         let events = Events {
             hop: hop.clone(),
+            at: at.host.clone(),
             more,
             forwarding: forwarding.clone(),
             ask: self.0.ask.clone(),

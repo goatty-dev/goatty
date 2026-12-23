@@ -2,8 +2,11 @@ package dev.goatty.mobile.ui.ways
 
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -13,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -204,12 +208,12 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
         SectionTitle("Paired devices")
         if (now.devices.isEmpty()) Body("None yet.", goatty.muted.c) else Group {
             val dates = DateFormat.getMediumDateFormat(LocalContext.current)
-            for (d in now.devices.sortedByDescending { it.paired }) {
+            for (d in now.devices.sortedWith(compareBy({ !it.thisPhone }, { it.paired == 0uL }, { ULong.MAX_VALUE - it.paired }))) {
                 Item(
-                    d.name, if (d.paired > 0u) "Since ${dates.format(d.paired.toLong() * 1000)}" else null, leading = { IconTile(if (d.thisPhone) R.drawable.ic_smartphone else R.drawable.ic_monitor) },
+                    d.name, listOfNotNull(if (d.paired > 0u) "Since ${dates.format(d.paired.toLong() * 1000)}" else null, if (d.thisPhone) null else "key ${d.key.takeLast(6)}").joinToString(", ").replaceFirstChar(Char::uppercase), leading = { IconTile(if (d.thisPhone) R.drawable.ic_smartphone else R.drawable.ic_monitor) },
                     trailing = {
                         if (d.thisPhone) Pill("This phone", goatty.accentTone)
-                        IconAction(R.drawable.ic_unlink, "Unpair ${d.name}", enabled = !busy) { asking = d }
+                        IconAction(R.drawable.ic_trash, "Unpair ${d.name}", enabled = !busy) { asking = d }
                     },
                 )
             }
@@ -237,8 +241,14 @@ private fun Pairing(p: PairingWindow, busy: Boolean, act: TailscaleActions) {
     }
     val code = p.code
     if (code != null && p.requests.isEmpty()) {
+        // It's what the other device needs to see, all of it.
+        val whole = remember { BringIntoViewRequester() }
+        LaunchedEffect(code) {
+            withFrameNanos { }
+            whole.bringIntoView()
+        }
         SectionTitle("Scan this with the other device")
-        Qr(code, "The pairing code as a QR code")
+        Box(Modifier.bringIntoViewRequester(whole)) { Qr(code, "The pairing code as a QR code") }
         val left = p.secondsLeft.toInt()
         Body("It works once, " + if (left > 60) "for ${(left + 59) / 60} more minutes." else "for less than a minute now.", goatty.muted.c, TextAlign.Center)
     }

@@ -9,9 +9,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -22,10 +24,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.CoreException
 import dev.goatty.mobile.core.FoundCode
 import dev.goatty.mobile.core.Pairing
+import dev.goatty.mobile.core.TailnetWay
 import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.core.hasTailscale
 import dev.goatty.mobile.core.openTailscale
@@ -49,6 +55,9 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.PlainText
 import dev.goatty.mobile.ui.words
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** The ways a computer gets into the app. */
 @Composable
@@ -61,13 +70,19 @@ fun AddHostScreen(state: AppState) = AddHostPage(
 fun AddHostPage(onBack: () -> Unit = {}, onScan: () -> Unit = {}, onAddress: () -> Unit = {}, onDigits: () -> Unit = {}, onImport: () -> Unit = {}) {
     Page("Add a host", onBack) {
         Group {
-            Way(R.drawable.ic_scan_qr_code, "Scan a code", "The quickest way, if goatty is on the computer", onScan)
+            Way(R.drawable.ic_scan_qr_code, "Scan a code", "Quickest, if goatty is there", onScan)
             Way(R.drawable.ic_keyboard, "Enter an address", "Any computer with SSH", onAddress)
         }
         SectionTitle("More ways")
         Group {
             Way(R.drawable.ic_hash, "Compare six digits", "Over Tailscale, without a camera", onDigits)
             Way(R.drawable.ic_laptop, "Import from a computer", "The hosts in its SSH config", onImport)
+        }
+        SectionTitle("What the computer needs")
+        Group {
+            Item("SSH", "Comes with Linux and macOS. On a Mac, turn on Remote Login in its settings.", detailLines = 3, icon = R.drawable.ic_terminal)
+            Item("goatty, if you like", "Keeps terminals running when you leave. The app can install its small part over SSH.", detailLines = 3, icon = R.drawable.ic_square_terminal)
+            Item("Tailscale, for away from home", "Connects your devices wherever they are. It has to be on this phone too.", detailLines = 3, icon = R.drawable.ic_waypoints)
         }
     }
 }
@@ -106,11 +121,10 @@ fun AppState.useCode(text: String, unknown: (String) -> Unit = ::say) = run(
 @Composable
 fun PairQuestion(state: AppState) {
     val code = state.code ?: return
+    val context = LocalContext.current
     var busy by remember(code) { mutableStateOf(false) }
     var failed by remember(code) { mutableStateOf<Throwable?>(null) }
-    PairDialog(
-        code.found, busy, failed,
-        onPair = {
+    val pair = {
             busy = true
             failed = null
             state.run(
@@ -130,23 +144,26 @@ fun PairQuestion(state: AppState) {
                     if (state.code !== code) state.say("Couldn't pair with ${code.found.name}")
                 },
             )
-        },
-        onDismiss = { state.code = null },
-    )
+    }
+    TailscaleBack(state, failed is CoreException.TailscaleOff, pair)
+    PairDialog(code.found, busy, failed, pair, context::openTailscale) { state.code = null }
 }
 
 @Composable
-fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? = null, onPair: () -> Unit = {}, onDismiss: () -> Unit = {}) {
-    val context = LocalContext.current
+fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? = null, onPair: () -> Unit = {}, onTailscale: () -> Unit = {}, onDismiss: () -> Unit = {}) {
     val off = failed is CoreException.TailscaleOff
     Ask(
         if (found.replaces != null) "Replace ${found.replaces}?" else if (found.known) "Pair with ${found.name} again?" else "Pair with ${found.name}?",
         if (busy) "Pairing" else if (failed != null) "Try again" else if (found.replaces != null) "Replace" else "Pair", onPair, onDismiss, enabled = !busy, outside = !busy,
-        dismiss = if (off) (if (context.hasTailscale()) "Open Tailscale" else "Get Tailscale") else if (busy) "Hide" else "Cancel", onOther = if (off) context::openTailscale else null, danger = found.replaces != null,
+        dismiss = if (busy) "Hide" else "Cancel", danger = found.replaces != null,
     ) {
         Body(found.address, goatty.muted.c)
         when {
-            off -> Body("Turn on Tailscale on this phone. Nothing is sent to the host outside of it.", goatty.warningTone.text.c)
+            off -> {
+                val has = LocalContext.current.hasTailscale()
+                Body(if (has) "Tailscale is off on this phone. Pairing goes on by itself once it's on." else "Tailscale isn't on this phone. Install it and sign in as on the computer.", goatty.warningTone.text.c)
+                QuietButton(if (has) "Open Tailscale" else "Get Tailscale", R.drawable.ic_external_link, onClick = onTailscale)
+            }
             failed != null -> Body(failed.words(), goatty.dangerTone.text.c)
             found.replaces != null -> Body("This code has the name of ${found.replaces}, but another key. Go on only if goatty was set up anew there and the code comes from the computer itself.", goatty.warningTone.text.c)
             else -> Body("Then this phone can open terminals on it over Tailscale, until you unpair it.")
@@ -176,21 +193,23 @@ fun PairScreen(state: AppState) {
         pairing = null
         failed = why
     }
+    val start = {
+        busy = true
+        failed = null
+        state.run({ state.core.app.startPairing(address) }, done = {
+            busy = false
+            // Too late for a page that was left.
+            if (here[0]) pairing = it else it.cancel()
+        }, failed = ::fail)
+    }
+    TailscaleBack(state, failed is CoreException.TailscaleOff, start)
     PairPage(
         address, pairing?.let { it.name() to it.code() }, busy, failed,
         onAddress = {
             address = it
             failed = null
         },
-        onStart = {
-            busy = true
-            failed = null
-            state.run({ state.core.app.startPairing(address) }, done = {
-                busy = false
-                // Too late for a page that was left.
-                if (here[0]) pairing = it else it.cancel()
-            }, failed = ::fail)
-        },
+        onStart = start,
         onSame = {
             busy = true
             val p = pairing ?: return@PairPage
@@ -226,7 +245,10 @@ fun PairPage(
     Page(
         "Compare six digits", onBack,
         bottom = {
-            if (shown == null) {
+            // Next is what the notice says, and then it goes on by itself.
+            if (shown == null && failed is CoreException.TailscaleOff) {
+                QuietButton("Try again", R.drawable.ic_refresh, Modifier.fillMaxWidth(), enabled = address.isNotBlank(), onClick = onStart)
+            } else if (shown == null) {
                 PrimaryButton("Continue", R.drawable.ic_arrow_right, Modifier.fillMaxWidth(), enabled = address.isNotBlank(), busy = busy, onClick = onStart)
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -259,6 +281,27 @@ fun Digits(question: String, code: String, below: String, icon: Int = R.drawable
         Text(question, color = goatty.text.c, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Text(code, Modifier.semantics { contentDescription = code.toList().joinToString(" ") }, goatty.text.c, fontFamily = Mono, fontSize = 44.sp, letterSpacing = 2.sp)
         Body(below, goatty.muted.c, TextAlign.Center)
+    }
+}
+
+/** Goes on once Tailscale is on again, while [waiting] for it. */
+@Composable
+private fun TailscaleBack(state: AppState, waiting: Boolean, onBack: () -> Unit) {
+    val go by rememberUpdatedState(onBack)
+    val owner = LocalLifecycleOwner.current
+    if (waiting) LaunchedEffect(owner) {
+        var off = false
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                // An address that is the same in every tailnet.
+                if (withContext(Dispatchers.IO) { state.core.tailnetWay("100.100.100.100") } == TailnetWay.Off) off = true
+                else if (off) {
+                    go()
+                    return@repeatOnLifecycle
+                }
+                delay(1_000)
+            }
+        }
     }
 }
 

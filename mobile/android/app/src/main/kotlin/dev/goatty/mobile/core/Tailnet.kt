@@ -16,7 +16,9 @@ const val TAILSCALE = "com.tailscale.ipn"
 
 /**
  * How [address] is reached through the tunnel of the phone's VPN. An address
- * that looks right proves nothing: cellular networks use 100.64.0.0/10 too.
+ * that looks right proves nothing: cellular networks use 100.64.0.0/10 too,
+ * and so do other VPNs. Only Tailscale gives out its IPv6 addresses. Where
+ * IPv6 is off there, a route to other computers of a tailnet has to do.
  */
 fun Context.tailnetWay(address: String): TailnetWay {
     val to = runCatching { InetAddresses.parseNumericAddress(address) }.getOrNull() ?: return TailnetWay.Elsewhere
@@ -26,17 +28,24 @@ fun Context.tailnetWay(address: String): TailnetWay {
     for (network in manager.allNetworks) {
         if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) continue
         val link = manager.getLinkProperties(network) ?: continue
-        if (link.linkAddresses.none { isTailnet(it.address.address) }) continue
+        val sure = link.linkAddresses.any { it.address.address.size == 16 && isTailnet(it.address.address) }
+        if (!sure && link.routes.none { link.isPeers(it) }) continue
         on = true
-        if (link.leadsTo(to)) return TailnetWay.Through(network.networkHandle.toULong())
+        if (link.leadsTo(to, sure)) return TailnetWay.Through(network.networkHandle.toULong())
     }
     return if (on) TailnetWay.Elsewhere else TailnetWay.Off
 }
 
-private fun LinkProperties.leadsTo(to: InetAddress): Boolean {
+private fun LinkProperties.leadsTo(to: InetAddress, sure: Boolean): Boolean {
     val best = routes.filter { runCatching { it.matches(to) }.getOrDefault(false) }.maxByOrNull { it.destination.prefixLength } ?: return false
     // Android tells since 13 whether a route leads anywhere at all.
-    return Build.VERSION.SDK_INT < 33 || best.type == RouteInfo.RTN_UNICAST
+    return (sure || isPeers(best)) && (Build.VERSION.SDK_INT < 33 || best.type == RouteInfo.RTN_UNICAST)
+}
+
+/** Whether [route] leads to other computers of a tailnet, and nowhere else. */
+private fun LinkProperties.isPeers(route: RouteInfo): Boolean {
+    val to = route.destination
+    return isTailnet(to.address.address) && to.prefixLength >= 10 && linkAddresses.none { it.address == to.address }
 }
 
 /** In 100.64.0.0/10 or fd7a:115c:a1e0::/48. */

@@ -31,7 +31,7 @@ pub(crate) async fn first(routes: &[Route]) -> Result<(TcpStream, usize)> {
             tries.spawn(async move { (i, tcp(&r.host, r.port).await) });
         }
         if tries.is_empty() {
-            return Err(worst.map_or_else(|| Error::Resolve { host: String::new(), why: "it has no address".into() }, |(_, e)| e));
+            return Err(worst.map_or_else(|| Error::Resolve { host: String::new() }, |(_, e)| e));
         }
         let turn = async { if more { tokio::time::sleep(HEAD_START).await } else { std::future::pending().await } };
         tokio::select! {
@@ -49,10 +49,15 @@ pub(crate) async fn first(routes: &[Route]) -> Result<(TcpStream, usize)> {
 /// the addresses race instead of waiting for each other's timeout.
 pub(crate) async fn tcp(host: &str, port: u16) -> Result<TcpStream> {
     let work = async {
-        let addrs: Vec<SocketAddr> =
-            tokio::net::lookup_host((host, port)).await.map_err(|e| Error::Resolve { host: host.into(), why: e.to_string() })?.collect();
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| {
+                log::info!("looking up {host}: {e}");
+                Error::Resolve { host: host.into() }
+            })?
+            .collect();
         if addrs.is_empty() {
-            return Err(Error::Resolve { host: host.into(), why: "it has no address".into() });
+            return Err(Error::Resolve { host: host.into() });
         }
         race(host, interleave(addrs)).await
     };
@@ -62,7 +67,19 @@ pub(crate) async fn tcp(host: &str, port: u16) -> Result<TcpStream> {
     Ok(stream)
 }
 
+/// What went wrong, without the system's codes.
+fn words(e: &std::io::Error, port: u16) -> String {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::ConnectionRefused => format!("refuses connections on port {port}. Is SSH on there, and on this port?"),
+        K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown | K::AddrNotAvailable => "can't be reached from this network".into(),
+        K::TimedOut => "didn't answer in time".into(),
+        _ => format!("can't be reached: {}", e.to_string().split(" (os error").next().unwrap_or_default()),
+    }
+}
+
 async fn race(host: &str, addrs: Vec<SocketAddr>) -> Result<TcpStream> {
+    let port = addrs.first().map_or(0, SocketAddr::port);
     let mut tries = JoinSet::new();
     let mut addrs = addrs.into_iter();
     let mut last = String::new();
@@ -80,8 +97,8 @@ async fn race(host: &str, addrs: Vec<SocketAddr>) -> Result<TcpStream> {
         tokio::select! {
             Some(done) = tries.join_next() => match done {
                 Ok(Ok(stream)) => return Ok(stream),
-                Ok(Err(e)) => last = e.to_string(),
-                Err(e) => last = e.to_string(),
+                Ok(Err(e)) => last = words(&e, port),
+                Err(e) => last = format!("can't be reached: {e}"),
             },
             () = stagger => {}
         }

@@ -3,6 +3,7 @@ package dev.goatty.mobile
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.google.zxing.BarcodeFormat
@@ -17,6 +19,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import dev.goatty.mobile.core.App
 import dev.goatty.mobile.core.AppConfig
 import dev.goatty.mobile.core.ChangedKey
+import dev.goatty.mobile.core.CoreException
 import dev.goatty.mobile.core.DaemonProblem
 import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.FoundCode
@@ -38,10 +41,13 @@ import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.Question
 import dev.goatty.mobile.core.QuestionField
 import dev.goatty.mobile.core.QuestionKind
+import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.core.SshKey
 import dev.goatty.mobile.core.TailscaleState
 import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.GoattyTheme
+import dev.goatty.mobile.ui.LocalWindow
+import dev.goatty.mobile.ui.Window
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.FormActions
@@ -65,6 +71,7 @@ import dev.goatty.mobile.ui.ways.ScanPage
 import dev.goatty.mobile.ui.ways.Sight
 import dev.goatty.mobile.ui.ways.TailscaleActions
 import dev.goatty.mobile.ui.ways.knownName
+import dev.goatty.mobile.ui.ways.namesOfKeys
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -116,13 +123,30 @@ class WaysTest {
     @Test fun pair() = shoot("pair") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, null)) }
     @Test fun pairInPlaceOfAnother() = shoot("pair-replace") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, "My box")) }
 
+    @Test fun pairWithTailscaleOff() {
+        val said = mutableListOf<String>()
+        shoot("pair-off") {
+            PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net", false, null), failed = CoreException.TailscaleOff(), onTailscale = { said += "tailscale" }, onDismiss = { said += "leave" })
+        }
+        compose.onNodeWithText("Get Tailscale").performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf("tailscale", "leave"), said)
+    }
+
+    /** Next is Tailscale, and then it goes on by itself: one thing to do. */
+    @Test fun digitsWithTailscaleOff() {
+        shoot("digits-off") { PairPage("box", null, failed = CoreException.TailscaleOff()) }
+        compose.onNodeWithText("Continue").assertDoesNotExist()
+        compose.onNodeWithText("Try again").assertIsDisplayed()
+    }
+
     private val theKey = "SHA256:uNiVztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs"
 
     @Test fun jumpHostAsks() = shoot("ask-jump") { QuestionDialog(Question(1uL, "a", "bastion", "ops@bastion.example.org", QuestionKind.HostKey("ssh-ed25519", theKey, false)), "prod-db") { _, _, _ -> } }
     @Test fun lendAKey() = shoot("ask-lend") { QuestionDialog(Question(1uL, "a", "web", "me@web.example.org", QuestionKind.UseKey("Phone", theKey, KeyUse.Login("bob to update packages")))) { _, _, _ -> } }
     @Test fun savedPasswordRefused() = shoot("ask-saved") { QuestionDialog(Question(1uL, "a", "web", "me@web.example.org", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), false, true, true))) { _, _, _ -> } }
 
-    private fun wrongKey(kind: FailureKind, saved: String?) = view(inner, Phase.Failed("why", kind)).copy(changedKey = ChangedKey("j", "bastion", theKey, saved))
+    private fun wrongKey(kind: FailureKind, saved: String?) = view(inner, Phase.Failed("why", kind)).copy(changedKey = ChangedKey("j", "bastion", "192.168.1.20", theKey, saved))
     @Test fun jumpHostChanged() = shoot("host-jump-changed") { HostPage(wrongKey(FailureKind.HOST_KEY_CHANGED, "SHA256:AAAAztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs"), false, HostActions()) }
     @Test fun otherKeyThanTheCode() = shoot("host-unexpected") { HostPage(wrongKey(FailureKind.HOST_KEY_UNEXPECTED, null), false, HostActions()) }
 
@@ -163,6 +187,19 @@ class WaysTest {
         assertEquals(1, tmux)
     }
 
+    @Test fun sessionsOfAHost() {
+        val now = (System.currentTimeMillis() / 1000).toULong()
+        val sessions = listOf(3uL to 200uL, 2uL to 9_000uL, 1uL to 200_000uL).map { (id, ago) -> SessionView(id, "", "/home/me", "zsh", 80u, 24u, 0u, now - ago, null) }
+        val said = mutableListOf<String>()
+        shoot("sessions") { HostPage(view(inner, Phase.Connected).copy(sessions = sessions), false, HostActions(disconnect = { said += "off" }, tailscale = { said += "tailscale" }), through = "bastion") }
+        compose.onNodeWithText("3 h ago").assertIsDisplayed()
+        for (t in listOf("Tailscale and devices", "Disconnect")) {
+            compose.onNodeWithContentDescription("More").performClick()
+            compose.onNodeWithText(t).performClick()
+        }
+        assertEquals(listOf("tailscale", "off"), said)
+    }
+
     @Test fun nothingInstalled() {
         val ways = mutableListOf<Way>()
         shoot("install-or-not") {
@@ -189,6 +226,17 @@ class WaysTest {
         shoot("hosts") { HostsPage(all) }
         assertEquals("Over Tailscale", all.wayTo(box))
         assertEquals("me@10.0.0.7 through 192.168.1.20", all.wayTo(inner))
+    }
+
+    /** On its side, pages with and without buttons beside them start at the same edge. */
+    @Config(qualifiers = "w891dp-h411dp-land-420dpi")
+    @Test fun sideways() = shoot("sideways") {
+        CompositionLocalProvider(LocalWindow provides Window(891.dp, 411.dp)) { HostTailscalePage("box", tailscale(PairingWindow(290uL, "goatty-pair:" + "Ab3".repeat(40), emptyList()))) }
+    }
+
+    @Config(qualifiers = "w1280dp-h800dp-320dpi")
+    @Test fun tablet() = shoot("tablet") {
+        CompositionLocalProvider(LocalWindow provides Window(1280.dp, 800.dp)) { AddHostPage() }
     }
 
     private fun tailscale(pairing: PairingWindow? = null, state: TailscaleState = TailscaleState.Running("box.tail1234.ts.net"), here: Boolean = true) = HostTailscale(
@@ -234,7 +282,8 @@ class WaysTest {
     }
 
     @Test fun knownHosts() {
-        shoot("known-hosts") { KnownHostsPage(listOf(KnownHostKey("[box.example.org]:2222", "ssh-ed25519", "SHA256:JBm+7x0nc9C5YsJk9vtoYRZT3mD93CB5Wj4uhT2K0w0"), KnownHostKey("|1|abc=|def=", "ssh-rsa", "SHA256:x"))) }
+        shoot("known-hosts") { KnownHostsPage(listOf(KnownHostKey("[box.example.org]:2222", "ssh-ed25519", "SHA256:JBm+7x0nc9C5YsJk9vtoYRZT3mD93CB5Wj4uhT2K0w0"), KnownHostKey("|1|abc=|def=", "ssh-rsa", "SHA256:x")), names = listOf(view(Host(id = "d", name = "My box", address = "Box.example.org", port = 2222u, user = "me", way = Way.GOATTYD), Phase.Idle)).namesOfKeys()) }
+        compose.onNodeWithText("My box").assertIsDisplayed()
         assertEquals("box.example.org, port 2222", knownName("[box.example.org]:2222"))
         assertEquals("::1", knownName("::1"))
         assertEquals("Hidden name", knownName("|1|abc=|def="))

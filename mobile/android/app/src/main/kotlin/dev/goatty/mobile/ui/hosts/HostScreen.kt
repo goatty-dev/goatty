@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.ChangedKey
 import dev.goatty.mobile.core.DaemonProblem
 import dev.goatty.mobile.core.DataUse
 import dev.goatty.mobile.core.FailureKind
@@ -54,6 +55,8 @@ import dev.goatty.mobile.ui.Body
 import dev.goatty.mobile.ui.Code
 import dev.goatty.mobile.ui.Dot
 import dev.goatty.mobile.ui.Empty
+import dev.goatty.mobile.ui.Fact
+import dev.goatty.mobile.ui.Facts
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
@@ -219,10 +222,8 @@ fun HostPage(
     Page(
         title, onBack = act.back,
         actions = {
-            if (phase == Phase.Connected || phase is Phase.Reconnecting || phase is Phase.NeedsUser) {
-                IconAction(R.drawable.ic_unlink, "Disconnect") { act.disconnect() }
-            }
             if (demo) IconAction(R.drawable.ic_trash, "Remove the demo", onClick = act.remove) else IconAction(R.drawable.ic_pencil, "Edit", onClick = act.edit)
+            HostMenu(view, act)
         },
         bottom = when (phase) {
             Phase.Connected -> { { PrimaryButton("New shell", R.drawable.ic_plus, Modifier.fillMaxWidth(), busy = opening, onClick = act.shell) } }
@@ -231,7 +232,7 @@ fun HostPage(
             else -> null
         },
     ) {
-        Head(view)
+        Head(view, through)
         when (phase) {
             is Phase.Failed -> Failure(view, phase, act) { ask = "host key" }
             is Phase.NeedsUser -> Notice(goatty.warningTone, "Sign in again", phase.why.ifBlank { "The connection dropped." }, R.drawable.ic_lock) {
@@ -260,7 +261,7 @@ fun HostPage(
                     QuietButton("Set up a key", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
                 }
                 view.login == LoginWay.PASSWORD -> Notice(goatty.warningTone, "The key was refused", "You were signed in with the password instead.", R.drawable.ic_key_round) {
-                    QuietButton("Add the key again", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
+                    QuietButton("Add the key to the host", R.drawable.ic_key_round, busy = keyBusy, onClick = act.setUpKey)
                 }
             }
         }
@@ -270,7 +271,9 @@ fun HostPage(
                 for (s in view.sessions.sortedByDescending { it.id }) {
                     val here = s.pane != null
                     Item(
-                        s.name(), s.cwd?.let(::shortPath), detailLines = 1,
+                        s.name(), detailLines = 1,
+                        // Most have the same name and folder: how old one is tells it apart.
+                        below = { Facts { s.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }; if (s.created > 0u) Fact(R.drawable.ic_history, ago(s.created)) } },
                         leading = { IconTile(if (here) R.drawable.ic_square_terminal else R.drawable.ic_terminal, if (here) goatty.accentText.c else goatty.muted.c) },
                         onClick = if (phase == Phase.Connected || here) { { act.open(s) } } else null,
                         trailing = {
@@ -339,14 +342,37 @@ private fun SessionMenu(s: SessionView, onOpen: () -> Unit, onEnd: () -> Unit) {
     }
 }
 
+/** What's also done with the host, in words. */
+@Composable
+private fun HostMenu(view: HostView, act: HostActions) {
+    val on = view.phase == Phase.Connected || view.phase is Phase.Reconnecting || view.phase is Phase.NeedsUser
+    val tailscale = view.hasTailscale && view.host.id != DEMO
+    if (!on && !tailscale) return
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconAction(R.drawable.ic_ellipsis, "More") { open = true }
+        Menu(open, { open = false }) {
+            if (tailscale) MenuItem("Tailscale and devices", R.drawable.ic_waypoints) {
+                open = false
+                act.tailscale()
+            }
+            if (on) MenuItem("Disconnect", R.drawable.ic_unlink) {
+                open = false
+                act.disconnect()
+            }
+        }
+    }
+}
+
 /** Which host this is, and how it's doing. */
 @Composable
-private fun Head(view: HostView) {
+private fun Head(view: HostView, through: String?) {
     val connected = view.phase == Phase.Connected
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         IconTile(view.icon(), size = 56.dp)
         Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
             Text(view.host.route, color = goatty.text.c, fontFamily = Mono, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (through != null) Body("Through $through", goatty.muted.c)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Pill(view.words(), dot = view.color())
                 if (view.busy) Spinner(16.dp)
@@ -427,7 +453,7 @@ private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHos
             PrimaryButton("Pair again", R.drawable.ic_scan_qr_code, onClick = act.pairAgain)
         }
         FailureKind.HOST_KEY_CHANGED -> if (view.host.way == Way.TAILSCALE) Notice(
-            goatty.dangerTone, "This may not be your host", "It shows another key than when you paired. If goatty was set up anew there, pair again with a code from the computer itself.", R.drawable.ic_triangle_alert,
+            goatty.dangerTone, "This may not be ${view.host.label}", "It shows another key than when you paired. If goatty was set up anew there, pair again with a code from the computer itself.", R.drawable.ic_triangle_alert,
         ) {
             QuietButton("Leave", R.drawable.ic_arrow_left, onClick = act.back)
             QuietButton("Pair again", R.drawable.ic_scan_qr_code, danger = true, onClick = act.pairAgain)
@@ -436,8 +462,8 @@ private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHos
             // A jump host's key is that host's matter, not the destination's.
             val other = key?.takeIf { it.hostId != view.host.id }?.name
             Notice(
-                goatty.dangerTone, if (other == null) "This may not be your host" else "This may not be $other",
-                (if (other == null) "It shows" else "The way leads through it, and it shows") + " another key than last time. It was reinstalled, or someone is listening in. No password was sent to it.", R.drawable.ic_triangle_alert,
+                goatty.dangerTone, "This may not be ${other ?: view.host.label}",
+                (if (other != null) "The way leads through it. " else "") + key.at() + " shows another key than last time. It was reinstalled, or someone is listening in. No password was sent to it.", R.drawable.ic_triangle_alert,
             ) {
                 QuietButton("Leave", R.drawable.ic_arrow_left, onClick = act.back)
                 QuietButton("It has a new key", R.drawable.ic_key_round, danger = true, onClick = onHostKey)
@@ -445,8 +471,8 @@ private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHos
             if (key != null) Code("New: ${key.fingerprint}" + key.saved?.let { "\nBefore: $it" }.orEmpty())
         }
         FailureKind.HOST_KEY_UNEXPECTED -> Notice(
-            goatty.dangerTone, "This may not be ${view.changedKey?.name ?: "your host"}",
-            "It shows another key than its code said. Maybe something else has its address in this network. No password was sent to it.", R.drawable.ic_triangle_alert,
+            goatty.dangerTone, "This may not be ${view.changedKey?.name ?: view.host.label}",
+            view.changedKey.at() + " shows another key than its code said. Maybe something else has its address in this network. No password was sent to it.", R.drawable.ic_triangle_alert,
         ) {
             PrimaryButton("Try again", R.drawable.ic_refresh, onClick = act.connect)
             QuietButton("Compare keys", R.drawable.ic_key_round, onClick = act.forgetHostKey)
@@ -456,6 +482,9 @@ private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHos
         FailureKind.OTHER -> Notice(goatty.dangerTone, "That didn't work", phase.why, R.drawable.ic_circle_x) { Again(act, false) }
     }
 }
+
+/** Who shows the wrong key: of several addresses, the one that answered. */
+private fun ChangedKey?.at() = this?.address?.takeIf { it.isNotEmpty() && it != name }?.let { "The computer at $it" } ?: "It"
 
 /** Keeps terminals where goattyd isn't: joins the one that's there, or starts it. */
 const val TMUX = "tmux new -A -s goatty"

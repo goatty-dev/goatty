@@ -54,6 +54,7 @@ import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -151,14 +152,15 @@ fun Page(
     }
     val away = low && scroll
     Column(Modifier.fillMaxSize().background(goatty.bg.c).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
-        // Next to a list the title stands over what it's the title of.
-        if (!away) if (LocalBeside.current) Box(Modifier.fillMaxWidth(), Alignment.Center) { Box(Modifier.widthIn(max = 640.dp)) { head() } } else head()
+        // The title stands over what it's the title of.
+        if (!away) Box(Modifier.fillMaxWidth(), Alignment.Center) { Box(Modifier.widthIn(max = 640.dp)) { head() } }
         if (top != null && !away) {
             Box(Modifier.fillMaxWidth().padding(EDGE, 4.dp, EDGE, 8.dp), Alignment.Center) { Box(Modifier.widthIn(max = 640.dp - EDGE * 2).fillMaxWidth()) { top() } }
         }
         val below = bottom != null && !low
         Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.Center) {
-            val base = Modifier.widthIn(max = 640.dp).weight(1f, fill = false).fillMaxWidth()
+            // As wide as with buttons beside it, so that nothing moves sideways from page to page.
+            val base = Modifier.widthIn(max = if (low && bottom == null) 900.dp else 640.dp).weight(1f, fill = false).fillMaxWidth()
             Column(
                 (if (scroll) base.verticalScroll(rememberScrollState()) else base)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(if (below) WindowInsetsSides.Horizontal else WindowInsetsSides.Bottom)),
@@ -291,7 +293,11 @@ fun SwitchItem(title: String, detail: String? = null, on: Boolean, @DrawableRes 
             Text(title, color = if (enabled) goatty.text.c else goatty.muted.c, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
         }
-        Switch(on, null, enabled = enabled)
+        // Off has to be as plain to see as on.
+        Switch(
+            on, null, enabled = enabled,
+            colors = SwitchDefaults.colors(uncheckedThumbColor = goatty.muted.c, uncheckedBorderColor = goatty.muted.c, uncheckedTrackColor = goatty.inset.c),
+        )
     }
 }
 

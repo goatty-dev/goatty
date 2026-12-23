@@ -30,11 +30,13 @@ import dev.goatty.mobile.R
 import dev.goatty.mobile.core.CoreException
 import dev.goatty.mobile.core.FoundHost
 import dev.goatty.mobile.core.FoundHosts
+import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.ImportedHostKeys
 import dev.goatty.mobile.core.KeyChoice
 import dev.goatty.mobile.core.KnownHostKey
 import dev.goatty.mobile.core.SshKey
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
@@ -55,6 +57,7 @@ import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.PlainText
+import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.terminal.share
 import dev.goatty.mobile.ui.tile
 import dev.goatty.mobile.ui.words
@@ -230,10 +233,11 @@ fun KnownHostsScreen(state: AppState) {
     var adding by remember { mutableStateOf(false) }
     var added by remember { mutableStateOf<ImportedHostKeys?>(null) }
     var forget by remember { mutableStateOf<KnownHostKey?>(null) }
+    val hosts by state.core.hosts.collectAsStateWithLifecycle()
     KnownHostsPage(
         known, { state.back() }, { adding = true },
         onExport = { state.run({ state.core.app.exportKnownHosts() }, done = { context.share(it) }) },
-        onForget = { forget = it },
+        onForget = { forget = it }, names = remember(hosts) { hosts.namesOfKeys() },
     )
     forget?.let { k ->
         Ask("Forget this host key?", "Forget", {
@@ -247,7 +251,7 @@ fun KnownHostsScreen(state: AppState) {
     if (adding) Ask("Import host keys", null, {}, { adding = false }) {
         Body("Hosts you confirmed on a computer won't be asked about here again. They are in this file:")
         Code("~/.ssh/known_hosts")
-        FromComputer(state) { text ->
+        FromComputer(state, narrow = true) { text ->
             adding = false
             state.run({ state.core.app.importKnownHosts(text) }, done = {
                 added = it
@@ -279,8 +283,12 @@ fun ImportedDialog(i: ImportedHostKeys, onDismiss: () -> Unit = {}) = Ask(
 /** A host's name in a `known_hosts` file: "[box]:2222" with a port, and hashed so that nobody reads from it where one connects to. */
 fun knownName(hosts: String) = hosts.split(',').joinToString("\n") { if (it.startsWith("|1|")) "Hidden name" else it.replace(Regex("""^\[(.*)]:(\d+)$"""), "$1, port $2") }
 
+/** What a `known_hosts` file calls each host, and what it's called here. */
+fun List<HostView>.namesOfKeys(): Map<String, String> = filter { it.host.way != Way.TAILSCALE && it.host.name.isNotBlank() }
+    .associate { val h = it.host; (if (h.port.toInt() == 22) h.address.lowercase() else "[${h.address.lowercase()}]:${h.port}") to nameOf(h) }
+
 @Composable
-fun KnownHostsPage(known: List<KnownHostKey>?, onBack: () -> Unit = {}, onImport: () -> Unit = {}, onExport: () -> Unit = {}, onForget: (KnownHostKey) -> Unit = {}) {
+fun KnownHostsPage(known: List<KnownHostKey>?, onBack: () -> Unit = {}, onImport: () -> Unit = {}, onExport: () -> Unit = {}, onForget: (KnownHostKey) -> Unit = {}, /** The saved hosts by what the file calls them. */ names: Map<String, String> = emptyMap()) {
     Page("Host keys", onBack, bottom = {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuietButton("Import", R.drawable.ic_download, Modifier.weight(1f), onClick = onImport)
@@ -295,8 +303,9 @@ fun KnownHostsPage(known: List<KnownHostKey>?, onBack: () -> Unit = {}, onImport
         Body("By these the app knows that a host is still the same one.", goatty.muted.c)
         Group {
             for (k in known) {
-                Item(knownName(k.host), "${k.algorithm.removePrefix("ssh-")}\n${k.fingerprint}", detailLines = 3, trailing = {
-                    IconAction(R.drawable.ic_trash, "Forget the key of ${knownName(k.host)}") { onForget(k) }
+                val name = k.host.split(',').firstNotNullOfOrNull(names::get)
+                Item(name ?: knownName(k.host), listOfNotNull(if (name != null) knownName(k.host) else null, k.algorithm.removePrefix("ssh-"), k.fingerprint).joinToString("\n"), detailLines = 4, trailing = {
+                    IconAction(R.drawable.ic_trash, "Forget the key of ${name ?: knownName(k.host)}") { onForget(k) }
                 })
             }
         }

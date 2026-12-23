@@ -3,6 +3,7 @@ package dev.goatty.mobile.ui.hosts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +61,7 @@ import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.keys.words
+import dev.goatty.mobile.ui.tile
 import dev.goatty.mobile.ui.words
 
 val PlainText = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Uri, ImeAction.Next)
@@ -109,6 +112,8 @@ private fun HostEditor(state: AppState, id: String?) {
     var keyError by remember { mutableStateOf(false) }
     var inAddress by remember { mutableStateOf(false) }
     var pick by remember { mutableStateOf<String?>(null) }
+    // Saving ends this many shells, which has to be agreed to: then, whether to connect too.
+    var ending by remember { mutableStateOf<Pair<UInt, Boolean>?>(null) }
 
     // Back from making the first key: it's the one.
     LaunchedEffect(keys, byKey) { if (byKey && keys.none { it.id == key }) key = keys.singleOrNull()?.id }
@@ -121,7 +126,7 @@ private fun HostEditor(state: AppState, id: String?) {
         p.port?.let { port = it.toString() }
     }
 
-    fun save(connect: Boolean) {
+    fun save(connect: Boolean, sure: Boolean = false) {
         spread()
         val number = port.toUShortOrNull()
         if (number == null || number.toInt() == 0) {
@@ -143,6 +148,12 @@ private fun HostEditor(state: AppState, id: String?) {
             way = if (old?.way == Way.TAILSCALE) Way.TAILSCALE else if (more.kept) Way.GOATTYD else Way.SHELL, routes = others,
             onConnect = more.onConnect.ifBlank { null }, forwardAgent = more.forwardAgent, tailnet = old?.tailnet, expectedKeys = if (checked) expected else emptyList(),
         )
+        if (!sure) state.core.app.shellsEndedBy(host).let {
+            if (it > 0u) {
+                ending = it to connect
+                return
+            }
+        }
         val secret = password.text.toString().ifEmpty { if (forgetPassword) "" else null }
         state.run(
             { state.core.app.saveHost(host, secret).also { state.core.reread(Topic.HOSTS) } },
@@ -175,11 +186,16 @@ private fun HostEditor(state: AppState, id: String?) {
             forgetPassword = { forgetPassword = true }, advanced = { advanced = !advanced }, jump = { jump = it; error = null }, daemon = { daemon = it; error = null },
             more = { more = it; error = null },
         ),
-        listOf(Option(null, "Directly")) + hosts.filter { it.host.id != id && it.host.way != Way.TAILSCALE }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) },
+        listOf(Option(null, "Directly", icon = R.drawable.ic_smartphone)) + hosts.filter { it.host.id != id && it.host.way != Way.TAILSCALE }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) },
         more, checked = checked && old == null,
     )
     }
 
+    ending?.let { (count, connect) ->
+        Ask("Save and end open shells?", "Save", { ending = null; save(connect, sure = true) }, { ending = null }, danger = true) {
+            Body((if (count == 1u) "1 shell is open on ${old?.label}. It ends" else "$count shells are open on ${old?.label}. They end") + ", because the app has to connect again for this change.")
+        }
+    }
     when (pick) {
         "delete" -> Ask(
             "Remove ${old?.label}?", "Remove", danger = true, onDismiss = { pick = null },
@@ -312,7 +328,7 @@ fun HostForm(
             Field(user, act.user, "User", Modifier.weight(1f), keyboard = PlainText)
             Field(port, act.port, "Port", Modifier.width(104.dp), keyboard = PlainText.copy(keyboardType = KeyboardType.Number))
         }
-        Field(name, act.name, "Name (optional)", placeholder = address.ifBlank { null })
+        Field(name, act.name, "Name (optional)", placeholder = address.ifBlank { null }, keyboard = KeyboardOptions(imeAction = if (byKey) ImeAction.Done else ImeAction.Next))
         if (checked) Group { Item("The code has the host's key", "The app checks by itself that it's the right host.", R.drawable.ic_shield_check) }
 
         SectionTitle("Sign in with")
@@ -328,7 +344,7 @@ fun HostForm(
             if (savedPassword) SavedPassword("Used if the key is refused.", act.forgetPassword)
         } else {
             if (savedPassword) SavedPassword("Encrypted on this phone.", act.forgetPassword)
-            Secret(password, if (savedPassword) "New password" else "Password", hint = if (savedPassword) null else "Leave it empty to be asked each time.")
+            Secret(password, if (savedPassword) "New password" else "Password", hint = if (savedPassword) null else "Leave it empty to be asked each time.", onGo = { if (address.isNotBlank()) act.save(true) })
         }
 
         Group(Modifier.padding(top = 14.dp)) {
@@ -337,26 +353,32 @@ fun HostForm(
             })
             if (advanced) {
                 ChoiceRow("Connect through", ways, jump, R.drawable.ic_server, act.jump)
-                SwitchItem("Keep terminals running", if (more.kept) "With goattyd, which the app can install" else "Without goattyd they end with the connection", more.kept, R.drawable.ic_square_terminal) { act.more(more.copy(kept = it)) }
-                if (!more.kept) SwitchItem("Lend SSH keys", "Programs there may ask to use your keys. You confirm each time.", more.forwardAgent, R.drawable.ic_key_round) { act.more(more.copy(forwardAgent = it)) }
+                SwitchItem("Keep terminals running", if (more.kept) "With goattyd on the host" else "They end with the connection", more.kept, R.drawable.ic_square_terminal) { act.more(more.copy(kept = it)) }
+                if (!more.kept) SwitchItem("Lend SSH keys", "You confirm each use", more.forwardAgent, R.drawable.ic_key_round) { act.more(more.copy(forwardAgent = it)) }
+                Inset {
+                    if (more.kept) {
+                        Field(daemon, act.daemon, "Path of goattyd", placeholder = "Found by itself", keyboard = PlainText, mono = true)
+                    } else {
+                        Field(more.onConnect, { act.more(more.copy(onConnect = it)) }, "Run on connect", placeholder = TMUX, hint = "In the first terminal. With tmux, what runs there stays.", keyboard = PlainText, mono = true)
+                    }
+                }
+                Inset {
+                    Text("Other addresses", color = goatty.text.c, style = MaterialTheme.typography.bodyLarge)
+                    Body("For when the host has another one away from home. The app takes the one that answers.", goatty.muted.c)
+                    more.routes.forEachIndexed { i, r ->
+                        fun put(text: String?) = act.more(more.copy(routes = more.routes.toMutableList().apply { if (text == null) removeAt(i) else set(i, text) }))
+                        Field(r, ::put, "Address ${i + 2}", placeholder = "box.example.com:2222", keyboard = PlainText, trailing = { IconAction(R.drawable.ic_x, "Remove this address") { put(null) } })
+                    }
+                    if (more.routes.size < 7) QuietButton("Add an address", R.drawable.ic_plus) { act.more(more.copy(routes = more.routes + "")) }
+                }
             }
-        }
-        if (advanced) {
-            if (more.kept) {
-                Field(daemon, act.daemon, "Path of goattyd", placeholder = "Found by itself", keyboard = PlainText, mono = true)
-            } else {
-                Field(more.onConnect, { act.more(more.copy(onConnect = it)) }, "Run on connect", placeholder = TMUX, hint = "In the first terminal. With tmux, what runs there stays.", keyboard = PlainText, mono = true)
-            }
-            SectionTitle("Other addresses")
-            Body("The same host by another name, at home and away for example. The app takes the one that answers.", goatty.muted.c)
-            more.routes.forEachIndexed { i, r ->
-                fun put(text: String?) = act.more(more.copy(routes = more.routes.toMutableList().apply { if (text == null) removeAt(i) else set(i, text) }))
-                Field(r, ::put, "Address ${i + 2}", placeholder = "box.example.com:2222", keyboard = PlainText, trailing = { IconAction(R.drawable.ic_x, "Remove this address") { put(null) } })
-            }
-            if (more.routes.size < 7) QuietButton("Add an address", R.drawable.ic_plus) { act.more(more.copy(routes = more.routes + "")) }
         }
     }
 }
+
+/** Fields in a group of rows. */
+@Composable
+private fun Inset(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxWidth().tile().padding(16.dp), Arrangement.spacedBy(12.dp), content = content)
 
 @Composable
 private fun SavedPassword(what: String, onForget: () -> Unit) = Group {

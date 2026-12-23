@@ -280,7 +280,7 @@ pub(crate) fn explain(e: &anyhow::Error) -> Option<(String, FailureKind)> {
             ("This phone isn't paired with the host anymore.".into(), FailureKind::NotPaired)
         }
         GatewayError::Refused { code: Refusal::PairingClosed, .. } => {
-            ("The host doesn't wait for a phone. Open pairing there first.".into(), FailureKind::Other)
+            ("Pairing isn't open on the host. Open it there, then try again.".into(), FailureKind::Other)
         }
         GatewayError::Refused { code: Refusal::Rejected, .. } => ("The host didn't confirm the pairing.".into(), FailureKind::Other),
         GatewayError::Refused { code: Refusal::TooMany, .. } => {

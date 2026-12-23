@@ -144,6 +144,7 @@ fun ScanPage(sight: Sight, problem: String? = null, onAllow: () -> Unit = {}, on
         }
         if (problem != null) Body(problem, goatty.dangerTone.text.c)
         SectionTitle("On the computer")
+        Body("goattyd comes with goatty, from goatty.dev.", goatty.muted.c)
         Body("If both are in the same Tailscale network, run:", goatty.muted.c)
         Code("goattyd net pair --qr")
         Body("To connect over SSH, run:", goatty.muted.c)

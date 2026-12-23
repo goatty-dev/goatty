@@ -126,6 +126,8 @@ pub struct ChangedKey {
     /// Whose key it is.
     pub host_id: String,
     pub name: String,
+    /// Where it was reached, one of several addresses maybe.
+    pub address: String,
     /// What it shows now.
     pub fingerprint: String,
     /// The one that was confirmed; `None`: a code named another one.
@@ -184,6 +186,7 @@ struct Failure {
 #[derive(Clone)]
 struct WrongKey {
     host: String,
+    at: String,
     port: u16,
     fingerprint: String,
     saved: Option<String>,
@@ -192,11 +195,15 @@ struct WrongKey {
 impl WrongKey {
     fn of(e: &goatty_ssh::Error) -> Option<Self> {
         match e {
-            goatty_ssh::Error::HostKeyChanged { host, port, fingerprint, saved, .. } => {
-                Some(Self { host: host.clone(), port: *port, fingerprint: fingerprint.clone(), saved: Some(saved.clone()) })
-            }
-            goatty_ssh::Error::HostKeyUnexpected { host, port, fingerprint } => {
-                Some(Self { host: host.clone(), port: *port, fingerprint: fingerprint.clone(), saved: None })
+            goatty_ssh::Error::HostKeyChanged { host, port, at, fingerprint, saved, .. } => Some(Self {
+                host: host.clone(),
+                at: at.to_string(),
+                port: *port,
+                fingerprint: fingerprint.clone(),
+                saved: Some(saved.clone()),
+            }),
+            goatty_ssh::Error::HostKeyUnexpected { host, port, at, fingerprint } => {
+                Some(Self { host: host.clone(), at: at.to_string(), port: *port, fingerprint: fingerprint.clone(), saved: None })
             }
             _ => None,
         }
@@ -205,7 +212,7 @@ impl WrongKey {
 
 impl From<&goatty_ssh::Error> for Failure {
     fn from(e: &goatty_ssh::Error) -> Self {
-        Self { why: e.to_string(), needs_user: e.needs_user(), key: WrongKey::of(e) }
+        Self { why: words(e), needs_user: e.needs_user(), key: WrongKey::of(e) }
     }
 }
 
@@ -721,7 +728,13 @@ impl HostConn {
     fn whose(&self, key: WrongKey) -> Option<ChangedKey> {
         let route = self.ctx.hosts.lock().route(&self.id);
         let host = route.into_iter().find(|h| goatty_ssh::tidy(&h.address) == key.host && h.port == key.port)?;
-        Some(ChangedKey { name: host.label().to_string(), host_id: host.id, fingerprint: key.fingerprint, saved: key.saved })
+        Some(ChangedKey {
+            name: host.label().to_string(),
+            host_id: host.id,
+            address: key.at,
+            fingerprint: key.fingerprint,
+            saved: key.saved,
+        })
     }
 
     /// The host whose key has to be forgotten to go on: a jump host maybe.
@@ -1124,7 +1137,8 @@ fn explain(e: &anyhow::Error) -> (Phase, Option<String>) {
         };
         return (phase, target);
     }
-    let kind = match e.downcast_ref::<goatty_ssh::Error>() {
+    let ssh = e.downcast_ref::<goatty_ssh::Error>();
+    let kind = match ssh {
         Some(goatty_ssh::Error::Cancelled) => return (Phase::Idle, None),
         Some(goatty_ssh::Error::HostKeyChanged { .. }) => FailureKind::HostKeyChanged,
         Some(goatty_ssh::Error::HostKeyUnexpected { .. }) => FailureKind::HostKeyUnexpected,
@@ -1138,7 +1152,15 @@ fn explain(e: &anyhow::Error) -> (Phase, Option<String>) {
         ) => FailureKind::Network,
         _ => FailureKind::Other,
     };
-    (Phase::Failed { why: format!("{e:#}"), kind }, None)
+    (Phase::Failed { why: ssh.map_or_else(|| format!("{e:#}"), words), kind }, None)
+}
+
+/// A sentence for people. How it starts is for goatty-client, which tells from
+/// it what the user has to do.
+fn words(e: &goatty_ssh::Error) -> String {
+    let e = e.to_string();
+    let e = e.trim_start_matches("Permission denied: ").trim_start_matches("Host key verification failed: ");
+    if e.ends_with(['.', '?', '!']) { e.into() } else { format!("{e}.") }
 }
 
 #[cfg(test)]

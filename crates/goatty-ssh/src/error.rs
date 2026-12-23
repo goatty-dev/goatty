@@ -10,20 +10,22 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// goatty-client).
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("couldn't find {host}: {why}")]
-    Resolve { host: String, why: String },
-    #[error("couldn't reach {host}: {why}")]
+    #[error("There's no computer called {host}. Check the name, and that the phone is in the right network")]
+    Resolve { host: String },
+    /// `why` goes on from the host's name.
+    #[error("{host} {why}")]
     Unreachable { host: String, why: String },
     #[error("{host} didn't answer in time")]
     Timeout { host: String },
     /// The host shows another key than the one saved. Never overridden here:
     /// the user has to remove the saved key first.
     #[error("Host key verification failed: {host} shows a different key than before ({algorithm} {fingerprint}, saved: {saved})")]
-    HostKeyChanged { host: String, port: u16, algorithm: String, fingerprint: String, saved: String },
+    /// `at`: the address it was reached at.
+    HostKeyChanged { host: String, port: u16, at: Box<str>, algorithm: Box<str>, fingerprint: String, saved: String },
     /// The host shows another key than the user was told to expect (a scanned
     /// code has it).
     #[error("Host key verification failed: {host} shows another key than its code says ({fingerprint})")]
-    HostKeyUnexpected { host: String, port: u16, fingerprint: String },
+    HostKeyUnexpected { host: String, port: u16, at: Box<str>, fingerprint: String },
     #[error("Host key verification failed: the key of {host} isn't confirmed yet")]
     HostKeyUnknown { host: String },
     /// `asked`: the user was asked (rather than an automatic try, which only

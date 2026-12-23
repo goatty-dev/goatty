@@ -271,17 +271,6 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
 @Composable
 private fun Told(text: String) = Text(text, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
-/** How long ago, for something that happened at [at] (Unix time). */
-fun ago(at: ULong, now: Long = System.currentTimeMillis() / 1000): String {
-    val s = (now - at.toLong()).coerceAtLeast(0)
-    return when {
-        s < 90 -> "Just now"
-        s < 90 * 60 -> "${(s + 30) / 60} min ago"
-        s < 36 * 3600 -> "${(s + 1800) / 3600} h ago"
-        else -> "${(s + 43_200) / 86_400} days ago"
-    }
-}
-
 /** The host and the folder something runs in. */
 @Composable
 private fun Place(host: String?, folder: String?) = Facts {

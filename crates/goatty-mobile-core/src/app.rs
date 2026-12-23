@@ -150,16 +150,21 @@ impl App {
         hosts.into_iter().map(|h| self.conn(&h.id).view(h, &panes)).collect()
     }
 
+    /// How many open shells end if `host` is saved like this. Those that
+    /// goattyd keeps don't, they are only shown again.
+    pub fn shells_ended_by(&self, host: Host) -> u32 {
+        let Some(old) = self.ctx.hosts.lock().get(&host.id).cloned() else { return 0 };
+        if old.way != Way::Shell || made_from(&old) == made_from(&host) {
+            return 0;
+        }
+        self.panes.lock().iter().filter(|p| p.host.id == host.id && !p.exited()).count() as u32
+    }
+
     /// Add a computer, or change one. `password`: save it in the vault; an
     /// empty one forgets it. Returns the computer's id.
     pub fn save_host(&self, mut host: Host, password: Option<String>) -> Result<String, CoreError> {
         let old = self.ctx.hosts.lock().get(&host.id).cloned();
         host.has_password = old.as_ref().is_some_and(|h| h.has_password);
-        // What an open connection is made from.
-        let made_from = |h: &Host| {
-            let h = h.clone();
-            (h.address, h.port, h.user, h.jump, h.routes, h.way, h.forward_agent)
-        };
         let moved = old.is_some_and(|o| made_from(&o) != made_from(&host));
         let id = self.ctx.hosts.lock().put(host)?;
         if let Some(password) = password {
@@ -630,4 +635,11 @@ impl App {
     pub fn shortcut(&self, key: KeyInput) -> Option<String> {
         self.ctx.settings.read().action_for(&chord::spell(&key)?)
     }
+}
+
+/// What an open connection is made from: with another one of these it has to
+/// be made again.
+fn made_from(h: &Host) -> impl PartialEq + use<> {
+    let h = h.clone();
+    (h.address, h.port, h.user, h.jump, h.routes, h.way, h.forward_agent)
 }
