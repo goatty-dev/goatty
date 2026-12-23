@@ -1226,6 +1226,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "goatty-plain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flume",
+ "goatty-client",
+ "goatty-proto",
+ "goatty-ssh",
+ "goatty-term",
+ "log",
+ "parking_lot 0.13.0",
+ "tempfile",
+]
+
+[[package]]
 name = "goatty-proto"
 version = "0.4.6-rc.2"
 source = "git+https://github.com/goatty-dev/goatty?rev=4413cecb627f2aefc10ad205061c2b784f44a850#4413cecb627f2aefc10ad205061c2b784f44a850"

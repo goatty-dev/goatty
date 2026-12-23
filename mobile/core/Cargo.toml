@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 goatty-ssh = { path = "crates/goatty-ssh" }
+goatty-plain = { path = "crates/goatty-plain" }
 goatty-mobile-core = { path = "crates/goatty-mobile-core" }
 
 # goatty itself: the protocol, the terminal, the connection to goattyd. All four
