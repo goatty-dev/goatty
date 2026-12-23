@@ -178,6 +178,9 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Adapted · M2** goattyd over SSH, with SSH built into the app
 - [x] **Same · M6** goattyd over Tailscale with paired devices
 - [ ] **New · M6** Refuse a tailnet address outside the tunnel
+- [x] **Same · M6** goattyd in the same network, encrypted, without Tailscale
+- [x] **Same · M6** Find computers in the same network by themselves
+- [x] **New · M6** Find a host again whose address in the network changed
 - [x] **Adapted · M6** Plain SSH for hosts without goattyd
 - [x] **Same · M2** Detect the host's system and goattyd version
 - [x] **Same · M2** Install or update goattyd after consent
@@ -191,7 +194,8 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Adapted · M6** Hosts from `~/.ssh/config`: import a file
 - [ ] **New · M6** Pair by QR code
 - [x] **Same · M6** Pair by six digits, confirmed on both screens
-- [x] **Adapted · M6** Make a host available on Tailscale, see and revoke paired devices
+- [x] **Same · M6** Pair by a short code in the same network
+- [x] **Adapted · M6** Make a host available on Tailscale and in its network, see and revoke paired devices
 - [ ] **Later · M9** Tailscale built into the app
 - [ ] **Adapted · M6** Windows hosts over SSH and Tailscale
 - [ ] **Adapted · M7** WSL distributions behind a Windows host, if goattyd runs in them
@@ -445,6 +449,7 @@ Defaults are goatty's unless the note says otherwise.
 - [x] **Adapted · M4** `ssh.open_in` Always a tab on phones
 - [x] **Same · M3** `ssh.local_echo` `auto`, `always`, `never`
 - [ ] **Later · M9** `tailnet.discover` Needs built-in Tailscale
+- [x] **Adapted · M6** `tailnet.discover_lan` No switch: the app only looks around in "Add a host", and for a saved host that isn't reached
 - [ ] **Later · M9** `tailnet.all_devices` Needs built-in Tailscale
 - [x] **Same · M4** `notifications.in_app` `never`, `unfocused`, `background`, `always`
 - [x] **Adapted · M5** `notifications.system` Android channels and iOS permission apply on top

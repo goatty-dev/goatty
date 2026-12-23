@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use goatty_mobile_core::questions::QuestionKind;
@@ -35,6 +35,8 @@ pub struct Desktop {
     pub signatures: AtomicU64,
     /// The desktop's own routes lead into the tailnet, if it's in one.
     pub tailnet: Mutex<TailnetWay>,
+    /// In none of the networks its hosts are in.
+    pub away: AtomicBool,
 }
 
 impl Desktop {
@@ -48,6 +50,7 @@ impl Desktop {
             notices: Mutex::default(),
             signatures: AtomicU64::new(0),
             tailnet: Mutex::new(TailnetWay::Through { network: 0 }),
+            away: AtomicBool::new(false),
         });
         std::fs::create_dir_all(&me.vault).map_err(|e| CoreError::Failed { why: e.to_string() })?;
         let config = AppConfig { dir: dir.join("app").to_string_lossy().into_owned(), device: "gm-cli".into() };
@@ -162,6 +165,10 @@ impl Platform for Desktop {
 
     fn tailnet_way(&self, _: String) -> TailnetWay {
         *self.tailnet.lock()
+    }
+
+    fn lan_way(&self, _: String) -> Option<u64> {
+        (!self.away.load(Ordering::Relaxed)).then_some(0)
     }
 
     fn download(&self, url: String, path: String, progress: Arc<Progress>) -> Result<(), PlatformError> {

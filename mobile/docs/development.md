@@ -50,7 +50,7 @@ cargo test -p goatty-ssh -p goatty-plain -p gm-cli -- --ignored --test-threads=1
 
 - `gm-cli/tests/testhost.rs`: connecting, terminals, bad networks, sizes.
 - `gm-cli/tests/workspaces.rs`: several clients that edit one workspace at the same time, workspaces over two hosts (users `dev` and `second`), resting in the background, agents.
-- `gm-cli/tests/ways.rs`: Tailscale, hosts without goattyd, several addresses, imports. The tests over Tailscale need `TESTHOST_TAILNET` (see `run.sh`) and pass without a word otherwise.
+- `gm-cli/tests/ways.rs`: Tailscale, hosts without goattyd, several addresses, imports. The tests over Tailscale need `TESTHOST_TAILNET` (see `run.sh`) and pass without a word otherwise. Those in the same network and with codes need a goattyd from goatty's main branch (`run.sh goattyd FILE`) until there's a release, and are skipped with an older one.
 - `gm-cli/tests/demo.rs`: the demo host. Needs no container.
 
 These tests log in, lose the network for 30 seconds, change host keys, install goattyd and more. They only use the container, never a goattyd of yours. `testhost/run.sh` without arguments lists what it can do, a slow cellular link for example.

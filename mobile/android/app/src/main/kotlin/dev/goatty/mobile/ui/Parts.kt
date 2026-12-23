@@ -93,6 +93,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -507,6 +508,7 @@ fun Field(
     keyboard: KeyboardOptions = KeyboardOptions.Default,
     lines: Int = 1,
     mono: Boolean = false,
+    look: VisualTransformation = VisualTransformation.None,
     /** What the keyboard's own button does, instead of moving on to the next field. */
     onGo: (() -> Unit)? = null,
     /** Which field is next, where something else is in between. */
@@ -524,6 +526,7 @@ fun Field(
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },
         supportingText = below?.let { { Text(it) } },
         isError = error != null,
+        visualTransformation = look,
         keyboardOptions = if (onGo != null) keyboard.copy(imeAction = ImeAction.Go) else if (onNext != null) keyboard.copy(imeAction = ImeAction.Next) else keyboard,
         keyboardActions = (onGo ?: onNext)?.let { go -> KeyboardActions { go() } } ?: KeyboardActions.Default,
         singleLine = lines == 1,

@@ -19,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -41,6 +43,7 @@ import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
+import dev.goatty.mobile.ui.Mono
 import dev.goatty.mobile.ui.Notice
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Pill
@@ -60,11 +63,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** Who may open a host over Tailscale. */
+/** Who may open a host without SSH: over Tailscale, or in its network. */
 @Composable
 fun HostTailscaleScreen(state: AppState, id: String) {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
-    val host = hosts.find { it.host.id == id }?.host
+    val view = hosts.find { it.host.id == id }
+    val host = view?.host
     if (host == null) {
         LaunchedEffect(Unit) { state.back() }
         return
@@ -103,10 +107,11 @@ fun HostTailscaleScreen(state: AppState, id: String) {
         })
     }
     HostTailscalePage(
-        host.label, now, error, busy, over = host.way == Way.TAILSCALE,
+        host.label, now, error, busy, over = host.way == Way.TAILSCALE, near = view.near,
         TailscaleActions(
             back = { state.back() },
             available = { on -> change { app.setAvailable(id, on) } },
+            nearby = { on -> change { app.setNear(id, on) } },
             pairing = { on -> change { app.setPairingOpen(id, on) } },
             decide = { r, yes -> change { app.decidePairing(id, r.id, yes) } },
             revoke = { d ->
@@ -127,7 +132,7 @@ fun HostTailscaleScreen(state: AppState, id: String) {
                 busy = true
                 state.run({ app.pairOverSsh(id).also { state.core.reread(Topic.HOSTS) } }, done = {
                     busy = false
-                    state.say("Added ${host.label} over Tailscale")
+                    state.say("Added ${host.label} without SSH")
                     state.replace(Screen.Host(it))
                 }, failed = {
                     busy = false
@@ -145,6 +150,7 @@ fun HostTailscaleScreen(state: AppState, id: String) {
 class TailscaleActions(
     val back: () -> Unit = {},
     val available: (Boolean) -> Unit = {},
+    val nearby: (Boolean) -> Unit = {},
     val pairing: (Boolean) -> Unit = {},
     val decide: (PairRequest, Boolean) -> Unit = { _, _ -> },
     val revoke: (PairedDevice) -> Unit = {},
@@ -164,9 +170,9 @@ private fun TailscaleState.trouble(): Pair<String, String>? = when (this) {
 }
 
 @Composable
-fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, busy: Boolean = false, over: Boolean = false, act: TailscaleActions = TailscaleActions()) {
+fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, busy: Boolean = false, over: Boolean = false, near: Boolean = false, act: TailscaleActions = TailscaleActions()) {
     var asking by remember { mutableStateOf<Any?>(null) }
-    Page("Tailscale on $host", act.back) {
+    Page("Pairing with $host", act.back) {
         // Without the host, what's below is neither true nor of any use.
         if (now == null || error != null) {
             if (error != null) Notice(goatty.dangerTone, "That didn't work", error, R.drawable.ic_circle_x) else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -176,16 +182,22 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
             return@Page
         }
         val trouble = now.tailscale.trouble()
-        if (trouble != null) Notice(goatty.warningTone, trouble.first, trouble.second, R.drawable.ic_waypoints)
+        val lan = now.lan
+        if (trouble != null && (lan == null || now.on)) Notice(goatty.warningTone, trouble.first, trouble.second, R.drawable.ic_waypoints)
+        SectionTitle("Without SSH, for paired devices")
         Group {
+            if (lan != null) SwitchItem(
+                "In the same network", if (lan.works) "At ${lan.addresses.firstOrNull() ?: "port ${lan.port}"}, always encrypted" else "Same Wi-Fi or cable, always encrypted",
+                lan.on, R.drawable.ic_wifi, enabled = !busy,
+            ) { on -> if (!on && over && near) asking = "off nearby" else if (!busy) act.nearby(on) }
             SwitchItem(
-                "Open it over Tailscale", (now.tailscale as? TailscaleState.Running)?.let { "As ${it.name}, for paired devices only" } ?: "For paired devices only",
+                "Over Tailscale", (now.tailscale as? TailscaleState.Running)?.let { "From anywhere, as ${it.name}" } ?: trouble?.takeIf { lan != null }?.let { "${it.first}. ${it.second}" } ?: "From anywhere",
                 now.on, R.drawable.ic_waypoints, enabled = !busy && (now.on || trouble == null),
             ) { on ->
-                // This very connection goes over it.
-                if (!on && over) asking = "off" else if (!busy) act.available(on)
+                if (!on && over && !near) asking = "off" else if (!busy) act.available(on)
             }
         }
+        lan?.problem?.let { Notice(goatty.warningTone, "It isn't open to its network", it, R.drawable.ic_wifi) }
         val problem = now.problem
         if (problem != null) {
             Notice(goatty.warningTone, "One more step on the host", problem, R.drawable.ic_terminal)
@@ -194,12 +206,16 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
                 QuietButton("Copy the command", R.drawable.ic_copy) { act.copy(it) }
             }
         }
-        if (now.works && !over && now.devices.none { it.thisPhone }) {
-            Notice(goatty.accentTone, "Use it from this phone", "Adds the host once more, over Tailscale. That works from anywhere, without SSH.", R.drawable.ic_smartphone) {
+        val open = now.works || lan?.works == true
+        if (open && !over && now.devices.none { it.thisPhone }) {
+            Notice(
+                goatty.accentTone, "Use it from this phone",
+                if (now.works) "Adds the host once more, over Tailscale. That works from anywhere, without SSH." else "Adds the host once more, without SSH. That works while both are in the same network.", R.drawable.ic_smartphone,
+            ) {
                 QuietButton("Pair this phone", R.drawable.ic_link, busy = busy, onClick = act.thisPhone)
             }
         }
-        if (now.works) {
+        if (open) {
             val pairing = now.pairing
             if (pairing != null) Pairing(pairing, busy, act) else {
                 QuietButton("Pair another device", R.drawable.ic_plus, Modifier.fillMaxWidth(), busy = busy) { act.pairing(true) }
@@ -221,10 +237,14 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
     }
     when (val a = asking) {
         is PairedDevice -> Ask("Unpair ${a.name}?", "Unpair", { asking = null; act.revoke(a) }, { asking = null }, danger = true) {
-            Body(if (a.thisPhone) "This phone can't open $host over Tailscale again until you pair it anew." else "It can't connect again. If it's connected right now, an up to date goattyd on $host ends that too.")
+            Body(if (a.thisPhone) "This phone can't open $host without SSH again until you pair it anew." else "It can't connect again. If it's connected right now, an up to date goattyd on $host ends that too.")
         }
+        // This very connection goes over it.
         "off" -> Ask("Stop using Tailscale for $host?", "Turn off", { asking = null; act.available(false) }, { asking = null }, danger = true) {
-            Body("You are connected over it right now. To turn it on again, you need the computer itself or SSH.")
+            Body(if (now?.lan?.works == true) "You are connected over it right now. After that, $host is only reached in its own network." else "You are connected over it right now. To turn it on again, you need the computer itself or SSH.")
+        }
+        "off nearby" -> Ask("Close $host to its network?", "Turn off", { asking = null; act.nearby(false) }, { asking = null }, danger = true) {
+            Body(if (now?.works == true) "You are connected that way right now. After that, $host is only reached over Tailscale." else "You are connected that way right now. To turn it on again, you need the computer itself or SSH.")
         }
     }
 }
@@ -249,6 +269,13 @@ private fun Pairing(p: PairingWindow, busy: Boolean, act: TailscaleActions) {
         }
         SectionTitle("Scan this with the other device")
         Box(Modifier.bringIntoViewRequester(whole)) { Qr(code, "The pairing code as a QR code") }
+        p.shortCode?.let { short ->
+            Body("In the same network, this is enough:", goatty.muted.c, TextAlign.Center)
+            Text(
+                short, Modifier.fillMaxWidth().semantics { contentDescription = short.toList().joinToString(" ") }, goatty.text.c, fontFamily = Mono,
+                style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center,
+            )
+        }
         val left = p.secondsLeft.toInt()
         Body("It works once, " + if (left > 60) "for ${(left + 59) / 60} more minutes." else "for less than a minute now.", goatty.muted.c, TextAlign.Center)
     }

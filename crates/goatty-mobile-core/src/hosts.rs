@@ -17,7 +17,9 @@ pub enum Way {
     Goattyd,
     /// Shells over SSH, for hosts without goattyd.
     Shell,
-    /// goattyd over Tailscale, without SSH ([`Host::tailnet`]).
+    /// goattyd without SSH, for paired hosts ([`Host::tailnet`]): over
+    /// Tailscale, in the same network, or both. The saved file has this name
+    /// from before the second one.
     Tailscale,
 }
 
@@ -30,9 +32,10 @@ pub struct Address {
 }
 
 /// A host the phone is paired with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct TailnetPeer {
-    /// Its MagicDNS name.
+    /// Its MagicDNS name. This and `address` are empty for a host that is
+    /// only reached in its own network.
     pub dns: String,
     /// Its address in the tailnet, at pairing.
     pub address: String,
@@ -46,6 +49,28 @@ pub struct TailnetPeer {
     pub key: String,
     /// When they were paired, in Unix seconds.
     pub paired: u64,
+    /// Where it was last found in its own network; empty if it isn't open to
+    /// that.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[uniffi(default = "")]
+    pub lan: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[uniffi(default = 0)]
+    pub lan_port: u16,
+    /// It encrypts by itself, so a connection to it that doesn't is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[uniffi(default = false)]
+    pub encrypted: bool,
+}
+
+impl TailnetPeer {
+    pub fn on_tailnet(&self) -> bool {
+        !self.dns.is_empty() || !self.address.is_empty()
+    }
+
+    pub fn on_lan(&self) -> bool {
+        !self.lan.is_empty() && self.lan_port > 0
+    }
 }
 
 /// A computer to connect to.
@@ -116,6 +141,10 @@ fn ssh_port() -> u16 {
     SSH_PORT
 }
 
+fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
 impl Host {
     /// A host with goattyd over SSH. It isn't saved yet.
     pub fn new(address: &str, port: u16, user: &str) -> Self {
@@ -157,7 +186,7 @@ impl Host {
         self.on_connect = tidy(self.on_connect.take());
         if self.way == Way::Tailscale {
             let peer = self.tailnet.as_ref().ok_or("Pair with this host first.")?;
-            self.address = if peer.dns.is_empty() { peer.address.clone() } else { peer.dns.clone() };
+            self.address = [&peer.dns, &peer.address, &peer.lan].into_iter().find(|a| !a.is_empty()).cloned().unwrap_or_default();
             (self.key, self.jump) = (None, None);
             self.routes.clear();
             return Ok(());

@@ -88,6 +88,7 @@ import dev.goatty.mobile.ui.ways.HostTailscaleScreen
 import dev.goatty.mobile.ui.ways.ImportScreen
 import dev.goatty.mobile.ui.ways.KnownHostsScreen
 import dev.goatty.mobile.ui.ways.PairQuestion
+import dev.goatty.mobile.ui.ways.PairNearbyScreen
 import dev.goatty.mobile.ui.ways.PairScreen
 import dev.goatty.mobile.ui.ways.ScanScreen
 
@@ -311,7 +312,8 @@ private fun Show(state: AppState, screen: Screen) = when (screen) {
     is Screen.EditHost -> EditHostScreen(state, screen.id)
     Screen.AddHost -> AddHostScreen(state)
     Screen.Scan -> ScanScreen(state)
-    Screen.Pair -> PairScreen(state)
+    is Screen.Pair -> PairScreen(state, screen.address)
+    is Screen.PairNearby -> PairNearbyScreen(state, screen.computer)
     Screen.Import -> ImportScreen(state)
     is Screen.HostTailscale -> HostTailscaleScreen(state, screen.id)
     Screen.KnownHosts -> KnownHostsScreen(state)

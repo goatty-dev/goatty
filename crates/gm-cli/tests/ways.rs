@@ -3,6 +3,7 @@
 //!
 //!     cargo test -p gm-cli --test ways -- --include-ignored
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,8 +16,9 @@ use goatty_mobile_core::keys::KeyHome;
 use goatty_mobile_core::network::NetworkState;
 use goatty_mobile_core::pane::{CellSize, PaneLink};
 use goatty_mobile_core::questions::{KeyUse, QuestionKind};
-use goatty_mobile_core::tailnet::{FoundCode, TailnetWay};
+use goatty_mobile_core::tailnet::{Advert, FoundCode, TailnetWay};
 use goatty_mobile_core::{App, CoreError, Pane};
+use goatty_net::pairing::PairToken;
 
 const PASSWORD: &str = "goatty-test";
 const SIZE: CellSize = CellSize { cols: 100, rows: 20, cell_width: 10, cell_height: 20 };
@@ -294,6 +296,141 @@ fn over_tailscale_with_six_digits() {
     assert!(pairing.wait().is_err());
 }
 
+/// The test host, open to its own network and to a new device: what it tells
+/// everybody there, and its short code.
+fn open_nearby(ssh: &Phone) -> Option<(Advert, String)> {
+    if ssh.app.host_tailscale(ssh.host.clone()).unwrap().lan.is_none() {
+        eprintln!("skipped: goattyd there is too old");
+        return None;
+    }
+    let lan = ssh.app.set_near(ssh.host.clone(), true).unwrap().lan.unwrap();
+    assert!(lan.on && lan.works, "{lan:?}");
+    let window = ssh.app.set_pairing_open(ssh.host.clone(), true).unwrap().pairing.unwrap();
+    let key = PairToken::decode(&window.code.unwrap()).unwrap().key;
+    Some((Advert { address: lan.addresses[0].clone(), port: lan.port, key }, window.short_code.unwrap()))
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn in_the_same_network_with_a_short_code() {
+    let _alone = RESTARTS.lock();
+    let ssh = phone(|_| {});
+    ssh.connected();
+    let Some((advert, code)) = open_nearby(&ssh) else { return };
+
+    let mut p = phone(|_| {});
+    *p.os.tailnet.lock() = TailnetWay::Off;
+    // Who lies about the key, isn't there or isn't nearby is left out.
+    let liar = Advert { key: "11".repeat(32), ..advert.clone() };
+    let gone = Advert { port: 9, ..advert.clone() };
+    let far = Advert { address: "192.0.2.1".into(), ..advert.clone() };
+    let look = |p: &Phone| p.app.look_nearby(vec![liar.clone(), gone.clone(), far.clone(), advert.clone(), advert.clone()]);
+    let found = look(&p);
+    assert_eq!((found.len(), found[0].name.as_str(), found[0].pairing, &found[0].host), (1, "testhost", true, &None));
+    let pair = |p: &Phone, code: &str| p.app.pair_nearby(advert.address.clone(), advert.port, advert.key.clone(), code.into());
+    let why = |r: Result<String, CoreError>| r.unwrap_err().to_string();
+    assert!(why(pair(&p, "0000-0000")).contains("isn't the code"));
+    assert!(why(pair(&p, "12")).contains("8 letters"));
+    p.host = pair(&p, &code.to_lowercase().replace('-', " ")).unwrap();
+    let v = p.settle();
+    assert_eq!((v.host.way, v.host.label(), v.host.address.as_str(), v.near), (Way::Tailscale, "testhost", advert.address.as_str(), true));
+    assert_eq!(look(&p)[0].host, Some(p.host.clone()));
+    let pane = p.open();
+    run(&pane, "echo near-$((40 + 2))");
+    p.until(&pane, "near-42");
+    assert!(why(pair(&p, &code)).contains("open"), "a code works once");
+
+    // The phone leaves, and comes back.
+    p.os.away.store(true, Ordering::Relaxed);
+    p.app.drop_link(p.host.clone());
+    let says = |p: &Phone, what: &str| match p.view().phase {
+        Phase::Reconnecting { why } | Phase::Failed { why, .. } => why.contains(what).then_some(()),
+        _ => None,
+    };
+    p.os.wait_for(Duration::from_secs(15), || says(&p, "same Wi-Fi")).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+    assert!(!p.view().tailscale_off, "Tailscale has nothing to do with it");
+    p.os.away.store(false, Ordering::Relaxed);
+    p.app.set_network(NetworkState { online: true, metered: false, cellular: false }, true);
+    p.settle();
+    run(&pane, "echo again-$((40 + 2))");
+    p.until(&pane, "again-42");
+
+    // It has another address by now.
+    p.app.disconnect(p.host.clone());
+    let mut host = p.view().host;
+    host.tailnet.as_mut().unwrap().lan_port = 9;
+    host.tailnet.as_mut().unwrap().encrypted = false;
+    p.app.save_host(host.clone(), None).unwrap();
+    look(&p);
+    let found = p.view().host.tailnet.unwrap();
+    assert_eq!((found.lan_port, found.encrypted), (advert.port, false), "only a connection proves who it is");
+    p.app.save_host(host, None).unwrap();
+    p.app.connect(p.host.clone());
+    let failed = |p: &Phone| matches!(p.view().phase, Phase::Failed { kind: FailureKind::Network, .. });
+    p.os.wait_for(Duration::from_secs(15), || failed(&p).then_some(())).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+    look(&p);
+    assert_eq!(p.settle().host.tailnet.unwrap().lan_port, advert.port);
+
+    // Something else has its address: no reason to doubt the host.
+    p.app.disconnect(p.host.clone());
+    let mut host = p.view().host;
+    let key = std::mem::replace(&mut host.tailnet.as_mut().unwrap().key, "11".repeat(32));
+    p.app.save_host(host.clone(), None).unwrap();
+    p.app.connect(p.host.clone());
+    let doubt = || match p.view().phase {
+        Phase::Failed { why, kind } => Some((why, kind)),
+        _ => None,
+    };
+    let (why, kind) = p.os.wait_for(Duration::from_secs(15), doubt).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+    assert!(why.contains("Something else answers") && kind == FailureKind::Network, "{why}");
+    host.tailnet.as_mut().unwrap().key = key;
+    p.app.save_host(host, None).unwrap();
+
+    // Six digits do too.
+    ssh.app.set_pairing_open(ssh.host.clone(), true).unwrap();
+    let pairing = p.app.clone().start_pairing(format!("{}:{}", advert.address, advert.port)).unwrap();
+    let request = ssh.os.wait_for(Duration::from_secs(5), || {
+        ssh.app.host_tailscale(ssh.host.clone()).unwrap().pairing.unwrap().requests.into_iter().find(|r| r.code == pairing.code())
+    });
+    ssh.app.decide_pairing(ssh.host.clone(), request.expect("the same digits").id, true).unwrap();
+    assert_eq!(pairing.wait().unwrap(), p.host);
+    p.settle();
+    ssh.app.set_near(ssh.host.clone(), false).unwrap();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up, in a tailnet"]
+fn nearby_when_tailscale_is_off() {
+    let _alone = RESTARTS.lock();
+    if tailnet().is_none() {
+        return;
+    }
+    let ssh = phone(|_| {});
+    ssh.connected();
+    let mut p = phone(|_| {});
+    p.host = p.app.pair_with_code(pairing_code(&ssh)).unwrap();
+    let v = p.settle();
+    assert!(!v.near && v.host.tailnet.unwrap().lan.is_empty());
+    // It learns where the host is at home the next time it connects.
+    if open_nearby(&ssh).is_none() {
+        return;
+    }
+    p.app.disconnect(p.host.clone());
+    p.connected();
+    let peer = || p.view().host.tailnet.unwrap();
+    p.os.wait_for(Duration::from_secs(5), || (!peer().lan.is_empty()).then_some(())).unwrap_or_else(|| panic!("{:?}", peer()));
+    assert!(peer().encrypted && peer().dns.contains('.'), "{:?}", peer());
+    p.app.disconnect(p.host.clone());
+    *p.os.tailnet.lock() = TailnetWay::Off;
+    let v = p.connected();
+    assert!(v.near && !v.tailscale_off);
+    // With neither, Tailscale is what the user can do something about.
+    p.os.away.store(true, Ordering::Relaxed);
+    p.app.drop_link(p.host.clone());
+    p.os.wait_for(Duration::from_secs(15), || p.view().tailscale_off.then_some(())).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+    ssh.app.set_near(ssh.host.clone(), false).unwrap();
+}
+
 #[test]
 #[ignore = "needs testhost/run.sh up, in a tailnet"]
 fn paired_over_ssh_and_updated_over_tailscale() {
@@ -320,6 +457,16 @@ fn paired_over_ssh_and_updated_over_tailscale() {
     p.app.install_daemon(p.host.clone(), false);
     let installing = || matches!(p.view().phase, Phase::Installing { .. } | Phase::Reconnecting { .. });
     p.os.wait_for(Duration::from_secs(5), || installing().then_some(())).expect("it installs");
+    if p.view().host.tailnet.unwrap().encrypted {
+        // The app brings the last release, which is older than what was there.
+        let why = || match p.view().phase {
+            Phase::Failed { why, .. } => Some(why),
+            _ => None,
+        };
+        let why = p.os.wait_for(Duration::from_secs(60), why).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+        assert!(why.contains("doesn't encrypt anymore"), "{why}");
+        return;
+    }
     p.os.wait_for(Duration::from_secs(120), || (!installing()).then_some(())).expect("it ends");
     p.settle();
     run(&pane, "echo $x-$((40 + 2))");

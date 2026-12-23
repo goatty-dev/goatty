@@ -28,8 +28,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.Around
 import dev.goatty.mobile.core.CoreException
 import dev.goatty.mobile.core.FoundCode
+import dev.goatty.mobile.core.Nearby
 import dev.goatty.mobile.core.Pairing
 import dev.goatty.mobile.core.TailnetWay
 import dev.goatty.mobile.core.Topic
@@ -62,20 +64,25 @@ import kotlinx.coroutines.withContext
 /** The ways a computer gets into the app. */
 @Composable
 fun AddHostScreen(state: AppState) = AddHostPage(
+    lookAround(state), onNearby = { n -> n.host?.let { state.go(Screen.Host(it)) } ?: state.go(Screen.PairNearby(n)) },
     onBack = { state.back() }, onScan = { state.go(Screen.Scan) }, onAddress = { state.go(Screen.EditHost(null)) },
-    onDigits = { state.go(Screen.Pair) }, onImport = { state.go(Screen.Import) },
+    onDigits = { state.go(Screen.Pair()) }, onImport = { state.go(Screen.Import) },
 )
 
 @Composable
-fun AddHostPage(onBack: () -> Unit = {}, onScan: () -> Unit = {}, onAddress: () -> Unit = {}, onDigits: () -> Unit = {}, onImport: () -> Unit = {}) {
+fun AddHostPage(
+    around: Around, onNearby: (Nearby) -> Unit = {}, onBack: () -> Unit = {}, onScan: () -> Unit = {}, onAddress: () -> Unit = {}, onDigits: () -> Unit = {}, onImport: () -> Unit = {},
+) {
     Page("Add a host", onBack) {
+        SectionTitle("In this network")
+        Computers(around, onNearby)
+        SectionTitle("Other ways")
         Group {
             Way(R.drawable.ic_scan_qr_code, "Scan a code", "Quickest, if goatty is there", onScan)
             Way(R.drawable.ic_keyboard, "Enter an address", "Any computer with SSH", onAddress)
         }
-        SectionTitle("More ways")
         Group {
-            Way(R.drawable.ic_hash, "Compare six digits", "Over Tailscale, without a camera", onDigits)
+            Way(R.drawable.ic_hash, "Compare six digits", "With goatty there, without a camera", onDigits)
             Way(R.drawable.ic_laptop, "Import from a computer", "The hosts in its SSH config", onImport)
         }
         SectionTitle("What the computer needs")
@@ -166,6 +173,7 @@ fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? 
             }
             failed != null -> Body(failed.words(), goatty.dangerTone.text.c)
             found.replaces != null -> Body("This code has the name of ${found.replaces}, but another key. Go on only if goatty was set up anew there and the code comes from the computer itself.", goatty.warningTone.text.c)
+            found.near -> Body("Then this phone can open terminals on it while both are in the same network, until you unpair it.")
             else -> Body("Then this phone can open terminals on it over Tailscale, until you unpair it.")
         }
     }
@@ -174,8 +182,8 @@ fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? 
 // ---- six digits ----
 
 @Composable
-fun PairScreen(state: AppState) {
-    var address by rememberSaveable { mutableStateOf("") }
+fun PairScreen(state: AppState, known: String = "") {
+    var address by rememberSaveable { mutableStateOf(known) }
     var pairing by remember { mutableStateOf<Pairing?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<Throwable?>(null) }
@@ -203,6 +211,8 @@ fun PairScreen(state: AppState) {
         }, failed = ::fail)
     }
     TailscaleBack(state, failed is CoreException.TailscaleOff, start)
+    // Nothing is left to enter.
+    LaunchedEffect(Unit) { if (known.isNotEmpty()) start() }
     PairPage(
         address, pairing?.let { it.name() to it.code() }, busy, failed,
         onAddress = {
@@ -259,11 +269,11 @@ fun PairPage(
         },
     ) {
         if (shown == null) {
-            if (failed is CoreException.TailscaleOff) TailscaleOff(onTailscale)
+            if (failed is CoreException.TailscaleOff) TailscaleOff(onOpen = onTailscale)
             Body("On the computer, open goatty's settings, go to Network and choose Show pairing code. Or run this there:", goatty.muted.c)
             Code("goattyd net pair")
             Field(
-                address, onAddress, "Name or address in Tailscale", placeholder = "box.tail1234.ts.net", keyboard = PlainText, onGo = onStart.takeIf { address.isNotBlank() && !busy },
+                address, onAddress, "Name in Tailscale or address", placeholder = "box.tail1234.ts.net", keyboard = PlainText, onGo = onStart.takeIf { address.isNotBlank() && !busy },
                 error = failed?.takeIf { it !is CoreException.TailscaleOff }?.words(),
             )
         } else {
@@ -305,11 +315,16 @@ private fun TailscaleBack(state: AppState, waiting: Boolean, onBack: () -> Unit)
     }
 }
 
-/** What to do about it is in another app. */
+/** What to do about it is in another app. [near]: it would do to be in the host's network. */
 @Composable
-fun TailscaleOff(onOpen: () -> Unit) {
+fun TailscaleOff(near: Boolean = false, onOpen: () -> Unit) {
     val has = LocalContext.current.hasTailscale()
-    Notice(goatty.warningTone, "Turn on Tailscale", if (has) "It's off on this phone. The app connects by itself once it's on." else "It isn't on this phone. Install it and sign in as on the computer.", R.drawable.ic_waypoints) {
+    val off = when {
+        !has -> "It isn't on this phone. Install it and sign in as on the computer."
+        near -> "The host isn't in this network, and Tailscale is off on this phone. The app connects by itself once it's on."
+        else -> "It's off on this phone. The app connects by itself once it's on."
+    }
+    Notice(goatty.warningTone, "Turn on Tailscale", off, R.drawable.ic_waypoints) {
         PrimaryButton(if (has) "Open Tailscale" else "Get Tailscale", R.drawable.ic_external_link, onClick = onOpen)
     }
 }

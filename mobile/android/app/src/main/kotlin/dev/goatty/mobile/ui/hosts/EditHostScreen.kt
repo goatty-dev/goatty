@@ -252,7 +252,8 @@ fun TailscaleHostForm(host: Host, name: String, error: String? = null, onName: (
     ) {
         Field(name, onName, "Name", placeholder = host.tailnet?.name, error = error)
         Group {
-            Item("Address in Tailscale", host.address, R.drawable.ic_waypoints)
+            if (host.onTailnet) Item("Address in Tailscale", host.address, R.drawable.ic_waypoints)
+            if (host.onLan) Item("Address in its network", host.tailnet?.lan, R.drawable.ic_wifi)
             Item("Paired", "This phone's key opens it. There is no password.", R.drawable.ic_link)
         }
     }

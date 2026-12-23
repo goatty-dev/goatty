@@ -37,8 +37,14 @@ fun List<HostView>.through(host: Host): String? = host.jump?.let { id -> find { 
 fun List<HostView>.wayTo(host: Host): String = when {
     host.way != Way.TAILSCALE -> through(host)?.let { "Through $it" } ?: host.route
     host.name.isBlank() -> host.route
-    else -> "Over Tailscale"
+    else -> host.pairedWay(find { it.host.id == host.id }?.near == true)
 }
+
+/** How a paired host is reached. [near]: it was in the same network just now. */
+fun Host.pairedWay(near: Boolean): String = if (near || !onTailnet) "In the same network" else "Over Tailscale"
+
+val Host.onTailnet get() = tailnet?.run { dns.isNotEmpty() || address.isNotEmpty() } ?: true
+val Host.onLan get() = !tailnet?.lan.isNullOrEmpty()
 
 /** A connection's state in a few words. */
 fun HostView.words(): String = when (val phase = phase) {

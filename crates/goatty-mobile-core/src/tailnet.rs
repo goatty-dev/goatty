@@ -1,12 +1,17 @@
-//! goattyd over Tailscale: pairing, connecting, and what a host says about
-//! its own Tailscale.
+//! goattyd without SSH: over Tailscale and in the same network. Pairing,
+//! connecting, and what a host says about who may open it.
 //!
-//! goatty's gateway checks keys but doesn't encrypt, because the tunnel does.
-//! So nothing here opens a connection that doesn't go through the tunnel: an
-//! address alone proves nothing, since cellular networks use `100.64.0.0/10`
-//! for themselves. The platform finds the VPN's network and whether its
-//! routes lead to the host ([`TailnetWay`]), the socket is bound to it, and
-//! the finished connection has to come from a tailnet address.
+//! Over Tailscale, an older goatty's gateway checks keys but doesn't encrypt,
+//! because the tunnel does. So nothing here speaks to a tailnet address
+//! outside of the tunnel: the address alone proves nothing, since cellular
+//! networks use `100.64.0.0/10` for themselves. The platform finds the VPN's
+//! network and whether its routes lead to the host ([`TailnetWay`]), the
+//! socket is bound to it, and the finished connection has to come from a
+//! tailnet address.
+//!
+//! In the same network, goatty always encrypts with keys that only the paired
+//! host can agree on. Whoever answers at a private address, a stranger in a
+//! café with the same one for example, gets nowhere.
 
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -19,8 +24,9 @@ use goatty_client::{Connection, TailnetDialer, VersionMismatch};
 use goatty_net::api;
 use goatty_net::gateway::{GatewayError, Refusal};
 use goatty_net::identity::Identity;
+use goatty_net::lan::is_private_lan_ip;
 use goatty_net::link::DialTarget;
-use goatty_net::pairing::{KnownHost, PairToken, spaced};
+use goatty_net::pairing::{KnownHost, PairToken, lan_host_id, looks_like_short_code, normalize_short_code, spaced};
 use goatty_net::ssh_code::SshCode;
 use goatty_net::tailscale::{State, is_tailnet_ip};
 use parking_lot::Mutex;
@@ -57,11 +63,30 @@ pub(crate) enum DialError {
     Unknown(String),
     #[error("{0} doesn't answer. Is it on, and is goatty available there?")]
     NoAnswer(String),
+    #[error("This phone isn't in the host's network. Is it in the same Wi-Fi?")]
+    OtherNetwork,
+    #[error("Something else answers at the host's address. Is the phone in the same Wi-Fi as the host?")]
+    SomeoneElse,
 }
 
-/// Opens connections through the tunnel, and only there.
+/// The ways that were tried one after the other for one connection.
+#[derive(Default)]
+struct Round {
+    /// Why it wasn't the tunnel.
+    tunnel: Option<DialError>,
+    /// The last one was in the same network.
+    lan: bool,
+}
+
+type NowAt = Box<dyn Fn() -> Option<(String, u16)> + Send + Sync>;
+
+/// Opens connections: to addresses of a tailnet through the tunnel, and only
+/// there, and to private ones in the network they belong to.
 pub(crate) struct Dialer {
     platform: Arc<dyn Platform>,
+    /// Asks for the address the host has in its network by now.
+    address: Option<NowAt>,
+    round: Mutex<Round>,
     /// Wait for the phone to have one, until nobody wants it anymore.
     network: Option<Arc<Network>>,
     over: AtomicBool,
@@ -95,14 +120,23 @@ impl Dialer {
         Arc::new(Self::with(ctx, None))
     }
 
-    /// For a connection that's meant to last.
-    pub fn lasting(ctx: &Ctx) -> Arc<Self> {
-        Arc::new(Self::with(ctx, Some(ctx.network.clone())))
+    /// For a connection to the saved `host` that's meant to last.
+    pub fn lasting(ctx: &Arc<Ctx>, host: &str) -> Arc<Self> {
+        let mut d = Self::with(ctx, Some(ctx.network.clone()));
+        let (ctx, host) = (ctx.clone(), host.to_string());
+        d.address = Some(Box::new(move || {
+            let hosts = ctx.hosts.lock();
+            let peer = hosts.get(&host)?.tailnet.as_ref()?;
+            peer.on_lan().then(|| (peer.lan.clone(), peer.lan_port))
+        }));
+        Arc::new(d)
     }
 
     fn with(ctx: &Ctx, network: Option<Arc<Network>>) -> Self {
         Self {
             platform: ctx.platform.clone(),
+            address: None,
+            round: Mutex::default(),
             network,
             over: AtomicBool::new(false),
             trouble: Mutex::default(),
@@ -147,6 +181,38 @@ impl Dialer {
             *reached = None;
         }
         quiet
+    }
+
+    /// The last connection was made in the same network, not over Tailscale.
+    pub fn is_near(&self) -> bool {
+        self.round.lock().lan
+    }
+
+    /// What to say about a connection that failed.
+    pub fn explain(&self, e: &anyhow::Error) -> Option<(String, FailureKind)> {
+        let round = self.round.lock();
+        let stranger = || {
+            let other = e.chain().find_map(|c| c.downcast_ref::<GatewayError>());
+            matches!(other, Some(GatewayError::HostKeyChanged { .. } | GatewayError::NotGoatty))
+        };
+        // Private addresses are the same everywhere: it says nothing about
+        // the host.
+        if round.lan && stranger() {
+            let why = round.tunnel.clone().unwrap_or(DialError::SomeoneElse);
+            *self.trouble.lock() = Some(why.clone());
+            return explain(&why.into());
+        }
+        explain(e)
+    }
+
+    fn connect_near(&self, target: &DialTarget, timeout: Duration) -> Result<TcpStream, DialError> {
+        let (address, port) = self.address.as_ref().and_then(|a| a()).unwrap_or_else(|| (target.addr.clone(), target.port));
+        let Some(ip) = address.parse::<IpAddr>().ok().filter(|ip| is_private_lan_ip(*ip)) else { return Err(DialError::OtherNetwork) };
+        let network = self.platform.lan_way(address.clone()).ok_or(DialError::OtherNetwork)?;
+        near(network, SocketAddr::new(ip, port), timeout.min(NEAR)).map_err(|e| {
+            log::info!("{ip}: {e:#}");
+            DialError::NoAnswer(address)
+        })
     }
 
     fn connect(&self, target: &DialTarget, timeout: Duration) -> Result<TcpStream, DialError> {
@@ -194,11 +260,30 @@ impl TailnetDialer for Dialer {
             network.wait(|| self.over.load(Ordering::Acquire));
             anyhow::ensure!(!self.over.load(Ordering::Acquire), "disconnected");
         }
-        let r = self.connect(target, timeout);
+        let near = is_near(target);
+        let r = if near { self.connect_near(target, timeout) } else { self.connect(target, timeout) };
+        // Tailscale comes first. What's wrong with it is worth more than that
+        // the host isn't around.
+        let r = {
+            let mut round = self.round.lock();
+            if !near {
+                round.tunnel = r.as_ref().err().cloned();
+            }
+            round.lan = near;
+            r.map_err(|e| round.tunnel.clone().filter(|_| near).unwrap_or(e))
+        };
         *self.trouble.lock() = r.as_ref().err().cloned();
         *self.reached.lock() = r.is_ok().then(Instant::now);
         Ok(r?)
     }
+}
+
+/// In a network nearby everything answers at once.
+const NEAR: Duration = Duration::from_secs(4);
+
+/// It's an address of a network at home, not one of a tailnet.
+fn is_near(target: &DialTarget) -> bool {
+    target.dns.is_empty() && target.addr.parse().is_ok_and(is_private_lan_ip)
 }
 
 fn way_to_any(platform: &dyn Platform) -> TailnetWay {
@@ -218,7 +303,23 @@ pub(crate) fn is_tailnet_name(address: &str) -> bool {
     }
 }
 
-/// Connect to `to` over `network`.
+/// Connect to `to`, which `network` leads to directly.
+fn near(network: u64, to: SocketAddr, timeout: Duration) -> Result<TcpStream> {
+    let new = || socket2::Socket::new(socket2::Domain::for_address(to), socket2::Type::STREAM, Some(socket2::Protocol::TCP));
+    let mut socket = new()?;
+    // A VPN may forbid to go around it. Then the system still knows the way,
+    // unless everything has to go through the VPN.
+    if network != 0
+        && let Err(e) = bind(&socket, network)
+    {
+        log::info!("{e:#}");
+        socket = new()?;
+    }
+    socket.connect_timeout(&to.into(), timeout)?;
+    Ok(socket.into())
+}
+
+/// Connect to `to` over `network`, the tunnel.
 fn through(network: u64, to: SocketAddr, timeout: Duration) -> Result<TcpStream> {
     let socket = socket2::Socket::new(socket2::Domain::for_address(to), socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     bind(&socket, network)?;
@@ -241,7 +342,7 @@ fn bind(socket: &socket2::Socket, network: u64) -> Result<()> {
     // SAFETY: plain values, and `socket` keeps its descriptor open.
     let r = unsafe { android_setsocknetwork(network, socket.as_raw_fd()) };
     if r != 0 {
-        return Err(std::io::Error::last_os_error()).context("binding to the tunnel");
+        return Err(std::io::Error::last_os_error()).context("binding to a network");
     }
     Ok(())
 }
@@ -274,24 +375,40 @@ pub(crate) fn identity(ctx: &Ctx) -> Result<Arc<Identity>> {
 impl From<&TailnetPeer> for KnownHost {
     fn from(p: &TailnetPeer) -> Self {
         Self {
-            dns: p.dns.clone(),
+            dns: if p.on_tailnet() { p.dns.clone() } else { lan_host_id(&p.key) },
             name: p.name.clone(),
             addr: p.address.clone(),
             addr6: p.address6.clone(),
             port: p.port,
             key: p.key.clone(),
             paired_unix: p.paired,
+            lan_addr: p.on_lan().then(|| p.lan.clone()),
+            lan_port: p.on_lan().then_some(p.lan_port),
+            encrypted: p.encrypted,
+            aliases: vec![],
         }
     }
 }
 
 impl From<KnownHost> for TailnetPeer {
     fn from(h: KnownHost) -> Self {
-        Self { dns: h.dns, address: h.addr, address6: h.addr6, port: h.port, name: h.name, key: h.key, paired: h.paired_unix }
+        let on_tailnet = h.has_tailnet();
+        Self {
+            dns: if on_tailnet { h.dns } else { String::new() },
+            address: h.addr,
+            address6: h.addr6,
+            port: h.port,
+            name: h.name,
+            key: h.key,
+            paired: h.paired_unix,
+            lan: h.lan_addr.unwrap_or_default(),
+            lan_port: h.lan_port.unwrap_or_default(),
+            encrypted: h.encrypted,
+        }
     }
 }
 
-/// What to say about a failed connection over Tailscale, if it's about that.
+/// What to say about a failed connection without SSH, if it's about that.
 pub(crate) fn explain(e: &anyhow::Error) -> Option<(String, FailureKind)> {
     if let Some(d) = e.downcast_ref::<DialError>() {
         let kind = match d {
@@ -307,6 +424,9 @@ pub(crate) fn explain(e: &anyhow::Error) -> Option<(String, FailureKind)> {
             "goatty on the host is too old for this app. Update it there."
         };
         return Some((why.into(), FailureKind::Other));
+    }
+    if stopped_encrypting(e) {
+        return Some(("goatty on the host is older than before and doesn't encrypt anymore. Update it there.".into(), FailureKind::Other));
     }
     let gateway = e.chain().find_map(|c| c.downcast_ref::<GatewayError>())?;
     Some(match gateway {
@@ -328,6 +448,12 @@ pub(crate) fn explain(e: &anyhow::Error) -> Option<(String, FailureKind)> {
     })
 }
 
+/// The host encrypted before and doesn't anymore: somebody put an older
+/// goattyd there. goatty has only words for it.
+pub(crate) fn stopped_encrypting(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.to_string().contains("doesn't support encrypted"))
+}
+
 fn core_error(e: anyhow::Error) -> CoreError {
     match explain(&e) {
         Some((_, FailureKind::Tailscale)) if e.downcast_ref().is_some_and(|d| matches!(d, DialError::Off)) => CoreError::TailscaleOff,
@@ -341,7 +467,7 @@ fn core_error(e: anyhow::Error) -> CoreError {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum FoundCode {
-    /// Pairs with a host on Tailscale ([`crate::App::pair_with_code`]), once.
+    /// Pairs with a host ([`crate::App::pair_with_code`]), once.
     Pair {
         name: String,
         address: String,
@@ -350,6 +476,8 @@ pub enum FoundCode {
         /// The saved host that has this one's name, but another key: it would
         /// take its place.
         replaces: Option<String>,
+        /// It's only reached in its own network, not over Tailscale.
+        near: bool,
     },
     /// How to reach a host over SSH: ready to save, after a look at it.
     Ssh {
@@ -369,13 +497,16 @@ pub(crate) fn read_code(text: &str, saved: &[Host]) -> Result<FoundCode, CoreErr
         return Ok(FoundCode::Pair {
             name: t.display_name().to_string(),
             // The name is only what the code says; the address is where it leads.
-            address: if t.addr.is_empty() || t.addr == t.host_id() {
-                t.host_id().to_string()
+            address: if !t.has_tailnet() {
+                t.lan_addr.clone()
+            } else if t.addr.is_empty() || t.addr == t.host_id() {
+                t.host_id()
             } else {
                 format!("{} ({})", t.host_id(), t.addr)
             },
             known,
             replaces: same.filter(|_| !known).map(|(h, _)| h.label().to_string()),
+            near: !t.has_tailnet(),
         });
     }
     if let Some(code) = SshCode::find(text) {
@@ -388,6 +519,11 @@ pub(crate) fn read_code(text: &str, saved: &[Host]) -> Result<FoundCode, CoreErr
         let same = |h: &&Host| h.way != Way::Tailscale && (&h.address, h.port, &h.user) == (&host.address, host.port, &host.user);
         let known = saved.iter().find(same).map(|h| h.id.clone());
         return Ok(FoundCode::Ssh { host, known });
+    }
+    if looks_like_short_code(text) {
+        return Err("This code belongs to a computer in your network. Choose it under Add a host, then enter the code there."
+            .to_string()
+            .into());
     }
     Err("There's no goatty code in this.".to_string().into())
 }
@@ -413,7 +549,9 @@ impl Pairing {
     /// Blocks until the host shows the digits too.
     pub(crate) fn start(app: Arc<App>, ctx: &Ctx, address: &str) -> Result<Arc<Self>, CoreError> {
         let target = DialTarget::parse(address.trim()).map_err(|_| {
-            CoreError::from("Enter the host's name or address in Tailscale, box.tail1234.ts.net or 100.64.0.1 for example.".to_string())
+            CoreError::from(
+                "Enter the host's name in Tailscale or its address, box.tail1234.ts.net or 192.168.1.20 for example.".to_string(),
+            )
         })?;
         let start = || embedded::Pairing::start(&*identity(ctx)?, &*Dialer::new(ctx), &target, &ctx.device_name);
         let p = start().map_err(core_error)?;
@@ -462,21 +600,37 @@ impl Pairing {
     }
 }
 
+/// What's known of a host after it was paired with again: every way that led
+/// to it.
+fn merged(old: TailnetPeer, mut peer: TailnetPeer) -> TailnetPeer {
+    if old.key != peer.key {
+        return peer;
+    }
+    peer.encrypted |= old.encrypted;
+    if !peer.on_lan() {
+        (peer.lan, peer.lan_port) = (old.lan, old.lan_port);
+    }
+    if !peer.on_tailnet() {
+        (peer.dns, peer.address, peer.address6, peer.port) = (old.dns, old.address, old.address6, old.port);
+    } else if old.dns.parse::<IpAddr>().is_err() && !old.dns.is_empty() && peer.dns.parse::<IpAddr>().is_ok() {
+        // Found by its address this time: its name is worth more, that
+        // stays.
+        peer.dns = old.dns;
+    }
+    peer
+}
+
 /// Save a paired host, or its new key if it was saved before.
-pub(crate) fn save(ctx: &Ctx, mut peer: TailnetPeer) -> Result<String, CoreError> {
+pub(crate) fn save(ctx: &Ctx, peer: TailnetPeer) -> Result<String, CoreError> {
     let mut hosts = ctx.hosts.lock();
 
     let same = |h: &&Host| h.tailnet.as_ref().is_some_and(|p| p.key == peer.key || (!p.dns.is_empty() && p.dns == peer.dns));
     let mut host = hosts.all().iter().find(same).cloned().unwrap_or_else(|| Host::new("", crate::hosts::SSH_PORT, ""));
     host.way = Way::Tailscale;
-    // Found by its address this time: its name is worth more, that stays.
-    if let Some(old) = host.tailnet.take()
-        && old.key == peer.key
-        && peer.dns.parse::<IpAddr>().is_ok()
-        && old.dns.parse::<IpAddr>().is_err()
-    {
-        peer.dns = old.dns;
-    }
+    let peer = match host.tailnet.take() {
+        Some(old) => merged(old, peer),
+        None => peer,
+    };
     if host.name.is_empty() {
         host.name = peer.name.clone();
     }
@@ -505,7 +659,7 @@ pub enum TailscaleState {
     },
 }
 
-/// A device that may connect to a host over Tailscale.
+/// A device that may open a host without SSH.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PairedDevice {
     pub key: String,
@@ -529,9 +683,26 @@ pub struct PairingWindow {
     /// For another device to scan or paste.
     pub code: Option<String>,
     pub requests: Vec<PairRequest>,
+    /// To type on another device in the same network.
+    #[uniffi(default = None)]
+    pub short_code: Option<String>,
 }
 
-/// A host's availability on Tailscale.
+/// Whether a host is open to others in its network.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostLan {
+    /// The user wants it to be.
+    pub on: bool,
+    /// And it is.
+    pub works: bool,
+    /// Why it isn't, for people.
+    pub problem: Option<String>,
+    /// Where it is found there.
+    pub addresses: Vec<String>,
+    pub port: u16,
+}
+
+/// How a host is available without SSH: over Tailscale and in its network.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostTailscale {
     pub tailscale: TailscaleState,
@@ -546,23 +717,52 @@ pub struct HostTailscale {
     pub port: u16,
     pub devices: Vec<PairedDevice>,
     pub pairing: Option<PairingWindow>,
+    /// Missing if goattyd there is too old for it.
+    #[uniffi(default = None)]
+    pub lan: Option<HostLan>,
 }
 
-/// Ask a host's goattyd about its Tailscale. Blocks.
+/// Ask a host's goattyd who may open it. Blocks.
 pub(crate) fn ask(ctx: &Ctx, conn: &Connection, request: &api::Request) -> Result<HostTailscale, CoreError> {
-    let status = raw(conn, request)?;
+    let (status, knows_lan) = raw(conn, request)?;
     // Without a key, no device is this phone.
     let me = identity(ctx).map(|i| i.public()).unwrap_or_default();
-    Ok(describe(status, &me))
+    Ok(describe(status, knows_lan, &me))
 }
 
-fn raw(conn: &Connection, request: &api::Request) -> Result<api::NetStatus, CoreError> {
+/// The answer, and whether goattyd there is new enough to be open to its
+/// network: an older one doesn't mention it.
+fn raw(conn: &Connection, request: &api::Request) -> Result<(api::NetStatus, bool), CoreError> {
     let text = serde_json::to_string(request).map_err(CoreError::failed)?;
-    let reply: api::Reply = serde_json::from_str(&conn.net(text)?).map_err(CoreError::failed)?;
-    Ok(reply.into_result()?)
+    let answer = conn.net(text)?;
+    let reply: api::Reply = serde_json::from_str(&answer).map_err(CoreError::failed)?;
+    Ok((reply.into_result()?, answer.contains("\"lan_available\"")))
 }
 
-fn describe(s: api::NetStatus, me: &str) -> HostTailscale {
+/// Where a paired host is found in its network, as it says itself. Blocks.
+pub(crate) fn learn_lan(ctx: &Ctx, id: &str, conn: &Connection) {
+    let Ok((s, true)) = raw(conn, &api::Request::Status) else { return };
+    let mut hosts = ctx.hosts.lock();
+    let Some(old) = hosts.get(id).and_then(|h| h.tailnet.clone()).filter(|p| p.key == s.key) else { return };
+    let mut new = TailnetPeer { encrypted: true, ..old.clone() };
+    let first = s.lan_addrs.first().filter(|_| s.lan_listening);
+    if let Some(first) = first {
+        // It has more than one maybe, and this one worked.
+        if !s.lan_addrs.contains(&new.lan) {
+            new.lan = first.clone();
+        }
+        new.lan_port = s.lan_port;
+    } else if new.on_tailnet() && !s.lan_available {
+        (new.lan, new.lan_port) = (String::new(), 0);
+    }
+    if new != old {
+        hosts.edit(id, |h| h.tailnet = Some(new));
+        drop(hosts);
+        ctx.changed(crate::Topic::Hosts);
+    }
+}
+
+fn describe(s: api::NetStatus, knows_lan: bool, me: &str) -> HostTailscale {
     let tailscale = match &s.tailscale {
         State::NotInstalled => TailscaleState::NotInstalled,
         State::NotRunning { .. } => TailscaleState::NotRunning,
@@ -596,33 +796,157 @@ fn describe(s: api::NetStatus, me: &str) -> HostTailscale {
         pairing: s.pairing.map(|w| PairingWindow {
             seconds_left: w.secs_left,
             code: w.token,
+            short_code: w.short_code.filter(|_| s.lan_listening),
             requests: w.pending.into_iter().map(|p| PairRequest { id: p.id, name: p.name, code: spaced(&p.code) }).collect(),
+        }),
+        lan: knows_lan.then(|| HostLan {
+            on: s.lan_available,
+            works: s.lan_available && s.lan_listening,
+            problem: s.lan_error.filter(|_| s.lan_available),
+            addresses: s.lan_addrs,
+            port: s.lan_port,
         }),
     }
 }
 
 /// Pair with a host that is connected over SSH: that login already proves
-/// both sides, so nobody compares anything. Makes it available first.
-/// Blocks.
+/// both sides, so nobody compares anything. Makes it available over Tailscale
+/// first, unless it's open to its network only. Blocks.
 pub(crate) fn pair_over(ctx: &Ctx, conn: &Connection) -> Result<TailnetPeer, CoreError> {
-    let status = raw(conn, &api::Request::Enable { port: None })?;
-    let shown = describe(status.clone(), "");
-    if !shown.works {
-        let why = shown.problem.unwrap_or_else(|| "Tailscale isn't on there.".into());
-        return Err(CoreError::Failed { why });
+    let (now, _) = raw(conn, &api::Request::Status)?;
+    if now.available || !now.lan_listening {
+        let (status, knows_lan) = raw(conn, &api::Request::Enable { port: None })?;
+        let shown = describe(status, knows_lan, "");
+        if !shown.works && !shown.lan.is_some_and(|l| l.works) {
+            let why = shown.problem.unwrap_or_else(|| "Tailscale isn't on there.".into());
+            return Err(CoreError::Failed { why });
+        }
     }
     let me = identity(ctx)?;
-    let status = raw(conn, &api::Request::AuthorizeDevice { key: me.public(), name: ctx.device_name.clone() })?;
-    let State::Running(t) = &status.tailscale else { return Err("Tailscale isn't on there.".to_string().into()) };
-    Ok(TailnetPeer {
-        dns: t.me.host_id().to_string(),
-        address: t.me.addr().unwrap_or_default().to_string(),
-        address6: t.me.addr6().unwrap_or_default().to_string(),
-        port: status.port,
-        name: t.me.name.clone(),
-        key: status.key,
-        paired: crate::now_unix(),
-    })
+    let (status, knows_lan) = raw(conn, &api::Request::AuthorizeDevice { key: me.public(), name: ctx.device_name.clone() })?;
+    let shown = describe(status.clone(), knows_lan, "");
+    let mut peer = TailnetPeer { key: status.key, paired: crate::now_unix(), encrypted: knows_lan, ..TailnetPeer::default() };
+    if let State::Running(t) = &status.tailscale {
+        peer.name = t.me.name.clone();
+        if shown.works {
+            peer.dns = t.me.host_id().to_string();
+            peer.address = t.me.addr().unwrap_or_default().to_string();
+            peer.address6 = t.me.addr6().unwrap_or_default().to_string();
+            peer.port = status.port;
+        }
+    }
+    if let Some(lan) = shown.lan.filter(|l| l.works) {
+        (peer.lan, peer.lan_port) = (lan.addresses.first().cloned().unwrap_or_default(), lan.port);
+    }
+    if !peer.on_tailnet() && !peer.on_lan() {
+        return Err("The host isn't available without SSH.".to_string().into());
+    }
+    Ok(peer)
+}
+
+// ---- computers nearby ----
+
+/// What a computer with goatty says about itself in the network. The platform
+/// hears it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Advert {
+    pub address: String,
+    pub port: u16,
+    /// Its goatty key.
+    pub key: String,
+}
+
+/// A computer with goatty in this network that answered.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Nearby {
+    /// What it calls itself. Anyone can claim a name.
+    pub name: String,
+    pub os: Option<String>,
+    pub address: String,
+    pub port: u16,
+    pub key: String,
+    /// It takes new devices right now.
+    pub pairing: bool,
+    /// The saved host that it is.
+    pub host: Option<String>,
+}
+
+/// More than there are in anybody's network.
+const MAX_ADVERTS: usize = 32;
+
+/// Ask who told of itself, to leave out who isn't there anymore. A saved host
+/// that moved to another address is found there from now on. Returns the ones
+/// that answer, and the saved hosts that moved. Blocks.
+pub(crate) fn look_nearby(ctx: &Ctx, mut adverts: Vec<Advert>) -> (Vec<Nearby>, Vec<String>) {
+    adverts.sort_by(|a, b| (&a.address, a.port, &a.key).cmp(&(&b.address, b.port, &b.key)));
+    adverts.dedup();
+    adverts.truncate(MAX_ADVERTS);
+    let ask = |a: &Advert| {
+        let target = DialTarget { dns: String::new(), addr: a.address.clone(), addr6: String::new(), port: a.port };
+        if !is_near(&target) {
+            return None;
+        }
+        let p = embedded::probe(&*Dialer::new(ctx), &target).map_err(|e| log::info!("nearby: {e:#}")).ok()?;
+        (p.greeting.key == a.key).then(|| Nearby {
+            name: p.greeting.name.chars().filter(|c| !c.is_control()).take(64).collect(),
+            os: p.greeting.os,
+            address: a.address.clone(),
+            port: a.port,
+            key: p.greeting.key,
+            pairing: p.pairing,
+            host: None,
+        })
+    };
+    let mut found: Vec<Nearby> = std::thread::scope(|s| {
+        let asked: Vec<_> = adverts.iter().map(|a| s.spawn(|| ask(a))).collect();
+        asked.into_iter().filter_map(|a| a.join().ok().flatten()).collect()
+    });
+    let mut moved = vec![];
+    let answered: Vec<_> = found.iter().map(|n| (n.key.clone(), n.address.clone(), n.port)).collect();
+    {
+        let mut hosts = ctx.hosts.lock();
+        for n in &mut found {
+            let Some(host) = hosts.all().iter().find(|h| h.tailnet.as_ref().is_some_and(|p| p.key == n.key)) else { continue };
+            let (id, peer) = (host.id.clone(), host.tailnet.clone());
+            n.host = Some(id.clone());
+            // With more than one address, the one it has stays if it answers.
+            let Some(mut peer) = peer.filter(|p| (&p.lan, p.lan_port) != (&n.address, n.port)) else { continue };
+            if moved.contains(&id) || answered.contains(&(peer.key.clone(), peer.lan.clone(), peer.lan_port)) {
+                continue;
+            }
+            // Anyone can say to have this key, only a connection proves it.
+            // So nothing but the address is believed.
+            (peer.lan, peer.lan_port) = (n.address.clone(), n.port);
+            hosts.edit(&id, |h| h.tailnet = Some(peer));
+            moved.push(id);
+        }
+    }
+    if !moved.is_empty() {
+        ctx.changed(crate::Topic::Hosts);
+    }
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|n| seen.insert(n.key.clone()));
+    found.sort_by_key(|n| n.name.to_lowercase());
+    (found, moved)
+}
+
+/// Pair with a computer nearby by the short code on its screen. Blocks.
+pub(crate) fn pair_nearby(ctx: &Ctx, address: &str, port: u16, key: &str, code: &str) -> Result<TailnetPeer, CoreError> {
+    let Some(code) = normalize_short_code(code) else {
+        return Err("The code has 8 letters and digits, H7K9-M2PR for example.".to_string().into());
+    };
+    let target = DialTarget { dns: String::new(), addr: address.into(), addr6: String::new(), port };
+    let pair = || embedded::pair_with_short_code(&*identity(ctx)?, &*Dialer::new(ctx), &target, Some(key), &code, &ctx.device_name);
+    let peer = pair().map_err(|e: anyhow::Error| match e.downcast_ref::<GatewayError>() {
+        Some(GatewayError::Refused { code: Refusal::Rejected, .. }) => {
+            CoreError::from("That isn't the code on the computer. After a few wrong ones it needs a new one.".to_string())
+        }
+        Some(GatewayError::HostKeyChanged { .. }) => {
+            CoreError::from("Another computer answers there now. Go back and choose it anew.".to_string())
+        }
+        _ => core_error(e),
+    })?;
+    Ok(peer.into())
 }
 
 #[cfg(test)]
@@ -658,7 +982,8 @@ mod tests {
         let code = |key: &str| {
             let (dns, addr) = ("box.tail1.ts.net".to_string(), "100.64.0.9".to_string());
             let (key, secret) = (key.repeat(32), "ab".repeat(16));
-            PairToken { version: 1, dns, addr, addr6: String::new(), name: "box".into(), port: 7432, key, secret }.encode().unwrap()
+            let (addr6, lan_addr) = (String::new(), String::new());
+            PairToken { version: 1, dns, addr, addr6, name: "box".into(), port: 7432, key, secret, lan_addr, lan_port: 0 }.encode().unwrap()
         };
         let mut saved = Host { name: "My box".into(), way: Way::Tailscale, ..Host::new("", 22, "") };
         saved.tailnet = Some(TailnetPeer {
@@ -668,7 +993,7 @@ mod tests {
             port: 7432,
             name: "box".into(),
             key: "11".repeat(32),
-            paired: 0,
+            ..TailnetPeer::default()
         });
         let read = |key: &str| match read_code(&code(key), std::slice::from_ref(&saved)).unwrap() {
             FoundCode::Pair { address, known, replaces, .. } => (address, known, replaces),
@@ -701,5 +1026,40 @@ mod tests {
         assert_eq!(kind(refused.into()), Some(FailureKind::NotPaired));
         assert_eq!(kind(anyhow::anyhow!("x")), None);
         assert!(matches!(core_error(DialError::Off.into()), CoreError::TailscaleOff));
+    }
+
+    fn known(dns: &str, lan: &str) -> TailnetPeer {
+        let port = |on: &str| if on.is_empty() { 0 } else { 7422 };
+        TailnetPeer { dns: dns.into(), port: port(dns), lan: lan.into(), lan_port: port(lan), key: "11".repeat(32), ..Default::default() }
+    }
+
+    #[test]
+    fn a_paired_host_keeps_the_ways_it_has() {
+        // Paired again in the same network, then over Tailscale by address.
+        let home = merged(TailnetPeer { encrypted: true, ..known("box.tail1.ts.net", "") }, known("", "192.168.1.5"));
+        assert_eq!((home.dns.as_str(), home.port, home.lan.as_str(), home.encrypted), ("box.tail1.ts.net", 7422, "192.168.1.5", true));
+        let away = merged(home.clone(), known("100.64.0.9", ""));
+        assert_eq!((away.dns.as_str(), away.lan.as_str()), ("box.tail1.ts.net", "192.168.1.5"));
+        // One with another key is another host.
+        let other = TailnetPeer { key: "22".repeat(32), ..known("100.64.0.9", "") };
+        assert_eq!(merged(home, other.clone()), other);
+    }
+
+    #[test]
+    fn hosts_in_the_same_network() {
+        let peer = known("", "192.168.1.5");
+        let host = KnownHost::from(&peer);
+        assert!(host.is_lan_only() && host.dns.starts_with("lan:"));
+        assert_eq!(TailnetPeer::from(host), peer);
+        let near = |a: &str| is_near(&DialTarget::parse(a).unwrap());
+        assert!(near("192.168.1.5:7500") && near("10.0.0.1") && near("169.254.3.4"));
+        for far in ["100.64.0.1", "8.8.8.8", "box.tail1.ts.net", "127.0.0.1", "[fd7a:115c:a1e0::1]:7422"] {
+            assert!(!near(far), "{far}");
+        }
+    }
+
+    #[test]
+    fn a_short_code_says_where_it_belongs() {
+        assert!(read_code("H7K9-M2PR", &[]).unwrap_err().to_string().contains("in your network"));
     }
 }

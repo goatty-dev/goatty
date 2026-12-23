@@ -4,6 +4,10 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -11,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -18,6 +23,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.goatty.mobile.core.App
 import dev.goatty.mobile.core.AppConfig
+import dev.goatty.mobile.core.Around
 import dev.goatty.mobile.core.ChangedKey
 import dev.goatty.mobile.core.CoreException
 import dev.goatty.mobile.core.DaemonProblem
@@ -26,6 +32,7 @@ import dev.goatty.mobile.core.FoundCode
 import dev.goatty.mobile.core.FoundHost
 import dev.goatty.mobile.core.FoundHosts
 import dev.goatty.mobile.core.Host
+import dev.goatty.mobile.core.HostLan
 import dev.goatty.mobile.core.HostTailscale
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.ImportedHostKeys
@@ -34,6 +41,7 @@ import dev.goatty.mobile.core.KeyHome
 import dev.goatty.mobile.core.KeyUse
 import dev.goatty.mobile.core.KnownHostKey
 import dev.goatty.mobile.core.LoginWay
+import dev.goatty.mobile.core.Nearby
 import dev.goatty.mobile.core.PairRequest
 import dev.goatty.mobile.core.PairedDevice
 import dev.goatty.mobile.core.PairingWindow
@@ -43,6 +51,7 @@ import dev.goatty.mobile.core.QuestionField
 import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.core.SshKey
+import dev.goatty.mobile.core.TailnetPeer
 import dev.goatty.mobile.core.TailscaleState
 import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.GoattyTheme
@@ -67,12 +76,14 @@ import dev.goatty.mobile.ui.ways.ImportPage
 import dev.goatty.mobile.ui.ways.ImportedDialog
 import dev.goatty.mobile.ui.ways.KnownHostsPage
 import dev.goatty.mobile.ui.ways.PairDialog
+import dev.goatty.mobile.ui.ways.PairNearbyPage
 import dev.goatty.mobile.ui.ways.PairPage
 import dev.goatty.mobile.ui.ways.ScanPage
 import dev.goatty.mobile.ui.ways.Sight
 import dev.goatty.mobile.ui.ways.TailscaleActions
 import dev.goatty.mobile.ui.ways.knownName
 import dev.goatty.mobile.ui.ways.namesOfKeys
+import dev.goatty.mobile.ui.ways.isWholeCode
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -110,9 +121,43 @@ class WaysTest {
         host, phase, "box", "linux", "0.4.6", false, 38u, LoginWay.KEY, emptyList(), 1uL, tailscaleOff = off, hasTailscale = host.way != Way.SHELL, reachedAt = at,
     )
 
-    @Test fun add() = shoot("add") { AddHostPage() }
+    private val laptop = Nearby("Laptop", "macos", "192.168.1.20", 7422u, "k1", true, null)
+    private val desk = Nearby("desk", "linux", "192.168.1.21", 7422u, "k2", false, null)
+    private val saved = Nearby("box", "linux", "192.168.1.22", 7422u, "k3", false, "a")
 
-    @Test fun addLight() = shoot("add-light", light = true) { AddHostPage() }
+    @Test fun add() {
+        val picked = mutableListOf<Nearby>()
+        shoot("add") { AddHostPage(Around(found = listOf(laptop, desk, saved)), { picked += it }) }
+        compose.onNodeWithText("Ready to pair").performClick()
+        compose.onNodeWithText("You have it already").performClick()
+        assertEquals(listOf(laptop, saved), picked)
+    }
+
+    @Test fun addLight() = shoot("add-light", light = true) { AddHostPage(Around(found = listOf(laptop))) }
+    @Test fun addLooking() = shoot("add-looking") { AddHostPage(Around()) }
+    @Test fun addNone() = shoot("add-none") { AddHostPage(Around(sure = true)) }
+    @Test fun addWithoutWifi() = shoot("add-no-wifi") { AddHostPage(Around(network = false, sure = true)) }
+
+    @Test fun pairNearby() {
+        var pairs = 0
+        shoot("nearby") {
+            var code by remember { mutableStateOf("") }
+            PairNearbyPage(laptop, code, onCode = { code = it }, onPair = { pairs++ })
+        }
+        compose.onNodeWithText("Pair").assertIsNotEnabled()
+        // As it's typed in a hurry.
+        compose.onNodeWithText("Code").performTextInput("h7k9 m2pr")
+        compose.onNodeWithText("H7K9 M2PR").assertIsDisplayed()
+        compose.onNodeWithText("Pair").performClick()
+        assertEquals(1, pairs)
+    }
+
+    @Test fun pairNearbyClosed() = shoot("nearby-closed") { PairNearbyPage(desk, "H7K9-M2PR", failed = "That isn't the code on the computer. After a few wrong ones it needs a new one.") }
+
+    @Test fun codes() {
+        for (whole in listOf("H7K9-M2PR", "h7k9m2pr", " h7k9 m2pr ")) assertTrue(whole, isWholeCode(whole))
+        for (part in listOf("", "H7K9-M2P", "H7K9-M2PRX")) assertFalse(part, isWholeCode(part))
+    }
 
     @Test fun scan() = shoot("scan") { ScanPage(Sight.ASKING, "There's no goatty code in this text.") }
 
@@ -123,13 +168,13 @@ class WaysTest {
         assertEquals(1, asked)
     }
 
-    @Test fun pair() = shoot("pair") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, null)) }
-    @Test fun pairInPlaceOfAnother() = shoot("pair-replace") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, "My box")) }
+    @Test fun pair() = shoot("pair") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, null, false)) }
+    @Test fun pairInPlaceOfAnother() = shoot("pair-replace") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, "My box", false)) }
 
     @Test fun pairWithTailscaleOff() {
         val said = mutableListOf<String>()
         shoot("pair-off") {
-            PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net", false, null), failed = CoreException.TailscaleOff(), onTailscale = { said += "tailscale" }, onDismiss = { said += "leave" })
+            PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net", false, null, false), failed = CoreException.TailscaleOff(), onTailscale = { said += "tailscale" }, onDismiss = { said += "leave" })
         }
         compose.onNodeWithText("Get Tailscale").performClick()
         compose.onNodeWithText("Cancel").performClick()
@@ -196,7 +241,7 @@ class WaysTest {
         val said = mutableListOf<String>()
         shoot("sessions") { HostPage(view(inner, Phase.Connected).copy(sessions = sessions), false, HostActions(disconnect = { said += "off" }, tailscale = { said += "tailscale" }), through = "bastion") }
         compose.onNodeWithText("3 h ago").assertIsDisplayed()
-        for (t in listOf("Tailscale and devices", "Disconnect")) {
+        for (t in listOf("Pairing and devices", "Disconnect")) {
             compose.onNodeWithContentDescription("More").performClick()
             compose.onNodeWithText(t).performClick()
         }
@@ -214,7 +259,7 @@ class WaysTest {
 
     @Test fun details() {
         shoot("details") { HostPage(view(inner, Phase.Connected, at = "10.0.0.8"), false, HostActions(), startWithDetails = true, through = "admin@192.168.1.20:2222") }
-        for (t in listOf("Through", "Reached at", "10.0.0.8", "Tailscale")) compose.onNodeWithText(t).performScrollTo().assertIsDisplayed()
+        for (t in listOf("Through", "Reached at", "10.0.0.8", "Pairing and devices")) compose.onNodeWithText(t).performScrollTo().assertIsDisplayed()
     }
 
     @Test fun formWithoutGoattyd() = shoot("form-plain") {
@@ -228,6 +273,9 @@ class WaysTest {
         val all = listOf(box, plain, inner).map { view(it, Phase.Idle) }
         shoot("hosts") { HostsPage(all) }
         assertEquals("Over Tailscale", all.wayTo(box))
+        assertEquals("In the same network", listOf(view(box, Phase.Connected).copy(near = true)).wayTo(box))
+        val home = box.copy(address = "192.168.1.20", tailnet = TailnetPeer("", "", "", 0u, "box", "k", 0uL, "192.168.1.20", 7422u, true))
+        assertEquals("In the same network", all.wayTo(home))
         assertEquals("Through 192.168.1.20", all.wayTo(inner))
     }
 
@@ -239,12 +287,12 @@ class WaysTest {
 
     @Config(qualifiers = "w1280dp-h800dp-320dpi")
     @Test fun tablet() = shoot("tablet") {
-        CompositionLocalProvider(LocalWindow provides Window(1280.dp, 800.dp)) { AddHostPage() }
+        CompositionLocalProvider(LocalWindow provides Window(1280.dp, 800.dp)) { AddHostPage(Around(found = listOf(laptop, saved))) }
     }
 
-    private fun tailscale(pairing: PairingWindow? = null, state: TailscaleState = TailscaleState.Running("box.tail1234.ts.net"), here: Boolean = true) = HostTailscale(
+    private fun tailscale(pairing: PairingWindow? = null, state: TailscaleState = TailscaleState.Running("box.tail1234.ts.net"), here: Boolean = true, lan: HostLan? = null) = HostTailscale(
         state, state is TailscaleState.Running, state is TailscaleState.Running, null, null, 7422u,
-        listOf(PairedDevice("k", "Pixel", 1_790_000_000uL, here), PairedDevice("l", "Laptop", 1_780_000_000uL, false)), pairing,
+        listOf(PairedDevice("k", "Pixel", 1_790_000_000uL, here), PairedDevice("l", "Laptop", 1_780_000_000uL, false)), pairing, lan,
     )
 
     @Test fun hostTailscale() {
@@ -256,6 +304,20 @@ class WaysTest {
         compose.onNodeWithText("Unpair").performClick()
         assertEquals(listOf("Laptop"), gone)
     }
+
+    private val lan = HostLan(true, true, null, listOf("192.168.1.20"), 7422u)
+
+    /** A connection isn't cut off without a question. */
+    @Test fun hostNearby() {
+        val said = mutableListOf<Boolean>()
+        shoot("host-nearby") { HostTailscalePage("box", tailscale(state = TailscaleState.NotInstalled, lan = lan), over = true, near = true, act = TailscaleActions(nearby = { said += it })) }
+        compose.onNodeWithText("In the same network").performClick()
+        assertEquals(emptyList<Boolean>(), said)
+        compose.onNodeWithText("Turn off").performClick()
+        assertEquals(listOf(false), said)
+    }
+
+    @Test fun pairingOpenNearby() = shoot("pairing-open-nearby") { HostTailscalePage("box", tailscale(PairingWindow(290uL, "goatty-pair:" + "Ab3".repeat(40), emptyList(), "H7K9-M2PR"), lan = lan)) }
 
     @Test fun hostTailscaleMissing() = shoot("host-tailscale-missing") { HostTailscalePage("box", tailscale(state = TailscaleState.NotInstalled)) }
 

@@ -17,6 +17,7 @@ parking_lot.workspace = true
 ureq = "3"
 
 [dev-dependencies]
+goatty-net.workspace = true
 goatty-ssh.workspace = true
 tempfile.workspace = true
 

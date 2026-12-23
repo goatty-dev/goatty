@@ -129,6 +129,11 @@ pub trait Platform: Send + Sync {
     /// is [`TailnetWay::Through`].
     fn tailnet_way(&self, address: String) -> TailnetWay;
 
+    /// How to reach `address`, a private one: the network it belongs to, 0 if
+    /// the system finds the way by itself (the phone's own hotspot), or
+    /// nothing if the phone isn't in its network.
+    fn lan_way(&self, address: String) -> Option<u64>;
+
     /// Download `url` into the file `path`, telling `progress`.
     fn download(&self, url: String, path: String, progress: Arc<Progress>) -> Result<(), PlatformError>;
 }

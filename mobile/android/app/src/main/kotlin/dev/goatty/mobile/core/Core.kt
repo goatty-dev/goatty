@@ -19,6 +19,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -109,6 +111,11 @@ class Core(val context: Context) : Platform {
         // What happened while nobody looked.
         scope.launch { startState.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { if (it) read(Topic.WORKSPACES) } }
         watchNetwork(context)
+        // Another network is another chance.
+        scope.launch {
+            combine(frontState, hostsState, networkState) { front, hosts, network -> (front && hosts.any { it.isLost }) to network }
+                .distinctUntilChanged().collectLatest { (lost, _) -> if (lost) findLost() }
+        }
     }
 
     // One at a time: what was read first must not replace what was read last.
@@ -236,6 +243,8 @@ class Core(val context: Context) : Platform {
     override fun sign(id: String, data: ByteArray) = guard { vault.sign(id, data) }
 
     override fun tailnetWay(address: String) = context.tailnetWay(address)
+
+    override fun lanWay(address: String) = context.lanWay(address)
 
     override fun download(url: String, path: String, progress: Progress) = guard {
         val connection = URL(url).openConnection() as HttpURLConnection
