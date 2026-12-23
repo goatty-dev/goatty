@@ -136,6 +136,54 @@ impl DialTarget {
     pub fn host_id(&self) -> &str {
         if self.dns.is_empty() { &self.addr } else { &self.dns }
     }
+
+    /// Ordered `(DialTarget, is_lan)` candidates for connecting to a paired
+    /// host: Tailscale first when present, then LAN (or LAN only).
+    pub fn candidates_for_host(h: &KnownHost) -> Vec<(Self, bool)> {
+        let mut out = Vec::new();
+        if h.has_tailnet() {
+            out.push((
+                Self {
+                    dns: real_name(&h.dns),
+                    addr: h.addr.clone(),
+                    addr6: h.addr6.clone(),
+                    port: if h.port > 0 { h.port } else { DEFAULT_PORT },
+                },
+                false,
+            ));
+        }
+        if h.has_lan() {
+            out.push((
+                Self {
+                    dns: String::new(),
+                    addr: h.lan_addr.clone().unwrap_or_default(),
+                    addr6: String::new(),
+                    port: h.lan_port.unwrap_or(DEFAULT_PORT),
+                },
+                true,
+            ));
+        }
+        if out.is_empty() {
+            out.push((Self::from(h), false));
+        }
+        out
+    }
+
+    /// Ordered `(DialTarget, is_lan)` candidates for pairing with a token:
+    /// Tailscale first when present, then LAN (or LAN only).
+    pub fn candidates_for_token(t: &PairToken) -> Vec<(Self, bool)> {
+        let mut out = Vec::new();
+        if t.has_tailnet() {
+            out.push((Self { dns: real_name(&t.dns), addr: t.addr.clone(), addr6: t.addr6.clone(), port: t.port }, false));
+        }
+        if t.has_lan() {
+            out.push((Self { dns: String::new(), addr: t.lan_addr.clone(), addr6: String::new(), port: t.lan_port }, true));
+        }
+        if out.is_empty() {
+            out.push((Self::from(t), false));
+        }
+        out
+    }
 }
 
 /// `dns`, unless it's the address that stands in for a missing name.
@@ -275,11 +323,16 @@ mod tests {
             port: 7422,
             key: String::new(),
             paired_unix: 0,
-            lan_addr: None,
-            lan_port: None,
+            lan_addr: Some("192.168.1.50".into()),
+            lan_port: Some(7422),
+            encrypted: false,
+            aliases: Vec::new(),
         };
         assert_eq!(DialTarget::from(&host).dns, "", "an address in place of the name isn't a name");
         assert_eq!(DialTarget::from(&host).ips().len(), 2);
+        let cands = DialTarget::candidates_for_host(&host);
+        assert_eq!(cands.len(), 2);
+        assert!(!cands[0].1 && cands[1].1 && cands[1].0.addr == "192.168.1.50");
         host.dns = "box.ts.net".into();
         assert_eq!(DialTarget::from(&host).dns, "box.ts.net");
     }

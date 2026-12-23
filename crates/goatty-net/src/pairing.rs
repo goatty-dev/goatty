@@ -9,7 +9,7 @@
 //! screens (except with a chance of one in a million per attempt, and the
 //! host allows ten attempts per pairing window).
 
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -55,6 +55,9 @@ pub fn normalize_short_code(input: &str) -> Option<String> {
         if ch == '-' || ch.is_ascii_whitespace() {
             continue;
         }
+        if !ch.is_ascii() {
+            return None;
+        }
         let mapped = match ch.to_ascii_uppercase() {
             'O' => '0',
             'I' | 'L' => '1',
@@ -74,17 +77,26 @@ pub fn format_short_code(code: &str) -> String {
     }
 }
 
-/// Whether `s` looks like an 8-character short pairing code (not a hostname
-/// with dots or a `goatty-pair:` token). Requires either a separator (`-`/space)
-/// or an exact 8-char Base32 code containing at least one digit so plain
-/// hostnames like `workstation` or `devbox` aren't misread as short codes.
+/// Whether `s` looks like a formatted short pairing code (`XXXX-XXXX` or
+/// `XXXX XXXX`) in a free-form "host or code" field. Requires exact 4+4
+/// Crockford Base32 grouping so ordinary hostnames like `my-laptop`,
+/// `macbook1`, `homelab1`, `web-prod1`, and `dev-boxes` are never mistaken for
+/// short codes. Explicit short-code inputs (e.g. `--code` or the per-device
+/// prompt) use [`normalize_short_code`] directly and accept bare 8-char codes.
 pub fn looks_like_short_code(s: &str) -> bool {
     let trimmed = s.trim();
-    if trimmed.contains('.') || trimmed.contains(':') || PairToken::looks_like(trimmed) {
+    if trimmed.len() != SHORT_CODE_LEN + 1 || !trimmed.is_ascii() || PairToken::looks_like(trimmed) {
         return false;
     }
-    let Some(_norm) = normalize_short_code(trimmed) else { return false };
-    trimmed.contains('-') || trimmed.contains(' ') || trimmed.bytes().any(|b| b.is_ascii_digit())
+    let bytes = trimmed.as_bytes();
+    if bytes[4] != b'-' && bytes[4] != b' ' {
+        return false;
+    }
+    let is_code_char = |b: u8| {
+        let u = b.to_ascii_uppercase();
+        matches!(u, b'O' | b'I' | b'L') || SHORT_CODE_ALPHABET.contains(&u)
+    };
+    bytes[..4].iter().all(|&b| is_code_char(b)) && bytes[5..].iter().all(|&b| is_code_char(b))
 }
 
 /// Stable identifier in `hosts.json` for a LAN-only host (no Tailscale DNS/IP),
@@ -183,17 +195,22 @@ impl PairToken {
     }
 
     /// Encode as a compact single-line `goatty-pair:<base64url>` string.
-    /// Emits v1 when no LAN endpoint is included (backward compatible with
-    /// older clients) and v2 when LAN info is present.
+    ///
+    /// Whenever a Tailscale address is present, emits **version 1** (hiding
+    /// optional LAN IPv4/port and Tailscale IPv6 in control characters inside
+    /// `name`, which older v1 decoders strip cleanly) so released clients can
+    /// always decode tokens from dual Tailscale + LAN hosts. Emits version 2
+    /// only for LAN-only hosts (which Tailscale-only clients cannot reach).
     pub fn encode(&self) -> Result<String> {
-        let include_lan = self.has_lan();
-        let version = if include_lan { PAIR_TOKEN_VERSION_V2 } else { PAIR_TOKEN_VERSION_V1 };
+        let has_ts = self.has_tailnet();
+        let has_lan = self.has_lan();
         if self.version != PAIR_TOKEN_VERSION_V1 && self.version != PAIR_TOKEN_VERSION_V2 {
             bail!("unsupported pairing code version {}", self.version);
         }
-        if !self.has_tailnet() && !include_lan {
+        if !has_ts && !has_lan {
             bail!("pairing code needs a Tailscale or LAN address and port");
         }
+        let version = if has_ts { PAIR_TOKEN_VERSION_V1 } else { PAIR_TOKEN_VERSION_V2 };
         let key = unhex::<32>(&self.key).context("invalid host key")?;
         let secret = unhex::<16>(&self.secret).context("invalid pairing secret")?;
         let mut buf = Vec::with_capacity(64 + self.dns.len() + self.addr.len() + self.name.len() + self.lan_addr.len());
@@ -202,6 +219,15 @@ impl PairToken {
         buf.extend_from_slice(&key);
         buf.extend_from_slice(&secret);
         let mut name = self.name.clone();
+        // Put hidden LAN BEFORE hidden addr6 so 0.4.6 decoders (which split at
+        // the last `\u{7f}` and expect 16 chars after it) still read addr6.
+        if has_ts
+            && has_lan
+            && let Some(hidden) = hidden_lan(&self.lan_addr, self.lan_port)
+            && name.len() + hidden.len() <= usize::from(u8::MAX)
+        {
+            name.push_str(&hidden);
+        }
         // An address that doesn't fit is left out: the code works without it.
         if let Some(hidden) = hidden_addr6(&self.addr6)
             && name.len() + hidden.len() <= usize::from(u8::MAX)
@@ -214,7 +240,7 @@ impl PairToken {
             buf.push(len);
             buf.extend_from_slice(bytes);
         }
-        if include_lan {
+        if version == PAIR_TOKEN_VERSION_V2 {
             buf.extend_from_slice(&self.lan_port.to_be_bytes());
             let bytes = self.lan_addr.as_bytes();
             let len = u8::try_from(bytes.len()).map_err(|_| anyhow::anyhow!("pairing code LAN address too long"))?;
@@ -258,13 +284,22 @@ impl PairToken {
         let dns = visible(&read_str(&mut at)?).trim_end_matches('.').to_string();
         let addr = visible(&read_str(&mut at)?);
         let raw_name = read_str(&mut at)?;
-        let addr6 = shown_addr6(&raw_name).unwrap_or_default();
+        let (before_addr6, addr6) = match shown_addr6(&raw_name) {
+            Some(v6) => {
+                let prefix = raw_name.rsplit_once(ADDR6_MARK).map(|(p, _)| p).unwrap_or(&raw_name);
+                (prefix, v6)
+            }
+            None => (raw_name.as_str(), String::new()),
+        };
+        let hidden_lan_ep = shown_lan(before_addr6);
         let name = visible(&raw_name);
         let (lan_port, lan_addr) = if version == PAIR_TOKEN_VERSION_V2 {
             let port_slice = buf.get(at..at + 2).context("pairing code is truncated")?;
             at += 2;
             let lp = u16::from_be_bytes([port_slice[0], port_slice[1]]);
             let la = visible(&read_str(&mut at)?);
+            (lp, la)
+        } else if let Some((la, lp)) = hidden_lan_ep {
             (lp, la)
         } else {
             (0, String::new())
@@ -280,15 +315,43 @@ impl PairToken {
     }
 }
 
-// The IPv6 address in a version 1 code. A version 1 decoder refuses bytes
-// after the last field and any other version, so a new field would lock every
-// goatty before 0.4.6 out of new hosts' codes. But it drops control characters
-// from the fields it reads: the address follows the name as control characters,
-// which old clients drop and new ones read. `ADDR6_MARK`, then the 80 bits
-// after Tailscale's fixed /48 prefix, 5 bits per character (U+0000–U+001F).
+// The IPv6 address and optional LAN endpoint in a version 1 code. A version 1
+// decoder refuses bytes after the last field and any other version, so a new
+// field would lock every goatty before 0.4.6 out of new hosts' codes. But it
+// drops control characters from the fields it reads: optional endpoints follow
+// the name as control characters, which old clients drop and new ones read.
+//
+// Layout inside `name` (both optional):
+//   `<visible name>[\u{1e}<12 nibble chars for LAN IPv4+port>][\u{7f}<16 5-bit chars for addr6>]`
 
 const ADDR6_MARK: char = '\u{7f}';
 const ADDR6_CHARS: usize = 16;
+const LAN_MARK: char = '\u{1e}';
+const LAN_CHARS: usize = 12;
+
+/// Encode a LAN IPv4 address + port as 13 control characters (`\u{1e}` followed
+/// by 12 nibbles in `U+0000..=U+000F`).
+fn hidden_lan(lan_addr: &str, lan_port: u16) -> Option<String> {
+    if lan_port == 0 {
+        return None;
+    }
+    let ip: Ipv4Addr = lan_addr.parse().ok()?;
+    let bits = (u64::from(u32::from(ip)) << 16) | u64::from(lan_port);
+    let chars = (0..LAN_CHARS).rev().map(|i| char::from(((bits >> (4 * i)) & 0x0f) as u8));
+    Some(std::iter::once(LAN_MARK).chain(chars).collect())
+}
+
+/// Extract the LAN IPv4 + port encoded by [`hidden_lan`].
+fn shown_lan(name: &str) -> Option<(String, u16)> {
+    let (_, hidden) = name.rsplit_once(LAN_MARK)?;
+    if hidden.len() != LAN_CHARS || hidden.bytes().any(|b| b > 0x0f) {
+        return None;
+    }
+    let bits = hidden.bytes().fold(0u64, |acc, b| (acc << 4) | u64::from(b));
+    let ip = Ipv4Addr::from((bits >> 16) as u32);
+    let port = (bits & 0xffff) as u16;
+    (port > 0).then(|| (ip.to_string(), port))
+}
 
 /// `addr6` as control characters; `None` when it isn't a tailnet IPv6 address.
 fn hidden_addr6(addr6: &str) -> Option<String> {
@@ -400,6 +463,16 @@ pub struct KnownHost {
     /// LAN gateway TCP port, when discovered or paired over LAN.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_port: Option<u16>,
+    /// Whether this host has proven support for end-to-end ChaCha20-Poly1305
+    /// session encryption; once true, clients refuse unencrypted downgrade even
+    /// over Tailscale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
+    /// Previous `dns` identifiers for this same host key (for example
+    /// `lan:<key>` after a LAN-only host later gains a Tailscale MagicDNS
+    /// name), so saved tabs and workspaces continue to resolve it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 impl KnownHost {
@@ -435,7 +508,7 @@ impl KnownHosts {
     }
 
     pub fn get(&self, dns: &str) -> Option<&KnownHost> {
-        self.hosts.iter().find(|h| h.dns == dns)
+        self.hosts.iter().find(|h| h.dns == dns || h.aliases.iter().any(|a| a == dns))
     }
 
     /// Find a paired host by its exact Ed25519 public key.
@@ -444,7 +517,7 @@ impl KnownHosts {
     }
 
     /// Find a paired host by MagicDNS/host id (with or without trailing dot),
-    /// friendly name (case-insensitive), Tailscale IP, LAN IP, or key prefix.
+    /// alias, friendly name (case-insensitive), Tailscale IP, LAN IP, or key prefix.
     pub fn find(&self, query: &str) -> Option<&KnownHost> {
         let q = query.trim().trim_end_matches('.');
         if q.is_empty() {
@@ -452,7 +525,7 @@ impl KnownHosts {
         }
         self.hosts
             .iter()
-            .find(|h| h.dns.eq_ignore_ascii_case(q))
+            .find(|h| h.dns.eq_ignore_ascii_case(q) || h.aliases.iter().any(|a| a.eq_ignore_ascii_case(q)))
             .or_else(|| self.hosts.iter().find(|h| h.name.eq_ignore_ascii_case(q)))
             .or_else(|| self.hosts.iter().find(|h| !h.addr.is_empty() && h.addr.eq_ignore_ascii_case(q)))
             .or_else(|| self.hosts.iter().find(|h| h.lan_addr.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(q))))
@@ -460,8 +533,9 @@ impl KnownHosts {
     }
 
     /// Add or update a host. If an existing entry has the same public key,
-    /// merges Tailscale and LAN endpoints so a computer paired on one
-    /// transport keeps its reachability on the other.
+    /// merges Tailscale and LAN endpoints, encryption capability, and prior
+    /// ID aliases so a computer paired on one transport keeps its reachability
+    /// and saved tab references on the other.
     pub fn add(&mut self, mut host: KnownHost) {
         if let Some(prev) = self.hosts.iter().find(|h| !host.key.is_empty() && h.key == host.key).cloned() {
             if !host.has_tailnet() && prev.has_tailnet() {
@@ -476,6 +550,12 @@ impl KnownHosts {
                 host.lan_addr = prev.lan_addr.clone();
                 host.lan_port = prev.lan_port;
             }
+            host.encrypted |= prev.encrypted;
+            for old_id in std::iter::once(prev.dns.clone()).chain(prev.aliases) {
+                if !old_id.is_empty() && old_id != host.dns && !host.aliases.contains(&old_id) {
+                    host.aliases.push(old_id);
+                }
+            }
             self.hosts.retain(|h| h.key != host.key && h.dns != host.dns);
         } else {
             self.hosts.retain(|h| h.dns != host.dns);
@@ -485,7 +565,7 @@ impl KnownHosts {
 
     pub fn remove(&mut self, dns: &str) -> bool {
         let before = self.hosts.len();
-        self.hosts.retain(|h| h.dns != dns);
+        self.hosts.retain(|h| h.dns != dns && !h.aliases.iter().any(|a| a == dns));
         self.hosts.len() != before
     }
 }
@@ -522,10 +602,15 @@ mod tests {
         assert_eq!(normalize_short_code("oOiIlL23").as_deref(), Some("00111123"));
         assert!(normalize_short_code("short").is_none());
         assert!(normalize_short_code("AAAA-AAAU").is_none()); // U is excluded from Crockford Base32
+        // Non-ASCII characters (whose low byte would collide with ASCII) are rejected without panicking.
+        assert!(normalize_short_code("AŁŁŁA").is_none());
+        assert_eq!(format_short_code("AŁŁŁA"), "AŁŁŁA");
+        // Free-form detector accepts only 4+4 formatted codes, never hostnames.
         assert!(looks_like_short_code("H7K9-M2PR"));
-        assert!(looks_like_short_code("h7k9m2pr"));
-        assert!(!looks_like_short_code("workstat")); // 8 letters, no digit or separator
-        assert!(!looks_like_short_code("box.ts.net"));
+        assert!(looks_like_short_code("h7k9 m2pr"));
+        for hostname in ["h7k9m2pr", "workstat", "my-laptop", "macbook1", "homelab1", "web-prod1", "dev-boxes", "box.ts.net"] {
+            assert!(!looks_like_short_code(hostname), "hostname {hostname:?} must not look like a short code");
+        }
     }
 
     #[test]
@@ -547,6 +632,21 @@ mod tests {
 
         let path = dir.path().join("hosts.json");
         let mut h = KnownHosts::load(&path).unwrap();
+        let lan_id = lan_host_id(&"c".repeat(64));
+        // Start as a LAN-only host, then gain a Tailscale MagicDNS name: old `lan:<key>` stays as an alias.
+        h.add(KnownHost {
+            dns: lan_id.clone(),
+            name: "box".into(),
+            addr: String::new(),
+            addr6: String::new(),
+            port: 0,
+            key: "c".repeat(64),
+            paired_unix: 1,
+            lan_addr: Some("192.168.1.50".into()),
+            lan_port: Some(7422),
+            encrypted: true,
+            aliases: Vec::new(),
+        });
         h.add(KnownHost {
             dns: "box.ts.net".into(),
             name: "box".into(),
@@ -554,26 +654,18 @@ mod tests {
             addr6: String::new(),
             port: 7422,
             key: "c".repeat(64),
-            paired_unix: 1,
+            paired_unix: 2,
             lan_addr: None,
             lan_port: None,
-        });
-        // Adding the same key via LAN merges both transports into one entry.
-        h.add(KnownHost {
-            dns: lan_host_id(&"c".repeat(64)),
-            name: "box".into(),
-            addr: String::new(),
-            addr6: String::new(),
-            port: 0,
-            key: "c".repeat(64),
-            paired_unix: 2,
-            lan_addr: Some("192.168.1.50".into()),
-            lan_port: Some(7422),
+            encrypted: false,
+            aliases: Vec::new(),
         });
         assert_eq!(h.hosts.len(), 1);
         assert_eq!(h.hosts[0].dns, "box.ts.net");
         assert_eq!(h.hosts[0].lan_addr.as_deref(), Some("192.168.1.50"));
         assert!(h.hosts[0].has_tailnet() && h.hosts[0].has_lan());
+        assert!(h.hosts[0].encrypted, "encryption capability is sticky across merges");
+        assert_eq!(h.get(&lan_id).unwrap().dns, "box.ts.net", "old lan:<key> alias still resolves");
 
         h.save(&path).unwrap();
         let mut h = KnownHosts::load(&path).unwrap();
@@ -628,9 +720,12 @@ mod tests {
         assert!(!lan_only.has_tailnet() && lan_only.has_lan());
         assert_eq!(lan_only.host_id(), format!("lan:{}", "ef".repeat(8)));
         assert_eq!(PairToken::decode(&lan_only.encode().unwrap()).unwrap(), lan_only);
-        // Dual Tailscale + LAN token emits v2 and preserves both endpoints.
-        let dual = PairToken { lan_addr: "10.0.0.5".into(), lan_port: 7422, version: 2, ..tok.clone() };
-        assert_eq!(PairToken::decode(&dual.encode().unwrap()).unwrap(), dual);
+        // Dual Tailscale + LAN (+ IPv6) token stays v1 so released v1 clients
+        // still decode it, while new clients recover both addr6 and LAN info.
+        let dual = PairToken { addr6: "fd7a:115c:a1e0::1".into(), lan_addr: "10.0.0.5".into(), lan_port: 7422, version: 1, ..tok.clone() };
+        let dual_encoded = dual.encode().unwrap();
+        assert_eq!(PairToken::decode(&dual_encoded).unwrap(), dual);
+        assert_eq!(as_an_old_client_reads(&dual_encoded), ["vps.tail1234.ts.net", "100.64.0.9", "vps"]);
         // Bad inputs are rejected.
         assert!(PairToken::decode("not-a-token").is_err());
         assert!(PairToken::decode("goatty-pair:!!!").is_err());

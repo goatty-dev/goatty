@@ -165,20 +165,31 @@ pub fn discover_lan_verified(timeout: Duration, my_key: Option<&str>) -> Vec<Lan
     verify_lan_peers(raw)
 }
 
-/// Verify raw mDNS peers with parallel TCP gateway probes.
-pub fn verify_lan_peers(peers: Vec<LanPeer>) -> Vec<LanPeer> {
+/// Maximum LAN candidates probed during a single discovery scan.
+const MAX_LAN_PROBES: usize = 32;
+/// Overall wall-clock budget for verifying LAN candidates.
+const LAN_VERIFY_BUDGET: Duration = Duration::from_millis(2500);
+
+/// Verify raw mDNS peers with parallel TCP gateway probes (bounded by
+/// [`MAX_LAN_PROBES`] and [`LAN_VERIFY_BUDGET`]). Deduplicates by host public
+/// key *after* verifying that the answering gateway actually owns the key, so
+/// a spoofed mDNS reply cannot hide a real host.
+pub fn verify_lan_peers(mut peers: Vec<LanPeer>) -> Vec<LanPeer> {
     if peers.is_empty() {
         return Vec::new();
     }
+    peers.truncate(MAX_LAN_PROBES);
+    let deadline = std::time::Instant::now() + LAN_VERIFY_BUDGET;
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<parking_lot::Mutex<Option<LanPeer>>> = peers.iter().map(|_| parking_lot::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..MAX_PROBES.min(peers.len()) {
             scope.spawn(|| {
-                loop {
+                while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(peer) = peers.get(i) else { break };
-                    match probe_direct(&peer.addr, peer.port, LAN_PROBE_TIMEOUT) {
+                    let timeout = LAN_PROBE_TIMEOUT.min(remaining);
+                    match probe_direct(&peer.addr, peer.port, timeout) {
                         Ok(p) if p.greeting.key == peer.key => {
                             let mut verified = peer.clone();
                             verified.pairing = p.pairing;
@@ -200,7 +211,13 @@ pub fn verify_lan_peers(peers: Vec<LanPeer>) -> Vec<LanPeer> {
             });
         }
     });
-    results.into_iter().filter_map(parking_lot::Mutex::into_inner).collect()
+    let mut by_key: BTreeMap<String, LanPeer> = BTreeMap::new();
+    for peer in results.into_iter().filter_map(parking_lot::Mutex::into_inner) {
+        by_key.entry(peer.key.clone()).or_insert(peer);
+    }
+    let mut out: Vec<LanPeer> = by_key.into_values().collect();
+    out.sort_by_key(|p| p.name.to_lowercase());
+    out
 }
 
 /// Merge Tailscale peers and LAN peers into deduplicated [`DiscoveredDevice`]s
@@ -378,7 +395,6 @@ mod tests {
                 addr: "192.168.1.20".into(),
                 port: 7422,
                 pairing: true,
-                tailnet_dns: Some("desk.tail1.ts.net".into()),
             },
             LanPeer {
                 name: "Pi".into(),
@@ -388,7 +404,6 @@ mod tests {
                 addr: "192.168.1.30".into(),
                 port: 7422,
                 pairing: false,
-                tailnet_dns: None,
             },
         ];
         let merged = merge_discovered(ts, 7422, lan);

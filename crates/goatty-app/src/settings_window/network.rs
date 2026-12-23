@@ -404,30 +404,18 @@ impl SettingsWindow {
                         Some(s) => s,
                         None => link.net(&Request::Status)?,
                     };
-                    let mut enabled_any = s.available || s.lan_available;
-                    // Always make LAN available when turning on pairing from a fresh state
-                    // so local devices and phones can discover and pair immediately without sudo.
-                    if !s.lan_available {
-                        match link.net(&Request::EnableLan { port: None }) {
-                            Ok(_) => enabled_any = true,
-                            Err(e) => {
-                                if !s.available && s.tailscale.running().is_none() {
+                    // Respect whichever transport(s) the user already opted into.
+                    // Only enable a transport automatically when neither is enabled yet.
+                    if !s.available && !s.lan_available {
+                        if s.tailscale.running().is_some() {
+                            if let Err(e) = link.net(&Request::Enable { port: None }) {
+                                // Tailscale needs root permission or failed: try private LAN if available.
+                                if link.net(&Request::EnableLan { port: None }).is_err() {
                                     return Err(e);
                                 }
-                                log::warn!("lan enable during show-code failed: {e:#}");
                             }
-                        }
-                    }
-                    // Also enable Tailscale Serve if Tailscale is running (best-effort when LAN is already up).
-                    if !s.available && s.tailscale.running().is_some() {
-                        match link.net(&Request::Enable { port: None }) {
-                            Ok(_) => {}
-                            Err(e) => {
-                                if !enabled_any {
-                                    return Err(e);
-                                }
-                                log::info!("tailscale enable skipped while LAN is active: {e:#}");
-                            }
+                        } else {
+                            link.net(&Request::EnableLan { port: None })?;
                         }
                     }
                     link.net(&Request::OpenPairing { secs: None })

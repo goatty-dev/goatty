@@ -333,12 +333,20 @@ fn pair_with_short_code_and_run_session_over_encrypted_lan_without_tailscale() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
+    if goatty_net::lan::local_ipv4_addrs().is_empty() {
+        // Sandboxed test environment with no private LAN interface: skip.
+        return;
+    }
+
     let mut c = Control::connect(&d.sock, "test-lan").unwrap();
     // Enable LAN on an ephemeral port (0) without Tailscale.
     let s = net(&mut c, &Request::EnableLan { port: Some(0) }).unwrap();
     assert!(s.lan_available && s.lan_listening && s.lan_port > 0, "{s:?}");
     let lan_port = s.lan_port;
+    let lan_addr = s.lan_addrs.first().expect("bound LAN IPv4 address").clone();
     let host_key = s.key.clone();
+    // Bound only to private LAN interface(s), not 0.0.0.0 / loopback.
+    assert!(std::net::TcpStream::connect(("127.0.0.1", lan_port)).is_err(), "LAN gateway must not bind loopback/0.0.0.0");
 
     // Open pairing window: yields a human-typable short code AND a v2 PairToken.
     let s = net(&mut c, &Request::OpenPairing { secs: Some(120) }).unwrap();
@@ -349,9 +357,9 @@ fn pair_with_short_code_and_run_session_over_encrypted_lan_without_tailscale() {
     let client = tempfile::tempdir().unwrap();
     let paths = Paths::new(client.path().join("tailnet"));
     let missing_ts = Tailscale::with_program(client.path().join("no-tailscale"));
-    let host = tailnet::pair_with_short_code_direct(&paths, "127.0.0.1", lan_port, Some(&host_key), &short_code, "phone").unwrap();
+    let host = tailnet::pair_with_short_code_direct(&paths, &lan_addr, lan_port, Some(&host_key), &short_code, "phone").unwrap();
     assert!(host.is_lan_only(), "{host:?}");
-    assert_eq!(host.lan_addr.as_deref(), Some("127.0.0.1"));
+    assert_eq!(host.lan_addr.as_deref(), Some(lan_addr.as_str()));
     assert_eq!(host.lan_port, Some(lan_port));
 
     // Open a real interactive session over the E2E-encrypted LAN connection!

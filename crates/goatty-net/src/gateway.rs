@@ -20,15 +20,13 @@
 //!
 //! Every signature covers both public keys and both nonces (fresh per
 //! connection), so neither can be replayed: the client's proves it holds
-//! a paired key, the host's that it is the host the client pinned. Pairing
-//! is only possible while the host's user has the pairing window open; the
-//! host adds the device only after its user confirmed the code, and the
-//! client pins the host only after its user did.
-//!
-//! Limit: the gate is authentication, not encryption (WireGuard encrypts
-//! the link). Someone able to sit in the middle of a WireGuard connection
-//! (a compromised control server handing out its own node key for the
-//! host's address) could relay the handshake and then read the stream.
+//! a paired key, the host's that it is the host the client pinned. When both
+//! sides support ephemeral X25519 (`eph`), both ephemeral public keys are
+//! signed into the handshake and the stream switches to framed
+//! ChaCha20-Poly1305 end-to-end encryption (mandatory on LAN TCP; automatic
+//! over Tailscale with backward compatibility for older daemons). Pairing is
+//! only possible while the host's user has the pairing window open. Short-code
+//! pairing uses balanced CPace-Ristretto255 PAKE with mutual key confirmation.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
@@ -38,7 +36,7 @@ use anyhow::{Context, Result, bail};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{EphemeralKey, SessionCipher};
+use crate::crypto::{CpacePeer, EphemeralKey, SessionCipher};
 use crate::identity::{self, Identity};
 use crate::pairing::{self, Device, Devices};
 use crate::{Paths, hex};
@@ -51,11 +49,8 @@ const MAX_LINE: usize = 4096;
 const MAX_PENDING: usize = 3;
 /// At most this many pairing attempts per opened window.
 const MAX_PAIR_ATTEMPTS: u32 = 10;
-/// At most this many failed short-code attempts before the window closes.
+/// At most this many short-code PAKE attempts per opened pairing window.
 const MAX_SHORT_CODE_ATTEMPTS: u32 = 5;
-/// Key-stretching rounds for short pairing code proofs (~8 ms release, ~10^17
-/// work factor over 2^40 codes within a 5-minute window).
-const SHORT_CODE_ROUNDS: u32 = 100_000;
 /// After this many failed authentications within a minute, refuse every
 /// authentication for the rest of that minute.
 const MAX_FAILURES_PER_MINUTE: usize = 20;
@@ -125,9 +120,17 @@ enum Hello {
         key: String,
         nonce: String,
         name: String,
+        /// Client's CPace-Ristretto255 public element (64 hex chars).
+        cpace: String,
         sig: String,
-        proof: String,
     },
+}
+
+/// Client's second message in CPace short-code pairing, sent only after the
+/// client verified the host's `CodeChallenge` confirmation tag.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CodeConfirm {
+    confirm: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +145,12 @@ enum Answer {
     /// `reveal`: the pairing nonce the greeting committed to.
     Confirm {
         reveal: String,
+        sig: String,
+    },
+    /// Host's CPace-Ristretto255 response and key-confirmation tag.
+    CodeChallenge {
+        cpace: String,
+        confirm: String,
         sig: String,
     },
     Paired,
@@ -244,9 +253,9 @@ const PAIR_COMMIT: &str = "goatty-gateway-pair-commit-v1";
 const PAIR_TOKEN: &str = "goatty-gateway-pair-token-v1";
 const PAIR_TOKEN_HOST: &str = "goatty-gateway-pair-token-host-v1";
 const PAIR_TOKEN_PROOF: &str = "goatty-gateway-pair-token-proof-v1";
-const PAIR_CODE: &str = "goatty-gateway-pair-code-v1";
-const PAIR_CODE_HOST: &str = "goatty-gateway-pair-code-host-v1";
-const PAIR_CODE_PROOF: &str = "goatty-gateway-pair-code-proof-v1";
+const PAIR_CODE: &str = "goatty-gateway-pair-code-v2";
+const PAIR_CODE_HOST: &str = "goatty-gateway-pair-code-host-v2";
+const PAIR_CODE_SID: &str = "goatty-gateway-pair-code-sid-v2";
 
 fn token_proof(host_key: &str, host_nonce: &str, client_key: &str, client_nonce: &str, secret: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -258,20 +267,11 @@ fn token_proof(host_key: &str, host_nonce: &str, client_key: &str, client_nonce:
     hex(&h.finalize())
 }
 
-/// Key-stretched proof over a short pairing code (`XXXX-XXXX`, normalized to
-/// 8 uppercase Crockford Base32 chars), bound to both keys and both fresh nonces.
-fn short_code_proof(host_key: &str, host_nonce: &str, client_key: &str, client_nonce: &str, norm_code: &str) -> String {
+/// Session ID for CPace short-code pairing, binding both Ed25519 keys and
+/// both fresh handshake nonces.
+fn cpace_sid(host_key: &str, host_nonce: &str, client_key: &str, client_nonce: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    for part in [PAIR_CODE_PROOF, host_key, host_nonce, client_key, client_nonce, norm_code] {
-        h.update((part.len() as u32).to_le_bytes());
-        h.update(part.as_bytes());
-    }
-    let mut acc: [u8; 32] = h.finalize().into();
-    for _ in 0..SHORT_CODE_ROUNDS {
-        acc = Sha256::digest(acc).into();
-    }
-    hex(&acc)
+    Sha256::digest(transcript(PAIR_CODE_SID, host_key, host_nonce, client_key, client_nonce)).into()
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -473,6 +473,12 @@ impl Gateway {
         self.pairing.lock().is_open()
     }
 
+    /// When the current pairing window closes, if open.
+    pub fn pairing_open_until(&self) -> Option<Instant> {
+        let p = self.pairing.lock();
+        p.open_until.filter(|&t| Instant::now() < t)
+    }
+
     /// The pairing window, if it's open.
     pub fn pairing(&self) -> Option<PairingWindow> {
         let p = self.pairing.lock();
@@ -652,8 +658,8 @@ impl Gateway {
                 self.pair_token(stream, &host_key, &nonce, &key, &client_nonce, &name, &sig, &proof)?;
                 Ok(Accepted::Done)
             }
-            Hello::PairCode { key, nonce: client_nonce, name, sig, proof } => {
-                self.pair_code(stream, &host_key, &nonce, &key, &client_nonce, &name, &sig, &proof)?;
+            Hello::PairCode { key, nonce: client_nonce, name, cpace, sig } => {
+                self.pair_code(stream, &host_key, &nonce, &key, &client_nonce, &name, &cpace, &sig)?;
                 Ok(Accepted::Done)
             }
         }
@@ -745,17 +751,24 @@ impl Gateway {
         key: &str,
         client_nonce: &str,
         name: &str,
+        client_cpace_hex: &str,
         sig: &str,
-        proof: &str,
     ) -> Result<()> {
-        if identity::verify(key, &transcript(PAIR_CODE, host_key, host_nonce, key, client_nonce), sig).is_err() {
+        let client_msg = transcript_parts(&[PAIR_CODE, host_key, host_nonce, key, client_nonce, client_cpace_hex]);
+        if identity::verify(key, &client_msg, sig).is_err() {
             refuse(stream, Refusal::BadRequest, "bad signature")?;
             bail!("short-code pairing request with a bad signature");
         }
+        let Ok(client_pub) = crate::unhex::<32>(client_cpace_hex) else {
+            refuse(stream, Refusal::BadRequest, "invalid CPace element")?;
+            bail!("short-code pairing request with invalid CPace hex");
+        };
         let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
         let name = if name.is_empty() { "goatty".into() } else { name };
         let epoch = *self.devices.lock();
-        let active_code = {
+        // Count the attempt BEFORE sending `CodeChallenge` so an attacker
+        // disconnecting early still consumes an online guess.
+        let (active_code, attempt_num) = {
             let mut p = self.pairing.lock();
             if !p.is_open() {
                 drop(p);
@@ -772,23 +785,59 @@ impl Gateway {
                 refuse(stream, Refusal::TooMany, "too many pairing attempts; generate a new pairing code")?;
                 return Ok(());
             }
+            if p.short_code_failures >= MAX_SHORT_CODE_ATTEMPTS {
+                p.open_until = None;
+                p.token_secret = None;
+                p.short_code = None;
+                for (_, decision) in &mut p.pending {
+                    decision.get_or_insert(false);
+                }
+                self.changed.notify_all();
+                drop(p);
+                refuse(stream, Refusal::TooMany, "too many wrong codes; the pairing window closed — generate a new code")?;
+                return Ok(());
+            }
             let Some(code) = p.short_code.clone() else {
                 drop(p);
                 refuse(stream, Refusal::PairingClosed, "this pairing code was already used; generate a new one")?;
                 return Ok(());
             };
-            code
+            p.short_code_failures += 1;
+            (code, p.short_code_failures)
         };
         let Some(norm) = pairing::normalize_short_code(&active_code) else {
             refuse(stream, Refusal::PairingClosed, "no short pairing code is active")?;
             return Ok(());
         };
-        let expected = short_code_proof(host_key, host_nonce, key, client_nonce, &norm);
-        if !ct_eq(proof.as_bytes(), expected.as_bytes()) {
-            let locked = {
+        let sid = cpace_sid(host_key, host_nonce, key, client_nonce);
+        let host_cpace = CpacePeer::start(&norm, &sid)?;
+        let host_pub = host_cpace.public;
+        let host_cpace_hex = host_cpace.public_hex();
+        let (host_confirm, expected_client_confirm) = match host_cpace.finish(client_cpace_hex, &sid, &client_pub, &host_pub) {
+            Ok(tags) => tags,
+            Err(e) => {
+                refuse(stream, Refusal::BadRequest, "invalid CPace element")?;
+                return Err(e);
+            }
+        };
+        let host_confirm_hex = hex(&host_confirm);
+        let host_msg = transcript_parts(&[
+            PAIR_CODE_HOST,
+            host_key,
+            host_nonce,
+            key,
+            client_nonce,
+            client_cpace_hex,
+            &host_cpace_hex,
+            &host_confirm_hex,
+        ]);
+        let host_sig = self.identity.sign(&host_msg);
+        send(stream, &Answer::CodeChallenge { cpace: host_cpace_hex, confirm: host_confirm_hex, sig: host_sig })?;
+
+        let close_if_exhausted = || {
+            if attempt_num >= MAX_SHORT_CODE_ATTEMPTS {
                 let mut p = self.pairing.lock();
-                p.short_code_failures += 1;
-                if p.short_code_failures >= MAX_SHORT_CODE_ATTEMPTS {
+                if p.short_code.as_deref() == Some(active_code.as_str()) {
                     p.open_until = None;
                     p.token_secret = None;
                     p.short_code = None;
@@ -796,12 +845,29 @@ impl Gateway {
                         decision.get_or_insert(false);
                     }
                     self.changed.notify_all();
-                    true
-                } else {
-                    false
                 }
-            };
-            if locked {
+            }
+        };
+
+        let confirm_line = match read_line_unbuffered(stream) {
+            Ok(line) => line,
+            Err(e) => {
+                close_if_exhausted();
+                return Err(e);
+            }
+        };
+        let client_confirm: CodeConfirm = match serde_json::from_str(&confirm_line) {
+            Ok(c) => c,
+            Err(_) => {
+                close_if_exhausted();
+                refuse(stream, Refusal::BadRequest, "expected key confirmation")?;
+                bail!("bad CPace confirmation message");
+            }
+        };
+        let expected_hex = hex(&expected_client_confirm);
+        if !ct_eq(client_confirm.confirm.as_bytes(), expected_hex.as_bytes()) {
+            close_if_exhausted();
+            if attempt_num >= MAX_SHORT_CODE_ATTEMPTS {
                 refuse(stream, Refusal::TooMany, "too many wrong codes; the pairing window closed — generate a new code")?;
             } else {
                 refuse(stream, Refusal::Rejected, "wrong pairing code")?;
@@ -828,9 +894,8 @@ impl Gateway {
             }
         };
         if saved {
-            log::info!("paired with {name} ({}) via short pairing code", identity::short(key));
-            let sig = self.identity.sign(&transcript(PAIR_CODE_HOST, host_key, host_nonce, key, client_nonce));
-            send(stream, &Answer::TokenPaired { sig })?;
+            log::info!("paired with {name} ({}) via short pairing code (CPace)", identity::short(key));
+            send(stream, &Answer::Paired)?;
         } else {
             refuse(stream, Refusal::Rejected, "the pairing code expired or was already used")?;
         }
@@ -1113,8 +1178,9 @@ pub fn pair_with_token(
 }
 
 /// Pair with a discovered host using its single-use short pairing code
-/// (`XXXX-XXXX`). If `expected_key` is provided (from discovery), verifies the
-/// host's key before sending the proof.
+/// (`XXXX-XXXX`) via balanced CPace-Ristretto255 PAKE with mutual key
+/// confirmation. Proves the host actually knows the short code before sending
+/// client confirmation or pinning the host's key.
 pub fn pair_with_short_code(
     r: &mut impl BufRead,
     w: &mut impl Write,
@@ -1132,15 +1198,37 @@ pub fn pair_with_short_code(
     }
     let key = identity.public();
     let nonce = hex(&crate::random::<32>()?);
-    let sig = identity.sign(&transcript(PAIR_CODE, &g.key, &g.nonce, &key, &nonce));
-    let proof = short_code_proof(&g.key, &g.nonce, &key, &nonce, &norm);
-    send(w, &Hello::PairCode { key: key.clone(), nonce: nonce.clone(), name: name.into(), sig, proof })?;
-    match read_answer(r)? {
-        Answer::TokenPaired { sig } => {
-            identity::verify(&g.key, &transcript(PAIR_CODE_HOST, &g.key, &g.nonce, &key, &nonce), &sig)
-                .context("the host's answer isn't signed with its key")?;
-            Ok(g)
+    let sid = cpace_sid(&g.key, &g.nonce, &key, &nonce);
+    let client_cpace = CpacePeer::start(&norm, &sid)?;
+    let client_pub = client_cpace.public;
+    let client_cpace_hex = client_cpace.public_hex();
+    let client_msg = transcript_parts(&[PAIR_CODE, &g.key, &g.nonce, &key, &nonce, &client_cpace_hex]);
+    let sig = identity.sign(&client_msg);
+    send(w, &Hello::PairCode { key: key.clone(), nonce: nonce.clone(), name: name.into(), cpace: client_cpace_hex.clone(), sig })?;
+
+    let (host_cpace_hex, host_confirm_hex) = match read_answer(r)? {
+        Answer::CodeChallenge { cpace, confirm, sig } => {
+            let host_msg = transcript_parts(&[PAIR_CODE_HOST, &g.key, &g.nonce, &key, &nonce, &client_cpace_hex, &cpace, &confirm]);
+            identity::verify(&g.key, &host_msg, &sig).context("the host's answer isn't signed with its key")?;
+            (cpace, confirm)
         }
+        Answer::Refused { reason, code } => bail!(GatewayError::Refused { code, reason }),
+        _ => bail!(GatewayError::NotGoatty),
+    };
+    let host_pub = crate::unhex::<32>(&host_cpace_hex).context("invalid host CPace element")?;
+    let (expected_host_confirm, client_confirm) = client_cpace.finish(&host_cpace_hex, &sid, &client_pub, &host_pub)?;
+    let expected_host_hex = hex(&expected_host_confirm);
+    if !ct_eq(host_confirm_hex.as_bytes(), expected_host_hex.as_bytes()) {
+        // Abort before sending client confirmation: either the code was
+        // mistyped or an impostor host answered without knowing the code.
+        bail!(GatewayError::Refused {
+            code: Refusal::Rejected,
+            reason: format!("wrong pairing code for {} (or host could not prove it knows the code)", g.name),
+        });
+    }
+    send(w, &CodeConfirm { confirm: hex(&client_confirm) })?;
+    match read_answer(r)? {
+        Answer::Paired => Ok(g),
         Answer::Refused { reason, code } => bail!(GatewayError::Refused { code, reason }),
         _ => bail!(GatewayError::NotGoatty),
     }
@@ -1179,23 +1267,24 @@ mod tests {
         let g = g.clone();
         let handle = std::thread::spawn(move || {
             let r = g.accept_with(&mut host, require_encryption);
-            match &r {
-                Ok(Accepted::Device(_)) => {
+            match r {
+                Ok(Accepted::Device(dev)) => {
                     // The protocol follows: echo one line to prove the stream is intact.
                     let mut buf = [0u8; 5];
                     host.read_exact(&mut buf).unwrap();
                     host.write_all(&buf).unwrap();
+                    Ok(Accepted::Device(dev))
                 }
-                Ok(Accepted::EncryptedDevice(_, cipher)) => {
+                Ok(Accepted::EncryptedDevice(dev, cipher)) => {
                     let (mut er, mut ew) = cipher.wrap(host.try_clone().unwrap(), host);
                     let mut buf = [0u8; 5];
                     er.read_exact(&mut buf).unwrap();
                     ew.write_all(&buf).unwrap();
                     ew.flush().unwrap();
+                    Ok(Accepted::Device(dev))
                 }
-                _ => {}
+                other => other,
             }
-            r
         });
         let w = client.try_clone().unwrap();
         (BufReader::new(client), w, handle)
@@ -1504,7 +1593,37 @@ mod tests {
         let mut back = [0u8; 5];
         er.read_exact(&mut back).unwrap();
         assert_eq!(&back, b"howdy");
-        assert!(matches!(host.join().unwrap().unwrap(), Accepted::EncryptedDevice(d, _) if d.name == "phone"));
+        assert!(matches!(host.join().unwrap().unwrap(), Accepted::Device(d) if d.name == "phone"));
+    }
+
+    #[test]
+    fn stripped_eph_greeting_refused_when_encryption_required() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = gateway(dir.path());
+        let me = Identity::generate().unwrap();
+        let host_id = Identity::generate().unwrap();
+        let _ = g;
+
+        let (client, mut rogue_stream) = stream_pair();
+        let host_pub = host_id.public();
+        std::thread::spawn(move || {
+            let greeting = Greeting {
+                gateway: VERSION,
+                goatty: "0.4.6".into(),
+                name: "desk".into(),
+                key: host_id.public(),
+                nonce: hex(&crate::random::<32>().unwrap()),
+                commit: hex(&crate::random::<32>().unwrap()),
+                protocol: (7, 20),
+                os: Some("linux".into()),
+                eph: None, // Stripped by MITM!
+            };
+            let _ = send(&mut rogue_stream, &greeting);
+        });
+        let mut r = BufReader::new(client.try_clone().unwrap());
+        let mut w = client;
+        let err = authenticate_encrypted(&mut r, &mut w, &me, &host_pub, true).unwrap_err();
+        assert!(format!("{err:#}").contains("encrypted"), "{err:#}");
     }
 
     #[test]
@@ -1517,16 +1636,17 @@ mod tests {
         g.open_pairing(PAIRING_WINDOW);
         let code = g.pairing_short_code().unwrap();
 
-        // Wrong host key is caught before sending the proof.
+        // Wrong host key is caught before sending the CPace message.
         let (mut r, mut w, _host) = connect(&g);
         let err = pair_with_short_code(&mut r, &mut w, &me, "phone", Some(&other.public()), &code).unwrap_err();
         assert!(matches!(err.downcast_ref::<GatewayError>(), Some(GatewayError::HostKeyChanged { .. })));
 
-        // Wrong code is rejected without closing on the first mistake.
+        // Wrong code is rejected by mutual CPace confirmation without closing on the first mistake.
         let (mut r, mut w, host) = connect(&g);
         let err = pair_with_short_code(&mut r, &mut w, &me, "phone", Some(&g.public_key()), "0000-0000").unwrap_err();
         assert_eq!(GatewayError::refusal(&err), Some(Refusal::Rejected));
-        assert!(matches!(host.join().unwrap().unwrap(), Accepted::Done));
+        drop((r, w));
+        let _ = host.join().unwrap();
         assert!(g.pairing().is_some());
 
         // Valid code (lowercase, spaces instead of dash) succeeds and closes window.
@@ -1538,16 +1658,60 @@ mod tests {
         assert!(g.pairing().is_none());
         assert_eq!(g.devices().unwrap().len(), 1);
 
-        // Lockout after MAX_SHORT_CODE_ATTEMPTS wrong guesses.
+        // Lockout after MAX_SHORT_CODE_ATTEMPTS wrong guesses (even if attacker disconnects early).
         g.open_pairing(PAIRING_WINDOW);
-        for i in 0..MAX_SHORT_CODE_ATTEMPTS {
+        for _ in 0..MAX_SHORT_CODE_ATTEMPTS {
             let (mut r, mut w, host) = connect(&g);
             let err = pair_with_short_code(&mut r, &mut w, &other, "bad", None, "0000-0000").unwrap_err();
-            let expected = if i + 1 == MAX_SHORT_CODE_ATTEMPTS { Refusal::TooMany } else { Refusal::Rejected };
-            assert_eq!(GatewayError::refusal(&err), Some(expected));
-            assert!(matches!(host.join().unwrap().unwrap(), Accepted::Done));
+            assert_eq!(GatewayError::refusal(&err), Some(Refusal::Rejected));
+            drop((r, w));
+            let _ = host.join().unwrap();
         }
         assert!(g.pairing().is_none(), "window closes after too many wrong short codes");
+    }
+
+    #[test]
+    fn rogue_host_cannot_trick_short_code_client_into_pinning() {
+        let me = Identity::generate().unwrap();
+        let rogue = Identity::generate().unwrap();
+        let (client, mut rogue_stream) = stream_pair();
+        let handle = std::thread::spawn(move || {
+            let host_nonce = hex(&crate::random::<32>().unwrap());
+            let greeting = Greeting {
+                gateway: VERSION,
+                goatty: "0.4.6".into(),
+                name: "workstation".into(),
+                key: rogue.public(),
+                nonce: host_nonce.clone(),
+                commit: hex(&crate::random::<32>().unwrap()),
+                protocol: (7, 20),
+                os: Some("linux".into()),
+                eph: None,
+            };
+            send(&mut rogue_stream, &greeting).unwrap();
+            let line = read_line_unbuffered(&mut rogue_stream).unwrap();
+            let Hello::PairCode { key, nonce, cpace, .. } = serde_json::from_str(&line).unwrap() else {
+                panic!("expected PairCode");
+            };
+            // Rogue host does NOT know the real code ("H7K9-M2PR"): it tries a bogus code and signs with its own key.
+            let sid = cpace_sid(&rogue.public(), &host_nonce, &key, &nonce);
+            let fake = CpacePeer::start("00000000", &sid).unwrap();
+            let fake_hex = fake.public_hex();
+            let fake_confirm = hex(&[0xaa; 32]);
+            let host_msg =
+                transcript_parts(&[PAIR_CODE_HOST, &rogue.public(), &host_nonce, &key, &nonce, &cpace, &fake_hex, &fake_confirm]);
+            let sig = rogue.sign(&host_msg);
+            send(&mut rogue_stream, &Answer::CodeChallenge { cpace: fake_hex, confirm: fake_confirm, sig }).unwrap();
+            // Client must abort and NOT send CodeConfirm.
+            assert!(read_line_unbuffered(&mut rogue_stream).is_err(), "client must abort before sending confirmation");
+        });
+        let mut r = BufReader::new(client.try_clone().unwrap());
+        let mut w = client;
+        // Even with expected_key = None (or equal to the rogue's advertised key), the client MUST reject.
+        let err = pair_with_short_code(&mut r, &mut w, &me, "phone", None, "H7K9-M2PR").unwrap_err();
+        assert_eq!(GatewayError::refusal(&err), Some(Refusal::Rejected));
+        drop((r, w));
+        handle.join().unwrap();
     }
 
     #[test]

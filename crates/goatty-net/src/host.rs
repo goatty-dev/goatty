@@ -12,15 +12,17 @@
 //!   ephemeral X25519 + ChaCha20-Poly1305 end-to-end encryption before any
 //!   goatty protocol frame is exchanged.
 
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
@@ -34,12 +36,14 @@ use crate::pairing::{Device, PairToken};
 use crate::tailscale::{Route, ServeError, Tailscale, Target};
 use crate::{DEFAULT_PORT, Paths};
 
-/// How long a connection may take to finish the gateway handshake.
+/// Total wall-clock time a connection may take to finish the gateway handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest pairing window a request can open.
 const MAX_PAIRING: Duration = Duration::from_secs(15 * 60);
 /// Maximum concurrent unauthenticated handshakes on the LAN TCP listener.
 const MAX_CONCURRENT_HANDSHAKES: usize = 32;
+/// Maximum concurrent unauthenticated handshakes from a single source IP.
+const MAX_HANDSHAKES_PER_IP: usize = 4;
 
 fn default_port() -> u16 {
     DEFAULT_PORT
@@ -132,17 +136,101 @@ struct Listening {
 struct LanListening {
     stop: Arc<AtomicBool>,
     port: u16,
-    bind_ip: Ipv4Addr,
-    thread: std::thread::JoinHandle<()>,
+    addrs: Vec<Ipv4Addr>,
+    threads: Vec<std::thread::JoinHandle<()>>,
     advertiser: Option<Advertiser>,
 }
 
+/// Bounded in-flight LAN handshake tracker (total + per-IP) with RAII permits
+/// so panics or thread-spawn failures can never leak slots.
+#[derive(Default)]
+struct HandshakePool {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+struct HandshakePermit {
+    pool: Arc<Mutex<HandshakePool>>,
+    ip: IpAddr,
+}
+
+impl HandshakePermit {
+    fn try_acquire(pool: &Arc<Mutex<HandshakePool>>, ip: IpAddr) -> Option<Self> {
+        let mut g = pool.lock();
+        if g.total >= MAX_CONCURRENT_HANDSHAKES {
+            return None;
+        }
+        let per = g.per_ip.entry(ip).or_insert(0);
+        if *per >= MAX_HANDSHAKES_PER_IP {
+            return None;
+        }
+        *per += 1;
+        g.total += 1;
+        Some(Self { pool: pool.clone(), ip })
+    }
+}
+
+impl Drop for HandshakePermit {
+    fn drop(&mut self) {
+        let mut g = self.pool.lock();
+        g.total = g.total.saturating_sub(1);
+        if let Some(count) = g.per_ip.get_mut(&self.ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                g.per_ip.remove(&self.ip);
+            }
+        }
+    }
+}
+
+/// Enforces an absolute wall-clock deadline across every `read`/`write` of a
+/// handshake so a slow trickle (1 byte per second) cannot hold a slot open.
+struct DeadlineStream<'a> {
+    inner: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl<'a> DeadlineStream<'a> {
+    fn new(inner: &'a mut TcpStream, deadline: Instant) -> Self {
+        Self { inner, deadline }
+    }
+
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "gateway handshake timed out"))
+    }
+}
+
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let rem = self.remaining()?;
+        let _ = self.inner.set_read_timeout(Some(rem));
+        self.inner.read(buf)
+    }
+}
+
+impl Write for DeadlineStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let rem = self.remaining()?;
+        let _ = self.inner.set_write_timeout(Some(rem));
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let rem = self.remaining()?;
+        let _ = self.inner.set_write_timeout(Some(rem));
+        self.inner.flush()
+    }
+}
+
 /// The connections of paired devices being served (Tailscale or LAN): number,
-/// the device's key, and the stream to close them with.
+/// the device's key, whether it came in over LAN, and the stream to close it.
 #[derive(Default)]
 struct Open {
     next: u64,
-    streams: Vec<(u64, String, AcceptedStream)>,
+    streams: Vec<(u64, String, bool, AcceptedStream)>,
 }
 
 pub struct Host {
@@ -156,9 +244,12 @@ pub struct Host {
     listening: Mutex<Option<Listening>>,
     lan_listening: Mutex<Option<LanListening>>,
     lan_error: Mutex<Option<String>>,
-    lan_bind_ip: Ipv4Addr,
+    /// Explicit bind IP override for isolated loopback tests (`None` in
+    /// production, which binds only active private LAN IPv4 interfaces).
+    lan_bind_ip: Option<Ipv4Addr>,
     lan_mdns: bool,
-    in_flight_handshakes: Arc<AtomicUsize>,
+    handshake_timeout: Duration,
+    handshakes: Arc<Mutex<HandshakePool>>,
     handler: OnceLock<Handler>,
     open: Mutex<Open>,
     /// Serializes changes (enable, disable, repairs) to the routes/listeners.
@@ -181,9 +272,10 @@ impl Host {
             listening: Mutex::new(None),
             lan_listening: Mutex::new(None),
             lan_error: Mutex::new(None),
-            lan_bind_ip: Ipv4Addr::UNSPECIFIED,
+            lan_bind_ip: None,
             lan_mdns: true,
-            in_flight_handshakes: Arc::new(AtomicUsize::new(0)),
+            handshake_timeout: HANDSHAKE_TIMEOUT,
+            handshakes: Arc::new(Mutex::new(HandshakePool::default())),
             handler: OnceLock::new(),
             open: Mutex::default(),
             changing: Mutex::new(()),
@@ -191,10 +283,16 @@ impl Host {
     }
 
     /// Override the LAN TCP bind address and whether mDNS runs on port 5353
-    /// (for isolated loopback tests that must not touch `0.0.0.0` or multicast).
+    /// (for isolated loopback tests that must not touch real interfaces or multicast).
     pub fn with_lan_test_config(mut self, bind_ip: Ipv4Addr, mdns: bool) -> Self {
-        self.lan_bind_ip = bind_ip;
+        self.lan_bind_ip = Some(bind_ip);
         self.lan_mdns = mdns;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = timeout;
         self
     }
 
@@ -268,7 +366,7 @@ impl Host {
         let state = self.state();
         if state.lan
             && self.lan_listening.lock().is_none()
-            && let Err(e) = self.start_lan_listener(state.lan_port)
+            && let Err(e) = self.start_lan_listener(state.lan_port, false)
         {
             log::error!("lan: gateway couldn't listen on port {}: {e:#}", state.lan_port);
             *self.lan_error.lock() = Some(format!("{e:#}"));
@@ -287,13 +385,28 @@ impl Host {
     }
 
     /// Re-listen when the gateway socket vanished (logind removing
-    /// `/run/user/$UID`; the daemon's socket watchdog calls this).
+    /// `/run/user/$UID`; the daemon's socket watchdog calls this), and retry
+    /// a failed LAN listener once a LAN interface comes up.
     #[cfg(unix)]
     pub fn check(self: &Arc<Self>) {
         let Some(_guard) = self.changing.try_lock() else {
             return;
         };
-        if !self.state().available {
+        let state = self.state();
+        if state.lan && self.lan_listening.lock().is_none() {
+            match self.start_lan_listener(state.lan_port, false) {
+                Ok(()) => {
+                    *self.lan_error.lock() = None;
+                    if let Some(actual) = self.lan_bound_port()
+                        && actual != state.lan_port
+                    {
+                        let _ = self.save_state(HostState { lan_port: actual, ..self.state() });
+                    }
+                }
+                Err(e) => *self.lan_error.lock() = Some(format!("{e:#}")),
+            }
+        }
+        if !state.available {
             return;
         }
         let ino = self.listening.lock().as_ref().map(|l| l.ino);
@@ -309,7 +422,18 @@ impl Host {
     }
 
     #[cfg(not(unix))]
-    pub fn check(self: &Arc<Self>) {}
+    pub fn check(self: &Arc<Self>) {
+        let Some(_guard) = self.changing.try_lock() else {
+            return;
+        };
+        let state = self.state();
+        if state.lan && self.lan_listening.lock().is_none() {
+            match self.start_lan_listener(state.lan_port, false) {
+                Ok(()) => *self.lan_error.lock() = None,
+                Err(e) => *self.lan_error.lock() = Some(format!("{e:#}")),
+            }
+        }
+    }
 
     pub fn request(self: &Arc<Self>, req: Request) -> Reply {
         let done = match req {
@@ -387,18 +511,15 @@ impl Host {
         } else if state.available {
             route = RouteStatus::NoTailscale;
         }
-        let lan_listening_port = self.lan_listening.lock().as_ref().map(|l| l.port);
+        let (lan_listening_port, lan_addrs) = {
+            let guard = self.lan_listening.lock();
+            match guard.as_ref() {
+                Some(l) => (Some(l.port), l.addrs.iter().map(|ip| ip.to_string()).collect::<Vec<_>>()),
+                None => (None, Vec::new()),
+            }
+        };
         let lan_listening = lan_listening_port.is_some();
         let lan_port = lan_listening_port.unwrap_or(state.lan_port);
-        let lan_addrs: Vec<String> = if lan_listening {
-            if self.lan_bind_ip.is_loopback() {
-                vec![self.lan_bind_ip.to_string()]
-            } else {
-                lan::local_ipv4_addrs().into_iter().map(|ip| ip.to_string()).collect()
-            }
-        } else {
-            Vec::new()
-        };
         let lan_error = self.lan_error.lock().clone();
 
         let key = self.gateway.public_key();
@@ -410,7 +531,9 @@ impl Host {
                 let has_lan = lan_listening && !lan_addr.is_empty();
                 if has_ts || has_lan {
                     let tok = PairToken {
-                        version: if has_lan { 2 } else { 1 },
+                        // Keep v1 whenever Tailscale is present so released v1 clients
+                        // can still decode tokens from dual Tailscale + LAN hosts.
+                        version: if has_ts { 1 } else { 2 },
                         dns: if has_ts { ts.map(|r| r.me.dns.clone()).unwrap_or_default() } else { String::new() },
                         addr: if has_ts { ts.and_then(|r| r.me.addr()).unwrap_or_default().to_string() } else { String::new() },
                         addr6: if has_ts { ts.and_then(|r| r.me.addr6()).unwrap_or_default().to_string() } else { String::new() },
@@ -496,15 +619,16 @@ impl Host {
     fn enable_lan(self: &Arc<Self>, port: Option<u16>) -> Result<()> {
         let _guard = self.changing.lock();
         let old = self.state();
+        let explicit_port = port.is_some();
         let port = port.unwrap_or(old.lan_port);
         let already_same = self.lan_listening.lock().as_ref().is_some_and(|l| l.port == port && port != 0);
         if !already_same {
             self.stop_lan_listener();
-            if let Err(e) = self.start_lan_listener(port) {
+            if let Err(e) = self.start_lan_listener(port, explicit_port) {
                 *self.lan_error.lock() = Some(format!("{e:#}"));
                 // If LAN was running on a different port before, try restoring it.
                 if old.lan && old.lan_port != port {
-                    let _ = self.start_lan_listener(old.lan_port);
+                    let _ = self.start_lan_listener(old.lan_port, false);
                 }
                 return Err(e);
             }
@@ -521,33 +645,31 @@ impl Host {
             self.gateway.close_pairing();
         }
         self.stop_lan_listener();
+        self.close_lan_connections();
         *self.lan_error.lock() = None;
         let state = self.state();
         self.save_state(HostState { lan: false, ..state })?;
         Ok(())
     }
 
-    fn build_lan_ad(&self, port: u16) -> LanAdvertisement {
-        let addrs = if self.lan_bind_ip.is_loopback() { vec![self.lan_bind_ip] } else { lan::local_ipv4_addrs() };
-        let tailnet_dns = self.ts.detect().running().map(|s| s.me.dns.clone()).filter(|d| !d.is_empty());
+    fn build_lan_ad(&self, port: u16, addrs: Vec<Ipv4Addr>) -> LanAdvertisement {
         LanAdvertisement {
             name: self.info.name.clone(),
             key: self.gateway.public_key(),
             os: std::env::consts::OS.into(),
             goatty: self.info.goatty.clone(),
             port,
-            pairing: self.gateway.is_pairing_open(),
-            tailnet_dns,
+            pairing_until: self.gateway.pairing_open_until(),
             addrs,
         }
     }
 
     fn refresh_lan_ad(&self) {
-        let port = match self.lan_listening.lock().as_ref() {
-            Some(l) if l.advertiser.is_some() => l.port,
+        let info = match self.lan_listening.lock().as_ref() {
+            Some(l) if l.advertiser.is_some() => (l.port, l.addrs.clone()),
             _ => return,
         };
-        let ad = self.build_lan_ad(port);
+        let ad = self.build_lan_ad(info.0, info.1);
         if let Some(l) = self.lan_listening.lock().as_ref()
             && let Some(adv) = &l.advertiser
         {
@@ -555,41 +677,75 @@ impl Host {
         }
     }
 
-    fn start_lan_listener(self: &Arc<Self>, port: u16) -> Result<()> {
-        let listener = TcpListener::bind((self.lan_bind_ip, port))
-            .with_context(|| format!("port {port} is already in use on this machine; pick another LAN port"))?;
-        let actual_port = listener.local_addr()?.port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (host, flag) = (Arc::downgrade(self), stop.clone());
-        let thread = std::thread::Builder::new().name("lan-gateway-accept".into()).spawn(move || {
-            loop {
-                let accepted = listener.accept();
-                if flag.load(Ordering::SeqCst) {
-                    break;
+    fn start_lan_listener(self: &Arc<Self>, port: u16, explicit_port: bool) -> Result<()> {
+        let bind_addrs = match self.lan_bind_ip {
+            Some(ip) => vec![ip],
+            None => {
+                let addrs = lan::local_ipv4_addrs();
+                if addrs.is_empty() {
+                    bail!("no private local-network (LAN) interface found on this machine; use Tailscale or SSH for public servers");
                 }
-                let Some(host) = host.upgrade() else { break };
-                match accepted {
-                    Ok((stream, _peer)) => {
-                        let _ = stream.set_nodelay(true);
-                        let active = host.in_flight_handshakes.fetch_add(1, Ordering::AcqRel);
-                        if active >= MAX_CONCURRENT_HANDSHAKES {
-                            host.in_flight_handshakes.fetch_sub(1, Ordering::AcqRel);
-                            log::warn!("lan: too many concurrent handshakes; dropping connection");
-                            continue;
-                        }
-                        let _ = std::thread::Builder::new().name("lan-gateway-conn".into()).spawn(move || {
-                            host.serve_lan(stream);
-                        });
-                    }
-                    Err(e) => {
-                        log::warn!("lan gateway accept: {e}");
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
+                addrs
             }
-        })?;
+        };
+        let primary_ip = bind_addrs[0];
+        let primary_listener = match TcpListener::bind((primary_ip, port)) {
+            Ok(l) => l,
+            Err(e) if !explicit_port && port != 0 && e.kind() == io::ErrorKind::AddrInUse => {
+                log::info!("lan: port {port} is busy on {primary_ip}; falling back to a free port");
+                TcpListener::bind((primary_ip, 0)).with_context(|| format!("couldn't bind a free LAN port on {primary_ip}"))?
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("port {port} is already in use on {primary_ip}; pick another LAN port"));
+            }
+        };
+        let actual_port = primary_listener.local_addr()?.port();
+        let mut listeners = vec![(primary_ip, primary_listener)];
+        // Bind any additional private LAN interfaces on the same port (best-effort).
+        for &ip in bind_addrs.iter().skip(1) {
+            match TcpListener::bind((ip, actual_port)) {
+                Ok(l) => listeners.push((ip, l)),
+                Err(e) => log::debug!("lan: skipping secondary interface {ip}:{actual_port}: {e}"),
+            }
+        }
+        let active_addrs: Vec<Ipv4Addr> = listeners.iter().map(|(ip, _)| *ip).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut threads = Vec::with_capacity(listeners.len());
+        for (bind_ip, listener) in listeners {
+            let (host, flag) = (Arc::downgrade(self), stop.clone());
+            let t = std::thread::Builder::new().name(format!("lan-gateway-accept-{bind_ip}")).spawn(move || {
+                loop {
+                    let accepted = listener.accept();
+                    if flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Some(host) = host.upgrade() else { break };
+                    match accepted {
+                        Ok((stream, peer)) => {
+                            if host.lan_bind_ip.is_none() && !lan::is_private_lan_ip(peer.ip()) && !peer.ip().is_loopback() {
+                                log::warn!("lan: rejected non-LAN peer {}", peer.ip());
+                                continue;
+                            }
+                            let _ = stream.set_nodelay(true);
+                            let Some(permit) = HandshakePermit::try_acquire(&host.handshakes, peer.ip()) else {
+                                log::warn!("lan: too many concurrent handshakes (peer {}); dropping connection", peer.ip());
+                                continue;
+                            };
+                            let _ = std::thread::Builder::new().name("lan-gateway-conn".into()).spawn(move || {
+                                host.serve_lan(stream, permit);
+                            });
+                        }
+                        Err(e) => {
+                            log::warn!("lan gateway accept ({bind_ip}): {e}");
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                }
+            })?;
+            threads.push(t);
+        }
         let advertiser = if self.lan_mdns {
-            let ad = self.build_lan_ad(actual_port);
+            let ad = self.build_lan_ad(actual_port, active_addrs.clone());
             match Advertiser::start(ad) {
                 Ok(adv) => Some(adv),
                 Err(e) => {
@@ -600,8 +756,11 @@ impl Host {
         } else {
             None
         };
-        log::info!("lan: encrypted gateway listening on {}:{}", self.lan_bind_ip, actual_port);
-        *self.lan_listening.lock() = Some(LanListening { stop, port: actual_port, bind_ip: self.lan_bind_ip, thread, advertiser });
+        log::info!(
+            "lan: encrypted gateway listening on port {actual_port} ({})",
+            active_addrs.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ")
+        );
+        *self.lan_listening.lock() = Some(LanListening { stop, port: actual_port, addrs: active_addrs, threads, advertiser });
         Ok(())
     }
 
@@ -611,28 +770,42 @@ impl Host {
             adv.stop();
         }
         l.stop.store(true, Ordering::SeqCst);
-        let wake_ip = if l.bind_ip.is_unspecified() { Ipv4Addr::LOCALHOST } else { l.bind_ip };
-        let woke = TcpStream::connect_timeout(&(wake_ip, l.port).into(), Duration::from_secs(1));
-        if woke.is_ok() && l.thread.thread().id() != std::thread::current().id() {
-            let _ = l.thread.join();
+        let mut woke_all = true;
+        for &ip in &l.addrs {
+            let wake_ip = if ip.is_unspecified() { Ipv4Addr::LOCALHOST } else { ip };
+            if TcpStream::connect_timeout(&(wake_ip, l.port).into(), Duration::from_secs(1)).is_err() {
+                woke_all = false;
+            }
+        }
+        if woke_all {
+            for t in l.threads {
+                if t.thread().id() != std::thread::current().id() {
+                    let _ = t.join();
+                }
+            }
         }
     }
 
-    fn serve_lan(&self, mut stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
-        let result = self.gateway.accept_with(&mut stream, true);
-        self.in_flight_handshakes.fetch_sub(1, Ordering::AcqRel);
-        // Pairing may have consumed the single-use code and closed the window:
-        // update mDNS so LAN clients stop seeing "ready to pair".
-        self.refresh_lan_ad();
+    fn serve_lan(&self, mut stream: TcpStream, permit: HandshakePermit) {
+        let was_open = self.gateway.is_pairing_open();
+        let deadline = Instant::now() + self.handshake_timeout;
+        let result = {
+            let mut timed = DeadlineStream::new(&mut stream, deadline);
+            self.gateway.accept_with(&mut timed, true)
+        };
+        // Release the handshake slot as soon as the handshake finishes (before serving the session).
+        drop(permit);
+        // Only update mDNS if pairing actually closed during this handshake.
+        if was_open && !self.gateway.is_pairing_open() {
+            self.refresh_lan_ad();
+        }
         match result {
             Ok(Accepted::EncryptedDevice(device, cipher)) => {
                 let _ = stream.set_read_timeout(None);
                 let _ = stream.set_write_timeout(None);
                 log::info!("lan: {} connected (E2E encrypted)", device.name);
                 let accepted = AcceptedStream::Tcp(stream);
-                let _open = match self.register(&accepted, &device) {
+                let _open = match self.register(&accepted, &device, true) {
                     Ok(o) => o,
                     Err(e) => return log::warn!("lan: couldn't serve {}: {e}", device.name),
                 };
@@ -823,19 +996,30 @@ impl Host {
     }
 
     /// Remember `stream` as `device`'s until the guard is dropped, so revoking
-    /// the device can close it.
-    fn register(&self, stream: &AcceptedStream, device: &Device) -> std::io::Result<Registered<'_>> {
+    /// the device (or disabling LAN) can close it.
+    fn register(&self, stream: &AcceptedStream, device: &Device, is_lan: bool) -> std::io::Result<Registered<'_>> {
         let stream = stream.try_clone()?;
         let id = {
             let mut open = self.open.lock();
             open.next += 1;
             let id = open.next;
-            open.streams.push((id, device.key.clone(), stream));
+            open.streams.push((id, device.key.clone(), is_lan, stream));
             id
         };
         // Revoked between its handshake and now: nobody else would close it.
         self.close_unpaired();
         Ok(Registered { host: self, id })
+    }
+
+    /// Close all currently open LAN connections (e.g. when LAN sharing is turned off).
+    fn close_lan_connections(&self) {
+        let open = self.open.lock();
+        for (_, key, is_lan, stream) in &open.streams {
+            if *is_lan {
+                log::info!("lan: closing connection of {} because LAN sharing was disabled", crate::identity::short(key));
+                stream.shutdown();
+            }
+        }
     }
 
     /// Close the connections of devices that aren't paired any more. Their
@@ -848,7 +1032,7 @@ impl Host {
             Ok(d) => d,
             Err(e) => return log::warn!("tailnet: couldn't check which connections to close: {e:#}"),
         };
-        for (_, key, stream) in open.streams.iter().filter(|(_, key, _)| !paired.iter().any(|d| d.key == *key)) {
+        for (_, key, _, stream) in open.streams.iter().filter(|(_, key, _, _)| !paired.iter().any(|d| d.key == *key)) {
             log::info!("tailnet: closing a connection of {}, which isn't paired any more", crate::identity::short(key));
             stream.shutdown();
         }
@@ -857,6 +1041,7 @@ impl Host {
     fn serve(&self, mut stream: GatewayStream) {
         let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
         let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+        let was_open = self.gateway.is_pairing_open();
         match self.gateway.accept(&mut stream) {
             Ok(Accepted::Device(device)) => {
                 let _ = stream.set_read_timeout(None);
@@ -866,7 +1051,7 @@ impl Host {
                 let accepted = AcceptedStream::Unix(stream);
                 #[cfg(not(unix))]
                 let accepted = AcceptedStream::Tcp(stream);
-                let _open = match self.register(&accepted, &device) {
+                let _open = match self.register(&accepted, &device, false) {
                     Ok(o) => o,
                     Err(e) => return log::warn!("tailnet: couldn't serve {}: {e}", device.name),
                 };
@@ -882,7 +1067,7 @@ impl Host {
                 let accepted = AcceptedStream::Unix(stream);
                 #[cfg(not(unix))]
                 let accepted = AcceptedStream::Tcp(stream);
-                let _open = match self.register(&accepted, &device) {
+                let _open = match self.register(&accepted, &device, false) {
                     Ok(o) => o,
                     Err(e) => return log::warn!("tailnet: couldn't serve {}: {e}", device.name),
                 };
@@ -891,7 +1076,9 @@ impl Host {
                 }
             }
             Ok(Accepted::Done) => {
-                self.refresh_lan_ad();
+                if was_open && !self.gateway.is_pairing_open() {
+                    self.refresh_lan_ad();
+                }
             }
             Err(e) => log::info!("tailnet: gateway handshake failed: {e:#}"),
         }
@@ -990,6 +1177,66 @@ mod lan_tests {
         // Disable LAN stops the listener cleanly.
         let s = h.request(Request::DisableLan).into_result().unwrap();
         assert!(!s.lan_available && !s.lan_listening);
+    }
+
+    #[test]
+    fn slow_trickle_handshake_hits_absolute_deadline_and_frees_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = HostInfo { name: "homelab".into(), goatty: "0.4.6".into(), protocol: (7, 20) };
+        let ts = Tailscale::with_program(dir.path().join("no-tailscale"));
+        let h = Arc::new(
+            Host::new(ts, Paths::new(dir.path().join("tailnet")), dir.path().join("goattyd.gateway.sock"), info)
+                .unwrap()
+                .with_lan_test_config(Ipv4Addr::LOCALHOST, false)
+                .with_handshake_timeout(Duration::from_millis(400)),
+        );
+        h.start(Box::new(|_, _, _| {}));
+        let s = h.request(Request::EnableLan { port: Some(0) }).into_result().unwrap();
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, s.lan_port)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // Consume greeting so we are in the Hello read phase.
+        let mut greeting_buf = [0u8; 1024];
+        let _ = client.read(&mut greeting_buf).unwrap();
+        let started = Instant::now();
+        // Trickle 1 byte every 100ms — previously this would keep resetting the per-read timeout forever.
+        for _ in 0..15 {
+            if client.write_all(b"{").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            if h.handshakes.lock().total == 0 {
+                break;
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(2), "slow trickle outlived absolute deadline");
+        let wait_deadline = Instant::now() + Duration::from_secs(1);
+        while h.handshakes.lock().total > 0 {
+            assert!(Instant::now() < wait_deadline, "handshake slot leaked");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn lan_falls_back_to_free_port_when_default_port_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = HostInfo { name: "homelab".into(), goatty: "0.4.6".into(), protocol: (7, 20) };
+        let ts = Tailscale::with_program(dir.path().join("no-tailscale"));
+        let squatter = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let busy_port = squatter.local_addr().unwrap().port();
+        let paths = Paths::new(dir.path().join("tailnet"));
+        // Seed state.json so the host's saved default LAN port is the busy one.
+        let h = Arc::new(
+            Host::new(ts, paths, dir.path().join("goattyd.gateway.sock"), info).unwrap().with_lan_test_config(Ipv4Addr::LOCALHOST, false),
+        );
+        h.save_state(HostState { lan_port: busy_port, ..h.state() }).unwrap();
+        // Implicit port (None) falls back to an available port instead of failing EADDRINUSE.
+        let s = h.request(Request::EnableLan { port: None }).into_result().unwrap();
+        assert!(s.lan_available && s.lan_listening);
+        assert_ne!(s.lan_port, busy_port);
+        assert!(s.lan_port > 0);
+        // Explicit --port on a busy port still returns an error.
+        assert!(h.request(Request::EnableLan { port: Some(busy_port) }).into_result().is_err());
+        drop(squatter);
     }
 }
 
@@ -1196,7 +1443,7 @@ mod revoke_tests {
         let accepted = AcceptedStream::Unix(theirs.try_clone().unwrap());
         #[cfg(not(unix))]
         let accepted = AcceptedStream::Tcp(theirs.try_clone().unwrap());
-        let _open = h.register(&accepted, &gone).unwrap();
+        let _open = h.register(&accepted, &gone, false).unwrap();
         assert!(closed(&theirs));
     }
 }

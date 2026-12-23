@@ -128,7 +128,9 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
                     if current.tailscale.running().is_some() {
                         enable_tailscale(&mut c, port)?
                     } else {
-                        request(&mut c, &Request::EnableLan { port })?
+                        bail!(
+                            "Tailscale isn't running. Pass `--lan` to share on your local network, or start Tailscale and run `goattyd net enable --tailscale`."
+                        );
                     }
                 }
             };
@@ -313,12 +315,20 @@ fn pair(
             }
         }
         (false, false) => {
-            if current.tailscale.running().is_some() {
-                if !current.available || port.is_some_and(|p| p != current.port) || current.route != RouteStatus::Active {
+            if current.available || current.lan_available {
+                // Respect whichever transport(s) the user already opted into.
+                if current.available && (port.is_some_and(|p| p != current.port) || current.route != RouteStatus::Active) {
                     enable_tailscale(c, port)?;
                 }
-            } else if !current.lan_available || !current.lan_listening || port.is_some_and(|p| p != current.lan_port) {
-                request(c, &Request::EnableLan { port })?;
+                if current.lan_available && (!current.lan_listening || port.is_some_and(|p| p != current.lan_port)) {
+                    request(c, &Request::EnableLan { port })?;
+                }
+            } else if current.tailscale.running().is_some() {
+                enable_tailscale(c, port)?;
+            } else {
+                bail!(
+                    "Tailscale isn't running and local-network (LAN) sharing is off. Pass `--lan` to pair over your local network, or start Tailscale first."
+                );
             }
         }
     }

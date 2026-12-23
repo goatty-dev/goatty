@@ -404,31 +404,36 @@ pub fn pair_with_input(cx: &mut App, input: &str) {
     }
     if let Some(token) = PairToken::find(trimmed) {
         pair_token(cx, token);
-    } else if looks_like_short_code(trimmed) {
-        let discovered: Vec<DiscoveredDevice> =
-            current(cx).into_iter().filter_map(|e| e.device.filter(|f| !f.paired).map(|f| f.device)).collect();
-        let open: Vec<DiscoveredDevice> = discovered.iter().filter(|d| d.pairing).cloned().collect();
-        if open.len() == 1 {
-            pair_device_short_code(cx, open[0].clone(), trimmed.to_string());
-        } else if open.is_empty() && discovered.len() == 1 {
-            pair_device_short_code(cx, discovered[0].clone(), trimmed.to_string());
-        } else if open.len() > 1 {
-            toast::show(
-                cx,
-                Toast::warning("More than one device is ready to pair")
-                    .body("Click Pair next to the specific device you want to pair with and enter the code there.")
-                    .key("tailnet.pair.input"),
-            );
-        } else {
-            toast::show(
-                cx,
-                Toast::warning("No discovered device found for that short code")
-                    .body("Click Refresh to discover devices on your LAN/Tailscale, or paste the full `goatty-pair:…` code.")
-                    .key("tailnet.pair.input"),
-            );
-        }
     } else {
-        pair_address(cx, trimmed.to_string());
+        let entries_now = current(cx);
+        let matches_host = entries_now.iter().any(|e| {
+            e.name.eq_ignore_ascii_case(trimmed)
+                || e.dns.eq_ignore_ascii_case(trimmed)
+                || e.device.as_ref().and_then(|f| f.device.lan.as_ref()).is_some_and(|l| l.addr.eq_ignore_ascii_case(trimmed))
+        });
+        if !matches_host && looks_like_short_code(trimmed) {
+            let open: Vec<DiscoveredDevice> =
+                entries_now.into_iter().filter_map(|e| e.device.filter(|f| !f.paired && f.device.pairing).map(|f| f.device)).collect();
+            if open.len() == 1 {
+                pair_device_short_code(cx, open[0].clone(), trimmed.to_string());
+            } else if open.len() > 1 {
+                toast::show(
+                    cx,
+                    Toast::warning("More than one device is ready to pair")
+                        .body("Click Pair next to the specific device you want to pair with and enter the code there.")
+                        .key("tailnet.pair.input"),
+                );
+            } else {
+                toast::show(
+                    cx,
+                    Toast::warning("No discovered device has pairing open")
+                        .body("Click Show pairing code on the other computer, refresh discovery, or paste the full `goatty-pair:…` code.")
+                        .key("tailnet.pair.input"),
+                );
+            }
+        } else {
+            pair_address(cx, trimmed.to_string());
+        }
     }
 }
 
@@ -1016,6 +1021,8 @@ mod tests {
             paired_unix: 0,
             lan_addr: None,
             lan_port: None,
+            encrypted: false,
+            aliases: Vec::new(),
         }
     }
 

@@ -40,8 +40,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const LAN_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Finish authenticating an open [`Link`] and wrap it in a [`Transport`]
-/// (applying ChaCha20-Poly1305 E2E encryption whenever negotiated).
-fn finish_connect(l: Link, identity: &Identity, pinned_key: &str, require_encryption: bool) -> Result<Transport> {
+/// (applying ChaCha20-Poly1305 E2E encryption whenever negotiated). Returns the
+/// transport and whether E2E encryption was negotiated.
+fn finish_connect(l: Link, identity: &Identity, pinned_key: &str, require_encryption: bool) -> Result<(Transport, bool)> {
     let stderr = l.stderr.clone();
     let closer = l.closer.clone();
     let mut reader = BufReader::with_capacity(256 << 10, l.reader);
@@ -60,6 +61,7 @@ fn finish_connect(l: Link, identity: &Identity, pinned_key: &str, require_encryp
             }
         }
     };
+    let encrypted = cipher.is_some();
     let (reader, writer): (BufReader<Box<dyn Read + Send>>, Box<dyn Write + Send>) = match cipher {
         Some(c) => {
             // Wrap `reader` directly (not `into_inner`) so any bytes buffered
@@ -69,17 +71,28 @@ fn finish_connect(l: Link, identity: &Identity, pinned_key: &str, require_encryp
         }
         None => (reader, writer),
     };
-    Ok(Transport {
-        reader,
-        writer,
-        closer: Closer(std::sync::Arc::new(Mutex::new(Some(CloseHandle::Net(closer))))),
-        stderr: StderrTail::default(),
-    })
+    Ok((
+        Transport {
+            reader,
+            writer,
+            closer: Closer(std::sync::Arc::new(Mutex::new(Some(CloseHandle::Net(closer))))),
+            stderr: StderrTail::default(),
+        },
+        encrypted,
+    ))
+}
+
+/// Whether `e` is an explicit refusal from the host itself (such as `NotPaired`
+/// or `TooMany`), as opposed to a transport failure, `NotGoatty`, or a
+/// `HostKeyChanged` caused by DHCP reassigning a cached IP to another machine.
+fn is_host_refusal(e: &anyhow::Error) -> bool {
+    GatewayError::refusal(e).is_some()
 }
 
 /// Try connecting to `host` over the local network (encrypted TCP). If the
-/// cached LAN IP fails (e.g. DHCP changed it), queries mDNS once for the
-/// host's public key and updates `hosts.json` if it moved.
+/// cached LAN IP fails (including DHCP reassignment to another host or service),
+/// queries mDNS for all candidates matching `host.key`, authenticates FIRST,
+/// and updates `hosts.json` only after authentication succeeds.
 fn connect_lan(paths: &Paths, host: &KnownHost, identity: &Identity) -> Result<Transport> {
     let cached = host.lan_addr.as_deref().zip(host.lan_port).filter(|(a, p)| !a.is_empty() && *p > 0);
     let mut last_err = None;
@@ -87,25 +100,45 @@ fn connect_lan(paths: &Paths, host: &KnownHost, identity: &Identity) -> Result<T
         match link::open(&Tailscale::system(), Mode::Direct, addr, port, LAN_CONNECT_TIMEOUT)
             .and_then(|l| finish_connect(l, identity, &host.key, true))
         {
-            Ok(tr) => return Ok(tr),
+            Ok((tr, encrypted)) => {
+                if encrypted && !host.encrypted {
+                    let mut updated = host.clone();
+                    updated.encrypted = true;
+                    let _ = pin_host(paths, updated);
+                }
+                return Ok(tr);
+            }
             Err(e) => {
-                // Don't retry via mDNS on auth/key failures — only transport failures.
-                if e.downcast_ref::<GatewayError>().is_some() {
+                // Only abort immediately on an explicit refusal from the pinned host.
+                if is_host_refusal(&e) {
                     return Err(e);
                 }
                 last_err = Some(e);
             }
         }
     }
-    // Cached IP unreachable: check mDNS to see if this host moved to a new LAN IP.
+    // Cached IP unreachable or reassigned: check mDNS and try every candidate for this key.
     let found = goatty_net::lan::discover_lan(Duration::from_millis(1200), Some(&identity.public()));
-    if let Some(peer) = found.into_iter().find(|p| p.key == host.key) {
-        let mut updated = host.clone();
-        updated.lan_addr = Some(peer.addr.clone());
-        updated.lan_port = Some(peer.port);
-        let _ = pin_host(paths, updated);
-        let l = link::open(&Tailscale::system(), Mode::Direct, &peer.addr, peer.port, CONNECT_TIMEOUT)?;
-        return finish_connect(l, identity, &host.key, true);
+    for peer in found.into_iter().filter(|p| p.key == host.key) {
+        match link::open(&Tailscale::system(), Mode::Direct, &peer.addr, peer.port, CONNECT_TIMEOUT)
+            .and_then(|l| finish_connect(l, identity, &host.key, true))
+        {
+            Ok((tr, _)) => {
+                // Persist the newly discovered LAN address ONLY after the pinned key authenticated.
+                let mut updated = host.clone();
+                updated.lan_addr = Some(peer.addr);
+                updated.lan_port = Some(peer.port);
+                updated.encrypted = true;
+                let _ = pin_host(paths, updated);
+                return Ok(tr);
+            }
+            Err(e) => {
+                if is_host_refusal(&e) {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
+        }
     }
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("{} isn't reachable on the local network right now", host.name)))
 }
@@ -115,8 +148,26 @@ fn connect_lan(paths: &Paths, host: &KnownHost, identity: &Identity) -> Result<T
 /// the stream in ChaCha20-Poly1305 encryption when negotiated.
 pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
     if let Some(e) = &t.embedded {
-        let l = Link::tcp(e.dialer.dial(&DialTarget::from(&e.host), CONNECT_TIMEOUT)?)?;
-        return finish_connect(l, &e.identity, &e.host.key, e.host.is_lan_only());
+        let candidates = DialTarget::candidates_for_host(&e.host);
+        let mut last_err = None;
+        for (target, is_lan) in candidates {
+            let require_enc = is_lan || e.host.encrypted;
+            match e
+                .dialer
+                .dial(&target, CONNECT_TIMEOUT)
+                .and_then(Link::tcp)
+                .and_then(|l| finish_connect(l, &e.identity, &e.host.key, require_enc))
+            {
+                Ok((tr, _)) => return Ok(tr),
+                Err(err) => {
+                    if is_host_refusal(&err) || matches!(err.downcast_ref(), Some(GatewayError::HostKeyChanged { .. })) && !is_lan {
+                        return Err(err);
+                    }
+                    last_err = Some(err);
+                }
+            }
+        }
+        return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no reachable address for {}", e.host.name)));
     }
     let paths = t.paths.as_ref().context("no $HOME: goatty keeps this computer's device key there")?;
     let hosts = KnownHosts::load(&paths.hosts())?;
@@ -143,11 +194,18 @@ pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
             if let Some(addr) = addr {
                 let port = if host.port > 0 { host.port } else { DEFAULT_PORT };
                 match link::open(&t.tailscale, Mode::for_tun(status.tun), &addr, port, CONNECT_TIMEOUT)
-                    .and_then(|l| finish_connect(l, &identity, &host.key, false))
+                    .and_then(|l| finish_connect(l, &identity, &host.key, host.encrypted))
                 {
-                    Ok(tr) => return Ok(tr),
+                    Ok((tr, encrypted)) => {
+                        if encrypted && !host.encrypted {
+                            let mut updated = host.clone();
+                            updated.encrypted = true;
+                            let _ = pin_host(paths, updated);
+                        }
+                        return Ok(tr);
+                    }
                     Err(e) => {
-                        if e.downcast_ref::<GatewayError>().is_some() || !host.has_lan() {
+                        if is_host_refusal(&e) || matches!(e.downcast_ref(), Some(GatewayError::HostKeyChanged { .. })) || !host.has_lan() {
                             return Err(e);
                         }
                         log::info!("tailnet connect to {} failed ({e:#}); falling back to LAN", host.name);
@@ -173,7 +231,13 @@ pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
     if matches!(ts_state, State::NotInstalled) && !host.addr.is_empty() {
         let port = if host.port > 0 { host.port } else { DEFAULT_PORT };
         let l = link::open(&t.tailscale, Mode::Direct, &host.addr, port, CONNECT_TIMEOUT)?;
-        return finish_connect(l, &identity, &host.key, false);
+        let (tr, encrypted) = finish_connect(l, &identity, &host.key, host.encrypted)?;
+        if encrypted && !host.encrypted {
+            let mut updated = host.clone();
+            updated.encrypted = true;
+            let _ = pin_host(paths, updated);
+        }
+        return Ok(tr);
     }
 
     bail!("{}", ts_state.describe())
@@ -185,7 +249,8 @@ pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
 pub fn connect_direct(paths: &Paths, addr: &str, port: u16, pinned_key: &str, require_encryption: bool) -> Result<Transport> {
     let identity = Identity::load_or_create(&paths.key())?;
     let l = link::open(&Tailscale::system(), Mode::Direct, addr, port, CONNECT_TIMEOUT)?;
-    finish_connect(l, &identity, pinned_key, require_encryption)
+    let (tr, _) = finish_connect(l, &identity, pinned_key, require_encryption)?;
+    Ok(tr)
 }
 
 /// The pinned hosts (hosts this computer paired with).
@@ -521,6 +586,8 @@ impl Pairing {
                 paired_unix: now_unix(),
                 lan_addr: self.lan.as_ref().map(|l| l.addr.clone()),
                 lan_port: self.lan.as_ref().map(|l| l.port),
+                encrypted: self.inner.greeting.eph.is_some(),
+                aliases: Vec::new(),
             },
         )
     }
@@ -567,9 +634,9 @@ pub fn pair_with_short_code(
         && let Some(te) = &device.tailscale
         && let Some(addr) = te.node.addr()
     {
-        let (ts_ref, mode) = match ts.map(|t| (t, t.detect())) {
-            Some((t, State::Running(s))) => (t, Mode::for_tun(s.tun)),
-            _ => (&Tailscale::system(), Mode::Direct),
+        let mode = match ts.map(Tailscale::detect) {
+            Some(State::Running(s)) => Mode::for_tun(s.tun),
+            _ => Mode::Direct,
         };
         let owned_ts;
         let ts_use = match ts {
@@ -579,7 +646,6 @@ pub fn pair_with_short_code(
                 &owned_ts
             }
         };
-        let _ = ts_ref;
         match link::open(ts_use, mode, addr, te.port, CONNECT_TIMEOUT) {
             Ok(l) => link = Some(l),
             Err(e) => last_err = Some(e),
@@ -618,6 +684,8 @@ pub fn pair_with_short_code(
             paired_unix: now_unix(),
             lan_addr: device.lan.as_ref().map(|l| l.addr.clone()),
             lan_port: device.lan.as_ref().map(|l| l.port),
+            encrypted: greeting.eph.is_some(),
+            aliases: Vec::new(),
         },
     )
 }
@@ -655,6 +723,8 @@ pub fn pair_with_short_code_direct(
             paired_unix: now_unix(),
             lan_addr: Some(addr.to_string()),
             lan_port: Some(port),
+            encrypted: greeting.eph.is_some(),
+            aliases: Vec::new(),
         },
     )
 }
@@ -767,6 +837,8 @@ pub fn pair_with_token(ts: &Tailscale, paths: &Paths, token_str: &str, my_name: 
             paired_unix: now_unix(),
             lan_addr: token.has_lan().then(|| token.lan_addr.clone()),
             lan_port: token.has_lan().then_some(token.lan_port),
+            encrypted: greeting.eph.is_some(),
+            aliases: Vec::new(),
         },
     )
 }
@@ -859,6 +931,8 @@ pub fn pair_via_remote(
             paired_unix: now_unix(),
             lan_addr,
             lan_port,
+            encrypted: false,
+            aliases: Vec::new(),
         },
     )?;
 
