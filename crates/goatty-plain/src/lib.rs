@@ -64,7 +64,7 @@ impl Start {
         script += r#"exec "${SHELL:-/bin/sh}" -l"#;
         if let Some(command) = &self.command {
             script += &format!(r#" -i -c "${}""#, 1 + usize::from(self.cwd.is_some()));
-            args += &format!(" {}", quote(&format!("{command}\nexec \"$SHELL\" -l")));
+            args += &format!(" {}", quote(&format!("{command}\nexec \"${{SHELL:-/bin/sh}}\" -l")));
         }
         Some(format!("sh -c {} sh{args}", quote(&script)))
     }
@@ -118,7 +118,7 @@ impl From<goatty_ssh::Exec> for Shell {
 /// The client that is connected now.
 struct Client {
     n: u64,
-    out: flume::Sender<Frame>,
+    out: Out,
     /// It asked about workspaces, so it hears of changes.
     watching: AtomicBool,
 }
@@ -166,13 +166,16 @@ impl PlainHost {
         let (to_client, from_host) = pipe();
         let (out, frames) = flume::bounded::<Frame>(QUEUE);
         let n = self.next.fetch_add(1, Ordering::Relaxed);
-        let client = Arc::new(Client { n, out, watching: AtomicBool::new(false) });
+        let gone = Arc::<AtomicBool>::default();
+        let client = Arc::new(Client { n, out: Out { frames: out, gone: gone.clone() }, watching: AtomicBool::new(false) });
         self.let_go(None);
         *self.client.lock() = Some(client.clone());
 
         std::thread::Builder::new().name("plain-writer".into()).spawn(move || {
             let mut to_client = to_client;
-            while let Ok(f) = frames.recv() {
+            loop {
+                let next = if gone.load(Ordering::Acquire) { frames.try_recv().ok() } else { frames.recv().ok() };
+                let Some(f) = next else { return };
                 if f.is_empty() || to_client.write_all(&f).is_err() {
                     return;
                 }
@@ -200,11 +203,12 @@ impl PlainHost {
             client.take()
         };
         if let Some(gone) = gone {
+            // First, or a session that waits for this client would keep the others waiting.
+            gone.out.close();
             for s in self.all() {
                 s.unsubscribe(gone.n);
             }
             self.workspaces.lock().nobody_looks();
-            let _ = gone.out.send(STOP.into());
         }
     }
 
@@ -224,7 +228,7 @@ impl PlainHost {
     fn announce_workspaces(&self) {
         let Some(client) = self.client.lock().clone().filter(|c| c.watching.load(Ordering::Relaxed)) else { return };
         let (list, seq) = self.with_workspaces(|w, alive| (w.list(alive), w.version()));
-        send(&client.out, &ServerMsg::WorkspacesChanged { seq, list });
+        client.out.send(&ServerMsg::WorkspacesChanged { seq, list });
     }
 
     /// Start a terminal and show it to `client`.
@@ -256,8 +260,10 @@ impl PlainHost {
     }
 
     fn handle(&self, client: &Arc<Client>, msg: ClientMsg) {
-        let reply = |m: ServerMsg| send(&client.out, &m);
-        let refuse = |req: ReqId, why: String| send(&client.out, &ServerMsg::Error { req: Some(req), message: why });
+        let reply = |m: ServerMsg| {
+            client.out.send(&m);
+        };
+        let refuse = |req: ReqId, why: String| reply(ServerMsg::Error { req: Some(req), message: why });
         match msg {
             ClientMsg::Hello { version, .. } => {
                 let version = goatty_proto::negotiate(version).unwrap_or(PROTOCOL_VERSION);
@@ -412,12 +418,14 @@ impl PlainHost {
     fn workspace_done(&self, client: &Client, req: ReqId, done: Result<bool, String>) {
         match done {
             Ok(changed) => {
-                send(&client.out, &ServerMsg::Ok { req });
+                client.out.send(&ServerMsg::Ok { req });
                 if changed {
                     self.announce_workspaces();
                 }
             }
-            Err(message) => send(&client.out, &ServerMsg::Error { req: Some(req), message }),
+            Err(message) => {
+                client.out.send(&ServerMsg::Error { req: Some(req), message });
+            }
         }
     }
 
@@ -426,11 +434,11 @@ impl PlainHost {
         let c = client.clone();
         let started = std::thread::Builder::new().name("plain-start".into()).spawn(move || {
             if let Err(e) = me.create(&c, req, size, cwd, command) {
-                send(&c.out, &ServerMsg::Error { req: Some(req), message: format!("{e:#}") });
+                c.out.send(&ServerMsg::Error { req: Some(req), message: format!("{e:#}") });
             }
         });
         if let Err(e) = started {
-            send(&client.out, &ServerMsg::Error { req: Some(req), message: e.to_string() });
+            client.out.send(&ServerMsg::Error { req: Some(req), message: e.to_string() });
         }
     }
 }
@@ -443,11 +451,40 @@ impl Drop for PlainHost {
     }
 }
 
-/// Encode and queue. A client that is gone doesn't mind.
-fn send(out: &flume::Sender<Frame>, msg: &ServerMsg) {
-    match encode(msg) {
-        Ok(f) => drop(out.send(f)),
-        Err(e) => log::error!("encode: {e}"),
+/// The way to a client. Sending waits while the client is behind, but never
+/// for one that was let go: a session is locked while it sends.
+#[derive(Clone)]
+pub(crate) struct Out {
+    frames: flume::Sender<Frame>,
+    gone: Arc<AtomicBool>,
+}
+
+impl Out {
+    /// Encode and queue. `false`: the client is gone.
+    pub fn send(&self, msg: &ServerMsg) -> bool {
+        let mut frame = match encode(msg) {
+            Ok(f) => f,
+            Err(e) => {
+                log::error!("encode: {e}");
+                return true;
+            }
+        };
+        while !self.gone.load(Ordering::Acquire) {
+            match self.frames.send_timeout(frame, Duration::from_millis(100)) {
+                Ok(()) => return true,
+                Err(flume::SendTimeoutError::Timeout(f)) => frame = f,
+                Err(flume::SendTimeoutError::Disconnected(_)) => return false,
+            }
+        }
+        false
+    }
+
+    /// Nothing more goes to it after what is queued.
+    fn close(&self) {
+        self.gone.store(true, Ordering::Release);
+        // Wakes the writer if it waits. With a full queue it doesn't, and
+        // looks at `gone` by itself.
+        let _ = self.frames.try_send(STOP.into());
     }
 }
 
@@ -528,7 +565,7 @@ mod tests {
         assert_eq!(start(Some("/it's"), None).unwrap(), r#"sh -c 'cd -- "$1" 2>/dev/null; exec "${SHELL:-/bin/sh}" -l' sh '/it'\''s'"#);
         assert_eq!(
             start(None, Some("tmux new -A")).unwrap(),
-            "sh -c 'exec \"${SHELL:-/bin/sh}\" -l -i -c \"$1\"' sh 'tmux new -A\nexec \"$SHELL\" -l'"
+            "sh -c 'exec \"${SHELL:-/bin/sh}\" -l -i -c \"$1\"' sh 'tmux new -A\nexec \"${SHELL:-/bin/sh}\" -l'"
         );
         assert!(start(Some("/a"), Some("b")).unwrap().contains(r#"-c "$2""#));
     }

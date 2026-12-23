@@ -35,20 +35,24 @@ fun Questions(core: Core) {
     val questions by core.questions.collectAsStateWithLifecycle()
     val hosts by core.hosts.collectAsStateWithLifecycle()
     val q = questions.firstOrNull() ?: return
-    QuestionDialog(q, hosts.find { it.host.id == q.hostId }?.let { hosts.nameOf(it.host) } ?: q.asker) { accept, fields, remember ->
+    // It may come from a jump host, and then that's the one to name.
+    val to = hosts.find { it.host.id == q.hostId }?.let { hosts.nameOf(it.host) }?.takeIf { it != q.name }
+    QuestionDialog(q, to) { accept, fields, remember ->
         core.app.answer(q.id, accept, fields, remember)
         core.changed(dev.goatty.mobile.core.Topic.QUESTIONS)
     }
 }
 
 @Composable
-fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Boolean) -> Unit) {
+fun QuestionDialog(q: Question, /** Where the way through the one that asks leads. */ to: String? = null, answer: (Boolean, List<String>, Boolean) -> Unit) {
+    val host = q.name
     when (val kind = q.kind) {
         is QuestionKind.HostKey -> Ask(
             if (kind.knownBefore) "$host has another key" else "Is this $host?", "Yes, connect",
             { answer(true, emptyList(), false) }, { answer(false, emptyList(), false) }, outside = false,
         ) {
-            Body(if (kind.knownBefore) "It now shows a key of another type. Compare it with the one on the host." else "You connect for the first time. Compare its key with the one on the host.")
+            Body(q.asker + if (to != null) ", on the way to $to" else "", goatty.muted.c)
+            Body(if (kind.knownBefore) "It now shows a key of another type. Compare it with the one on the host." else "This phone doesn't know its key yet. Compare it with the one on the host.")
             Code("${kind.algorithm}\n${kind.fingerprint}")
             Body("To see it there, run:", goatty.muted.c)
             val file = kind.algorithm.removePrefix("ssh-").substringBefore("-").let { if (it == "sha2" || it.startsWith("ecdsa")) "ecdsa" else it }
@@ -62,12 +66,19 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
             ) {
                 Body(
                     when (purpose) {
-                        is KeyUse.Login -> "A program there wants to sign in to another computer as ${purpose.user}."
-                        is KeyUse.Signature -> if (purpose.namespace == "git") "A program there wants to sign a Git commit or tag." else "A program there wants to sign something for ${purpose.namespace}."
+                        is KeyUse.Login -> "A program there wants to sign in to another computer. The user it names:"
+                        is KeyUse.Signature -> if (purpose.namespace == "git") "A program there wants to sign a Git commit or tag." else "A program there wants to sign something. What it says it's for:"
                         KeyUse.Unknown -> "A program there wants a signature and doesn't say what for."
                     },
                     if (purpose == KeyUse.Unknown) goatty.warningTone.text.c else goatty.text.c,
                 )
+                // The host's own words, set apart from the app's.
+                when (purpose) {
+                    is KeyUse.Login -> Code(purpose.user.ifBlank { "(none)" })
+                    is KeyUse.Signature -> if (purpose.namespace != "git") Code(purpose.namespace.ifBlank { "(nothing)" })
+                    KeyUse.Unknown -> {}
+                }
+                Body("With this key:", goatty.muted.c)
                 Code("${kind.key}\n${kind.fingerprint}")
                 Body("The key itself stays on this phone. Refuse it if you didn't just start something that needs it.", goatty.muted.c)
             }
@@ -83,7 +94,7 @@ fun QuestionDialog(q: Question, host: String, answer: (Boolean, List<String>, Bo
             Ask(
                 kind.title.ifBlank { "Sign in to $host" }, "Sign in", signIn, { answer(false, emptyList(), false) }, outside = false,
             ) {
-                Body(q.asker, goatty.muted.c)
+                Body(q.asker + if (to != null) ", on the way to $to" else "", goatty.muted.c)
                 if (kind.savedRefused) Body("The host didn't accept the saved password.", goatty.dangerTone.text.c)
                 else if (kind.retry) Body("That wasn't right. Try again.", goatty.dangerTone.text.c)
                 if (kind.instructions.isNotBlank()) Body(kind.instructions)

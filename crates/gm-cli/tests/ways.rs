@@ -322,6 +322,45 @@ fn paired_over_ssh_and_updated_over_tailscale() {
 
 #[test]
 #[ignore = "needs testhost/run.sh up"]
+fn a_jump_host_with_a_new_key() {
+    let mut p = phone(|h| h.name = "bastion".into());
+    let bastion = p.host.clone();
+    // From inside the container, the same sshd is on port 22.
+    let mut inner = Host::new("127.0.0.1", 22, "fresh");
+    (inner.name, inner.way, inner.jump) = ("inner".into(), Way::Shell, Some(bastion.clone()));
+    p.host = p.app.save_host(inner, Some(PASSWORD.into())).unwrap();
+    // Each question says whose key it is.
+    p.app.connect(p.host.clone());
+    let mut asked = vec![];
+    let done = || {
+        asked.extend(p.app.questions().into_iter().filter(|q| matches!(q.kind, QuestionKind::HostKey { .. })).map(|q| q.name));
+        answer_all(&p.app, PASSWORD);
+        (p.view().phase == Phase::Connected).then_some(())
+    };
+    p.os.wait_for(Duration::from_secs(20), done).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+    asked.dedup();
+    assert_eq!(asked, ["bastion", "inner"]);
+    p.app.disconnect(p.host.clone());
+
+    // The bastion's key changes, and only that one is forgotten.
+    let file = p._dir.path().join("app/known_hosts");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let other = p.app.create_key("other".into(), KeyHome::Vault).unwrap().public_key;
+    let other = other.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    let changed = saved.lines().map(|l| if l.starts_with('[') { format!("[127.0.0.1]:{} {other}\n", port()) } else { format!("{l}\n") });
+    std::fs::write(&file, changed.collect::<String>()).unwrap();
+    p.app.connect(p.host.clone());
+    let failed =
+        || matches!(p.view().phase, Phase::Failed { kind: FailureKind::HostKeyChanged, .. }).then(|| p.view().changed_key.unwrap());
+    let key = p.os.wait_for(Duration::from_secs(20), failed).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+    assert_eq!((&key.host_id, key.name.as_str(), key.saved.is_some()), (&bastion, "bastion", true));
+    p.app.forget_host_key(p.host.clone()).unwrap();
+    assert_eq!(p.app.known_hosts().len(), 1, "the inner host's key stays");
+    p.connected();
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
 fn a_host_key_from_a_code() {
     let p = phone(|_| {});
     p.connected();

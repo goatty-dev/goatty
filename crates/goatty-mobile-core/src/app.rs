@@ -82,7 +82,12 @@ impl App {
         let old: Vec<_> = self.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.tailnet.clone())).collect();
         let id = tailnet::save(&self.ctx, peer.clone())?;
         // An open connection only believes the key it was made with.
-        if old.iter().any(|(o, p)| *o == id && p.as_ref().is_some_and(|p| p.key != peer.key || p.port != peer.port)) {
+        if old.iter().any(|(o, p)| {
+            *o == id
+                && p.as_ref().is_some_and(|p| {
+                    (&p.key, p.port, &p.address, &p.address6, &p.dns) != (&peer.key, peer.port, &peer.address, &peer.address6, &peer.dns)
+                })
+        }) {
             self.disconnect(id.clone());
         }
         self.conn(&id).connect();
@@ -218,6 +223,11 @@ impl App {
         self.ctx.host_keys.list().into_iter().map(Into::into).collect()
     }
 
+    /// Forget one entry of [`Self::known_hosts`].
+    pub fn remove_known_host(&self, key: KnownHostKey) -> Result<(), CoreError> {
+        self.ctx.host_keys.remove(&key.host, &key.fingerprint).map_err(CoreError::failed)
+    }
+
     /// As a `known_hosts` file.
     pub fn export_known_hosts(&self) -> Result<String, CoreError> {
         self.ctx.host_keys.export().map_err(CoreError::failed)
@@ -231,8 +241,11 @@ impl App {
     }
 
     /// Forget the computer's host key, after the user confirmed that it
-    /// really has a new one. The next connect shows the new key.
+    /// really has a new one. If it was a jump host's that changed
+    /// ([`crate::HostView::changed_key`]), that one's. The next connect shows
+    /// the new key.
     pub fn forget_host_key(&self, id: String) -> Result<(), CoreError> {
+        let id = self.conn(&id).changed_key().map_or(id, |k| k.host_id);
         let host = self.ctx.hosts.lock().get(&id).cloned();
         if let Some(h) = host {
             self.ctx.host_keys.forget(&h.address, h.port).map_err(CoreError::failed)?;

@@ -31,7 +31,7 @@ mod shell;
 pub use config::{Config, ConfigHost, Skipped};
 pub use error::{Error, Result};
 pub use exec::{Control, Exec, Stdin, Stdout};
-pub use hostkeys::{HostKeys, Imported, KnownHost};
+pub use hostkeys::{HostKeys, Imported, KnownHost, tidy};
 pub use keys::{Certificate, CertificateInfo, KeyInfo, KeyKind, SoftwareKey, p256_line, parse_public_key, random};
 pub use login::{Ask, Credential, Hop, HostKeyQuestion, KeyPurpose, KeyUse, LoggedIn, Login, Prompt, Question, Reply, Route};
 pub use shell::{Size, Terminal};

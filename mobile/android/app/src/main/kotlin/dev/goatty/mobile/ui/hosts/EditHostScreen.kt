@@ -14,6 +14,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -62,8 +64,22 @@ import dev.goatty.mobile.ui.words
 val PlainText = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Uri, ImeAction.Next)
 val PasswordText = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Password, ImeAction.Done)
 
+/** What was typed as an address has a port that isn't one: `box:99999`. */
+private fun badPort(typed: String): Boolean {
+    val tail = Regex("""^(?:.*@)?(?:\[.*]|[^:\[\]]*):([^:]*)$""").find(typed.trim())?.groupValues?.get(1) ?: return false
+    return (tail.toUShortOrNull() ?: 0u) == 0.toUShort()
+}
+
 @Composable
 fun EditHostScreen(state: AppState, id: String?) {
+    // Another code came while the form was open: that's another form.
+    var nth by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(state.drafts) { if (id == null && state.draft != null) nth++ }
+    key(nth) { HostEditor(state, id) }
+}
+
+@Composable
+private fun HostEditor(state: AppState, id: String?) {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
     val keys by state.core.keys.collectAsStateWithLifecycle()
     val old = remember(id) { hosts.find { it.host.id == id }?.host }
@@ -84,7 +100,11 @@ fun EditHostScreen(state: AppState, id: String?) {
     var daemon by rememberSaveable { mutableStateOf(old?.daemon.orEmpty()) }
     var more by rememberSaveable(stateSaver = More.Saver) { mutableStateOf(from?.let(::More) ?: More()) }
     val expected = rememberSaveable { from?.expectedKeys.orEmpty() }
-    var advanced by rememberSaveable { mutableStateOf(old?.jump != null || old?.daemon != null || (old != null && more != More())) }
+    val codeWay = rememberSaveable { from?.let { listOf(it.address, it.port.toString()) + More(it).routes }.orEmpty() }
+    // What the code said about the key goes for the addresses it named, no others.
+    val checked = expected.isNotEmpty() && listOf(address, port) + more.routes == codeWay
+    // Whatever isn't as usual has to be seen, above all what a code brought along.
+    var advanced by rememberSaveable { mutableStateOf(old?.jump != null || old?.daemon != null || (from != null && more != More())) }
     var error by remember { mutableStateOf<String?>(null) }
     var keyError by remember { mutableStateOf(false) }
     var inAddress by remember { mutableStateOf(false) }
@@ -112,12 +132,16 @@ fun EditHostScreen(state: AppState, id: String?) {
             keyError = true
             return
         }
+        more.routes.find(::badPort)?.let {
+            error = "The port in $it isn't a number from 1 to 65535."
+            return
+        }
         val others = more.routes.filter { it.isNotBlank() }.map { r -> parseAddress(r).let { Address(it.address, it.port ?: number) } }
         val host = Host(
             id = old?.id.orEmpty(), name = name, address = address, port = number, user = user, key = key.takeIf { byKey }, jump = jump,
             daemon = daemon.ifBlank { null }, lastUsed = old?.lastUsed ?: 0uL,
             way = if (old?.way == Way.TAILSCALE) Way.TAILSCALE else if (more.kept) Way.GOATTYD else Way.SHELL, routes = others,
-            onConnect = more.onConnect.ifBlank { null }, forwardAgent = more.forwardAgent, tailnet = old?.tailnet, expectedKeys = expected,
+            onConnect = more.onConnect.ifBlank { null }, forwardAgent = more.forwardAgent, tailnet = old?.tailnet, expectedKeys = if (checked) expected else emptyList(),
         )
         val secret = password.text.toString().ifEmpty { if (forgetPassword) "" else null }
         state.run(
@@ -142,17 +166,17 @@ fun EditHostScreen(state: AppState, id: String?) {
         FormActions(
             back = { state.back() }, delete = { pick = "delete" }, save = ::save,
             address = { address = it; error = null }, addressFocus = { if (inAddress && !it) spread(); inAddress = it },
-            user = { user = it }, port = { port = it.filter(Char::isDigit).take(5) }, name = { name = it },
+            user = { user = it; error = null }, port = { port = it.filter(Char::isDigit).take(5); error = null }, name = { name = it },
             byKey = {
                 byKey = it
                 keyError = false
             },
             key = { key = it; keyError = false }, keys = { state.go(Screen.Keys) },
-            forgetPassword = { forgetPassword = true }, advanced = { advanced = !advanced }, jump = { jump = it }, daemon = { daemon = it },
-            more = { more = it },
+            forgetPassword = { forgetPassword = true }, advanced = { advanced = !advanced }, jump = { jump = it; error = null }, daemon = { daemon = it; error = null },
+            more = { more = it; error = null },
         ),
         listOf(Option(null, "Directly")) + hosts.filter { it.host.id != id && it.host.way != Way.TAILSCALE }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) },
-        more, checked = expected.isNotEmpty() && old == null,
+        more, checked = checked && old == null,
     )
     }
 
@@ -267,18 +291,22 @@ fun HostForm(
         bottom = {
             val save: @Composable (Modifier) -> Unit = { QuietButton("Save", R.drawable.ic_save, it, enabled = address.isNotBlank()) { act.save(false) } }
             val connect: @Composable (Modifier) -> Unit = { PrimaryButton("Save and connect", R.drawable.ic_plug, it, enabled = address.isNotBlank()) { act.save(true) } }
-            if (LocalWindow.current.low) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                save(Modifier.fillMaxWidth())
-                connect(Modifier.fillMaxWidth())
-            } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                save(Modifier.weight(1f))
-                connect(Modifier.weight(1.7f))
+            // Here it's seen from everywhere in the form, whatever it's about.
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (error != null) Body(error, goatty.dangerTone.text.c)
+                if (LocalWindow.current.low) {
+                    save(Modifier.fillMaxWidth())
+                    connect(Modifier.fillMaxWidth())
+                } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                    save(Modifier.weight(1f))
+                    connect(Modifier.weight(1.7f))
+                }
             }
         },
     ) {
         Field(
             address, act.address, "Address", Modifier.onFocusChanged { act.addressFocus(it.isFocused) },
-            placeholder = "me@192.168.1.20", error = error, keyboard = PlainText,
+            placeholder = "me@192.168.1.20", keyboard = PlainText,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Field(user, act.user, "User", Modifier.weight(1f), keyboard = PlainText)

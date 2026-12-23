@@ -281,17 +281,17 @@ fun Item(
 fun Leads() = Glyph(R.drawable.ic_chevron_right, null, 18.dp, goatty.faint.c, Modifier.padding(end = 6.dp))
 
 @Composable
-fun SwitchItem(title: String, detail: String? = null, on: Boolean, @DrawableRes icon: Int? = null, onChange: (Boolean) -> Unit) {
+fun SwitchItem(title: String, detail: String? = null, on: Boolean, @DrawableRes icon: Int? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().tile().toggleable(on, role = Role.Switch, onValueChange = onChange).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().tile().toggleable(on, enabled, role = Role.Switch, onValueChange = onChange).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {
         if (icon != null) Glyph(icon)
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-            Text(title, color = goatty.text.c, style = MaterialTheme.typography.bodyLarge)
+            Text(title, color = if (enabled) goatty.text.c else goatty.muted.c, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
         }
-        Switch(on, null)
+        Switch(on, null, enabled = enabled)
     }
 }
 
@@ -525,6 +525,8 @@ fun Ask(
     outside: Boolean = true,
     /** What [dismiss] does, if that's more than closing the question. */
     onOther: (() -> Unit)? = null,
+    /** False: there's nothing to decide, only to read. */
+    choice: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     AlertDialog(
@@ -535,7 +537,7 @@ fun Ask(
                 colors = ButtonDefaults.textButtonColors(contentColor = if (danger) goatty.dangerTone.text.c else goatty.accentText.c),
             ) { Text(confirm) }
         },
-        dismissButton = { TextButton(onOther ?: onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = goatty.muted.c)) { Text(dismiss) } },
+        dismissButton = { if (choice) TextButton(onOther ?: onDismiss, colors = ButtonDefaults.textButtonColors(contentColor = goatty.muted.c)) { Text(dismiss) } },
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = { NoGroup { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp), content = content) } },
         containerColor = goatty.dialog.c, titleContentColor = goatty.text.c, textContentColor = goatty.text.c,

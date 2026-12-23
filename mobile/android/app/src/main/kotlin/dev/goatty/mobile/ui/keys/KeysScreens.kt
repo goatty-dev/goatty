@@ -28,7 +28,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
@@ -177,12 +179,13 @@ private fun ImportKey(state: AppState, close: () -> Unit) {
     }, close, enabled = text.isNotBlank(), outside = false) {
         Field(name, { name = it }, "Name")
         Field(
-            text, { text = it; error = null }, "Private key", placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----", lines = 4, mono = true,
+            // Apps with accessibility access hear that there is one, not what it is.
+            text, { text = it; error = null }, "Private key", Modifier.semantics { if (text.isNotEmpty()) editableText = AnnotatedString("A key with ${text.length} characters") }, placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----", lines = 4, mono = true,
             keyboard = PasswordText.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Default), error = error.takeIf { !needs },
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuietButton("Paste", R.drawable.ic_clipboard_paste) {
-                text = context.pasted()
+                text = context.pasted(secret = true)
                 error = null
             }
             QuietButton("Open file", R.drawable.ic_folder_open) { file.launch(arrayOf("*/*")) }

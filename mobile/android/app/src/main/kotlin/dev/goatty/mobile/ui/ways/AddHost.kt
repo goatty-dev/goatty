@@ -115,13 +115,19 @@ fun PairQuestion(state: AppState) {
             failed = null
             state.run(
                 { state.core.app.pairWithCode(code.text).also { state.core.reread(Topic.HOSTS) } },
+                // It goes on after the question was put away.
                 done = {
-                    state.code = null
-                    state.replace(Screen.Host(it))
+                    if (state.code === code) {
+                        state.code = null
+                        state.replace(Screen.Host(it))
+                    } else {
+                        state.say("Paired with ${code.found.name}")
+                    }
                 },
                 failed = {
                     busy = false
                     failed = it
+                    if (state.code !== code) state.say("Couldn't pair with ${code.found.name}")
                 },
             )
         },
@@ -134,14 +140,15 @@ fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? 
     val context = LocalContext.current
     val off = failed is CoreException.TailscaleOff
     Ask(
-        if (found.known) "Pair with ${found.name} again?" else "Pair with ${found.name}?",
-        if (busy) "Pairing" else if (failed != null) "Try again" else "Pair", onPair, onDismiss, enabled = !busy, outside = !busy,
-        dismiss = if (off) (if (context.hasTailscale()) "Open Tailscale" else "Get Tailscale") else "Cancel", onOther = if (off) context::openTailscale else null,
+        if (found.replaces != null) "Replace ${found.replaces}?" else if (found.known) "Pair with ${found.name} again?" else "Pair with ${found.name}?",
+        if (busy) "Pairing" else if (failed != null) "Try again" else if (found.replaces != null) "Replace" else "Pair", onPair, onDismiss, enabled = !busy, outside = !busy,
+        dismiss = if (off) (if (context.hasTailscale()) "Open Tailscale" else "Get Tailscale") else if (busy) "Hide" else "Cancel", onOther = if (off) context::openTailscale else null, danger = found.replaces != null,
     ) {
         Body(found.address, goatty.muted.c)
         when {
             off -> Body("Turn on Tailscale on this phone. Nothing is sent to the host outside of it.", goatty.warningTone.text.c)
             failed != null -> Body(failed.words(), goatty.dangerTone.text.c)
+            found.replaces != null -> Body("This code has the name of ${found.replaces}, but another key. Go on only if goatty was set up anew there and the code comes from the computer itself.", goatty.warningTone.text.c)
             else -> Body("Then this phone can open terminals on it over Tailscale, until you unpair it.")
         }
     }
@@ -156,6 +163,9 @@ fun PairScreen(state: AppState) {
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<Throwable?>(null) }
     val context = LocalContext.current
+    // Tells this page from another one like it that was opened since.
+    val here = remember { booleanArrayOf(true) }
+    DisposableEffect(Unit) { onDispose { here[0] = false } }
     // The host's page would show its question for nothing.
     DisposableEffect(pairing) {
         val shown = pairing
@@ -178,21 +188,21 @@ fun PairScreen(state: AppState) {
             state.run({ state.core.app.startPairing(address) }, done = {
                 busy = false
                 // Too late for a page that was left.
-                if (state.top == Screen.Pair) pairing = it else it.cancel()
+                if (here[0]) pairing = it else it.cancel()
             }, failed = ::fail)
         },
         onSame = {
             busy = true
             val p = pairing ?: return@PairPage
             state.run({ p.wait().also { state.core.reread(Topic.HOSTS) } }, done = {
-                if (state.top == Screen.Pair) state.replace(Screen.Host(it))
+                if (here[0]) state.replace(Screen.Host(it))
             }, failed = { if (pairing === p) fail(it) })
         },
         onOther = {
             pairing?.cancel()
             pairing = null
+            state.say(if (busy) "Not paired" else "Not paired. Someone may be in between.")
             busy = false
-            state.say("Not paired. Someone may be in between.")
         },
         onTailscale = context::openTailscale,
         onBack = { state.back() },

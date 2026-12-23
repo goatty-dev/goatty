@@ -20,7 +20,7 @@ use crate::hosts::{Host, Way};
 use crate::install::{self, InstallStep};
 use crate::keys;
 use crate::platform::{Progress, Topic};
-use crate::questions::{KeyUse, QuestionField, QuestionKind};
+use crate::questions::{Answer, KeyUse, QuestionField, QuestionKind, Who};
 use crate::tailnet::{self, Dialer, HostTailscale};
 use crate::{CoreError, Ctx, now_unix, routes};
 
@@ -31,8 +31,11 @@ pub enum FailureKind {
     Network,
     /// The login was refused.
     Denied,
-    /// The computer shows another key than before.
+    /// The computer shows another key than before
+    /// ([`HostView::changed_key`]).
     HostKeyChanged,
+    /// It shows another key than its code says.
+    HostKeyUnexpected,
     /// Tailscale is off on the phone, or doesn't lead to the host.
     Tailscale,
     /// The host doesn't know this phone (anymore): pair again.
@@ -116,6 +119,19 @@ pub enum LoginWay {
     Nothing,
 }
 
+/// A host on the way, or the destination itself, shows another key than the
+/// app knows.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChangedKey {
+    /// Whose key it is.
+    pub host_id: String,
+    pub name: String,
+    /// What it shows now.
+    pub fingerprint: String,
+    /// The one that was confirmed; `None`: a code named another one.
+    pub saved: Option<String>,
+}
+
 /// A saved computer and its connection.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HostView {
@@ -142,6 +158,9 @@ pub struct HostView {
     /// The one of its other addresses that answered.
     #[uniffi(default)]
     pub reached_at: Option<String>,
+    /// Whose key changed, if that's why there's no connection.
+    #[uniffi(default)]
+    pub changed_key: Option<ChangedKey>,
 }
 
 /// The saved key a login was made with, to tell a refused key from one that
@@ -151,8 +170,43 @@ struct TriedKey {
     id: Option<String>,
     /// It was set up meanwhile, and logged in on a login of its own.
     works: bool,
-    /// The host showed another key than its code named.
-    wrong_host: bool,
+}
+
+/// Why the last login failed.
+#[derive(Clone)]
+struct Failure {
+    why: String,
+    needs_user: bool,
+    key: Option<WrongKey>,
+}
+
+/// A key that isn't the right one, at an address the SSH client knows.
+#[derive(Clone)]
+struct WrongKey {
+    host: String,
+    port: u16,
+    fingerprint: String,
+    saved: Option<String>,
+}
+
+impl WrongKey {
+    fn of(e: &goatty_ssh::Error) -> Option<Self> {
+        match e {
+            goatty_ssh::Error::HostKeyChanged { host, port, fingerprint, saved, .. } => {
+                Some(Self { host: host.clone(), port: *port, fingerprint: fingerprint.clone(), saved: Some(saved.clone()) })
+            }
+            goatty_ssh::Error::HostKeyUnexpected { host, port, fingerprint } => {
+                Some(Self { host: host.clone(), port: *port, fingerprint: fingerprint.clone(), saved: None })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl From<&goatty_ssh::Error> for Failure {
+    fn from(e: &goatty_ssh::Error) -> Self {
+        Self { why: e.to_string(), needs_user: e.needs_user(), key: WrongKey::of(e) }
+    }
 }
 
 /// The app's SSH client as goatty-client's way to run commands.
@@ -160,7 +214,7 @@ pub struct Shell {
     login: Login,
     tried: Arc<Mutex<TriedKey>>,
     /// The last failure, for hosts without panes to tell about it.
-    failure: Mutex<Option<(String, bool)>>,
+    failure: Mutex<Option<Failure>>,
 }
 
 impl Shell {
@@ -215,7 +269,7 @@ impl RemoteShell for Shell {
                 })
             }
             Err(e) => {
-                *self.failure.lock() = Some((e.to_string(), e.needs_user()));
+                *self.failure.lock() = Some(Failure::from(&e));
                 Err(e.into())
             }
         }
@@ -251,7 +305,7 @@ impl RemoteShell for PlainShell {
     fn exec(&self, _: &str, interactive: bool) -> Result<RemoteProcess> {
         // Without a login there would be nothing behind it.
         let login = self.shell.login.connect(interactive);
-        *self.shell.failure.lock() = login.as_ref().err().map(|e| (e.to_string(), e.needs_user()));
+        *self.shell.failure.lock() = login.as_ref().err().map(Failure::from);
         login?;
         let (stdin, stdout, hangup) = self.host.connect()?;
         Ok(RemoteProcess {
@@ -291,8 +345,13 @@ struct Asker {
     tried: Arc<Mutex<TriedKey>>,
 }
 
-fn asker(hop: &Hop) -> String {
-    format!("{}@{}", hop.user, hop.host)
+impl Asker {
+    /// Ask the user about `hop`, which may be a jump host on the way.
+    fn ask(&self, hop: &Hop, kind: QuestionKind) -> Option<Answer> {
+        let name = self.ctx.hosts.lock().get(&hop.id).map_or_else(|| hop.host.clone(), |h| h.label().to_string());
+        let who = Who { host_id: self.host_id.clone(), name, asker: format!("{}@{}", hop.user, hop.host) };
+        self.ctx.questions.ask(who, kind, || self.ctx.changed(Topic::Questions))
+    }
 }
 
 impl Ask for Asker {
@@ -316,9 +375,7 @@ impl Ask for Asker {
             }
         }
         if hop.id == self.host_id {
-            let mut now = self.tried.lock();
-            tried.wrong_host = now.wrong_host;
-            *now = tried;
+            *self.tried.lock() = tried;
         }
         if host.has_password {
             match platform.secret_get(Host::password_secret(&host.id), interactive) {
@@ -333,16 +390,14 @@ impl Ask for Asker {
         out
     }
 
+    fn expected_keys(&self, hop: &Hop) -> Vec<String> {
+        self.ctx.hosts.lock().get(&hop.id).map(|h| h.expected_keys.clone()).unwrap_or_default()
+    }
+
     fn host_key(&self, q: &goatty_ssh::HostKeyQuestion) -> bool {
-        let expected = self.ctx.hosts.lock().get(&q.hop.id).map(|h| h.expected_keys.clone()).unwrap_or_default();
-        if !expected.is_empty() {
-            let right = expected.contains(&q.fingerprint);
-            self.tried.lock().wrong_host = !right;
-            return right;
-        }
         let kind =
             QuestionKind::HostKey { algorithm: q.algorithm.clone(), fingerprint: q.fingerprint.clone(), known_before: q.known_before };
-        self.ctx.questions.ask(&self.host_id, asker(&q.hop), kind, || self.ctx.changed(Topic::Questions)).is_some()
+        self.ask(&q.hop, kind).is_some()
     }
 
     fn answer(&self, q: &goatty_ssh::Question) -> Option<goatty_ssh::Reply> {
@@ -357,7 +412,7 @@ impl Ask for Asker {
             saved_refused: q.saved_refused,
             can_remember: q.can_remember,
         };
-        let a = self.ctx.questions.ask(&self.host_id, asker(&q.hop), kind, || self.ctx.changed(Topic::Questions))?;
+        let a = self.ask(&q.hop, kind)?;
         Some(goatty_ssh::Reply { answers: a.fields, remember: a.remember })
     }
 
@@ -373,9 +428,13 @@ impl Ask for Asker {
         self.ctx.platform.sign(id.to_string(), data.to_vec()).map_err(|e| e.to_string())
     }
 
-    fn agent_keys(&self, _: &Hop) -> Vec<Credential> {
-        let keys = self.ctx.keys.lock().all().to_vec();
-        keys.iter().filter_map(|k| keys::credential(k, &*self.ctx.platform, false).ok().flatten()).collect()
+    fn agent_keys(&self, _: &Hop) -> Vec<String> {
+        self.ctx.keys.lock().all().iter().map(|k| k.public_key.clone()).collect()
+    }
+
+    fn agent_key(&self, key: &goatty_ssh::KeyInfo) -> Option<Credential> {
+        let key = self.ctx.keys.lock().all().iter().find(|k| k.fingerprint == key.fingerprint).cloned()?;
+        keys::credential(&key, &*self.ctx.platform, true).map_err(|e| log::warn!("key {}: {e}", key.name)).ok().flatten()
     }
 
     fn use_key(&self, r: &goatty_ssh::KeyUse) -> bool {
@@ -386,7 +445,7 @@ impl Ask for Asker {
             goatty_ssh::KeyPurpose::Unknown => KeyUse::Unknown,
         };
         let kind = QuestionKind::UseKey { key: name.unwrap_or_default(), fingerprint: r.key.fingerprint.clone(), purpose };
-        self.ctx.questions.ask(&self.host_id, asker(&r.hop), kind, || self.ctx.changed(Topic::Questions)).is_some()
+        self.ask(&r.hop, kind).is_some()
     }
 }
 
@@ -403,6 +462,7 @@ struct State {
     sessions: Vec<goatty_proto::SessionInfo>,
     sessions_at: Option<u64>,
     progress: Option<Arc<Progress>>,
+    changed_key: Option<ChangedKey>,
     /// Counts connects and disconnects: a slow connect that was given up on
     /// must not change anything anymore.
     attempt: u64,
@@ -618,14 +678,13 @@ impl HostConn {
             Err(e) => {
                 log::info!("connecting to {}: {e:#}", host.address);
                 let (mut phase, platform) = explain(&e);
-                if shell.tried.lock().wrong_host {
-                    let why = "This host shows another key than its code says. It may be another host.".into();
-                    phase = Phase::Failed { why, kind: FailureKind::Other };
-                } else if matches!(phase, Phase::Failed { kind: FailureKind::Network, .. }) && self.needs_tailscale() {
+                let key = e.downcast_ref().and_then(WrongKey::of).and_then(|k| self.whose(k));
+                if matches!(phase, Phase::Failed { kind: FailureKind::Network, .. }) && self.needs_tailscale() {
                     phase = Phase::Failed { why: CoreError::TailscaleOff.to_string(), kind: FailureKind::Tailscale };
                 }
                 self.update(attempt, |s| {
                     s.phase = phase;
+                    s.changed_key = key;
                     s.platform = platform.or(s.platform.take());
                 });
             }
@@ -654,7 +713,20 @@ impl HostConn {
     /// off.
     fn needs_tailscale(&self) -> bool {
         let Some(first) = self.ctx.hosts.lock().route(&self.id).into_iter().next() else { return false };
-        first.routes.is_empty() && tailnet::is_tailnet_name(&first.address) && tailnet::is_off(&self.ctx)
+        let mut addresses = std::iter::once(&first.address).chain(first.routes.iter().map(|r| &r.address));
+        addresses.all(|a| tailnet::is_tailnet_name(a)) && tailnet::is_off(&self.ctx)
+    }
+
+    /// Which saved host on the way shows this key.
+    fn whose(&self, key: WrongKey) -> Option<ChangedKey> {
+        let route = self.ctx.hosts.lock().route(&self.id);
+        let host = route.into_iter().find(|h| goatty_ssh::tidy(&h.address) == key.host && h.port == key.port)?;
+        Some(ChangedKey { name: host.label().to_string(), host_id: host.id, fingerprint: key.fingerprint, saved: key.saved })
+    }
+
+    /// The host whose key has to be forgotten to go on: a jump host maybe.
+    pub fn changed_key(&self) -> Option<ChangedKey> {
+        self.state.lock().changed_key.clone()
     }
 
     /// The way that worked is the first to try the next time.
@@ -742,8 +814,11 @@ impl HostConn {
             let s = self.state.lock();
             (s.dialer.clone(), s.conn.clone(), s.phase.clone())
         };
-        if matches!(phase, Phase::Failed { kind: FailureKind::Tailscale, .. }) {
-            // Maybe it was turned on.
+        let paired = || self.ctx.hosts.lock().get(&self.id).is_some_and(|h| h.way == Way::Tailscale);
+        if matches!(phase, Phase::Failed { kind: FailureKind::Tailscale, .. })
+            || matches!(phase, Phase::Failed { kind: FailureKind::Network, .. }) && paired()
+        {
+            // Maybe it was turned on, or switched to the right tailnet.
             if !tailnet::is_off(&self.ctx) {
                 self.connect();
             }
@@ -824,15 +899,16 @@ impl HostConn {
             sessions_at: s.sessions_at,
             tailscale_off: !matches!(s.phase, Phase::Connected | Phase::Idle)
                 && (matches!(s.phase, Phase::Failed { kind: FailureKind::Tailscale, .. })
-                    || s.dialer.as_ref().is_some_and(|d| d.trouble().is_some_and(|t| t.is_tailscale()))),
+                    || s.dialer.as_ref().is_some_and(|d| d.trouble().is_some_and(|t| t.is_off()))),
             has_tailscale: host.way != Way::Shell && s.phase == Phase::Connected,
             reached_at: s
                 .shell
                 .as_ref()
                 .filter(|_| s.phase == Phase::Connected && host.way != Way::Tailscale && host.jump.is_none())
                 .and_then(|shell| shell.login.route())
-                .filter(|r| (&r.host, r.port) != (&host.address, host.port))
+                .filter(|r| (r.host.as_str(), r.port) != (goatty_ssh::tidy(&host.address).as_str(), host.port))
                 .map(|r| if r.port == host.port { r.host } else { format!("{}:{}", r.host, r.port) }),
+            changed_key: s.changed_key.clone().filter(|_| matches!(s.phase, Phase::Failed { .. })),
             login: s.shell.as_ref().and_then(|s| s.way(host.key.as_ref())),
             // Without goattyd it's the app itself that answers.
             rtt_ms: s.conn.as_ref().filter(|_| host.way != Way::Shell).and_then(|c| c.rtt()).map(|d| d.as_millis() as u32),
@@ -958,7 +1034,7 @@ impl HostConn {
         let tried = check.connect(true);
         check.reset();
         tried.context("the host didn't accept the new key")?;
-        *shell.tried.lock() = TriedKey { id: Some(key.id.clone()), works: true, wrong_host: false };
+        *shell.tried.lock() = TriedKey { id: Some(key.id.clone()), works: true };
         self.ctx.hosts.lock().edit(&self.id, |h| h.key = Some(key.id.clone()));
         self.ctx.changed(Topic::Hosts);
         Ok(())
@@ -988,24 +1064,31 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
         let mut failure = shell.and_then(|s| s.failure.lock().clone());
         let mut refused = None;
         if let Some(dialer) = dialer {
-            failure = dialer.trouble().map(|t| (t.to_string(), false));
+            failure = dialer.trouble().map(|t| Failure { why: t.to_string(), needs_user: false, key: None });
             if !up && dialer.went_quiet(up_at) {
                 host.ask_why_refused(&conn, &dialer);
             }
             refused = dialer.refused();
         }
-        let now = match (up, &failure) {
+        let mut changed_key = None;
+        let now = match (up, failure) {
             (true, _) => Phase::Connected,
             _ if refused.is_some() => refused.map(|(why, kind)| Phase::Failed { why, kind }).unwrap_or_default(),
-            (false, Some((why, true))) => Phase::NeedsUser { why: why.clone() },
-            (false, f) => Phase::Reconnecting { why: f.as_ref().map(|f| f.0.clone()).unwrap_or_default() },
+            // Asking again doesn't help: the user has to look at the key.
+            (false, Some(Failure { why, key: Some(key), .. })) => {
+                let kind = if key.saved.is_some() { FailureKind::HostKeyChanged } else { FailureKind::HostKeyUnexpected };
+                changed_key = host.whose(key);
+                Phase::Failed { why, kind }
+            }
+            (false, Some(Failure { why, needs_user: true, .. })) => Phase::NeedsUser { why },
+            (false, f) => Phase::Reconnecting { why: f.map(|f| f.why).unwrap_or_default() },
         };
         if was.as_ref() != Some(&now) {
             if up {
                 host.remember_route();
             }
             let current = host.state.lock().phase.clone();
-            if current != now && !host.update(attempt, |s| s.phase = now.clone()) {
+            if current != now && !host.update(attempt, |s| (s.phase, s.changed_key) = (now.clone(), changed_key)) {
                 return;
             }
             if up && was.is_some() {
@@ -1044,6 +1127,7 @@ fn explain(e: &anyhow::Error) -> (Phase, Option<String>) {
     let kind = match e.downcast_ref::<goatty_ssh::Error>() {
         Some(goatty_ssh::Error::Cancelled) => return (Phase::Idle, None),
         Some(goatty_ssh::Error::HostKeyChanged { .. }) => FailureKind::HostKeyChanged,
+        Some(goatty_ssh::Error::HostKeyUnexpected { .. }) => FailureKind::HostKeyUnexpected,
         Some(goatty_ssh::Error::HostKeyUnknown { .. }) => return (Phase::Idle, None),
         Some(goatty_ssh::Error::Denied { .. }) => FailureKind::Denied,
         Some(

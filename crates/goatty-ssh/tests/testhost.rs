@@ -40,6 +40,8 @@ struct User {
     signer: Option<Signer>,
     signed: AtomicUsize,
     think: Duration,
+    /// What a code said about the host's keys.
+    expected: Vec<String>,
     /// Lets programs on the host use the keys.
     lend: bool,
     uses: Mutex<Vec<KeyUse>>,
@@ -70,8 +72,14 @@ impl Ask for User {
         self.signed.fetch_add(1, Ordering::Relaxed);
         self.signer.as_ref().ok_or("no key")?(data)
     }
-    fn agent_keys(&self, _: &Hop) -> Vec<Credential> {
-        self.credentials.clone()
+    fn expected_keys(&self, _: &Hop) -> Vec<String> {
+        self.expected.clone()
+    }
+    fn agent_keys(&self, _: &Hop) -> Vec<String> {
+        self.credentials.iter().filter_map(|c| if let Credential::Key(k) = c { Some(k.info().public) } else { None }).collect()
+    }
+    fn agent_key(&self, _: &goatty_ssh::KeyInfo) -> Option<Credential> {
+        self.credentials.first().cloned()
     }
     fn use_key(&self, request: &KeyUse) -> bool {
         self.uses.lock().push(request.clone());
@@ -432,6 +440,31 @@ fn several_routes_with_one_key() {
         Err(Error::HostKeyChanged { .. }) => {}
         other => panic!("{:?}", other.err()),
     }
+}
+
+#[test]
+#[ignore = "needs testhost"]
+fn keys_from_a_code() {
+    let route = |port| Route { host: "127.0.0.1".into(), port };
+    let s = setup(vec![hop("dev", 2200)], User { credentials: vec![password()], ..trusting() });
+    s.login.connect(true).unwrap();
+    let right = s.keys.list()[0].fingerprint.clone();
+    let with = |expected: &str, ports: &[u16]| {
+        let mut inner = Hop::new("inner", "inner", 22, "dev");
+        inner.routes = ports.iter().map(|p| route(*p)).collect();
+        // Nobody would confirm a key here.
+        let user = User { credentials: vec![password()], expected: vec![expected.into()], ..User::default() };
+        setup(vec![hop("dev", 2200), inner], user)
+    };
+    // Something else has the first address: the code tells, the next is tried.
+    let s = with(&right, &[2300, 22]);
+    assert_eq!(output(&s.login, "whoami").0, "dev\n");
+    assert!(s.user.host_questions.lock().is_empty());
+    let s = with(&right, &[2300]);
+    assert!(matches!(s.login.exec("true", true), Err(Error::HostKeyUnexpected { .. })));
+    let s = with("SHA256:other", &[22]);
+    assert!(matches!(s.login.exec("true", true), Err(Error::HostKeyUnexpected { .. })));
+    assert!(s.keys.list().is_empty());
 }
 
 #[test]

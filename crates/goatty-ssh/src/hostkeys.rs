@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use russh::keys::{Algorithm, PublicKey};
 use sha1::Sha1;
 
+use crate::config::wild;
 use crate::keys::fingerprint;
 use crate::{Error, Result};
 
@@ -99,6 +100,24 @@ fn names(hosts: &str, name: &str) -> bool {
     found
 }
 
+/// [`names`] for `@revoked`, where patterns count too: `*.corp`, `!box.corp`.
+fn covers(hosts: &str, name: &str) -> bool {
+    let mut found = false;
+    for h in hosts.split(',') {
+        match h.strip_prefix('!') {
+            Some(not) if wild(not, name) => return false,
+            Some(_) => {}
+            None => found |= names(h, name) || wild(h, name),
+        }
+    }
+    found
+}
+
+/// A name as it's written into the file. Host names ignore case, hashes don't.
+fn lower(name: &str) -> String {
+    if name.starts_with("|1|") { name.to_string() } else { name.to_ascii_lowercase() }
+}
+
 impl HostKeys {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: Arc::new(path.into()), lock: Arc::default() }
@@ -142,9 +161,7 @@ impl HostKeys {
         let _guard = self.lock.lock();
         let name = entry_name(host, port);
         let revoked = |e: &Entry<'_>| {
-            e.marker == Some("revoked")
-                && (e.hosts == "*" || names(e.hosts, &name))
-                && e.key.as_ref().is_ok_and(|k| k.key_data() == key.key_data())
+            e.marker == Some("revoked") && covers(e.hosts, &name) && e.key.as_ref().is_ok_and(|k| k.key_data() == key.key_data())
         };
         if self.read()?.lines().filter_map(entry).any(|e| revoked(&e)) {
             return Ok(Check::Revoked);
@@ -202,6 +219,14 @@ impl HostKeys {
         Ok(found)
     }
 
+    /// Forget one line of [`Self::list`].
+    pub fn remove(&self, hosts: &str, key: &str) -> Result<()> {
+        let _guard = self.lock.lock();
+        let text = self.read()?;
+        let is = |l: &str| entry(l).is_some_and(|e| e.marker.is_none() && e.hosts == hosts && e.key.is_ok_and(|k| fingerprint(&k) == key));
+        self.write(text.lines().filter(|l| !is(l)))
+    }
+
     pub fn list(&self) -> Vec<KnownHost> {
         let _guard = self.lock.lock();
         self.read()
@@ -224,7 +249,8 @@ impl HostKeys {
     pub fn import(&self, text: &str) -> Result<Imported> {
         let _guard = self.lock.lock();
         let ours = self.read()?;
-        let ours: Vec<Entry<'_>> = ours.lines().filter_map(entry).filter(|e| e.key.is_ok()).collect();
+        // Grows by what is taken over: the file may contradict itself.
+        let mut ours: Vec<Entry<'_>> = ours.lines().filter_map(entry).filter(|e| e.key.is_ok()).collect();
         let key_of = |e: &Entry<'_>| e.key.as_ref().ok().map(|k| k.key_data().clone());
         let mut done = Imported::default();
         let mut new: Vec<String> = Vec::new();
@@ -234,12 +260,13 @@ impl HostKeys {
                 continue;
             };
             if e.marker == Some("revoked") {
-                let line = format!("@revoked {}", own_line(&e.hosts.to_ascii_lowercase(), key)?);
-                if ours.iter().any(|o| o.marker == e.marker && key_of(o) == key_of(&e)) {
+                if ours.iter().any(|o| o.marker == e.marker && key_of(o) == key_of(&e) && o.hosts.eq_ignore_ascii_case(e.hosts)) {
                     done.known += 1
                 } else {
+                    let hosts: Vec<String> = e.hosts.split(',').map(lower).collect();
                     done.added += 1;
-                    new.push(line)
+                    new.push(format!("@revoked {}", own_line(&hosts.join(","), key)?));
+                    ours.push(e);
                 }
                 continue;
             }
@@ -254,7 +281,7 @@ impl HostKeys {
             };
             let mut add = Vec::new();
             for name in e.hosts.split(',') {
-                let name = if name.starts_with("|1|") { name.to_string() } else { name.to_ascii_lowercase() };
+                let name = lower(name);
                 let mut saved = ours.iter().filter(|o| same(o, &name)).filter_map(|o| o.key.as_ref().ok()).peekable();
                 let some = saved.peek().is_some();
                 let (mut known_already, mut conflict) = (false, false);
@@ -271,11 +298,9 @@ impl HostKeys {
                 }
             }
             if !add.is_empty() {
-                let line = own_line(&add.join(","), key)?;
-                if !new.contains(&line) {
-                    done.added += add.len() as u32;
-                    new.push(line);
-                }
+                done.added += add.len() as u32;
+                new.push(own_line(&add.join(","), key)?);
+                ours.push(e);
             }
         }
         if !new.is_empty() {
@@ -296,8 +321,15 @@ fn own_line(hosts: &str, key: &PublicKey) -> Result<String> {
     Ok(format!("{hosts} {}", key.trim()))
 }
 
+/// As people write a host, to how its key is saved: names ignore case, and
+/// brackets are only around IPv6 addresses to set the port apart.
+pub fn tidy(host: &str) -> String {
+    host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+}
+
 fn entry_name(host: &str, port: u16) -> String {
-    if port == 22 { host.to_string() } else { format!("[{host}]:{port}") }
+    let host = tidy(host);
+    if port == 22 { host } else { format!("[{host}]:{port}") }
 }
 
 #[cfg(test)]
@@ -370,6 +402,42 @@ mod tests {
 
         assert!(keys.forget("nas", 22).unwrap());
         assert_eq!(keys.check("nas", 22, &c).unwrap(), Check::Unknown);
+    }
+
+    #[test]
+    fn revoked_keys_and_contradictions() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = HostKeys::new(dir.path().join("known_hosts"));
+        let key = || SoftwareKey::generate(KeyKind::Ed25519, "").unwrap().0.public_key().clone();
+        let (a, b, c) = (key(), key(), key());
+        let text = |k: &PublicKey| k.to_openssh().unwrap();
+        let mut mac = Hmac::<Sha1>::new_from_slice(b"01234567890123456789").unwrap();
+        mac.update(b"nas");
+        let hashed = format!("|1|{}|{}", BASE64.encode(b"01234567890123456789"), BASE64.encode(&mac.finalize().into_bytes()));
+
+        // For one hashed name, then for a pattern, then everywhere.
+        keys.import(&format!("@revoked {hashed} {}\n@revoked *.corp,!ok.corp {}", text(&a), text(&b))).unwrap();
+        assert_eq!(keys.check("nas", 22, &a).unwrap(), Check::Revoked);
+        assert_eq!(keys.check("box.corp", 22, &b).unwrap(), Check::Revoked);
+        assert_eq!(keys.check("ok.corp", 22, &b).unwrap(), Check::Unknown);
+        assert_eq!(keys.check("box", 22, &a).unwrap(), Check::Unknown);
+        assert_eq!(keys.import(&format!("@revoked * {}", text(&a))).unwrap().added, 1);
+        assert_eq!(keys.check("box", 22, &a).unwrap(), Check::Revoked);
+
+        // Two keys for one host in the same file: only the first counts.
+        let done = keys.import(&format!("web {}\nweb {}\nweb {}", text(&b), text(&c), text(&b))).unwrap();
+        assert_eq!((done.added, done.known, done.conflicts.len()), (1, 1, 1), "{done:?}");
+        assert!(matches!(keys.check("web", 22, &c).unwrap(), Check::Changed { .. }));
+
+        // However the address is written.
+        keys.add("::1", 2222, &c).unwrap();
+        assert!(keys.forget("[::1]", 2222).unwrap() && keys.forget("WEB", 22).unwrap());
+
+        keys.add("one", 22, &c).unwrap();
+        keys.add("two", 22, &c).unwrap();
+        let one = keys.list().remove(0);
+        keys.remove(&one.host, &one.fingerprint).unwrap();
+        assert_eq!(keys.list().iter().map(|k| k.host.as_str()).collect::<Vec<_>>(), ["two"]);
     }
 
     #[test]

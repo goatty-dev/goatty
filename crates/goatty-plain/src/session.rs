@@ -8,16 +8,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use goatty_proto::{Frame, ReqId, ServerMsg, SessionId, SessionInfo, TopLineCause, WinSize, encode};
+use goatty_proto::{ReqId, ServerMsg, SessionId, SessionInfo, TopLineCause, WinSize};
 use goatty_ssh::Size;
 use goatty_term::{Palette, TermSize, Terminal, TerminalChannels, UiEvent};
 use parking_lot::Mutex;
 
-use crate::{Control, Shell, send};
+use crate::{Control, Out, Shell};
 
 struct Subscriber {
     client: u64,
-    out: flume::Sender<Frame>,
+    out: Out,
 }
 
 pub(crate) struct Session {
@@ -95,7 +95,7 @@ impl Session {
             // The input thread holds the way to the shell open.
             me.input(vec![]);
             if let Some(sub) = me.sub.lock().take() {
-                send(&sub.out, &ServerMsg::Exited { session: me.id, code });
+                sub.out.send(&ServerMsg::Exited { session: me.id, code });
             }
             ended(me.id, code.is_none() && !me.killed.load(Ordering::Acquire));
         })?;
@@ -107,11 +107,10 @@ impl Session {
         {
             let mut sub = self.sub.lock();
             self.term.feed(bytes);
-            if let Some(s) = &*sub {
-                let frame = encode(&ServerMsg::Output { session: self.id, data: bytes.to_vec() });
-                if frame.is_ok_and(|f| s.out.send(f).is_err()) {
-                    *sub = None;
-                }
+            if let Some(s) = &*sub
+                && !s.out.send(&ServerMsg::Output { session: self.id, data: bytes.to_vec() })
+            {
+                *sub = None;
             }
         }
         for answer in self.channels.replies.try_iter() {
@@ -131,22 +130,22 @@ impl Session {
 
     fn tell_cwd(&self) {
         if let Some(s) = &*self.sub.lock() {
-            send(&s.out, &ServerMsg::Cwd { session: self.id, cwd: self.cwd() });
+            s.out.send(&ServerMsg::Cwd { session: self.id, cwd: self.cwd() });
         }
     }
 
     /// Show it to a client, from here on.
-    pub fn subscribe(&self, client: u64, out: &flume::Sender<Frame>, req: ReqId, size: WinSize, history: u32) {
+    pub fn subscribe(&self, client: u64, out: &Out, req: ReqId, size: WinSize, history: u32) {
         let mut sub = self.sub.lock();
         self.apply(size);
         let (cols, rows) = self.term.size();
         let now = WinSize { cols, rows, cell_width: 0, cell_height: 0 };
-        send(out, &ServerMsg::SizeControl { session: self.id, size: now, controlling: true });
+        out.send(&ServerMsg::SizeControl { session: self.id, size: now, controlling: true });
         let snapshot = self.term.reattach_snapshot_with_history(history as usize);
-        send(out, &ServerMsg::Attached { req, session: self.id, snapshot });
+        out.send(&ServerMsg::Attached { req, session: self.id, snapshot });
         self.tell_top_line(out, TopLineCause::Attach);
         if let Some(cwd) = self.cwd() {
-            send(out, &ServerMsg::Cwd { session: self.id, cwd: Some(cwd) });
+            out.send(&ServerMsg::Cwd { session: self.id, cwd: Some(cwd) });
         }
         *sub = Some(Subscriber { client, out: out.clone() });
     }
@@ -158,9 +157,9 @@ impl Session {
         }
     }
 
-    fn tell_top_line(&self, out: &flume::Sender<Frame>, cause: TopLineCause) {
+    fn tell_top_line(&self, out: &Out, cause: TopLineCause) {
         if let Some(line) = self.term.top_line() {
-            send(out, &ServerMsg::TopLine { session: self.id, line, cause });
+            out.send(&ServerMsg::TopLine { session: self.id, line, cause });
         }
     }
 
@@ -192,7 +191,7 @@ impl Session {
             if changed {
                 let (cols, rows) = self.term.size();
                 let now = WinSize { cols, rows, cell_width: 0, cell_height: 0 };
-                send(&s.out, &ServerMsg::SizeControl { session: self.id, size: now, controlling: true });
+                s.out.send(&ServerMsg::SizeControl { session: self.id, size: now, controlling: true });
             }
             self.tell_top_line(&s.out, TopLineCause::Resize);
         }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use goatty_client::{Connection, Endpoint, PaneEvent, PaneSink, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget};
 use goatty_plain::{Control, Hangup, PlainHost, Shell, Start, Starter};
-use goatty_proto::{SaveOutcome, WinSize};
+use goatty_proto::{ClientMsg, SaveOutcome, ServerMsg, StreamOpts, WinSize, read_msg, write_msg};
 use goatty_ssh::{Ask, Credential, Hop, HostKeyQuestion, HostKeys, Login, Size, Terminal, Zeroizing};
 use parking_lot::Mutex;
 
@@ -224,6 +224,26 @@ fn workspaces_hold_the_tabs() {
     let list = s.conn.list_workspaces().unwrap();
     assert_eq!((list.len(), list[0].tabs, list[0].sessions.clone()), (1, 1, vec![id]));
     assert_eq!(s.conn.get_workspace(info.id).unwrap().unwrap().json, r#"{"a":1}"#);
+}
+
+#[test]
+fn a_client_that_stops_reading_holds_up_nobody() {
+    let host = PlainHost::new("box", "me", Box::new(|| None), Box::new(Local(Arc::default())));
+    let (mut to, mut from, _hangup) = host.connect().unwrap();
+    write_msg(&mut to, &ClientMsg::Create { req: 1, size: SIZE, cwd: None, opts: StreamOpts::REMOTE }).unwrap();
+    let session = loop {
+        if let ServerMsg::Attached { session, .. } = read_msg(&mut from).unwrap() {
+            break session;
+        }
+    };
+    // More than all the queues hold.
+    write_msg(&mut to, &ClientMsg::Input { session, data: b"yes | head -c 100000000\n".to_vec() }).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = host.clone();
+    std::thread::spawn(move || tx.send(h.connect().map(|_| h.open_shells()).ok()));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("the next client gets through"), Some(1));
+    drop(from);
 }
 
 // ---- a real host ----

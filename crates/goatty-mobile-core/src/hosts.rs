@@ -303,7 +303,7 @@ impl Hosts {
 
     /// Whether jumping through `from` works for host `avoid`: every hop is
     /// saved and none is `avoid`.
-    fn reaches(&self, from: &str, avoid: &str) -> bool {
+    pub(crate) fn reaches(&self, from: &str, avoid: &str) -> bool {
         let mut next = Some(from);
         for _ in 0..=self.list.len() {
             let Some(id) = next else { return true };

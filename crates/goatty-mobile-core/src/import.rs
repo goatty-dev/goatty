@@ -23,6 +23,10 @@ pub struct FoundHost {
     pub key_file: Option<String>,
     /// Runs on connect.
     pub command: Option<String>,
+    /// Programs there may ask for the phone's keys.
+    pub forward_agent: bool,
+    /// It, or a jump host on its way, doesn't say which user.
+    pub needs_user: bool,
     /// The app has this host already.
     pub known: bool,
     /// What the app can't take over, in the file's words.
@@ -85,6 +89,14 @@ fn same(saved: &Host, address: &str, port: u16, user: Option<&str>) -> bool {
     saved.way != Way::Tailscale && saved.address.eq_ignore_ascii_case(address) && saved.port == port && user.is_none_or(|u| u == saved.user)
 }
 
+fn needs_user(config: &Config, h: &ConfigHost, depth: usize) -> bool {
+    let jump = |j: &String| match config.hosts.iter().find(|h| h.alias == *j) {
+        Some(h) => depth < 8 && needs_user(config, h, depth + 1),
+        None => hosts::parse_address(j).user.is_none(),
+    };
+    h.user.is_none() || h.jumps.iter().any(jump)
+}
+
 pub fn read(text: &str, saved: &Hosts) -> Result<FoundHosts, CoreError> {
     let config = Config::parse(text)?;
     let hosts = config.hosts.iter().map(|h| FoundHost {
@@ -95,6 +107,8 @@ pub fn read(text: &str, saved: &Hosts) -> Result<FoundHosts, CoreError> {
         jumps: h.jumps.clone(),
         key_file: h.identity_files.first().map(|f| file_name(f)),
         command: h.command.clone(),
+        forward_agent: h.forward_agent,
+        needs_user: needs_user(&config, h, 0),
         known: saved.all().iter().any(|s| same(s, &h.address, port(h), h.user.as_deref())),
         ignored: h.ignored.clone(),
     });
@@ -172,6 +186,15 @@ impl Adding<'_> {
             // A jump host that has its own way keeps it.
             let own = self.saved.get(&id).is_some_and(|h| h.jump.is_some());
             if let Some(before) = last.take().filter(|b| !own && *b != id) {
+                // Hosts that were here before stay as they are.
+                if !self.added.contains(&id) {
+                    return Err(format!(
+                        "{j} is saved already and connects directly, but this needs a jump host before it. Change that first."
+                    ));
+                }
+                if !self.saved.reaches(&before, &id) {
+                    return Err("The jump hosts lead in a circle.".into());
+                }
                 self.saved.edit(&id, |h| h.jump = Some(before));
             }
             last = Some(id);
@@ -275,5 +298,27 @@ Include other
         let text = "Host a\n ProxyJump b\nHost b\n ProxyJump a\n";
         assert!(add(text, &names(&["a"]), "me", &[], &mut saved).is_err());
         assert!(saved.all().is_empty());
+        // One that only shows with two jumps in a row.
+        let text = "Host j2\nHost j1\n ProxyJump j2\nHost inner\n ProxyJump j1,j2\n";
+        assert!(add(text, &names(&["inner"]), "me", &[], &mut saved).is_err());
+        assert!(saved.all().is_empty());
+    }
+
+    #[test]
+    fn saved_hosts_stay_as_they_are() {
+        let (mut saved, _dir) = hosts();
+        let hop2 = saved.put(Host::new("hop2", 2200, "second")).unwrap();
+        assert!(add(CONFIG, &names(&["inner"]), "me", &[], &mut saved).is_err());
+        assert_eq!((saved.all().len(), saved.get(&hop2).unwrap().jump.clone()), (1, None));
+    }
+
+    #[test]
+    fn who_needs_a_user() {
+        let (saved, _dir) = hosts();
+        let text = "Host a\n User x\n ProxyJump gate.example\nHost b\n User x\n ProxyJump me@gate.example\nHost c\n User x\n ProxyJump a\n ForwardAgent yes\nHost d\n User x\n ForwardAgent /run/agent\n";
+        let found = read(text, &saved).unwrap().hosts;
+        assert_eq!(found.iter().map(|h| h.needs_user).collect::<Vec<_>>(), [true, false, true, false]);
+        assert_eq!(found.iter().map(|h| h.forward_agent).collect::<Vec<_>>(), [false, false, true, false]);
+        assert_eq!(found[3].ignored, ["ForwardAgent"]);
     }
 }

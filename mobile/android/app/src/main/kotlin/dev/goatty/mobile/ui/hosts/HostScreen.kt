@@ -312,7 +312,7 @@ fun HostPage(
             }
         }
         "host key" -> Ask("Trust the new key?", "Forget the old key", { ask = null; act.forgetHostKey() }, { ask = null }, danger = true) {
-            Body("Only if you know why ${view.host.label} has a new key, for example after a reinstall. You see the new key before connecting.")
+            Body("Only if you know why ${view.changedKey?.name ?: view.host.label} has a new key, for example after a reinstall. You see the new key before connecting.")
         }
         "end sessions" -> Ask("Update and end sessions?", "End and update", { ask = null; act.install(true) }, { ask = null }, danger = true) {
             Body("This goattyd is too old to hand its sessions over. Everything running in them stops.")
@@ -431,12 +431,25 @@ private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHos
         ) {
             QuietButton("Leave", R.drawable.ic_arrow_left, onClick = act.back)
             QuietButton("Pair again", R.drawable.ic_scan_qr_code, danger = true, onClick = act.pairAgain)
-        } else Notice(
-            goatty.dangerTone, "This may not be your host",
-            "It shows another key than last time. It was reinstalled, or someone is listening in. No password was sent.", R.drawable.ic_triangle_alert,
+        } else {
+            val key = view.changedKey
+            // A jump host's key is that host's matter, not the destination's.
+            val other = key?.takeIf { it.hostId != view.host.id }?.name
+            Notice(
+                goatty.dangerTone, if (other == null) "This may not be your host" else "This may not be $other",
+                (if (other == null) "It shows" else "The way leads through it, and it shows") + " another key than last time. It was reinstalled, or someone is listening in. No password was sent to it.", R.drawable.ic_triangle_alert,
+            ) {
+                QuietButton("Leave", R.drawable.ic_arrow_left, onClick = act.back)
+                QuietButton("It has a new key", R.drawable.ic_key_round, danger = true, onClick = onHostKey)
+            }
+            if (key != null) Code("New: ${key.fingerprint}" + key.saved?.let { "\nBefore: $it" }.orEmpty())
+        }
+        FailureKind.HOST_KEY_UNEXPECTED -> Notice(
+            goatty.dangerTone, "This may not be ${view.changedKey?.name ?: "your host"}",
+            "It shows another key than its code said. Maybe something else has its address in this network. No password was sent to it.", R.drawable.ic_triangle_alert,
         ) {
-            QuietButton("Leave", R.drawable.ic_arrow_left, onClick = act.back)
-            QuietButton("It has a new key", R.drawable.ic_key_round, danger = true, onClick = onHostKey)
+            PrimaryButton("Try again", R.drawable.ic_refresh, onClick = act.connect)
+            QuietButton("Compare keys", R.drawable.ic_key_round, onClick = act.forgetHostKey)
         }
         FailureKind.DENIED -> Notice(goatty.dangerTone, "Sign-in refused", phase.why, R.drawable.ic_lock) { Again(act, true) }
         FailureKind.NETWORK -> Notice(goatty.dangerTone, "Can't reach ${view.host.address}", phase.why, R.drawable.ic_globe) { Again(act, true) }
@@ -495,11 +508,21 @@ private fun Daemon(view: HostView, phase: Phase.NeedsDaemon, act: HostActions, o
             } else {
                 Code("goatty update")
             }
+            Without(view, act)
         }
-        is DaemonProblem.TooNew -> Notice(
-            goatty.warningTone, "Update this app", "goattyd ${problem.version.orEmpty()} on the host is newer than the app understands.", R.drawable.ic_download,
-        ) { QuietButton("Try again", R.drawable.ic_refresh, onClick = act.connect) }
+        is DaemonProblem.TooNew -> {
+            Notice(
+                goatty.warningTone, "Update this app", "goattyd ${problem.version.orEmpty()} on the host is newer than the app understands.", R.drawable.ic_download,
+            ) { QuietButton("Try again", R.drawable.ic_refresh, onClick = act.connect) }
+            Without(view, act)
+        }
     }
+}
+
+/** Plain shells work whatever goattyd is there. A host that is only known over Tailscale has none. */
+@Composable
+private fun Without(view: HostView, act: HostActions) {
+    if (view.host.way != Way.TAILSCALE) QuietButton("Use it without goattyd", R.drawable.ic_terminal, Modifier.fillMaxWidth()) { act.way(Way.SHELL) }
 }
 
 @Composable

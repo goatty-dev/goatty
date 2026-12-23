@@ -2,6 +2,7 @@ package dev.goatty.mobile.ui
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -113,6 +114,15 @@ class AppState(val core: Core, val scope: CoroutineScope) {
 
     /** A new host whose form is about to open, filled in from a code. */
     var draft: Host? = null
+        set(value) {
+            field = value
+            // The form may be open already.
+            if (value != null) drafts++
+        }
+
+    /** Counts what came for the form. */
+    var drafts by mutableIntStateOf(0)
+        private set
 
     /** Notices over the app now, newest first. */
     val toasts = mutableStateListOf<Notice>()

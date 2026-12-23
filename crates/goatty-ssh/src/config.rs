@@ -72,7 +72,7 @@ fn matches(patterns: &[String], name: &str) -> bool {
 }
 
 /// `*` and `?`, ignoring case.
-fn wild(pattern: &str, name: &str) -> bool {
+pub(crate) fn wild(pattern: &str, name: &str) -> bool {
     let (p, n): (Vec<char>, Vec<char>) = (pattern.to_lowercase().chars().collect(), name.to_lowercase().chars().collect());
     let (mut i, mut j) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
@@ -195,6 +195,9 @@ fn host(alias: String, blocks: &[Block]) -> ConfigHost {
         },
         _ => {}
     }
+    if one("forwardagent").is_some_and(|v| !v.eq_ignore_ascii_case("yes") && !v.eq_ignore_ascii_case("no")) {
+        ignored.push("ForwardAgent".into());
+    }
     for (key, name) in [("pkcs11provider", "PKCS11Provider"), ("securitykeyprovider", "SecurityKeyProvider")] {
         if one(key).is_some() {
             ignored.push(name.into());
@@ -209,7 +212,8 @@ fn host(alias: String, blocks: &[Block]) -> ConfigHost {
         identity_files: files("identityfile"),
         certificate_files: files("certificatefile"),
         command: all("remotecommand").map(|v| v.join(" ")).filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("none")),
-        forward_agent: one("forwardagent").is_some_and(|v| !v.eq_ignore_ascii_case("no")),
+        // A path means one certain agent of that computer, not every key here.
+        forward_agent: one("forwardagent").is_some_and(|v| v.eq_ignore_ascii_case("yes")),
         ignored,
         alias,
     }

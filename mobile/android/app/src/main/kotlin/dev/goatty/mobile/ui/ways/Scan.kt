@@ -72,9 +72,12 @@ import java.util.concurrent.Executors
 
 private fun Context.mayUseCamera() = ContextCompat.checkSelfPermission(this, CAMERA) == PackageManager.PERMISSION_GRANTED
 
-fun Context.pasted(): String {
-    val clip = getSystemService(ClipboardManager::class.java).primaryClip
-    return clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+/** What's in the clipboard. [secret]: and nobody else should find it there afterwards. */
+fun Context.pasted(secret: Boolean = false): String {
+    val board = getSystemService(ClipboardManager::class.java)
+    val text = board.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+    if (secret && text.isNotEmpty()) board.clearPrimaryClip()
+    return text
 }
 
 @Composable
@@ -115,7 +118,7 @@ fun ScanScreen(state: AppState) {
         onBack = { state.back() },
     ) {
         // Not while a code that was found waits for an answer.
-        Camera(state.code == null) { text ->
+        Camera(state.code == null, { problem = "The camera doesn't work right now. Copy the code on the computer and paste it here." }) { text ->
             problem = null
             state.useCode(text) { problem = it }
         }
@@ -151,7 +154,7 @@ fun ScanPage(sight: Sight, problem: String? = null, onAllow: () -> Unit = {}, on
 
 /** What the camera sees. [onCode] hears of a code once, until it was taken away. */
 @Composable
-private fun Camera(on: Boolean, onCode: (String) -> Unit) {
+private fun Camera(on: Boolean, onBroken: () -> Unit, onCode: (String) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val found by rememberUpdatedState(onCode)
@@ -187,6 +190,7 @@ private fun Camera(on: Boolean, onCode: (String) -> Unit) {
                 provider.bindToLifecycle(owner, side, preview, analysis)
             } catch (e: Exception) {
                 Log.w("goatty", "camera", e)
+                onBroken()
             }
         }, main)
         onDispose {

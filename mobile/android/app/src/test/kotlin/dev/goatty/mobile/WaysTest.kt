@@ -16,6 +16,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.goatty.mobile.core.App
 import dev.goatty.mobile.core.AppConfig
+import dev.goatty.mobile.core.ChangedKey
 import dev.goatty.mobile.core.DaemonProblem
 import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.FoundCode
@@ -24,14 +25,19 @@ import dev.goatty.mobile.core.FoundHosts
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostTailscale
 import dev.goatty.mobile.core.HostView
+import dev.goatty.mobile.core.ImportedHostKeys
 import dev.goatty.mobile.core.KeyCertificate
 import dev.goatty.mobile.core.KeyHome
+import dev.goatty.mobile.core.KeyUse
 import dev.goatty.mobile.core.KnownHostKey
 import dev.goatty.mobile.core.LoginWay
 import dev.goatty.mobile.core.PairRequest
 import dev.goatty.mobile.core.PairedDevice
 import dev.goatty.mobile.core.PairingWindow
 import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.Question
+import dev.goatty.mobile.core.QuestionField
+import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.SshKey
 import dev.goatty.mobile.core.TailscaleState
 import dev.goatty.mobile.core.Way
@@ -44,12 +50,14 @@ import dev.goatty.mobile.ui.hosts.HostForm
 import dev.goatty.mobile.ui.hosts.HostPage
 import dev.goatty.mobile.ui.hosts.HostsPage
 import dev.goatty.mobile.ui.hosts.More
+import dev.goatty.mobile.ui.hosts.QuestionDialog
 import dev.goatty.mobile.ui.hosts.wayTo
 import dev.goatty.mobile.ui.keys.KeyPage
 import dev.goatty.mobile.ui.ways.AddHostPage
 import dev.goatty.mobile.ui.ways.CodeReader
 import dev.goatty.mobile.ui.ways.HostTailscalePage
 import dev.goatty.mobile.ui.ways.ImportPage
+import dev.goatty.mobile.ui.ways.ImportedDialog
 import dev.goatty.mobile.ui.ways.KnownHostsPage
 import dev.goatty.mobile.ui.ways.PairDialog
 import dev.goatty.mobile.ui.ways.PairPage
@@ -105,7 +113,20 @@ class WaysTest {
         assertEquals(1, asked)
     }
 
-    @Test fun pair() = shoot("pair") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net", false)) }
+    @Test fun pair() = shoot("pair") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, null)) }
+    @Test fun pairInPlaceOfAnother() = shoot("pair-replace") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, "My box")) }
+
+    private val theKey = "SHA256:uNiVztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs"
+
+    @Test fun jumpHostAsks() = shoot("ask-jump") { QuestionDialog(Question(1uL, "a", "bastion", "ops@bastion.example.org", QuestionKind.HostKey("ssh-ed25519", theKey, false)), "prod-db") { _, _, _ -> } }
+    @Test fun lendAKey() = shoot("ask-lend") { QuestionDialog(Question(1uL, "a", "web", "me@web.example.org", QuestionKind.UseKey("Phone", theKey, KeyUse.Login("bob to update packages")))) { _, _, _ -> } }
+    @Test fun savedPasswordRefused() = shoot("ask-saved") { QuestionDialog(Question(1uL, "a", "web", "me@web.example.org", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), false, true, true))) { _, _, _ -> } }
+
+    private fun wrongKey(kind: FailureKind, saved: String?) = view(inner, Phase.Failed("why", kind)).copy(changedKey = ChangedKey("j", "bastion", theKey, saved))
+    @Test fun jumpHostChanged() = shoot("host-jump-changed") { HostPage(wrongKey(FailureKind.HOST_KEY_CHANGED, "SHA256:AAAAztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs"), false, HostActions()) }
+    @Test fun otherKeyThanTheCode() = shoot("host-unexpected") { HostPage(wrongKey(FailureKind.HOST_KEY_UNEXPECTED, null), false, HostActions()) }
+
+    @Test fun conflictsOnly() = shoot("known-conflicts") { ImportedDialog(ImportedHostKeys(0u, 0u, listOf(KnownHostKey("[a]:2222,b", "ssh-ed25519", theKey)), 0u)) }
 
     @Test fun digits() {
         val said = mutableListOf<String>()
@@ -202,9 +223,9 @@ class WaysTest {
         ImportPage(
             FoundHosts(
                 listOf(
-                    FoundHost("web", "web.example.org", 22u, "me", emptyList(), "~/.ssh/work", null, false, emptyList()),
-                    FoundHost("db", "10.0.0.7", 2222u, null, listOf("web"), null, "tmux new -A", false, listOf("LocalForward")),
-                    FoundHost("old", "192.168.1.20", 22u, "admin", emptyList(), null, null, true, emptyList()),
+                    FoundHost("web", "web.example.org", 22u, "me", emptyList(), "~/.ssh/work", null, false, false, false, emptyList()),
+                    FoundHost("db", "10.0.0.7", 2222u, null, listOf("web"), null, "tmux new -A", true, true, false, listOf("LocalForward")),
+                    FoundHost("old", "192.168.1.20", 22u, "admin", emptyList(), null, null, false, false, true, emptyList()),
                 ),
                 listOf("~/.ssh/more/*"), 1u,
             ),

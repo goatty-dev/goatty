@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
-use crate::hostkeys::Check;
+use crate::hostkeys::{Check, tidy};
 use crate::keys::fingerprint;
 use crate::{Certificate, Error, Exec, HostKeys, KeyInfo, Result, SoftwareKey, agent, auth, connect, exec, runtime, shell::Terminal};
 
@@ -164,6 +164,11 @@ pub trait Ask: Send + Sync + 'static {
     /// What to log in with, in the order to try. `interactive: false`: only
     /// what is available without asking for a fingerprint or the like.
     fn credentials(&self, hop: &Hop, interactive: bool) -> Vec<Credential>;
+    /// The fingerprints of the host's keys, if they are known from somewhere
+    /// safe. Then nobody is asked: a key that isn't among them is refused.
+    fn expected_keys(&self, _hop: &Hop) -> Vec<String> {
+        Vec::new()
+    }
     /// Should this host be trusted from now on?
     fn host_key(&self, question: &HostKeyQuestion) -> bool;
     /// `None`: the user cancelled.
@@ -176,13 +181,18 @@ pub trait Ask: Send + Sync + 'static {
     /// Text the host shows before the login.
     fn banner(&self, _hop: &Hop, _text: &str) {}
     /// The keys programs on the host may ask for, while a shell with
-    /// [`Terminal::forward_agent`](crate::Terminal::forward_agent) is open.
-    fn agent_keys(&self, _hop: &Hop) -> Vec<Credential> {
+    /// [`Terminal::forward_agent`](crate::Terminal::forward_agent) is open:
+    /// their `authorized_keys` lines.
+    fn agent_keys(&self, _hop: &Hop) -> Vec<String> {
         Vec::new()
     }
     /// Such a program wants a signature. Asked every time.
     fn use_key(&self, _request: &KeyUse) -> bool {
         false
+    }
+    /// The key itself, once the user agreed to its use.
+    fn agent_key(&self, _key: &KeyInfo) -> Option<Credential> {
+        None
     }
 }
 
@@ -247,8 +257,15 @@ impl Events {
             PublicKeyOrCertificate::Certificate(_) => return Err(Error::HostKeyUnknown { host: hop.host.clone() }),
         };
         let check = self.host_keys.check(&hop.host, hop.port, &key)?;
+        let expected = self.ask.expected_keys(hop);
         match check {
             Check::Known => Ok(()),
+            Check::Unknown | Check::OtherTypes if !expected.is_empty() => {
+                if !expected.contains(&fingerprint(&key)) {
+                    return Err(Error::HostKeyUnexpected { host: hop.host.clone(), port: hop.port, fingerprint: fingerprint(&key) });
+                }
+                self.host_keys.add(&hop.host, hop.port, &key)
+            }
             Check::Revoked => {
                 Err(Error::Key(format!("Host key verification failed: the key {} of {} is marked as revoked", fingerprint(&key), hop.host)))
             }
@@ -311,7 +328,7 @@ impl client::Handler for Events {
             return Ok(());
         }
         reply.accept().await;
-        tokio::spawn(agent::serve(channel.into_stream(), self.ask.clone(), self.hop.clone()));
+        tokio::spawn(agent::serve(channel.into_stream(), self.ask.clone(), self.hop.clone(), self.forwarding.clone()));
         Ok(())
     }
 }
@@ -368,9 +385,6 @@ impl Login {
     pub fn new(mut hops: Vec<Hop>, ask: Arc<dyn Ask>, host_keys: HostKeys) -> Self {
         assert!(!hops.is_empty(), "a login needs a host");
         for h in &mut hops {
-            // Host names ignore case, the known_hosts file doesn't. Brackets
-            // are how people write IPv6 addresses.
-            let tidy = |h: &str| h.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
             h.host = tidy(&h.host);
             for r in &mut h.routes {
                 r.host = tidy(&r.host);

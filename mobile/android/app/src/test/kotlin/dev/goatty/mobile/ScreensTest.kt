@@ -216,11 +216,11 @@ class ScreensTest {
     @Test fun installing() = shoot("installing") { HostPage(view(devbox, Phase.Installing(InstallStep.UPLOAD, 4_000_000uL, 9_400_000uL)), false, HostActions()) }
 
     @Test fun hostKey() = shoot("host-key") {
-        QuestionDialog(Question(1uL, "a", "me@devbox.example.org:22", QuestionKind.HostKey("ssh-ed25519", "SHA256:uNiVztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs", false)), "devbox") { _, _, _ -> }
+        QuestionDialog(Question(1uL, "a", "devbox", "me@devbox.example.org:22", QuestionKind.HostKey("ssh-ed25519", "SHA256:uNiVztksCsDhcc0u9e8BrGKvkZ1ptIXTYTa3P1ZXbKs", false))) { _, _, _ -> }
     }
 
     @Test fun login() = shoot("login") {
-        QuestionDialog(Question(1uL, "a", "me@devbox.example.org:22", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), true, false, true)), "devbox") { _, _, _ -> }
+        QuestionDialog(Question(1uL, "a", "devbox", "me@devbox.example.org:22", QuestionKind.Login("", "", listOf(QuestionField("Password:", false)), true, false, true))) { _, _, _ -> }
     }
 
     private val key = SshKey(

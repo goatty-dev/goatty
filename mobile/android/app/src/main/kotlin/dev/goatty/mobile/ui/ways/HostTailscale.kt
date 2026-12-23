@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -16,9 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.HostTailscale
@@ -69,22 +70,26 @@ fun HostTailscaleScreen(state: AppState, id: String) {
     var now by remember { mutableStateOf<HostTailscale?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // Counts changes: what was asked before one is old news after it.
+    var changes by remember { mutableIntStateOf(0) }
     val open = now?.pairing != null
     val owner = LocalLifecycleOwner.current
     // Devices knock while a pairing is open; otherwise little changes by itself.
     LaunchedEffect(id, open) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
+                val asked = changes
                 if (!busy) withContext(Dispatchers.IO) { runCatching { app.hostTailscale(id) } }.onSuccess {
-                    if (!busy) now = it
+                    if (!busy && changes == asked) now = it
                     error = null
-                }.onFailure { if (now == null) error = it.words() }
+                }.onFailure { if (!busy && changes == asked) error = it.words() }
                 delay(if (open) 1_000 else 5_000)
             }
         }
     }
     fun change(work: () -> HostTailscale) {
         busy = true
+        changes++
         state.run(work, done = {
             now = it
             busy = false
@@ -103,6 +108,7 @@ fun HostTailscaleScreen(state: AppState, id: String) {
             revoke = { d ->
                 if (d.thisPhone && host.way == Way.TAILSCALE) {
                     busy = true
+                    changes++
                     state.run({ app.unpairThisPhone(id) }, done = {
                         busy = false
                         state.say("Unpaired")
@@ -157,7 +163,8 @@ private fun TailscaleState.trouble(): Pair<String, String>? = when (this) {
 fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, busy: Boolean = false, over: Boolean = false, act: TailscaleActions = TailscaleActions()) {
     var asking by remember { mutableStateOf<Any?>(null) }
     Page("Tailscale on $host", act.back) {
-        if (now == null) {
+        // Without the host, what's below is neither true nor of any use.
+        if (now == null || error != null) {
             if (error != null) Notice(goatty.dangerTone, "That didn't work", error, R.drawable.ic_circle_x) else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Spinner()
                 Body("Asking the host", goatty.muted.c)
@@ -169,7 +176,7 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
         Group {
             SwitchItem(
                 "Open it over Tailscale", (now.tailscale as? TailscaleState.Running)?.let { "As ${it.name}, for paired devices only" } ?: "For paired devices only",
-                now.on, R.drawable.ic_waypoints,
+                now.on, R.drawable.ic_waypoints, enabled = !busy && (now.on || trouble == null),
             ) { on ->
                 // This very connection goes over it.
                 if (!on && over) asking = "off" else if (!busy) act.available(on)
@@ -202,7 +209,7 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
                     d.name, if (d.paired > 0u) "Since ${dates.format(d.paired.toLong() * 1000)}" else null, leading = { IconTile(if (d.thisPhone) R.drawable.ic_smartphone else R.drawable.ic_monitor) },
                     trailing = {
                         if (d.thisPhone) Pill("This phone", goatty.accentTone)
-                        IconAction(R.drawable.ic_unlink, "Unpair ${d.name}") { asking = d }
+                        IconAction(R.drawable.ic_unlink, "Unpair ${d.name}", enabled = !busy) { asking = d }
                     },
                 )
             }
@@ -236,7 +243,7 @@ private fun Pairing(p: PairingWindow, busy: Boolean, act: TailscaleActions) {
         Body("It works once, " + if (left > 60) "for ${(left + 59) / 60} more minutes." else "for less than a minute now.", goatty.muted.c, TextAlign.Center)
     }
     if (p.requests.isEmpty()) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-        QuietButton("Stop", R.drawable.ic_x, Modifier.weight(1f)) { act.pairing(false) }
+        QuietButton("Stop", R.drawable.ic_x, Modifier.weight(1f), enabled = !busy) { act.pairing(false) }
         if (code != null) QuietButton("Copy the code", R.drawable.ic_copy, Modifier.weight(1.4f)) { act.copy(code) }
     }
 }

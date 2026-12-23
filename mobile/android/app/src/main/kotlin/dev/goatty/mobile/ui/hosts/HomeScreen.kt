@@ -39,6 +39,7 @@ import dev.goatty.mobile.core.RunningCard
 import dev.goatty.mobile.core.StartView
 import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.core.WorkspaceCard
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Asking
@@ -105,7 +106,7 @@ fun HomeScreen(state: AppState) {
     LaunchedEffect(network, state.lock.locked) {
         val net = network?.takeIf { it.online } ?: return@LaunchedEffect
         val since = System.currentTimeMillis() / 1000 - QUIET_DAYS * 86_400
-        core.hosts.value.filter { it.phase == Phase.Idle && (it.host.key != null || it.host.hasPassword) && it.host.lastUsed.toLong() > since && it.host.id !in state.left }
+        core.hosts.value.filter { it.phase == Phase.Idle && (it.host.key != null || it.host.hasPassword || it.host.way == Way.TAILSCALE) && it.host.lastUsed.toLong() > since && it.host.id !in state.left }
             .sortedByDescending { it.host.lastUsed }.take(if (net.cellular || net.metered) 1 else QUIET_HOSTS).forEach { core.app.connect(it.host.id) }
     }
     HomePage(

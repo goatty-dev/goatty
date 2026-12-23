@@ -10,6 +10,7 @@
 
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -70,9 +71,9 @@ pub(crate) struct Dialer {
 }
 
 impl DialError {
-    /// Something in the phone's Tailscale app fixes it.
-    pub fn is_tailscale(&self) -> bool {
-        matches!(self, DialError::Off | DialError::Elsewhere)
+    /// Turning Tailscale on fixes it.
+    pub fn is_off(&self) -> bool {
+        matches!(self, DialError::Off)
     }
 }
 
@@ -122,11 +123,15 @@ impl Dialer {
         let name = target.host_id().to_string();
         let mut ips = target.ips();
         if ips.is_empty() {
-            // Only Tailscale's own DNS knows the name, and only while it's on.
+            // Only Tailscale's own DNS knows the name. While it's off, others
+            // would hear of it.
+            if way_to_any(&*self.platform) == TailnetWay::Off {
+                return Err(DialError::Off);
+            }
             ips = (target.dns.as_str(), target.port).to_socket_addrs().map(|a| a.map(|a| a.ip()).collect()).unwrap_or_default();
             ips.retain(is_tailnet_ip);
             if ips.is_empty() {
-                return Err(if way_to_any(&*self.platform) == TailnetWay::Off { DialError::Off } else { DialError::Unknown(name) });
+                return Err(DialError::Unknown(name));
             }
         }
         // No carrier uses Tailscale's IPv6 range for itself.
@@ -256,7 +261,7 @@ impl From<KnownHost> for TailnetPeer {
 pub(crate) fn explain(e: &anyhow::Error) -> Option<(String, FailureKind)> {
     if let Some(d) = e.downcast_ref::<DialError>() {
         let kind = match d {
-            DialError::Off | DialError::Elsewhere => FailureKind::Tailscale,
+            DialError::Off => FailureKind::Tailscale,
             _ => FailureKind::Network,
         };
         return Some((d.to_string(), kind));
@@ -308,6 +313,9 @@ pub enum FoundCode {
         address: String,
         /// The host is saved already, and is paired anew.
         known: bool,
+        /// The saved host that has this one's name, but another key: it would
+        /// take its place.
+        replaces: Option<String>,
     },
     /// How to reach a host over SSH: ready to save, after a look at it.
     Ssh {
@@ -321,10 +329,19 @@ pub enum FoundCode {
 pub(crate) fn read_code(text: &str, saved: &[Host]) -> Result<FoundCode, CoreError> {
     if let Some(code) = PairToken::find(text) {
         let t = PairToken::decode(&code).map_err(|_| CoreError::from("This code is damaged. Make a new one on the host.".to_string()))?;
+        let peers = || saved.iter().filter_map(|h| h.tailnet.as_ref().map(|p| (h, p)));
+        let known = peers().any(|(_, p)| p.key == t.key);
+        let same = peers().find(|(_, p)| !p.dns.is_empty() && p.dns == t.dns);
         return Ok(FoundCode::Pair {
             name: t.display_name().to_string(),
-            address: t.host_id().to_string(),
-            known: saved.iter().any(|h| h.tailnet.as_ref().is_some_and(|p| p.key == t.key)),
+            // The name is only what the code says; the address is where it leads.
+            address: if t.addr.is_empty() || t.addr == t.host_id() {
+                t.host_id().to_string()
+            } else {
+                format!("{} ({})", t.host_id(), t.addr)
+            },
+            known,
+            replaces: same.filter(|_| !known).map(|(h, _)| h.label().to_string()),
         });
     }
     if let Some(code) = SshCode::find(text) {
@@ -354,6 +371,7 @@ pub struct Pairing {
     name: String,
     inner: Mutex<Option<embedded::Pairing>>,
     cancel: Box<dyn Fn() + Send + Sync>,
+    cancelled: AtomicBool,
     app: Arc<App>,
 }
 
@@ -370,6 +388,7 @@ impl Pairing {
             name: p.greeting.name.chars().filter(|c| !c.is_control()).take(64).collect(),
             cancel: Box::new(p.canceller()),
             inner: Mutex::new(Some(p)),
+            cancelled: AtomicBool::new(false),
             app,
         }))
     }
@@ -396,10 +415,15 @@ impl Pairing {
             let why = explain(&e).map_or_else(|| "The connection ended before the host confirmed. Try again.".into(), |(why, _)| why);
             CoreError::Failed { why }
         })?;
+        // The host may have confirmed in the same moment.
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(CoreError::Cancelled);
+        }
         self.app.paired(peer.into())
     }
 
     pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
         (self.cancel)();
     }
 }
@@ -593,6 +617,32 @@ mod tests {
         assert!(host.expected_keys[0].starts_with("SHA256:") && known.is_none());
         let saved = Host { id: "7".into(), ..host };
         assert!(matches!(read_code(&ssh_code(), &[saved]).unwrap(), FoundCode::Ssh { known: Some(id), .. } if id == "7"));
+    }
+
+    #[test]
+    fn a_code_cannot_take_a_hosts_place_in_silence() {
+        let code = |key: &str| {
+            let (dns, addr) = ("box.tail1.ts.net".to_string(), "100.64.0.9".to_string());
+            let (key, secret) = (key.repeat(32), "ab".repeat(16));
+            PairToken { version: 1, dns, addr, addr6: String::new(), name: "box".into(), port: 7432, key, secret }.encode().unwrap()
+        };
+        let mut saved = Host { name: "My box".into(), way: Way::Tailscale, ..Host::new("", 22, "") };
+        saved.tailnet = Some(TailnetPeer {
+            dns: "box.tail1.ts.net".into(),
+            address: "100.64.0.1".into(),
+            address6: String::new(),
+            port: 7432,
+            name: "box".into(),
+            key: "11".repeat(32),
+            paired: 0,
+        });
+        let read = |key: &str| match read_code(&code(key), std::slice::from_ref(&saved)).unwrap() {
+            FoundCode::Pair { address, known, replaces, .. } => (address, known, replaces),
+            other => panic!("{other:?}"),
+        };
+        let address = "box.tail1.ts.net (100.64.0.9)".to_string();
+        assert_eq!(read("11"), (address.clone(), true, None));
+        assert_eq!(read("22"), (address, false, Some("My box".into())));
     }
 
     #[test]

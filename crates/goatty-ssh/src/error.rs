@@ -20,6 +20,10 @@ pub enum Error {
     /// the user has to remove the saved key first.
     #[error("Host key verification failed: {host} shows a different key than before ({algorithm} {fingerprint}, saved: {saved})")]
     HostKeyChanged { host: String, port: u16, algorithm: String, fingerprint: String, saved: String },
+    /// The host shows another key than the user was told to expect (a scanned
+    /// code has it).
+    #[error("Host key verification failed: {host} shows another key than its code says ({fingerprint})")]
+    HostKeyUnexpected { host: String, port: u16, fingerprint: String },
     #[error("Host key verification failed: the key of {host} isn't confirmed yet")]
     HostKeyUnknown { host: String },
     /// `asked`: the user was asked (rather than an automatic try, which only
@@ -43,7 +47,14 @@ impl Error {
     /// The user has to do something (confirm a key, log in) before another
     /// try can work.
     pub fn needs_user(&self) -> bool {
-        matches!(self, Error::HostKeyChanged { .. } | Error::HostKeyUnknown { .. } | Error::Denied { .. } | Error::Cancelled)
+        matches!(
+            self,
+            Error::HostKeyChanged { .. }
+                | Error::HostKeyUnexpected { .. }
+                | Error::HostKeyUnknown { .. }
+                | Error::Denied { .. }
+                | Error::Cancelled
+        )
     }
 
     /// Nothing usable answered.
@@ -57,7 +68,11 @@ impl Error {
         self.is_unreachable()
             || matches!(
                 self,
-                Error::HostKeyChanged { .. } | Error::HostKeyUnknown { .. } | Error::Closed { .. } | Error::NoCommonAlgorithm { .. }
+                Error::HostKeyChanged { .. }
+                    | Error::HostKeyUnexpected { .. }
+                    | Error::HostKeyUnknown { .. }
+                    | Error::Closed { .. }
+                    | Error::NoCommonAlgorithm { .. }
             )
     }
 

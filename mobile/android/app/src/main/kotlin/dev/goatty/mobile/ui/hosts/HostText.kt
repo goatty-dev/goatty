@@ -49,6 +49,7 @@ fun HostView.words(): String = when (val phase = phase) {
     is Phase.NeedsUser -> "Needs you to sign in"
     is Phase.Failed -> when (phase.kind) {
         FailureKind.HOST_KEY_CHANGED -> "Its key has changed"
+        FailureKind.HOST_KEY_UNEXPECTED -> "Not the key its code said"
         FailureKind.DENIED -> "Sign-in refused"
         FailureKind.TAILSCALE -> "Tailscale is off"
         FailureKind.NOT_PAIRED -> "Not paired anymore"

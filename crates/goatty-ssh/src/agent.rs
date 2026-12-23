@@ -5,6 +5,7 @@
 //! nothing that would change what's here.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use russh::keys::signature::Signer as _;
 use russh::keys::ssh_key::Signature;
@@ -26,8 +27,9 @@ const RSA_SHA2_512: u32 = 4;
 /// As OpenSSH's own limit.
 const MAX_MESSAGE: usize = 256 << 10;
 
-/// Answer one program on the host until it hangs up.
-pub(crate) async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, ask: Arc<dyn Ask>, hop: Hop) {
+/// Answer one program on the host until it hangs up, or the last shell that
+/// lends it the keys is closed (`shells`).
+pub(crate) async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, ask: Arc<dyn Ask>, hop: Hop, shells: Arc<AtomicUsize>) {
     loop {
         let mut len = [0; 4];
         if stream.read_exact(&mut len).await.is_err() {
@@ -39,6 +41,9 @@ pub(crate) async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, ask: 
         }
         let mut message = vec![0; len];
         if stream.read_exact(&mut message).await.is_err() {
+            return;
+        }
+        if shells.load(Ordering::Acquire) == 0 {
             return;
         }
         let (ask, hop) = (ask.clone(), hop.clone());
@@ -62,23 +67,13 @@ fn answer(message: &[u8], ask: &dyn Ask, hop: &Hop) -> Vec<u8> {
     reply.unwrap_or_else(|| vec![FAILURE])
 }
 
-/// The `authorized_keys` line of a key that can sign.
-fn line(c: &Credential) -> Option<String> {
-    match c {
-        Credential::Key(k) => Some(k.info().public),
-        Credential::Stored { public, .. } => Some(public.clone()),
-        Credential::Password(_) => None,
-        Credential::Certified { key, .. } => line(key),
-    }
-}
-
-fn blob(c: &Credential) -> Option<(Vec<u8>, String)> {
-    let key = PublicKey::from_openssh(&line(c)?).ok()?;
+fn blob(line: &str) -> Option<(Vec<u8>, String)> {
+    let key = PublicKey::from_openssh(line).ok()?;
     Some((key.to_bytes().ok()?, String::from_utf8_lossy(key.comment().as_bytes()).into_owned()))
 }
 
-fn identities(keys: &[Credential]) -> Vec<u8> {
-    let keys: Vec<_> = keys.iter().filter_map(blob).collect();
+fn identities(keys: &[String]) -> Vec<u8> {
+    let keys: Vec<_> = keys.iter().filter_map(|k| blob(k)).collect();
     let mut out = vec![IDENTITIES_ANSWER];
     out.extend_from_slice(&(keys.len() as u32).to_be_bytes());
     for (blob, comment) in keys {
@@ -93,12 +88,13 @@ fn sign(mut rest: &[u8], ask: &dyn Ask, hop: &Hop) -> Option<Vec<u8>> {
     let data = take(&mut rest)?;
     let flags = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
     // Only what was offered: a host can ask for any key it has seen.
-    let key = ask.agent_keys(hop).into_iter().find(|k| blob(k).is_some_and(|(b, _)| b == wanted))?;
-    let info = parse_public_key(&line(&key)?).ok()?;
-    if !ask.use_key(&KeyUse { hop: hop.clone(), key: info, purpose: purpose(data) }) {
+    let line = ask.agent_keys(hop).into_iter().find(|k| blob(k).is_some_and(|(b, _)| b == wanted))?;
+    let info = parse_public_key(&line).ok()?;
+    if !ask.use_key(&KeyUse { hop: hop.clone(), key: info.clone(), purpose: purpose(data) }) {
         log::info!("a program on {} was refused a signature", hop.host);
         return None;
     }
+    let key = ask.agent_key(&info)?;
     let mut out = vec![SIGN_RESPONSE];
     match unwrap(&key) {
         Credential::Key(k) => {
@@ -138,12 +134,24 @@ fn unwrap(c: &Credential) -> &Credential {
 /// What is to be signed, as far as it says so itself.
 fn purpose(data: &[u8]) -> KeyPurpose {
     let login = || {
-        // RFC 4252, section 7: session id, SSH_MSG_USERAUTH_REQUEST, user, …
+        // RFC 4252, section 7: session id, SSH_MSG_USERAUTH_REQUEST, user,
+        // service, method, TRUE, algorithm, key. OpenSSH's own method adds the
+        // host's key.
         let mut rest = data;
         take(&mut rest)?;
         rest = rest.strip_prefix(&[50])?;
         let user = take(&mut rest)?;
-        (take(&mut rest)? == b"ssh-connection").then(|| KeyPurpose::Login { user: plain(user) })
+        let service = take(&mut rest)?;
+        let more = match take(&mut rest)? {
+            b"publickey" => 2,
+            b"publickey-hostbound-v00@openssh.com" => 3,
+            _ => return None,
+        };
+        rest = rest.strip_prefix(&[1])?;
+        for _ in 0..more {
+            take(&mut rest)?;
+        }
+        (service == b"ssh-connection" && rest.is_empty()).then(|| KeyPurpose::Login { user: plain(user) })
     };
     let file = || {
         let mut rest = data.strip_prefix(b"SSHSIG")?;
@@ -178,7 +186,7 @@ mod tests {
     use crate::{HostKeyQuestion, KeyKind, Question, Reply, SoftwareKey};
 
     struct Phone {
-        keys: Vec<Credential>,
+        keys: Vec<SoftwareKey>,
         allow: bool,
         asked: Mutex<Vec<KeyUse>>,
     }
@@ -197,8 +205,12 @@ mod tests {
         fn sign(&self, _: &str, _: &[u8]) -> Result<Vec<u8>, String> {
             Err("no key store".into())
         }
-        fn agent_keys(&self, _: &Hop) -> Vec<Credential> {
-            self.keys.clone()
+        fn agent_keys(&self, _: &Hop) -> Vec<String> {
+            self.keys.iter().map(|k| k.info().public).collect()
+        }
+        fn agent_key(&self, key: &crate::KeyInfo) -> Option<Credential> {
+            assert!(self.allow, "nobody agreed");
+            self.keys.iter().find(|k| k.info().fingerprint == key.fingerprint).cloned().map(Credential::Key)
         }
         fn use_key(&self, request: &KeyUse) -> bool {
             self.asked.lock().push(request.clone());
@@ -218,7 +230,7 @@ mod tests {
     fn signs_only_offered_keys_and_only_when_allowed() {
         let key = |k| SoftwareKey::generate(k, "phone").unwrap();
         let (mine, other) = (key(KeyKind::Ed25519), key(KeyKind::EcdsaP256));
-        let mut phone = Phone { keys: vec![Credential::Key(mine.clone())], allow: true, asked: Mutex::default() };
+        let mut phone = Phone { keys: vec![mine.clone()], allow: true, asked: Mutex::default() };
         let hop = Hop::new("1", "box", 22, "me");
 
         let list = answer(&[REQUEST_IDENTITIES], &phone, &hop);
@@ -230,6 +242,11 @@ mod tests {
         data.push(50);
         put(&mut data, b"root");
         put(&mut data, b"ssh-connection");
+        assert_eq!(purpose(&data), KeyPurpose::Unknown, "that isn't all of a login");
+        put(&mut data, b"publickey");
+        data.push(1);
+        put(&mut data, b"ssh-ed25519");
+        put(&mut data, b"key");
         let reply = answer(&request(&mine, &data), &phone, &hop);
         assert_eq!(reply[0], SIGN_RESPONSE);
         let mut rest = &reply[1..];
