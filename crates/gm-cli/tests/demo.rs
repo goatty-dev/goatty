@@ -1,5 +1,7 @@
 //! "Look around": the whole app with the host that isn't there. Needs no network.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gm_cli::Desktop;
@@ -9,8 +11,12 @@ use goatty_mobile_core::workspace::act::{Side, WorkspaceAction};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
+/// There's one demo per process.
+static ALONE: Mutex<()> = Mutex::new(());
+
 #[test]
 fn looking_around() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
     let (app, os) = Desktop::app(dir.path().to_path_buf()).unwrap();
     app.look_around().unwrap();
@@ -55,4 +61,39 @@ fn looking_around() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(app.hosts()[0].phase, goatty_mobile_core::conn::Phase::Connected);
     assert_eq!(app.workspace().unwrap().tabs.len(), 2);
+}
+
+/// Whatever else asks for the list right then, a shell that was closed is
+/// gone from it.
+#[test]
+fn a_closed_shell_is_gone() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let (app, os) = Desktop::app(dir.path().to_path_buf()).unwrap();
+    app.look_around().unwrap();
+    let panes = || {
+        let w = app.workspace()?;
+        let tab = w.tabs.iter().find(|t| Some(t.id) == w.active)?;
+        tab.panes.iter().all(|p| p.pane.is_some()).then_some(tab.panes.len())
+    };
+    os.wait_for(LIMIT, || (panes() == Some(2)).then_some(())).expect("the first two panes");
+    let loose = || app.start_view().running.into_iter().filter(|r| r.workspace.is_none()).count();
+    for round in 0..60 {
+        app.act(WorkspaceAction::NewFloating).unwrap();
+        os.wait_for(LIMIT, || (panes() == Some(3)).then_some(())).expect("another pane");
+        let over = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    app.refresh(demo::ID.into());
+                }
+            });
+            app.act(WorkspaceAction::ClosePane).unwrap();
+            std::thread::sleep(Duration::from_micros(round * 20));
+            over.store(true, Ordering::Relaxed);
+        });
+        os.wait_for(Duration::from_secs(2), || (loose() == 0).then_some(()))
+            .unwrap_or_else(|| panic!("round {round}: {:?}", app.start_view().running));
+    }
+    app.forget_host(demo::ID.into()).unwrap();
 }

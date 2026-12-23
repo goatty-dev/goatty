@@ -532,6 +532,8 @@ pub struct HostConn {
     pub id: String,
     state: Mutex<State>,
     refreshing: AtomicBool,
+    /// The lists have to be read again.
+    stale: AtomicBool,
     /// Nobody asked for this connection: don't ask them anything.
     quiet: Arc<AtomicBool>,
     /// Held while this app's view changes what it shows there.
@@ -553,6 +555,7 @@ impl HostConn {
             id: id.into(),
             state: Mutex::default(),
             refreshing: AtomicBool::new(false),
+            stale: AtomicBool::new(false),
             quiet: Arc::default(),
             view_order: Mutex::default(),
         })
@@ -939,14 +942,17 @@ impl HostConn {
 
     /// Read the sessions and workspaces again. Blocks on the network.
     pub fn refresh(&self) {
-        let Some(conn) = self.connection().filter(|c| c.is_connected()) else { return };
-        if self.refreshing.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let read = self.read_lists(&conn);
-        self.refreshing.store(false, Ordering::Release);
-        if let Err(e) = read {
-            log::info!("listing sessions: {e:#}");
+        self.stale.store(true, Ordering::SeqCst);
+        // Whoever is at it already looks once more: what it reads now may be
+        // from before whatever this is about.
+        while self.stale.load(Ordering::SeqCst) && !self.refreshing.swap(true, Ordering::SeqCst) {
+            self.stale.store(false, Ordering::SeqCst);
+            if let Some(conn) = self.connection().filter(|c| c.is_connected())
+                && let Err(e) = self.read_lists(&conn)
+            {
+                log::info!("listing sessions: {e:#}");
+            }
+            self.refreshing.store(false, Ordering::SeqCst);
         }
     }
 
