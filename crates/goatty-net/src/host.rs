@@ -840,6 +840,7 @@ mod lan_tests {
                 .with_lan_test_config(Ipv4Addr::LOCALHOST, false),
         );
         h.start(Box::new(|stream, cipher, _device| {
+            #[allow(irrefutable_let_patterns)]
             let AcceptedStream::Tcp(tcp) = stream else { panic!("expected TCP") };
             let cipher = cipher.expect("LAN must be encrypted");
             let (mut r, mut w) = cipher.wrap(tcp.try_clone().unwrap(), tcp);
