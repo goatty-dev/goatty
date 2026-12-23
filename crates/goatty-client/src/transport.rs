@@ -65,7 +65,8 @@ pub struct TailnetTarget {
     pub tailscale: Tailscale,
     /// The key, the pinned host and the connection come from the client
     /// itself ([`TailnetTarget::embedded`]): `paths` and `tailscale` aren't used.
-    pub embedded: Option<EmbeddedTailnet>,
+    /// Boxed to keep [`Endpoint`] small.
+    pub embedded: Option<Box<EmbeddedTailnet>>,
 }
 
 /// What a client brings along to reach a paired host without the `tailscale`
@@ -87,7 +88,7 @@ impl TailnetTarget {
             name: host.name.clone(),
             paths: None,
             tailscale: Tailscale::with_program("tailscale"),
-            embedded: Some(EmbeddedTailnet { identity, host, dialer }),
+            embedded: Some(Box::new(EmbeddedTailnet { identity, host, dialer })),
         }
     }
 }
