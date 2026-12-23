@@ -417,6 +417,30 @@ impl Login {
         self.block_on(async { self.live(interactive).await.map(|_| ()) })
     }
 
+    /// Whether the login still answers. One that doesn't is dropped, and what
+    /// runs over it ends. Blocks for a few seconds at most.
+    pub fn check(&self) -> bool {
+        runtime().block_on(async {
+            let Ok(slot) = tokio::time::timeout(CHANNEL_TIMEOUT, self.0.live.lock()).await else { return true };
+            let Some(live) = slot.clone() else { return false };
+            drop(slot);
+            let Some(target) = live.target() else { return false };
+            let answers = match tokio::time::timeout(CHANNEL_TIMEOUT, target.channel_open_session()).await {
+                Ok(Ok(channel)) => {
+                    let _ = channel.close().await;
+                    true
+                }
+                // It says no, so it's there.
+                Ok(Err(russh::Error::ChannelOpenFailure(_))) => true,
+                _ => false,
+            };
+            if !answers {
+                self.reset();
+            }
+            answers
+        })
+    }
+
     /// Give up on what is in progress ([`Self::exec`] returns
     /// [`Error::Cancelled`]) and drop the login. The next command logs in
     /// again. For "Cancel" buttons and network changes.

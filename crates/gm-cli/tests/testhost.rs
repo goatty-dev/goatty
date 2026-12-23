@@ -25,13 +25,21 @@ const SIZE: CellSize = CellSize { cols: 60, rows: 20, cell_width: 10, cell_heigh
 /// Held for writing by tests that change the host's network or keys.
 static HOST: RwLock<()> = RwLock::new(());
 
+/// 2200 and 2201, unless another test host is meant (see `run.sh`).
+fn port(port: u16) -> u16 {
+    std::env::var("TESTHOST_PORT").map_or(port, |p| p.parse::<u16>().unwrap() + port - 2200)
+}
+
 fn testhost(what: &str) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testhost/run.sh");
     assert!(Command::new("sh").arg(script).arg(what).status().unwrap().success(), "run.sh {what}");
 }
 
 fn in_host(script: &str) -> String {
-    let out = Command::new("docker").args(["exec", "goatty-mobile-testhost", "sh", "-c", script]).output().unwrap();
+    let out = Command::new("docker")
+        .args(["exec", &std::env::var("TESTHOST_NAME").unwrap_or("goatty-mobile-testhost".into()), "sh", "-c", script])
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -45,18 +53,7 @@ struct Phone {
 fn phone(user: &str) -> Phone {
     let dir = tempfile::tempdir().unwrap();
     let (app, os) = Desktop::app(dir.path().to_path_buf()).unwrap();
-    let host = Host {
-        id: String::new(),
-        name: String::new(),
-        address: "127.0.0.1".into(),
-        port: 2200,
-        user: user.into(),
-        key: None,
-        jump: None,
-        has_password: false,
-        daemon: None,
-        last_used: 0,
-    };
+    let host = Host::new("127.0.0.1", port(2200), user);
     let host = app.save_host(host, None).unwrap();
     Phone { app, os, host, dir }
 }

@@ -11,6 +11,20 @@ pub struct QuestionField {
     pub visible: bool,
 }
 
+/// What a program says it needs a key for.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum KeyUse {
+    /// To log in somewhere, as this user. The request doesn't say where.
+    Login {
+        user: String,
+    },
+    /// To sign something, a commit (`git`) or a file (`file`).
+    Signature {
+        namespace: String,
+    },
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum QuestionKind {
     /// First contact: is this really the computer?
@@ -29,6 +43,13 @@ pub enum QuestionKind {
         retry: bool,
         /// The app can save it.
         can_remember: bool,
+    },
+    /// A program on the host wants to use one of the phone's keys.
+    UseKey {
+        /// The key's name in the app.
+        key: String,
+        fingerprint: String,
+        purpose: KeyUse,
     },
 }
 

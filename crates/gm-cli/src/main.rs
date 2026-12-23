@@ -79,18 +79,7 @@ fn save(app: &App, address: &str, jump: Option<String>) -> Result<String> {
     let port = parsed.port.unwrap_or(22);
     let user = parsed.user.or_else(|| std::env::var("USER").ok()).context("whose login? (user@host)")?;
     let old = app.hosts().into_iter().map(|h| h.host).find(|h| h.address == parsed.address && h.port == port && h.user == user);
-    let host = old.unwrap_or(Host {
-        id: String::new(),
-        name: String::new(),
-        address: parsed.address,
-        port,
-        user,
-        key: None,
-        jump: None,
-        has_password: false,
-        daemon: None,
-        last_used: 0,
-    });
+    let host = old.unwrap_or_else(|| Host::new(&parsed.address, port, &user));
     Ok(app.save_host(Host { jump, ..host }, None)?)
 }
 
@@ -119,6 +108,10 @@ fn connected(app: &Arc<App>, desktop: &Desktop, id: &str, install: bool) -> Resu
                     };
                     let fields = fields.iter().map(answer).collect::<Result<Vec<_>>>()?;
                     app.answer(q.id, true, fields, false);
+                }
+                QuestionKind::UseKey { key, .. } => {
+                    let yes = ask(&format!("A program on {} wants to use the key {key}. Allow it? [y/N] ", q.asker), true)?;
+                    app.answer(q.id, yes.trim() == "y", vec![], false);
                 }
             }
         }

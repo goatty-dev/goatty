@@ -160,7 +160,7 @@ pub fn answer_all(app: &App, password: &str) -> bool {
     let questions = app.questions();
     for q in &questions {
         let fields = match &q.kind {
-            QuestionKind::HostKey { .. } => vec![],
+            QuestionKind::HostKey { .. } | QuestionKind::UseKey { .. } => vec![],
             QuestionKind::Login { fields, .. } => vec![password.to_string(); fields.len()],
         };
         app.answer(q.id, true, fields, false);

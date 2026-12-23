@@ -15,6 +15,7 @@ mod chord;
 pub mod conn;
 mod files;
 pub mod hosts;
+pub mod import;
 pub mod input;
 mod install;
 pub mod keybar;
@@ -25,6 +26,7 @@ pub mod pane;
 pub mod platform;
 pub mod questions;
 pub mod render;
+mod routes;
 pub mod settings;
 pub mod shapes;
 pub mod theme;
@@ -78,6 +80,7 @@ pub(crate) struct Ctx {
     client_name: String,
     host_keys: goatty_ssh::HostKeys,
     hosts: Mutex<hosts::Hosts>,
+    routes: Mutex<routes::Routes>,
     keys: Mutex<keys::Keys>,
     settings: RwLock<settings::Store>,
     modifiers: Mutex<keybar::Modifiers>,

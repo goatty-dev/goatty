@@ -10,13 +10,15 @@ use parking_lot::{Mutex, RwLock};
 use zeroize::Zeroizing;
 
 use crate::conn::{HostConn, HostView, Phase};
-use crate::hosts::{Host, Hosts};
+use crate::hosts::{Host, Hosts, Way};
+use crate::import::{self, FoundHosts, ImportedHostKeys, KeyChoice, KnownHostKey};
 use crate::input::KeyInput;
 use crate::keybar::{APP_ACTIONS, KeyLayout, Modifier, ModifierStates, Modifiers, ProgramRow};
 use crate::keys::{self, KeyError, KeyHome, Keys, SshKey};
 use crate::pane::{CellSize, Pane, PaneView};
 use crate::platform::{Platform, Topic};
 use crate::questions::{Answer, Question, Questions};
+use crate::routes::Routes;
 use crate::settings::{Settings, Store, ThemeChoice};
 use crate::theme::UiColors;
 use crate::{CoreError, Ctx, chord};
@@ -94,6 +96,7 @@ impl App {
         let ctx = Ctx {
             host_keys: goatty_ssh::HostKeys::new(dir.join("known_hosts")),
             hosts: Mutex::new(Hosts::load(dir.join("hosts.json"))),
+            routes: Mutex::new(Routes::load(dir.join("routes.json"))),
             keys: Mutex::new(Keys::load(dir.join("keys.json"))),
             settings: RwLock::new(Store::load(&dir)),
             modifiers: Mutex::new(Modifiers::default()),
@@ -119,9 +122,12 @@ impl App {
     pub fn save_host(&self, mut host: Host, password: Option<String>) -> Result<String, CoreError> {
         let old = self.ctx.hosts.lock().get(&host.id).cloned();
         host.has_password = old.as_ref().is_some_and(|h| h.has_password);
-        let moved = old.is_some_and(|o| {
-            (o.address, o.port, o.user, o.jump) != (host.address.clone(), host.port, host.user.clone(), host.jump.clone())
-        });
+        // What an open connection is made from.
+        let made_from = |h: &Host| {
+            let h = h.clone();
+            (h.address, h.port, h.user, h.jump, h.routes, h.way, h.on_connect, h.forward_agent)
+        };
+        let moved = old.is_some_and(|o| made_from(&o) != made_from(&host));
         let id = self.ctx.hosts.lock().put(host)?;
         if let Some(password) = password {
             let name = Host::password_secret(&id);
@@ -145,8 +151,55 @@ impl App {
         self.disconnect(id.clone());
         self.conns.lock().remove(&id);
         self.ctx.platform.secret_delete(Host::password_secret(&id));
+        self.ctx.routes.lock().forget(&id);
         self.ctx.changed(Topic::Hosts);
         Ok(())
+    }
+
+    /// Use a host without goattyd ([`Way::Shell`]), or with it again
+    /// ([`Way::Goattyd`]), and connect that way. The login goes on.
+    pub fn set_way(&self, id: String, way: Way) {
+        self.drop_panes(&id);
+        self.conn(&id).set_way(way);
+        self.ctx.changed(Topic::Hosts);
+    }
+
+    // ---- from a computer ----
+
+    /// The hosts in an `~/.ssh/config`, to choose from.
+    pub fn read_ssh_config(&self, text: String) -> Result<FoundHosts, CoreError> {
+        import::read(&text, &self.ctx.hosts.lock())
+    }
+
+    /// The saved key that a key file on the computer probably is.
+    pub fn guess_key(&self, file: String) -> Option<String> {
+        import::guess_key(&file, self.ctx.keys.lock().all())
+    }
+
+    /// Save hosts of an `~/.ssh/config` by their names there, and the jump
+    /// hosts they need. `user`: for those that don't say. Returns the ids of
+    /// the new ones; with an error, nothing was saved.
+    pub fn import_hosts(&self, text: String, names: Vec<String>, user: String, keys: Vec<KeyChoice>) -> Result<Vec<String>, CoreError> {
+        let added = import::add(&text, &names, &user, &keys, &mut self.ctx.hosts.lock());
+        self.ctx.changed(Topic::Hosts);
+        added
+    }
+
+    /// The host keys that were confirmed.
+    pub fn known_hosts(&self) -> Vec<KnownHostKey> {
+        self.ctx.host_keys.list().into_iter().map(Into::into).collect()
+    }
+
+    /// As a `known_hosts` file.
+    pub fn export_known_hosts(&self) -> Result<String, CoreError> {
+        self.ctx.host_keys.export().map_err(CoreError::failed)
+    }
+
+    /// Trust the host keys in a `known_hosts` file too.
+    pub fn import_known_hosts(&self, text: String) -> Result<ImportedHostKeys, CoreError> {
+        let i = self.ctx.host_keys.import(&text).map_err(CoreError::failed)?;
+        let conflicts = i.conflicts.into_iter().map(Into::into).collect();
+        Ok(ImportedHostKeys { added: i.added, known: i.known, conflicts, skipped: i.skipped })
     }
 
     /// Forget the computer's host key, after the user confirmed that it
@@ -227,6 +280,27 @@ impl App {
     pub fn rename_key(&self, id: String, name: String) {
         self.ctx.keys.lock().rename(&id, &name);
         self.ctx.changed(Topic::Keys);
+    }
+
+    /// Add a certificate for a key. Without `key`, it finds the key itself.
+    pub fn add_certificate(&self, key: Option<String>, text: String) -> Result<SshKey, KeyError> {
+        let id = match key {
+            Some(id) => id,
+            None => {
+                let keys = self.ctx.keys.lock();
+                let found = keys.for_certificate(&text)?.map(|k| k.id.clone());
+                found.ok_or_else(|| KeyError::Failed { why: "This certificate is for a key that isn't here. Add the key first.".into() })?
+            }
+        };
+        let done = self.ctx.keys.lock().certify(&id, Some(&text));
+        self.ctx.changed(Topic::Keys);
+        done
+    }
+
+    pub fn remove_certificate(&self, key: String) -> Result<(), KeyError> {
+        self.ctx.keys.lock().certify(&key, None)?;
+        self.ctx.changed(Topic::Keys);
+        Ok(())
     }
 
     /// Computers that used it ask for a password again.
@@ -343,7 +417,8 @@ impl App {
     /// The phone's way to the internet changed.
     pub fn network_changed(&self) {
         for conn in self.conns.lock().values() {
-            conn.network_changed();
+            let conn = conn.clone();
+            std::thread::spawn(move || conn.network_changed());
         }
     }
 

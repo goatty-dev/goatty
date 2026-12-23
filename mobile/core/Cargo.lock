@@ -1182,6 +1182,7 @@ dependencies = [
  "flume",
  "goatty-client",
  "goatty-config",
+ "goatty-plain",
  "goatty-proto",
  "goatty-ssh",
  "goatty-term",

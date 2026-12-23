@@ -9,15 +9,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use goatty_client::{Connection, Endpoint, RemoteProblem, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, remote};
+use goatty_plain::{PlainHost, Start, Starter};
 use goatty_ssh::{Ask, Credential, Hop, LoggedIn, Login, Zeroizing};
 use parking_lot::Mutex;
 
-use crate::hosts::Host;
+use crate::hosts::{Host, Way};
 use crate::install::{self, InstallStep};
 use crate::keys;
 use crate::platform::{Progress, Topic};
-use crate::questions::{QuestionField, QuestionKind};
-use crate::{Ctx, now_unix};
+use crate::questions::{KeyUse, QuestionField, QuestionKind};
+use crate::{Ctx, now_unix, routes};
 
 /// What went wrong with a connection, for the right words and buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -202,6 +203,66 @@ impl RemoteShell for Shell {
     }
 }
 
+/// The way to a host without goattyd: "start the proxy there" leads to a
+/// [`PlainHost`] in the app instead.
+struct PlainShell {
+    shell: Arc<Shell>,
+    host: Arc<PlainHost>,
+}
+
+impl fmt::Debug for PlainShell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Plain{:?}", self.shell)
+    }
+}
+
+struct PlainLine(goatty_plain::Hangup);
+
+impl RemoteProcessControl for PlainLine {
+    fn wait(&mut self, _: Duration) -> Option<i32> {
+        None
+    }
+
+    fn kill(&mut self) {
+        self.0.hang_up();
+    }
+}
+
+impl RemoteShell for PlainShell {
+    fn exec(&self, _: &str, interactive: bool) -> Result<RemoteProcess> {
+        // Without a login there would be nothing behind it.
+        let login = self.shell.login.connect(interactive);
+        *self.shell.failure.lock() = login.as_ref().err().map(|e| (e.to_string(), e.needs_user()));
+        login?;
+        let (stdin, stdout, hangup) = self.host.connect()?;
+        Ok(RemoteProcess {
+            stdin: Box::new(stdin),
+            stdout: Box::new(stdout),
+            stderr: Box::new(std::io::empty()),
+            control: Box::new(PlainLine(hangup)),
+        })
+    }
+}
+
+/// Starts the shells of a [`PlainHost`].
+struct Shells {
+    login: Login,
+    forward_agent: bool,
+}
+
+impl Starter for Shells {
+    fn start(&self, start: &Start) -> Result<goatty_plain::Shell> {
+        let terminal = goatty_ssh::Terminal {
+            term: "xterm-256color".into(),
+            size: start.size,
+            command: start.command_line(),
+            env: vec![("COLORTERM".into(), "truecolor".into())],
+            forward_agent: self.forward_agent,
+        };
+        Ok(self.login.shell(&terminal, true)?.into())
+    }
+}
+
 /// Answers the SSH client's questions for one computer.
 struct Asker {
     ctx: Arc<Ctx>,
@@ -283,6 +344,22 @@ impl Ask for Asker {
     fn sign(&self, id: &str, data: &[u8]) -> std::result::Result<Vec<u8>, String> {
         self.ctx.platform.sign(id.to_string(), data.to_vec()).map_err(|e| e.to_string())
     }
+
+    fn agent_keys(&self, _: &Hop) -> Vec<Credential> {
+        let keys = self.ctx.keys.lock().all().to_vec();
+        keys.iter().filter_map(|k| keys::credential(k, &*self.ctx.platform, false).ok().flatten()).collect()
+    }
+
+    fn use_key(&self, r: &goatty_ssh::KeyUse) -> bool {
+        let name = self.ctx.keys.lock().all().iter().find(|k| k.fingerprint == r.key.fingerprint).map(|k| k.name.clone());
+        let purpose = match &r.purpose {
+            goatty_ssh::KeyPurpose::Login { user } => KeyUse::Login { user: user.clone() },
+            goatty_ssh::KeyPurpose::Signature { namespace } => KeyUse::Signature { namespace: namespace.clone() },
+            goatty_ssh::KeyPurpose::Unknown => KeyUse::Unknown,
+        };
+        let kind = QuestionKind::UseKey { key: name.unwrap_or_default(), fingerprint: r.key.fingerprint.clone(), purpose };
+        self.ctx.questions.ask(&self.host_id, asker(&r.hop), kind, || self.ctx.changed(Topic::Questions)).is_some()
+    }
 }
 
 #[derive(Default)]
@@ -347,7 +424,19 @@ impl HostConn {
         if route.last().is_none_or(|h| h.id != self.id) {
             return None;
         }
-        let hops = route.into_iter().map(|h| Hop { id: h.id, host: h.address, port: h.port, user: h.user }).collect();
+        let network = routes::network_here();
+        let ways = self.ctx.routes.lock();
+        // A jump host connects to the next one from where it is, which says
+        // nothing about the network the phone is on.
+        let hops = route.into_iter().enumerate().map(|(i, h)| Hop {
+            routes: ways.of(&h, network.as_deref().filter(|_| i == 0)),
+            id: h.id,
+            host: h.address,
+            port: h.port,
+            user: h.user,
+        });
+        let hops = hops.collect();
+        drop(ways);
         let tried = Arc::<Mutex<TriedKey>>::default();
         let ask = Asker { ctx: self.ctx.clone(), host_id: self.id.clone(), only, tried: tried.clone() };
         Some((Login::new(hops, Arc::new(ask), self.ctx.host_keys.clone()), tried))
@@ -401,7 +490,13 @@ impl HostConn {
         };
         let Some(shell) = shell.or_else(new) else { return };
         let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned() else { return };
-        let mut target = SshTarget::with_shell(&host.address, shell.clone());
+        let mut target = if host.way == Way::Shell {
+            let shells = Shells { login: shell.login.clone(), forward_agent: host.forward_agent };
+            let plain = PlainHost::new(host.label(), &host.user, host.on_connect.clone(), Box::new(shells));
+            SshTarget::with_shell(&host.address, Arc::new(PlainShell { shell: shell.clone(), host: plain }))
+        } else {
+            SshTarget::with_shell(&host.address, shell.clone())
+        };
         target.remote_daemon = host.daemon;
         if !self.update(attempt, |s| (s.shell, s.target) = (Some(shell.clone()), Some(target.clone()))) {
             return;
@@ -430,10 +525,43 @@ impl HostConn {
             return;
         }
         self.ctx.hosts.lock().edit(&self.id, |h| h.last_used = now_unix());
+        self.remember_route();
         self.refresh();
         let weak = Arc::downgrade(self);
         let watch = Arc::downgrade(&conn);
         let _ = std::thread::Builder::new().name("goatty-watch".into()).spawn(move || watch_link(&weak, &watch, attempt));
+    }
+
+    /// The way that worked is the first to try the next time.
+    fn remember_route(&self) {
+        let Some(route) = self.state.lock().shell.as_ref().and_then(|s| s.login.route()) else { return };
+        let Some(first) = self.ctx.hosts.lock().route(&self.id).first().map(|h| h.id.clone()) else { return };
+        self.ctx.routes.lock().worked(&first, routes::network_here().as_deref(), &route);
+    }
+
+    /// The shells of a host without goattyd end with its login.
+    fn is_plain(&self) -> bool {
+        self.ctx.hosts.lock().get(&self.id).is_some_and(|h| h.way == Way::Shell)
+    }
+
+    /// Use the host through goattyd, or without it. A login that is there
+    /// goes on, but shells without goattyd end.
+    pub fn set_way(self: &Arc<Self>, way: Way) {
+        let was = self.ctx.hosts.lock().get(&self.id).map(|h| h.way);
+        if was.is_none_or(|w| w == way || w == Way::Tailscale || way == Way::Tailscale) {
+            return;
+        }
+        self.ctx.hosts.lock().edit(&self.id, |h| h.way = way);
+        let (shell, conn) = {
+            let mut s = self.state.lock();
+            s.attempt += 1;
+            s.phase = Phase::Idle;
+            s.target = None;
+            (s.sessions, s.sessions_at) = (vec![], None);
+            (s.shell.clone(), s.conn.take())
+        };
+        drop(conn);
+        self.connect_with(shell);
     }
 
     /// Close the connection. Sessions keep running on the computer.
@@ -482,13 +610,19 @@ impl HostConn {
     }
 
     /// The network changed (Wi-Fi to cellular, a tunnel came up), or the app
-    /// was away: old connections are probably dead without saying so.
+    /// was away: old connections are probably dead without saying so. Blocks
+    /// for a few seconds on a host without goattyd.
     pub fn network_changed(&self) {
         let (shell, conn) = {
             let s = self.state.lock();
             (s.shell.clone(), s.conn.clone())
         };
         if let (Some(shell), Some(conn)) = (shell, conn) {
+            // Without goattyd, giving up the login ends every shell. It may
+            // still be fine: some networks change without a new address.
+            if self.is_plain() && shell.login.check() {
+                return;
+            }
             shell.login.reset();
             conn.force_disconnect();
         }
@@ -501,9 +635,13 @@ impl HostConn {
         if !conn.is_connected() {
             return;
         }
+        let plain = self.is_plain().then(|| self.state.lock().shell.clone()).flatten();
         let (tx, rx) = flume::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send(conn.list_sessions().is_ok());
+            let _ = tx.send(match plain {
+                Some(shell) => shell.login.check(),
+                None => conn.list_sessions().is_ok(),
+            });
         });
         if !rx.recv_timeout(patience).unwrap_or(false) {
             log::info!("no answer after coming back; connecting again");
@@ -640,6 +778,9 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
             (false, f) => Phase::Reconnecting { why: f.as_ref().map(|f| f.0.clone()).unwrap_or_default() },
         };
         if was.as_ref() != Some(&now) {
+            if up {
+                host.remember_route();
+            }
             let current = host.state.lock().phase.clone();
             if current != now && !host.update(attempt, |s| s.phase = now.clone()) {
                 return;

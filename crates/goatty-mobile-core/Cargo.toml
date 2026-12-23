@@ -10,6 +10,7 @@ description = "goatty's mobile apps without their UI: hosts, connections, panes,
 [dependencies]
 goatty-client.workspace = true
 goatty-config.workspace = true
+goatty-plain.workspace = true
 goatty-proto.workspace = true
 goatty-ssh.workspace = true
 goatty-term.workspace = true
