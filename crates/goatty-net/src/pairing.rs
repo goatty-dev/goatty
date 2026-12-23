@@ -508,7 +508,7 @@ impl KnownHosts {
     }
 
     pub fn get(&self, dns: &str) -> Option<&KnownHost> {
-        self.hosts.iter().find(|h| h.dns == dns || h.aliases.iter().any(|a| a == dns))
+        self.hosts.iter().find(|h| h.dns == dns).or_else(|| self.hosts.iter().find(|h| h.aliases.iter().any(|a| a == dns)))
     }
 
     /// Find a paired host by its exact Ed25519 public key.
@@ -518,6 +518,7 @@ impl KnownHosts {
 
     /// Find a paired host by MagicDNS/host id (with or without trailing dot),
     /// alias, friendly name (case-insensitive), Tailscale IP, LAN IP, or key prefix.
+    /// Canonical `dns` matches always take precedence over aliases.
     pub fn find(&self, query: &str) -> Option<&KnownHost> {
         let q = query.trim().trim_end_matches('.');
         if q.is_empty() {
@@ -525,7 +526,8 @@ impl KnownHosts {
         }
         self.hosts
             .iter()
-            .find(|h| h.dns.eq_ignore_ascii_case(q) || h.aliases.iter().any(|a| a.eq_ignore_ascii_case(q)))
+            .find(|h| h.dns.eq_ignore_ascii_case(q))
+            .or_else(|| self.hosts.iter().find(|h| h.aliases.iter().any(|a| a.eq_ignore_ascii_case(q))))
             .or_else(|| self.hosts.iter().find(|h| h.name.eq_ignore_ascii_case(q)))
             .or_else(|| self.hosts.iter().find(|h| !h.addr.is_empty() && h.addr.eq_ignore_ascii_case(q)))
             .or_else(|| self.hosts.iter().find(|h| h.lan_addr.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(q))))
@@ -535,7 +537,8 @@ impl KnownHosts {
     /// Add or update a host. If an existing entry has the same public key,
     /// merges Tailscale and LAN endpoints, encryption capability, and prior
     /// ID aliases so a computer paired on one transport keeps its reachability
-    /// and saved tab references on the other.
+    /// and saved tab references on the other. Strips conflicting aliases so an
+    /// alias can never shadow another host's canonical `dns` identifier.
     pub fn add(&mut self, mut host: KnownHost) {
         if let Some(prev) = self.hosts.iter().find(|h| !host.key.is_empty() && h.key == host.key).cloned() {
             if !host.has_tailnet() && prev.has_tailnet() {
@@ -560,12 +563,22 @@ impl KnownHosts {
         } else {
             self.hosts.retain(|h| h.dns != host.dns);
         }
+        // Prevent any other host's alias from shadowing `host.dns`, and prevent
+        // `host.aliases` from shadowing another host's canonical `dns`.
+        for other in &mut self.hosts {
+            other.aliases.retain(|a| !a.eq_ignore_ascii_case(&host.dns));
+            host.aliases.retain(|a| !a.eq_ignore_ascii_case(&other.dns));
+        }
         self.hosts.push(host);
     }
 
     pub fn remove(&mut self, dns: &str) -> bool {
         let before = self.hosts.len();
-        self.hosts.retain(|h| h.dns != dns && !h.aliases.iter().any(|a| a == dns));
+        if self.hosts.iter().any(|h| h.dns == dns) {
+            self.hosts.retain(|h| h.dns != dns);
+        } else {
+            self.hosts.retain(|h| !h.aliases.iter().any(|a| a == dns));
+        }
         self.hosts.len() != before
     }
 }
@@ -675,6 +688,23 @@ mod tests {
         assert_eq!(h.find("100.1.2.3").unwrap().dns, "box.ts.net");
         assert_eq!(h.find("192.168.1.50").unwrap().dns, "box.ts.net");
         assert!(h.find("nope").is_none());
+        // A newly paired host claiming an earlier host's old alias takes precedence cleanly.
+        h.add(KnownHost {
+            dns: lan_id.clone(),
+            name: "other".into(),
+            addr: String::new(),
+            addr6: String::new(),
+            port: 0,
+            key: "d".repeat(64),
+            paired_unix: 3,
+            lan_addr: Some("192.168.1.99".into()),
+            lan_port: Some(7422),
+            encrypted: true,
+            aliases: Vec::new(),
+        });
+        assert_eq!(h.get(&lan_id).unwrap().key, "d".repeat(64));
+        assert!(h.remove(&lan_id));
+        assert!(h.get("box.ts.net").is_some(), "removing the new owner must not remove the old host");
         assert!(h.remove("box.ts.net"));
         assert!(!h.remove("box.ts.net"));
     }

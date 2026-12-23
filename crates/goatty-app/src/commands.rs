@@ -832,19 +832,61 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                     let host = tailnet::pair_with_token(&ts, &paths, &token, &my_name)?;
                     paired_with(&host);
                     Ok(())
-                } else if code.is_none() && looks_like_short_code(&target) && tailnet::find_known_host(&paths, &target).is_none() {
+                } else {
+                    let (target_host, port_override) = parse_host_port(&target);
                     let cfg = goatty_config::load_client().value.tailnet;
                     let disc =
                         tailnet::discover_all(Some(&ts), &paths, goatty_net::DEFAULT_PORT, cfg.all_devices, cfg.discover, cfg.discover_lan);
-                    let matches_device = disc
+                    let matched_device = disc
                         .devices
                         .iter()
-                        .any(|d| d.device.name.eq_ignore_ascii_case(&target) || d.device.host_id().eq_ignore_ascii_case(&target));
-                    if matches_device {
+                        .find(|d| {
+                            d.device.name.eq_ignore_ascii_case(&target_host)
+                                || d.device.host_id().eq_ignore_ascii_case(&target_host)
+                                || d.device.lan.as_ref().is_some_and(|l| l.addr.eq_ignore_ascii_case(&target_host))
+                        })
+                        .map(|d| {
+                            let mut dev = d.device.clone();
+                            if let Some(p) = port_override {
+                                if let Some(lan) = &mut dev.lan {
+                                    lan.port = p;
+                                }
+                                if let Some(ts_ep) = &mut dev.tailscale {
+                                    ts_ep.port = p;
+                                }
+                            }
+                            dev
+                        });
+                    if let Some(short_code) = code {
+                        let host = match matched_device {
+                            Some(dev) => tailnet::pair_with_short_code(Some(&ts), &paths, &dev, &short_code, &my_name)?,
+                            None => tailnet::pair_with_short_code_target(&ts, &paths, &target, &short_code, &my_name)?,
+                        };
+                        paired_with(&host);
+                        Ok(())
+                    } else if matched_device.is_none()
+                        && looks_like_short_code(&target)
+                        && tailnet::find_known_host(&paths, &target).is_none()
+                    {
+                        let ready: Vec<_> = disc.devices.into_iter().filter(|d| !d.paired && d.device.pairing).collect();
+                        let chosen = match ready.len() {
+                            1 => ready.into_iter().next().unwrap().device,
+                            0 => bail!("no discovered device has pairing open; pass `<host> --code {target}` or a `goatty-pair:…` token"),
+                            _ => bail!("multiple devices are ready to pair; pass `goatty net pair <host> --code {target}`"),
+                        };
+                        let host = tailnet::pair_with_short_code(Some(&ts), &paths, &chosen, &target, &my_name)?;
+                        paired_with(&host);
+                        Ok(())
+                    } else {
                         if !std::io::stdin().is_terminal() {
-                            bail!("interactive 6-digit pairing needs a terminal; pass `--code XXXX-XXXX` instead");
+                            bail!(
+                                "interactive 6-digit pairing needs a terminal; pass a `goatty-pair:…` code or `--code XXXX-XXXX` instead"
+                            );
                         }
-                        let mut pairing = Pairing::start_target(&ts, &paths, &target, &my_name)?;
+                        let mut pairing = match matched_device {
+                            Some(dev) => Pairing::start_device(Some(&ts), &paths, disc.tailscale.running(), &dev, &my_name)?,
+                            None => Pairing::start_target(&ts, &paths, &target, &my_name)?,
+                        };
                         let host_name = sanitize_terminal(&pairing.host_name);
                         let code = spaced(&pairing.code);
                         goatty_config::say!(
@@ -861,58 +903,8 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                         pairing.wait()?;
                         let host = pairing.pin()?;
                         paired_with(&host);
-                        return Ok(());
+                        Ok(())
                     }
-                    let ready: Vec<_> = disc.devices.into_iter().filter(|d| !d.paired && d.device.pairing).collect();
-                    let chosen = match ready.len() {
-                        1 => ready.into_iter().next().unwrap().device,
-                        0 => bail!("no discovered device has pairing open; pass `<host> --code {target}` or a `goatty-pair:…` token"),
-                        _ => bail!("multiple devices are ready to pair; pass `goatty net pair <host> --code {target}`"),
-                    };
-                    let host = tailnet::pair_with_short_code(Some(&ts), &paths, &chosen, &target, &my_name)?;
-                    paired_with(&host);
-                    Ok(())
-                } else if let Some(short_code) = code {
-                    let cfg = goatty_config::load_client().value.tailnet;
-                    let disc =
-                        tailnet::discover_all(Some(&ts), &paths, goatty_net::DEFAULT_PORT, cfg.all_devices, cfg.discover, cfg.discover_lan);
-                    let matched = disc.devices.into_iter().find(|d| {
-                        d.device.name.eq_ignore_ascii_case(&target)
-                            || d.device.host_id().eq_ignore_ascii_case(&target)
-                            || d.device.lan.as_ref().is_some_and(|l| l.addr.eq_ignore_ascii_case(&target))
-                    });
-                    let host = match matched {
-                        Some(fd) => tailnet::pair_with_short_code(Some(&ts), &paths, &fd.device, &short_code, &my_name)?,
-                        None => {
-                            let (addr, port_override) = parse_host_port(&target);
-                            let port = port_override.unwrap_or(goatty_net::DEFAULT_PORT);
-                            tailnet::pair_with_short_code_direct(&paths, &addr, port, None, &short_code, &my_name)?
-                        }
-                    };
-                    paired_with(&host);
-                    Ok(())
-                } else {
-                    if !std::io::stdin().is_terminal() {
-                        bail!("interactive 6-digit pairing needs a terminal; pass a `goatty-pair:…` code or `--code XXXX-XXXX` instead");
-                    }
-                    let mut pairing = Pairing::start_target(&ts, &paths, &target, &my_name)?;
-                    let host_name = sanitize_terminal(&pairing.host_name);
-                    let code = spaced(&pairing.code);
-                    goatty_config::say!(
-                        "{} {}. Confirm the same code on {} (`goattyd net pair` or Settings → Network).",
-                        cs::heading("Pairing with"),
-                        cs::name(&host_name),
-                        cs::name(&host_name)
-                    );
-                    if !confirm(&format!("Does {} show {}?", cs::name(&host_name), cs::literal(&code)), false)? {
-                        println!("{}", cs::warn("Cancelled."));
-                        return Ok(());
-                    }
-                    println!("{}", cs::dim(format!("Waiting for {host_name} to confirm…")));
-                    pairing.wait()?;
-                    let host = pairing.pin()?;
-                    paired_with(&host);
-                    Ok(())
                 }
             } else {
                 bail!("pass a `goatty-pair:…` code, a short code (`XXXX-XXXX`), a host/IP, or `--ssh HOST`");

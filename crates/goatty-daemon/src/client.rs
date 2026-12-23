@@ -242,6 +242,13 @@ fn try_reserve_bytes(counter: &Arc<AtomicUsize>, bytes: usize, limit: usize) -> 
 /// Serve one client connection until it closes. Its subscriptions end with
 /// it; the sessions keep running.
 pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
+    handle_with_drain(daemon, stream, None)
+}
+
+/// Like [`handle`], invoking `on_before_restart` after the `Restart` reply has
+/// flushed into `stream` so bridged encrypted connections can drain their relay
+/// before `exec()` replaces the process.
+pub(crate) fn handle_with_drain(daemon: Arc<Daemon>, stream: LocalStream, on_before_restart: Option<Box<dyn Fn() + Send>>) -> Result<()> {
     let conn = daemon.next_conn.fetch_add(1, Ordering::Relaxed);
     // Unbounded for stream/control: stream frames are limited by each
     // subscriber's window, control replies are tiny, and `FileData` frames
@@ -407,6 +414,9 @@ pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
                         let _ = tx.send(Outbound::from(Frame::from(&[][..])));
                         if flushed_rx.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
                             log::warn!("connection {conn}: the restart reply may not have gone out");
+                        }
+                        if let Some(drain) = &on_before_restart {
+                            drain();
                         }
                         if let Err(e) = crate::restore::restart(&daemon, &exe) {
                             log::error!("restart failed, going on as before: {e:#}");

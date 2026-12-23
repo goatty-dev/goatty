@@ -569,6 +569,18 @@ impl Gateway {
     /// Like [`Self::accept`], optionally requiring end-to-end ChaCha20-Poly1305
     /// encryption (`require_encryption = true` for LAN TCP connections).
     pub fn accept_with(&self, stream: &mut (impl Read + Write), require_encryption: bool) -> Result<Accepted> {
+        self.accept_with_io(stream, require_encryption, || {})
+    }
+
+    /// Like [`Self::accept_with`], invoking `on_wait_done` right after a human
+    /// pairing approval wait ends so callers using an absolute I/O deadline
+    /// can grant a fresh write deadline for the final `Answer::Paired` reply.
+    pub(crate) fn accept_with_io(
+        &self,
+        stream: &mut (impl Read + Write),
+        require_encryption: bool,
+        on_wait_done: impl FnMut(),
+    ) -> Result<Accepted> {
         let nonce = hex(&crate::random::<32>()?);
         let pair_nonce = hex(&crate::random::<32>()?);
         let host_eph = EphemeralKey::generate()?;
@@ -651,7 +663,7 @@ impl Gateway {
             }
             Hello::Pair { key, nonce: client_nonce, name, sig } => {
                 let nonces = Nonces { auth: &nonce, pair: &pair_nonce, client: &client_nonce };
-                self.pair(stream, &host_key, nonces, &key, &name, &sig)?;
+                self.pair(stream, &host_key, nonces, &key, &name, &sig, on_wait_done)?;
                 Ok(Accepted::Done)
             }
             Hello::PairToken { key, nonce: client_nonce, name, sig, proof } => {
@@ -805,6 +817,32 @@ impl Gateway {
             p.short_code_failures += 1;
             (code, p.short_code_failures)
         };
+        // Ensure an exhausted attempt window is closed on EVERY unsuccessful
+        // exit path (including write errors or CPace errors before CodeConfirm).
+        struct ExhaustGuard<'a> {
+            gateway: &'a Gateway,
+            active_code: &'a str,
+            armed: bool,
+        }
+        impl Drop for ExhaustGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let mut p = self.gateway.pairing.lock();
+                if p.short_code.as_deref() == Some(self.active_code) {
+                    p.open_until = None;
+                    p.token_secret = None;
+                    p.short_code = None;
+                    for (_, decision) in &mut p.pending {
+                        decision.get_or_insert(false);
+                    }
+                    self.gateway.changed.notify_all();
+                }
+            }
+        }
+        let mut exhaust_guard = ExhaustGuard { gateway: self, active_code: &active_code, armed: attempt_num >= MAX_SHORT_CODE_ATTEMPTS };
+
         let Some(norm) = pairing::normalize_short_code(&active_code) else {
             refuse(stream, Refusal::PairingClosed, "no short pairing code is active")?;
             return Ok(());
@@ -834,39 +872,16 @@ impl Gateway {
         let host_sig = self.identity.sign(&host_msg);
         send(stream, &Answer::CodeChallenge { cpace: host_cpace_hex, confirm: host_confirm_hex, sig: host_sig })?;
 
-        let close_if_exhausted = || {
-            if attempt_num >= MAX_SHORT_CODE_ATTEMPTS {
-                let mut p = self.pairing.lock();
-                if p.short_code.as_deref() == Some(active_code.as_str()) {
-                    p.open_until = None;
-                    p.token_secret = None;
-                    p.short_code = None;
-                    for (_, decision) in &mut p.pending {
-                        decision.get_or_insert(false);
-                    }
-                    self.changed.notify_all();
-                }
-            }
-        };
-
-        let confirm_line = match read_line_unbuffered(stream) {
-            Ok(line) => line,
-            Err(e) => {
-                close_if_exhausted();
-                return Err(e);
-            }
-        };
+        let confirm_line = read_line_unbuffered(stream)?;
         let client_confirm: CodeConfirm = match serde_json::from_str(&confirm_line) {
             Ok(c) => c,
             Err(_) => {
-                close_if_exhausted();
                 refuse(stream, Refusal::BadRequest, "expected key confirmation")?;
                 bail!("bad CPace confirmation message");
             }
         };
         let expected_hex = hex(&expected_client_confirm);
         if !ct_eq(client_confirm.confirm.as_bytes(), expected_hex.as_bytes()) {
-            close_if_exhausted();
             if attempt_num >= MAX_SHORT_CODE_ATTEMPTS {
                 refuse(stream, Refusal::TooMany, "too many wrong codes; the pairing window closed — generate a new code")?;
             } else {
@@ -894,6 +909,7 @@ impl Gateway {
             }
         };
         if saved {
+            exhaust_guard.armed = false;
             log::info!("paired with {name} ({}) via short pairing code (CPace)", identity::short(key));
             send(stream, &Answer::Paired)?;
         } else {
@@ -902,7 +918,17 @@ impl Gateway {
         Ok(())
     }
 
-    fn pair(&self, stream: &mut (impl Read + Write), host_key: &str, n: Nonces<'_>, key: &str, name: &str, sig: &str) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn pair(
+        &self,
+        stream: &mut (impl Read + Write),
+        host_key: &str,
+        n: Nonces<'_>,
+        key: &str,
+        name: &str,
+        sig: &str,
+        mut on_wait_done: impl FnMut(),
+    ) -> Result<()> {
         if identity::verify(key, &transcript(PAIR, host_key, n.auth, key, n.client), sig).is_err() {
             refuse(stream, Refusal::BadRequest, "bad signature")?;
             bail!("pairing request with a bad signature");
@@ -934,7 +960,10 @@ impl Gateway {
         };
         log::info!("pairing request from {name} ({}), code {code}", identity::short(key));
         let sig = self.identity.sign(&transcript(PAIR_HOST, host_key, n.pair, key, n.client));
-        let wait = send(stream, &Answer::Confirm { reveal: n.pair.into(), sig }).map(|()| self.wait_for_decision(id));
+        let wait = send(stream, &Answer::Confirm { reveal: n.pair.into(), sig }).map(|()| {
+            self.wait_for_decision(id);
+            on_wait_done();
+        });
         let mut p = self.pairing.lock();
         let decision = p.pending.iter().find(|(r, _)| r.id == id).and_then(|(_, d)| *d);
         p.pending.retain(|(r, _)| r.id != id);

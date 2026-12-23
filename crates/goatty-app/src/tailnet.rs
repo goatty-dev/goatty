@@ -406,12 +406,18 @@ pub fn pair_with_input(cx: &mut App, input: &str) {
         pair_token(cx, token);
     } else {
         let entries_now = current(cx);
-        let matches_host = entries_now.iter().any(|e| {
+        let matched_entry = entries_now.iter().find(|e| {
             e.name.eq_ignore_ascii_case(trimmed)
                 || e.dns.eq_ignore_ascii_case(trimmed)
                 || e.device.as_ref().and_then(|f| f.device.lan.as_ref()).is_some_and(|l| l.addr.eq_ignore_ascii_case(trimmed))
         });
-        if !matches_host && looks_like_short_code(trimmed) {
+        if let Some(entry) = matched_entry {
+            if let Some(fd) = &entry.device {
+                pair_device(cx, fd.device.clone());
+            } else {
+                pair_address(cx, trimmed.to_string());
+            }
+        } else if looks_like_short_code(trimmed) {
             let open: Vec<DiscoveredDevice> =
                 entries_now.into_iter().filter_map(|e| e.device.filter(|f| !f.paired && f.device.pairing).map(|f| f.device)).collect();
             if open.len() == 1 {
@@ -468,7 +474,8 @@ pub fn pair_device_short_code(cx: &mut App, device: DiscoveredDevice, code: Stri
                 refresh_now(cx);
             }
             Err(e) => {
-                let body = match GatewayError::refusal(&e) {
+                let refusal = GatewayError::refusal(&e);
+                let body = match refusal {
                     Some(Refusal::PairingClosed) => {
                         format!("Pairing isn't open on {name}. Click Show pairing code (or run `goattyd net pair`) there first.")
                     }
@@ -477,10 +484,17 @@ pub fn pair_device_short_code(cx: &mut App, device: DiscoveredDevice, code: Stri
                 };
                 let retry_dev = device.clone();
                 let retry_code = code.clone();
-                let t = Toast::error(format!("Couldn't pair with {name}"))
-                    .body(body)
-                    .key(key)
-                    .action("Try again", move |_, cx| pair_device_short_code(cx, retry_dev.clone(), retry_code.clone()));
+                let t = if matches!(refusal, Some(Refusal::Rejected)) {
+                    Toast::error(format!("Couldn't pair with {name}"))
+                        .body(body)
+                        .key(key)
+                        .action("Enter code again", move |window, cx| ask_pair_device(window, cx, retry_dev.clone()))
+                } else {
+                    Toast::error(format!("Couldn't pair with {name}"))
+                        .body(body)
+                        .key(key)
+                        .action("Try again", move |_, cx| pair_device_short_code(cx, retry_dev.clone(), retry_code.clone()))
+                };
                 toast::update(cx, id, t);
             }
         });

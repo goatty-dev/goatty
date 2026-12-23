@@ -24,8 +24,13 @@ use goatty_net::gateway::HostInfo;
 use goatty_net::host::{AcceptedStream, Host};
 use goatty_net::tailscale::Tailscale;
 use goatty_proto::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ReqId, ServerMsg};
+use parking_lot::{Condvar, Mutex};
 
 use crate::server::Daemon;
+
+/// Stalled write timeout for bridged gateway connections (both TCP and
+/// encrypted Unix) so an unresponsive peer cannot wedge relay threads.
+const STALLED_WRITE: Duration = Duration::from_secs(60);
 
 fn paths() -> Option<Paths> {
     goatty_shell::Dirs::from_env().map(|d| Paths::new(d.tailnet_dir()))
@@ -46,14 +51,14 @@ fn make(daemon: &Arc<Daemon>) -> Result<Arc<Host>> {
         h.start(Box::new(move |stream, cipher, device| {
             let Some(daemon) = weak.upgrade() else { return };
             log::info!("net: serving {}", device.name);
-            let stream = match to_local_stream(stream, cipher) {
+            let (stream, drain) = match to_local_stream(stream, cipher) {
                 Ok(s) => s,
                 Err(e) => {
                     log::warn!("net: couldn't serve {}: {e:#}", device.name);
                     return;
                 }
             };
-            if let Err(e) = crate::client::handle(daemon, stream) {
+            if let Err(e) = crate::client::handle_with_drain(daemon, stream, drain) {
                 log::debug!("net client error: {e:#}");
             }
         }));
@@ -61,49 +66,57 @@ fn make(daemon: &Arc<Daemon>) -> Result<Arc<Host>> {
     Ok(host)
 }
 
-fn to_local_stream(stream: AcceptedStream, cipher: Option<SessionCipher>) -> Result<goatty_client::LocalStream> {
+type DrainFn = Box<dyn Fn() + Send>;
+
+fn to_local_stream(stream: AcceptedStream, cipher: Option<SessionCipher>) -> Result<(goatty_client::LocalStream, Option<DrainFn>)> {
     match (stream, cipher) {
         #[cfg(unix)]
-        (AcceptedStream::Unix(u), None) => Ok(goatty_client::LocalStream::from(u)),
+        (AcceptedStream::Unix(u), None) => Ok((goatty_client::LocalStream::from(u), None)),
         #[cfg(unix)]
         (AcceptedStream::Unix(u), Some(cipher)) => {
+            u.set_write_timeout(Some(STALLED_WRITE))?;
             let r = u.try_clone()?;
             let w = u.try_clone()?;
             let shutdown = move || {
                 let _ = u.shutdown(std::net::Shutdown::Both);
             };
             let (er, ew) = cipher.wrap(r, w);
-            bridge_rw(er, ew, shutdown)
+            let (local, drain) = bridge_rw(er, ew, shutdown)?;
+            Ok((local, Some(drain)))
         }
         (AcceptedStream::Tcp(tcp), cipher) => {
-            const STALLED_WRITE: Duration = Duration::from_secs(60);
             tcp.set_write_timeout(Some(STALLED_WRITE))?;
             let r = tcp.try_clone()?;
             let w = tcp.try_clone()?;
             let shutdown = move || {
                 let _ = tcp.shutdown(std::net::Shutdown::Both);
             };
-            match cipher {
+            let (local, drain) = match cipher {
                 Some(c) => {
                     let (er, ew) = c.wrap(r, w);
-                    bridge_rw(er, ew, shutdown)
+                    bridge_rw(er, ew, shutdown)?
                 }
-                None => bridge_rw(r, w, shutdown),
-            }
+                None => bridge_rw(r, w, shutdown)?,
+            };
+            Ok((local, Some(drain)))
         }
     }
 }
 
 /// Relay a gateway stream (`reader` / `writer`) through a connected
 /// `LocalStream::pair()` so `client::handle` serves it like any other
-/// connection. Either side closing ends both.
-fn bridge_rw<R, W, F>(reader: R, writer: W, shutdown: F) -> Result<goatty_client::LocalStream>
+/// connection. Either side closing ends both. Also returns a drain hook that
+/// shuts down the local pair's write half and waits (bounded) for `gateway-out`
+/// to encrypt and flush all queued bytes before `Restart` calls `exec()`.
+fn bridge_rw<R, W, F>(reader: R, writer: W, shutdown: F) -> Result<(goatty_client::LocalStream, DrainFn)>
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
     F: Fn() + Send + Sync + 'static,
 {
     let (ours, theirs) = goatty_client::LocalStream::pair().context("local stream pair")?;
+    let drain_end = theirs.try_clone()?;
+    let out_done = Arc::new((Mutex::new(false), Condvar::new()));
     let shutdown = Arc::new(shutdown);
     fn pump(mut from: impl Read, mut to: impl Write) {
         let mut buf = vec![0u8; 64 << 10];
@@ -127,12 +140,22 @@ where
         sd1();
     })?;
     let sd2 = shutdown;
+    let out_done_thread = out_done.clone();
     std::thread::Builder::new().name("gateway-out".into()).spawn(move || {
         pump(&pipe_r, writer);
+        *out_done_thread.0.lock() = true;
+        out_done_thread.1.notify_all();
         let _ = pipe_r.shutdown(std::net::Shutdown::Both);
         sd2();
     })?;
-    Ok(theirs)
+    let drain: DrainFn = Box::new(move || {
+        let _ = drain_end.shutdown(std::net::Shutdown::Write);
+        let mut done = out_done.0.lock();
+        if !*done {
+            let _ = out_done.1.wait_for(&mut done, Duration::from_secs(2));
+        }
+    });
+    Ok((theirs, drain))
 }
 
 /// The host, made now if needed.

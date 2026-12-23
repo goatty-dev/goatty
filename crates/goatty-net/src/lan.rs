@@ -120,11 +120,19 @@ pub struct LanPeer {
 pub fn local_ipv4_addrs() -> Vec<Ipv4Addr> {
     let primary = primary_route_ipv4().filter(|ip| is_private_lan_ipv4(*ip));
     let enumerated = enumerate_ipv4_addrs();
-    rank_lan_addrs(enumerated, primary)
+    // On platforms with interface enumeration (`getifaddrs`), use `primary`
+    // ONLY to rank enumerated addresses so a full-tunnel VPN interface (`tun0`,
+    // `wg0`) excluded by enumeration is never re-added.
+    #[cfg(all(unix, not(target_os = "android")))]
+    let include_primary = false;
+    #[cfg(any(not(unix), target_os = "android"))]
+    let include_primary = true;
+    rank_lan_addrs(enumerated, primary, include_primary)
 }
 
-fn rank_lan_addrs(mut addrs: Vec<Ipv4Addr>, primary: Option<Ipv4Addr>) -> Vec<Ipv4Addr> {
-    if let Some(p) = primary
+fn rank_lan_addrs(mut addrs: Vec<Ipv4Addr>, primary: Option<Ipv4Addr>, include_primary: bool) -> Vec<Ipv4Addr> {
+    if include_primary
+        && let Some(p) = primary
         && is_private_lan_ipv4(p)
         && !addrs.contains(&p)
     {
@@ -314,13 +322,43 @@ fn bind_reusable_udp(addr: SocketAddrV4) -> io::Result<UdpSocket> {
     #[cfg(unix)]
     {
         use std::os::fd::FromRawFd;
-        // SAFETY: creating a standard IPv4 datagram socket.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        // SAFETY: creating a standard IPv4 datagram socket with SOCK_CLOEXEC.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        )))]
+        // SAFETY: creating a standard IPv4 datagram socket; FD_CLOEXEC set right below.
         let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: wrap `fd` immediately so any error closes it.
         let sock = unsafe { UdpSocket::from_raw_fd(fd) };
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        )))]
+        // SAFETY: `fd` is a valid open socket owned by `sock`.
+        unsafe {
+            let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
         let one: libc::c_int = 1;
         // SAFETY: `fd` is a valid open socket and `one` is a valid `c_int`.
         unsafe {
@@ -449,31 +487,25 @@ impl Advertiser {
             // Send an initial unsolicited announcement (RFC 6762 §8.3).
             if target.ip().is_multicast() {
                 let snap = ad_ref.lock().clone();
-                let pkt = encode_response(&snap, RECORD_TTL, 0, true);
+                let pkt = encode_response(&snap, RECORD_TTL, 0, true, None);
                 send_multicast_all(&rx_sock, &pkt, target, &snap.addrs);
             }
             let mut buf = [0u8; 4096];
             while !stop_flag.load(Ordering::Relaxed) {
-                // Follow network / Wi-Fi changes by periodically refreshing LAN interfaces.
+                // Periodically ensure multicast membership on every bound address
+                // (Host::check reconciles TCP listeners and updates `ad.addrs`).
                 if target.ip().is_multicast() && last_refresh.elapsed() >= IFACE_REFRESH_INTERVAL {
                     last_refresh = Instant::now();
-                    let current = local_ipv4_addrs();
+                    let snap = ad_ref.lock().clone();
                     let mut changed = false;
-                    for &iface in &current {
+                    for &iface in &snap.addrs {
                         if joined.insert(iface) {
                             let _ = rx_sock.join_multicast_v4(&MDNS_ADDR, &iface);
                             changed = true;
                         }
                     }
-                    let mut guard = ad_ref.lock();
-                    if !current.is_empty() && guard.addrs != current {
-                        guard.addrs = current;
-                        changed = true;
-                    }
-                    let snap = guard.clone();
-                    drop(guard);
                     if changed {
-                        let pkt = encode_response(&snap, RECORD_TTL, 0, true);
+                        let pkt = encode_response(&snap, RECORD_TTL, 0, true, None);
                         send_multicast_all(&rx_sock, &pkt, target, &snap.addrs);
                     }
                 }
@@ -484,14 +516,16 @@ impl Advertiser {
                             continue;
                         }
                         let ad_snap = ad_ref.lock().clone();
-                        if let Some((reply_service, unicast, txid)) = match_query(&buf[..n], &ad_snap) {
-                            let send_unicast = unicast || src.port() != MDNS_PORT || !target.ip().is_multicast();
-                            let reply_id = if src.port() != MDNS_PORT { txid } else { 0 };
+                        if let Some(matched) = match_query(&buf[..n], &ad_snap) {
+                            let legacy_unicast = src.port() != MDNS_PORT;
+                            let send_unicast = matched.unicast || legacy_unicast || !target.ip().is_multicast();
+                            let reply_id = if legacy_unicast { matched.txid } else { 0 };
                             let cache_flush = !send_unicast;
-                            let pkt = if reply_service {
-                                encode_service_enum_response(&ad_snap, RECORD_TTL, reply_id)
+                            let question = legacy_unicast.then_some((matched.qname.as_str(), matched.qtype, matched.qclass));
+                            let pkt = if matched.service_enum {
+                                encode_service_enum_response(&ad_snap, RECORD_TTL, reply_id, question)
                             } else {
-                                encode_response(&ad_snap, RECORD_TTL, reply_id, cache_flush)
+                                encode_response(&ad_snap, RECORD_TTL, reply_id, cache_flush, question)
                             };
                             if send_unicast {
                                 let _ = rx_sock.send_to(&pkt, src);
@@ -514,7 +548,7 @@ impl Advertiser {
     /// Update the advertised metadata (e.g. pairing window opened/closed) and
     /// immediately announce the change on multicast.
     pub fn update(&self, ad: LanAdvertisement) {
-        let pkt = encode_response(&ad, RECORD_TTL, 0, true);
+        let pkt = encode_response(&ad, RECORD_TTL, 0, true, None);
         let addrs = ad.addrs.clone();
         *self.ad.lock() = ad;
         if self.target.ip().is_multicast() {
@@ -529,7 +563,7 @@ impl Advertiser {
         }
         if self.target.ip().is_multicast() {
             let snap = self.ad.lock().clone();
-            let pkt = encode_response(&snap, 0, 0, true);
+            let pkt = encode_response(&snap, 0, 0, true, None);
             send_multicast_all(&self.socket, &pkt, self.target, &snap.addrs);
         }
         if let Some(t) = self.thread.take() {
@@ -695,11 +729,19 @@ fn write_rr(buf: &mut Vec<u8>, name: &str, rtype: u16, rclass: u16, ttl: u32, rd
     buf.extend_from_slice(rdata);
 }
 
-fn encode_service_enum_response(ad: &LanAdvertisement, ttl: u32, txid: u16) -> Vec<u8> {
+fn encode_service_enum_response(ad: &LanAdvertisement, ttl: u32, txid: u16, question: Option<(&str, u16, u16)>) -> Vec<u8> {
     let mut buf = Vec::with_capacity(128);
-    // Header: ID=txid, QR=1, AA=1 (0x8400), ANCOUNT=1
+    let qdcount = u16::from(question.is_some());
+    // Header: ID=txid, QR=1, AA=1 (0x8400), QDCOUNT=0|1, ANCOUNT=1
     buf.extend_from_slice(&txid.to_be_bytes());
-    buf.extend_from_slice(&[0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, 0]);
+    buf.extend_from_slice(&[0x84, 0x00]);
+    buf.extend_from_slice(&qdcount.to_be_bytes());
+    buf.extend_from_slice(&[0, 1, 0, 0, 0, 0]);
+    if let Some((qname, qtype, qclass)) = question {
+        write_name(&mut buf, qname);
+        buf.extend_from_slice(&qtype.to_be_bytes());
+        buf.extend_from_slice(&qclass.to_be_bytes());
+    }
     let mut rdata = Vec::new();
     write_name(&mut rdata, SERVICE_TYPE);
     write_rr(&mut buf, DNS_SD_SERVICES, TYPE_PTR, CLASS_IN, ttl, &rdata);
@@ -707,20 +749,34 @@ fn encode_service_enum_response(ad: &LanAdvertisement, ttl: u32, txid: u16) -> V
     buf
 }
 
-pub(crate) fn encode_response(ad: &LanAdvertisement, ttl: u32, txid: u16, cache_flush: bool) -> Vec<u8> {
+pub(crate) fn encode_response(
+    ad: &LanAdvertisement,
+    ttl: u32,
+    txid: u16,
+    cache_flush: bool,
+    question: Option<(&str, u16, u16)>,
+) -> Vec<u8> {
     let instance = ad.instance_name();
     let host = ad.host_fqdn();
     let a_count = ad.addrs.len().min(8);
+    let qdcount = u16::from(question.is_some());
     let ancount = 1u16; // PTR
     let arcount = (2 + a_count) as u16; // SRV + TXT + A records
     let rr_class = if cache_flush { CLASS_IN_FLUSH } else { CLASS_IN };
     let mut buf = Vec::with_capacity(512);
-    // Header: ID=txid, QR=1 | AA=1 (0x8400), QD=0, AN=1, NS=0, AR=2+a_count
+    // Header: ID=txid, QR=1 | AA=1 (0x8400), QD=0|1, AN=1, NS=0, AR=2+a_count
     buf.extend_from_slice(&txid.to_be_bytes());
-    buf.extend_from_slice(&[0x84, 0x00, 0, 0]);
+    buf.extend_from_slice(&[0x84, 0x00]);
+    buf.extend_from_slice(&qdcount.to_be_bytes());
     buf.extend_from_slice(&ancount.to_be_bytes());
     buf.extend_from_slice(&[0, 0]);
     buf.extend_from_slice(&arcount.to_be_bytes());
+
+    if let Some((qname, qtype, qclass)) = question {
+        write_name(&mut buf, qname);
+        buf.extend_from_slice(&qtype.to_be_bytes());
+        buf.extend_from_slice(&qclass.to_be_bytes());
+    }
 
     // PTR: _goatty._tcp.local. -> <instance>
     let mut ptr_data = Vec::new();
@@ -764,9 +820,17 @@ fn push_txt_entry(buf: &mut Vec<u8>, entry: &str) {
     buf.extend_from_slice(&bytes[..len]);
 }
 
+struct MatchedQuery {
+    service_enum: bool,
+    unicast: bool,
+    txid: u16,
+    qname: String,
+    qtype: u16,
+    qclass: u16,
+}
+
 /// Check if an incoming mDNS packet is a query asking for our service.
-/// Returns `Some((is_service_enum, unicast_requested, txid))`.
-fn match_query(pkt: &[u8], ad: &LanAdvertisement) -> Option<(bool, bool, u16)> {
+fn match_query(pkt: &[u8], ad: &LanAdvertisement) -> Option<MatchedQuery> {
     if pkt.len() < 12 {
         return None;
     }
@@ -789,17 +853,18 @@ fn match_query(pkt: &[u8], ad: &LanAdvertisement) -> Option<(bool, bool, u16)> {
         let qclass = u16::from_be_bytes([pkt[offset + 2], pkt[offset + 3]]);
         offset += 4;
         let unicast = (qclass & QU_BIT) != 0;
+        let clean_class = qclass & !QU_BIT;
         if name.eq_ignore_ascii_case(SERVICE_TYPE) && matches!(qtype, TYPE_PTR | TYPE_ANY) {
-            return Some((false, unicast, txid));
+            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass: clean_class });
         }
         if name.eq_ignore_ascii_case(&instance) && matches!(qtype, TYPE_SRV | TYPE_TXT | TYPE_ANY) {
-            return Some((false, unicast, txid));
+            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass: clean_class });
         }
         if name.eq_ignore_ascii_case(&host) && matches!(qtype, TYPE_A | TYPE_ANY) {
-            return Some((false, unicast, txid));
+            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass: clean_class });
         }
         if name.eq_ignore_ascii_case(DNS_SD_SERVICES) && matches!(qtype, TYPE_PTR | TYPE_ANY) {
-            return Some((true, unicast, txid));
+            return Some(MatchedQuery { service_enum: true, unicast, txid, qname: name, qtype, qclass: clean_class });
         }
     }
     None
@@ -927,8 +992,12 @@ mod tests {
                 Ipv4Addr::new(192, 168, 2, 100), // real LAN (default route)
             ],
             Some(Ipv4Addr::new(192, 168, 2, 100)),
+            false,
         );
         assert_eq!(ranked, vec![Ipv4Addr::new(192, 168, 2, 100), Ipv4Addr::new(10, 250, 20, 1), Ipv4Addr::new(169, 254, 1, 2)]);
+        // Excluded VPN default-route IP must not be re-added when `include_primary = false`.
+        let no_vpn_readd = rank_lan_addrs(vec![Ipv4Addr::new(192, 168, 2, 100)], Some(Ipv4Addr::new(10, 8, 0, 2)), false);
+        assert_eq!(no_vpn_readd, vec![Ipv4Addr::new(192, 168, 2, 100)]);
         assert!(is_virtual_iface("docker0"));
         assert!(is_virtual_iface("br-abc123"));
         assert!(is_virtual_iface("veth1234"));
@@ -953,8 +1022,9 @@ mod tests {
             pairing_until: Some(Instant::now() + Duration::from_secs(60)),
             addrs: vec![Ipv4Addr::new(192, 168, 1, 42)],
         };
-        let pkt = encode_response(&ad, RECORD_TTL, 0x1234, false);
-        assert_eq!(&pkt[0..2], &[0x12, 0x34], "unicast replies echo query txid");
+        let pkt = encode_response(&ad, RECORD_TTL, 0x1234, false, Some((SERVICE_TYPE, TYPE_PTR, CLASS_IN)));
+        assert_eq!(&pkt[0..2], &[0x12, 0x34], "legacy-unicast replies echo query txid");
+        assert_eq!(&pkt[4..6], &[0, 1], "legacy-unicast replies repeat the question (QDCOUNT=1)");
         let peers = parse_response(&pkt, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)));
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].name, "workstation");
@@ -967,12 +1037,12 @@ mod tests {
 
         // Expired pairing window automatically reports p=0 without needing an update.
         let expired = LanAdvertisement { pairing_until: Some(Instant::now() - Duration::from_secs(1)), ..ad.clone() };
-        let exp_pkt = encode_response(&expired, RECORD_TTL, 0, true);
+        let exp_pkt = encode_response(&expired, RECORD_TTL, 0, true, None);
         let exp_peers = parse_response(&exp_pkt, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)));
         assert!(!exp_peers[0].pairing);
 
         // Goodbye packet (TTL=0) yields no peers.
-        let bye = encode_response(&ad, 0, 0, true);
+        let bye = encode_response(&ad, 0, 0, true, None);
         assert!(parse_response(&bye, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42))).is_empty());
     }
 

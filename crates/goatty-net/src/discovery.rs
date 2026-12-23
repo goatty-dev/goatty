@@ -104,10 +104,16 @@ pub fn candidates(status: &Status, all_users: bool) -> Vec<&Node> {
         .collect()
 }
 
-/// Probe `addr:port` over Tailscale (`Mode::Direct` or `Mode::Nc`).
+/// Probe `addr:port` over Tailscale (`Mode::Direct` or `Mode::Nc`), using a
+/// single wall-clock deadline across connection establishment and the probe.
 pub fn probe(ts: &Tailscale, mode: Mode, addr: &str, port: u16) -> Result<Probe> {
+    let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     let l = link::open(ts, mode, addr, port, PROBE_TIMEOUT)?;
-    let _deadline = Deadline::start(&l.closer, PROBE_TIMEOUT);
+    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else {
+        l.closer.close();
+        anyhow::bail!("probe timed out");
+    };
+    let _deadline = Deadline::start(&l.closer, remaining);
     let mut r = std::io::BufReader::new(l.reader);
     let mut w = l.writer;
     let p = gateway::probe(&mut r, &mut w);
@@ -116,10 +122,15 @@ pub fn probe(ts: &Tailscale, mode: Mode, addr: &str, port: u16) -> Result<Probe>
 }
 
 /// Probe a host directly over TCP (LAN or mobile VPN TUN, without needing the
-/// `tailscale` CLI).
+/// `tailscale` CLI), using a single wall-clock deadline across connect + probe.
 pub fn probe_direct(addr: &str, port: u16, timeout: Duration) -> Result<Probe> {
+    let deadline = std::time::Instant::now() + timeout;
     let l = link::open(&Tailscale::system(), Mode::Direct, addr, port, timeout)?;
-    let _deadline = Deadline::start(&l.closer, timeout);
+    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else {
+        l.closer.close();
+        anyhow::bail!("probe timed out");
+    };
+    let _deadline = Deadline::start(&l.closer, remaining);
     let mut r = std::io::BufReader::new(l.reader);
     let mut w = l.writer;
     let p = gateway::probe(&mut r, &mut w);

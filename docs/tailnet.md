@@ -9,8 +9,8 @@ Another computer on your local network (LAN) or your Tailscale network that runs
 ### Local network (LAN) — no SSH, no Tailscale, works with the phone app
 
 On the computer you want to open:
-- Open **Settings → Network** and turn on **Discoverable on local network (LAN)**, or click **Show pairing code** (which enables LAN sharing automatically), or
-- Run `goattyd net pair --lan` (or `goattyd net pair` when Tailscale isn't running) from a terminal.
+- Open **Settings → Network**, turn on **Discoverable on local network (LAN)**, and click **Show pairing code**, or
+- Run `goattyd net pair --lan` from a terminal (once LAN sharing is enabled, plain `goattyd net pair` also reuses it).
 
 `goattyd` binds an encrypted TCP gateway (default port `7422`), advertises `_goatty._tcp.local.` over standard mDNS / DNS-SD (native to Linux, macOS, Windows, Android `NsdManager`, and iOS `NWBrowser` / Bonjour), and opens a 5-minute pairing window showing:
 - a single-use **short pairing code** (`XXXX-XXXX`, 8 unambiguous Crockford Base32 characters, easy to type on a phone or laptop), and

@@ -12,6 +12,7 @@
 //!   ephemeral X25519 + ChaCha20-Poly1305 end-to-end encryption before any
 //!   goatty protocol frame is exchanged.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
@@ -20,6 +21,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -185,18 +187,21 @@ impl Drop for HandshakePermit {
 
 /// Enforces an absolute wall-clock deadline across every `read`/`write` of a
 /// handshake so a slow trickle (1 byte per second) cannot hold a slot open.
+/// Shares its deadline via `Rc<Cell<Instant>>` so a human approval wait in
+/// 6-digit pairing can grant a fresh I/O window for the final response.
 struct DeadlineStream<'a> {
     inner: &'a mut TcpStream,
-    deadline: Instant,
+    deadline: Rc<Cell<Instant>>,
 }
 
 impl<'a> DeadlineStream<'a> {
-    fn new(inner: &'a mut TcpStream, deadline: Instant) -> Self {
+    fn new(inner: &'a mut TcpStream, deadline: Rc<Cell<Instant>>) -> Self {
         Self { inner, deadline }
     }
 
     fn remaining(&self) -> io::Result<Duration> {
         self.deadline
+            .get()
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "gateway handshake timed out"))
@@ -227,9 +232,13 @@ impl Write for DeadlineStream<'_> {
 
 /// The connections of paired devices being served (Tailscale or LAN): number,
 /// the device's key, whether it came in over LAN, and the stream to close it.
+/// Also owns `active_lan_gen` under the same lock so LAN registration and
+/// `disable_lan` / listener replacement are strictly serialized.
 #[derive(Default)]
 struct Open {
     next: u64,
+    lan_gen_seq: u64,
+    active_lan_gen: Option<u64>,
     streams: Vec<(u64, String, bool, AcceptedStream)>,
 }
 
@@ -384,28 +393,48 @@ impl Host {
         self.prune_moved();
     }
 
+    /// Reconcile the LAN listener with current private LAN interfaces (re-binds
+    /// if the listener wasn't running yet, or if Wi-Fi/DHCP changed addresses).
+    /// Caller must hold `self.changing`.
+    fn reconcile_lan(self: &Arc<Self>, state: &HostState) {
+        if !state.lan {
+            return;
+        }
+        let needs_rebind = match self.lan_listening.lock().as_ref() {
+            None => true,
+            Some(l) if self.lan_bind_ip.is_none() => {
+                let current = lan::local_ipv4_addrs();
+                !current.is_empty() && l.addrs != current
+            }
+            Some(_) => false,
+        };
+        if !needs_rebind {
+            return;
+        }
+        self.stop_lan_listener(false);
+        match self.start_lan_listener(state.lan_port, false) {
+            Ok(()) => {
+                *self.lan_error.lock() = None;
+                if let Some(actual) = self.lan_bound_port()
+                    && actual != state.lan_port
+                {
+                    let _ = self.save_state(HostState { lan_port: actual, ..self.state() });
+                }
+            }
+            Err(e) => *self.lan_error.lock() = Some(format!("{e:#}")),
+        }
+    }
+
     /// Re-listen when the gateway socket vanished (logind removing
-    /// `/run/user/$UID`; the daemon's socket watchdog calls this), and retry
-    /// a failed LAN listener once a LAN interface comes up.
+    /// `/run/user/$UID`; the daemon's socket watchdog calls this), and reconcile
+    /// the LAN listener when network interfaces come up or change IP.
     #[cfg(unix)]
     pub fn check(self: &Arc<Self>) {
         let Some(_guard) = self.changing.try_lock() else {
             return;
         };
         let state = self.state();
-        if state.lan && self.lan_listening.lock().is_none() {
-            match self.start_lan_listener(state.lan_port, false) {
-                Ok(()) => {
-                    *self.lan_error.lock() = None;
-                    if let Some(actual) = self.lan_bound_port()
-                        && actual != state.lan_port
-                    {
-                        let _ = self.save_state(HostState { lan_port: actual, ..self.state() });
-                    }
-                }
-                Err(e) => *self.lan_error.lock() = Some(format!("{e:#}")),
-            }
-        }
+        self.reconcile_lan(&state);
         if !state.available {
             return;
         }
@@ -427,12 +456,7 @@ impl Host {
             return;
         };
         let state = self.state();
-        if state.lan && self.lan_listening.lock().is_none() {
-            match self.start_lan_listener(state.lan_port, false) {
-                Ok(()) => *self.lan_error.lock() = None,
-                Err(e) => *self.lan_error.lock() = Some(format!("{e:#}")),
-            }
-        }
+        self.reconcile_lan(&state);
     }
 
     pub fn request(self: &Arc<Self>, req: Request) -> Reply {
@@ -621,9 +645,14 @@ impl Host {
         let old = self.state();
         let explicit_port = port.is_some();
         let port = port.unwrap_or(old.lan_port);
-        let already_same = self.lan_listening.lock().as_ref().is_some_and(|l| l.port == port && port != 0);
+        let desired_addrs = self.lan_bind_ip.map(|ip| vec![ip]).unwrap_or_else(lan::local_ipv4_addrs);
+        let already_same = self
+            .lan_listening
+            .lock()
+            .as_ref()
+            .is_some_and(|l| l.port == port && port != 0 && (desired_addrs.is_empty() || l.addrs == desired_addrs));
         if !already_same {
-            self.stop_lan_listener();
+            self.stop_lan_listener(false);
             if let Err(e) = self.start_lan_listener(port, explicit_port) {
                 *self.lan_error.lock() = Some(format!("{e:#}"));
                 // If LAN was running on a different port before, try restoring it.
@@ -644,8 +673,7 @@ impl Host {
         if !self.state().available {
             self.gateway.close_pairing();
         }
-        self.stop_lan_listener();
-        self.close_lan_connections();
+        self.stop_lan_listener(true);
         *self.lan_error.lock() = None;
         let state = self.state();
         self.save_state(HostState { lan: false, ..state })?;
@@ -709,11 +737,18 @@ impl Host {
             }
         }
         let active_addrs: Vec<Ipv4Addr> = listeners.iter().map(|(ip, _)| *ip).collect();
+        let lan_gen = {
+            let mut open = self.open.lock();
+            open.lan_gen_seq += 1;
+            let g = open.lan_gen_seq;
+            open.active_lan_gen = Some(g);
+            g
+        };
         let stop = Arc::new(AtomicBool::new(false));
-        let mut threads = Vec::with_capacity(listeners.len());
+        let mut threads: Vec<(Ipv4Addr, std::thread::JoinHandle<()>)> = Vec::with_capacity(listeners.len());
         for (bind_ip, listener) in listeners {
             let (host, flag) = (Arc::downgrade(self), stop.clone());
-            let t = std::thread::Builder::new().name(format!("lan-gateway-accept-{bind_ip}")).spawn(move || {
+            let spawned = std::thread::Builder::new().name(format!("lan-gateway-accept-{bind_ip}")).spawn(move || {
                 loop {
                     let accepted = listener.accept();
                     if flag.load(Ordering::SeqCst) {
@@ -732,7 +767,7 @@ impl Host {
                                 continue;
                             };
                             let _ = std::thread::Builder::new().name("lan-gateway-conn".into()).spawn(move || {
-                                host.serve_lan(stream, permit);
+                                host.serve_lan(stream, permit, lan_gen);
                             });
                         }
                         Err(e) => {
@@ -741,9 +776,26 @@ impl Host {
                         }
                     }
                 }
-            })?;
-            threads.push(t);
+            });
+            match spawned {
+                Ok(t) => threads.push((bind_ip, t)),
+                Err(e) => {
+                    // Roll back any already-spawned accept threads cleanly.
+                    stop.store(true, Ordering::SeqCst);
+                    self.open.lock().active_lan_gen = None;
+                    for (ip, t) in threads {
+                        let wake_ip = if ip.is_unspecified() { Ipv4Addr::LOCALHOST } else { ip };
+                        if TcpStream::connect_timeout(&(wake_ip, actual_port).into(), Duration::from_secs(1)).is_ok()
+                            && t.thread().id() != std::thread::current().id()
+                        {
+                            let _ = t.join();
+                        }
+                    }
+                    return Err(e.into());
+                }
+            }
         }
+        let threads: Vec<std::thread::JoinHandle<()>> = threads.into_iter().map(|(_, t)| t).collect();
         let advertiser = if self.lan_mdns {
             let ad = self.build_lan_ad(actual_port, active_addrs.clone());
             match Advertiser::start(ad) {
@@ -764,7 +816,22 @@ impl Host {
         Ok(())
     }
 
-    fn stop_lan_listener(&self) {
+    fn stop_lan_listener(&self, close_existing: bool) {
+        // Atomically invalidate the active LAN generation (and close existing
+        // LAN streams when disabling) under `self.open` so no in-flight
+        // handshake can register after DisableLan succeeds.
+        {
+            let mut open = self.open.lock();
+            open.active_lan_gen = None;
+            if close_existing {
+                for (_, key, is_lan, stream) in &open.streams {
+                    if *is_lan {
+                        log::info!("lan: closing connection of {} because LAN sharing was disabled", crate::identity::short(key));
+                        stream.shutdown();
+                    }
+                }
+            }
+        }
         let Some(mut l) = self.lan_listening.lock().take() else { return };
         if let Some(mut adv) = l.advertiser.take() {
             adv.stop();
@@ -786,12 +853,17 @@ impl Host {
         }
     }
 
-    fn serve_lan(&self, mut stream: TcpStream, permit: HandshakePermit) {
+    fn serve_lan(&self, mut stream: TcpStream, permit: HandshakePermit, lan_gen: u64) {
         let was_open = self.gateway.is_pairing_open();
-        let deadline = Instant::now() + self.handshake_timeout;
+        let timeout = self.handshake_timeout;
+        let deadline = Rc::new(Cell::new(Instant::now() + timeout));
+        let deadline_reset = deadline.clone();
         let result = {
             let mut timed = DeadlineStream::new(&mut stream, deadline);
-            self.gateway.accept_with(&mut timed, true)
+            self.gateway.accept_with_io(&mut timed, true, move || {
+                // Human approval wait finished: grant a fresh I/O deadline for the final reply.
+                deadline_reset.set(Instant::now() + timeout);
+            })
         };
         // Release the handshake slot as soon as the handshake finishes (before serving the session).
         drop(permit);
@@ -803,12 +875,12 @@ impl Host {
             Ok(Accepted::EncryptedDevice(device, cipher)) => {
                 let _ = stream.set_read_timeout(None);
                 let _ = stream.set_write_timeout(None);
-                log::info!("lan: {} connected (E2E encrypted)", device.name);
                 let accepted = AcceptedStream::Tcp(stream);
-                let _open = match self.register(&accepted, &device, true) {
+                let _open = match self.register(&accepted, &device, Some(lan_gen)) {
                     Ok(o) => o,
-                    Err(e) => return log::warn!("lan: couldn't serve {}: {e}", device.name),
+                    Err(e) => return log::info!("lan: not serving {} ({e})", device.name),
                 };
+                log::info!("lan: {} connected (E2E encrypted)", device.name);
                 if let Some(handler) = self.handler.get() {
                     handler(accepted, Some(cipher), device);
                 }
@@ -996,30 +1068,27 @@ impl Host {
     }
 
     /// Remember `stream` as `device`'s until the guard is dropped, so revoking
-    /// the device (or disabling LAN) can close it.
-    fn register(&self, stream: &AcceptedStream, device: &Device, is_lan: bool) -> std::io::Result<Registered<'_>> {
-        let stream = stream.try_clone()?;
+    /// the device (or disabling LAN) can close it. For LAN streams (`Some(gen)`),
+    /// verifies atomically under `self.open` that `gen` is still the active LAN
+    /// listener generation, rejecting handshakes that finished after `DisableLan`.
+    fn register(&self, stream: &AcceptedStream, device: &Device, lan_gen: Option<u64>) -> std::io::Result<Registered<'_>> {
+        let cloned = stream.try_clone()?;
         let id = {
             let mut open = self.open.lock();
+            if let Some(lg) = lan_gen
+                && open.active_lan_gen != Some(lg)
+            {
+                stream.shutdown();
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "LAN listener was disabled or replaced"));
+            }
             open.next += 1;
             let id = open.next;
-            open.streams.push((id, device.key.clone(), is_lan, stream));
+            open.streams.push((id, device.key.clone(), lan_gen.is_some(), cloned));
             id
         };
         // Revoked between its handshake and now: nobody else would close it.
         self.close_unpaired();
         Ok(Registered { host: self, id })
-    }
-
-    /// Close all currently open LAN connections (e.g. when LAN sharing is turned off).
-    fn close_lan_connections(&self) {
-        let open = self.open.lock();
-        for (_, key, is_lan, stream) in &open.streams {
-            if *is_lan {
-                log::info!("lan: closing connection of {} because LAN sharing was disabled", crate::identity::short(key));
-                stream.shutdown();
-            }
-        }
     }
 
     /// Close the connections of devices that aren't paired any more. Their
@@ -1051,7 +1120,7 @@ impl Host {
                 let accepted = AcceptedStream::Unix(stream);
                 #[cfg(not(unix))]
                 let accepted = AcceptedStream::Tcp(stream);
-                let _open = match self.register(&accepted, &device, false) {
+                let _open = match self.register(&accepted, &device, None) {
                     Ok(o) => o,
                     Err(e) => return log::warn!("tailnet: couldn't serve {}: {e}", device.name),
                 };
@@ -1067,7 +1136,7 @@ impl Host {
                 let accepted = AcceptedStream::Unix(stream);
                 #[cfg(not(unix))]
                 let accepted = AcceptedStream::Tcp(stream);
-                let _open = match self.register(&accepted, &device, false) {
+                let _open = match self.register(&accepted, &device, None) {
                     Ok(o) => o,
                     Err(e) => return log::warn!("tailnet: couldn't serve {}: {e}", device.name),
                 };
@@ -1099,7 +1168,7 @@ impl Drop for Registered<'_> {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        self.stop_lan_listener();
+        self.stop_lan_listener(true);
         self.stop_listening();
     }
 }
@@ -1443,7 +1512,7 @@ mod revoke_tests {
         let accepted = AcceptedStream::Unix(theirs.try_clone().unwrap());
         #[cfg(not(unix))]
         let accepted = AcceptedStream::Tcp(theirs.try_clone().unwrap());
-        let _open = h.register(&accepted, &gone, false).unwrap();
+        let _open = h.register(&accepted, &gone, None).unwrap();
         assert!(closed(&theirs));
     }
 }
