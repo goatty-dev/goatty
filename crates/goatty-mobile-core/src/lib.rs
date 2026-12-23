@@ -29,6 +29,7 @@ pub mod render;
 mod routes;
 pub mod settings;
 pub mod shapes;
+pub mod tailnet;
 pub mod theme;
 
 use std::path::PathBuf;
@@ -49,6 +50,8 @@ pub enum CoreError {
     NotConnected,
     #[error("cancelled")]
     Cancelled,
+    #[error("Tailscale is off on this phone.")]
+    TailscaleOff,
     #[error("{why}")]
     Failed { why: String },
 }
@@ -78,6 +81,10 @@ pub(crate) struct Ctx {
     dir: PathBuf,
     /// What goattyd and other clients call this one.
     client_name: String,
+    /// The phone's name, for paired hosts.
+    device_name: String,
+    /// The key paired hosts know, once it was read.
+    device: Mutex<Option<Arc<goatty_net::identity::Identity>>>,
     host_keys: goatty_ssh::HostKeys,
     hosts: Mutex<hosts::Hosts>,
     routes: Mutex<routes::Routes>,

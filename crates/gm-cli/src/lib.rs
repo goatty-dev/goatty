@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use goatty_mobile_core::questions::QuestionKind;
+use goatty_mobile_core::tailnet::TailnetWay;
 use goatty_mobile_core::{App, AppConfig, CoreError, PaneEvent, Platform, PlatformError, Progress, Topic};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{DerSignature, SigningKey};
@@ -23,7 +24,6 @@ fn failed(e: impl std::fmt::Display) -> PlatformError {
 }
 
 /// What happened since the start, for whoever waits for it.
-#[derive(Default)]
 pub struct Desktop {
     vault: PathBuf,
     changes: Mutex<u64>,
@@ -31,11 +31,21 @@ pub struct Desktop {
     events: Mutex<Vec<(u64, PaneEvent)>>,
     dirty: Mutex<HashMap<u64, u64>>,
     pub signatures: AtomicU64,
+    /// The desktop's own routes lead into the tailnet, if it's in one.
+    pub tailnet: Mutex<TailnetWay>,
 }
 
 impl Desktop {
     pub fn app(dir: PathBuf) -> Result<(Arc<App>, Arc<Self>), CoreError> {
-        let me = Arc::new(Self { vault: dir.join("vault"), ..Self::default() });
+        let me = Arc::new(Self {
+            vault: dir.join("vault"),
+            changes: Mutex::default(),
+            woken: Condvar::new(),
+            events: Mutex::default(),
+            dirty: Mutex::default(),
+            signatures: AtomicU64::new(0),
+            tailnet: Mutex::new(TailnetWay::Through { network: 0 }),
+        });
         std::fs::create_dir_all(&me.vault).map_err(|e| CoreError::Failed { why: e.to_string() })?;
         let config = AppConfig { dir: dir.join("app").to_string_lossy().into_owned(), device: "gm-cli".into() };
         Ok((App::new(config, me.clone())?, me))
@@ -132,6 +142,10 @@ impl Platform for Desktop {
         let der = std::fs::read(self.file(&format!("hardware:{id}"))).map_err(failed)?;
         let signature: DerSignature = SigningKey::from_pkcs8_der(&der).map_err(failed)?.sign(&data);
         Ok(signature.as_bytes().to_vec())
+    }
+
+    fn tailnet_way(&self, _: String) -> TailnetWay {
+        *self.tailnet.lock()
     }
 
     fn download(&self, url: String, path: String, progress: Arc<Progress>) -> Result<(), PlatformError> {

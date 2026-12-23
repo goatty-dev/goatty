@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use goatty_net::api::Request;
 use parking_lot::{Mutex, RwLock};
 use zeroize::Zeroizing;
 
 use crate::conn::{HostConn, HostView, Phase};
-use crate::hosts::{Host, Hosts, Way};
+use crate::hosts::{Host, Hosts, TailnetPeer, Way};
 use crate::import::{self, FoundHosts, ImportedHostKeys, KeyChoice, KnownHostKey};
 use crate::input::KeyInput;
 use crate::keybar::{APP_ACTIONS, KeyLayout, Modifier, ModifierStates, Modifiers, ProgramRow};
@@ -20,6 +21,7 @@ use crate::platform::{Platform, Topic};
 use crate::questions::{Answer, Question, Questions};
 use crate::routes::Routes;
 use crate::settings::{Settings, Store, ThemeChoice};
+use crate::tailnet::{self, FoundCode, HostTailscale, Pairing};
 use crate::theme::UiColors;
 use crate::{CoreError, Ctx, chord};
 
@@ -52,6 +54,14 @@ impl App {
         self.conns.lock().entry(id.to_string()).or_insert_with(|| HostConn::new(self.ctx.clone(), id)).clone()
     }
 
+    /// Lose the link to a host as a bad network would, for tests.
+    #[doc(hidden)]
+    pub fn drop_link(&self, id: String) {
+        if let Some(conn) = self.conn(&id).connection() {
+            conn.force_disconnect();
+        }
+    }
+
     fn drop_panes(&self, host: &str) {
         let gone: Vec<_> = {
             let mut panes = self.panes.lock();
@@ -65,6 +75,22 @@ impl App {
         if !gone.is_empty() {
             self.ctx.changed(Topic::Panes);
         }
+    }
+
+    /// Save a host that was paired with, and connect.
+    pub(crate) fn paired(&self, peer: TailnetPeer) -> Result<String, CoreError> {
+        let old: Vec<_> = self.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.tailnet.clone())).collect();
+        let id = tailnet::save(&self.ctx, peer.clone())?;
+        // An open connection only believes the key it was made with.
+        if old.iter().any(|(o, p)| *o == id && p.as_ref().is_some_and(|p| p.key != peer.key || p.port != peer.port)) {
+            self.disconnect(id.clone());
+        }
+        self.conn(&id).connect();
+        Ok(id)
+    }
+
+    fn ask_tailscale(&self, host: &str, request: Request) -> Result<HostTailscale, CoreError> {
+        self.conn(host).tailscale(&request)
     }
 
     fn add_key(&self, key: SshKey) -> Result<SshKey, KeyError> {
@@ -103,6 +129,8 @@ impl App {
             questions: Questions::default(),
             foreground: AtomicBool::new(true),
             client_name: format!("goatty-mobile {} ({})", env!("CARGO_PKG_VERSION"), config.device),
+            device_name: config.device,
+            device: Mutex::default(),
             platform,
             dir,
         };
@@ -208,6 +236,7 @@ impl App {
         let host = self.ctx.hosts.lock().get(&id).cloned();
         if let Some(h) = host {
             self.ctx.host_keys.forget(&h.address, h.port).map_err(CoreError::failed)?;
+            self.ctx.hosts.lock().edit(&id, |h| h.expected_keys.clear());
         }
         Ok(())
     }
@@ -243,6 +272,61 @@ impl App {
         conn.connection().ok_or(CoreError::NotConnected)?.kill(session)?;
         conn.refresh();
         Ok(())
+    }
+
+    // ---- Tailscale ----
+
+    /// What a scanned or pasted code is for. Nothing is saved yet.
+    pub fn read_code(&self, text: String) -> Result<FoundCode, CoreError> {
+        tailnet::read_code(&text, self.ctx.hosts.lock().all())
+    }
+
+    /// Pair with the host whose code is in `text`, save it and connect.
+    /// Returns its id. Blocks.
+    pub fn pair_with_code(&self, text: String) -> Result<String, CoreError> {
+        self.paired(tailnet::pair_with_code(&self.ctx, &text)?)
+    }
+
+    /// Pair with the host at `address` (in the tailnet) by comparing six
+    /// digits. Its pairing has to be open. Blocks.
+    pub fn start_pairing(self: Arc<Self>, address: String) -> Result<Arc<Pairing>, CoreError> {
+        let ctx = self.ctx.clone();
+        Pairing::start(self, &ctx, &address)
+    }
+
+    /// Use a host that is connected over SSH over Tailscale too, as a host of
+    /// its own: makes it available there and pairs. Returns the new one's id.
+    /// Blocks.
+    pub fn pair_over_ssh(&self, host: String) -> Result<String, CoreError> {
+        let conn = self.conn(&host).connection().ok_or(CoreError::NotConnected)?;
+        self.paired(tailnet::pair_over(&self.ctx, &conn)?)
+    }
+
+    /// Whether a connected host is available on Tailscale, and to whom.
+    /// Blocks, like the other functions here.
+    pub fn host_tailscale(&self, host: String) -> Result<HostTailscale, CoreError> {
+        self.ask_tailscale(&host, Request::Status)
+    }
+
+    /// Make it available on Tailscale, or stop that. Paired devices stay
+    /// paired.
+    pub fn set_available(&self, host: String, on: bool) -> Result<HostTailscale, CoreError> {
+        self.ask_tailscale(&host, if on { Request::Enable { port: None } } else { Request::Disable })
+    }
+
+    /// Let devices pair with it for five minutes, or stop that.
+    pub fn set_pairing_open(&self, host: String, open: bool) -> Result<HostTailscale, CoreError> {
+        self.ask_tailscale(&host, if open { Request::OpenPairing { secs: None } } else { Request::ClosePairing })
+    }
+
+    /// Answer a device that wants to pair with it.
+    pub fn decide_pairing(&self, host: String, request: u32, accept: bool) -> Result<HostTailscale, CoreError> {
+        self.ask_tailscale(&host, Request::Decide { id: request, accept })
+    }
+
+    /// The device with `key` can't connect to it over Tailscale anymore.
+    pub fn revoke_device(&self, host: String, key: String) -> Result<HostTailscale, CoreError> {
+        self.ask_tailscale(&host, Request::Revoke { key })
     }
 
     // ---- questions ----

@@ -8,7 +8,10 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use goatty_client::{Connection, Endpoint, RemoteProblem, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, remote};
+use goatty_client::{
+    Connection, Endpoint, RemoteProblem, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, TailnetTarget, remote,
+};
+use goatty_net::api;
 use goatty_plain::{PlainHost, Start, Starter};
 use goatty_ssh::{Ask, Credential, Hop, LoggedIn, Login, Zeroizing};
 use parking_lot::Mutex;
@@ -18,7 +21,8 @@ use crate::install::{self, InstallStep};
 use crate::keys;
 use crate::platform::{Progress, Topic};
 use crate::questions::{KeyUse, QuestionField, QuestionKind};
-use crate::{Ctx, now_unix, routes};
+use crate::tailnet::{self, Dialer, HostTailscale};
+use crate::{CoreError, Ctx, now_unix, routes};
 
 /// What went wrong with a connection, for the right words and buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -29,6 +33,10 @@ pub enum FailureKind {
     Denied,
     /// The computer shows another key than before.
     HostKeyChanged,
+    /// Tailscale is off on the phone, or doesn't lead to the host.
+    Tailscale,
+    /// The host doesn't know this phone (anymore): pair again.
+    NotPaired,
     Other,
 }
 
@@ -125,6 +133,10 @@ pub struct HostView {
     pub sessions: Vec<SessionView>,
     /// When `sessions` was read, in Unix seconds.
     pub sessions_at: Option<u64>,
+    /// It can't be reached because Tailscale is off on the phone.
+    pub tailscale_off: bool,
+    /// goattyd there can be asked about its Tailscale.
+    pub has_tailscale: bool,
 }
 
 /// The saved key a login was made with, to tell a refused key from one that
@@ -134,6 +146,8 @@ struct TriedKey {
     id: Option<String>,
     /// It was set up meanwhile, and logged in on a login of its own.
     works: bool,
+    /// The host showed another key than its code named.
+    wrong_host: bool,
 }
 
 /// The app's SSH client as goatty-client's way to run commands.
@@ -297,7 +311,9 @@ impl Ask for Asker {
             }
         }
         if hop.id == self.host_id {
-            *self.tried.lock() = tried;
+            let mut now = self.tried.lock();
+            tried.wrong_host = now.wrong_host;
+            *now = tried;
         }
         if host.has_password {
             match platform.secret_get(Host::password_secret(&host.id), interactive) {
@@ -313,6 +329,12 @@ impl Ask for Asker {
     }
 
     fn host_key(&self, q: &goatty_ssh::HostKeyQuestion) -> bool {
+        let expected = self.ctx.hosts.lock().get(&q.hop.id).map(|h| h.expected_keys.clone()).unwrap_or_default();
+        if !expected.is_empty() {
+            let right = expected.contains(&q.fingerprint);
+            self.tried.lock().wrong_host = !right;
+            return right;
+        }
         let kind =
             QuestionKind::HostKey { algorithm: q.algorithm.clone(), fingerprint: q.fingerprint.clone(), known_before: q.known_before };
         self.ctx.questions.ask(&self.host_id, asker(&q.hop), kind, || self.ctx.changed(Topic::Questions)).is_some()
@@ -367,6 +389,8 @@ struct State {
     phase: Phase,
     shell: Option<Arc<Shell>>,
     target: Option<SshTarget>,
+    /// For a host over Tailscale, instead of `shell`.
+    dialer: Option<Arc<Dialer>>,
     conn: Option<Arc<Connection>>,
     /// goatty's name for the computer's system (`x86_64-linux`).
     platform: Option<String>,
@@ -451,13 +475,19 @@ impl HostConn {
     fn connect_with(self: &Arc<Self>, shell: Option<Arc<Shell>>) {
         let attempt = {
             let mut s = self.state.lock();
+            let refused = s.dialer.as_ref().is_some_and(|d| d.refused().is_some());
             match s.phase {
                 Phase::Connecting | Phase::Connected | Phase::Installing { .. } => return,
-                Phase::Reconnecting { .. } | Phase::NeedsUser { .. } => {
+                Phase::Reconnecting { .. } | Phase::NeedsUser { .. } | Phase::Failed { .. }
+                    if refused || !matches!(s.phase, Phase::Failed { .. }) =>
+                {
                     // The connection is there and only needs a nudge.
                     if let Some(conn) = &s.conn {
                         if let Some(shell) = &s.shell {
                             *shell.failure.lock() = None;
+                        }
+                        if let Some(dialer) = &s.dialer {
+                            dialer.try_again();
                         }
                         conn.reconnect();
                         s.phase = Phase::Reconnecting { why: String::new() };
@@ -483,13 +513,62 @@ impl HostConn {
         }
     }
 
+    /// Connect to a host that was paired with.
+    fn open_tailnet(self: &Arc<Self>, attempt: u64, host: &Host) {
+        let dialer = Dialer::new(&self.ctx);
+        if !self.update(attempt, |s| {
+            (s.shell, s.target, s.platform) = (None, None, None);
+            s.dialer = Some(dialer.clone());
+        }) {
+            return;
+        }
+        let open = || {
+            let peer = host.tailnet.as_ref().context("Pair with this host first.")?;
+            let target = TailnetTarget::embedded(tailnet::identity(&self.ctx)?, peer.into(), dialer.clone());
+            Connection::open(Endpoint::Tailnet(target), &self.ctx.client_name)
+        };
+        match open() {
+            Ok(conn) => {
+                self.opened(attempt, conn.clone());
+                if let Ok(platform) = conn.platform() {
+                    self.update(attempt, |s| s.platform = Some(platform));
+                }
+            }
+            Err(e) => {
+                log::info!("connecting to {}: {e:#}", host.address);
+                let (why, kind) = tailnet::explain(&e).unwrap_or_else(|| (format!("{e:#}"), FailureKind::Other));
+                self.update(attempt, |s| s.phase = Phase::Failed { why, kind });
+            }
+        }
+    }
+
+    /// goatty-client stops trying when a host refuses this phone and tells
+    /// only its terminals why. Ask once more, for the host's own page.
+    fn ask_why_refused(&self, conn: &Connection, dialer: &Dialer) {
+        match Connection::open_once(conn.endpoint().clone(), &self.ctx.client_name, Some(Duration::from_secs(10))) {
+            Ok(_) => conn.reconnect(),
+            Err(e) => match tailnet::explain(&e) {
+                Some((why, kind)) if matches!(kind, FailureKind::NotPaired | FailureKind::HostKeyChanged) => dialer.refuse(why, kind),
+                _ => conn.reconnect(),
+            },
+        }
+    }
+
+    /// Ask goattyd there about its Tailscale. Blocks.
+    pub(crate) fn tailscale(&self, request: &api::Request) -> Result<HostTailscale, CoreError> {
+        tailnet::ask(&self.ctx, &*self.connection().ok_or(CoreError::NotConnected)?, request)
+    }
+
     fn open(self: Arc<Self>, attempt: u64, shell: Option<Arc<Shell>>) {
+        let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned() else { return };
+        if host.way == Way::Tailscale {
+            return self.open_tailnet(attempt, &host);
+        }
         let new = || {
             let (login, tried) = self.login(None)?;
             Some(Arc::new(Shell { login, tried, failure: Mutex::default() }))
         };
         let Some(shell) = shell.or_else(new) else { return };
-        let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned() else { return };
         let mut target = if host.way == Way::Shell {
             let shells = Shells { login: shell.login.clone(), forward_agent: host.forward_agent };
             let plain = PlainHost::new(host.label(), &host.user, host.on_connect.clone(), Box::new(shells));
@@ -505,7 +584,13 @@ impl HostConn {
             Ok(conn) => self.opened(attempt, conn),
             Err(e) => {
                 log::info!("connecting to {}: {e:#}", host.address);
-                let (phase, platform) = explain(&e);
+                let (mut phase, platform) = explain(&e);
+                if shell.tried.lock().wrong_host {
+                    let why = "This host shows another key than its code says. It may be another host.".into();
+                    phase = Phase::Failed { why, kind: FailureKind::Other };
+                } else if matches!(phase, Phase::Failed { kind: FailureKind::Network, .. }) && self.needs_tailscale() {
+                    phase = Phase::Failed { why: CoreError::TailscaleOff.to_string(), kind: FailureKind::Tailscale };
+                }
                 self.update(attempt, |s| {
                     s.phase = phase;
                     s.platform = platform.or(s.platform.take());
@@ -530,6 +615,13 @@ impl HostConn {
         let weak = Arc::downgrade(self);
         let watch = Arc::downgrade(&conn);
         let _ = std::thread::Builder::new().name("goatty-watch".into()).spawn(move || watch_link(&weak, &watch, attempt));
+    }
+
+    /// The first hop's address is one that only Tailscale leads to, and it's
+    /// off.
+    fn needs_tailscale(&self) -> bool {
+        let Some(first) = self.ctx.hosts.lock().route(&self.id).into_iter().next() else { return false };
+        first.routes.is_empty() && tailnet::is_tailnet_name(&first.address) && tailnet::is_off(&self.ctx)
     }
 
     /// The way that worked is the first to try the next time.
@@ -612,11 +704,36 @@ impl HostConn {
     /// The network changed (Wi-Fi to cellular, a tunnel came up), or the app
     /// was away: old connections are probably dead without saying so. Blocks
     /// for a few seconds on a host without goattyd.
-    pub fn network_changed(&self) {
-        let (shell, conn) = {
+    pub fn network_changed(self: &Arc<Self>) {
+        let (dialer, conn, phase) = {
             let s = self.state.lock();
-            (s.shell.clone(), s.conn.clone())
+            (s.dialer.clone(), s.conn.clone(), s.phase.clone())
         };
+        if matches!(phase, Phase::Failed { kind: FailureKind::Tailscale, .. }) {
+            // Maybe it was turned on.
+            if !tailnet::is_off(&self.ctx) {
+                self.connect();
+            }
+            return;
+        }
+        match (dialer, conn) {
+            // The tunnel moves between networks by itself.
+            (Some(_), Some(conn)) if conn.is_connected() => self.check_alive(Duration::from_secs(4)),
+            (Some(dialer), Some(conn)) if dialer.refused().is_none() => conn.reconnect(),
+            (Some(_), _) => {}
+            _ => self.drop_link(),
+        }
+    }
+
+    /// Give up the link. goatty-client makes a new one at once.
+    fn drop_link(&self) {
+        let (shell, conn, dialer) = {
+            let s = self.state.lock();
+            (s.shell.clone(), s.conn.clone(), s.dialer.is_some())
+        };
+        if let Some(conn) = conn.as_ref().filter(|_| dialer) {
+            conn.force_disconnect();
+        }
         if let (Some(shell), Some(conn)) = (shell, conn) {
             // Without goattyd, giving up the login ends every shell. It may
             // still be fine: some networks change without a new address.
@@ -645,7 +762,7 @@ impl HostConn {
         });
         if !rx.recv_timeout(patience).unwrap_or(false) {
             log::info!("no answer after coming back; connecting again");
-            self.network_changed();
+            self.drop_link();
         }
     }
 
@@ -672,6 +789,10 @@ impl HostConn {
         HostView {
             sessions: sessions.collect(),
             sessions_at: s.sessions_at,
+            tailscale_off: !matches!(s.phase, Phase::Connected | Phase::Idle)
+                && (matches!(s.phase, Phase::Failed { kind: FailureKind::Tailscale, .. })
+                    || s.dialer.as_ref().is_some_and(|d| d.trouble().is_some_and(|t| t.is_tailscale()))),
+            has_tailscale: host.way != Way::Shell && s.phase == Phase::Connected,
             login: s.shell.as_ref().and_then(|s| s.way(host.key.as_ref())),
             rtt_ms: s.conn.as_ref().and_then(|c| c.rtt()).map(|d| d.as_millis() as u32),
             update_available: info.as_ref().is_some_and(|i| remote::is_older_version(&i.daemon_version, install::VERSION))
@@ -687,6 +808,9 @@ impl HostConn {
     /// Install or update goattyd and connect again. `end_sessions`: also when
     /// the running one can't hand its sessions over. Returns at once.
     pub fn install(self: &Arc<Self>, end_sessions: bool) {
+        if self.state.lock().dialer.is_some() {
+            return self.install_over_connection();
+        }
         let started = {
             let mut s = self.state.lock();
             let (Some(target), Some(shell), Some(platform)) = (s.target.clone(), s.shell.clone(), s.platform.clone()) else { return };
@@ -737,6 +861,47 @@ impl HostConn {
         });
     }
 
+    /// Update goattyd through the connection to it: a host over Tailscale has
+    /// no SSH. Its sessions go on.
+    fn install_over_connection(self: &Arc<Self>) {
+        let (attempt, conn, platform) = {
+            let mut s = self.state.lock();
+            let (Some(conn), Some(platform), Phase::Connected) = (s.conn.clone(), s.platform.clone(), &s.phase) else { return };
+            s.attempt += 1;
+            s.phase = Phase::Installing { step: InstallStep::Start, done: 0, total: 0 };
+            (s.attempt, conn, platform)
+        };
+        self.ctx.changed(Topic::Hosts);
+        self.in_background("goatty-install", move |me| {
+            let step = |step, progress: Option<Arc<Progress>>| {
+                me.update(attempt, |s| {
+                    s.phase = Phase::Installing { step, done: 0, total: 0 };
+                    s.progress = progress;
+                });
+            };
+            let result = install::file_for(&platform, &me.ctx.dir, &*me.ctx.platform, step).and_then(|file| {
+                step(InstallStep::Upload, None);
+                let there = conn.install_daemon(&file)?;
+                step(InstallStep::Start, None);
+                conn.restart_daemon(&there)
+            });
+            me.update(attempt, |s| {
+                s.progress = None;
+                s.phase = match &result {
+                    Ok(()) => Phase::Reconnecting { why: "goattyd restarts".into() },
+                    Err(e) => Phase::Failed { why: format!("{e:#}"), kind: FailureKind::Other },
+                };
+            });
+            if result.is_err() {
+                // Long enough to read; the connection itself is fine.
+                std::thread::sleep(Duration::from_secs(8));
+            }
+            let (weak, watch) = (Arc::downgrade(&me), Arc::downgrade(&conn));
+            drop((me, conn));
+            watch_link(&weak, &watch, attempt);
+        });
+    }
+
     /// Make `key` log in there: add it to `authorized_keys` over the open
     /// login, then try it on a login of its own. Blocks.
     pub fn set_up_key(&self, key: &keys::SshKey) -> Result<()> {
@@ -752,7 +917,7 @@ impl HostConn {
         let tried = check.connect(true);
         check.reset();
         tried.context("the host didn't accept the new key")?;
-        *shell.tried.lock() = TriedKey { id: Some(key.id.clone()), works: true };
+        *shell.tried.lock() = TriedKey { id: Some(key.id.clone()), works: true, wrong_host: false };
         self.ctx.hosts.lock().edit(&self.id, |h| h.key = Some(key.id.clone()));
         self.ctx.changed(Topic::Hosts);
         Ok(())
@@ -764,6 +929,7 @@ impl HostConn {
 fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
     let mut was = None;
     let mut last_list = Instant::now();
+    let mut up_at = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let (Some(host), Some(conn)) = (host.upgrade(), conn.upgrade()) else { return };
@@ -771,9 +937,25 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
             return;
         }
         let up = conn.is_connected();
-        let failure = host.state.lock().shell.as_ref().and_then(|s| s.failure.lock().clone());
+        if up {
+            up_at = Instant::now();
+        }
+        let (shell, dialer) = {
+            let s = host.state.lock();
+            (s.shell.clone(), s.dialer.clone())
+        };
+        let mut failure = shell.and_then(|s| s.failure.lock().clone());
+        let mut refused = None;
+        if let Some(dialer) = dialer {
+            failure = dialer.trouble().map(|t| (t.to_string(), false));
+            if !up && dialer.went_quiet(up_at) {
+                host.ask_why_refused(&conn, &dialer);
+            }
+            refused = dialer.refused();
+        }
         let now = match (up, &failure) {
             (true, _) => Phase::Connected,
+            _ if refused.is_some() => refused.map(|(why, kind)| Phase::Failed { why, kind }).unwrap_or_default(),
             (false, Some((why, true))) => Phase::NeedsUser { why: why.clone() },
             (false, f) => Phase::Reconnecting { why: f.as_ref().map(|f| f.0.clone()).unwrap_or_default() },
         };

@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::tailnet::TailnetWay;
+
 /// Something the user can read about why the platform couldn't do it.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum PlatformError {
@@ -86,6 +88,11 @@ pub trait Platform: Send + Sync {
     fn delete_key(&self, id: String);
     /// ECDSA with SHA-256 over `data`, as an ASN.1 signature.
     fn sign(&self, id: String, data: Vec<u8>) -> Result<Vec<u8>, PlatformError>;
+
+    /// How to reach `address`, an address in the tailnet. Only a VPN network
+    /// that has a tailnet address itself, and whose routes lead to `address`,
+    /// is [`TailnetWay::Through`].
+    fn tailnet_way(&self, address: String) -> TailnetWay;
 
     /// Download `url` into the file `path`, telling `progress`.
     fn download(&self, url: String, path: String, progress: Arc<Progress>) -> Result<(), PlatformError>;

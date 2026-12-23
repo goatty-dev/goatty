@@ -7,14 +7,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gm_cli::{Desktop, answer_all};
-use goatty_mobile_core::conn::{HostView, Phase};
+use goatty_mobile_core::conn::{FailureKind, HostView, Phase};
 use goatty_mobile_core::hosts::{Address, Host, Way};
 use goatty_mobile_core::import::KeyChoice;
 use goatty_mobile_core::keybar::KeyAction;
 use goatty_mobile_core::keys::KeyHome;
 use goatty_mobile_core::pane::{CellSize, PaneLink};
 use goatty_mobile_core::questions::{KeyUse, QuestionKind};
-use goatty_mobile_core::{App, Pane};
+use goatty_mobile_core::tailnet::{FoundCode, TailnetWay};
+use goatty_mobile_core::{App, CoreError, Pane};
 
 const PASSWORD: &str = "goatty-test";
 const SIZE: CellSize = CellSize { cols: 100, rows: 20, cell_width: 10, cell_height: 20 };
@@ -133,9 +134,7 @@ fn another_address_is_tried() {
     });
     p.connected();
     // The one that worked is first from now on.
-    let saved = std::fs::read_to_string(p._dir.path().join("app/routes.json"))
-        .or_else(|_| std::fs::read_to_string(p._dir.path().join("routes.json")))
-        .unwrap();
+    let saved = p.os.wait_for(Duration::from_secs(5), || std::fs::read_to_string(p._dir.path().join("app/routes.json")).ok()).unwrap();
     assert!(saved.contains(&port().to_string()), "{saved}");
 }
 
@@ -180,4 +179,156 @@ fn hosts_from_a_computer() {
     let imported = p.app.import_known_hosts(known.replace("127.0.0.1", "localhost")).unwrap();
     assert_eq!((imported.added, imported.conflicts.len()), (1, 0));
     assert_eq!(p.app.known_hosts().len(), 2);
+}
+
+/// The test host's address in the tailnet (`TESTHOST_TAILNET` for run.sh),
+/// with goattyd's port there. This computer has to be in a tailnet.
+fn tailnet() -> Option<String> {
+    let address = std::env::var("TESTHOST_TAILNET").ok().filter(|a| !a.is_empty());
+    if address.is_none() {
+        eprintln!("skipped: no TESTHOST_TAILNET");
+    }
+    address
+}
+
+/// The code of a pairing that `p`, connected over SSH, opened on the host.
+fn pairing_code(p: &Phone) -> String {
+    let status = p.app.set_available(p.host.clone(), true).unwrap();
+    assert!(status.works, "{status:?}");
+    let status = p.app.set_pairing_open(p.host.clone(), true).unwrap();
+    status.pairing.unwrap().code.unwrap()
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up, in a tailnet"]
+fn over_tailscale_with_a_code() {
+    if tailnet().is_none() {
+        return;
+    }
+    let ssh = phone(|_| {});
+    ssh.connected();
+    let code = pairing_code(&ssh);
+
+    let mut p = phone(|_| {});
+    let text = format!("Scan this\n{code}\n");
+    let FoundCode::Pair { name, known: false, .. } = p.app.read_code(text.clone()).unwrap() else { panic!() };
+    assert_eq!(name, "testhost");
+    // With Tailscale off, nothing may leave the phone.
+    *p.os.tailnet.lock() = TailnetWay::Off;
+    assert!(matches!(p.app.pair_with_code(text.clone()), Err(CoreError::TailscaleOff)));
+    *p.os.tailnet.lock() = TailnetWay::Through { network: 0 };
+    p.host = p.app.pair_with_code(text.clone()).unwrap();
+    let v = p.settle();
+    assert_eq!((v.host.way, v.host.label()), (Way::Tailscale, "testhost"));
+    assert!(v.has_tailscale && !v.tailscale_off);
+    let pane = p.open();
+    run(&pane, "echo over-$((40 + 2))");
+    p.until(&pane, "over-42");
+    assert!(p.app.pair_with_code(text).is_err(), "a code works once");
+
+    // Off while it's connected: it says so, and comes back by itself.
+    *p.os.tailnet.lock() = TailnetWay::Off;
+    p.app.drop_link(p.host.clone());
+    p.os.wait_for(Duration::from_secs(15), || p.view().tailscale_off.then_some(())).expect("says that Tailscale is off");
+    *p.os.tailnet.lock() = TailnetWay::Through { network: 0 };
+    p.app.network_changed();
+    p.settle();
+    run(&pane, "echo again-$((40 + 2))");
+    p.until(&pane, "again-42");
+
+    // Revoked: an open connection may go on, but no new one.
+    let devices = ssh.app.host_tailscale(ssh.host.clone()).unwrap().devices;
+    let mine = p.app.host_tailscale(p.host.clone()).unwrap().devices.into_iter().find(|d| d.this_phone).unwrap();
+    assert!(devices.iter().any(|d| d.key == mine.key && !d.this_phone));
+    ssh.app.revoke_device(ssh.host.clone(), mine.key).unwrap();
+    p.app.drop_link(p.host.clone());
+    let refused = |p: &Phone| matches!(p.view().phase, Phase::Failed { kind: FailureKind::NotPaired, .. });
+    p.os.wait_for(Duration::from_secs(40), || refused(&p).then_some(())).unwrap_or_else(|| panic!("{:?}", p.view().phase));
+
+    // Pairing again brings the open terminal back.
+    let same = p.app.pair_with_code(pairing_code(&ssh)).unwrap();
+    assert_eq!(same, p.host);
+    p.settle();
+    run(&pane, "echo back-$((40 + 2))");
+    p.until(&pane, "back-42");
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up, in a tailnet"]
+fn over_tailscale_with_six_digits() {
+    let Some(address) = tailnet() else { return };
+    let ssh = phone(|_| {});
+    ssh.connected();
+    pairing_code(&ssh);
+    let mut p = phone(|_| {});
+    let pairing = p.app.clone().start_pairing(format!("{address}:7432")).unwrap();
+    let request = ssh.os.wait_for(Duration::from_secs(5), || {
+        ssh.app.host_tailscale(ssh.host.clone()).unwrap().pairing.unwrap().requests.into_iter().find(|r| r.code == pairing.code())
+    });
+    let request = request.expect("the host shows the same digits");
+    assert_eq!(request.name, "gm-cli");
+    ssh.app.decide_pairing(ssh.host.clone(), request.id, true).unwrap();
+    p.host = pairing.wait().unwrap();
+    assert_eq!(p.settle().host.address, address);
+
+    // Said no, over there and here.
+    let pairing = p.app.clone().start_pairing(format!("{address}:7432")).unwrap();
+    let find =
+        |code: String| ssh.app.host_tailscale(ssh.host.clone()).unwrap().pairing.unwrap().requests.into_iter().find(|r| r.code == code);
+    let request = ssh.os.wait_for(Duration::from_secs(5), || find(pairing.code())).unwrap();
+    ssh.app.decide_pairing(ssh.host.clone(), request.id, false).unwrap();
+    assert!(pairing.wait().is_err());
+    let pairing = p.app.clone().start_pairing(format!("{address}:7432")).unwrap();
+    pairing.cancel();
+    assert!(pairing.wait().is_err());
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up, in a tailnet"]
+fn paired_over_ssh_and_updated_over_tailscale() {
+    if tailnet().is_none() {
+        return;
+    }
+    let mut p = phone(|_| {});
+    p.connected();
+    let over = p.app.pair_over_ssh(p.host.clone()).unwrap();
+    assert_ne!(over, p.host);
+    p.host = over;
+    p.settle();
+    let pane = p.open();
+    run(&pane, "x=still-here");
+    // The same version again: what matters is that it's put there and that
+    // the terminal lives through the restart.
+    p.os.wait_for(Duration::from_secs(5), || Some(())).unwrap();
+    p.app.install_daemon(p.host.clone(), false);
+    let installing = || matches!(p.view().phase, Phase::Installing { .. } | Phase::Reconnecting { .. });
+    p.os.wait_for(Duration::from_secs(5), || installing().then_some(())).expect("it installs");
+    p.os.wait_for(Duration::from_secs(120), || (!installing()).then_some(())).expect("it ends");
+    p.settle();
+    run(&pane, "echo $x-$((40 + 2))");
+    p.until(&pane, "still-here-42");
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
+fn a_host_key_from_a_code() {
+    let p = phone(|_| {});
+    p.connected();
+    let right = p.app.known_hosts().remove(0).fingerprint;
+    let quiet = |keys: Vec<String>| {
+        let p = phone(|h| h.expected_keys = keys);
+        p.app.connect(p.host.clone());
+        let asked = p.os.wait_for(Duration::from_secs(20), || match p.view().phase {
+            Phase::Connected => Some(Ok(())),
+            Phase::Failed { why, .. } => Some(Err(why)),
+            _ => {
+                assert!(!p.app.questions().iter().any(|q| matches!(q.kind, QuestionKind::HostKey { .. })), "the code answers that");
+                answer_all(&p.app, PASSWORD);
+                None
+            }
+        });
+        asked.expect("it ends")
+    };
+    quiet(vec![right]).unwrap();
+    assert!(quiet(vec!["SHA256:other".into()]).unwrap_err().contains("another key"));
 }

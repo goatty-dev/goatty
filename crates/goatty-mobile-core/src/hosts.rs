@@ -36,6 +36,9 @@ pub struct TailnetPeer {
     pub dns: String,
     /// Its address in the tailnet, at pairing.
     pub address: String,
+    /// The IPv6 one, which nobody else uses.
+    #[serde(default)]
+    pub address6: String,
     pub port: u16,
     /// What it calls itself.
     pub name: String,
@@ -99,6 +102,11 @@ pub struct Host {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub tailnet: Option<TailnetPeer>,
+    /// The host keys its code named, checked at the first login instead of
+    /// asking the user to compare one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[uniffi(default = [])]
+    pub expected_keys: Vec<String>,
 }
 
 /// More addresses than anybody has for one host.
@@ -127,6 +135,7 @@ impl Host {
             on_connect: None,
             forward_agent: false,
             tailnet: None,
+            expected_keys: vec![],
         }
     }
 
@@ -276,6 +285,9 @@ impl Hosts {
         host.check()?;
         if host.jump.as_ref().is_some_and(|j| !self.reaches(j, &host.id)) {
             return Err("That jump host leads back to this host.".into());
+        }
+        if host.jump.as_ref().and_then(|j| self.get(j)).is_some_and(|j| j.way == Way::Tailscale) {
+            return Err("A jump host needs SSH. That one is only reached over Tailscale.".into());
         }
         if host.id.is_empty() {
             host.id = crate::new_id();

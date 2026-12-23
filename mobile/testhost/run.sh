@@ -16,6 +16,9 @@
 #
 # TESTHOST_NAME and TESTHOST_PORT (then also the next port) make a second one,
 # for tests next to a phone that uses the first.
+# TESTHOST_TAILNET, an address of this computer in its tailnet, publishes the
+# port 7432 there: goattyd over Tailscale, for dev (goattyd net enable --port
+# 7432). Only paired devices get in.
 #
 # User `dev`, password `goatty-test`. Others: `fresh` (no goattyd), `keyonly`,
 # `twofactor` (password, then a code from 10000001 to 10000060).
@@ -28,8 +31,10 @@ case "${1:-}" in
   up)
     docker build -q -t goatty-mobile-testhost . >/dev/null
     docker rm -f "$name" >/dev/null 2>&1 || true
+    tailnet=${TESTHOST_TAILNET:-}
     docker run -d --init --name "$name" --hostname testhost --cap-add NET_ADMIN --memory 512m \
-      -p "127.0.0.1:$port:22" -p "127.0.0.1:$((port + 1)):2222" goatty-mobile-testhost >/dev/null
+      -p "127.0.0.1:$port:22" -p "127.0.0.1:$((port + 1)):2222" \
+      ${tailnet:+-p "$tailnet:7432:7432"} -e "TAILNET=${tailnet:-100.64.0.1}" goatty-mobile-testhost >/dev/null
     for _ in $(seq 50); do in_host pgrep -x sshd >/dev/null 2>&1 && exit 0; sleep 0.1; done
     echo "sshd didn't start" >&2; exit 1 ;;
   down) docker rm -f "$name" >/dev/null ;;
@@ -51,5 +56,5 @@ KEY
 $2
 KEY
     ;;
-  *) sed -n '2,24p' "$0"; exit 2 ;;
+  *) sed -n '2,28p' "$0"; exit 2 ;;
 esac
