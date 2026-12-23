@@ -238,9 +238,17 @@ fn a_phone_pairs_with_six_digits() {
     let endpoint = Endpoint::Tailnet(TailnetTarget::embedded(me.clone(), known, dialer));
     let conn = Connection::open(endpoint.clone(), "phone").unwrap();
     assert_eq!(conn.protocol_version(), goatty_proto::PROTOCOL_VERSION);
-    drop(conn);
+    let size = WinSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
+    let sink = Arc::new(Sink::default());
+    let id = conn.create(size, None, sink.clone()).unwrap();
 
+    // Revoked while connected: out at once and not back in by itself, and the
+    // session stays on the host.
     net(&mut c, &Request::Revoke { key: me.public()[..8].into() });
+    wait_for("the end of the connection", || sink.events.lock().iter().any(|e| e.starts_with("NeedsReconnect")));
+    assert!(!conn.is_connected());
+    assert!(c.list_sessions().unwrap().iter().any(|s| s.id == id));
+    drop(conn);
     let e = Connection::open(endpoint, "phone").err().unwrap();
     assert_eq!(GatewayError::refusal(&e), Some(Refusal::NotPaired), "{e:#}");
 }

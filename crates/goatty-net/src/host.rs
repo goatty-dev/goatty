@@ -86,6 +86,14 @@ struct Listening {
     thread: std::thread::JoinHandle<()>,
 }
 
+/// The connections of paired devices being served: number, the device's key,
+/// and the stream to close them with.
+#[derive(Default)]
+struct Open {
+    next: u64,
+    streams: Vec<(u64, String, GatewayStream)>,
+}
+
 pub struct Host {
     ts: Tailscale,
     paths: Paths,
@@ -95,6 +103,7 @@ pub struct Host {
     route: Mutex<RouteStatus>,
     listening: Mutex<Option<Listening>>,
     handler: OnceLock<Handler>,
+    open: Mutex<Open>,
     /// Serializes changes (enable, disable, repairs) to the route.
     changing: Mutex<()>,
 }
@@ -113,6 +122,7 @@ impl Host {
             route: Mutex::new(RouteStatus::Off),
             listening: Mutex::new(None),
             handler: OnceLock::new(),
+            open: Mutex::default(),
             changing: Mutex::new(()),
         })
     }
@@ -244,14 +254,19 @@ impl Host {
             }
             Request::Decide { id, accept } => self.gateway.decide(id, accept),
             Request::AuthorizeDevice { key, name } => self.gateway.authorize_device(&key, &name).map(|_| ()),
-            Request::Revoke { key } => self
-                .gateway
-                .revoke(&key)
-                .and_then(|gone| if gone.is_empty() { bail!("no paired device has a key starting with {key}") } else { Ok(()) }),
+            Request::Revoke { key } => self.gateway.revoke(&key).and_then(|gone| {
+                if gone.is_empty() {
+                    bail!("no paired device has a key starting with {key}");
+                }
+                self.close_unpaired();
+                Ok(())
+            }),
             Request::Leave => {
                 // Forget the devices even if the route couldn't be removed.
                 let disabled = self.disable();
-                self.gateway.forget_all().and(disabled)
+                let forgotten = self.gateway.forget_all();
+                self.close_unpaired();
+                forgotten.and(disabled)
             }
         };
         match done {
@@ -550,6 +565,41 @@ impl Host {
         }
     }
 
+    /// Remember `stream` as `device`'s until the guard is dropped, so revoking
+    /// the device can close it.
+    fn register(&self, stream: &GatewayStream, device: &Device) -> std::io::Result<Registered<'_>> {
+        let stream = stream.try_clone()?;
+        let id = {
+            let mut open = self.open.lock();
+            open.next += 1;
+            let id = open.next;
+            open.streams.push((id, device.key.clone(), stream));
+            id
+        };
+        // Revoked between its handshake and now: nobody else would close it.
+        self.close_unpaired();
+        Ok(Registered { host: self, id })
+    }
+
+    /// Close the connections of devices that aren't paired any more. Their
+    /// sessions keep running, as after any lost connection.
+    fn close_unpaired(&self) {
+        // Read under the lock: a device that pairs and connects meanwhile
+        // registers after this.
+        let open = self.open.lock();
+        let paired = match self.gateway.devices() {
+            Ok(d) => d,
+            Err(e) => return log::warn!("tailnet: couldn't check which connections to close: {e:#}"),
+        };
+        for (_, key, stream) in open.streams.iter().filter(|(_, key, _)| !paired.iter().any(|d| d.key == *key)) {
+            log::info!("tailnet: closing a connection of {}, which isn't paired any more", crate::identity::short(key));
+            #[cfg(unix)]
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            #[cfg(not(unix))]
+            crate::link::shutdown(stream);
+        }
+    }
+
     fn serve(&self, mut stream: GatewayStream) {
         let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
         let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
@@ -558,6 +608,10 @@ impl Host {
                 let _ = stream.set_read_timeout(None);
                 let _ = stream.set_write_timeout(None);
                 log::info!("tailnet: {} connected", device.name);
+                let _open = match self.register(&stream, &device) {
+                    Ok(o) => o,
+                    Err(e) => return log::warn!("tailnet: couldn't serve {}: {e}", device.name),
+                };
                 if let Some(handler) = self.handler.get() {
                     handler(stream, device);
                 }
@@ -565,6 +619,18 @@ impl Host {
             Ok(Accepted::Done) => {}
             Err(e) => log::info!("tailnet: gateway handshake failed: {e:#}"),
         }
+    }
+}
+
+/// Forgets a connection of [`Host::open`] when it ends.
+struct Registered<'a> {
+    host: &'a Host,
+    id: u64,
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        self.host.open.lock().streams.retain(|(id, ..)| *id != self.id);
     }
 }
 
@@ -689,5 +755,94 @@ mod unix_tests {
         assert!(h.socket().exists());
         assert_eq!(h.listening.lock().as_ref().map(|l| l.ino), std::fs::metadata(h.socket()).ok().map(|m| m.ino()));
         assert!(UnixStream::connect(h.socket()).is_ok());
+    }
+}
+
+/// Revoking a device ends the connections it has.
+#[cfg(test)]
+mod revoke_tests {
+    use std::io::{BufReader, Read, Write};
+
+    use super::*;
+    use crate::gateway::authenticate;
+    use crate::identity::Identity;
+
+    fn connect(h: &Host) -> GatewayStream {
+        #[cfg(unix)]
+        let s = UnixStream::connect(h.socket()).unwrap();
+        #[cfg(not(unix))]
+        let s = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, h.state().local_port.unwrap())).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s
+    }
+
+    fn login(h: &Host, me: &Identity) -> Result<GatewayStream> {
+        let s = connect(h);
+        authenticate(&mut BufReader::new(s.try_clone().unwrap()), &mut &s, me, &h.gateway.public_key())?;
+        Ok(s)
+    }
+
+    /// The host still answers on `s` (its handler echoes).
+    fn echoes(mut s: &GatewayStream) -> bool {
+        let mut buf = [0u8; 2];
+        s.write_all(b"hi").and_then(|()| s.read_exact(&mut buf)).is_ok() && &buf == b"hi"
+    }
+
+    /// The host closed `s` (rather than the read timing out).
+    fn closed(mut s: &GatewayStream) -> bool {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        match s.read(&mut [0u8; 8]) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(e.kind(), TimedOut | WouldBlock),
+        }
+    }
+
+    #[test]
+    fn revoking_closes_open_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = HostInfo { name: "desk".into(), goatty: "0.1.0".into(), protocol: (7, 12) };
+        let ts = Tailscale::with_program(dir.path().join("no-tailscale"));
+        let h = Arc::new(Host::new(ts, Paths::new(dir.path().join("tailnet")), dir.path().join("gateway.sock"), info).unwrap());
+        let _ = h.handler.set(Box::new(|mut s, _| {
+            let mut buf = [0u8; 16];
+            while let Ok(n @ 1..) = s.read(&mut buf) {
+                let _ = s.write_all(&buf[..n]);
+            }
+        }));
+        h.listen().unwrap();
+
+        let (phone, laptop) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        h.gateway.authorize_device(&phone.public(), "phone").unwrap();
+        h.gateway.authorize_device(&laptop.public(), "laptop").unwrap();
+        let (p1, p2, l) = (login(&h, &phone).unwrap(), login(&h, &phone).unwrap(), login(&h, &laptop).unwrap());
+        assert!(echoes(&p1) && echoes(&p2) && echoes(&l));
+
+        h.request(Request::Revoke { key: phone.public()[..8].into() }).into_result().unwrap();
+        assert!(closed(&p1) && closed(&p2), "every connection of the phone");
+        assert!(echoes(&l), "nobody else's");
+        assert!(login(&h, &phone).is_err());
+
+        // `Leave` ends the rest, also when Tailscale can't be asked.
+        let _ = h.request(Request::Leave);
+        assert!(closed(&l));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !h.open.lock().streams.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "ended connections are forgotten");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_device_revoked_while_it_connects_is_closed_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = HostInfo { name: "desk".into(), goatty: "0.1.0".into(), protocol: (7, 12) };
+        let ts = Tailscale::with_program(dir.path().join("no-tailscale"));
+        let h = Arc::new(Host::new(ts, Paths::new(dir.path().join("tailnet")), dir.path().join("gateway.sock"), info).unwrap());
+        h.listen().unwrap();
+        // Its handshake went through, then it was revoked, then it registers.
+        let gone = Device { key: Identity::generate().unwrap().public(), name: "phone".into(), paired_unix: 0 };
+        let theirs = connect(&h);
+        let _open = h.register(&theirs, &gone).unwrap();
+        assert!(closed(&theirs));
     }
 }
