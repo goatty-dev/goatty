@@ -27,6 +27,11 @@
 //! over Tailscale with backward compatibility for older daemons). Pairing is
 //! only possible while the host's user has the pairing window open. Short-code
 //! pairing uses balanced CPace-Ristretto255 PAKE with mutual key confirmation.
+//!
+//! After `pair` the client says nothing until the host's answer, and it
+//! cancels by closing the connection. The host watches for that while its user
+//! compares the digits ([`ClientStream::hung_up`]) and withdraws the request:
+//! a client that is gone is never asked about, nor paired.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
@@ -54,6 +59,12 @@ const MAX_SHORT_CODE_ATTEMPTS: u32 = 5;
 /// After this many failed authentications within a minute, refuse every
 /// authentication for the rest of that minute.
 const MAX_FAILURES_PER_MINUTE: usize = 20;
+/// How often a waiting pairing request checks that its client is still there.
+/// Only while one waits, and a decision doesn't wait for it.
+const HANGUP_CHECK: Duration = Duration::from_millis(250);
+/// How long [`Gateway::decide`] waits to learn what became of a confirmation.
+/// It takes a write of `devices.json`, so this only bounds a stuck disk.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a pairing window stays open unless closed earlier.
 pub const PAIRING_WINDOW: Duration = Duration::from_secs(5 * 60);
 
@@ -326,6 +337,62 @@ fn read_line(r: &mut impl BufRead) -> Result<String> {
     Ok(String::from_utf8(line)?)
 }
 
+/// A client's connection, as the host side of the handshake needs it.
+pub trait ClientStream: Read + Write {
+    /// Whether the client is gone (it closed the connection, or the connection
+    /// broke). Asked while a client has nothing to say, so one that talks
+    /// counts as gone too: its bytes would hide the end of the connection
+    /// behind them. Never blocks, takes nothing off the stream, and doesn't
+    /// depend on its timeouts.
+    ///
+    /// A connection that died without a word (no route, no power) still counts
+    /// as there.
+    fn hung_up(&mut self) -> bool;
+}
+
+/// What a `peek` for [`ClientStream::hung_up`] says.
+fn peeked_end(peeked: std::io::Result<usize>) -> bool {
+    use std::io::ErrorKind::{Interrupted, WouldBlock};
+    match peeked {
+        Ok(_) => true,
+        Err(e) => !matches!(e.kind(), WouldBlock | Interrupted),
+    }
+}
+
+#[cfg(unix)]
+fn socket_hung_up(s: &impl std::os::fd::AsRawFd) -> bool {
+    let mut byte = 0u8;
+    // SAFETY: the descriptor is open for as long as `s` is borrowed, and the
+    // buffer is one writable byte that outlives the call.
+    let n = unsafe { libc::recv(s.as_raw_fd(), (&raw mut byte).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+    peeked_end(usize::try_from(n).map_err(|_| std::io::Error::last_os_error()))
+}
+
+#[cfg(unix)]
+impl ClientStream for std::os::unix::net::UnixStream {
+    fn hung_up(&mut self) -> bool {
+        socket_hung_up(self)
+    }
+}
+
+impl ClientStream for std::net::TcpStream {
+    #[cfg(unix)]
+    fn hung_up(&mut self) -> bool {
+        socket_hung_up(self)
+    }
+
+    /// Winsock has no `MSG_DONTWAIT`. Nothing else uses the socket during the
+    /// handshake, so it can be non-blocking for a moment.
+    #[cfg(not(unix))]
+    fn hung_up(&mut self) -> bool {
+        if self.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let gone = peeked_end(self.peek(&mut [0u8]));
+        self.set_nonblocking(false).is_err() || gone
+    }
+}
+
 /// Facts about the host for the greeting.
 #[derive(Debug, Clone)]
 pub struct HostInfo {
@@ -350,6 +417,10 @@ pub struct PendingPair {
 pub struct PairingWindow {
     pub secs_left: u64,
     pub pending: Vec<PendingPair>,
+    /// Requests whose device cancelled (or lost its connection) before it was
+    /// paired, unless it asked again since. Always empty from an older goattyd.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<PendingPair>,
     /// Single-use pairing code (`goatty-pair:…`) that lets a client pair in
     /// one paste without a second confirmation step on this host. Populated by
     /// [`crate::host::Host::status`] when Tailscale or LAN is active.
@@ -366,7 +437,11 @@ struct PairingState {
     open_until: Option<Instant>,
     attempts: u32,
     short_code_failures: u32,
+    /// The requests whose connections wait, with the user's decision. A
+    /// confirmed one stays until it's settled (paired, or the client was gone).
     pending: Vec<(PendingPair, Option<bool>)>,
+    /// The latest request of each device that left before it was paired.
+    withdrawn: Vec<PendingPair>,
     next_id: u32,
     /// Single-use 128-bit secret (hex) active for the current pairing window.
     token_secret: Option<String>,
@@ -379,6 +454,17 @@ impl PairingState {
     fn is_open(&self) -> bool {
         self.open_until.is_some_and(|t| Instant::now() < t)
     }
+}
+
+/// What became of a pairing request with six digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Saved, and the client was told.
+    Paired,
+    /// The host's user said no, the window closed, or everything was forgotten.
+    Rejected,
+    /// The client went away first: not paired.
+    Withdrawn,
 }
 
 /// The host side: answers handshakes, keeps the pairing window and the
@@ -437,6 +523,7 @@ impl Gateway {
         p.open_until = Some(Instant::now() + duration);
         p.attempts = 0;
         p.short_code_failures = 0;
+        p.withdrawn.clear();
         p.token_secret = secret;
         p.short_code = short_code;
         self.changed.notify_all();
@@ -486,6 +573,7 @@ impl Gateway {
         Some(PairingWindow {
             secs_left: until.saturating_duration_since(Instant::now()).as_secs().max(1),
             pending: p.pending.iter().filter(|(_, d)| d.is_none()).map(|(r, _)| r.clone()).collect(),
+            withdrawn: p.withdrawn.iter().filter(|w| !p.pending.iter().any(|(r, _)| r.key == w.key)).cloned().collect(),
             token: None,
             short_code: p.short_code.clone(),
         })
@@ -508,14 +596,27 @@ impl Gateway {
         Ok(device)
     }
 
-    /// The host's user confirmed (or rejected) pairing request `id`.
+    /// The host's user confirmed (or rejected) pairing request `id`. After a
+    /// confirmation this waits a moment for its outcome, and fails if the
+    /// device had cancelled by then.
     pub fn decide(&self, id: u32, accept: bool) -> Result<()> {
+        let cancelled = |r: &PendingPair| anyhow::anyhow!("{} cancelled the pairing", r.name);
         let mut p = self.pairing.lock();
+        if let Some(r) = p.withdrawn.iter().find(|r| r.id == id) {
+            return Err(cancelled(r));
+        }
         let Some((_, decision)) = p.pending.iter_mut().find(|(r, d)| r.id == id && d.is_none()) else {
             bail!("no pairing request {id} is waiting (it was cancelled, or the window closed)");
         };
         *decision = Some(accept);
         self.changed.notify_all();
+        if accept {
+            let until = Instant::now() + SETTLE_TIMEOUT;
+            while p.pending.iter().any(|(r, _)| r.id == id) && !self.changed.wait_until(&mut p, until).timed_out() {}
+            if let Some(r) = p.withdrawn.iter().find(|r| r.id == id) {
+                return Err(cancelled(r));
+            }
+        }
         Ok(())
     }
 
@@ -562,13 +663,13 @@ impl Gateway {
     /// timeout). Reads unbuffered: after [`Accepted::Device`] or
     /// [`Accepted::EncryptedDevice`] the stream is positioned at the goatty
     /// protocol (wrapped in [`SessionCipher`] for encrypted connections).
-    pub fn accept(&self, stream: &mut (impl Read + Write)) -> Result<Accepted> {
+    pub fn accept(&self, stream: &mut impl ClientStream) -> Result<Accepted> {
         self.accept_with(stream, false)
     }
 
     /// Like [`Self::accept`], optionally requiring end-to-end ChaCha20-Poly1305
     /// encryption (`require_encryption = true` for LAN TCP connections).
-    pub fn accept_with(&self, stream: &mut (impl Read + Write), require_encryption: bool) -> Result<Accepted> {
+    pub fn accept_with(&self, stream: &mut impl ClientStream, require_encryption: bool) -> Result<Accepted> {
         self.accept_with_io(stream, require_encryption, || {})
     }
 
@@ -577,7 +678,7 @@ impl Gateway {
     /// can grant a fresh write deadline for the final `Answer::Paired` reply.
     pub(crate) fn accept_with_io(
         &self,
-        stream: &mut (impl Read + Write),
+        stream: &mut impl ClientStream,
         require_encryption: bool,
         on_wait_done: impl FnMut(),
     ) -> Result<Accepted> {
@@ -680,7 +781,7 @@ impl Gateway {
     #[allow(clippy::too_many_arguments)]
     fn pair_token(
         &self,
-        stream: &mut (impl Read + Write),
+        stream: &mut impl ClientStream,
         host_key: &str,
         host_nonce: &str,
         key: &str,
@@ -757,7 +858,7 @@ impl Gateway {
     #[allow(clippy::too_many_arguments)]
     fn pair_code(
         &self,
-        stream: &mut (impl Read + Write),
+        stream: &mut impl ClientStream,
         host_key: &str,
         host_nonce: &str,
         key: &str,
@@ -921,7 +1022,7 @@ impl Gateway {
     #[allow(clippy::too_many_arguments)]
     fn pair(
         &self,
-        stream: &mut (impl Read + Write),
+        stream: &mut impl ClientStream,
         host_key: &str,
         n: Nonces<'_>,
         key: &str,
@@ -934,6 +1035,7 @@ impl Gateway {
             bail!("pairing request with a bad signature");
         }
         let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
+        let name = if name.is_empty() { "goatty".into() } else { name };
         let code = pairing::code(host_key, n.pair, key, n.client);
         let epoch = *self.devices.lock();
         let id = {
@@ -960,48 +1062,89 @@ impl Gateway {
         };
         log::info!("pairing request from {name} ({}), code {code}", identity::short(key));
         let sig = self.identity.sign(&transcript(PAIR_HOST, host_key, n.pair, key, n.client));
-        let wait = send(stream, &Answer::Confirm { reveal: n.pair.into(), sig }).map(|()| {
-            self.wait_for_decision(id);
-            on_wait_done();
-        });
-        let mut p = self.pairing.lock();
-        let decision = p.pending.iter().find(|(r, _)| r.id == id).and_then(|(_, d)| *d);
-        p.pending.retain(|(r, _)| r.id != id);
-        drop(p);
-        wait?;
-        let saved = (decision == Some(true))
-            .then(|| {
-                let current = self.devices.lock();
-                // Everything was forgotten meanwhile (`Leave`): this approval goes too.
-                if *current != epoch {
-                    return Ok(false);
+        let outcome = match send(stream, &Answer::Confirm { reveal: n.pair.into(), sig }) {
+            Ok(()) => {
+                let decided = self.wait_for_decision(stream, id);
+                on_wait_done();
+                match decided {
+                    Outcome::Paired => {
+                        let device = Device { key: key.into(), name: name.clone(), paired_unix: crate::now_unix() };
+                        self.save_and_tell(stream, device, epoch)
+                    }
+                    other => Ok(other),
                 }
-                let mut d = Devices::load(&self.paths.devices())?;
-                d.add(Device { key: key.into(), name: name.clone(), paired_unix: crate::now_unix() });
-                d.save(&self.paths.devices())?;
-                anyhow::Ok(true)
-            })
-            .transpose()?;
-        if saved == Some(true) {
-            log::info!("paired with {name} ({})", identity::short(key));
-            send(stream, &Answer::Paired)?;
-        } else {
-            refuse(stream, Refusal::Rejected, "the pairing wasn't confirmed on the host")?;
+            }
+            Err(_) => Ok(Outcome::Withdrawn),
+        };
+        self.settle(id, *outcome.as_ref().unwrap_or(&Outcome::Rejected));
+        match outcome? {
+            Outcome::Paired => log::info!("paired with {name} ({})", identity::short(key)),
+            Outcome::Withdrawn => log::info!("{name} ({}) cancelled the pairing", identity::short(key)),
+            Outcome::Rejected => refuse(stream, Refusal::Rejected, "the pairing wasn't confirmed on the host")?,
         }
         Ok(())
     }
 
-    /// Until the host's user decides on request `id` or the window closes.
-    fn wait_for_decision(&self, id: u32) {
+    /// Until the host's user decides on request `id`, the window closes, or
+    /// the client hangs up. That comes before a confirmation: `Paired` means
+    /// confirmed while the client was still there.
+    fn wait_for_decision(&self, stream: &mut impl ClientStream, id: u32) -> Outcome {
         let mut p = self.pairing.lock();
         loop {
-            let decided = p.pending.iter().find(|(r, _)| r.id == id).is_none_or(|(_, d)| d.is_some());
-            if decided {
-                return;
+            let decision = p.pending.iter().find(|(r, _)| r.id == id).and_then(|(_, d)| *d);
+            if decision == Some(false) {
+                return Outcome::Rejected;
             }
-            let Some(until) = p.open_until.filter(|_| p.is_open()) else { return };
-            let _ = self.changed.wait_until(&mut p, until);
+            if stream.hung_up() {
+                return Outcome::Withdrawn;
+            }
+            if decision == Some(true) {
+                return Outcome::Paired;
+            }
+            let Some(until) = p.open_until.filter(|_| p.is_open()) else { return Outcome::Rejected };
+            let _ = self.changed.wait_until(&mut p, until.min(Instant::now() + HANGUP_CHECK));
         }
+    }
+
+    /// Save a confirmed `device` and tell its client, or neither: if the client
+    /// is gone by the time it can be told, `devices.json` goes back to what it
+    /// was. All under the `devices` lock, so nobody authenticates with an entry
+    /// that is taken back. The client is told last because it may connect as
+    /// soon as it knows.
+    ///
+    /// What can't be known here is whether the client read the answer: if the
+    /// connection breaks after `Paired` went out, the device stays saved.
+    fn save_and_tell(&self, stream: &mut impl ClientStream, device: Device, epoch: u64) -> Result<Outcome> {
+        let current = self.devices.lock();
+        // Everything was forgotten meanwhile (`Leave`): this approval goes too.
+        if *current != epoch {
+            return Ok(Outcome::Rejected);
+        }
+        let before = Devices::load(&self.paths.devices())?;
+        if stream.hung_up() {
+            return Ok(Outcome::Withdrawn);
+        }
+        let mut after = before.clone();
+        after.add(device);
+        after.save(&self.paths.devices())?;
+        if stream.hung_up() || send(stream, &Answer::Paired).is_err() {
+            before.save(&self.paths.devices()).context("couldn't take back a pairing whose device was gone")?;
+            return Ok(Outcome::Withdrawn);
+        }
+        Ok(Outcome::Paired)
+    }
+
+    /// Request `id` is over: free its slot, and remember it if its client left.
+    fn settle(&self, id: u32, outcome: Outcome) {
+        let mut p = self.pairing.lock();
+        if let Some(i) = p.pending.iter().position(|(r, _)| r.id == id) {
+            let (request, _) = p.pending.remove(i);
+            p.withdrawn.retain(|w| w.key != request.key);
+            if outcome == Outcome::Withdrawn {
+                p.withdrawn.push(request);
+            }
+        }
+        self.changed.notify_all();
     }
 }
 
@@ -1416,6 +1559,197 @@ mod tests {
         host.join().unwrap().unwrap();
         assert!(g.pairing().is_none());
         assert!(g.decide(1, true).is_err());
+    }
+
+    fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what} didn't happen");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_client_that_hangs_up_withdraws_its_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = gateway(dir.path());
+        g.open_pairing(PAIRING_WINDOW);
+        let me = Identity::generate().unwrap();
+        // More often than requests may wait at once: each one frees its slot.
+        for n in 1..=MAX_PENDING as u32 + 1 {
+            let (mut r, mut w, host) = connect(&g);
+            let _p = start_pairing(&mut r, &mut w, &me, "phone").unwrap();
+            // A living client stays, however often it's checked on.
+            std::thread::sleep(HANGUP_CHECK * 2);
+            let window = g.pairing().unwrap();
+            assert!(window.withdrawn.is_empty(), "asked again: {window:?}");
+            assert_eq!(window.pending.len(), 1);
+            let id = window.pending[0].id;
+
+            drop((r, w));
+            eventually("the withdrawal", || g.pairing().unwrap().pending.is_empty());
+            assert!(matches!(host.join().unwrap().unwrap(), Accepted::Done));
+            assert_eq!(g.pairing().unwrap().withdrawn, window.pending);
+            // Confirming it now says why nothing happens.
+            let e = g.decide(id, true).unwrap_err();
+            assert_eq!(e.to_string(), "phone cancelled the pairing");
+            // The attempt still counts.
+            assert_eq!(g.pairing.lock().attempts, n);
+        }
+        assert!(g.devices().unwrap().is_empty());
+
+        // And the next one goes through, after which nothing is said about the others.
+        pair(&g, &me, true).unwrap();
+        assert_eq!(g.devices().unwrap()[0].key, me.public());
+        assert!(g.pairing().unwrap().withdrawn.is_empty());
+    }
+
+    #[test]
+    fn cancelling_doesnt_give_more_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = gateway(dir.path());
+        g.open_pairing(PAIRING_WINDOW);
+        let me = Identity::generate().unwrap();
+        for _ in 0..MAX_PAIR_ATTEMPTS {
+            let (mut r, mut w, host) = connect(&g);
+            start_pairing(&mut r, &mut w, &me, "phone").unwrap();
+            drop((r, w));
+            host.join().unwrap().unwrap();
+        }
+        let (mut r, mut w, _) = connect(&g);
+        let err = start_pairing(&mut r, &mut w, &me, "phone").err().unwrap();
+        assert_eq!(GatewayError::refusal(&err), Some(Refusal::TooMany));
+    }
+
+    /// The other device's other request, and another device's, go on waiting.
+    #[test]
+    fn a_withdrawal_leaves_the_other_requests_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = gateway(dir.path());
+        g.open_pairing(PAIRING_WINDOW);
+        let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let (mut ra, mut wa, host_a) = connect(&g);
+        start_pairing(&mut ra, &mut wa, &a, "a").unwrap();
+        let (mut rb, mut wb, _) = connect(&g);
+        let pb = start_pairing(&mut rb, &mut wb, &b, "b").unwrap();
+        drop((ra, wa));
+        eventually("the withdrawal", || g.pairing().unwrap().pending.len() == 1);
+        host_a.join().unwrap().unwrap();
+        let window = g.pairing().unwrap();
+        assert_eq!((window.pending.len(), window.pending[0].name.as_str()), (1, "b"));
+        assert_eq!((window.withdrawn.len(), window.withdrawn[0].name.as_str()), (1, "a"));
+        g.decide(window.pending[0].id, true).unwrap();
+        pb.wait(&mut rb).unwrap();
+        assert_eq!(g.devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cancelling_beats_a_confirmation_in_the_same_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = gateway(dir.path());
+        let me = Identity::generate().unwrap();
+        for _ in 0..20 {
+            g.open_pairing(PAIRING_WINDOW);
+            let (mut r, mut w, host) = connect(&g);
+            start_pairing(&mut r, &mut w, &me, "phone").unwrap();
+            let id = g.pairing().unwrap().pending[0].id;
+            // Gone, and confirmed before the host's next look at the connection.
+            drop((r, w));
+            let e = g.decide(id, true).unwrap_err();
+            assert!(e.to_string().contains("cancelled"), "{e:#}");
+            host.join().unwrap().unwrap();
+            assert!(g.devices().unwrap().is_empty());
+            assert!(!Paths::new(dir.path().join("host")).devices().exists(), "never written");
+        }
+    }
+
+    /// A client that is there for `there` looks and `writes` writes.
+    struct Fading {
+        there: usize,
+        writes: usize,
+    }
+
+    impl Read for Fading {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            unreachable!("a look takes nothing off the stream")
+        }
+    }
+
+    impl Write for Fading {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.writes = self.writes.checked_sub(1).ok_or(std::io::ErrorKind::BrokenPipe)?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl ClientStream for Fading {
+        fn hung_up(&mut self) -> bool {
+            self.there = self.there.saturating_sub(1);
+            self.there == 0
+        }
+    }
+
+    #[test]
+    fn a_client_that_goes_while_its_saved_isnt_paired() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = gateway(dir.path());
+        let other = g.authorize_device(&Identity::generate().unwrap().public(), "other").unwrap();
+        let phone = |name: &str, at| Device { key: "ab".repeat(32), name: name.into(), paired_unix: at };
+        let gone = [
+            ("before the save", Fading { there: 1, writes: 9 }),
+            ("after the save", Fading { there: 2, writes: 9 }),
+            ("as it's told", Fading { there: 9, writes: 0 }),
+        ];
+        for (when, mut client) in gone {
+            assert_eq!(g.save_and_tell(&mut client, phone("phone", 1), 0).unwrap(), Outcome::Withdrawn, "{when}");
+            assert_eq!(g.devices().unwrap(), std::slice::from_ref(&other), "{when}");
+        }
+        let mut client = Fading { there: 9, writes: 9 };
+        assert_eq!(g.save_and_tell(&mut client, phone("phone", 1), 0).unwrap(), Outcome::Paired);
+        assert_eq!(g.devices().unwrap(), [other.clone(), phone("phone", 1)]);
+        // A paired device that pairs again and goes keeps the pairing it had.
+        let mut client = Fading { there: 2, writes: 9 };
+        assert_eq!(g.save_and_tell(&mut client, phone("new name", 2), 0).unwrap(), Outcome::Withdrawn);
+        assert_eq!(g.devices().unwrap(), [other, phone("phone", 1)]);
+    }
+
+    fn sees_the_end<S: ClientStream>(mut host: S, mut client: S) {
+        assert!(!host.hung_up() && !host.hung_up());
+        // Still blocking, and what the client gets is unharmed.
+        host.write_all(b"hi").unwrap();
+        let mut buf = [0u8; 2];
+        client.read_exact(&mut buf).unwrap();
+        // Bytes hide the end, so they count as one, and stay readable.
+        client.write_all(b"yo").unwrap();
+        eventually("the bytes", || host.hung_up());
+        host.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"yo");
+        assert!(!host.hung_up());
+        drop(client);
+        eventually("the end", || host.hung_up());
+        assert!(host.hung_up(), "and it stays that way");
+    }
+
+    #[test]
+    fn hanging_up_shows_on_every_kind_of_connection() {
+        let (client, host) = stream_pair();
+        // As the callers set it: a deadline for reads doesn't matter.
+        host.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        sees_the_end(host, client);
+        #[cfg(unix)]
+        {
+            let (client, host) = std::os::unix::net::UnixStream::pair().unwrap();
+            sees_the_end(host, client);
+        }
+        // Reset instead of closed: what was sent to the client was never read.
+        let (client, mut host) = stream_pair();
+        host.write_all(b"unread").unwrap();
+        eventually("the bytes", || client.peek(&mut [0u8]).is_ok_and(|n| n > 0));
+        drop(client);
+        eventually("the reset", || host.hung_up());
     }
 
     #[test]
