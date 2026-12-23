@@ -114,6 +114,12 @@ semver = "1"
 ed25519-dalek = "3"
 curve25519-dalek = "5"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Device keys handed to a phone's vault are wiped when dropped (goatty-net;
+# ed25519-dalek already uses it).
+zeroize = "1"
+# Pairing and SSH codes as QR codes in the terminal (goattyd): pure Rust, no
+# dependencies, no image formats.
+qrcodegen = "1.8"
 # Icon and version info in goatty.exe / goattyd.exe (build.rs; does nothing
 # when the target isn't Windows).
 winresource = { version = "0.1", default-features = false }

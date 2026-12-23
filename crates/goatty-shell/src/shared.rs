@@ -556,10 +556,12 @@ impl HostService {
         out
     }
 
-    /// Install or update the personal plugins of the shared config (#564)
-    /// whose exact files someone approved on this host, write out the rest
-    /// for a review (`needs_review`), and uninstall the ones the shared
-    /// config removed. A plugin installed here from a folder or a registry
+    /// Install or update the personal plugins of the shared config (#564),
+    /// and uninstall the ones the shared config removed. Nobody is asked
+    /// here: the user reviewed the plugin where they installed and shared
+    /// it, and only entries signed by devices this host trusts count (they
+    /// can already set its aliases and other shell code). What can't be
+    /// installed goes to `needs_review`. A plugin installed here from a folder or a registry
     /// is never replaced: the shared copy of one by the same name waits for
     /// a person.
     fn reconcile_personal(&self, doc: &SharedDoc, trust: &Trust, conflicted: &BTreeSet<String>) -> Reconciled {
@@ -642,10 +644,6 @@ impl HostService {
                     continue;
                 }
             };
-            if !personal::approved(&dirs, &bundle.digest()) {
-                review(personal_review(&plan, &from));
-                continue;
-            }
             match self.plugin_request(plugin_api::Request::Install { id: id.clone(), version: Some(plan.version), approved: plan.digest }) {
                 Ok(plugin_api::Reply::Changed(c)) => {
                     out.reload |= c.reload;
@@ -1114,6 +1112,18 @@ pub fn inspect(peers: &[&dyn Peer]) -> Exchange {
     out
 }
 
+/// What makes a host that has every entry apply them again (`None`: no
+/// need). Its last apply failed: an empty push retries it. It follows the
+/// shared config but hasn't applied it since its goattyd started: it may be
+/// a newer goattyd that can use what the one before it couldn't.
+fn apply_again(s: &Status) -> Option<api::Request> {
+    match &s.last_apply {
+        Some(a) if !a.ok => Some(api::Request::Push { entries: Vec::new() }),
+        None if s.member == Some(true) => Some(api::Request::Apply),
+        _ => None,
+    }
+}
+
 /// Push missing entries from `out.doc` to each peer whose access is not
 /// [`PeerAccess::ReadOnly`], sending `Trust` first where [`PeerAccess::TrustAndSync`].
 /// Blocks: off the UI thread.
@@ -1131,10 +1141,9 @@ pub fn push_selective(out: &mut Exchange, peers: &[(&dyn Peer, PeerAccess)], me:
         let Some(h) = out.statuses[i].as_ref().map(|s| s.have.clone()) else { continue };
         let missing = out.doc.newer_than(&h);
         if missing.is_empty() {
-            // Nothing new, but its last apply failed (or trust just changed): an empty push makes it apply.
-            let retry = out.statuses[i].as_ref().and_then(|s| s.last_apply.as_ref()).is_some_and(|a| !a.ok);
-            if retry || *access == PeerAccess::TrustAndSync {
-                match p.shared(api::Request::Push { entries: Vec::new() }) {
+            let trusted = (*access == PeerAccess::TrustAndSync).then(|| api::Request::Push { entries: Vec::new() });
+            if let Some(req) = out.statuses[i].as_ref().and_then(apply_again).or(trusted) {
+                match p.shared(req) {
                     Ok(api::Reply::Status(s)) => out.statuses[i] = Some(*s),
                     Ok(other) => out.errors.push((i, format!("unexpected reply {other:?}"))),
                     Err(e) => out.errors.push((i, format!("{e:#}"))),
@@ -1184,9 +1193,8 @@ pub fn exchange_with(peers: &[(&dyn Peer, PeerAccess)], me: &Device, extra: Vec<
         let Some(h) = &have[i] else { continue };
         let missing = out.doc.newer_than(h);
         if missing.is_empty() {
-            // Nothing new, but its last apply failed: an empty push makes it try again.
-            if out.statuses[i].as_ref().and_then(|s| s.last_apply.as_ref()).is_some_and(|a| !a.ok) {
-                match p.shared(api::Request::Push { entries: Vec::new() }) {
+            if let Some(req) = out.statuses[i].as_ref().and_then(apply_again) {
+                match p.shared(req) {
                     Ok(api::Reply::Status(s)) => out.statuses[i] = Some(*s),
                     Ok(other) => out.errors.push((i, format!("unexpected reply {other:?}"))),
                     Err(e) => out.errors.push((i, format!("{e:#}"))),
@@ -1378,35 +1386,6 @@ pub fn adopt_local_changes(doc: &SharedDoc, trust: &Trust, host: &str, share: bo
         t = shared::bump(t, 1);
     }
     out
-}
-
-/// What a host has to look at before a shared personal plugin runs there:
-/// what changed since the installed version, or (new here) its scripts
-/// and permissions.
-fn personal_review(plan: &plugin_api::Plan, from: &str) -> String {
-    let mut what: Vec<String> = match plan.changes() {
-        Some(c) => c.review_reasons().into_iter().filter(|r| !r.starts_with("It isn't from a signed registry")).collect(),
-        None => {
-            let mut v = Vec::new();
-            if !plan.scripts.is_empty() {
-                v.push(format!("scripts on PATH: {}", plan.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")));
-            }
-            if !plan.permissions.is_empty() {
-                v.push(format!("may: {}", plan.permissions.iter().map(|g| g.title.as_str()).collect::<Vec<_>>().join(", ")));
-            }
-            v
-        }
-    };
-    let verb = if plan.previous.is_some() { "changed" } else { "new" };
-    if what.is_empty() {
-        what.push("its files changed".into());
-    }
-    format!(
-        "personal plugin {} {} from {from} ({verb}): {}. Review and install it under Plugins.",
-        plan.name,
-        plan.version,
-        what.join("; ")
-    )
 }
 
 /// A personal plugin's bundle as the value of its shared entry, checked:
@@ -1644,15 +1623,13 @@ mod tests {
         // `--host` keeps it here.
         share_installed(&laptop.svc, "notes", true);
         assert!(!shared(&laptop.svc));
-        // The default shares it, and the server offers it for a review.
+        // The default shares it, and the server installs it.
         share_installed(&laptop.svc, "notes", false);
         assert!(shared(&laptop.svc));
         exchange(&[&laptop.svc, &server.svc], &me, Vec::new());
-        assert!(server.svc.shared_status().unwrap().needs_review.iter().any(|r| r.id == "notes"));
-        // Its settings there point at the install, which works.
-        server.svc.edit(|h| h.edit_plugin("notes", |p| p.enabled = false)).unwrap();
+        assert!(server.svc.shared_status().unwrap().needs_review.is_empty());
         let issues = server.svc.snapshot().issues;
-        assert!(issues.iter().all(|i| !i.starts_with("plugins.notes:") || i.contains("goattyd plugin install notes")), "{issues:?}");
+        assert!(issues.iter().all(|i| !i.starts_with("plugins.notes:")), "{issues:?}");
 
         // Taken out of the shared config, a reload doesn't put it back.
         share(&laptop.svc, "notes", true).unwrap();
@@ -1672,7 +1649,7 @@ mod tests {
     /// A Linux-only plugin shared to a Windows host (or the other way) is
     /// skipped there, not retried as a failed install (#333).
     #[test]
-    fn personal_plugins_reach_other_hosts_after_a_review_there() {
+    fn personal_plugins_reach_other_hosts_like_any_shared_plugin() {
         use goatty_plugin::personal::{NewScript, scaffold};
         let (laptop, server) = (host(), host());
         let me = device_of(&laptop);
@@ -1711,47 +1688,43 @@ mod tests {
             personal_entries(&doc, &trust, "notes", Some(personal_value(&bundle).unwrap()), &me)
         };
 
-        // …shared with the server, which doesn't run it before a review.
-        let x = exchange(&[&laptop.svc, &server.svc], &me, share(&laptop.svc));
-        assert!(x.errors.is_empty(), "{:?}", x.errors);
-        let st = server.svc.shared_status().unwrap();
-        let review = st.needs_review.iter().find(|r| r.id == "notes").expect("waits for a review");
-        assert!(review.reason.contains("note"), "{}", review.reason);
-        assert!(laptop.svc.shared_status().unwrap().needs_review.is_empty(), "the folder install is the laptop's own");
         let installed = |svc: &HostService| match svc.plugin_request(plugin_api::Request::Installed).unwrap() {
             plugin_api::Reply::Installed { installed, .. } => installed.into_iter().find(|i| i.id == "notes"),
             other => panic!("{other:?}"),
         };
-        assert!(installed(&server.svc).is_none());
-
-        // Approved there (the Plugins page's review), it installs as shared.
-        let plan = match server.svc.plugin_request(plugin_api::Request::Plan { id: "notes".into(), version: None }).unwrap() {
-            plugin_api::Reply::Plan(p) => p,
+        let digest = |svc: &HostService| match svc.plugin_request(plugin_api::Request::Bundle { id: "notes".into() }).unwrap() {
+            plugin_api::Reply::Bundle { bundle } => bundle.digest(),
             other => panic!("{other:?}"),
         };
-        assert_eq!(plan.source, plugin_api::SHARED_SOURCE);
-        server
-            .svc
-            .plugin_request(plugin_api::Request::Install { id: "notes".into(), version: Some(plan.version.clone()), approved: plan.digest })
-            .unwrap();
-        let got = installed(&server.svc).unwrap();
+
+        // …shared with the server, which installs it without asking.
+        let x = exchange(&[&laptop.svc, &server.svc], &me, share(&laptop.svc));
+        assert!(x.errors.is_empty(), "{:?}", x.errors);
+        let got = installed(&server.svc).expect("installed by the sync");
         assert!(got.personal() && got.source == plugin_api::SHARED_SOURCE);
-        assert!(server.svc.shared_status().unwrap().needs_review.iter().all(|r| r.id != "notes"));
+        assert_eq!(digest(&server.svc), digest(&laptop.svc));
+        assert!(server.svc.shared_status().unwrap().needs_review.is_empty());
+        assert_eq!(installed(&laptop.svc).unwrap().source, LOCAL_SOURCE, "the folder install is the laptop's own");
 
-        // The same files come back on their own once approved.
-        server.svc.uninstall_plugin("notes").unwrap();
-        server.svc.apply_shared();
-        assert!(installed(&server.svc).is_some(), "approved files reinstall without asking");
-
-        // Changed files need another look.
+        // Changed files update it.
         write("two");
         let c = laptop.svc.plugins(|p| p.reload_candidate("notes")).unwrap();
         let plan = laptop.svc.plugins(|p| p.plan(&c, &laptop.svc.settings().value)).unwrap();
         laptop.svc.install_plugin(&c, &plan.digest).unwrap();
+        assert_ne!(digest(&server.svc), digest(&laptop.svc));
         exchange(&[&laptop.svc, &server.svc], &me, share(&laptop.svc));
-        let st = server.svc.shared_status().unwrap();
-        let review = st.needs_review.iter().find(|r| r.id == "notes").expect("changed files wait for a review");
-        assert!(review.reason.contains("changed"), "{}", review.reason);
+        assert_eq!(digest(&server.svc), digest(&laptop.svc));
+        assert!(server.svc.shared_status().unwrap().needs_review.is_empty());
+
+        // A goattyd that just started (updated from one that left the plugin
+        // waiting) has every entry already, and still installs it.
+        server.svc.uninstall_plugin("notes").unwrap();
+        *server.svc.shared_state.lock().unwrap() = State::default();
+        let x = exchange(&[&laptop.svc, &server.svc], &me, Vec::new());
+        assert_eq!(x.pushed[1], 0);
+        assert!(installed(&server.svc).is_some());
+        // Applied since: nothing to do again.
+        assert!(apply_again(&server.svc.shared_status().unwrap()).is_none());
 
         // Removed from the shared config: gone from the server, kept on the laptop.
         let (doc, _, trust) = laptop.svc.shared_doc().unwrap();

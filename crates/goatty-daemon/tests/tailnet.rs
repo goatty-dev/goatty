@@ -139,7 +139,13 @@ fn pair_and_run_a_session_over_the_tailnet() {
     let ts = Tailscale::with_program(fake(&client.path().join("bin"), CLIENT_STATUS));
     std::fs::write(client.path().join("bin/nc-socket"), gateway.to_str().unwrap()).unwrap();
     let paths = Paths::new(client.path().join("tailnet"));
-    let target = TailnetTarget { dns: "desk.tail1.ts.net".into(), name: "desk".into(), paths: Some(paths.clone()), tailscale: ts.clone() };
+    let target = TailnetTarget {
+        dns: "desk.tail1.ts.net".into(),
+        name: "desk".into(),
+        paths: Some(paths.clone()),
+        tailscale: ts.clone(),
+        embedded: None,
+    };
 
     // Not paired yet: refused before anything is sent to the host.
     let err = Connection::open(Endpoint::Tailnet(target.clone()), "test").err().unwrap();
@@ -275,7 +281,8 @@ fn headless_token_pairing_and_direct_remote_pairing() {
     assert_eq!(host.port, 7510);
 
     // Connecting works immediately over Endpoint::Tailnet on the custom port.
-    let target = TailnetTarget { dns: host.dns.clone(), name: host.name.clone(), paths: Some(paths.clone()), tailscale: ts.clone() };
+    let target =
+        TailnetTarget { dns: host.dns.clone(), name: host.name.clone(), paths: Some(paths.clone()), tailscale: ts.clone(), embedded: None };
     let conn = Connection::open(Endpoint::Tailnet(target), "test-token").unwrap();
     assert_eq!(conn.protocol_version(), goatty_proto::PROTOCOL_VERSION);
     drop(conn);
@@ -296,7 +303,7 @@ fn headless_token_pairing_and_direct_remote_pairing() {
     assert_eq!(h2.dns, "desk.tail1.ts.net");
     assert_eq!(h2.port, 7510);
     assert!(reachability.is_ok(), "reachability: {reachability:?}");
-    let target2 = TailnetTarget { dns: h2.dns, name: h2.name, paths: Some(paths2), tailscale: ts };
+    let target2 = TailnetTarget { dns: h2.dns, name: h2.name, paths: Some(paths2), tailscale: ts, embedded: None };
     let conn2 = Connection::open(Endpoint::Tailnet(target2), "test-direct").unwrap();
     assert_eq!(conn2.protocol_version(), goatty_proto::PROTOCOL_VERSION);
 }
@@ -348,7 +355,8 @@ fn pair_with_short_code_and_run_session_over_encrypted_lan_without_tailscale() {
     assert_eq!(host.lan_port, Some(lan_port));
 
     // Open a real interactive session over the E2E-encrypted LAN connection!
-    let target = TailnetTarget { dns: host.dns.clone(), name: host.name.clone(), paths: Some(paths.clone()), tailscale: missing_ts };
+    let target =
+        TailnetTarget { dns: host.dns.clone(), name: host.name.clone(), paths: Some(paths.clone()), tailscale: missing_ts, embedded: None };
     let conn = Connection::open(Endpoint::Tailnet(target), "test-lan-client").unwrap();
     assert_eq!(conn.protocol_version(), goatty_proto::PROTOCOL_VERSION);
     let size = WinSize { cols: 60, rows: 12, cell_width: 8, cell_height: 16 };

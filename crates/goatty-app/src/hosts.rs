@@ -233,6 +233,7 @@ impl HostRef {
                 name: name.clone(),
                 paths: crate::tailnet::paths(),
                 tailscale: goatty_net::tailscale::Tailscale::system(),
+                embedded: None,
             }),
             HostRef::Wsl(distro) => Endpoint::wsl(distro, None),
         }

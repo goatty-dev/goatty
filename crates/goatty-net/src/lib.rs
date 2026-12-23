@@ -17,6 +17,7 @@
 //! * [`tailscale`]: detect, status, Serve routes (add/remove only our own).
 //! * [`identity`]: this install's ed25519 key.
 //! * [`pairing`]: the code, paired devices (host side), pinned hosts (client side).
+//! * [`ssh_code`]: the code a phone scans to reach a host over SSH (no tailnet needed).
 //! * [`gateway`]: the handshake, the host side ([`gateway::Gateway`]) and the client side.
 //! * [`link`]: a byte stream to a peer: plain TCP, or `tailscale nc`.
 //! * [`discovery`]: the peers worth offering, probed on goatty's port.
@@ -34,7 +35,9 @@ pub mod identity;
 pub mod lan;
 pub mod link;
 pub mod pairing;
+pub mod ssh_code;
 pub mod tailscale;
+mod text_code;
 
 use std::path::{Path, PathBuf};
 

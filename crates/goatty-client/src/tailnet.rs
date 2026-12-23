@@ -11,6 +11,9 @@
 //! * **LAN**: direct TCP with mandatory end-to-end ChaCha20-Poly1305
 //!   encryption (ephemeral X25519 bound into the Ed25519 handshake). Works
 //!   without SSH or Tailscale — including from mobile apps (Android/iOS).
+//! * **Embedded clients** (mobile apps without the `tailscale` command that
+//!   open connections themselves and keep keys/hosts in app storage):
+//!   [`embedded`].
 
 use std::io::{BufReader, Read, Write};
 use std::time::Duration;
@@ -21,13 +24,15 @@ use goatty_net::crypto::SessionCipher;
 use goatty_net::discovery::{DiscoveredDevice, LanEndpoint};
 use goatty_net::gateway::{self, GatewayError, Refusal};
 use goatty_net::identity::Identity;
-use goatty_net::link::{self, Deadline, Link, Mode};
+use goatty_net::link::{self, Deadline, DialTarget, Link, Mode};
 use goatty_net::pairing::{KnownHost, KnownHosts, PairToken, lan_host_id};
 use goatty_net::tailscale::{Node, Permission, State, Status, Tailscale, parse_host_port};
 use goatty_net::{DEFAULT_PORT, Paths};
 use parking_lot::Mutex;
 
 use crate::transport::{CloseHandle, Closer, StderrTail, TailnetTarget, Transport};
+
+pub mod embedded;
 
 /// How long connecting plus the gateway handshake may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -106,9 +111,13 @@ fn connect_lan(paths: &Paths, host: &KnownHost, identity: &Identity) -> Result<T
 }
 
 /// Open a transport to a paired host (Tailscale, LAN, or both): performs the
-/// gateway handshake with this computer's device key (pinning the host's key)
-/// and wraps the stream in ChaCha20-Poly1305 encryption when negotiated.
+/// gateway handshake with this device's key (pinning the host's key) and wraps
+/// the stream in ChaCha20-Poly1305 encryption when negotiated.
 pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
+    if let Some(e) = &t.embedded {
+        let l = Link::tcp(e.dialer.dial(&DialTarget::from(&e.host), CONNECT_TIMEOUT)?)?;
+        return finish_connect(l, &e.identity, &e.host.key, e.host.is_lan_only());
+    }
     let paths = t.paths.as_ref().context("no $HOME: goatty keeps this computer's device key there")?;
     let hosts = KnownHosts::load(&paths.hosts())?;
     let Some(host) = hosts.get(&t.dns).or_else(|| hosts.find(&t.dns)).cloned() else {
@@ -506,6 +515,7 @@ impl Pairing {
                 dns,
                 name,
                 addr,
+                addr6: self.node.as_ref().and_then(Node::addr6).unwrap_or_default().to_string(),
                 port,
                 key: self.key.clone(),
                 paired_unix: now_unix(),
@@ -602,6 +612,7 @@ pub fn pair_with_short_code(
             dns,
             name,
             addr,
+            addr6: device.tailscale.as_ref().and_then(|te| te.node.addr6()).unwrap_or_default().to_string(),
             port,
             key: greeting.key,
             paired_unix: now_unix(),
@@ -638,6 +649,7 @@ pub fn pair_with_short_code_direct(
             dns: lan_host_id(&greeting.key),
             name,
             addr: String::new(),
+            addr6: String::new(),
             port: 0,
             key: greeting.key,
             paired_unix: now_unix(),
@@ -742,12 +754,14 @@ pub fn pair_with_token(ts: &Tailscale, paths: &Paths, token_str: &str, my_name: 
         .map(|p| p.name.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| if !greeting.name.is_empty() { greeting.name.clone() } else { token.display_name().to_string() });
+    let addr6 = peer.and_then(Node::addr6).map(String::from).unwrap_or_else(|| token.addr6.clone());
     pin_host(
         paths,
         KnownHost {
             dns,
             name,
             addr,
+            addr6,
             port: token.port,
             key: greeting.key,
             paired_unix: now_unix(),
@@ -839,6 +853,7 @@ pub fn pair_via_remote(
             dns: remote_dns.clone(),
             name: remote_name.clone(),
             addr: remote_addr.clone(),
+            addr6: remote_ts.me.addr6().unwrap_or_default().to_string(),
             port: remote_port,
             key: remote_key.clone(),
             paired_unix: now_unix(),

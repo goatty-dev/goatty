@@ -4,20 +4,25 @@
 //! goattyd fetches its registries in the background (once they're a day
 //! old); the app asks the active tab's host (`Request::Updates`) when the
 //! active host changes and every few hours, at most every [`CHECK_EVERY`]
-//! per host. Each update is told once per run of the app. "Show" opens
+//! per host. It asks once the host has synced: a host that follows the
+//! shared config gets the versions pinned there on its own, so those aren't
+//! news, and one newer than the pin is told for one of the synced hosts
+//! only. Each update is told once per run of the app. "Show" opens
 //! the Plugins page's Updates list (one click per update, or Update all;
 //! one that asks for new permissions or changes shell code opens its
 //! review first). Nothing is installed from the toast itself.
 //! `plugins.notify_updates` turns it off.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use goatty_config::shared::PluginPin;
 use goatty_plugin::api::{Reply, Request, Update};
 use gpui::{App, AsyncApp, Global};
 
 use crate::settings::AppSettings;
 use crate::settings_window::{self, HostLink, HostLinkGlobal};
+use crate::shared_sync;
 use crate::toast::{self, Toast};
 
 /// Ask one host at most this often.
@@ -26,6 +31,15 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const TICK: Duration = Duration::from_secs(30 * 60);
 /// Leave the first minute after start to connecting and the first prompt.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
+
+/// Time for a new connection to start its exchange of the shared config.
+const SETTLE: Duration = Duration::from_secs(5);
+/// How often to look whether that exchange is over, and how many times.
+const SETTLE_POLL: Duration = Duration::from_secs(2);
+const SETTLE_POLLS: usize = 150;
+
+/// [`State::told`]'s host for a plugin all synced hosts share.
+const SYNCED: &str = "synced";
 
 #[derive(Default)]
 struct State {
@@ -78,6 +92,20 @@ fn check(cx: &mut App) {
     }
     state.checked.insert(key.clone(), Instant::now());
     cx.spawn(async move |cx: &mut AsyncApp| {
+        cx.background_executor().timer(SETTLE).await;
+        let mut polls = 0;
+        while cx.update(|cx| shared_sync::exchanging(cx)) {
+            polls += 1;
+            if polls > SETTLE_POLLS {
+                break;
+            }
+            cx.background_executor().timer(SETTLE_POLL).await;
+        }
+        if polls > SETTLE_POLLS || !link.is_connected() {
+            // Not settled: the next check asks.
+            cx.update(|cx| cx.default_global::<State>().checked.remove(&key));
+            return;
+        }
         let l = link.clone();
         let reply = cx.background_executor().spawn(async move { l.plugin(Request::Updates) }).await;
         let updates = match reply {
@@ -94,15 +122,34 @@ fn check(cx: &mut App) {
             if !cx.global::<AppSettings>().file.value.plugins.notify_updates {
                 return;
             }
+            let pins = synced_pins(&link, cx);
             let state = cx.default_global::<State>();
-            let new: Vec<Update> =
-                updates.into_iter().filter(|u| state.told.insert((key.clone(), u.id.clone(), u.version.clone()))).collect();
+            let new: Vec<Update> = not_synced(updates, &pins)
+                .into_iter()
+                .filter(|u| {
+                    let host = if pins.contains_key(&u.id) { SYNCED.to_owned() } else { key.clone() };
+                    state.told.insert((host, u.id.clone(), u.version.clone()))
+                })
+                .collect();
             if !new.is_empty() {
                 toast::show(cx, updates_toast(&new, &link));
             }
         });
     })
     .detach();
+}
+
+/// The plugin versions the shared config brings to `link`'s host (none when
+/// it doesn't follow it).
+fn synced_pins(link: &HostLink, cx: &App) -> BTreeMap<String, PluginPin> {
+    let Some(s) = shared_sync::state(cx) else { return BTreeMap::new() };
+    let follows = s.is_local_member() && s.id_of(link).is_some_and(|id| s.member(&id) == Some(true));
+    if follows { s.doc.plugins(&s.trust) } else { BTreeMap::new() }
+}
+
+/// `updates` without the ones the host gets by syncing.
+fn not_synced(updates: Vec<Update>, pins: &BTreeMap<String, PluginPin>) -> Vec<Update> {
+    updates.into_iter().filter(|u| pins.get(&u.id).is_none_or(|p| goatty_shell::plugins::newer(&u.version, &p.version))).collect()
 }
 
 fn updates_toast(updates: &[Update], link: &HostLink) -> Toast {
@@ -128,6 +175,21 @@ fn updates_toast(updates: &[Update], link: &HostLink) -> Toast {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_the_shared_config_brings_arent_news() {
+        let u = |id: &str| Update {
+            id: id.into(),
+            name: id.into(),
+            installed: "1.0.0".into(),
+            version: "1.1.0".into(),
+            new_permissions: vec![],
+        };
+        let pin = |v: &str| PluginPin { version: v.into(), registry: "official".into(), keys: vec![], builtin: true };
+        let pins = BTreeMap::from([("eza".to_string(), pin("1.1.0")), ("bat".to_string(), pin("1.0.0"))]);
+        let left: Vec<String> = not_synced(vec![u("eza"), u("bat"), u("fd")], &pins).into_iter().map(|u| u.id).collect();
+        assert_eq!(left, ["bat", "fd"]);
+    }
 
     #[test]
     fn one_update_is_named_and_new_permissions_are_called_out() {

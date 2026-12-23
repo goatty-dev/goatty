@@ -51,6 +51,7 @@ pub const SHIPPED: &[&str] = &[
     "dfcf22b22ac84f6f352eb0a87477db75f0a1ca084f8fd3fc794f9d190a0652bc",
     "bb974b625e1f4093d13c2366ce8eee04aa0acb4a8c2a1468d0675d57cc120f6f",
     "5dd164688cd03a72146d73a63624ef4fe85c2e6d47c5d07d87dbf9654c52b472",
+    "a856a90a347a8048330864c4b735fa65b2fb943d026f3468dca8b0597484e37e",
 ];
 
 fn normalized(s: &str) -> String {

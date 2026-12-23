@@ -516,6 +516,7 @@ fn main() -> anyhow::Result<()> {
                 dns,
                 paths: Some(goatty_net::Paths::new(dirs.tailnet_dir())),
                 tailscale: goatty_net::tailscale::Tailscale::system(),
+                embedded: None,
             })
         }
         mode => {

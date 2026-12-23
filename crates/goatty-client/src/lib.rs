@@ -22,7 +22,9 @@
 //!   socket instead of a detached daemon when they're installed).
 //! * [`ssh_config`] lists the hosts in `~/.ssh/config` for the GUI's host list.
 //! * [`tailnet`] connects to paired hosts on the user's tailnet, discovers
-//!   and pairs new ones (`goatty_net` does the Tailscale and gateway parts).
+//!   and pairs new ones (`goatty_net` does the Tailscale and gateway parts);
+//!   [`tailnet::embedded`] does it for clients without the `tailscale` command
+//!   and without files (mobile apps), through their [`TailnetDialer`].
 
 pub mod askpass;
 mod connection;
@@ -102,7 +104,8 @@ pub use handshake::VersionMismatch;
 pub use local::LocalProblem;
 pub use remote::RemoteProblem;
 pub use transport::{
-    Endpoint, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, TailnetTarget, Via, connect_or_spawn_daemon, ssh_program,
+    EmbeddedTailnet, Endpoint, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, TailnetDialer, TailnetTarget, Via,
+    connect_or_spawn_daemon, ssh_program,
 };
 
 /// Receives one session's terminal stream. Called on the connection's

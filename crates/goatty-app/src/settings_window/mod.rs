@@ -1062,6 +1062,7 @@ impl SettingsWindow {
                 // An exchange brought news: pick or reconcile the scope, show what changed.
                 subs.push(cx.observe_global::<crate::shared_sync::Shared>(|this, cx| {
                     this.reconcile_scope(cx);
+                    this.reload_after_sync(cx);
                     cx.notify();
                 }));
                 subs.push(cx.observe_global::<crate::command_palette::CommandRegistry>(|this, cx| {
@@ -1099,7 +1100,7 @@ impl SettingsWindow {
             || self.path.applying
             || self.plugins.follow.is_some()
             || self.plugins.batch.is_some()
-            || self.plugins.is_loading()
+            || self.plugins.is_changing()
             // Machine values that still have to go to this host.
             || self.pending_machine.is_some()
         {

@@ -5,9 +5,8 @@
 //! A personal plugin in the shared config (`personal/<id>`) is a
 //! [`Bundle`]: its files as text. A host that follows the shared config
 //! writes it out to `shared-plugins/<id>/` ([`stage`]) and installs it from
-//! there like any plugin, with a plan to review. Once someone approved a
-//! bundle's exact files on this host ([`approve`], by its content digest),
-//! the same files install again without asking.
+//! there on its own, like the registry plugins the shared config pins: the
+//! user reviewed it on the host they shared it from.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,36 +18,6 @@ use goatty_plugin::personal::Bundle;
 
 use super::Candidate;
 use crate::Dirs;
-
-/// How many approved digests a host remembers (the newest ones).
-const MAX_APPROVED: usize = 256;
-
-/// The content digests approved on this host, oldest first.
-fn load_approved(dirs: &Dirs) -> Vec<String> {
-    std::fs::read(dirs.shared_plugins_approved()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-/// Whether someone approved exactly these files on this host.
-pub fn approved(dirs: &Dirs, digest: &str) -> bool {
-    load_approved(dirs).iter().any(|d| d == digest)
-}
-
-/// Remember that `digest`'s files were approved here.
-pub fn approve(dirs: &Dirs, digest: &str) -> Result<()> {
-    let mut all = load_approved(dirs);
-    all.retain(|d| d != digest);
-    all.push(digest.to_owned());
-    if all.len() > MAX_APPROVED {
-        all.drain(..all.len() - MAX_APPROVED);
-    }
-    let path = dirs.shared_plugins_approved();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&all)?)?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))
-}
 
 /// Where the shared config's copy of `id` is written out.
 pub fn staged_dir(dirs: &Dirs, id: &str) -> PathBuf {
@@ -204,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_bundle_is_offered_installed_and_remembered() {
+    fn a_shared_bundle_is_offered_and_installed() {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = Dirs::under(&tmp.path().join("host"));
         let fetch = Fixed(Default::default());
@@ -217,7 +186,6 @@ mod tests {
         };
 
         let b1 = bundle("one");
-        assert!(!approved(&dirs, &b1.digest()));
         stage(&dirs, &b1).unwrap();
         let cat = p.catalog(false, &settings);
         let offered = cat.available.iter().find(|a| a.id == "notes").expect("offered from the shared config");
@@ -230,17 +198,15 @@ mod tests {
         let plan = p.plan(&c, &settings).unwrap();
         assert!(plan.warnings.iter().any(|w| w.contains("Shared from another host")), "{:?}", plan.warnings);
         p.install(&c, &plan.digest, &settings).unwrap();
-        assert!(approved(&dirs, &b1.digest()), "installing it approves exactly these files");
         assert_eq!(installed_digest(&installed_files(&dirs, "notes")), b1.digest());
         let cat = p.catalog(false, &settings);
         assert!(cat.available.iter().all(|a| a.id != "notes"), "installed as shared: nothing more to offer");
         let inst = cat.installed.iter().find(|i| i.id == "notes").unwrap();
         assert!(inst.personal() && inst.update.is_none());
 
-        // New files in the shared config: an update, not yet approved.
+        // New files in the shared config: an update.
         let b2 = bundle("two");
         stage(&dirs, &b2).unwrap();
-        assert!(!approved(&dirs, &b2.digest()));
         let cat = p.catalog(false, &settings);
         assert_eq!(cat.installed.iter().find(|i| i.id == "notes").unwrap().update.as_deref(), Some("0.1.0"));
 

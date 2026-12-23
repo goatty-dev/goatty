@@ -53,7 +53,7 @@ jobs:
           CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android24-clang" \
           CXX_aarch64_linux_android="$ndk_bin/aarch64-linux-android24-clang++" \
           AR_aarch64_linux_android="$ndk_bin/llvm-ar" \
-          cargo check --locked -p goatty-term -p goatty-client -p goatty-proto -p goatty-config --target aarch64-linux-android
+          cargo check --locked -p goatty-term -p goatty-client -p goatty-net -p goatty-proto -p goatty-config --target aarch64-linux-android
 
   musl:
     # The static goattyd that goatty uploads to remote hosts (release.yml).

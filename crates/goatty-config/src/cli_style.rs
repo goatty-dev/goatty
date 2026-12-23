@@ -21,6 +21,15 @@ const fn fg(c: AnsiColor) -> Style {
     Style::new().fg_color(Some(Color::Ansi(c)))
 }
 
+/// Print `text` on stdout with its escape codes, also when it's piped or
+/// under `NO_COLOR`: for output that is wrong without them (a QR code).
+pub fn print_always(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = anstream::AutoStream::always(std::io::stdout().lock());
+    out.write_all(text.as_bytes())?;
+    out.flush()
+}
+
 /// Section headings ("Paired devices:", "Usage:").
 pub const HEADING: Style = fg(AnsiColor::Green).bold();
 /// Something to type or copy: a command, a pairing code, a flag.

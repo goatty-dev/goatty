@@ -817,13 +817,6 @@ impl Plugins<'_> {
         for s in staged {
             self.commit(s)?;
         }
-        if c.source == goatty_plugin::api::SHARED_SOURCE && !c.verified {
-            // Approved here: the same files from the shared config install
-            // again without another review.
-            if let Err(e) = personal::approve(self.dirs, &personal::installed_digest(&c.files)) {
-                log::warn!("couldn't remember the approval of {}: {e:#}", plan.id);
-            }
-        }
         Ok(plan)
     }
 

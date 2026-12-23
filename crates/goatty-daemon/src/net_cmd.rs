@@ -56,8 +56,11 @@ pub enum NetCmd {
         #[arg(long)]
         no_wait: bool,
         /// Print only the raw `goatty-pair:…` pairing code and return immediately (for scripts).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "qr")]
         token_only: bool,
+        /// Also draw the pairing code as a QR code, to scan with a phone.
+        #[arg(long)]
+        qr: bool,
     },
     /// Authorize a device's public key directly (64 hex characters).
     Authorize {
@@ -152,9 +155,9 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
                 println!("{}", route(&s));
             }
         }
-        NetCmd::Pair { secs, port, lan, tailscale, no_wait, token_only } => {
+        NetCmd::Pair { secs, port, lan, tailscale, no_wait, token_only, qr } => {
             let mut c = connect_or_start(client)?;
-            pair(&mut c, secs, port, lan, tailscale, no_wait, token_only)?;
+            pair(&mut c, secs, port, lan, tailscale, no_wait, token_only, qr)?;
         }
         NetCmd::Authorize { key, name } => {
             let mut c = connect_or_start(client)?;
@@ -279,7 +282,16 @@ pub fn ago(secs: u64) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pair(c: &mut Control, secs: u64, port: Option<u16>, lan: bool, tailscale: bool, no_wait: bool, token_only: bool) -> Result<()> {
+fn pair(
+    c: &mut Control,
+    secs: u64,
+    port: Option<u16>,
+    lan: bool,
+    tailscale: bool,
+    no_wait: bool,
+    token_only: bool,
+    qr: bool,
+) -> Result<()> {
     let current = request(c, &Request::Status)?;
     match (lan, tailscale) {
         (true, false) => {
@@ -333,7 +345,11 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, lan: bool, tailscale: boo
         .map(String::from)
         .unwrap_or_else(goatty_client::tailnet::my_name);
     let interactive = !no_wait && std::io::stdin().is_terminal();
-    print!("{}", pair_instructions(&host_name, &short_code, &token, &short(&s.key), mins, tty));
+    print!("{}", pair_instructions(&host_name, &short_code, &token, &short(&s.key), mins, tty, qr));
+    if qr {
+        crate::qr::print(token.as_deref().context("couldn't build a pairing code (enable LAN or Tailscale first)")?)?;
+        println!();
+    }
     if let Some(tok) = token.as_deref().filter(|_| tty) {
         copy_to_clipboard(tok);
     }
@@ -403,8 +419,20 @@ fn pair(c: &mut Control, secs: u64, port: Option<u16>, lan: bool, tailscale: boo
 }
 
 /// What `goattyd net pair` prints: the short code (for discovered devices /
-/// phones) and the full `goatty-pair:…` code on a line of its own.
-fn pair_instructions(host_name: &str, short_code: &Option<String>, token: &Option<String>, key: &str, mins: u64, tty: bool) -> String {
+/// phones) and the full `goatty-pair:…` code on a line of its own (nothing
+/// else on that line, so a triple-click copies just the code), then where it
+/// goes. `tty` says the code was sent to the clipboard, `qr` that it's drawn
+/// below. Styled: print it through `cli_style`, which drops the colors without
+/// a terminal.
+fn pair_instructions(
+    host_name: &str,
+    short_code: &Option<String>,
+    token: &Option<String>,
+    key: &str,
+    mins: u64,
+    tty: bool,
+    qr: bool,
+) -> String {
     let host = st::name(host_name);
     let mut out = format!("{} on {host} for {mins} minute(s).\n\n", st::heading("Pairing is open"));
     if let Some(sc) = short_code {
@@ -421,10 +449,12 @@ fn pair_instructions(host_name: &str, short_code: &Option<String>, token: &Optio
         out.push_str("Paste it on the computer you want to use:\n");
         out.push_str(&format!("  {} in goatty: {}\n", st::dim("•"), st::bold("Settings → Network → Add a computer")));
         out.push_str(&format!(
-            "  {} {}\n\n",
+            "  {} {}\n",
             st::dim("•"),
             st::rich("or in a terminal there: run `goatty net pair` and paste it when asked")
         ));
+        let phone = if qr { "on a phone: scan the QR code below" } else { "on a phone: scan it, `goattyd net pair --qr` draws it" };
+        out.push_str(&format!("  {} {}\n\n", st::dim("•"), st::rich(phone)));
         out.push_str(&format!(
             "{} there, you can also pick \"{host}\" in goatty's host switcher and confirm its 6-digit code here {}.\n\n",
             st::heading("No code needed:"),
@@ -441,7 +471,7 @@ fn pair_instructions(host_name: &str, short_code: &Option<String>, token: &Optio
 
 /// Put `text` on the clipboard of the computer whose terminal shows this
 /// (OSC 52; it works over SSH, and goatty asks the user's setting first).
-fn copy_to_clipboard(text: &str) {
+pub fn copy_to_clipboard(text: &str) {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(text);
     let mut out = std::io::stdout().lock();
@@ -457,13 +487,17 @@ mod tests {
     fn the_code_is_alone_on_its_line() {
         let tok = Some("goatty-pair:AbC-_d".to_string());
         let sc = Some("H7K9-M2PR".to_string());
-        let out = st::plain(&pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, false));
+        let out = st::plain(&pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, false, false));
         let lines: Vec<&str> = out.lines().filter(|l| l.contains("goatty-pair:")).collect();
         assert_eq!(lines, ["    goatty-pair:AbC-_d"], "{out}");
         assert!(out.contains("    H7K9-M2PR"), "{out}");
         assert!(!out.contains("copied"), "{out}");
-        assert!(pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, true).contains("copied to your clipboard"));
+        assert!(pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, true, false).contains("copied to your clipboard"));
+        // Phones: how to get the QR code, or that it's there.
+        assert_eq!(out.lines().filter(|l| l.contains("goattyd net pair --qr")).count(), 1, "{out}");
+        let drawn = st::plain(&pair_instructions("devbox", &sc, &tok, "ab12cd34", 5, false, true));
+        assert!(drawn.contains("QR code below") && !drawn.contains("--qr"), "{drawn}");
         // Without a code, it still says how to pair.
-        assert!(pair_instructions("devbox", &None, &None, "ab12cd34", 5, false).contains("6-digit code"));
+        assert!(pair_instructions("devbox", &None, &None, "ab12cd34", 5, false, false).contains("6-digit code"));
     }
 }

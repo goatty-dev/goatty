@@ -498,6 +498,7 @@ fn tailnet_endpoint(query: &str) -> Result<Endpoint> {
         name: host.name,
         paths: Some(paths),
         tailscale: goatty_net::tailscale::Tailscale::system(),
+        embedded: None,
     }))
 }
 

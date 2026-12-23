@@ -8,6 +8,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
+use zeroize::Zeroizing;
+
 use crate::{hex, unhex};
 
 pub struct Identity {
@@ -21,6 +23,19 @@ impl std::fmt::Debug for Identity {
 }
 
 impl Identity {
+    /// The key behind the 32 secret bytes from [`Self::secret`], for clients
+    /// that keep them in a vault of their own instead of a file (goatty's
+    /// mobile apps). A new one comes from [`Self::generate`].
+    pub fn from_secret(secret: &[u8; 32]) -> Self {
+        Self { key: SigningKey::from_bytes(secret) }
+    }
+
+    /// The secret bytes, to store where only this device's user can read
+    /// them. The copy is wiped when dropped; so is the key in `self`.
+    pub fn secret(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.key.to_bytes())
+    }
+
     /// The key in `path`, made (0600) if there is none yet.
     pub fn load_or_create(path: &Path) -> Result<Self> {
         match read_private_file(path)? {
@@ -41,7 +56,7 @@ impl Identity {
 
     /// A new key, not stored anywhere.
     pub fn generate() -> Result<Self> {
-        Ok(Self { key: SigningKey::from_bytes(&crate::random::<32>()?) })
+        Ok(Self::from_secret(&Zeroizing::new(crate::random::<32>()?)))
     }
 
     /// The public key, hex.
@@ -458,6 +473,17 @@ pub fn short(public: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vault_can_keep_the_secret() {
+        let a = Identity::generate().unwrap();
+        let secret = a.secret();
+        let b = Identity::from_secret(&secret);
+        assert_eq!(a.public(), b.public());
+        verify(&a.public(), b"hi", &b.sign(b"hi")).unwrap();
+        let shown = format!("{a:?}");
+        assert!(!shown.contains(&hex(&secret[..])) && shown.len() < 40, "only the short public key: {shown}");
+    }
 
     #[test]
     fn key_is_made_once_and_private() {

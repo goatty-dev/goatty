@@ -1010,6 +1010,7 @@ mod tests {
             dns: format!("{name}.ts.net"),
             name: name.into(),
             addr: String::new(),
+            addr6: String::new(),
             port: 7422,
             key: key.into(),
             paired_unix: 0,

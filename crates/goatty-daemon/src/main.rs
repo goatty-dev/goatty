@@ -11,6 +11,8 @@ use goatty_config::cli_style as st;
 use goatty_proto::SessionId;
 
 mod net_cmd;
+mod qr;
+mod ssh_code_cmd;
 
 #[derive(Parser)]
 #[command(
@@ -92,6 +94,9 @@ enum Cmd {
     /// This computer on your tailnet: make it available to your other devices, pair them.
     #[command(subcommand)]
     Net(net_cmd::NetCmd),
+    /// A code that lets goatty on a phone reach this computer over SSH, without Tailscale:
+    /// its addresses, port, user and host key fingerprints (nothing secret).
+    SshCode(ssh_code_cmd::SshCodeArgs),
     /// Show images in the terminal (PNG, JPEG, GIF, WebP, BMP, TIFF, …): `icat` in goatty's shell.
     /// Uses the kitty graphics protocol, so it works in goatty, kitty, WezTerm and Ghostty.
     Icat(IcatArgs),
@@ -572,7 +577,7 @@ enum PluginCmd {
         target: String,
     },
     /// Put a personal plugin into the shared shell config, so every host
-    /// that follows it gets it (after a review there).
+    /// that follows it installs it the next time it syncs.
     Share {
         id: String,
         /// Take it out of the shared config instead (hosts that got it
@@ -777,6 +782,7 @@ fn main() -> Result<()> {
             | Cmd::Snippet(_)
             | Cmd::Expansion(_)
             | Cmd::Net(_)
+            | Cmd::SshCode(_)
             | Cmd::AgentSkill(_)
             | Cmd::AgentHooks(_)
             | Cmd::AgentHook { .. }
@@ -893,6 +899,7 @@ fn main() -> Result<()> {
             Control::connect_local(CLIENT)?.send_input(id, data)
         }
         Cmd::Stop { force } => stop(force),
+        Cmd::SshCode(args) => ssh_code_cmd::run(args),
         Cmd::Net(cmd) => net_cmd::run(cmd, CLIENT),
         Cmd::Service(cmd) => match cmd {
             ServiceCmd::Install => service_install(),
