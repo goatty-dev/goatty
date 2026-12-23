@@ -2,7 +2,6 @@ package dev.goatty.mobile.ui.hosts
 
 import android.text.format.DateFormat
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,9 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,6 +53,8 @@ import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.IconTile
 import dev.goatty.mobile.ui.Item
+import dev.goatty.mobile.ui.Menu
+import dev.goatty.mobile.ui.MenuItem
 import dev.goatty.mobile.ui.Mono
 import dev.goatty.mobile.ui.Notice
 import dev.goatty.mobile.ui.Page
@@ -62,9 +63,11 @@ import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.SectionTitle
+import dev.goatty.mobile.ui.SheetTitle
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.terminal.Bottom
 import dev.goatty.mobile.ui.tile
 import dev.goatty.mobile.ui.words
 import kotlinx.coroutines.Dispatchers
@@ -256,19 +259,27 @@ fun HostPage(
         is SessionView -> Ask("End ${a.name()}?", "End", { ask = null; act.end(a) }, { ask = null }, danger = true) {
             Body("Everything running in it stops, on all your devices.")
         }
-        "color" -> Ask("Color of its tabs", null, {}, { ask = null }) {
-            Body("Shown in workspaces with tabs on several hosts.", goatty.muted.c)
-            for (row in listOf(1..6, 9..14)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (c in row) {
-                        val color = goatty.terminal[c].c
-                        Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Pick") { ask = null; act.color(c.toUByte()) }.padding(6.dp).background(color, CircleShape), Alignment.Center) {
-                            if (goatty.terminal[c] == view.color) Glyph(R.drawable.ic_check, "Now", 16.dp, goatty.bg.c)
+        "color" -> Bottom({ ask = null }) { leave ->
+            fun pick(c: UByte?) = leave {
+                ask = null
+                act.color(c)
+            }
+            SheetTitle("Color of its tabs")
+            Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp)) {
+                Body("Shown in workspaces with tabs on several hosts.", goatty.muted.c)
+                for (row in listOf(1..6, 9..14)) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                        for (c in row) {
+                            val color = goatty.terminal[c].c
+                            val on = goatty.terminal[c] == view.color
+                            Box(
+                                Modifier.size(48.dp).clip(CircleShape).selectable(on, role = Role.RadioButton) { pick(c.toUByte()) }.padding(6.dp).background(color, CircleShape), Alignment.Center,
+                            ) { if (on) Glyph(R.drawable.ic_check, null, 18.dp, goatty.bg.c) }
                         }
                     }
                 }
+                QuietButton("Pick one for me", R.drawable.ic_palette, Modifier.fillMaxWidth()) { pick(null) }
             }
-            QuietButton("Pick one for me", R.drawable.ic_palette) { ask = null; act.color(null) }
         }
         "host key" -> Ask("Trust the new key?", "Forget the old key", { ask = null; act.forgetHostKey() }, { ask = null }, danger = true) {
             Body("Only if you know why ${view.host.label} has a new key, for example after a reinstall. You see the new key before connecting.")
@@ -285,16 +296,15 @@ private fun SessionMenu(s: SessionView, onOpen: () -> Unit, onEnd: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconAction(R.drawable.ic_ellipsis, "Options for ${s.name()}") { open = true }
-        DropdownMenu(open, { open = false }, containerColor = goatty.menu.c) {
-            DropdownMenuItem({ Text("Open") }, {
+        Menu(open, { open = false }) {
+            MenuItem("Open", R.drawable.ic_square_terminal) {
                 open = false
                 onOpen()
-            }, leadingIcon = { Glyph(R.drawable.ic_square_terminal, null, 18.dp) })
-            val red = goatty.dangerTone.text.c
-            DropdownMenuItem({ Text("End session", color = red) }, {
+            }
+            MenuItem("End session", R.drawable.ic_circle_x, danger = true) {
                 open = false
                 onEnd()
-            }, leadingIcon = { Glyph(R.drawable.ic_circle_x, null, 18.dp, red) })
+            }
         }
     }
 }

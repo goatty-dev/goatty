@@ -1,6 +1,5 @@
 package dev.goatty.mobile.ui
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,7 +9,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.core.WorkspaceAction
+import dev.goatty.mobile.ui.hosts.icon
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.route
 
 /** Questions about workspaces, wherever they come from. */
 @Composable
@@ -26,9 +27,8 @@ fun WorkspaceDialogs(state: AppState) {
                 state.asking = null
                 state.go(Screen.EditHost(null))
             } else if (on == null) {
-                Ask("New workspace on", null, {}, close) {
-                    Column { for (h in hosts.sortedByDescending { it.host.lastUsed }) ChoiceItem(hosts.nameOf(h.host), null, false) { host = h.host.id } }
-                }
+                // Closing itself after a choice isn't giving up.
+                Choice("New workspace on", hosts.sortedByDescending { it.host.lastUsed }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) }, null, { if (host == null) close() }) { host = it }
             } else {
                 NameDialog("New workspace", "", "Workspace", hosts.find { it.host.id == on }?.let { "Starts with a shell on ${hosts.nameOf(it.host)}" }, "Create", close) {
                     close()

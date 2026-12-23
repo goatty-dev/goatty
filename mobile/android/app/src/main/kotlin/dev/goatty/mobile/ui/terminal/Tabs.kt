@@ -112,7 +112,7 @@ fun AllTabs(
         }
         if (loose.isNotEmpty()) {
             SectionTitle("In no tab")
-            Group { for (r in loose) Item(r.name ?: r.title.ifBlank { r.process ?: "Shell" }, r.cwd?.let(::shortPath), detailLines = 1, leading = { ProgramTile(r.icon) }, onClick = { onSession(r) }) }
+            Group { for (r in loose) Item(r.label(), r.cwd?.let(::shortPath), detailLines = 1, leading = { ProgramTile(r.icon) }, onClick = { onSession(r) }) }
         }
         val others = hosts.filter { h -> h.host.id != DEMO && ws.hosts.none { it.hostId == h.host.id } }
         if (others.isNotEmpty()) {

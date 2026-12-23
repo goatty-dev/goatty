@@ -126,8 +126,10 @@ private fun CreateKey(state: AppState, close: () -> Unit) {
         )
     }, close, enabled = !busy && name.isNotBlank()) {
         Field(name, { name = it }, "Name", hint = "Hosts see this name too.")
-        ChoiceItem("Secure hardware", "Safest. The key can't leave this phone.", home == KeyHome.HARDWARE) { home = KeyHome.HARDWARE }
-        ChoiceItem("Encrypted storage", "For hosts that only take Ed25519.", home == KeyHome.VAULT) { home = KeyHome.VAULT }
+        Group {
+            ChoiceItem("Secure hardware", "Safest. The key can't leave this phone.", home == KeyHome.HARDWARE) { home = KeyHome.HARDWARE }
+            ChoiceItem("Encrypted storage", "For hosts that only take Ed25519.", home == KeyHome.VAULT) { home = KeyHome.VAULT }
+        }
     }
 }
 

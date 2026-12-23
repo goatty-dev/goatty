@@ -35,13 +35,14 @@ import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
 import dev.goatty.mobile.ui.ChoiceItem
+import dev.goatty.mobile.ui.ChoiceRow
 import dev.goatty.mobile.ui.Field
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
 import dev.goatty.mobile.ui.Item
-import dev.goatty.mobile.ui.Leads
 import dev.goatty.mobile.ui.LocalWindow
+import dev.goatty.mobile.ui.Option
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.QuietButton
@@ -123,7 +124,7 @@ fun EditHostScreen(state: AppState, id: String?) {
     val saved = old?.hasPassword == true && !forgetPassword
     HostForm(
         old?.label, address, error, user, port, name, byKey, keys, key, keyError, password, saved, advanced,
-        jump?.let { j -> hosts.find { it.host.id == j }?.host?.let(hosts::nameOf) }, daemon,
+        jump, daemon,
         FormActions(
             back = { state.back() }, delete = { pick = "delete" }, save = ::save,
             address = { address = it; error = null }, addressFocus = { if (inAddress && !it) spread(); inAddress = it },
@@ -133,14 +134,12 @@ fun EditHostScreen(state: AppState, id: String?) {
                 keyError = false
             },
             key = { key = it; keyError = false }, keys = { state.go(Screen.Keys) },
-            forgetPassword = { forgetPassword = true }, advanced = { advanced = !advanced }, jump = { pick = "jump" }, daemon = { daemon = it },
+            forgetPassword = { forgetPassword = true }, advanced = { advanced = !advanced }, jump = { jump = it }, daemon = { daemon = it },
         ),
+        listOf(Option(null, "Directly")) + hosts.filter { it.host.id != id }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) },
     )
 
     when (pick) {
-        "jump" -> Choose(
-            "Connect through", listOf(null to "Directly") + hosts.filter { it.host.id != id }.map { it.host.id to hosts.nameOf(it.host) }, jump, { pick = null },
-        ) { jump = it }
         "delete" -> Ask(
             "Remove ${old?.label}?", "Remove", danger = true, onDismiss = { pick = null },
             onConfirm = {
@@ -171,7 +170,7 @@ class FormActions(
     val keys: () -> Unit = {},
     val forgetPassword: () -> Unit = {},
     val advanced: () -> Unit = {},
-    val jump: () -> Unit = {},
+    val jump: (String?) -> Unit = {},
     val daemon: (String) -> Unit = {},
 )
 
@@ -194,6 +193,8 @@ fun HostForm(
     jump: String?,
     daemon: String,
     act: FormActions = FormActions(),
+    /** What [jump] can be. */
+    ways: List<Option<String?>> = listOf(Option(null, "Directly")),
 ) {
     Page(
         if (old == null) "Add a host" else "Edit $old",
@@ -241,7 +242,7 @@ fun HostForm(
             Item("Advanced", icon = R.drawable.ic_sliders, onClick = act.advanced, trailing = {
                 Glyph(if (advanced) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, if (advanced) "Hide" else "Show", 18.dp, goatty.faint.c, Modifier.padding(end = 6.dp))
             })
-            if (advanced) Item("Connect through", jump ?: "Directly", R.drawable.ic_server, onClick = act.jump, trailing = { Leads() })
+            if (advanced) ChoiceRow("Connect through", ways, jump, R.drawable.ic_server, act.jump)
         }
         if (advanced) Field(daemon, act.daemon, "Path of goattyd", placeholder = "Found by itself", keyboard = PlainText, mono = true)
     }
@@ -257,19 +258,5 @@ fun Check(text: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { onChange(!on) }, verticalAlignment = Alignment.CenterVertically) {
         Checkbox(on, onChange)
         Text(text)
-    }
-}
-
-@Composable
-fun <T> Choose(title: String, choices: List<Pair<T, String>>, chosen: T, onDismiss: () -> Unit, onPick: (T) -> Unit) {
-    Ask(title, null, onDismiss, onDismiss) {
-        Column {
-            for ((value, label) in choices) {
-                ChoiceItem(label, selected = value == chosen) {
-                    onPick(value)
-                    onDismiss()
-                }
-            }
-        }
     }
 }

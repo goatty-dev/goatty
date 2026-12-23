@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,7 @@ import dev.goatty.mobile.ui.Item
 import dev.goatty.mobile.ui.Leads
 import dev.goatty.mobile.ui.LocalWindow
 import dev.goatty.mobile.ui.NameDialog
+import dev.goatty.mobile.ui.NoGroup
 import dev.goatty.mobile.ui.Pill
 import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Spinner
@@ -86,9 +88,10 @@ import dev.goatty.mobile.ui.hosts.shortPath
 import dev.goatty.mobile.ui.hosts.size
 import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.words
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun Sheets(term: TerminalState, ws: WorkspaceView, tab: TabView, pane: PaneView?, hosts: List<HostView>, panes: List<PaneView>) {
@@ -212,13 +215,14 @@ internal fun lastLines(rows: List<String>, count: Int = 4): String = rows.map { 
 private val STAYS = setOf("increase_font_size", "decrease_font_size", "reset_font_size")
 
 /**
- * A sheet over the terminal. It's only as high as it needs to be. If it still
+ * A sheet over what's there. Its content can `leave`: the sheet goes down, and
+ * then something happens. It's only as high as it needs to be. If it still
  * has to scroll, a finger on its rows only scrolls, and the sheet itself moves
  * by its handle: both at once fight over every pixel, which flickers.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.(leave: (then: () -> Unit) -> Unit) -> Unit) {
     val scroll = rememberScrollState()
     val keep = remember(scroll) { KeepScrolling { scroll.maxValue > 0 } }
     val room = LocalWindowInfo.current.containerSize.height
@@ -227,20 +231,21 @@ fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     if (window.wide) {
         Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.widthIn(max = 460.dp).padding(16.dp), MaterialTheme.shapes.extraLarge, goatty.dialog.c, goatty.text.c) {
-                Column(Modifier.heightIn(max = with(LocalDensity.current) { (room * 0.8f).toDp() }).verticalScroll(scroll).padding(top = 20.dp, bottom = 14.dp), content = content)
+                Column(Modifier.heightIn(max = with(LocalDensity.current) { (room * 0.8f).toDp() }).verticalScroll(scroll).padding(top = 20.dp, bottom = 14.dp)) { NoGroup { content { it() } } }
             }
         }
         return
     }
+    val sheet = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
+    val scope = rememberCoroutineScope()
     ModalBottomSheet(
-        onClose, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        onClose, sheetState = sheet,
         sheetMaxWidth = 560.dp, containerColor = goatty.dialog.c, contentColor = goatty.text.c, scrimColor = goatty.scrim.c,
     ) {
         Column(
             Modifier.heightIn(max = with(LocalDensity.current) { (room * 0.72f).toDp() }).nestedScroll(keep).verticalScroll(scroll)
                 .navigationBarsPadding().padding(bottom = 12.dp),
-            content = content,
-        )
+        ) { NoGroup { content { then -> scope.launch { sheet.hide() }.invokeOnCompletion { then() } } } }
     }
 }
 
@@ -269,7 +274,7 @@ fun TerminalMenu(
 ) {
     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-            Text(pane?.title?.ifBlank { null } ?: pane?.process ?: "Shell", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(pane?.label() ?: "Shell", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Facts {
                 if (host != null) Fact(R.drawable.ic_server, host)
                 pane?.cwd?.let { Fact(R.drawable.ic_folder_open, shortPath(it)) }
