@@ -22,5 +22,6 @@ object QuietPlatform : Platform {
     override fun deleteKey(id: String) {}
     override fun sign(id: String, data: ByteArray): ByteArray = throw PlatformException.Failed("no keystore")
     override fun tailnetWay(address: String): TailnetWay = TailnetWay.Off
+    override fun lanWay(address: String): ULong? = null
     override fun download(url: String, path: String, progress: Progress) = throw PlatformException.Failed("no network")
 }

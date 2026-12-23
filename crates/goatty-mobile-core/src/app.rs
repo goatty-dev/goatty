@@ -22,7 +22,7 @@ use crate::platform::{Notice, Platform, Topic};
 use crate::questions::{Answer, Question, Questions};
 use crate::routes::Routes;
 use crate::settings::{Settings, Store, ThemeChoice};
-use crate::tailnet::{self, FoundCode, HostTailscale, Pairing};
+use crate::tailnet::{self, Advert, FoundCode, HostTailscale, Nearby, Pairing};
 use crate::theme::UiColors;
 use crate::workspace::Event;
 use crate::workspace::act::WorkspaceAction;
@@ -121,15 +121,15 @@ impl App {
 
     /// Save a host that was paired with, and connect.
     pub(crate) fn paired(&self, peer: TailnetPeer) -> Result<String, CoreError> {
-        let old: Vec<_> = self.core.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.tailnet.clone())).collect();
-        let id = tailnet::save(&self.core.ctx, peer.clone())?;
+        let peers = || -> Vec<_> {
+            let without_date = |p: &TailnetPeer| TailnetPeer { paired: 0, name: String::new(), ..p.clone() };
+            self.core.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.tailnet.as_ref().map(without_date))).collect()
+        };
+        let old = peers();
+        let id = tailnet::save(&self.core.ctx, peer)?;
         // An open connection only believes the key it was made with.
-        if old.iter().any(|(o, p)| {
-            *o == id
-                && p.as_ref().is_some_and(|p| {
-                    (&p.key, p.port, &p.address, &p.address6, &p.dns) != (&peer.key, peer.port, &peer.address, &peer.address6, &peer.dns)
-                })
-        }) {
+        let new = peers().into_iter().find(|(n, _)| *n == id);
+        if old.iter().any(|o| o.0 == id && o.1.is_some() && Some(o) != new.as_ref()) {
             self.disconnect(id.clone());
         }
         self.core.conn(&id).connect();
@@ -447,16 +447,33 @@ impl App {
         self.paired(tailnet::pair_with_code(&self.core.ctx, &text)?)
     }
 
-    /// Pair with the host at `address` (in the tailnet) by comparing six
-    /// digits. Its pairing has to be open. Blocks.
+    /// Which of the computers that tell of themselves in this network answer.
+    /// Saved hosts that got another address there are found again. Blocks for
+    /// some seconds.
+    pub fn look_nearby(&self, adverts: Vec<Advert>) -> Vec<Nearby> {
+        let (found, moved) = tailnet::look_nearby(&self.core.ctx, adverts);
+        for id in moved {
+            self.core.conn(&id).came_near();
+        }
+        found
+    }
+
+    /// Pair with a computer that [`Self::look_nearby`] found by the short code
+    /// on its screen, save it and connect. Returns its id. Blocks.
+    pub fn pair_nearby(&self, address: String, port: u16, key: String, code: String) -> Result<String, CoreError> {
+        self.paired(tailnet::pair_nearby(&self.core.ctx, &address, port, &key, &code)?)
+    }
+
+    /// Pair with the host at `address` (in the tailnet or in this network) by
+    /// comparing six digits. Its pairing has to be open. Blocks.
     pub fn start_pairing(self: Arc<Self>, address: String) -> Result<Arc<Pairing>, CoreError> {
         let ctx = self.core.ctx.clone();
         Pairing::start(self, &ctx, &address)
     }
 
-    /// Use a host that is connected over SSH over Tailscale too, as a host of
-    /// its own: makes it available there and pairs. Returns the new one's id.
-    /// Blocks.
+    /// Use a host that is connected over SSH without it too, as a host of its
+    /// own: makes it available over Tailscale, unless it's open to its network
+    /// only, and pairs. Returns the new one's id. Blocks.
     pub fn pair_over_ssh(&self, host: String) -> Result<String, CoreError> {
         let conn = self.core.conn(&host).connection().ok_or(CoreError::NotConnected)?;
         let id = self.paired(tailnet::pair_over(&self.core.ctx, &conn)?)?;
@@ -470,6 +487,16 @@ impl App {
     /// Blocks, like the other functions here.
     pub fn host_tailscale(&self, host: String) -> Result<HostTailscale, CoreError> {
         self.ask_tailscale(&host, Request::Status)
+    }
+
+    /// Open it to paired devices in its own network, or stop that. They stay
+    /// paired.
+    pub fn set_near(&self, host: String, on: bool) -> Result<HostTailscale, CoreError> {
+        let now = self.ask_tailscale(&host, if on { Request::EnableLan { port: None } } else { Request::DisableLan })?;
+        if let Some(conn) = self.core.conn(&host).connection() {
+            tailnet::learn_lan(&self.core.ctx, &host, &conn);
+        }
+        Ok(now)
     }
 
     /// Make it available on Tailscale, or stop that. Paired devices stay

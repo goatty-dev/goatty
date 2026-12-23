@@ -147,6 +147,8 @@ fun ScanPage(sight: Sight, problem: String? = null, onAllow: () -> Unit = {}, on
         Body("goattyd comes with goatty, from goatty.dev.", goatty.muted.c)
         Body("If both are in the same Tailscale network, run:", goatty.muted.c)
         Code("goattyd net pair --qr")
+        Body("If both are in the same Wi-Fi, run:", goatty.muted.c)
+        Code("goattyd net pair --lan --qr")
         Body("To connect over SSH, run:", goatty.muted.c)
         Code("goattyd ssh-code --qr")
         Body("goatty's settings show a code too, under Network. Copy it and paste it here.", goatty.muted.c)

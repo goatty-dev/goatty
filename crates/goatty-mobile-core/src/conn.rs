@@ -159,7 +159,10 @@ pub struct HostView {
     /// It can't be reached because Tailscale is off on the phone.
     #[uniffi(default)]
     pub tailscale_off: bool,
-    /// goattyd there can be asked about its Tailscale.
+    /// Connected in the same network, not over Tailscale.
+    #[uniffi(default)]
+    pub near: bool,
+    /// goattyd there can be asked who may open it without SSH.
     #[uniffi(default)]
     pub has_tailscale: bool,
     /// The one of its other addresses that answered.
@@ -680,7 +683,7 @@ impl HostConn {
 
     /// Connect to a host that was paired with.
     fn open_tailnet(self: &Arc<Self>, attempt: u64, host: &Host) {
-        let dialer = Dialer::lasting(&self.ctx);
+        let dialer = Dialer::lasting(&self.ctx, &self.id);
         if !self.update(attempt, |s| {
             (s.shell, s.target, s.platform) = (None, None, None);
             s.dialer = Some(dialer.clone());
@@ -698,10 +701,11 @@ impl HostConn {
                 if let Ok(platform) = conn.platform() {
                     self.update(attempt, |s| s.platform = Some(platform));
                 }
+                tailnet::learn_lan(&self.ctx, &self.id, &conn);
             }
             Err(e) => {
                 log::info!("connecting to {}: {e:#}", host.address);
-                let (why, kind) = tailnet::explain(&e).unwrap_or_else(|| (format!("{e:#}"), FailureKind::Other));
+                let (why, kind) = dialer.explain(&e).unwrap_or_else(|| (format!("{e:#}"), FailureKind::Other));
                 self.update(attempt, |s| s.phase = Phase::Failed { why, kind });
             }
         }
@@ -712,7 +716,7 @@ impl HostConn {
     fn ask_why_refused(&self, conn: &Connection, dialer: &Dialer) {
         match Connection::open_once(conn.endpoint().clone(), &self.ctx.client_name, Some(Duration::from_secs(10))) {
             Ok(_) => conn.reconnect(),
-            Err(e) => match tailnet::explain(&e) {
+            Err(e) => match dialer.explain(&e) {
                 Some((why, kind)) if matches!(kind, FailureKind::NotPaired | FailureKind::HostKeyChanged) => dialer.refuse(why, kind),
                 _ => conn.reconnect(),
             },
@@ -730,7 +734,9 @@ impl HostConn {
         if let (phase @ Phase::NeedsDaemon { .. }, platform) = explain(&e) {
             return Some((phase, platform));
         }
-        e.downcast_ref::<VersionMismatch>()?;
+        if e.downcast_ref::<VersionMismatch>().is_none() && !tailnet::stopped_encrypting(&e) {
+            return None;
+        }
         tailnet::explain(&e).map(|(why, kind)| (Phase::Failed { why, kind }, None))
     }
 
@@ -1023,8 +1029,10 @@ impl HostConn {
         if matches!(phase, Phase::Failed { kind: FailureKind::Tailscale, .. })
             || matches!(phase, Phase::Failed { kind: FailureKind::Network, .. }) && paired()
         {
-            // Maybe it was turned on, or switched to the right tailnet.
-            if !tailnet::is_off(&self.ctx) {
+            // Maybe it was turned on, or switched to the right tailnet. Or
+            // the phone came home.
+            let near = || self.ctx.hosts.lock().get(&self.id).is_some_and(|h| h.tailnet.as_ref().is_some_and(|p| p.on_lan()));
+            if near() || !tailnet::is_off(&self.ctx) {
                 self.connect();
             }
             return;
@@ -1035,6 +1043,19 @@ impl HostConn {
             (Some(dialer), Some(conn)) if dialer.refused().is_none() => conn.reconnect(),
             (Some(_), _) => {}
             _ => self.drop_link(),
+        }
+    }
+
+    /// A host that wasn't reached was found nearby.
+    pub fn came_near(self: &Arc<Self>) {
+        let (conn, phase) = {
+            let s = self.state.lock();
+            (s.conn.clone(), s.phase.clone())
+        };
+        match (phase, conn) {
+            (Phase::Failed { kind: FailureKind::Network | FailureKind::Tailscale, .. }, _) => self.connect(),
+            (Phase::Reconnecting { .. }, Some(conn)) if !conn.is_connected() => conn.reconnect(),
+            _ => {}
         }
     }
 
@@ -1106,6 +1127,7 @@ impl HostConn {
             tailscale_off: !matches!(s.phase, Phase::Connected | Phase::Idle)
                 && (matches!(s.phase, Phase::Failed { kind: FailureKind::Tailscale, .. })
                     || s.dialer.as_ref().is_some_and(|d| d.trouble().is_some_and(|t| t.is_off()))),
+            near: s.phase == Phase::Connected && s.dialer.as_ref().is_some_and(|d| d.is_near()),
             has_tailscale: host.way != Way::Shell && s.phase == Phase::Connected,
             reached_at: s
                 .shell

@@ -104,7 +104,7 @@ class HostActions(
     val resetData: () -> Unit = {},
     val back: () -> Unit = {},
     val openTailscale: () -> Unit = {},
-    /** Who may open it over Tailscale. */
+    /** Who may open it without SSH. */
     val tailscale: () -> Unit = {},
     val pairAgain: () -> Unit = {},
     /** Use it through goattyd, or without. */
@@ -126,7 +126,7 @@ fun HostScreen(state: AppState, id: String) {
     var counted by remember { mutableIntStateOf(0) }
     val data by produceState<DataUse?>(null, id, counted, view.host.way) {
         while (true) {
-            // What Tailscale carries isn't counted.
+            // What a paired host sends isn't counted.
             value = if (view.host.way == Way.TAILSCALE) null else withContext(Dispatchers.IO) { state.core.app.dataUse(id) }
             delay(2_000)
         }
@@ -239,7 +239,7 @@ fun HostPage(
             is Phase.NeedsUser -> Notice(goatty.warningTone, "Sign in again", phase.why.ifBlank { "The connection dropped." }, R.drawable.ic_lock) {
                 PrimaryButton("Sign in", R.drawable.ic_lock, onClick = act.connect)
             }
-            is Phase.Reconnecting -> if (view.tailscaleOff) TailscaleOff(act.openTailscale) else if (phase.why.isNotEmpty()) Body(phase.why, goatty.muted.c)
+            is Phase.Reconnecting -> if (view.tailscaleOff) TailscaleOff(view.host.onLan, act.openTailscale) else if (phase.why.isNotEmpty()) Body(phase.why, goatty.muted.c)
             is Phase.NeedsDaemon -> Daemon(view, phase, act) { ask = "end sessions" }
             is Phase.Installing -> Group {
                 Item(phase.step.words(), if (phase.total > 0u) "${size(phase.done)} of ${size(phase.total)}" else null)
@@ -353,7 +353,7 @@ private fun HostMenu(view: HostView, act: HostActions) {
     Box {
         IconAction(R.drawable.ic_ellipsis, "More") { open = true }
         Menu(open, { open = false }) {
-            if (tailscale) MenuItem("Tailscale and devices", R.drawable.ic_waypoints) {
+            if (tailscale) MenuItem("Pairing and devices", R.drawable.ic_link) {
                 open = false
                 act.tailscale()
             }
@@ -403,7 +403,7 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
         if (open) {
             val facts = listOf(
                 "Connected" to when (view.host.way) {
-                    Way.TAILSCALE -> "Over Tailscale"
+                    Way.TAILSCALE -> view.host.pairedWay(view.near)
                     Way.SHELL -> "Over SSH, without goattyd"
                     Way.GOATTYD -> null
                 },
@@ -436,7 +436,7 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
                     R.drawable.ic_activity, trailing = { if (all > 0u) IconAction(R.drawable.ic_rotate_ccw, "Count from zero", onClick = act.resetData) },
                 )
             }
-            if (view.hasTailscale && view.host.id != DEMO) Item("Tailscale", "Paired devices, and whether it's open to them", R.drawable.ic_waypoints, onClick = act.tailscale, trailing = { Leads() })
+            if (view.hasTailscale && view.host.id != DEMO) Item("Pairing and devices", "Who may open it without SSH", R.drawable.ic_link, onClick = act.tailscale, trailing = { Leads() })
             Item("Color", icon = R.drawable.ic_palette, onClick = onColor, trailing = { Box(Modifier.padding(end = 6.dp)) { Dot(view.color.c, 16.dp) } })
             if (count > 1) Item("Place in the list", "${at + 1} of $count", R.drawable.ic_list, trailing = {
                 IconAction(R.drawable.ic_chevron_up, "Move up", goatty.text.c, at > 0) { act.move(-1) }
@@ -449,7 +449,7 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
 @Composable
 private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHostKey: () -> Unit) {
     when (phase.kind) {
-        FailureKind.TAILSCALE -> TailscaleOff(act.openTailscale)
+        FailureKind.TAILSCALE -> TailscaleOff(view.host.onLan, act.openTailscale)
         FailureKind.NOT_PAIRED -> Notice(goatty.warningTone, "Not paired anymore", "The host doesn't know this phone. Someone unpaired it, or goatty was set up anew there.", R.drawable.ic_unlink) {
             PrimaryButton("Pair again", R.drawable.ic_scan_qr_code, onClick = act.pairAgain)
         }

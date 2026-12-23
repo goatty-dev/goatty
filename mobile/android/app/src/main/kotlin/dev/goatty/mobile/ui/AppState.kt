@@ -10,6 +10,7 @@ import dev.goatty.mobile.core.Core
 import dev.goatty.mobile.core.CoreException
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.KeyException
+import dev.goatty.mobile.core.Nearby
 import dev.goatty.mobile.core.Notice
 import dev.goatty.mobile.core.NoticeKind
 import dev.goatty.mobile.core.Phase
@@ -41,8 +42,11 @@ sealed interface Screen {
     data object AddHost : Screen
     data object Scan : Screen
 
-    /** With six digits. */
-    data object Pair : Screen
+    /** With six digits, with the host at [address] if that's known. */
+    data class Pair(val address: String = "") : Screen
+
+    /** With a computer in the same network. */
+    data class PairNearby(val computer: Nearby) : Screen
     data object Import : Screen
     data class HostTailscale(val id: String) : Screen
     data object KnownHosts : Screen
@@ -185,14 +189,14 @@ class AppState(val core: Core, val scope: CoroutineScope) {
 
     /** To [screen], and from there back to where the steps before it began. */
     fun replace(screen: Screen) {
-        while (stack.size > 1 && top in STEPS) stack.removeAt(stack.lastIndex)
+        while (stack.size > 1 && top.isStep) stack.removeAt(stack.lastIndex)
         go(screen)
     }
 
     /** Hosts have been added or changed: out of the form, and to [host] if it's of interest now. */
     fun toHosts(host: String? = null) {
         val changed = (top as? Screen.EditHost)?.id != null
-        while (stack.size > 1 && (top in STEPS || top is Screen.EditHost)) stack.removeAt(stack.lastIndex)
+        while (stack.size > 1 && (top.isStep || top is Screen.EditHost)) stack.removeAt(stack.lastIndex)
         when {
             host != null -> go(Screen.Host(host))
             !changed && Screen.Hosts !in stack -> goTo(Screen.Hosts)
@@ -458,6 +462,6 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         const val MOST_TOASTS = 3
 
         /** Steps on the way to a new host. */
-        val STEPS = setOf(Screen.AddHost, Screen.Scan, Screen.Pair, Screen.Import)
+        val Screen.isStep get() = this == Screen.AddHost || this == Screen.Scan || this is Screen.Pair || this is Screen.PairNearby || this == Screen.Import
     }
 }

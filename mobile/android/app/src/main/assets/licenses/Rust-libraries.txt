@@ -1,6 +1,7 @@
 Libraries in goatty's core
 
 adler2 2.0.1: 0BSD OR MIT OR Apache-2.0
+aead 0.5.2: MIT OR Apache-2.0
 aead 0.6.1: MIT OR Apache-2.0
 aes 0.9.4: MIT OR Apache-2.0
 aes-gcm 0.11.1: Apache-2.0 OR MIT
@@ -34,6 +35,9 @@ cargo_metadata 0.23.1: MIT
 cbc 0.2.1: MIT OR Apache-2.0
 cfg-if 1.0.5: MIT OR Apache-2.0
 chacha20 0.10.2: MIT OR Apache-2.0
+chacha20 0.9.1: Apache-2.0 OR MIT
+chacha20poly1305 0.10.1: Apache-2.0 OR MIT
+cipher 0.4.4: MIT OR Apache-2.0
 cipher 0.5.3: MIT OR Apache-2.0
 clap 4.6.10: MIT OR Apache-2.0
 clap_builder 4.6.10: MIT OR Apache-2.0
@@ -48,6 +52,7 @@ cpubits 0.1.1: MIT OR Apache-2.0
 cpufeatures 0.3.2: MIT OR Apache-2.0
 crc32fast 1.5.6: MIT OR Apache-2.0
 crypto-bigint 0.7.12: Apache-2.0 OR MIT
+crypto-common 0.1.7: MIT OR Apache-2.0
 crypto-common 0.2.2: MIT OR Apache-2.0
 crypto-primes 0.7.2: Apache-2.0 OR MIT
 ctr 0.10.1: MIT OR Apache-2.0
@@ -85,6 +90,7 @@ futures-io 0.3.34: MIT OR Apache-2.0
 futures-sink 0.3.34: MIT OR Apache-2.0
 futures-task 0.3.34: MIT OR Apache-2.0
 futures-util 0.3.34: MIT OR Apache-2.0
+generic-array 0.14.7: MIT
 getrandom 0.2.17: MIT OR Apache-2.0
 getrandom 0.4.4: MIT OR Apache-2.0
 ghash 0.6.0: Apache-2.0 OR MIT
@@ -111,6 +117,7 @@ hybrid-array 0.4.16: MIT OR Apache-2.0
 image 0.25.10: MIT OR Apache-2.0
 image-webp 0.2.5: MIT OR Apache-2.0
 indexmap 2.15.0: Apache-2.0 OR MIT
+inout 0.1.4: MIT OR Apache-2.0
 inout 0.2.6: MIT OR Apache-2.0
 is_terminal_polyfill 1.70.2: MIT OR Apache-2.0
 itoa 1.0.19: MIT OR Apache-2.0
@@ -140,6 +147,7 @@ num-bigint 0.5.1: MIT OR Apache-2.0
 num-integer 0.1.47: MIT OR Apache-2.0
 num-traits 0.2.19: MIT OR Apache-2.0
 once_cell 1.21.4: MIT OR Apache-2.0
+opaque-debug 0.3.1: MIT OR Apache-2.0
 p256 0.14.0: Apache-2.0 OR MIT
 p384 0.14.0: Apache-2.0 OR MIT
 p521 0.14.1: Apache-2.0 OR MIT
@@ -160,6 +168,7 @@ pkcs5 0.8.1: Apache-2.0 OR MIT
 pkcs8 0.11.0: Apache-2.0 OR MIT
 plain 0.2.3: MIT/Apache-2.0
 png 0.18.1: MIT OR Apache-2.0
+poly1305 0.8.0: Apache-2.0 OR MIT
 poly1305 0.9.1: Apache-2.0 OR MIT
 polyval 0.7.3: Apache-2.0 OR MIT
 portable-pty 0.9.0: MIT
@@ -254,6 +263,7 @@ uniffi_meta 0.33.0: MPL-2.0
 uniffi_parse_rs 0.33.0: MPL-2.0
 uniffi_pipeline 0.33.0: MPL-2.0
 uniffi_udl 0.33.0: MPL-2.0
+universal-hash 0.5.1: MIT OR Apache-2.0
 universal-hash 0.6.1: MIT OR Apache-2.0
 untrusted 0.9.0: ISC
 utf8parse 0.2.2: Apache-2.0 OR MIT
@@ -524,9 +534,9 @@ limitations under the License.
 
 ----------------------------------------
 
-For aead 0.6.1:
+For aead 0.5.2:
 
-Copyright (c) 2019-2026 The RustCrypto Project Developers
+Copyright (c) 2019 The RustCrypto Project Developers
 Copyright (c) 2019 MobileCoin, LLC
 
 Permission is hereby granted, free of charge, to any
@@ -555,7 +565,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
-For aead 0.6.1, aes 0.9.4, aes-gcm 0.11.1, argon2 0.6.0, base16ct 1.0.0, base64 0.23.1, base64ct 1.8.3, bcrypt-pbkdf 0.11.0, bitflags 2.13.2, blake2 0.11.0, block-buffer 0.12.3, block-padding 0.4.2, blowfish 0.10.0, bytemuck 1.25.2, camino 1.2.6, cbc 0.2.1, cfg-if 1.0.5, chacha20 0.10.2, cipher 0.5.3, cmov 0.5.4, codespan-reporting 0.13.1, const-oid 0.10.3, cpubits 0.1.1, cpufeatures 0.3.2, crypto-bigint 0.7.12, crypto-common 0.2.2, crypto-primes 0.7.2, ctr 0.10.1, ctutils 0.4.9, der 0.8.3, digest 0.11.3, downcast-rs 1.2.1, elliptic-curve 0.14.3, embedded-io 0.4.0, embedded-io 0.6.1, equivalent 1.0.3, errno 0.3.15, fastrand 2.5.0, ff 0.14.0, flate2 1.1.11, flume 0.12.0, fs-err 3.3.2, ghash 0.6.0, gif 0.14.2, glob 0.3.4, group 0.14.0, hash32 0.2.1, hashbrown 0.17.2, heapless 0.7.17, heck 0.5.0, hex-literal 1.1.0, hkdf 0.13.0, hmac 0.13.0, hybrid-array 0.4.16, indexmap 2.15.0, inout 0.2.6, keccak 0.2.4, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, minimal-lexical 0.2.1, ml-kem 0.3.8, module-lattice 0.2.7, num-bigint 0.5.1, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, p256 0.14.0, p384 0.14.0, p521 0.14.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, password-hash 0.6.1, pbkdf2 0.13.0, pem-rfc7468 1.0.0, percent-encoding 2.3.2, phc 0.6.1, pkcs1 0.8.0, pkcs5 0.8.1, pkcs8 0.11.0, plain 0.2.3, png 0.18.1, poly1305 0.9.1, polyval 0.7.3, postcard 1.2.0, primefield 0.14.0, primeorder 0.14.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rsa 0.10.0, rustix 1.1.6, salsa20 0.11.0, scopeguard 1.2.0, scrypt 0.12.0, sec1 0.8.1, serdect 0.4.3, sha1 0.11.0, sha2 0.11.3, sha3 0.12.0, shake 0.1.0, shell-words 1.1.1, signature 3.0.0, simd_cesu8 1.2.1, siphasher 1.0.5, smallvec 1.16.7, socket2 0.6.7, spki 0.8.1, sponge-cursor 0.1.0, ssh-cipher 0.4.0, ssh-encoding 0.4.2, ssh-key 0.7.1, stable_deref_trait 1.2.1, static_assertions 1.1.0, tempfile 3.27.0, ucd-trie 0.1.8, unicode-width 0.2.3, universal-hash 0.6.1, weezl 0.1.12, wnaf 0.14.1, zeroize 1.9.2, zune-core 0.5.5, zune-jpeg 0.5.17:
+For aead 0.5.2, aead 0.6.1, aes 0.9.4, aes-gcm 0.11.1, argon2 0.6.0, base16ct 1.0.0, base64 0.23.1, base64ct 1.8.3, bcrypt-pbkdf 0.11.0, bitflags 2.13.2, blake2 0.11.0, block-buffer 0.12.3, block-padding 0.4.2, blowfish 0.10.0, bytemuck 1.25.2, camino 1.2.6, cbc 0.2.1, cfg-if 1.0.5, chacha20 0.10.2, chacha20 0.9.1, chacha20poly1305 0.10.1, cipher 0.4.4, cipher 0.5.3, cmov 0.5.4, codespan-reporting 0.13.1, const-oid 0.10.3, cpubits 0.1.1, cpufeatures 0.3.2, crypto-bigint 0.7.12, crypto-common 0.1.7, crypto-common 0.2.2, crypto-primes 0.7.2, ctr 0.10.1, ctutils 0.4.9, der 0.8.3, digest 0.11.3, downcast-rs 1.2.1, elliptic-curve 0.14.3, embedded-io 0.4.0, embedded-io 0.6.1, equivalent 1.0.3, errno 0.3.15, fastrand 2.5.0, ff 0.14.0, flate2 1.1.11, flume 0.12.0, fs-err 3.3.2, ghash 0.6.0, gif 0.14.2, glob 0.3.4, group 0.14.0, hash32 0.2.1, hashbrown 0.17.2, heapless 0.7.17, heck 0.5.0, hex-literal 1.1.0, hkdf 0.13.0, hmac 0.13.0, hybrid-array 0.4.16, indexmap 2.15.0, inout 0.1.4, inout 0.2.6, keccak 0.2.4, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, minimal-lexical 0.2.1, ml-kem 0.3.8, module-lattice 0.2.7, num-bigint 0.5.1, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, opaque-debug 0.3.1, p256 0.14.0, p384 0.14.0, p521 0.14.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, password-hash 0.6.1, pbkdf2 0.13.0, pem-rfc7468 1.0.0, percent-encoding 2.3.2, phc 0.6.1, pkcs1 0.8.0, pkcs5 0.8.1, pkcs8 0.11.0, plain 0.2.3, png 0.18.1, poly1305 0.8.0, poly1305 0.9.1, polyval 0.7.3, postcard 1.2.0, primefield 0.14.0, primeorder 0.14.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rsa 0.10.0, rustix 1.1.6, salsa20 0.11.0, scopeguard 1.2.0, scrypt 0.12.0, sec1 0.8.1, serdect 0.4.3, sha1 0.11.0, sha2 0.11.3, sha3 0.12.0, shake 0.1.0, shell-words 1.1.1, signature 3.0.0, simd_cesu8 1.2.1, siphasher 1.0.5, smallvec 1.16.7, socket2 0.6.7, spki 0.8.1, sponge-cursor 0.1.0, ssh-cipher 0.4.0, ssh-encoding 0.4.2, ssh-key 0.7.1, stable_deref_trait 1.2.1, static_assertions 1.1.0, tempfile 3.27.0, ucd-trie 0.1.8, unicode-width 0.2.3, universal-hash 0.5.1, universal-hash 0.6.1, weezl 0.1.12, wnaf 0.14.1, zeroize 1.9.2, zune-core 0.5.5, zune-jpeg 0.5.17:
 
 Apache License
                         Version 2.0, January 2004
@@ -758,6 +768,37 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+----------------------------------------
+
+For aead 0.6.1:
+
+Copyright (c) 2019-2026 The RustCrypto Project Developers
+Copyright (c) 2019 MobileCoin, LLC
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
@@ -2604,6 +2645,96 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
+For chacha20 0.9.1:
+
+Copyright (c) 2019-2023 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+
+For chacha20poly1305 0.10.1:
+
+Copyright (c) 2019 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+
+For cipher 0.4.4:
+
+Copyright (c) 2016-2020 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+
 For cipher 0.5.3:
 
 Copyright (c) 2016-2025 RustCrypto Developers
@@ -2797,6 +2928,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+----------------------------------------
+
+For crypto-common 0.1.7:
+
+Copyright (c) 2021 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
@@ -4361,6 +4522,32 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
+For generic-array 0.14.7:
+
+The MIT License (MIT)
+
+Copyright (c) 2015 Bartłomiej Kamiński
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----------------------------------------
+
 For getrandom 0.2.17:
 
 Copyright (c) 2018-2024 The rust-random Project Developers
@@ -4940,6 +5127,37 @@ DEALINGS IN THE SOFTWARE.
 For indexmap 2.15.0:
 
 Copyright (c) 2016--2017
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+
+For inout 0.1.4:
+
+Copyright (c) 2022 The RustCrypto Project Developers
+Copyright (c) 2022 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -6080,6 +6298,36 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
+For opaque-debug 0.3.1:
+
+Copyright (c) 2018-2024 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+
 For p384 0.14.0:
 
 Copyright (c) 2020-2021 RustCrypto Developers
@@ -6259,6 +6507,36 @@ DEALINGS IN THE SOFTWARE.
 For png 0.18.1:
 
 Copyright (c) 2015 nwin
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------
+
+For poly1305 0.8.0:
+
+Copyright (c) 2015-2019 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -8255,6 +8533,36 @@ license <LICENSE-MIT or http://opensource.org/licenses/MIT>,
 at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
+
+----------------------------------------
+
+For universal-hash 0.5.1:
+
+Copyright (c) 2019-2020 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
