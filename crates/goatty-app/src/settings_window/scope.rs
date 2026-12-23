@@ -141,8 +141,8 @@ impl SettingsWindow {
     /// on an empty `All synced hosts` when `This computer` isn't a member
     /// (#382); otherwise All synced hosts when the active tab's host follows.
     pub(super) fn pick_scope(&mut self, cx: &mut Context<'_, Self>) {
-        // A plugin request in flight decides on the scope it started in.
-        if self.scope.is_some() || self.draft.is_some() || self.plugins.is_loading() {
+        // A plugin change in flight decides on the scope it started in.
+        if self.scope.is_some() || self.draft.is_some() || self.plugins.is_changing() {
             return;
         }
         let Some(link_id) = self.link_host_id(cx) else { return };
@@ -155,7 +155,7 @@ impl SettingsWindow {
     /// Reconcile the current scope when `Shared` state changes (e.g. local
     /// membership turned off while viewing `All synced hosts`).
     pub(super) fn reconcile_scope(&mut self, cx: &mut Context<'_, Self>) {
-        if self.draft.is_some() || self.busy || self.plugins.is_loading() {
+        if self.draft.is_some() || self.busy || self.plugins.is_changing() {
             return;
         }
         if self.scope.is_none() {
@@ -176,7 +176,7 @@ impl SettingsWindow {
     /// blocks a scope change: a draft is never retargeted. Called again when
     /// the blocking state clears (discard, an apply finishing).
     pub(super) fn leave_unavailable_scope(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        if self.draft.is_some() || self.busy || self.plugins.is_loading() {
+        if self.draft.is_some() || self.busy || self.plugins.is_changing() {
             return false;
         }
         if self.scope == Some(Scope::All)
@@ -208,15 +208,17 @@ impl SettingsWindow {
             || self.applying
             || self.plugins.follow.is_some()
             || self.plugins.batch.is_some()
-            || self.plugins.is_loading()
+            || self.plugins.is_changing()
         {
-            let why = if self.draft.is_some() {
-                "Apply or discard the changes first, then pick other hosts."
+            let (title, body) = if self.draft.is_some() {
+                ("You have unapplied changes", "Apply or discard them, then choose which hosts to change.")
+            } else if self.applying {
+                ("Your last change is still being applied", "Choose other hosts once it's done.")
             } else {
-                "Wait until the running change is done, then pick other hosts."
+                ("A plugin is still being installed or removed", "Choose other hosts once it's done.")
             };
-            self.outcome = Some(Outcome { ok: false, lines: vec![why.into()], diff: Vec::new(), reload: false, warn: false });
-            cx.notify();
+            // A toast, not the result bar: nothing failed, and it goes away by itself.
+            super::show_toast(cx, Toast::info(title).body(body).key("settings.scope"));
             return;
         }
         self.scope = Some(scope);

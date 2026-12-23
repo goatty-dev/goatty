@@ -577,7 +577,7 @@ enum PluginCmd {
         target: String,
     },
     /// Put a personal plugin into the shared shell config, so every host
-    /// that follows it gets it (after a review there).
+    /// that follows it installs it the next time it syncs.
     Share {
         id: String,
         /// Take it out of the shared config instead (hosts that got it

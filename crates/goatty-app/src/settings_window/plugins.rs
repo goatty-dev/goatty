@@ -123,6 +123,10 @@ pub(super) fn resolve_plugin_link(cat: &Catalog, link: &PluginLink) -> PluginLin
 pub struct PluginsPage {
     pub catalog: Option<Catalog>,
     in_flight: usize,
+    /// Requests in flight that change the host's plugins ([`changes_plugins`]).
+    changing: usize,
+    /// When the host last applied the shared config, as this page saw it.
+    applied_unix: Option<u64>,
     pub error: Option<String>,
     /// The install/update being reviewed.
     pub plan: Option<Box<Plan>>,
@@ -173,6 +177,13 @@ pub struct PluginsPage {
 impl PluginsPage {
     pub fn is_loading(&self) -> bool {
         self.in_flight > 0
+    }
+
+    /// A request that changes the host's plugins is in flight. It ends in the
+    /// scope it started in, so that can't change meanwhile. Reading the
+    /// catalog or a plan doesn't count.
+    pub fn is_changing(&self) -> bool {
+        self.changing > 0
     }
 
     pub(super) fn begin_review(&mut self, from: Option<Page>) -> u64 {
@@ -601,6 +612,8 @@ impl SettingsWindow {
             return;
         }
         self.plugins.in_flight += 1;
+        let changes = changes_plugins(&req);
+        self.plugins.changing += usize::from(changes);
         cx.notify();
         let asked = link.clone();
         cx.spawn(async move |this, cx| {
@@ -619,15 +632,31 @@ impl SettingsWindow {
                     return;
                 }
                 view.plugins.in_flight = view.plugins.in_flight.saturating_sub(1);
+                view.plugins.changing = view.plugins.changing.saturating_sub(usize::from(changes));
                 done(view, result, cx);
-                // The scope waits for plugin requests; the last one done may let it be picked now.
-                if view.plugins.in_flight == 0 && view.scope.is_none() {
+                // The scope waits for plugin changes; the last one done may let it be picked now.
+                if !view.plugins.is_changing() && view.scope.is_none() {
                     view.pick_scope(cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The shared config was applied on the host since the page last looked:
+    /// show the plugins that came, went or were updated.
+    pub(super) fn reload_after_sync(&mut self, cx: &mut Context<'_, Self>) {
+        let applied = self.link_host_id(cx).and_then(|id| {
+            let status = crate::shared_sync::state(cx)?.hosts.get(&id)?.status.as_ref()?;
+            Some(status.last_apply.as_ref()?.unix)
+        });
+        if applied.is_some() && applied != self.plugins.applied_unix {
+            self.plugins.applied_unix = applied;
+            if self.page == Page::Plugins {
+                self.load_plugins(false, cx);
+            }
+        }
     }
 
     /// Load what's installed and available (`refresh`: fetch the registries).
@@ -1635,8 +1664,33 @@ impl SettingsWindow {
                 vec![r.error.clone().unwrap_or_default()],
             ));
         }
-        if !cat.issues.is_empty() {
-            page = page.child(banner(ui, Tone::Warning, "Some plugins have problems", cat.issues.clone()));
+        let (missing, problems) = split_issues(&cat.issues);
+        if !missing.is_empty() {
+            let title = match missing.as_slice() {
+                [(id, _)] => format!("{id} isn't installed on {}", self.host_label()),
+                _ => format!("{} plugins aren't installed on {}", missing.len(), self.host_label()),
+            };
+            let shared = crate::shared_sync::state(cx).filter(|_| self.link_follows(cx));
+            let review = self
+                .link_host_id(cx)
+                .and_then(|id| shared?.hosts.get(&id)?.status.as_ref())
+                .map(|s| s.needs_review.as_slice())
+                .unwrap_or_default();
+            let lines: Vec<String> = missing
+                .into_iter()
+                .map(|(id, issue)| match review.iter().find(|r| r.id == id) {
+                    Some(r) => format!("{id}: {}", r.reason),
+                    None if shared.is_some_and(|s| s.shared_personal_version(id).is_some()) => {
+                        format!("{id}: your personal plugin installs here with the next sync")
+                    }
+                    None => issue.to_owned(),
+                })
+                .collect();
+            page = page.child(banner(ui, Tone::Accent, title, lines));
+        }
+        if !problems.is_empty() {
+            let title = if problems.len() == 1 { "A plugin has a problem" } else { "Some plugins have problems" };
+            page = page.child(banner(ui, Tone::Warning, title, problems));
         }
 
         let query = self.plugins.filter.as_ref().map(|f| f.read(cx).text().to_lowercase()).unwrap_or_default();
@@ -2452,9 +2506,9 @@ impl SettingsWindow {
         let id = inst.id.clone();
         let on = shared.is_some();
         let desc = match &shared {
-            None => "Only on this host. Turn it on to share it with every host that follows the shared config: each one installs it after a review there.".to_string(),
+            None => "Only on this host. Turn it on to share it with every host that follows the shared config: each one installs it when it syncs.".to_string(),
             Some(v) if *v == inst.version => {
-                "Every host that follows the shared config gets it: each one reviews it once. Turning this off uninstalls it there and keeps it here."
+                "Every host that follows the shared config installs it and keeps it up to date. Turning this off uninstalls it there and keeps it here."
                     .to_string()
             }
             Some(v) => format!("Your other hosts get version {v}. Share {} to update them.", inst.version),
@@ -2961,6 +3015,26 @@ pub(super) fn perm_icon(p: Permission) -> Icon {
     }
 }
 
+/// Whether `req` changes which plugins the host has (its result is shared
+/// or not by the scope it started in).
+fn changes_plugins(req: &api::Request) -> bool {
+    matches!(req, api::Request::Install { .. } | api::Request::Uninstall { .. } | api::Request::Reload { approved: Some(_), .. })
+}
+
+/// A catalog's issues: the plugins that only aren't installed here (id and
+/// issue), and the actual problems.
+fn split_issues(issues: &[String]) -> (Vec<(&str, &str)>, Vec<String>) {
+    let mut missing = Vec::new();
+    let mut problems = Vec::new();
+    for i in issues {
+        match goatty_shell::plugins::missing_plugin_issue(i) {
+            Some(id) => missing.push((id, i.as_str())),
+            None => problems.push(i.clone()),
+        }
+    }
+    (missing, problems)
+}
+
 fn changed(r: api::Reply) -> Option<api::Changed> {
     match r {
         api::Reply::Changed(c) => Some(c),
@@ -3038,6 +3112,27 @@ mod tests {
             previous: None,
             scripts: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_missing_plugin_isnt_reported_as_a_problem() {
+        let issues = [
+            "plugins.notes: not installed on this host; ignored (goattyd plugin install notes)".to_string(),
+            "plugins.eza.settings.icons: expected true or false".to_string(),
+        ];
+        let (missing, problems) = split_issues(&issues);
+        assert_eq!(missing, [("notes", issues[0].as_str())]);
+        assert_eq!(problems, issues[1..]);
+    }
+
+    /// Opening the page loads the catalog, which must not block "Applies to".
+    #[test]
+    fn only_requests_that_change_plugins_hold_the_scope() {
+        assert!(!changes_plugins(&api::Request::Catalog { refresh: true }));
+        assert!(!changes_plugins(&api::Request::Plan { id: "a".into(), version: None }));
+        assert!(!changes_plugins(&api::Request::Reload { id: "a".into(), approved: None }));
+        assert!(changes_plugins(&api::Request::Reload { id: "a".into(), approved: Some("d".into()) }));
+        assert!(changes_plugins(&api::Request::Uninstall { id: "a".into() }));
     }
 
     #[test]
