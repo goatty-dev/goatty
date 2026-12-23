@@ -16,6 +16,7 @@ import dev.goatty.mobile.core.ProgramState
 import dev.goatty.mobile.core.SessionView
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.nameOf
 
 val Host.label get() = name.ifBlank { address }
 
@@ -83,7 +84,7 @@ fun PaneView.color(): Color = when {
 fun shortPath(path: String): String =
     path.replaceFirst(Regex("^(/home/[^/]+|/Users/[^/]+|/root)(?=/|$)"), "~")
 
-fun SessionView.name(): String = title.ifBlank { process ?: "Shell" }
+fun SessionView.name(): String = nameOf(title, process, cwd)
 
 @Composable
 fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())

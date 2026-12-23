@@ -21,6 +21,8 @@ import dev.goatty.mobile.core.Notice
 import dev.goatty.mobile.core.NoticeKind
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.Settings
+import dev.goatty.mobile.ui.cleanName
+import dev.goatty.mobile.ui.cleanText
 import dev.goatty.mobile.ui.hosts.nameOf
 import java.util.UUID
 
@@ -39,6 +41,12 @@ private fun NoticeKind.kind() = when (this) {
 }
 
 /** What a locked phone shows of it. */
+/** What it's about, without a prompt that got into it. */
+fun Notice.name() = cleanName(title) ?: kind.neutral()
+
+/** The rest of it; nothing when that's only where a shell is. */
+fun Notice.text() = cleanText(body).takeIf { cleanName(it) != null }.orEmpty()
+
 private fun NoticeKind.neutral() = when (this) {
     NoticeKind.WAITING -> "An agent needs you"
     NoticeKind.DONE -> "An agent is done"
@@ -110,9 +118,10 @@ class Notifications(private val context: Context, private val core: Core) {
         val group = "host ${n.hostId}"
         fun start(title: String) = NotificationCompat.Builder(context, n.kind.kind().id).setSmallIcon(R.drawable.ic_notification).setContentTitle(title)
             .setWhen(n.at.toLong() * 1000).setShowWhen(true)
-        val built = start(if (hushed) n.kind.neutral() else n.title).setOnlyAlertOnce(again).setContentIntent(context.follow(core, n)).setAutoCancel(true).setGroup(group).setSubText(host)
+        val built = start(if (hushed) n.kind.neutral() else n.name()).setOnlyAlertOnce(again).setContentIntent(context.follow(core, n)).setAutoCancel(true).setGroup(group).setSubText(host)
             .setCategory(if (n.kind == NoticeKind.WAITING) NotificationCompat.CATEGORY_MESSAGE else NotificationCompat.CATEGORY_STATUS)
-        if (n.body.isNotBlank() && !hushed) built.setContentText(n.body).setStyle(NotificationCompat.BigTextStyle().bigText(n.body))
+        val body = n.text()
+        if (body.isNotEmpty() && !hushed) built.setContentText(body).setStyle(NotificationCompat.BigTextStyle().bigText(body))
         if (settings.lockScreenText) built.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         else built.setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(start(n.kind.neutral()).build())
         val summary = NotificationCompat.Builder(context, n.kind.kind().id).setSmallIcon(R.drawable.ic_notification).setContentTitle(host ?: "goatty").setSubText(host).setGroup(group).setGroupSummary(true)

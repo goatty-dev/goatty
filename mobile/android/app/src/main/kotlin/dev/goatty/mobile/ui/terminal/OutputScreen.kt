@@ -6,22 +6,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -41,6 +35,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -53,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,11 +65,13 @@ import dev.goatty.mobile.core.UiColors
 import dev.goatty.mobile.terminal.DisplayList
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Body
-import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.IconAction
+import dev.goatty.mobile.ui.Menu
+import dev.goatty.mobile.ui.MenuItem
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
+import dev.goatty.mobile.ui.cleanCommand
 import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.goatty
 import kotlinx.coroutines.Dispatchers
@@ -120,7 +118,9 @@ fun OutputPage(
     // Which command is shown on its own; null: everything.
     var only by rememberSaveable { mutableStateOf(if (last) lastCommand else null) }
     val shown = only?.let { commands.getOrNull(it) }
-    val from = shown?.promptStart?.toInt() ?: 0
+    // Said above the output, so the prompt it was typed at needn't be there. Not all of a long one fits.
+    val command = remember(shown) { shown?.command?.takeIf { '\n' !in it.trim() }?.let(::cleanCommand) }
+    val from = (if (command != null) shown?.outputStart else shown?.promptStart)?.toInt() ?: 0
     val to = (shown?.outputEnd?.toInt() ?: lines).coerceAtLeast(from)
 
     var searching by rememberSaveable { mutableStateOf(find != null) }
@@ -151,12 +151,7 @@ fun OutputPage(
     val byLine = remember(found) { found.matches.groupBy { it.line } }
 
     Page(
-        when {
-            shown == null -> "Output"
-            // `clear` takes the command line along.
-            else -> shown.command?.lineSequence()?.first()?.ifBlank { null } ?: if (only == lastCommand) "Last output" else "Output"
-        },
-        onBack = onBack, scroll = false,
+        "Output", onBack = onBack, scroll = false,
         actions = {
             if (commands.isNotEmpty()) {
                 IconAction(R.drawable.ic_chevron_up, "Previous command", enabled = (only ?: commands.size) > 0) {
@@ -173,22 +168,22 @@ fun OutputPage(
             IconAction(R.drawable.ic_search, "Find", if (searching) goatty.accentText.c else goatty.muted.c) { searching = !searching }
             Box {
                 IconAction(R.drawable.ic_ellipsis, "More") { menu = true }
-                DropdownMenu(menu, { menu = false }, containerColor = goatty.menu.c) {
+                Menu(menu, { menu = false }) {
                     val text = { output.text((shown?.outputStart ?: 0u), to.toUInt()) }
-                    DropdownMenuItem({ Text(if (shown == null) "Copy everything" else "Copy output") }, {
+                    MenuItem(if (shown == null) "Copy everything" else "Copy output", R.drawable.ic_copy) {
                         menu = false
                         val t = text()
                         context.copy(t)
                         onCopied("Copied ${t.length} characters")
-                    }, leadingIcon = { Glyph(R.drawable.ic_copy, null, 18.dp) })
-                    DropdownMenuItem({ Text("Share") }, {
+                    }
+                    MenuItem("Share", R.drawable.ic_upload) {
                         menu = false
                         context.share(text())
-                    }, leadingIcon = { Glyph(R.drawable.ic_upload, null, 18.dp) })
-                    DropdownMenuItem({ Text(if (wrap) "Don't wrap long lines" else "Wrap long lines") }, {
+                    }
+                    MenuItem(if (wrap) "Don't wrap long lines" else "Wrap long lines", R.drawable.ic_wrap_text) {
                         menu = false
                         wrap = !wrap
-                    }, leadingIcon = { Glyph(R.drawable.ic_wrap_text, null, 18.dp) })
+                    }
                 }
             }
         },
@@ -204,6 +199,10 @@ fun OutputPage(
             null
         },
     ) {
+        if (command != null) Text(
+            command, Modifier.fillMaxWidth().background(goatty.card.c, MaterialTheme.shapes.medium).padding(horizontal = 14.dp, vertical = 10.dp).semantics { contentDescription = "Command: $command" },
+            goatty.text.c, fontFamily = font, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
         if (to <= from) {
             Body("There's no output here.", goatty.muted.c)
             return@Page

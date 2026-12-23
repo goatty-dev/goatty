@@ -2,7 +2,10 @@ package dev.goatty.mobile.ui
 
 import androidx.annotation.DrawableRes
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.AgentCard
 import dev.goatty.mobile.core.PaneSpot
+import dev.goatty.mobile.core.PaneView
+import dev.goatty.mobile.core.RunningCard
 import dev.goatty.mobile.core.TabView
 
 /** Where an action makes sense. */
@@ -113,7 +116,15 @@ val ACTIONS = listOf(
 )
 
 /** What the pane in front is called. */
-fun PaneSpot.label() = title.ifBlank { process ?: "Shell" }
+fun PaneSpot.label() = nameOf(title, process, cwd)
+
+fun PaneView.label() = nameOf(title, process, cwd)
+
+/** One that runs without a tab. */
+fun RunningCard.label() = name?.ifBlank { null } ?: nameOf(title, process, cwd)
+
+/** What an agent is at; its own words first. */
+fun AgentCard.label() = listOf(report?.message, report?.title, title).firstNotNullOfOrNull { it?.let { t -> cleanName(t, cwd) } } ?: name
 
 /** The pane a tab is about. */
 val TabView.front: PaneSpot? get() = panes.find { it.session == focused } ?: panes.firstOrNull()
