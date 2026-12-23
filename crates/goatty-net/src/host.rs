@@ -736,6 +736,11 @@ impl Host {
                 Err(e) => log::debug!("lan: skipping secondary interface {ip}:{actual_port}: {e}"),
             }
         }
+        // Non-blocking listeners guarantee accept loops observe `stop` promptly
+        // and release their ports even if a loopback/LAN wake-up connect fails.
+        for (_, l) in &listeners {
+            l.set_nonblocking(true).context("set LAN listener nonblocking")?;
+        }
         let active_addrs: Vec<Ipv4Addr> = listeners.iter().map(|(ip, _)| *ip).collect();
         let lan_gen = {
             let mut open = self.open.lock();
@@ -749,7 +754,7 @@ impl Host {
         for (bind_ip, listener) in listeners {
             let (host, flag) = (Arc::downgrade(self), stop.clone());
             let spawned = std::thread::Builder::new().name(format!("lan-gateway-accept-{bind_ip}")).spawn(move || {
-                loop {
+                while !flag.load(Ordering::SeqCst) {
                     let accepted = listener.accept();
                     if flag.load(Ordering::SeqCst) {
                         break;
@@ -757,6 +762,7 @@ impl Host {
                     let Some(host) = host.upgrade() else { break };
                     match accepted {
                         Ok((stream, peer)) => {
+                            let _ = stream.set_nonblocking(false);
                             if host.lan_bind_ip.is_none() && !lan::is_private_lan_ip(peer.ip()) && !peer.ip().is_loopback() {
                                 log::warn!("lan: rejected non-LAN peer {}", peer.ip());
                                 continue;
@@ -770,6 +776,9 @@ impl Host {
                                 host.serve_lan(stream, permit, lan_gen);
                             });
                         }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
                         Err(e) => {
                             log::warn!("lan gateway accept ({bind_ip}): {e}");
                             std::thread::sleep(Duration::from_millis(50));
@@ -780,14 +789,12 @@ impl Host {
             match spawned {
                 Ok(t) => threads.push((bind_ip, t)),
                 Err(e) => {
-                    // Roll back any already-spawned accept threads cleanly.
+                    // Roll back any already-spawned accept threads unconditionally
+                    // (non-blocking listeners exit without relying on a wake-up connect).
                     stop.store(true, Ordering::SeqCst);
                     self.open.lock().active_lan_gen = None;
-                    for (ip, t) in threads {
-                        let wake_ip = if ip.is_unspecified() { Ipv4Addr::LOCALHOST } else { ip };
-                        if TcpStream::connect_timeout(&(wake_ip, actual_port).into(), Duration::from_secs(1)).is_ok()
-                            && t.thread().id() != std::thread::current().id()
-                        {
+                    for (_, t) in threads {
+                        if t.thread().id() != std::thread::current().id() {
                             let _ = t.join();
                         }
                     }
@@ -837,18 +844,9 @@ impl Host {
             adv.stop();
         }
         l.stop.store(true, Ordering::SeqCst);
-        let mut woke_all = true;
-        for &ip in &l.addrs {
-            let wake_ip = if ip.is_unspecified() { Ipv4Addr::LOCALHOST } else { ip };
-            if TcpStream::connect_timeout(&(wake_ip, l.port).into(), Duration::from_secs(1)).is_err() {
-                woke_all = false;
-            }
-        }
-        if woke_all {
-            for t in l.threads {
-                if t.thread().id() != std::thread::current().id() {
-                    let _ = t.join();
-                }
+        for t in l.threads {
+            if t.thread().id() != std::thread::current().id() {
+                let _ = t.join();
             }
         }
     }

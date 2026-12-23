@@ -853,18 +853,17 @@ fn match_query(pkt: &[u8], ad: &LanAdvertisement) -> Option<MatchedQuery> {
         let qclass = u16::from_be_bytes([pkt[offset + 2], pkt[offset + 3]]);
         offset += 4;
         let unicast = (qclass & QU_BIT) != 0;
-        let clean_class = qclass & !QU_BIT;
         if name.eq_ignore_ascii_case(SERVICE_TYPE) && matches!(qtype, TYPE_PTR | TYPE_ANY) {
-            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass: clean_class });
+            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass });
         }
         if name.eq_ignore_ascii_case(&instance) && matches!(qtype, TYPE_SRV | TYPE_TXT | TYPE_ANY) {
-            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass: clean_class });
+            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass });
         }
         if name.eq_ignore_ascii_case(&host) && matches!(qtype, TYPE_A | TYPE_ANY) {
-            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass: clean_class });
+            return Some(MatchedQuery { service_enum: false, unicast, txid, qname: name, qtype, qclass });
         }
         if name.eq_ignore_ascii_case(DNS_SD_SERVICES) && matches!(qtype, TYPE_PTR | TYPE_ANY) {
-            return Some(MatchedQuery { service_enum: true, unicast, txid, qname: name, qtype, qclass: clean_class });
+            return Some(MatchedQuery { service_enum: true, unicast, txid, qname: name, qtype, qclass });
         }
     }
     None
@@ -1022,9 +1021,17 @@ mod tests {
             pairing_until: Some(Instant::now() + Duration::from_secs(60)),
             addrs: vec![Ipv4Addr::new(192, 168, 1, 42)],
         };
-        let pkt = encode_response(&ad, RECORD_TTL, 0x1234, false, Some((SERVICE_TYPE, TYPE_PTR, CLASS_IN)));
+        let mut query = encode_query(SERVICE_TYPE, TYPE_PTR, true);
+        query[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+        let matched = match_query(&query, &ad).expect("matches PTR query with QU_BIT");
+        assert_eq!(matched.qclass, CLASS_IN | QU_BIT, "preserves received QCLASS including QU_BIT");
+        let pkt = encode_response(&ad, RECORD_TTL, matched.txid, false, Some((&matched.qname, matched.qtype, matched.qclass)));
         assert_eq!(&pkt[0..2], &[0x12, 0x34], "legacy-unicast replies echo query txid");
         assert_eq!(&pkt[4..6], &[0, 1], "legacy-unicast replies repeat the question (QDCOUNT=1)");
+        let mut q_off = 12;
+        assert_eq!(read_name(&pkt, &mut q_off).as_deref(), Some(SERVICE_TYPE));
+        assert_eq!(u16::from_be_bytes([pkt[q_off], pkt[q_off + 1]]), TYPE_PTR);
+        assert_eq!(u16::from_be_bytes([pkt[q_off + 2], pkt[q_off + 3]]), CLASS_IN | QU_BIT);
         let peers = parse_response(&pkt, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)));
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].name, "workstation");
