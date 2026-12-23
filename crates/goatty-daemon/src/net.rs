@@ -1,22 +1,27 @@
-//! This host on the user's tailnet (#15): goattyd's `goatty_net::host::Host`.
+//! This host on the local network (LAN) and/or the user's tailnet (#15):
+//! goattyd's `goatty_net::host::Host`.
 //!
-//! The host is made only when the tailnet is used: on start when the user
-//! made this host available before (`tailnet/state.json` exists), else on
-//! the first `Net` request. Connections that authenticated at the gateway
-//! as a paired device are served like any other connection
-//! (`client::handle`). On Unix goattyd binds no network socket: tailscaled
-//! forwards the tailnet port into the gateway socket. On Windows the gateway
-//! listens on a loopback port (Serve can't forward into a pipe) and each
-//! authenticated connection is bridged into a named pipe pair ([`bridge`]),
-//! as connections are named pipes there.
+//! The host is made only when networking is used: on start when the user made
+//! this host available before (`tailnet/state.json` exists), else on the first
+//! `Net` request. Connections that authenticated at the gateway as a paired
+//! device are served like any other connection (`client::handle`).
+//!
+//! * Unencrypted Unix Tailscale Serve connections (legacy clients) are passed
+//!   straight to `client::handle` as a `LocalStream`.
+//! * Encrypted connections (LAN TCP, and new Tailscale clients with E2E
+//!   ChaCha20-Poly1305) and Windows loopback connections are bridged into a
+//!   `LocalStream::pair()` so `client::handle` sees a plain local stream.
 
+use std::io::{Read, Write};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use goatty_net::Paths;
 use goatty_net::api::{Reply, Request};
+use goatty_net::crypto::SessionCipher;
 use goatty_net::gateway::HostInfo;
-use goatty_net::host::Host;
+use goatty_net::host::{AcceptedStream, Host};
 use goatty_net::tailscale::Tailscale;
 use goatty_proto::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ReqId, ServerMsg};
 
@@ -36,43 +41,70 @@ fn make(daemon: &Arc<Daemon>) -> Result<Arc<Host>> {
     let host = Arc::new(Host::new(Tailscale::system(), paths, goatty_net::gateway_socket(&daemon.socket), info)?);
     let weak: Weak<Daemon> = Arc::downgrade(daemon);
     let h = host.clone();
-    // `start` talks to tailscale: never on the request's or the accept path.
+    // `start` talks to tailscale and binds listeners: never on the request's or accept path.
     std::thread::Builder::new().name("tailnet-start".into()).spawn(move || {
-        h.start(Box::new(move |stream, device| {
+        h.start(Box::new(move |stream, cipher, device| {
             let Some(daemon) = weak.upgrade() else { return };
-            log::info!("tailnet: serving {}", device.name);
-            #[cfg(unix)]
-            let stream = goatty_client::LocalStream::from(stream);
-            #[cfg(not(unix))]
-            let stream = match bridge(stream) {
+            log::info!("net: serving {}", device.name);
+            let stream = match to_local_stream(stream, cipher) {
                 Ok(s) => s,
                 Err(e) => {
-                    log::warn!("tailnet: couldn't serve {}: {e:#}", device.name);
+                    log::warn!("net: couldn't serve {}: {e:#}", device.name);
                     return;
                 }
             };
             if let Err(e) = crate::client::handle(daemon, stream) {
-                log::debug!("tailnet client error: {e:#}");
+                log::debug!("net client error: {e:#}");
             }
         }));
     })?;
     Ok(host)
 }
 
-/// Windows: relay an authenticated gateway connection (loopback TCP) through
-/// a connected named pipe pair, and return the end `client::handle` serves.
-/// Either side closing ends both.
-///
-/// A peer that stops reading must not hold both threads forever (writes to
-/// it would block, and its silence keeps the reader waiting): a write that
-/// makes no progress for `STALLED_WRITE` ends the bridge. Flow control
-/// keeps a live peer's backlog far below what that takes to drain.
-#[cfg(not(unix))]
-fn bridge(tcp: std::net::TcpStream) -> Result<goatty_client::LocalStream> {
-    use std::io::{Read, Write};
-    const STALLED_WRITE: std::time::Duration = std::time::Duration::from_secs(60);
-    tcp.set_write_timeout(Some(STALLED_WRITE))?;
-    let (ours, theirs) = goatty_client::LocalStream::pair().context("named pipe pair")?;
+fn to_local_stream(stream: AcceptedStream, cipher: Option<SessionCipher>) -> Result<goatty_client::LocalStream> {
+    match (stream, cipher) {
+        #[cfg(unix)]
+        (AcceptedStream::Unix(u), None) => Ok(goatty_client::LocalStream::from(u)),
+        #[cfg(unix)]
+        (AcceptedStream::Unix(u), Some(cipher)) => {
+            let r = u.try_clone()?;
+            let w = u.try_clone()?;
+            let shutdown = move || {
+                let _ = u.shutdown(std::net::Shutdown::Both);
+            };
+            let (er, ew) = cipher.wrap(r, w);
+            bridge_rw(er, ew, shutdown)
+        }
+        (AcceptedStream::Tcp(tcp), cipher) => {
+            const STALLED_WRITE: Duration = Duration::from_secs(60);
+            tcp.set_write_timeout(Some(STALLED_WRITE))?;
+            let r = tcp.try_clone()?;
+            let w = tcp.try_clone()?;
+            let shutdown = move || {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+            };
+            match cipher {
+                Some(c) => {
+                    let (er, ew) = c.wrap(r, w);
+                    bridge_rw(er, ew, shutdown)
+                }
+                None => bridge_rw(r, w, shutdown),
+            }
+        }
+    }
+}
+
+/// Relay a gateway stream (`reader` / `writer`) through a connected
+/// `LocalStream::pair()` so `client::handle` serves it like any other
+/// connection. Either side closing ends both.
+fn bridge_rw<R, W, F>(reader: R, writer: W, shutdown: F) -> Result<goatty_client::LocalStream>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+    F: Fn() + Send + Sync + 'static,
+{
+    let (ours, theirs) = goatty_client::LocalStream::pair().context("local stream pair")?;
+    let shutdown = Arc::new(shutdown);
     fn pump(mut from: impl Read, mut to: impl Write) {
         let mut buf = vec![0u8; 64 << 10];
         loop {
@@ -86,17 +118,19 @@ fn bridge(tcp: std::net::TcpStream) -> Result<goatty_client::LocalStream> {
             }
         }
     }
-    let (tcp_r, pipe_w) = (tcp.try_clone()?, ours.try_clone()?);
-    let (tcp_w, pipe_r) = (tcp, ours);
+    let pipe_w = ours.try_clone()?;
+    let pipe_r = ours;
+    let sd1 = shutdown.clone();
     std::thread::Builder::new().name("gateway-in".into()).spawn(move || {
-        pump(&tcp_r, &pipe_w);
+        pump(reader, &pipe_w);
         let _ = pipe_w.shutdown(std::net::Shutdown::Both);
-        let _ = tcp_r.shutdown(std::net::Shutdown::Both);
+        sd1();
     })?;
+    let sd2 = shutdown;
     std::thread::Builder::new().name("gateway-out".into()).spawn(move || {
-        pump(&pipe_r, &tcp_w);
-        let _ = tcp_w.shutdown(std::net::Shutdown::Both);
+        pump(&pipe_r, writer);
         let _ = pipe_r.shutdown(std::net::Shutdown::Both);
+        sd2();
     })?;
     Ok(theirs)
 }
@@ -112,7 +146,7 @@ fn host(daemon: &Arc<Daemon>) -> Result<Arc<Host>> {
     Ok(h)
 }
 
-/// On start: serve the tailnet again if the user made this host available
+/// On start: serve Tailscale / LAN again if the user made this host available
 /// (or used it before, so a leftover route gets cleaned up).
 pub(crate) fn start(daemon: &Arc<Daemon>) {
     if paths().is_some_and(|p| p.state().exists())

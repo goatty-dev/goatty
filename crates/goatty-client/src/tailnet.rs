@@ -1,19 +1,28 @@
-//! The client side of goatty over the user's tailnet: connect to a paired
-//! host ([`connect`], behind [`crate::Endpoint::Tailnet`]), find the peers
-//! that run goatty ([`discover`]) and pair with one ([`Pairing`]).
+//! The client side of goatty over the local network (LAN) and the user's
+//! tailnet: connect to a paired host ([`connect`], behind
+//! [`crate::Endpoint::Tailnet`]), discover peers running `goattyd` on LAN
+//! and/or Tailscale ([`discover_all`], [`discover`], [`discover_lan`]), and
+//! pair with one ([`pair_with_short_code`], [`pair_with_token`], [`Pairing`]).
 //!
-//! Outbound connections use plain TCP to the peer's tailnet address when
-//! Tailscale has a TUN device, else `tailscale nc` (`goatty_net::link`).
+//! * **Tailscale**: plain TCP when Tailscale has a TUN device, else
+//!   `tailscale nc` (`goatty_net::link`). Negotiates end-to-end
+//!   ChaCha20-Poly1305 encryption automatically with daemons that support it,
+//!   staying backward-compatible with older daemons over WireGuard.
+//! * **LAN**: direct TCP with mandatory end-to-end ChaCha20-Poly1305
+//!   encryption (ephemeral X25519 bound into the Ed25519 handshake). Works
+//!   without SSH or Tailscale — including from mobile apps (Android/iOS).
 
 use std::io::{BufReader, Read, Write};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use goatty_net::api::{NetStatus, Request, RouteStatus};
+use goatty_net::crypto::SessionCipher;
+use goatty_net::discovery::{DiscoveredDevice, LanEndpoint};
 use goatty_net::gateway::{self, GatewayError, Refusal};
 use goatty_net::identity::Identity;
-use goatty_net::link::{self, Deadline, Mode};
-use goatty_net::pairing::{KnownHost, KnownHosts, PairToken};
+use goatty_net::link::{self, Deadline, Link, Mode};
+use goatty_net::pairing::{KnownHost, KnownHosts, PairToken, lan_host_id};
 use goatty_net::tailscale::{Node, Permission, State, Status, Tailscale, parse_host_port};
 use goatty_net::{DEFAULT_PORT, Paths};
 use parking_lot::Mutex;
@@ -22,29 +31,85 @@ use crate::transport::{CloseHandle, Closer, StderrTail, TailnetTarget, Transport
 
 /// How long connecting plus the gateway handshake may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Shorter timeout when trying a cached LAN IP before falling back to mDNS/Tailscale.
+const LAN_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Where `node` can be reached, and how: from the live status when
-/// Tailscale runs, else the address it had when it paired.
-fn route(ts: &Tailscale, dns: &str, fallback: Option<&KnownHost>, name: &str) -> Result<(Mode, String)> {
-    match ts.detect() {
-        State::Running(status) => {
-            let peer = status.peer(dns).or_else(|| status.find_peer(dns));
-            if let Some(p) = peer.filter(|p| !p.online) {
-                bail!("{} is offline on your tailnet", p.name);
+/// Finish authenticating an open [`Link`] and wrap it in a [`Transport`]
+/// (applying ChaCha20-Poly1305 E2E encryption whenever negotiated).
+fn finish_connect(l: Link, identity: &Identity, pinned_key: &str, require_encryption: bool) -> Result<Transport> {
+    let stderr = l.stderr.clone();
+    let closer = l.closer.clone();
+    let mut reader = BufReader::with_capacity(256 << 10, l.reader);
+    let mut writer = l.writer;
+    let cipher: Option<SessionCipher> = {
+        let _deadline = Deadline::start(&closer, CONNECT_TIMEOUT);
+        match gateway::authenticate_encrypted(&mut reader, &mut writer, identity, pinned_key, require_encryption) {
+            Ok((_greeting, cipher)) => cipher,
+            Err(e) => {
+                closer.close();
+                let said = stderr.lock().last().cloned();
+                return Err(match said {
+                    Some(line) if e.downcast_ref::<GatewayError>().is_none() => e.context(format!("tailscale nc: {line}")),
+                    _ => e,
+                });
             }
-            let addr = peer.and_then(Node::addr).map(String::from).or_else(|| fallback.map(|h| h.addr.clone()));
-            let addr = addr.filter(|a| !a.is_empty()).with_context(|| format!("{name} isn't on your tailnet any more"))?;
-            Ok((Mode::for_tun(status.tun), addr))
         }
-        other => bail!("{}", other.describe()),
-    }
+    };
+    let (reader, writer): (BufReader<Box<dyn Read + Send>>, Box<dyn Write + Send>) = match cipher {
+        Some(c) => {
+            // Wrap `reader` directly (not `into_inner`) so any bytes buffered
+            // right after `Answer::Welcome\n` are decrypted in order.
+            let (er, ew) = c.wrap(reader, writer);
+            (BufReader::with_capacity(256 << 10, Box::new(er)), Box::new(ew))
+        }
+        None => (reader, writer),
+    };
+    Ok(Transport {
+        reader,
+        writer,
+        closer: Closer(std::sync::Arc::new(Mutex::new(Some(CloseHandle::Net(closer))))),
+        stderr: StderrTail::default(),
+    })
 }
 
-/// Open a transport to a paired host: the gateway handshake (with this
-/// computer's device key; the host must show the key pinned when pairing),
-/// then the goatty protocol.
+/// Try connecting to `host` over the local network (encrypted TCP). If the
+/// cached LAN IP fails (e.g. DHCP changed it), queries mDNS once for the
+/// host's public key and updates `hosts.json` if it moved.
+fn connect_lan(paths: &Paths, host: &KnownHost, identity: &Identity) -> Result<Transport> {
+    let cached = host.lan_addr.as_deref().zip(host.lan_port).filter(|(a, p)| !a.is_empty() && *p > 0);
+    let mut last_err = None;
+    if let Some((addr, port)) = cached {
+        match link::open(&Tailscale::system(), Mode::Direct, addr, port, LAN_CONNECT_TIMEOUT)
+            .and_then(|l| finish_connect(l, identity, &host.key, true))
+        {
+            Ok(tr) => return Ok(tr),
+            Err(e) => {
+                // Don't retry via mDNS on auth/key failures — only transport failures.
+                if e.downcast_ref::<GatewayError>().is_some() {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+    // Cached IP unreachable: check mDNS to see if this host moved to a new LAN IP.
+    let found = goatty_net::lan::discover_lan(Duration::from_millis(1200), Some(&identity.public()));
+    if let Some(peer) = found.into_iter().find(|p| p.key == host.key) {
+        let mut updated = host.clone();
+        updated.lan_addr = Some(peer.addr.clone());
+        updated.lan_port = Some(peer.port);
+        let _ = pin_host(paths, updated);
+        let l = link::open(&Tailscale::system(), Mode::Direct, &peer.addr, peer.port, CONNECT_TIMEOUT)?;
+        return finish_connect(l, identity, &host.key, true);
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("{} isn't reachable on the local network right now", host.name)))
+}
+
+/// Open a transport to a paired host (Tailscale, LAN, or both): performs the
+/// gateway handshake with this computer's device key (pinning the host's key)
+/// and wraps the stream in ChaCha20-Poly1305 encryption when negotiated.
 pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
-    let paths = t.paths.as_ref().context("no $HOME: goatty keeps this computer's tailnet key there")?;
+    let paths = t.paths.as_ref().context("no $HOME: goatty keeps this computer's device key there")?;
     let hosts = KnownHosts::load(&paths.hosts())?;
     let Some(host) = hosts.get(&t.dns).or_else(|| hosts.find(&t.dns)).cloned() else {
         bail!(GatewayError::Refused {
@@ -53,28 +118,65 @@ pub(crate) fn connect(t: &TailnetTarget) -> Result<Transport> {
         });
     };
     let identity = Identity::load_or_create(&paths.key())?;
-    let (mode, addr) = route(&t.tailscale, &t.dns, Some(&host), &t.name)?;
-    let l = link::open(&t.tailscale, mode, &addr, host.port, CONNECT_TIMEOUT)?;
-    let stderr = l.stderr.clone();
-    let mut reader = BufReader::with_capacity(256 << 10, l.reader);
-    let mut writer = l.writer;
-    {
-        let _deadline = Deadline::start(&l.closer, CONNECT_TIMEOUT);
-        if let Err(e) = gateway::authenticate(&mut reader, &mut writer, &identity, &host.key) {
-            l.closer.close();
-            let said = stderr.lock().last().cloned();
-            return Err(match said {
-                Some(line) if e.downcast_ref::<GatewayError>().is_none() => e.context(format!("tailscale nc: {line}")),
-                _ => e,
-            });
+
+    // 1. LAN-only host: connect directly over encrypted LAN TCP (no Tailscale needed).
+    if host.is_lan_only() {
+        return connect_lan(paths, &host, &identity);
+    }
+
+    // 2. Host has Tailscale info: check Tailscale CLI state.
+    let ts_state = t.tailscale.detect();
+    if let State::Running(status) = &ts_state {
+        let peer = status.peer(&host.dns).or_else(|| status.find_peer(&host.dns));
+        let peer_online = peer.is_none_or(|p| p.online);
+        if peer_online {
+            let addr = peer.and_then(Node::addr).map(String::from).or_else(|| (!host.addr.is_empty()).then(|| host.addr.clone()));
+            if let Some(addr) = addr {
+                let port = if host.port > 0 { host.port } else { DEFAULT_PORT };
+                match link::open(&t.tailscale, Mode::for_tun(status.tun), &addr, port, CONNECT_TIMEOUT)
+                    .and_then(|l| finish_connect(l, &identity, &host.key, false))
+                {
+                    Ok(tr) => return Ok(tr),
+                    Err(e) => {
+                        if e.downcast_ref::<GatewayError>().is_some() || !host.has_lan() {
+                            return Err(e);
+                        }
+                        log::info!("tailnet connect to {} failed ({e:#}); falling back to LAN", host.name);
+                        return connect_lan(paths, &host, &identity);
+                    }
+                }
+            }
+        } else if host.has_lan() {
+            return connect_lan(paths, &host, &identity);
+        } else if let Some(p) = peer {
+            bail!("{} is offline on your tailnet", p.name);
         }
     }
-    Ok(Transport {
-        reader,
-        writer,
-        closer: Closer(std::sync::Arc::new(Mutex::new(Some(CloseHandle::Net(l.closer))))),
-        stderr: StderrTail::default(),
-    })
+
+    // 3. Tailscale isn't running: if the host also has a LAN address, use LAN.
+    if host.has_lan() {
+        return connect_lan(paths, &host, &identity);
+    }
+
+    // 4. Mobile / no-CLI fallback: when `tailscale` CLI isn't installed (e.g.
+    //    Android/iOS VPN TUN) but the pinned host has a direct IP address, try
+    //    direct TCP to that address before failing.
+    if matches!(ts_state, State::NotInstalled) && !host.addr.is_empty() {
+        let port = if host.port > 0 { host.port } else { DEFAULT_PORT };
+        let l = link::open(&t.tailscale, Mode::Direct, &host.addr, port, CONNECT_TIMEOUT)?;
+        return finish_connect(l, &identity, &host.key, false);
+    }
+
+    bail!("{}", ts_state.describe())
+}
+
+/// Direct TCP connect to a paired host by explicit `addr:port` and pinned
+/// `host_key` (for mobile apps that manage discovery or Tailscale VPN TUN
+/// directly without invoking the `tailscale` CLI).
+pub fn connect_direct(paths: &Paths, addr: &str, port: u16, pinned_key: &str, require_encryption: bool) -> Result<Transport> {
+    let identity = Identity::load_or_create(&paths.key())?;
+    let l = link::open(&Tailscale::system(), Mode::Direct, addr, port, CONNECT_TIMEOUT)?;
+    finish_connect(l, &identity, pinned_key, require_encryption)
 }
 
 /// The pinned hosts (hosts this computer paired with).
@@ -82,13 +184,15 @@ pub fn known_hosts(paths: &Paths) -> Vec<KnownHost> {
     KnownHosts::load(&paths.hosts()).map(|h| h.hosts).unwrap_or_default()
 }
 
-/// Look up a paired host by MagicDNS name, friendly host name, or Tailscale IP.
+/// Look up a paired host by MagicDNS name, friendly host name, Tailscale IP,
+/// or LAN IP.
 pub fn find_known_host(paths: &Paths, query: &str) -> Option<KnownHost> {
     KnownHosts::load(&paths.hosts()).ok()?.find(query).cloned()
 }
 
 /// Forget a paired host on this computer (the host keeps this device until
-/// it's revoked there). Accepts MagicDNS name, friendly name, or Tailscale IP.
+/// it's revoked there). Accepts MagicDNS name, friendly name, Tailscale IP,
+/// or LAN IP.
 pub fn forget(paths: &Paths, target: &str) -> Result<bool> {
     let mut hosts = KnownHosts::load(&paths.hosts())?;
     let key = hosts.find(target).map(|h| h.dns.clone()).unwrap_or_else(|| target.to_string());
@@ -111,26 +215,64 @@ pub struct Found {
     pub key_changed: bool,
 }
 
-/// What discovery saw.
+/// A host discovered on the LAN, on Tailscale, or on both, enriched with this
+/// computer's pairing status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundDevice {
+    pub device: DiscoveredDevice,
+    /// This computer paired with it (and the key still matches).
+    pub paired: bool,
+    /// It shows another key than the one pinned: reinstalled, or not the same host.
+    pub key_changed: bool,
+    /// The pinned `KnownHost::dns` identifier if paired.
+    pub known_dns: Option<String>,
+}
+
+/// What discovery saw across Tailscale and the local network (LAN).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
     pub tailscale: State,
+    /// Tailscale-discovered peers (kept for compatibility with existing callers).
     pub found: Vec<Found>,
+    /// Unified discovered devices across LAN and Tailscale (deduplicated by key).
+    pub devices: Vec<FoundDevice>,
     /// Discovery could tell the user's own devices from others' (it can't
     /// from a tagged node, and then lists everyone's).
     pub owner_known: bool,
 }
 
-/// The online peers that answer as a goatty gateway on `port` (the user's
-/// own unless `all_users`). Probes in parallel; takes up to a few seconds.
+/// Read this computer's existing public key if `device.key` already exists
+/// (without creating a new key file on a read-only discovery scan).
+fn existing_public_key(paths: &Paths) -> Option<String> {
+    paths.key().exists().then(|| Identity::load_or_create(&paths.key()).ok().map(|i| i.public())).flatten()
+}
+
+/// The online Tailscale peers that answer as a goatty gateway on `port`
+/// (the user's own unless `all_users`). Probes in parallel; takes up to a few
+/// seconds. Does not run LAN mDNS discovery; use [`discover_all`] for both.
 pub fn discover(ts: &Tailscale, paths: &Paths, port: u16, all_users: bool) -> Discovery {
-    let state = ts.detect();
-    let Some(status) = state.running() else { return Discovery { tailscale: state, found: Vec::new(), owner_known: true } };
+    discover_all(Some(ts), paths, port, all_users, true, false)
+}
+
+/// Run Tailscale discovery and/or LAN mDNS discovery in parallel, returning
+/// unified deduplicated [`FoundDevice`]s. Works even when Tailscale is not
+/// installed (`ts = None` or `State::NotInstalled`).
+pub fn discover_all(
+    ts: Option<&Tailscale>,
+    paths: &Paths,
+    port: u16,
+    all_users: bool,
+    discover_tailscale: bool,
+    discover_lan: bool,
+) -> Discovery {
     let hosts = known_hosts(paths);
-    let found = goatty_net::discovery::discover(ts, status, port, all_users)
+    let my_key = existing_public_key(paths);
+    let unified = goatty_net::discovery::discover_all(ts, my_key.as_deref(), port, all_users, discover_tailscale, discover_lan);
+    let found: Vec<Found> = unified
+        .ts_peers
         .into_iter()
         .map(|p| {
-            let pinned = hosts.iter().find(|h| h.dns == p.node.dns);
+            let pinned = hosts.iter().find(|h| h.dns == p.node.dns || h.key == p.probe.greeting.key);
             Found {
                 paired: pinned.is_some_and(|h| h.key == p.probe.greeting.key),
                 key_changed: pinned.is_some_and(|h| h.key != p.probe.greeting.key),
@@ -139,7 +281,41 @@ pub fn discover(ts: &Tailscale, paths: &Paths, port: u16, all_users: bool) -> Di
             }
         })
         .collect();
-    Discovery { owner_known: goatty_net::discovery::owner_known(status), tailscale: state.clone(), found }
+    let devices: Vec<FoundDevice> = unified
+        .devices
+        .into_iter()
+        .map(|d| {
+            let id = d.host_id();
+            let pinned = hosts.iter().find(|h| h.key == d.key || h.dns == id);
+            let paired = pinned.is_some_and(|h| h.key == d.key);
+            let key_changed = pinned.is_some_and(|h| h.key != d.key);
+            let known_dns = pinned.map(|h| h.dns.clone());
+            FoundDevice { device: d, paired, key_changed, known_dns }
+        })
+        .collect();
+    Discovery { tailscale: unified.tailscale, found, devices, owner_known: unified.owner_known }
+}
+
+/// Discover `goattyd` hosts on the local network (LAN) via mDNS only (no
+/// `tailscale` CLI required — suitable for mobile apps and LAN-only setups).
+pub fn discover_lan(paths: &Paths, timeout: Duration) -> Vec<FoundDevice> {
+    let hosts = known_hosts(paths);
+    let my_key = existing_public_key(paths);
+    let lan_peers = goatty_net::discovery::discover_lan_verified(timeout, my_key.as_deref());
+    let devices = goatty_net::discovery::merge_discovered(Vec::new(), DEFAULT_PORT, lan_peers);
+    devices
+        .into_iter()
+        .map(|d| {
+            let id = d.host_id();
+            let pinned = hosts.iter().find(|h| h.key == d.key || h.dns == id);
+            FoundDevice {
+                paired: pinned.is_some_and(|h| h.key == d.key),
+                key_changed: pinned.is_some_and(|h| h.key != d.key),
+                known_dns: pinned.map(|h| h.dns.clone()),
+                device: d,
+            }
+        })
+        .collect()
 }
 
 /// A pairing in progress: show [`Self::code`], let the host's user confirm
@@ -149,8 +325,9 @@ pub struct Pairing {
     pub code: String,
     /// The host's name as it introduced itself.
     pub host_name: String,
-    node: Node,
+    node: Option<Node>,
     port: u16,
+    lan: Option<LanEndpoint>,
     key: String,
     paths: Paths,
     reader: BufReader<Box<dyn Read + Send>>,
@@ -160,22 +337,77 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    /// Ask `node` to pair (its pairing window must be open), introducing
-    /// this computer as `my_name`. Returns once both sides know the code.
+    /// Ask Tailscale `node` to pair (its pairing window must be open),
+    /// introducing this computer as `my_name`. Returns once both sides know
+    /// the 6-digit confirmation code.
     pub fn start(ts: &Tailscale, paths: &Paths, status: &Status, node: &Node, port: u16, my_name: &str) -> Result<Self> {
         let identity = Identity::load_or_create(&paths.key())?;
         let addr = node.addr().with_context(|| format!("{} has no tailnet address", node.name))?;
         let l = link::open(ts, Mode::for_tun(status.tun), addr, port, CONNECT_TIMEOUT)?;
+        Self::from_link(l, paths, &identity, my_name, Some(node.clone()), port, None)
+    }
+
+    /// Ask a direct LAN host (`addr:port`) to pair using the interactive
+    /// 6-digit confirmation code (no Tailscale needed).
+    pub fn start_direct(paths: &Paths, addr: &str, port: u16, my_name: &str) -> Result<Self> {
+        let identity = Identity::load_or_create(&paths.key())?;
+        let l = link::open(&Tailscale::system(), Mode::Direct, addr, port, CONNECT_TIMEOUT)?;
+        Self::from_link(l, paths, &identity, my_name, None, 0, Some(LanEndpoint { addr: addr.to_string(), port }))
+    }
+
+    /// Ask a discovered device (LAN, Tailscale, or both) to pair using the
+    /// interactive 6-digit confirmation code. Prefers LAN when available.
+    pub fn start_device(
+        ts: Option<&Tailscale>,
+        paths: &Paths,
+        status: Option<&Status>,
+        device: &DiscoveredDevice,
+        my_name: &str,
+    ) -> Result<Self> {
+        let identity = Identity::load_or_create(&paths.key())?;
+        let (ts_node, ts_port) = match &device.tailscale {
+            Some(te) => (Some(te.node.clone()), te.port),
+            None => (None, 0),
+        };
+        if let Some(lan) = &device.lan
+            && let Ok(l) = link::open(&Tailscale::system(), Mode::Direct, &lan.addr, lan.port, LAN_CONNECT_TIMEOUT)
+        {
+            return Self::from_link(l, paths, &identity, my_name, ts_node, ts_port, Some(lan.clone()));
+        }
+        if let (Some(ts), Some(status), Some(te)) = (ts, status, &device.tailscale)
+            && let Some(addr) = te.node.addr()
+        {
+            let l = link::open(ts, Mode::for_tun(status.tun), addr, te.port, CONNECT_TIMEOUT)?;
+            return Self::from_link(l, paths, &identity, my_name, Some(te.node.clone()), te.port, device.lan.clone());
+        }
+        // Mobile / no-CLI Tailscale fallback: direct TCP to the Tailscale IP.
+        if let Some(te) = &device.tailscale
+            && let Some(addr) = te.node.addr()
+        {
+            let l = link::open(&Tailscale::system(), Mode::Direct, addr, te.port, CONNECT_TIMEOUT)?;
+            return Self::from_link(l, paths, &identity, my_name, Some(te.node.clone()), te.port, device.lan.clone());
+        }
+        bail!("no reachable LAN or Tailscale address for {}", device.name)
+    }
+
+    fn from_link(
+        l: Link,
+        paths: &Paths,
+        identity: &Identity,
+        my_name: &str,
+        node: Option<Node>,
+        port: u16,
+        lan: Option<LanEndpoint>,
+    ) -> Result<Self> {
         let mut reader = BufReader::new(l.reader);
         let mut writer = l.writer;
         let inner = {
             let _deadline = Deadline::start(&l.closer, CONNECT_TIMEOUT);
-            gateway::start_pairing(&mut reader, &mut writer, &identity, my_name)
+            gateway::start_pairing(&mut reader, &mut writer, identity, my_name)
         };
         let inner = match inner {
             Ok(p) => p,
             Err(e) => {
-                // No `Pairing` to drop: end `tailscale nc` here.
                 l.closer.close();
                 return Err(e);
             }
@@ -184,8 +416,9 @@ impl Pairing {
             code: inner.code.clone(),
             host_name: inner.greeting.name.clone(),
             key: inner.greeting.key.clone(),
-            node: node.clone(),
+            node,
             port,
+            lan,
             paths: paths.clone(),
             reader,
             _writer: writer,
@@ -195,33 +428,46 @@ impl Pairing {
     }
 
     /// Start interactive 6-digit code pairing with `target` — a Tailscale host
-    /// name, MagicDNS name, or Tailscale IP, with optional `:port`. Works even
-    /// when discovery didn't find the host (tagged VPS, custom port, discovery off).
+    /// name, MagicDNS name, or LAN/Tailscale IP, with optional `:port`. Works
+    /// even when Tailscale isn't installed (direct LAN IP/hostname).
     pub fn start_target(ts: &Tailscale, paths: &Paths, target: &str, my_name: &str) -> Result<Self> {
         let (host, port_override) = parse_host_port(target);
         if host.is_empty() {
-            bail!("enter a Tailscale host name, IP, or pairing code");
+            bail!("enter a pairing code, host name, or IP address");
         }
         let state = ts.detect();
-        let status = state.running().ok_or_else(|| anyhow::anyhow!("{}", state.describe()))?;
-        let node = match status.find_peer(&host) {
-            Some(p) if !p.online => bail!("{} is offline on your tailnet", p.name),
-            Some(p) => p.clone(),
-            None => Node {
-                name: host.split('.').next().unwrap_or(&host).to_string(),
-                dns: host.clone(),
-                addrs: vec![host.clone()],
-                os: String::new(),
-                user_id: 0,
-                user: None,
-                online: true,
-                tagged: false,
-                direct: false,
-                relay: String::new(),
-            },
-        };
-        let port = port_override.unwrap_or_else(|| port_of(paths, node.host_id()));
-        Self::start(ts, paths, status, &node, port, my_name)
+        if let Some(status) = state.running()
+            && let Some(peer) = status.find_peer(&host)
+        {
+            if !peer.online {
+                bail!("{} is offline on your tailnet", peer.name);
+            }
+            let port = port_override.unwrap_or_else(|| port_of(paths, peer.host_id()));
+            return Self::start(ts, paths, status, peer, port, my_name);
+        }
+        // Not a known Tailscale peer (or Tailscale isn't running): connect directly over TCP (LAN / IP).
+        let port = port_override.unwrap_or(DEFAULT_PORT);
+        if let Some(status) = state.running()
+            && !status.tun
+        {
+            // Userspace Tailscale with an unlisted Tailscale host/IP: try `tailscale nc` if it looks like ts.net or 100.x.
+            if host.ends_with(".ts.net") || host.starts_with("100.") {
+                let node = Node {
+                    name: host.split('.').next().unwrap_or(&host).to_string(),
+                    dns: host.clone(),
+                    addrs: vec![host.clone()],
+                    os: String::new(),
+                    user_id: 0,
+                    user: None,
+                    online: true,
+                    tagged: false,
+                    direct: false,
+                    relay: String::new(),
+                };
+                return Self::start(ts, paths, status, &node, port, my_name);
+            }
+        }
+        Self::start_direct(paths, &host, port, my_name)
     }
 
     /// Until the host's user confirms the code (`Ok`) or rejects it, or the
@@ -238,22 +484,33 @@ impl Pairing {
 
     /// Remember the host and its key (after both users confirmed).
     pub fn pin(&self) -> Result<KnownHost> {
-        let dns = self.node.host_id().to_string();
-        let name =
-            if self.node.name.is_empty() || (self.node.addrs.first().is_some_and(|a| *a == self.node.name) && !self.host_name.is_empty()) {
+        let (dns, name, addr, port) = if let Some(node) = &self.node {
+            let dns = node.host_id().to_string();
+            let name = if node.name.is_empty() || (node.addrs.first().is_some_and(|a| *a == node.name) && !self.host_name.is_empty()) {
                 self.host_name.clone()
             } else {
-                self.node.name.clone()
+                node.name.clone()
             };
+            (dns, name, node.addr().unwrap_or_default().to_string(), self.port)
+        } else {
+            let name = if !self.host_name.is_empty() {
+                self.host_name.clone()
+            } else {
+                self.lan.as_ref().map(|l| l.addr.clone()).unwrap_or_else(|| "goatty".into())
+            };
+            (lan_host_id(&self.key), name, String::new(), 0)
+        };
         pin_host(
             &self.paths,
             KnownHost {
                 dns,
                 name,
-                addr: self.node.addr().unwrap_or_default().to_string(),
-                port: self.port,
+                addr,
+                port,
                 key: self.key.clone(),
                 paired_unix: now_unix(),
+                lan_addr: self.lan.as_ref().map(|l| l.addr.clone()),
+                lan_port: self.lan.as_ref().map(|l| l.port),
             },
         )
     }
@@ -273,28 +530,194 @@ fn pin_host(paths: &Paths, host: KnownHost) -> Result<KnownHost> {
     let mut hosts = KnownHosts::load(&paths.hosts())?;
     hosts.add(host.clone());
     hosts.save(&paths.hosts())?;
-    Ok(host)
+    // Return the merged record (preserves both LAN and Tailscale endpoints).
+    Ok(hosts.get_by_key(&host.key).cloned().unwrap_or(host))
+}
+
+/// Pair with a discovered device in one step using the host's single-use
+/// short pairing code (`XXXX-XXXX`). Prefers LAN when available, falling back
+/// to Tailscale. Works without Tailscale CLI on mobile apps.
+pub fn pair_with_short_code(
+    ts: Option<&Tailscale>,
+    paths: &Paths,
+    device: &DiscoveredDevice,
+    code: &str,
+    my_name: &str,
+) -> Result<KnownHost> {
+    let identity = Identity::load_or_create(&paths.key())?;
+    let mut link = None;
+    let mut last_err = None;
+    if let Some(lan) = &device.lan {
+        match link::open(&Tailscale::system(), Mode::Direct, &lan.addr, lan.port, LAN_CONNECT_TIMEOUT) {
+            Ok(l) => link = Some(l),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if link.is_none()
+        && let Some(te) = &device.tailscale
+        && let Some(addr) = te.node.addr()
+    {
+        let (ts_ref, mode) = match ts.map(|t| (t, t.detect())) {
+            Some((t, State::Running(s))) => (t, Mode::for_tun(s.tun)),
+            _ => (&Tailscale::system(), Mode::Direct),
+        };
+        let owned_ts;
+        let ts_use = match ts {
+            Some(t) => t,
+            None => {
+                owned_ts = Tailscale::system();
+                &owned_ts
+            }
+        };
+        let _ = ts_ref;
+        match link::open(ts_use, mode, addr, te.port, CONNECT_TIMEOUT) {
+            Ok(l) => link = Some(l),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let l = link.ok_or_else(|| last_err.unwrap_or_else(|| anyhow::anyhow!("no reachable address for {}", device.name)))?;
+    let stderr = l.stderr.clone();
+    let mut reader = BufReader::new(l.reader);
+    let mut writer = l.writer;
+    let greeting = {
+        let _deadline = Deadline::start(&l.closer, CONNECT_TIMEOUT);
+        gateway::pair_with_short_code(&mut reader, &mut writer, &identity, my_name, Some(&device.key), code)
+    };
+    l.closer.close();
+    let greeting = greeting.map_err(|e| {
+        let said = stderr.lock().last().cloned();
+        match said {
+            Some(line) if e.downcast_ref::<GatewayError>().is_none() => e.context(format!("tailscale nc: {line}")),
+            _ => e,
+        }
+    })?;
+    let (dns, addr, port) = match &device.tailscale {
+        Some(te) => (te.node.host_id().to_string(), te.node.addr().unwrap_or_default().to_string(), te.port),
+        None => (lan_host_id(&greeting.key), String::new(), 0),
+    };
+    let name = if !device.name.is_empty() { device.name.clone() } else { greeting.name };
+    pin_host(
+        paths,
+        KnownHost {
+            dns,
+            name,
+            addr,
+            port,
+            key: greeting.key,
+            paired_unix: now_unix(),
+            lan_addr: device.lan.as_ref().map(|l| l.addr.clone()),
+            lan_port: device.lan.as_ref().map(|l| l.port),
+        },
+    )
+}
+
+/// Pair directly with `addr:port` using a short pairing code (`XXXX-XXXX`),
+/// with no Tailscale CLI required (for direct LAN IPs and mobile apps).
+pub fn pair_with_short_code_direct(
+    paths: &Paths,
+    addr: &str,
+    port: u16,
+    expected_key: Option<&str>,
+    code: &str,
+    my_name: &str,
+) -> Result<KnownHost> {
+    let identity = Identity::load_or_create(&paths.key())?;
+    let l = link::open(&Tailscale::system(), Mode::Direct, addr, port, CONNECT_TIMEOUT)?;
+    let mut reader = BufReader::new(l.reader);
+    let mut writer = l.writer;
+    let greeting = {
+        let _deadline = Deadline::start(&l.closer, CONNECT_TIMEOUT);
+        gateway::pair_with_short_code(&mut reader, &mut writer, &identity, my_name, expected_key, code)
+    };
+    l.closer.close();
+    let greeting = greeting?;
+    let name = if !greeting.name.is_empty() { greeting.name } else { addr.to_string() };
+    pin_host(
+        paths,
+        KnownHost {
+            dns: lan_host_id(&greeting.key),
+            name,
+            addr: String::new(),
+            port: 0,
+            key: greeting.key,
+            paired_unix: now_unix(),
+            lan_addr: Some(addr.to_string()),
+            lan_port: Some(port),
+        },
+    )
 }
 
 /// Pair with a host in one step using a one-time pairing code (`goatty-pair:…`)
 /// printed by `goattyd net pair` or Settings → Network on that host.
+/// Supports v1 (Tailscale) and v2 (LAN-only or dual LAN + Tailscale) tokens.
 pub fn pair_with_token(ts: &Tailscale, paths: &Paths, token_str: &str, my_name: &str) -> Result<KnownHost> {
     let token = PairToken::decode(token_str)?;
-    let state = ts.detect();
-    let status = state.running().ok_or_else(|| anyhow::anyhow!("{}", state.describe()))?;
-    let peer = if !token.dns.is_empty() { status.find_peer(&token.dns) } else { None }
-        .or_else(|| (!token.addr.is_empty()).then(|| status.find_peer(&token.addr)).flatten());
-    if let Some(p) = peer.filter(|p| !p.online) {
-        bail!("{} is offline on your tailnet", p.name);
-    }
-    let addr = peer
-        .and_then(Node::addr)
-        .map(String::from)
-        .or_else(|| (!token.addr.is_empty()).then(|| token.addr.clone()))
-        .or_else(|| (!token.dns.is_empty()).then(|| token.dns.clone()))
-        .context("pairing code has no reachable tailnet address")?;
     let identity = Identity::load_or_create(&paths.key())?;
-    let l = link::open(ts, Mode::for_tun(status.tun), &addr, token.port, CONNECT_TIMEOUT)?;
+    let ts_state = ts.detect();
+
+    // Resolve Tailscale peer (if Tailscale is running and token has Tailscale info).
+    let ts_peer = ts_state.running().and_then(|status| {
+        if !token.dns.is_empty() { status.find_peer(&token.dns) } else { None }
+            .or_else(|| (!token.addr.is_empty()).then(|| status.find_peer(&token.addr)).flatten())
+            .map(|p| (status, p))
+    });
+
+    // Try opening a link: Tailscale (if running & token has Tailscale), else
+    // LAN (if token has LAN), else direct Tailscale IP (mobile VPN TUN).
+    let mut opened: Option<Link> = None;
+    let mut ts_err: Option<anyhow::Error> = None;
+
+    if token.has_tailnet()
+        && let Some(status) = ts_state.running()
+    {
+        let peer = ts_peer.map(|(_, p)| p);
+        if let Some(p) = peer.filter(|p| !p.online) {
+            if !token.has_lan() {
+                bail!("{} is offline on your tailnet", p.name);
+            }
+        } else {
+            let addr = peer
+                .and_then(Node::addr)
+                .map(String::from)
+                .or_else(|| (!token.addr.is_empty()).then(|| token.addr.clone()))
+                .or_else(|| (!token.dns.is_empty()).then(|| token.dns.clone()));
+            if let Some(addr) = addr {
+                match link::open(ts, Mode::for_tun(status.tun), &addr, token.port, CONNECT_TIMEOUT) {
+                    Ok(l) => opened = Some(l),
+                    Err(e) => ts_err = Some(e),
+                }
+            }
+        }
+    }
+
+    if opened.is_none() && token.has_lan() {
+        match link::open(ts, Mode::Direct, &token.lan_addr, token.lan_port, CONNECT_TIMEOUT) {
+            Ok(l) => opened = Some(l),
+            Err(e) => {
+                if ts_err.is_none() {
+                    ts_err = Some(e);
+                }
+            }
+        }
+    }
+
+    if opened.is_none() && token.has_tailnet() && matches!(ts_state, State::NotInstalled) && !token.addr.is_empty() {
+        match link::open(ts, Mode::Direct, &token.addr, token.port, CONNECT_TIMEOUT) {
+            Ok(l) => opened = Some(l),
+            Err(e) => ts_err = Some(e),
+        }
+    }
+
+    let l = match opened {
+        Some(l) => l,
+        None => {
+            if let Some(e) = ts_err {
+                return Err(e);
+            }
+            bail!("{}", ts_state.describe());
+        }
+    };
+
     let stderr = l.stderr.clone();
     let mut reader = BufReader::new(l.reader);
     let mut writer = l.writer;
@@ -310,12 +733,28 @@ pub fn pair_with_token(ts: &Tailscale, paths: &Paths, token_str: &str, my_name: 
             _ => e,
         }
     })?;
-    let dns = peer.map(|p| p.host_id().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| token.host_id().to_string());
+
+    let peer = ts_peer.map(|(_, p)| p);
+    let dns = peer.map(|p| p.host_id().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| token.host_id());
+    let addr =
+        peer.and_then(Node::addr).map(String::from).or_else(|| (!token.addr.is_empty()).then(|| token.addr.clone())).unwrap_or_default();
     let name = peer
         .map(|p| p.name.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| if !greeting.name.is_empty() { greeting.name.clone() } else { token.display_name().to_string() });
-    pin_host(paths, KnownHost { dns, name, addr, port: token.port, key: greeting.key, paired_unix: now_unix() })
+    pin_host(
+        paths,
+        KnownHost {
+            dns,
+            name,
+            addr,
+            port: token.port,
+            key: greeting.key,
+            paired_unix: now_unix(),
+            lan_addr: token.has_lan().then(|| token.lan_addr.clone()),
+            lan_port: token.has_lan().then_some(token.lan_port),
+        },
+    )
 }
 
 /// Outcome of pairing a remote host through an already-authenticated control
@@ -386,14 +825,14 @@ pub fn pair_via_remote(
     let my_key = identity.public();
     if let Err(e) = net_rpc(&Request::AuthorizeDevice { key: my_key.clone(), name: my_name.to_string() }) {
         if format!("{e:#}").contains("bad tailnet request") {
-            // Older remote goattyd without `AuthorizeDevice`: verify the key
-            // and 6-digit code across the authenticated SSH channel instead.
             pair_via_window_fallback(&mut net_rpc, ts, paths, my_name, &remote_dns, &remote_addr, &remote_name, remote_port, &remote_key)?;
         } else {
             return Err(e);
         }
     }
 
+    let lan_addr = status.lan_listening.then(|| status.lan_addrs.first().cloned()).flatten();
+    let lan_port = lan_addr.is_some().then_some(status.lan_port);
     let host = pin_host(
         paths,
         KnownHost {
@@ -403,6 +842,8 @@ pub fn pair_via_remote(
             port: remote_port,
             key: remote_key.clone(),
             paired_unix: now_unix(),
+            lan_addr,
+            lan_port,
         },
     )?;
 
@@ -481,7 +922,7 @@ fn check_reachability(ts: &Tailscale, dns: &str, addr: &str, port: u16, expected
 
 /// The port to use for `dns`: the one it paired on, else the default.
 pub fn port_of(paths: &Paths, dns: &str) -> u16 {
-    known_hosts(paths).into_iter().find(|h| h.dns == dns).map_or(DEFAULT_PORT, |h| h.port)
+    known_hosts(paths).into_iter().find(|h| h.dns == dns && h.port > 0).map_or(DEFAULT_PORT, |h| h.port)
 }
 
 /// This computer's name to introduce itself with when pairing.

@@ -66,10 +66,33 @@ fn host(fake: &Fake, root: &Path) -> Arc<Host> {
     let socket = goatty_net::gateway_socket(&root.join("run/goattyd.sock"));
     let host = Arc::new(Host::new(fake.ts(), Paths::new(root.join("tailnet")), socket, info).unwrap());
     // The "daemon": echo five bytes, as if it spoke the goatty protocol.
-    host.start(Box::new(|mut s, _device| {
+    host.start(Box::new(|stream, cipher, _device| {
         let mut buf = [0u8; 5];
-        if s.read_exact(&mut buf).is_ok() {
-            let _ = s.write_all(&buf);
+        match (stream, cipher) {
+            (goatty_net::host::AcceptedStream::Unix(mut s), None) => {
+                if s.read_exact(&mut buf).is_ok() {
+                    let _ = s.write_all(&buf);
+                }
+            }
+            (goatty_net::host::AcceptedStream::Unix(s), Some(c)) => {
+                let (mut r, mut w) = c.wrap(s.try_clone().unwrap(), s);
+                if r.read_exact(&mut buf).is_ok() {
+                    let _ = w.write_all(&buf);
+                    let _ = w.flush();
+                }
+            }
+            (goatty_net::host::AcceptedStream::Tcp(s), Some(c)) => {
+                let (mut r, mut w) = c.wrap(s.try_clone().unwrap(), s);
+                if r.read_exact(&mut buf).is_ok() {
+                    let _ = w.write_all(&buf);
+                    let _ = w.flush();
+                }
+            }
+            (goatty_net::host::AcceptedStream::Tcp(mut s), None) => {
+                if s.read_exact(&mut buf).is_ok() {
+                    let _ = s.write_all(&buf);
+                }
+            }
         }
     }));
     host

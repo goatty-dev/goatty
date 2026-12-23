@@ -1,23 +1,23 @@
-//! The Network page (#15, #301): open your other computers over the user's
-//! tailnet, without SSH.
+//! The Network page (#15, #301): connect your computers and phone over your
+//! local network (LAN) or Tailscale, without SSH.
 //!
-//! Built for someone who just wants two computers connected, so it has one
-//! idea per part:
-//! - **The intro card** says what this is for and how pairing works, in two
-//!   steps: on the computer you want to open, *Show pairing code*; on the one
-//!   you're using, *Add a computer* and paste it. Until Tailscale works, it
-//!   is a setup checklist instead. When the window shows a remote SSH host,
-//!   it offers to pair that host in one click.
+//! Built for someone who just wants two devices connected with zero SSH config:
+//! - **The intro card** explains pairing in two steps: on the computer you
+//!   want to open, *Show pairing code* (works right away on your local network
+//!   with end-to-end encryption, and over Tailscale too when available); on
+//!   the computer or phone you're using, click *Pair* next to the discovered
+//!   device and enter the code (or *Add a computer* to paste a code).
 //! - **The panels** for those two actions open right under it: the code to
-//!   paste (or an SSH host to pair over SSH), and this host's one-time code
-//!   with the 6-digit requests to accept.
-//! - **Your computers** is one list. Pairing is one-way (the computer that
-//!   pasted the code can open the other), so each row says in plain words
-//!   which way it works: the hosts this computer paired with, the devices
-//!   paired with this host (merged by their goatty key), and the computers
-//!   discovery found. One Unpair removes both directions here.
-//! - **Advanced** (folded) holds what most people never touch: the sharing
-//!   switch (turned on by *Show pairing code*), the port and discovery.
+//!   paste (or an SSH host to pair over SSH), and this host's short code
+//!   (`XXXX-XXXX`), full `goatty-pair:…` code, and incoming 6-digit requests.
+//! - **Your computers** is one list merging paired hosts, inbound paired
+//!   devices, and auto-discovered devices from both LAN (mDNS) and Tailscale.
+//!   Clicking *Pair* on a discovered device opens an inline short-code box
+//!   with a 6-digit screen-match alternative.
+//! - **Sharing** lets you toggle local-network discoverability directly, with
+//!   optional Tailscale setup guidance when Tailscale isn't installed.
+//! - **Advanced** (folded) holds Tailscale sharing, ports, and discovery
+//!   switches.
 
 use std::time::Duration;
 
@@ -43,8 +43,14 @@ use crate::ui::style::{Ui, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
 /// Search labels of the rows inside Advanced: a search for one opens it.
-const ADVANCED_ROWS: [&str; 4] =
-    ["Let paired computers open this one", "Port", "Find computers on your Tailscale network", "Include tagged and shared devices"];
+const ADVANCED_ROWS: [&str; 6] = [
+    "Let paired computers open this one over Tailscale",
+    "LAN port",
+    "Tailscale port",
+    "Find computers on your local network (LAN)",
+    "Find computers on your Tailscale network",
+    "Include tagged and shared devices",
+];
 
 pub struct NetPage {
     pub status: Option<NetStatus>,
@@ -52,9 +58,16 @@ pub struct NetPage {
     pub loading: bool,
     /// A change (enable, pairing, revoke) is running.
     pub busy: bool,
+    /// Tailscale port input.
     pub port: Entity<TextInput>,
-    /// The pairing code (or a Tailscale host[:port]) to pair with.
+    /// LAN port input.
+    pub lan_port: Entity<TextInput>,
+    /// The pairing code (or a host[:port]) to pair with in "Add a computer".
     pub pair_input: Entity<TextInput>,
+    /// Short pairing code entered inline under a discovered device row.
+    pub device_code: Entity<TextInput>,
+    /// The discovered device (`host_id`) whose inline pairing box is open.
+    pairing_device: Option<String>,
     /// An SSH host to pair over its SSH connection.
     pub ssh_input: Entity<TextInput>,
     /// The "Add a computer" panel is open.
@@ -80,8 +93,10 @@ pub struct NetPage {
 
 impl NetPage {
     pub fn new(cx: &mut Context<'_, SettingsWindow>) -> Self {
-        let port = cx.new(|cx| TextInput::new("7422", "", cx).label("Port"));
-        let pair_input = cx.new(|cx| TextInput::new("goatty-pair:…", "", cx).label("Pairing code"));
+        let port = cx.new(|cx| TextInput::new("7422", "", cx).label("Tailscale port"));
+        let lan_port = cx.new(|cx| TextInput::new("7422", "", cx).label("LAN port"));
+        let pair_input = cx.new(|cx| TextInput::new("XXXX-XXXX, goatty-pair:…, or IP/host", "", cx).label("Pairing code"));
+        let device_code = cx.new(|cx| TextInput::new("XXXX-XXXX", "", cx).label("Short pairing code"));
         let ssh_input = cx.new(|cx| TextInput::new("user@server, or a name from ~/.ssh/config", "", cx).label("SSH host"));
         let subs = vec![
             cx.subscribe(&port, |view, _, ev: &TextInputEvent, cx| {
@@ -89,9 +104,19 @@ impl NetPage {
                     view.net_change_port(cx);
                 }
             }),
+            cx.subscribe(&lan_port, |view, _, ev: &TextInputEvent, cx| {
+                if let TextInputEvent::Submitted(_) = ev {
+                    view.net_change_lan_port(cx);
+                }
+            }),
             cx.subscribe(&pair_input, |view, _, ev: &TextInputEvent, cx| {
                 if let TextInputEvent::Submitted(_) = ev {
                     view.net_pair_input(cx);
+                }
+            }),
+            cx.subscribe(&device_code, |view, _, ev: &TextInputEvent, cx| {
+                if let TextInputEvent::Submitted(_) = ev {
+                    view.net_submit_device_code(cx);
                 }
             }),
             cx.subscribe(&ssh_input, |view, _, ev: &TextInputEvent, cx| {
@@ -106,7 +131,10 @@ impl NetPage {
             loading: false,
             busy: false,
             port,
+            lan_port,
             pair_input,
+            device_code,
+            pairing_device: None,
             ssh_input,
             adding: false,
             server: false,
@@ -127,10 +155,10 @@ impl NetPage {
         self.poll = None;
         self.loading = false;
         self.busy = false;
+        self.pairing_device = None;
         self.host_gen += 1;
     }
 
-    /// A number for the next request.
     fn next(&mut self) -> u64 {
         self.seq += 1;
         self.seq
@@ -152,7 +180,7 @@ fn days_ago(then_unix: u64) -> String {
     }
 }
 
-/// A monospace pill with a Copy button (for commands and one-time pairing codes).
+/// A monospace pill with a Copy button (for commands and pairing codes).
 fn copyable(
     id: impl Into<gpui::ElementId>,
     value: String,
@@ -181,6 +209,31 @@ fn copyable(
         .child(icon_button(id, Icon::Copy, "Copy", ui, move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
             toast::show(cx, Toast::success(copied_msg).key("settings.net.copy"));
+        }))
+}
+
+/// A prominent monospace pill with a Copy button for the short pairing code.
+fn copyable_short_code(id: impl Into<gpui::ElementId>, value: String, ui: Ui, cx: &Context<'_, SettingsWindow>) -> gpui::Div {
+    let shown = SharedString::from(value.clone());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .px(px(14.))
+                .py(px(8.))
+                .rounded(px(radius::of(10.)))
+                .bg(ui.accent_soft)
+                .text_color(ui.accent_text)
+                .font_family(kit::mono(cx))
+                .text_size(px(text::TITLE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(shown),
+        )
+        .child(icon_button(id, Icon::Copy, "Copy short code", ui, move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            toast::show(cx, Toast::success("Copied short pairing code").key("settings.net.copy"));
         }))
 }
 
@@ -226,16 +279,16 @@ fn with_bold(ui: Ui, before: &str, bold: &str, after: &str) -> gpui::Div {
 /// can do here.
 struct Peer {
     name: String,
-    /// Its MagicDNS name, when this computer paired with it or found it.
+    /// Stable host identifier (`box.ts.net` or `lan:<key-prefix>`).
     dns: Option<String>,
     /// This computer paired with it (and its key still matches): it can be opened from here.
     out: bool,
-    /// Discovery's one line about it (path, offline, …).
+    /// Discovery's one line about it (LAN, tailnet path, offline, …).
     detail: Option<String>,
     /// Paired with this host: it can open this one.
     inbound: Option<Device>,
-    /// What discovery found (to pair with it).
-    found: Option<goatty_client::tailnet::Found>,
+    /// Unified discovered device (LAN and/or Tailscale) to pair with.
+    found: Option<goatty_client::tailnet::FoundDevice>,
 }
 
 impl SettingsWindow {
@@ -254,11 +307,10 @@ impl SettingsWindow {
             let result = cx.background_executor().spawn(async move { link.net(&Request::Status) }).await;
             let _ = this.update(cx, |view, cx| {
                 if view.net.host_gen != host_gen {
-                    return; // asked of the host the window showed before
+                    return;
                 }
                 view.net.loading = false;
                 if seq < view.net.changed {
-                    // Read before a change that answered (or will answer) with a newer status.
                     return;
                 }
                 view.net_show(result, cx);
@@ -273,6 +325,10 @@ impl SettingsWindow {
                 if self.net.status.as_ref().is_none_or(|old| old.port != s.port) {
                     let port = s.port.to_string();
                     self.net.port.update(cx, |i, cx| i.set_text(&port, cx));
+                }
+                if self.net.status.as_ref().is_none_or(|old| old.lan_port != s.lan_port) {
+                    let lp = s.lan_port.to_string();
+                    self.net.lan_port.update(cx, |i, cx| i.set_text(&lp, cx));
                 }
                 self.net.status = Some(s);
                 self.net.error = None;
@@ -313,8 +369,7 @@ impl SettingsWindow {
                 match result {
                     Ok(s) => view.net_show(Ok(s), cx),
                     Err(e) => {
-                        toast::show(cx, Toast::error("Tailscale").body(format!("{e:#}")).key("settings.net"));
-                        // What went wrong shows on the page too (the route's state).
+                        toast::show(cx, Toast::error("Network").body(format!("{e:#}")).key("settings.net"));
                         view.load_net(cx);
                     }
                 }
@@ -323,20 +378,76 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// Ask the host and the tailnet again (after fixing Tailscale outside goatty).
+    /// Ask the host and discovery again (after changing network or Tailscale).
     fn net_check_again(&mut self, cx: &mut Context<'_, Self>) {
         self.load_net(cx);
         tailnet::refresh_now(cx);
     }
 
-    /// Open the pairing window, turning sharing on first if it's off.
+    /// Open the pairing window, enabling LAN sharing automatically if neither
+    /// LAN nor Tailscale is enabled yet (and trying Tailscale if running).
     fn net_show_code(&mut self, cx: &mut Context<'_, Self>) {
-        let mut reqs = Vec::new();
-        if !self.net.status.as_ref().is_some_and(|s| s.available) {
-            reqs.push(Request::Enable { port: None });
+        let Some(link) = self.link.clone() else { return };
+        if self.net.busy {
+            return;
         }
-        reqs.push(Request::OpenPairing { secs: None });
-        self.net_do(reqs, cx);
+        let status = self.net.status.clone();
+        self.net.busy = true;
+        let (host_gen, seq) = (self.net.host_gen, self.net.next());
+        self.net.changed = seq;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let s = match status {
+                        Some(s) => s,
+                        None => link.net(&Request::Status)?,
+                    };
+                    let mut enabled_any = s.available || s.lan_available;
+                    // Always make LAN available when turning on pairing from a fresh state
+                    // so local devices and phones can discover and pair immediately without sudo.
+                    if !s.lan_available {
+                        match link.net(&Request::EnableLan { port: None }) {
+                            Ok(_) => enabled_any = true,
+                            Err(e) => {
+                                if !s.available && s.tailscale.running().is_none() {
+                                    return Err(e);
+                                }
+                                log::warn!("lan enable during show-code failed: {e:#}");
+                            }
+                        }
+                    }
+                    // Also enable Tailscale Serve if Tailscale is running (best-effort when LAN is already up).
+                    if !s.available && s.tailscale.running().is_some() {
+                        match link.net(&Request::Enable { port: None }) {
+                            Ok(_) => {}
+                            Err(e) => {
+                                if !enabled_any {
+                                    return Err(e);
+                                }
+                                log::info!("tailscale enable skipped while LAN is active: {e:#}");
+                            }
+                        }
+                    }
+                    link.net(&Request::OpenPairing { secs: None })
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.net.host_gen != host_gen {
+                    return;
+                }
+                view.net.busy = false;
+                match result {
+                    Ok(s) => view.net_show(Ok(s), cx),
+                    Err(e) => {
+                        toast::show(cx, Toast::error("Network").body(format!("{e:#}")).key("settings.net"));
+                        view.load_net(cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn net_change_port(&mut self, cx: &mut Context<'_, Self>) {
@@ -354,16 +465,57 @@ impl SettingsWindow {
         }
     }
 
+    fn net_change_lan_port(&mut self, cx: &mut Context<'_, Self>) {
+        let text = self.net.lan_port.read(cx).text().trim().to_string();
+        match text.parse::<u16>() {
+            Ok(port) if port > 0 => {
+                if self.net.status.as_ref().is_some_and(|s| s.lan_port == port) {
+                    return;
+                }
+                self.net_do(vec![Request::EnableLan { port: Some(port) }], cx);
+            }
+            _ => {
+                toast::show(cx, Toast::error("That isn't a port").body("A number from 1 to 65535.").key("settings.net"));
+            }
+        }
+    }
+
     fn net_pair_input(&mut self, cx: &mut Context<'_, Self>) {
         let input = self.net.pair_input.read(cx).text().trim().to_string();
         if input.is_empty() {
-            toast::show(cx, Toast::warning("Paste the pairing code from the other computer").key("settings.net.pair"));
+            toast::show(cx, Toast::warning("Enter a pairing code, host name, or IP").key("settings.net.pair"));
             return;
         }
         self.net.pair_input.update(cx, |i, cx| i.set_text("", cx));
         self.net.adding = false;
         cx.notify();
         tailnet::pair_with_input(cx, &input);
+    }
+
+    fn net_submit_device_code(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(host_id) = self.net.pairing_device.clone() else { return };
+        let code = self.net.device_code.read(cx).text().trim().to_string();
+        let found = tailnet::current(cx).into_iter().find(|e| e.dns == host_id).and_then(|e| e.device);
+        let Some(fd) = found else {
+            self.net.pairing_device = None;
+            cx.notify();
+            return;
+        };
+        if code.is_empty() {
+            toast::show(
+                cx,
+                Toast::warning("Enter the short code shown on that computer, or click Match 6-digit code").key("settings.net.pair"),
+            );
+            return;
+        }
+        self.net.device_code.update(cx, |i, cx| i.set_text("", cx));
+        self.net.pairing_device = None;
+        cx.notify();
+        if let Some(tok) = goatty_net::pairing::PairToken::find(&code) {
+            tailnet::pair_token(cx, tok);
+        } else {
+            tailnet::pair_device_short_code(cx, fd.device, code);
+        }
     }
 
     fn net_pair_ssh(&mut self, cx: &mut Context<'_, Self>) {
@@ -409,32 +561,29 @@ impl SettingsWindow {
 
     // ---- The intro card ---------------------------------------------------------------
 
-    /// What this page is for, how pairing works, and its two actions; a setup
-    /// checklist while Tailscale doesn't work. `s` is `None` while loading.
+    /// What this page is for, how pairing works, and its two actions. Always
+    /// usable over the local network (LAN), even when Tailscale isn't installed.
     fn intro(&self, ui: Ui, s: Option<&NetStatus>, label: &str, local: bool, cx: &Context<'_, Self>) -> gpui::Div {
-        let ready = s.is_some_and(|s| s.tailscale.running().is_some());
         let heading = div().text_size(px(text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(ui.text);
         let Some(s) = s else {
             return kit::card(ui)
                 .p(px(20.))
                 .gap(px(14.))
                 .child(heading.child("Connect your computers"))
-                .child(kit::hint(ui, format!("Checking Tailscale on {}…", if local { "this computer" } else { label })));
+                .child(kit::hint(ui, format!("Checking network status on {}…", if local { "this computer" } else { label })));
         };
-        if !ready {
-            return kit::card(ui)
-                .p(px(20.))
-                .gap(px(14.))
-                .child(heading.child("Set up Tailscale first"))
-                .child(self.setup_steps(ui, s, label, local, cx));
-        }
         let open = s.pairing.is_some();
-        let me = s.tailscale.running().map(|r| r.me.name.clone()).unwrap_or_default();
-        let on = if local {
-            format!("This computer is “{me}” on your Tailscale network.")
+        let mut status_parts = Vec::new();
+        if s.lan_listening {
+            let ip = s.lan_addrs.first().map(|a| format!(" ({a})")).unwrap_or_default();
+            status_parts.push(format!("Discoverable on local network{ip}"));
         } else {
-            format!("{label} is “{me}” on its Tailscale network.")
-        };
+            status_parts.push("Local network sharing is off".to_string());
+        }
+        if let Some(ts) = s.tailscale.running() {
+            status_parts.push(format!("Tailscale is on (“{}”)", ts.me.name));
+        }
+        let any_on = s.lan_listening || s.tailscale.running().is_some();
         kit::card(ui)
             .p(px(20.))
             .gap(px(14.))
@@ -443,7 +592,7 @@ impl SettingsWindow {
                     div()
                         .text_size(px(text::SMALL))
                         .text_color(ui.muted)
-                        .child("Open terminal tabs on your other computers from anywhere: no SSH keys, no open ports."),
+                        .child("Automatically find your other computers and connect from your laptop or phone — no SSH config needed."),
                 ),
             )
             .child(
@@ -452,7 +601,11 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(px(8.))
                     .child(step(ui, "1", with_bold(ui, "On the computer you want to open: ", "Show pairing code", ".")))
-                    .child(step(ui, "2", with_bold(ui, "On the computer you're using: ", "Add a computer", ", then paste the code."))),
+                    .child(step(
+                        ui,
+                        "2",
+                        with_bold(ui, "On the computer or phone you're using: click ", "Pair", " on it below and enter the code."),
+                    )),
             )
             .child(
                 div()
@@ -500,86 +653,96 @@ impl SettingsWindow {
                     .gap(px(6.))
                     .text_size(px(text::SMALL))
                     .text_color(ui.muted)
-                    .child(Icon::CircleCheck.show(|i| i.size(px(13.)).text_color(ui.success)))
-                    .child(SharedString::from(format!("Tailscale is on. {on}"))),
+                    .child(
+                        if any_on { Icon::CircleCheck } else { Icon::Info }
+                            .show(|i| i.size(px(13.)).text_color(if any_on { ui.success } else { ui.muted })),
+                    )
+                    .child(SharedString::from(status_parts.join(" · "))),
             )
     }
 
-    /// The checklist shown instead of the pairing steps while Tailscale isn't
-    /// usable: what to do depends on what's wrong.
-    fn setup_steps(&self, ui: Ui, s: &NetStatus, label: &str, local: bool, cx: &Context<'_, Self>) -> gpui::Div {
+    /// Optional non-blocking Tailscale guidance shown when Tailscale isn't
+    /// installed or signed in (LAN still works right away!).
+    fn tailscale_hint(&self, ui: Ui, s: &NetStatus, label: &str, local: bool, cx: &Context<'_, Self>) -> Option<kit::Section> {
+        if s.tailscale.running().is_some() {
+            return None;
+        }
         let here = if local { "this computer".to_string() } else { label.to_string() };
-        let back = "Come back here and click Check again.";
-        let (problem, steps, link): (String, Vec<String>, Option<(&str, &str)>) = match &s.tailscale {
+        let (title, desc, link): (String, String, Option<(&str, &str)>) = match &s.tailscale {
             State::NotInstalled => (
-                format!("Tailscale isn't installed on {here}."),
-                vec![
-                    "Install Tailscale on each computer you want to connect.".into(),
-                    "Sign in to Tailscale with the same account on each of them.".into(),
-                    back.into(),
-                ],
+                "Connect away from home with Tailscale".into(),
+                "Local network discovery works right away on Wi-Fi or Ethernet. Install Tailscale on your devices to reach them from anywhere.".into(),
                 Some(("Get Tailscale", "https://tailscale.com/download")),
             ),
             State::NotConnected { backend } if backend == "NeedsMachineAuth" => (
-                format!("Tailscale on {here} waits for your approval."),
-                vec!["Approve this computer in your Tailscale admin page.".into(), back.into()],
+                format!("Tailscale on {here} waits for approval"),
+                "Approve this computer in your Tailscale admin page, then click Check again.".into(),
                 Some(("Open Tailscale admin", "https://login.tailscale.com/admin/machines")),
             ),
-            State::NotConnected { backend } if backend == "Stopped" => {
-                (format!("Tailscale is turned off on {here}."), vec!["Turn Tailscale on in the Tailscale app.".into(), back.into()], None)
-            }
-            State::NotConnected { .. } => (
-                format!("Tailscale isn't signed in on {here}."),
-                vec!["Open Tailscale and sign in, with the same account as on your other computers.".into(), back.into()],
+            State::NotConnected { backend } if backend == "Stopped" => (
+                format!("Tailscale is turned off on {here}"),
+                "Turn Tailscale on in the Tailscale app to reach computers outside your local network.".into(),
                 None,
             ),
-            State::NotRunning { .. } => {
-                (format!("Tailscale isn't running on {here}."), vec!["Start the Tailscale app.".into(), back.into()], None)
-            }
+            State::NotConnected { .. } => (
+                format!("Tailscale isn't signed in on {here}"),
+                "Sign in to the Tailscale app with the same account on each device to connect from anywhere.".into(),
+                None,
+            ),
+            State::NotRunning { .. } => (
+                format!("Tailscale isn't running on {here}"),
+                "Start the Tailscale app if you also want to connect outside your local network.".into(),
+                None,
+            ),
             State::TooOld { version } => (
-                format!("Tailscale {version} on {here} is too old for goatty."),
-                vec!["Update Tailscale.".into(), back.into()],
+                format!("Tailscale {version} on {here} is too old"),
+                "Update Tailscale to reach computers outside your local network.".into(),
                 Some(("Update Tailscale", "https://tailscale.com/download")),
             ),
-            State::Running(_) => (String::new(), Vec::new(), None),
+            State::Running(_) => return None,
         };
-        let mut list = div().flex().flex_col().gap(px(8.));
-        for (i, s) in steps.into_iter().enumerate() {
-            list = list.child(step(ui, &(i + 1).to_string(), s));
+        let mut controls = div().flex().items_center().gap(px(6.));
+        if let Some((text, url)) = link {
+            controls =
+                controls.child(button_with("net-get-tailscale", Some(Icon::ExternalLink), text, ButtonKind::Normal, ui, move |_, cx| {
+                    crate::links::open_external_url(url, cx)
+                }));
         }
-        // Installing is the next step only when it's missing or too old; otherwise checking again is.
-        let check_kind = if link.is_some() { ButtonKind::Normal } else { ButtonKind::Primary };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .text_size(px(text::SMALL))
-                    .text_color(ui.muted)
-                    .child("goatty connects your computers through Tailscale, a free app that links your devices in a private network."),
+        controls = controls.child(button_with(
+            "net-check-again",
+            Some(Icon::Refresh),
+            "Check again",
+            ButtonKind::Normal,
+            ui,
+            self.act(cx, |v, cx| v.net_check_again(cx)),
+        ));
+        Some(section(ui, "Away from home (optional)").child(row(ui, title).icon(Icon::Globe).desc(desc).control(controls)))
+    }
+
+    /// Prominent Sharing section for making this computer discoverable on LAN.
+    fn sharing_section(&self, ui: Ui, s: &NetStatus, label: &str, local: bool, cx: &Context<'_, Self>) -> kit::Section {
+        let here = if local { "this computer".to_string() } else { label.to_string() };
+        let lan_on = s.lan_available;
+        let busy = self.net.busy;
+        let lan_desc = if s.lan_listening {
+            let ips = if s.lan_addrs.is_empty() { String::new() } else { format!(" ({})", s.lan_addrs.join(", ")) };
+            format!(
+                "Other goatty devices and phones on your Wi-Fi or LAN can discover {here} on port {}{ips}. All traffic is end-to-end encrypted.",
+                s.lan_port
             )
-            .child(banner(ui, Tone::Warning, problem, Vec::new()))
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .when_some(link, |d, (text, url)| {
-                        d.child(button_with("net-get-tailscale", Some(Icon::ExternalLink), text, ButtonKind::Primary, ui, move |_, cx| {
-                            crate::links::open_external_url(url, cx)
-                        }))
-                    })
-                    .child(button_with(
-                        "net-check-again",
-                        Some(Icon::Refresh),
-                        "Check again",
-                        check_kind,
-                        ui,
-                        self.act(cx, |v, cx| v.net_check_again(cx)),
-                    )),
-            )
+        } else if let Some(err) = &s.lan_error {
+            err.clone()
+        } else {
+            format!("Off: turn on so your laptop or phone on the same Wi-Fi/LAN can automatically see {here} and pair with a code.")
+        };
+        section(ui, "Sharing").child(
+            row(ui, "Discoverable on local network (LAN)").icon(Icon::Globe).desc(lan_desc).disabled(busy).control(toggle(
+                "net-lan-available",
+                lan_on,
+                ui,
+                self.act(cx, move |v, cx| v.net_do(vec![if lan_on { Request::DisableLan } else { Request::EnableLan { port: None } }], cx)),
+            )),
+        )
     }
 
     /// When the window shows a remote SSH host: pair it over Tailscale in one
@@ -622,10 +785,6 @@ impl SettingsWindow {
 
     // ---- The two action panels ----------------------------------------------------
 
-    /// Pairing this computer with another, in the order it's done: get the
-    /// code there (a server without a screen prints it with
-    /// `goattyd net pair`), then paste it here. A server reached with SSH
-    /// needs no code; that way is folded under the last row.
     fn add_panel(&self, ui: Ui, cx: &Context<'_, Self>) -> kit::Section {
         let code = input_with_button(
             &self.net.pair_input,
@@ -647,10 +806,15 @@ impl SettingsWindow {
             .child(
                 row(ui, "Get a pairing code from the other computer")
                     .step("1")
-                    .desc("With a screen: Settings → Network → Show pairing code. A server: run this on it")
+                    .desc("With a screen: Settings → Network → Show pairing code. Headless server: run this on it")
                     .below(copyable("net-copy-headless-cmd", "goattyd net pair".into(), "Copied command", ui, cx)),
             )
-            .child(row(ui, "Paste the code here").step("2").desc("It starts with goatty-pair: and works once").below(code))
+            .child(
+                row(ui, "Enter the code or address here")
+                    .step("2")
+                    .desc("A short code (XXXX-XXXX), a goatty-pair:… code, or a LAN/Tailscale IP or hostname")
+                    .below(code),
+            )
             .child(row(ui, "Reach it with SSH instead?").icon(Icon::Server).desc("No code needed: goatty sets it up over SSH").on_click(
                 "net-add-server",
                 cx.listener(|v, _, _, cx| {
@@ -675,8 +839,8 @@ impl SettingsWindow {
         sec
     }
 
-    /// The open pairing window: the code to paste on the other computer and
-    /// the requests waiting for a yes.
+    /// The open pairing window: the short code (for discovered devices / phone
+    /// app), the full `goatty-pair:…` token, and waiting 6-digit requests.
     fn code_panel(&self, ui: Ui, s: &NetStatus, label: &str, local: bool, cx: &Context<'_, Self>) -> Option<kit::Section> {
         let w = s.pairing.as_ref()?;
         let title = if local { "Pairing code for this computer".to_string() } else { format!("Pairing code for {label}") };
@@ -691,11 +855,22 @@ impl SettingsWindow {
                 v.net_do(vec![Request::ClosePairing], cx);
             }),
         ));
+        if let Some(sc) = &w.short_code {
+            sec = sec.child(
+                row(ui, "Short code for discovered devices & phone")
+                    .icon(Icon::KeyRound)
+                    .desc(format!(
+                        "Pick this device on your other computer or phone and type this code. Works once, for {} more.",
+                        mm_ss(w.secs_left)
+                    ))
+                    .below(copyable_short_code("net-copy-short-code", sc.clone(), ui, cx)),
+            );
+        }
         if let Some(tok) = &w.token {
             sec = sec.child(
-                row(ui, "Paste this code on the other computer")
-                    .icon(Icon::KeyRound)
-                    .desc(format!("There: Settings → Network → Add a computer. It works once, for {} more.", mm_ss(w.secs_left)))
+                row(ui, "Full pairing code (for manual entry)")
+                    .icon(Icon::Copy)
+                    .desc("Paste into Settings → Network → Add a computer if the device isn't on the same discovery network")
                     .below(copyable("net-copy-pair-token", tok.clone(), "Copied pairing code", ui, cx)),
             );
         }
@@ -704,13 +879,9 @@ impl SettingsWindow {
         }
         if w.pending.is_empty() {
             let name = s.tailscale.running().map_or(label, |r| r.me.name.as_str());
-            return Some(
-                sec.child(
-                    row(ui, "Waiting for the other computer…")
-                        .icon(Icon::Loader)
-                        .desc(format!("This updates by itself once the code is pasted there. (If they click Pair next to “{name}” instead, you confirm a 6-digit code here.)")),
-                ),
-            );
+            return Some(sec.child(row(ui, "Waiting for the other device…").icon(Icon::Loader).desc(format!(
+                "This updates by itself once the code is entered there. (Or click Match 6-digit code next to “{name}” to confirm here.)"
+            ))));
         }
         for p in &w.pending {
             let (yes, no) = (p.id, p.id);
@@ -777,7 +948,7 @@ impl SettingsWindow {
         Some(sec)
     }
 
-    /// Why other computers can't reach this host although sharing is on.
+    /// Why Tailscale peers can't reach this host although Tailscale sharing is on.
     fn route_problem(&self, ui: Ui, s: &NetStatus, cx: &Context<'_, Self>) -> Option<AnyElement> {
         if !s.available {
             return None;
@@ -785,28 +956,24 @@ impl SettingsWindow {
         let body = div().flex().flex_col().gap(px(10.)).px(px(16.)).py(px(12.));
         match &s.route {
             RouteStatus::Permission(p) => {
-                // The advice comes from the host: it may run another OS than this window.
                 let body = body.child(banner(
                     ui,
                     Tone::Warning,
-                    "Other computers can't reach this one yet: Tailscale needs your permission",
+                    "Tailscale peers can't reach this one yet: Tailscale needs your permission",
                     vec![p.advice().to_string()],
                 ));
                 Some(body.child(copyable("net-copy-direct", p.direct.clone(), "Copied", ui, cx)).into_any_element())
             }
             RouteStatus::PortTaken { .. } | RouteStatus::Failed { .. } => Some(
-                body.child(banner(ui, Tone::Danger, "Other computers can't reach this one", vec![s.route.describe(s.port)]))
+                body.child(banner(ui, Tone::Danger, "Tailscale peers can't reach this one", vec![s.route.describe(s.port)]))
                     .into_any_element(),
             ),
             RouteStatus::Off | RouteStatus::Active | RouteStatus::NoTailscale => None,
         }
     }
 
-    // ---- Your computers -------------------------------------------------------------
+    // ---- Your computers & discovered devices ----------------------------------------
 
-    /// One entry per computer: the hosts this computer paired with and the
-    /// ones discovery found, plus (`inbound`, when the page shows this
-    /// computer) the devices paired with it, matched by their goatty key.
     fn peers(&self, inbound: &[Device], cx: &Context<'_, Self>) -> Vec<Peer> {
         let known = cx.try_global::<TailnetList>().map(|l| l.known.clone()).unwrap_or_default();
         let mut out: Vec<(Peer, Option<String>)> = tailnet::current(cx)
@@ -816,9 +983,9 @@ impl SettingsWindow {
                     .iter()
                     .find(|h| h.dns == e.dns)
                     .map(|h| h.key.clone())
-                    .or_else(|| e.found.as_ref().map(|f| f.probe.greeting.key.clone()));
-                let detail = e.paired.then(|| e.detail.clone());
-                (Peer { name: e.name, dns: Some(e.dns), out: e.paired, detail, inbound: None, found: e.found }, key)
+                    .or_else(|| e.device.as_ref().map(|f| f.device.key.clone()));
+                let detail = Some(e.detail.clone());
+                (Peer { name: e.name, dns: Some(e.dns), out: e.paired, detail, inbound: None, found: e.device }, key)
             })
             .collect();
         for d in inbound {
@@ -833,27 +1000,32 @@ impl SettingsWindow {
         out.into_iter().map(|(p, _)| p).collect()
     }
 
-    /// The plain-words line under a computer.
     fn peer_desc(p: &Peer, here: &str, sharing: bool) -> String {
-        // Discovery's path line without the "tailnet" it always starts with.
         let reach = p.detail.as_deref().map(|d| d.strip_prefix("tailnet · ").unwrap_or(d)).filter(|d| *d != "tailnet");
         let reach = reach.map(|r| match r {
-            "direct" => "online".to_string(),
-            "relayed" => "online (relayed)".to_string(),
-            r if r.starts_with("relay ") => format!("online ({r})"),
+            "direct" => "Tailscale · online".to_string(),
+            "relayed" => "Tailscale · online (relayed)".to_string(),
+            r if r.starts_with("relay ") => format!("Tailscale · online ({r})"),
             "not on your tailnet any more" => "not on your Tailscale network any more".to_string(),
             r => r.to_string(),
         });
         let what = match (p.out, &p.inbound) {
             (true, Some(_)) => "Paired both ways: you can open it, and it can open this computer".to_string(),
             (true, None) => "You can open it from here".to_string(),
-            (false, Some(_)) if !sharing => format!("Can't open {here} while sharing is off (Advanced)"),
+            (false, Some(_)) if !sharing => format!("Can't open {here} while sharing is off"),
             (false, Some(_)) if p.found.is_some() => format!("It can open {here} · click Pair to open it from here too"),
             (false, Some(_)) => format!("It can open {here}, not the other way. To open it from here, use Add a computer."),
             (false, None) => match &p.found {
                 Some(f) if f.key_changed => "Its goatty identity changed. Pair again only if you reinstalled it.".to_string(),
-                Some(f) if f.probe.pairing => "Ready to pair: click Pair, then confirm the code on both screens".to_string(),
-                _ => "Not paired yet. Click Show pairing code on it, then click Pair here.".to_string(),
+                Some(f) if f.device.pairing => {
+                    let via = device_via(&f.device);
+                    format!("Discovered ({via}) · ready to pair: click Pair and enter its code")
+                }
+                Some(f) => {
+                    let via = device_via(&f.device);
+                    format!("Discovered ({via}) · not paired yet. Click Show pairing code on it, then click Pair here.")
+                }
+                None => "Not paired yet.".to_string(),
             },
         };
         match reach {
@@ -862,38 +1034,30 @@ impl SettingsWindow {
         }
     }
 
-    /// Every computer, one row each, with what can be done with it.
+    /// Every paired and discovered computer, one row each.
     fn computers_section(&self, ui: Ui, s: Option<&NetStatus>, local: bool, cx: &Context<'_, Self>) -> kit::Section {
         let inbound: &[Device] = match s {
             Some(s) if local => &s.devices,
             _ => &[],
         };
-        let sharing = s.is_some_and(|s| s.available);
-        // This computer's Tailscale is only known when the page shows this computer.
-        let ready = !local || s.is_none_or(|s| s.tailscale.running().is_some());
+        let sharing = s.is_some_and(|s| s.available || s.lan_available);
         let peers = self.peers(inbound, cx);
         let mut sec = section(ui, "Your computers");
-        if ready && !peers.is_empty() {
+        if !peers.is_empty() {
             sec = sec.desc(if local {
-                "Pairing works one way: the computer where you paste the code can open the other"
+                "Paired computers and devices automatically discovered on your local network (LAN) and Tailscale"
             } else {
-                "The computers this computer is paired with"
+                "The computers this computer is paired with and devices discovered on its network"
             });
         }
-        if ready {
-            sec = sec.action(button_with("net-refresh-peers", Some(Icon::Refresh), "Refresh", ButtonKind::Normal, ui, |_, cx| {
-                tailnet::refresh_now(cx);
-            }));
-        }
+        sec = sec.action(button_with("net-refresh-peers", Some(Icon::Refresh), "Refresh", ButtonKind::Normal, ui, |_, cx| {
+            tailnet::refresh_now(cx);
+        }));
         if peers.is_empty() {
-            return sec.child(row(ui, "No computers yet").icon(Icon::Monitor).desc(if ready {
-                "Pair your first one with the two steps above. Computers on your Tailscale network that run goatty show up here too."
-            } else {
-                "Set up Tailscale above first."
-            }));
+            return sec.child(row(ui, "No computers found yet").icon(Icon::Monitor).desc(
+                "Computers running goattyd on your local network (LAN) or Tailscale show up here automatically once sharing is on. Click Show pairing code on the other computer, then Refresh.",
+            ));
         }
-        // If this Settings window is viewing a remote SSH host, opening that
-        // same host over Tailscale should replace its SSH tab(s) in-place.
         let ssh_self = (!local)
             .then(|| {
                 let conn = self.link.as_ref()?.ssh_connection()?;
@@ -901,16 +1065,16 @@ impl SettingsWindow {
                 Some((conn, id))
             })
             .flatten();
-        // Where keyboard focus goes when a row's Unpair removes it: the next row's, else the list's Refresh.
         let ids: Vec<String> = peers.iter().map(|p| format!("net-unpair-{}", p.dns.clone().unwrap_or_else(|| p.name.clone()))).collect();
         for (i, p) in peers.into_iter().enumerate() {
             let desc = Self::peer_desc(&p, "this computer", sharing);
             let mut controls = div().flex().items_center().gap(px(6.));
-            // A paired host's tabs are grouped under its Tailscale name: its color is chosen here (#616).
             let colored = p.out && p.dns.is_some();
             if colored {
                 controls = controls.child(self.host_color_button(ui, &p.name, &p.name, cx));
             }
+            let host_id_for_pair = p.dns.clone().unwrap_or_default();
+            let pairing_open_here = self.net.pairing_device.as_deref() == Some(host_id_for_pair.as_str()) && !host_id_for_pair.is_empty();
             if p.out
                 && let Some(dns) = p.dns.clone()
             {
@@ -929,13 +1093,28 @@ impl SettingsWindow {
                 ));
             } else if let Some(f) = p.found.clone() {
                 let again = f.key_changed;
+                let id = host_id_for_pair.clone();
                 controls = controls.child(button_with(
-                    SharedString::from(format!("net-pair-found-{}", f.node.dns)),
+                    SharedString::from(format!("net-pair-found-{id}")),
                     Some(Icon::Link),
-                    if again { "Pair again" } else { "Pair" },
-                    if f.probe.pairing { ButtonKind::Primary } else { ButtonKind::Normal },
+                    if pairing_open_here {
+                        "Cancel"
+                    } else if again {
+                        "Pair again"
+                    } else {
+                        "Pair"
+                    },
+                    if f.device.pairing && !pairing_open_here { ButtonKind::Primary } else { ButtonKind::Normal },
                     ui,
-                    move |_, cx| tailnet::pair(cx, f.clone()),
+                    self.act(cx, move |v, cx| {
+                        if v.net.pairing_device.as_deref() == Some(id.as_str()) {
+                            v.net.pairing_device = None;
+                        } else {
+                            v.net.device_code.update(cx, |i, cx| i.set_text("", cx));
+                            v.net.pairing_device = Some(id.clone());
+                        }
+                        cx.notify();
+                    }),
                 ));
             }
             if p.out || p.inbound.is_some() {
@@ -964,16 +1143,58 @@ impl SettingsWindow {
             let icon = if p.out || p.inbound.is_some() { Icon::Monitor } else { Icon::Globe };
             let editor =
                 (colored && self.hosts.editing.as_deref() == Some(p.name.as_str())).then(|| self.host_color_editor(ui, &p.name, cx));
-            sec = sec.child(row(ui, p.name).icon(icon).desc(desc).control(controls)).children(editor);
+            let pair_inline = (pairing_open_here && !p.out).then(|| {
+                let f = p.found.clone();
+                let dev_for_sas = f.as_ref().map(|x| x.device.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .pb(px(14.))
+                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child(SharedString::from(format!(
+                        "Enter the short code shown on {} (Settings → Network → Show pairing code, or `goattyd net pair`):",
+                        p.name
+                    ))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().w(px(180.)).min_w(px(130.)).child(self.net.device_code.clone()))
+                            .child(button_with(
+                                SharedString::from(format!("net-pair-code-submit-{host_id_for_pair}")),
+                                Some(Icon::Check),
+                                "Pair with code",
+                                ButtonKind::Primary,
+                                ui,
+                                self.act(cx, |v, cx| v.net_submit_device_code(cx)),
+                            ))
+                            .when_some(dev_for_sas, |d, dev| {
+                                d.child(button_with(
+                                    SharedString::from(format!("net-pair-sas-{host_id_for_pair}")),
+                                    Some(Icon::KeyRound),
+                                    "Match 6-digit code",
+                                    ButtonKind::Normal,
+                                    ui,
+                                    self.act(cx, move |v, cx| {
+                                        v.net.pairing_device = None;
+                                        cx.notify();
+                                        tailnet::pair_device(cx, dev.clone());
+                                    }),
+                                ))
+                            }),
+                    )
+            });
+            sec = sec.child(row(ui, p.name).icon(icon).desc(desc).control(controls)).children(editor).children(pair_inline);
         }
         sec.footer(format!(
-            "Computers you can open are also in the host switcher{}.",
+            "Paired and discovered devices also appear in the host switcher{}.",
             crate::ui::context_menu::shortcut_hint("connect_to_host", cx)
         ))
     }
 
-    /// A labeled Unpair that asks once more before it acts ("Confirm unpair"),
-    /// then hands keyboard focus to `after`, since its row goes away.
     fn unpair_button(
         &self,
         ui: Ui,
@@ -1003,14 +1224,13 @@ impl SettingsWindow {
         )
     }
 
-    /// When the window shows a remote host: the computers allowed to open it.
     fn remote_devices_section(&self, ui: Ui, s: &NetStatus, label: &str, cx: &Context<'_, Self>) -> kit::Section {
         let mut sec = section(ui, format!("Computers that can open {label}"));
         if s.devices.is_empty() {
             return sec.child(
                 row(ui, "None yet")
                     .icon(Icon::Shield)
-                    .desc(format!("Pair {label} above, or show its pairing code and paste it on another computer")),
+                    .desc(format!("Pair {label} above, or show its pairing code and enter it on another computer or phone")),
             );
         }
         let ids: Vec<String> = s.devices.iter().map(|d| format!("net-revoke-{}", &d.key[..16.min(d.key.len())])).collect();
@@ -1033,7 +1253,7 @@ impl SettingsWindow {
         let open = self.net.advanced || ADVANCED_ROWS.iter().any(|l| kit::is_focus_row(l));
         let mut sec = section(ui, "Advanced").child(
             row(ui, if open { "Hide advanced settings" } else { "Show advanced settings" })
-                .desc("Sharing switch, port and discovery: most people never need these")
+                .desc("Tailscale Serve, ports, and autodiscovery filters: most people never need these")
                 .on_click(
                     "net-advanced",
                     cx.listener(|v, _, _, cx| {
@@ -1053,23 +1273,32 @@ impl SettingsWindow {
             let state = match (available, &s.route, running) {
                 (true, RouteStatus::Active, Some(r)) => format!("On: reachable at {}, port {}", r.me.host_id(), s.port),
                 (true, _, _) => "On".to_string(),
-                (false, _, Some(_)) => "Off: paired computers can't connect. Showing a pairing code turns it on.".to_string(),
+                (false, _, Some(_)) => "Off: paired computers can't connect over Tailscale Serve.".to_string(),
                 (false, _, None) => "Needs Tailscale".to_string(),
             };
             sec = sec
-                .child(row(ui, "Let paired computers open this one").desc(state).disabled(running.is_none() && !available || busy).control(
-                    toggle(
-                        "net-available",
-                        available,
-                        ui,
-                        self.act(cx, move |v, cx| {
-                            v.net_do(vec![if available { Request::Disable } else { Request::Enable { port: None } }], cx)
-                        }),
-                    ),
-                ))
                 .child(
-                    row(ui, "Port")
-                        .desc(format!("The Tailscale port other computers use to reach {here}. Default 7422; press Enter to apply."))
+                    row(ui, "Let paired computers open this one over Tailscale")
+                        .desc(state)
+                        .disabled(running.is_none() && !available || busy)
+                        .control(toggle(
+                            "net-available",
+                            available,
+                            ui,
+                            self.act(cx, move |v, cx| {
+                                v.net_do(vec![if available { Request::Disable } else { Request::Enable { port: None } }], cx)
+                            }),
+                        )),
+                )
+                .child(
+                    row(ui, "LAN port")
+                        .desc(format!("The encrypted LAN TCP port for {here}. Default 7422; press Enter to apply."))
+                        .disabled(!s.lan_available || busy)
+                        .control(div().w(px(110.)).min_w(px(80.)).child(self.net.lan_port.clone())),
+                )
+                .child(
+                    row(ui, "Tailscale port")
+                        .desc(format!("The Tailscale Serve port for {here}. Default 7422; press Enter to apply."))
                         .disabled(!available || busy)
                         .control(div().w(px(110.)).min_w(px(80.)).child(self.net.port.clone())),
                 );
@@ -1077,8 +1306,16 @@ impl SettingsWindow {
         let settings = cx.global::<AppSettings>().file.value.tailnet.clone();
         sec = sec
             .child(
+                row(ui, "Find computers on your local network (LAN)")
+                    .desc("Automatically discover goattyd hosts on the same Wi-Fi or Ethernet via mDNS")
+                    .control(toggle("net-discover-lan", settings.discover_lan, ui, |_, cx| {
+                        AppSettings::update(cx, |s| s.tailnet.discover_lan = !s.tailnet.discover_lan);
+                        tailnet::refresh_now(cx);
+                    })),
+            )
+            .child(
                 row(ui, "Find computers on your Tailscale network")
-                    .desc("List your computers that run goatty, even before they're paired")
+                    .desc("List your Tailscale computers that run goattyd, even before they're paired")
                     .control(toggle("net-discover", settings.discover, ui, |_, cx| {
                         AppSettings::update(cx, |s| s.tailnet.discover = !s.tailnet.discover);
                         tailnet::refresh_now(cx);
@@ -1100,10 +1337,7 @@ impl SettingsWindow {
         let key = s.map(|s| {
             format!("{} goatty key: {} · ", if local { "This computer's".to_string() } else { format!("{label}'s") }, short(&s.key))
         });
-        sec.footer(format!(
-            "{}From a terminal: goatty net pair CODE (add a computer), goattyd net pair (show a code), goatty net pair --ssh HOST",
-            key.unwrap_or_default()
-        ))
+        sec.footer(format!("{}From a terminal: goatty net list, goatty net pair CODE, goattyd net pair [--lan]", key.unwrap_or_default()))
     }
 
     pub(super) fn network_page(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
@@ -1112,16 +1346,14 @@ impl SettingsWindow {
         let local = self.link.as_ref().is_none_or(|l| l.is_local());
         if let Some(e) = &self.net.error {
             let on = if local { "this computer".to_string() } else { label.clone() };
-            page = page.child(banner(ui, Tone::Danger, format!("Couldn't check Tailscale on {on}"), vec![e.clone()]));
+            page = page.child(banner(ui, Tone::Danger, format!("Couldn't check network status on {on}"), vec![e.clone()]));
         }
         let s = self.net.status.as_ref().filter(|_| self.net.error.is_none());
-        let ready = s.is_some_and(|s| s.tailscale.running().is_some());
-        // A remote SSH host: pairing it in one click is what the user most likely came for.
         if let Some(quick) = s.filter(|_| !local).and_then(|s| self.ssh_quick_pair(ui, s, &label, cx)) {
             page = page.child(quick);
         }
         page = page.child(kit::focus_target(ui, "Connect your computers", self.intro(ui, s, &label, local, cx)));
-        if ready && self.net.adding {
+        if self.net.adding {
             page = page.child(self.add_panel(ui, cx));
         }
         if let Some(code) = s.and_then(|s| self.code_panel(ui, s, &label, local, cx)) {
@@ -1133,6 +1365,21 @@ impl SettingsWindow {
             page = page.child(self.remote_devices_section(ui, s, &label, cx));
         }
         page = page.child(kit::focus_target(ui, "Your computers", div().child(self.computers_section(ui, s, local, cx))));
+        if let Some(s) = s {
+            page = page.child(self.sharing_section(ui, s, &label, local, cx));
+            if let Some(hint) = self.tailscale_hint(ui, s, &label, local, cx) {
+                page = page.child(hint);
+            }
+        }
         page.child(self.advanced_section(ui, s, &label, local, cx)).into_any_element()
+    }
+}
+
+fn device_via(d: &goatty_net::discovery::DiscoveredDevice) -> String {
+    match (&d.lan, &d.tailscale) {
+        (Some(lan), Some(_)) => format!("LAN {} · Tailscale", lan.addr),
+        (Some(lan), None) => format!("LAN {}", lan.addr),
+        (None, Some(_)) => "Tailscale".into(),
+        (None, None) => "network".into(),
     }
 }

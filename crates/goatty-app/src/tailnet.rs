@@ -1,26 +1,22 @@
-//! Computers on the user's tailnet that run goatty (#15), on the client
-//! side: the paired ones and the ones discovery found, as host switcher
-//! and palette entries, and pairing with a new one.
+//! Computers on the local network (LAN) and the user's tailnet that run
+//! `goattyd` (#15): paired devices and auto-discovered devices, as host
+//! switcher and palette entries, and pairing with a code or 6-digit match.
 //!
-//! Discovery runs in the background when the switcher, the palette or the
-//! Network page opens (`hosts::refresh`): one `tailscale status`, then a
-//! probe of goatty's port on each online peer of the same user. Nothing
-//! polls. Paired hosts connect through `Endpoint::Tailnet` like any other
-//! host (sessions, tabs, reconnect, shell setup sync).
-//!
-//! Pairing ([`pair`]): the host's user opens its pairing window ("Allow a
-//! new device", or `goattyd net pair`); here a toast shows the code, the
-//! user compares it with the host's screen and confirms on both. The host
-//! is pinned only when both confirmed.
+//! Discovery runs in the background when the switcher, palette, or Network
+//! page opens (`hosts::refresh`): LAN mDNS (`_goatty._tcp.local.`) and
+//! Tailscale peer probes run in parallel and merge by public key. Nothing
+//! polls in the background. Paired hosts connect through `Endpoint::Tailnet`
+//! (over encrypted LAN TCP or Tailscale) like any other host.
 
 use std::sync::Arc;
 
-use goatty_client::tailnet::{self, DirectPairOutcome, Discovery, Found, Pairing};
+use goatty_client::tailnet::{self, DirectPairOutcome, Discovery, FoundDevice, Pairing};
 use goatty_client::{Connection, Endpoint, RemoteProblem};
 use goatty_config::{HostColor, TabSettings};
 use goatty_net::Paths;
+use goatty_net::discovery::DiscoveredDevice;
 use goatty_net::gateway::{GatewayError, Refusal};
-use goatty_net::pairing::{KnownHost, PairToken, spaced};
+use goatty_net::pairing::{KnownHost, PairToken, looks_like_short_code, spaced};
 use goatty_net::tailscale::Tailscale;
 use gpui::{App, ClipboardItem, Global, Window};
 use parking_lot::Mutex;
@@ -32,7 +28,7 @@ use crate::settings::AppSettings;
 use crate::settings_window::{HostLink, HostLinkGlobal};
 use crate::toast::{self, Toast};
 
-/// goatty's tailnet files on this computer (device key, pinned hosts).
+/// goatty's tailnet/network files on this computer (device key, pinned hosts).
 /// `None` without `$HOME`: never a shared temporary directory, where
 /// another user could plant a key.
 pub fn paths() -> Option<Paths> {
@@ -44,23 +40,22 @@ fn known() -> Vec<KnownHost> {
     paths().map(|p| tailnet::known_hosts(&p)).unwrap_or_default()
 }
 
-/// What the switcher knows about the tailnet: the paired hosts and the
-/// last discovery.
+/// What the switcher knows about discovered & paired hosts across LAN and Tailscale.
 #[derive(Default)]
 pub struct TailnetList {
     pub known: Arc<Vec<KnownHost>>,
-    /// `None` until discovery ran (or with discovery off).
+    /// `None` until discovery ran (or with both LAN and Tailscale discovery off).
     pub discovery: Option<Arc<Discovery>>,
     reading: bool,
     /// A refresh was asked for while one ran: run another when it ends
     /// (its results may predate a pairing or a forget).
     again: bool,
     /// When the last discovery finished: the palette opens often, and each
-    /// discovery probes every online peer.
+    /// discovery probes online peers / queries mDNS.
     finished: Option<std::time::Instant>,
 }
 
-/// Discovery runs at most this often.
+/// Discovery runs at most this often unless explicitly forced.
 const REDISCOVER_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Global for TailnetList {}
@@ -72,9 +67,10 @@ pub fn refresh_now(cx: &mut App) {
     refresh(cx);
 }
 
-/// Re-read the paired hosts and, with `tailnet.discover`, discover peers
-/// in the background (at most every few seconds); observers of
-/// [`TailnetList`] hear about changes.
+/// Re-read the paired hosts and, with `tailnet.discover` or
+/// `tailnet.discover_lan`, discover peers on Tailscale and/or LAN in the
+/// background (at most every few seconds); observers of [`TailnetList`] hear
+/// about changes.
 pub fn refresh(cx: &mut App) {
     let list = cx.default_global::<TailnetList>();
     if list.reading {
@@ -92,9 +88,17 @@ pub fn refresh(cx: &mut App) {
             .spawn(async move {
                 let Some(paths) = paths() else { return (Vec::new(), None) };
                 let known = tailnet::known_hosts(&paths);
-                let discovery = settings
-                    .discover
-                    .then(|| tailnet::discover(&Tailscale::system(), &paths, goatty_net::DEFAULT_PORT, settings.all_devices));
+                let any_discover = settings.discover || settings.discover_lan;
+                let discovery = any_discover.then(|| {
+                    tailnet::discover_all(
+                        Some(&Tailscale::system()),
+                        &paths,
+                        goatty_net::DEFAULT_PORT,
+                        settings.all_devices,
+                        settings.discover,
+                        settings.discover_lan,
+                    )
+                });
                 (known, discovery)
             })
             .await;
@@ -120,46 +124,121 @@ pub fn refresh(cx: &mut App) {
     .detach();
 }
 
-/// A tailnet computer to offer.
+/// A network computer (LAN, Tailscale, or both) to offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub dns: String,
     pub name: String,
     pub paired: bool,
-    /// One line: path, offline, pairing open, ….
+    /// One line: transport, path, offline, ready to pair, ….
     pub detail: String,
-    /// What discovery found (to pair with it).
-    pub found: Option<Found>,
+    /// Unified discovered device (LAN and/or Tailscale).
+    pub device: Option<FoundDevice>,
+    pub has_lan: bool,
+    pub has_tailscale: bool,
 }
 
-/// The paired hosts (with what discovery saw of them), then the unpaired
-/// computers discovery found.
+/// The paired hosts (enriched with live discovery), followed by the unpaired
+/// discovered devices across LAN and Tailscale.
 pub fn entries(known: &[KnownHost], discovery: Option<&Discovery>) -> Vec<Entry> {
     let status = discovery.and_then(|d| d.tailscale.running());
-    let found = |dns: &str| discovery.and_then(|d| d.found.iter().find(|f| f.node.dns == dns));
+    let find_device = |h: &KnownHost| {
+        discovery.and_then(|d| {
+            d.devices
+                .iter()
+                .find(|fd| fd.device.key == h.key || fd.known_dns.as_deref() == Some(h.dns.as_str()) || fd.device.host_id() == h.dns)
+        })
+    };
     let mut out: Vec<Entry> = known
         .iter()
         .map(|h| {
-            let f = found(&h.dns);
+            let fd = find_device(h);
             let peer = status.and_then(|s| s.peer(&h.dns));
-            let detail = match (f, peer) {
+            let has_lan = h.has_lan() || fd.is_some_and(|f| f.device.lan.is_some());
+            let has_tailscale = h.has_tailnet() || fd.is_some_and(|f| f.device.tailscale.is_some());
+            let detail = match (fd, peer) {
                 (Some(f), _) if f.key_changed => "its goatty key changed: pair again".to_string(),
-                (Some(f), _) => path(&f.node),
-                (None, Some(p)) if !p.online => "offline".into(),
-                (None, Some(_)) => "not available right now".into(),
-                (None, None) if status.is_some() => "not on your tailnet any more".into(),
-                (None, None) => "tailnet".into(),
+                (Some(f), _) => discovered_connected_detail(&f.device),
+                (None, Some(p)) if !p.online => {
+                    if h.has_lan() {
+                        "LAN".into()
+                    } else {
+                        "offline".into()
+                    }
+                }
+                (None, Some(_)) => {
+                    if h.has_lan() {
+                        "LAN".into()
+                    } else {
+                        "not available right now".into()
+                    }
+                }
+                (None, None) if h.is_lan_only() => "LAN".into(),
+                (None, None) if status.is_some() => {
+                    if h.has_lan() {
+                        "LAN".into()
+                    } else {
+                        "not on your tailnet any more".into()
+                    }
+                }
+                (None, None) => {
+                    if has_lan && has_tailscale {
+                        "LAN · tailnet".into()
+                    } else if has_lan {
+                        "LAN".into()
+                    } else {
+                        "tailnet".into()
+                    }
+                }
             };
-            Entry { dns: h.dns.clone(), name: h.name.clone(), paired: f.is_none_or(|f| !f.key_changed), detail, found: f.cloned() }
+            Entry {
+                dns: h.dns.clone(),
+                name: h.name.clone(),
+                paired: fd.is_none_or(|f| !f.key_changed),
+                detail,
+                device: fd.cloned(),
+                has_lan,
+                has_tailscale,
+            }
         })
         .collect();
     if let Some(d) = discovery {
-        for f in d.found.iter().filter(|f| !known.iter().any(|h| h.dns == f.node.dns)) {
-            let detail = if f.probe.pairing { "on your tailnet · ready to pair".into() } else { "on your tailnet · not paired".into() };
-            out.push(Entry { dns: f.node.dns.clone(), name: f.node.name.clone(), paired: false, detail, found: Some(f.clone()) });
+        for fd in d.devices.iter().filter(|fd| {
+            let id = fd.device.host_id();
+            !known.iter().any(|h| h.key == fd.device.key || h.dns == id)
+        }) {
+            let via = transport_label(&fd.device);
+            let detail = if fd.device.pairing { format!("{via} · ready to pair") } else { format!("{via} · not paired") };
+            out.push(Entry {
+                dns: fd.device.host_id(),
+                name: fd.device.name.clone(),
+                paired: false,
+                detail,
+                device: Some(fd.clone()),
+                has_lan: fd.device.lan.is_some(),
+                has_tailscale: fd.device.tailscale.is_some(),
+            });
         }
     }
     out
+}
+
+fn transport_label(d: &DiscoveredDevice) -> &'static str {
+    match (&d.lan, &d.tailscale) {
+        (Some(_), Some(_)) => "LAN · tailnet",
+        (Some(_), None) => "LAN",
+        (None, Some(_)) => "on your tailnet",
+        (None, None) => "network",
+    }
+}
+
+fn discovered_connected_detail(d: &DiscoveredDevice) -> String {
+    match (&d.lan, &d.tailscale) {
+        (Some(_), Some(ts)) => format!("LAN · {}", path(&ts.node)),
+        (Some(lan), None) => format!("LAN · {}", lan.addr),
+        (None, Some(ts)) => path(&ts.node),
+        (None, None) => "online".into(),
+    }
 }
 
 /// `tailnet · direct` or `tailnet · relay fra`.
@@ -181,59 +260,87 @@ pub fn current(cx: &App) -> Vec<Entry> {
     }
 }
 
-/// The name a paired host is shown with (its Tailscale host name).
+/// The name a paired host is shown with.
 pub fn name_of(dns: &str) -> String {
     known().into_iter().find(|h| h.dns == dns).map_or_else(|| dns.split('.').next().unwrap_or(dns).to_string(), |h| h.name)
 }
 
 /// The palette's command for `e`: connect to a paired host (its id makes
-/// it a host for the switcher's session list), or pair with a found one.
+/// it a host for the switcher's session list), or pair with a discovered one.
 pub fn command(e: &Entry) -> Command {
     let mut c = if e.paired {
         let host = HostRef::Tailnet { dns: e.dns.clone(), name: e.name.clone() };
         let id = format!("tailnet.host:{}", e.dns);
-        let mut c = Command::handler(&id, "Tailnet", &format!("Connect to {}", e.name), move |_, cx| {
+        let category = if e.has_lan && !e.has_tailscale { "LAN" } else { "Tailnet" };
+        let mut c = Command::handler(&id, category, &format!("Connect to {}", e.name), move |_, cx| {
             let place = cx.global::<AppSettings>().client.ssh.open_in;
             hosts::open(cx, OpenRequest { host: host.clone(), attach: hosts::default_attach(cx), conn: None, place });
         });
         let live = hosts::live_detail(&HostRef::Tailnet { dns: e.dns.clone(), name: e.name.clone() });
-        c.detail = Some(live.map_or_else(|| e.detail.clone(), |l| format!("{l} · tailnet")).into());
+        let tag = if e.has_lan && !e.has_tailscale { "LAN" } else { "tailnet" };
+        c.detail = Some(live.map_or_else(|| e.detail.clone(), |l| format!("{l} · {tag}")).into());
         c
     } else {
-        let found = e.found.clone();
-        let again = e.found.as_ref().is_some_and(|f| f.key_changed);
+        let found = e.device.clone();
+        let again = e.device.as_ref().is_some_and(|f| f.key_changed);
         let title = if again { format!("Pair with {} again", e.name) } else { format!("Pair with {}", e.name) };
-        let mut c = Command::handler(&format!("tailnet.pair:{}", e.dns), "Tailnet", &title, move |_, cx| {
+        let mut c = Command::handler(&format!("tailnet.pair:{}", e.dns), "Discovered", &title, move |window, cx| {
             if let Some(f) = &found {
-                pair(cx, f.clone());
+                ask_pair_device(window, cx, f.device.clone());
             }
         });
         c.detail = Some(e.detail.clone().into());
         c
     };
-    let mut words = vec!["tailscale", "tailnet", "remote", "pair", e.dns.as_str()];
-    if let Some(f) = &e.found {
-        words.push(f.node.os.as_str());
+    let mut words = vec!["tailscale", "tailnet", "lan", "local", "discovered", "remote", "pair", e.dns.as_str()];
+    if let Some(f) = &e.device {
+        if !f.device.os.is_empty() {
+            words.push(f.device.os.as_str());
+        }
+        if let Some(lan) = &f.device.lan {
+            words.push(lan.addr.as_str());
+        }
     }
     c = c.keywords(&words);
     c.only_when_searched = true;
     c
 }
 
-/// What the user has done so far in a pairing.
+/// Prompt the user for the short pairing code shown on a discovered device
+/// (or let them submit blank to confirm a 6-digit code on both screens).
+pub fn ask_pair_device(window: &mut Window, cx: &mut App, device: DiscoveredDevice) {
+    let name = device.name.clone();
+    let mut field = Field::text("code", &format!("Pairing code from {name}"))
+        .optional()
+        .placeholder("XXXX-XXXX (or leave blank to confirm a 6-digit code)")
+        .help(format!(
+            "On {name}, open Settings → Network → Show pairing code (or run `goattyd net pair`). Enter the short code here, or leave blank to compare a 6-digit code on both screens."
+        ));
+    field.trim = true;
+    let ask = Ask::new(format!("Pair with {name}"), vec![field], move |answers, _, cx| {
+        let input = answers["code"].trim();
+        if input.is_empty() {
+            pair_device(cx, device.clone());
+        } else if let Some(tok) = PairToken::find(input) {
+            pair_token(cx, tok);
+        } else {
+            pair_device_short_code(cx, device.clone(), input.to_string());
+        }
+    });
+    crate::command_palette::ask(window, cx, ask);
+}
+
+/// What the user has done so far in an interactive 6-digit pairing.
 #[derive(Default)]
 struct PairState {
-    /// The pairing's toast, kept through every stage so it stays in the
-    /// window it started in.
     toast: Option<toast::ToastId>,
     confirmed_here: bool,
     cancelled: bool,
-    /// The host's answer: `Ok` when its user confirmed.
     host: Option<Result<(), String>>,
     pairing: Option<Pairing>,
 }
 
-/// Open a paired tailnet host in a new tab or window (`ssh.open_in`).
+/// Open a paired LAN or Tailscale host in a new tab or window (`ssh.open_in`).
 pub fn connect(cx: &mut App, dns: &str, name: &str) {
     let place = cx.global::<AppSettings>().client.ssh.open_in;
     hosts::open(
@@ -286,23 +393,98 @@ pub fn switch_from_ssh(cx: &mut App, replace: Arc<Connection>, dns: &str, name: 
     });
 }
 
-/// Pair with a user-provided string: either a one-time `goatty-pair:…` code
-/// from `goattyd net pair` or a Tailscale hostname / MagicDNS / IP (optional
-/// `:port`).
+/// Pair with a user-provided string: a one-time `goatty-pair:…` token, a
+/// short pairing code (`XXXX-XXXX`, matched against a discovered device with
+/// pairing open), or a host name / LAN IP / Tailscale IP (optional `:port`).
 pub fn pair_with_input(cx: &mut App, input: &str) {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        toast::show(cx, Toast::warning("Enter a pairing code or Tailscale host").key("tailnet.pair.input"));
+        toast::show(cx, Toast::warning("Enter a pairing code, host name, or IP").key("tailnet.pair.input"));
         return;
     }
     if let Some(token) = PairToken::find(trimmed) {
         pair_token(cx, token);
+    } else if looks_like_short_code(trimmed) {
+        let discovered: Vec<DiscoveredDevice> =
+            current(cx).into_iter().filter_map(|e| e.device.filter(|f| !f.paired).map(|f| f.device)).collect();
+        let open: Vec<DiscoveredDevice> = discovered.iter().filter(|d| d.pairing).cloned().collect();
+        if open.len() == 1 {
+            pair_device_short_code(cx, open[0].clone(), trimmed.to_string());
+        } else if open.is_empty() && discovered.len() == 1 {
+            pair_device_short_code(cx, discovered[0].clone(), trimmed.to_string());
+        } else if open.len() > 1 {
+            toast::show(
+                cx,
+                Toast::warning("More than one device is ready to pair")
+                    .body("Click Pair next to the specific device you want to pair with and enter the code there.")
+                    .key("tailnet.pair.input"),
+            );
+        } else {
+            toast::show(
+                cx,
+                Toast::warning("No discovered device found for that short code")
+                    .body("Click Refresh to discover devices on your LAN/Tailscale, or paste the full `goatty-pair:…` code.")
+                    .key("tailnet.pair.input"),
+            );
+        }
     } else {
         pair_address(cx, trimmed.to_string());
     }
 }
 
-/// Pair in one step using a one-time `goatty-pair:…` code printed by a host.
+/// Pair with a discovered device in one step using its short pairing code
+/// (`XXXX-XXXX`).
+pub fn pair_device_short_code(cx: &mut App, device: DiscoveredDevice, code: String) {
+    let name = device.name.clone();
+    let key = format!("tailnet.pair.{}", device.host_id());
+    let via = if device.lan.is_some() { "over your local network" } else { "over Tailscale" };
+    let id = toast::show(
+        cx,
+        Toast::loading(format!("Pairing with {name}…")).body(format!("Verifying your code {via}")).key(key.clone()).sticky(),
+    );
+    cx.spawn(async move |cx| {
+        let dev = device.clone();
+        let code_clone = code.clone();
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's device key there"))?;
+                tailnet::pair_with_short_code(Some(&Tailscale::system()), &paths, &dev, &code_clone, &tailnet::my_name())
+            })
+            .await;
+        cx.update(|cx| match result {
+            Ok(h) => {
+                let (dns, host_name) = (h.dns.clone(), h.name.clone());
+                let t = Toast::success(format!("Paired with {}", h.name))
+                    .body(format!("It's in the host switcher{} now.", crate::ui::context_menu::shortcut_hint("connect_to_host", cx)))
+                    .key(key)
+                    .action("Connect", move |_, cx| connect(cx, &dns, &host_name));
+                toast::update(cx, id, t);
+                refresh_now(cx);
+            }
+            Err(e) => {
+                let body = match GatewayError::refusal(&e) {
+                    Some(Refusal::PairingClosed) => {
+                        format!("Pairing isn't open on {name}. Click Show pairing code (or run `goattyd net pair`) there first.")
+                    }
+                    Some(Refusal::Rejected) => format!("That code didn't match {name}. Check the code and try again."),
+                    _ => format!("{e:#}"),
+                };
+                let retry_dev = device.clone();
+                let retry_code = code.clone();
+                let t = Toast::error(format!("Couldn't pair with {name}"))
+                    .body(body)
+                    .key(key)
+                    .action("Try again", move |_, cx| pair_device_short_code(cx, retry_dev.clone(), retry_code.clone()));
+                toast::update(cx, id, t);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Pair in one step using a one-time `goatty-pair:…` code printed by a host
+/// (supports v1 Tailscale and v2 LAN / dual tokens).
 pub fn pair_token(cx: &mut App, token_str: String) {
     let parsed = match PairToken::decode(&token_str) {
         Ok(t) => t,
@@ -313,16 +495,18 @@ pub fn pair_token(cx: &mut App, token_str: String) {
     };
     let name = parsed.display_name().to_string();
     let key = format!("tailnet.pair.{}", parsed.host_id());
-    let id = toast::show(
-        cx,
-        Toast::loading(format!("Pairing with {name}…")).body("Connecting over Tailscale with your one-time code").key(key.clone()).sticky(),
-    );
+    let via = if parsed.has_lan() && !parsed.has_tailnet() {
+        "Connecting over your local network with your one-time code"
+    } else {
+        "Connecting with your one-time code"
+    };
+    let id = toast::show(cx, Toast::loading(format!("Pairing with {name}…")).body(via).key(key.clone()).sticky());
     cx.spawn(async move |cx| {
         let token_clone = token_str.clone();
         let result = cx
             .background_executor()
             .spawn(async move {
-                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's tailnet key there"))?;
+                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's device key there"))?;
                 tailnet::pair_with_token(&Tailscale::system(), &paths, &token_clone, &tailnet::my_name())
             })
             .await;
@@ -355,9 +539,8 @@ pub fn pair_token(cx: &mut App, token_str: String) {
     .detach();
 }
 
-/// Pair with a Tailscale hostname, MagicDNS name, or IP (with optional `:port`)
-/// using the interactive 6-digit code handshake. Works even for tagged servers
-/// or custom ports that discovery didn't list.
+/// Pair with a hostname or IP (LAN or Tailscale, optional `:port`) using the
+/// interactive 6-digit code handshake.
 pub fn pair_address(cx: &mut App, target: String) {
     let key = format!("tailnet.pair.{target}");
     let state = Arc::new(Mutex::new(PairState::default()));
@@ -367,7 +550,7 @@ pub fn pair_address(cx: &mut App, target: String) {
         let started = cx
             .background_executor()
             .spawn(async move {
-                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's tailnet key there"))?;
+                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's device key there"))?;
                 Pairing::start_target(&Tailscale::system(), &paths, &target_clone, &tailnet::my_name())
             })
             .await;
@@ -395,7 +578,48 @@ pub fn pair_address(cx: &mut App, target: String) {
     .detach();
 }
 
-/// Command Palette: "Tailnet: Pair with a host or code…".
+/// Pair with a discovered device (LAN and/or Tailscale) using the interactive
+/// 6-digit code handshake on both screens.
+pub fn pair_device(cx: &mut App, device: DiscoveredDevice) {
+    let name = device.name.clone();
+    let key = format!("tailnet.pair.{}", device.host_id());
+    let state = Arc::new(Mutex::new(PairState::default()));
+    stage(cx, None, &state, Toast::loading(format!("Pairing with {name}…")).body("Asking it for a code").key(key.clone()).sticky());
+    cx.spawn(async move |cx| {
+        let dev = device.clone();
+        let started = cx
+            .background_executor()
+            .spawn(async move {
+                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's device key there"))?;
+                let ts = Tailscale::system();
+                let ts_state = ts.detect();
+                Pairing::start_device(Some(&ts), &paths, ts_state.running(), &dev, &tailnet::my_name())
+            })
+            .await;
+        let pairing = match started {
+            Ok(p) => p,
+            Err(e) => {
+                let t = match GatewayError::refusal(&e) {
+                    Some(Refusal::PairingClosed) => Toast::warning(format!("{name} isn't ready to pair")).body(format!(
+                        "On {name}, run `goattyd net pair` (or open Settings → Network → Show pairing code there), then try again."
+                    )),
+                    _ => Toast::error(format!("Couldn't pair with {name}")).body(format!("{e:#}")),
+                };
+                let retry_dev = device.clone();
+                cx.update(|cx| {
+                    let t = t.key(key.clone()).action("Try again", move |_, cx| pair_device(cx, retry_dev.clone()));
+                    stage(cx, None, &state, t);
+                });
+                return;
+            }
+        };
+        let retry_dev = device.clone();
+        run_interactive_pairing(cx, pairing, name, key, state, Arc::new(move |cx| pair_device(cx, retry_dev.clone()))).await;
+    })
+    .detach();
+}
+
+/// Command Palette: "Network: Pair with a host or code…".
 pub fn ask_pair_host(window: &mut Window, cx: &mut App) {
     refresh(cx);
     let suggestions: Vec<Suggestion> = current(cx)
@@ -403,27 +627,22 @@ pub fn ask_pair_host(window: &mut Window, cx: &mut App) {
         .filter(|e| !e.paired)
         .map(|e| Suggestion { value: e.dns.clone(), label: e.name.clone(), detail: Some(format!("{} · {}", e.dns, e.detail)) })
         .collect();
-    let mut field = Field::text("target", "Pairing code or Tailscale host")
-        .placeholder("goatty-pair:… or vps.tailnet.ts.net (optional :port)")
-        .help("On a headless host, run `goattyd net pair` and paste its code here — or type a Tailscale name or IP");
+    let mut field = Field::text("target", "Pairing code, host name, or IP")
+        .placeholder("XXXX-XXXX, goatty-pair:…, or 192.168.1.42 / host.ts.net")
+        .help("Paste a code from Settings → Network → Show pairing code (or `goattyd net pair`), or pick a discovered device");
     field.trim = true;
     field.suggestions = suggestions;
-    let ask = Ask::new("Pair with a Tailscale host", vec![field], |answers, _, cx| pair_with_input(cx, &answers["target"]));
+    let ask = Ask::new("Pair with a device", vec![field], |answers, _, cx| pair_with_input(cx, &answers["target"]));
     crate::command_palette::ask(window, cx, ask);
 }
 
 /// Command Palette: "Tailnet: Pair this SSH host over Tailscale".
-/// Pairs the active tab's SSH host in one step; if the active tab isn't an SSH
-/// host, opens the SSH host picker instead.
 pub fn pair_current_ssh_host(window: &mut Window, cx: &mut App) {
     let link = cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.clone());
     match link {
         Some(HostLink::Daemon(conn)) if matches!(conn.endpoint(), Endpoint::Ssh(_)) => pair_ssh_connection(conn, cx),
         Some(HostLink::Daemon(conn)) if matches!(conn.endpoint(), Endpoint::Tailnet(_)) => {
-            toast::show(
-                cx,
-                Toast::info(format!("Already connected to {} over Tailscale", conn.endpoint().label())).key("tailnet.pair.ssh"),
-            );
+            toast::show(cx, Toast::info(format!("Already connected to {} directly", conn.endpoint().label())).key("tailnet.pair.ssh"));
         }
         _ => ask_pair_ssh(window, cx),
     }
@@ -489,17 +708,13 @@ pub fn pair_ssh_host(cx: &mut App, ssh_host: String) {
     .detach();
 }
 
-/// A host paired over SSH keeps the color its tabs had (#616): tab groups
-/// are colored by the name they show, and over the tailnet that's its
-/// Tailscale name, not the SSH host. A color already chosen for the
-/// tailnet name stays.
+/// A host paired over SSH keeps the color its tabs had (#616).
 fn inherit_host_color(cx: &mut App, ssh_host: &str, tailnet_name: &str) {
     if let Some(color) = inherited_host_color(&cx.global::<AppSettings>().client.tabs, ssh_host, tailnet_name) {
         AppSettings::update(cx, |s| s.tabs.set_host_color(tailnet_name, Some(color)));
     }
 }
 
-/// The color to save for `tailnet_name` so its tabs look like `ssh_host`'s, if any.
 fn inherited_host_color(tabs: &TabSettings, ssh_host: &str, tailnet_name: &str) -> Option<HostColor> {
     if ssh_host == tailnet_name || tabs.host_color(tailnet_name).is_some() {
         return None;
@@ -533,7 +748,7 @@ fn pair_ssh_connection_in(conn: Arc<Connection>, existing_toast: Option<toast::T
         let result = cx
             .background_executor()
             .spawn(async move {
-                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's tailnet key there"))?;
+                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's device key there"))?;
                 tailnet::pair_via_remote(
                     |req| {
                         let reply = c.net(serde_json::to_string(req)?)?;
@@ -591,48 +806,6 @@ fn pair_ssh_connection_in(conn: Arc<Connection>, existing_toast: Option<toast::T
     .detach();
 }
 
-/// Pair with `found`: ask it, show the code in a toast, and pin it once
-/// the users of both computers confirmed the same code.
-pub fn pair(cx: &mut App, found: Found) {
-    let name = found.node.name.clone();
-    let key = format!("tailnet.pair.{}", found.node.dns);
-    let state = Arc::new(Mutex::new(PairState::default()));
-    stage(cx, None, &state, Toast::loading(format!("Pairing with {name}…")).body("Asking it for a code").key(key.clone()).sticky());
-    cx.spawn(async move |cx| {
-        let node = found.node.clone();
-        let started = cx
-            .background_executor()
-            .spawn(async move {
-                let paths = paths().ok_or_else(|| anyhow::anyhow!("no $HOME: goatty keeps this computer's tailnet key there"))?;
-                let ts = Tailscale::system();
-                let status = ts.detect();
-                let status = status.running().ok_or_else(|| anyhow::anyhow!("{}", status.describe()))?;
-                let port = tailnet::port_of(&paths, &node.dns);
-                Pairing::start(&ts, &paths, status, &node, port, &tailnet::my_name())
-            })
-            .await;
-        let pairing = match started {
-            Ok(p) => p,
-            Err(e) => {
-                let t = match GatewayError::refusal(&e) {
-                    Some(Refusal::PairingClosed) => Toast::warning(format!("{name} isn't ready to pair")).body(format!(
-                        "On {name}, run `goattyd net pair` (or open Settings → Network → Show pairing code there), then try again."
-                    )),
-                    _ => Toast::error(format!("Couldn't pair with {name}")).body(format!("{e:#}")),
-                };
-                cx.update(|cx| {
-                    let t = t.key(key.clone()).action("Try again", move |_, cx| pair(cx, found.clone()));
-                    stage(cx, None, &state, t);
-                });
-                return;
-            }
-        };
-        let retry_found = found.clone();
-        run_interactive_pairing(cx, pairing, name, key, state, Arc::new(move |cx| pair(cx, retry_found.clone()))).await;
-    })
-    .detach();
-}
-
 async fn run_interactive_pairing(
     cx: &mut gpui::AsyncApp,
     mut pairing: Pairing,
@@ -645,7 +818,6 @@ async fn run_interactive_pairing(
     let cancel = pairing.canceller();
     let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(cancel);
     cx.update(|cx| ask_code(cx, &name, &code, &key, &state, &cancel, &retry));
-    // The host's answer, in the background.
     let (pairing, answer) = cx
         .background_executor()
         .spawn(async move {
@@ -661,9 +833,6 @@ async fn run_interactive_pairing(
     cx.update(|cx| finish(cx, None, &name, &key, &state, &retry));
 }
 
-/// Show the pairing's next stage: in place of its toast in the window it
-/// is in. From a toast's button (`window`), as a new toast there with the
-/// same key (the button dismisses the old one); otherwise as an update.
 fn stage(cx: &mut App, window: Option<&gpui::Window>, state: &Arc<Mutex<PairState>>, t: Toast) {
     let id = state.lock().toast;
     let id = match (window, id) {
@@ -677,7 +846,6 @@ fn stage(cx: &mut App, window: Option<&gpui::Window>, state: &Arc<Mutex<PairStat
     state.lock().toast = Some(id);
 }
 
-/// The toast with the code: "Codes match" or "Cancel".
 fn ask_code(
     cx: &mut App,
     name: &str,
@@ -704,8 +872,6 @@ fn ask_code(
     stage(cx, None, state, t);
 }
 
-/// Called when this side confirmed and when the host answered: pin once
-/// both happened, report what went wrong otherwise.
 fn finish(
     cx: &mut App,
     window: Option<&gpui::Window>,
@@ -759,7 +925,6 @@ fn finish(
                 None => {}
             }
         }
-        // The host confirmed first: the toast with the code still waits for this side.
         (Some(Ok(())), false) | (None, false) => {}
     }
 }
@@ -785,7 +950,7 @@ pub fn forget(cx: &mut App, dns: &str) {
 
 #[cfg(test)]
 mod tests {
-    use goatty_net::gateway::{Greeting, Probe};
+    use goatty_net::discovery::{LanEndpoint, TailscaleEndpoint};
     use goatty_net::tailscale::{Node, State, Status};
 
     use super::*;
@@ -793,17 +958,14 @@ mod tests {
     #[test]
     fn paired_over_ssh_keeps_the_ssh_hosts_color() {
         let mut tabs = TabSettings::default();
-        // A chosen color carries over to the Tailscale name.
         tabs.set_host_color("prod", Some(HostColor::Ansi(1)));
         assert_eq!(inherited_host_color(&tabs, "prod", "prod-vm"), Some(HostColor::Ansi(1)));
-        // The automatic one too, unless the Tailscale name gets that one anyway.
         let auto = HostColor::automatic("dev");
         let names: Vec<String> = (0..100).map(|i| format!("host{i}")).collect();
         let other = names.iter().find(|n| HostColor::automatic(n) != auto).unwrap();
         assert_eq!(inherited_host_color(&tabs, "dev", other), Some(auto));
         let same = names.iter().find(|n| HostColor::automatic(n) == auto).unwrap();
         assert_eq!(inherited_host_color(&tabs, "dev", same), None);
-        // A color chosen for the Tailscale name stays, and the same name needs nothing.
         tabs.set_host_color("prod-vm", Some(HostColor::Ansi(2)));
         assert_eq!(inherited_host_color(&tabs, "prod", "prod-vm"), None);
         assert_eq!(inherited_host_color(&tabs, "prod", "prod"), None);
@@ -824,25 +986,40 @@ mod tests {
         }
     }
 
-    fn found(n: Node, key: &str, paired: bool) -> Found {
-        let greeting = Greeting {
-            gateway: 1,
-            goatty: "0.1.0".into(),
-            name: n.name.clone(),
-            key: key.into(),
-            nonce: String::new(),
-            commit: String::new(),
-            protocol: (7, 12),
-        };
-        Found { node: n, probe: Probe { greeting, pairing: false }, paired, key_changed: false }
+    fn found_ts(n: Node, key: &str, paired: bool, key_changed: bool) -> FoundDevice {
+        let dns = n.dns.clone();
+        let name = n.name.clone();
+        FoundDevice {
+            device: DiscoveredDevice {
+                key: key.into(),
+                name,
+                os: "linux".into(),
+                goatty: "0.4.6".into(),
+                pairing: false,
+                lan: None,
+                tailscale: Some(TailscaleEndpoint { node: n, port: 7422 }),
+            },
+            paired,
+            key_changed,
+            known_dns: (paired || key_changed).then_some(dns),
+        }
     }
 
-    fn known(name: &str) -> KnownHost {
-        KnownHost { dns: format!("{name}.ts.net"), name: name.into(), addr: String::new(), port: 7422, key: "k".into(), paired_unix: 0 }
+    fn known(name: &str, key: &str) -> KnownHost {
+        KnownHost {
+            dns: format!("{name}.ts.net"),
+            name: name.into(),
+            addr: String::new(),
+            port: 7422,
+            key: key.into(),
+            paired_unix: 0,
+            lan_addr: None,
+            lan_port: None,
+        }
     }
 
     #[test]
-    fn paired_hosts_come_first_with_their_state() {
+    fn paired_hosts_come_first_with_their_state_and_lan_devices() {
         let me = node("me", true, true);
         let status = Status {
             version: "1.104.0".into(),
@@ -850,14 +1027,32 @@ mod tests {
             me,
             peers: vec![node("desk", true, true), node("nas", false, false), node("new", true, false)],
         };
-        let mut changed = found(node("box", true, true), "other", false);
-        changed.key_changed = true;
+        let lan_dev = FoundDevice {
+            device: DiscoveredDevice {
+                key: "cc".repeat(32),
+                name: "pi".into(),
+                os: "linux".into(),
+                goatty: "0.4.6".into(),
+                pairing: true,
+                lan: Some(LanEndpoint { addr: "192.168.1.50".into(), port: 7422 }),
+                tailscale: None,
+            },
+            paired: false,
+            key_changed: false,
+            known_dns: None,
+        };
         let d = Discovery {
             tailscale: State::Running(status),
-            found: vec![found(node("desk", true, true), "k", true), found(node("new", true, false), "n", false), changed],
+            found: Vec::new(),
+            devices: vec![
+                found_ts(node("desk", true, true), "k_desk", true, false),
+                found_ts(node("new", true, false), "n", false, false),
+                found_ts(node("box", true, true), "other", false, true),
+                lan_dev,
+            ],
             owner_known: true,
         };
-        let e = entries(&[known("desk"), known("nas"), known("gone"), known("box")], Some(&d));
+        let e = entries(&[known("desk", "k_desk"), known("nas", "k_nas"), known("gone", "k_gone"), known("box", "k_box")], Some(&d));
         let summary: Vec<_> = e.iter().map(|e| (e.name.as_str(), e.paired, e.detail.as_str())).collect();
         assert_eq!(
             summary,
@@ -867,13 +1062,16 @@ mod tests {
                 ("gone", true, "not on your tailnet any more"),
                 ("box", false, "its goatty key changed: pair again"),
                 ("new", false, "on your tailnet · not paired"),
+                ("pi", false, "LAN · ready to pair"),
             ]
         );
         assert_eq!(command(&e[0]).id.as_ref(), "tailnet.host:desk.ts.net");
         assert_eq!(command(&e[4]).id.as_ref(), "tailnet.pair:new.ts.net");
         assert_eq!(command(&e[3]).title.as_ref(), "Pair with box again");
+        assert_eq!(command(&e[5]).category.as_ref(), "Discovered");
+        assert_eq!(command(&e[5]).title.as_ref(), "Pair with pi");
         // Without discovery the paired hosts are still listed.
-        let e = entries(&[known("desk")], None);
+        let e = entries(&[known("desk", "k_desk")], None);
         assert_eq!((e[0].paired, e[0].detail.as_str()), (true, "tailnet"));
     }
 }

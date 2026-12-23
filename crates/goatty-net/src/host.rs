@@ -1,26 +1,24 @@
-//! Availability on this host: the state the user chose, goatty's Serve
-//! route, the gateway socket and its accept loop.
+//! Availability on this host: Tailscale Serve and/or local-network (LAN)
+//! encrypted TCP gateway with mDNS (`_goatty._tcp.local.`) autodiscovery.
 //!
-//! goattyd owns one [`Host`]. It listens on the gateway socket (0600, next
-//! to the daemon socket in its 0700 directory) only while the host is
-//! available, and hands every connection that authenticated as a paired
-//! device to the daemon's normal connection handler. On Unix it never binds
-//! a network socket: tailscaled forwards the tailnet port into the gateway
-//! socket.
-//!
-//! On Windows Serve can forward only to TCP (no Unix sockets, no named
-//! pipes), so the gateway listens on a loopback port instead
-//! (`127.0.0.1:<port>`, kept in `state.json` so the route stays valid across
-//! restarts) and the route is `tcp://127.0.0.1:<port>`. Nothing about the
-//! security changes: every connection still has to pass the gateway
-//! handshake, with a paired device key, before it reaches the daemon.
+//! goattyd owns one [`Host`].
+//! * **Tailscale**: on Unix, listens on the gateway Unix socket (0600, next to
+//!   the daemon socket in its 0700 directory) while `available` is on, and
+//!   tailscaled forwards the tailnet port into it. On Windows, listens on a
+//!   loopback port (`127.0.0.1:<port>`) because Serve only forwards to TCP.
+//! * **LAN**: when `lan` is enabled, listens on `0.0.0.0:<lan_port>` (default
+//!   `7422`) and advertises `_goatty._tcp.local.` over mDNS. Every LAN
+//!   connection **must** pass the Ed25519 device-key handshake AND negotiate
+//!   ephemeral X25519 + ChaCha20-Poly1305 end-to-end encryption before any
+//!   goatty protocol frame is exchanged.
 
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -29,7 +27,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{NetStatus, Reply, Request, RouteStatus};
+use crate::crypto::SessionCipher;
 use crate::gateway::{Accepted, Gateway, HostInfo, PAIRING_WINDOW};
+use crate::lan::{self, Advertiser, LanAdvertisement};
 use crate::pairing::{Device, PairToken};
 use crate::tailscale::{Route, ServeError, Tailscale, Target};
 use crate::{DEFAULT_PORT, Paths};
@@ -38,15 +38,27 @@ use crate::{DEFAULT_PORT, Paths};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest pairing window a request can open.
 const MAX_PAIRING: Duration = Duration::from_secs(15 * 60);
+/// Maximum concurrent unauthenticated handshakes on the LAN TCP listener.
+const MAX_CONCURRENT_HANDSHAKES: usize = 32;
+
+fn default_port() -> u16 {
+    DEFAULT_PORT
+}
 
 /// What the user chose for this host (`state.json`). State, not a setting:
-/// it mirrors the Serve route goatty added to the user's Tailscale.
+/// it mirrors the Serve route goatty added to the user's Tailscale and/or the
+/// LAN gateway listener.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostState {
     pub available: bool,
     pub port: u16,
-    /// Windows: the loopback port the gateway listens on (Serve's target).
+    /// Whether this host is discoverable and reachable on the LAN.
+    pub lan: bool,
+    /// LAN gateway TCP port (default `DEFAULT_PORT`, 7422).
+    #[serde(default = "default_port")]
+    pub lan_port: u16,
+    /// Windows: the loopback port the Tailscale gateway listens on (Serve's target).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_port: Option<u16>,
     /// Windows: the loopback ports the gateway had to leave (something else
@@ -59,19 +71,30 @@ pub struct HostState {
 
 impl Default for HostState {
     fn default() -> Self {
-        Self { available: false, port: DEFAULT_PORT, local_port: None, moved_from: Vec::new() }
+        Self { available: false, port: DEFAULT_PORT, lan: false, lan_port: DEFAULT_PORT, local_port: None, moved_from: Vec::new() }
     }
 }
 
-/// A connection to the gateway: its Unix socket, or on Windows its loopback
-/// port.
+/// A connection accepted by the Tailscale gateway: Unix socket on Unix, or
+/// loopback TCP on Windows.
 #[cfg(unix)]
 pub type GatewayStream = UnixStream;
 #[cfg(not(unix))]
-pub type GatewayStream = std::net::TcpStream;
+pub type GatewayStream = TcpStream;
+
+/// An authenticated stream handed to the daemon: either a Unix socket (from
+/// Tailscale Serve on Unix) or a TCP stream (LAN gateway, or Tailscale on
+/// Windows).
+pub enum AcceptedStream {
+    #[cfg(unix)]
+    Unix(UnixStream),
+    Tcp(TcpStream),
+}
 
 /// Called with each connection that authenticated as a paired device.
-pub type Handler = Box<dyn Fn(GatewayStream, Device) + Send + Sync>;
+/// `cipher` is `Some` whenever end-to-end ChaCha20-Poly1305 encryption was
+/// negotiated (always `Some` on LAN TCP).
+pub type Handler = Box<dyn Fn(AcceptedStream, Option<SessionCipher>, Device) + Send + Sync>;
 
 struct Listening {
     stop: Arc<AtomicBool>,
@@ -86,16 +109,30 @@ struct Listening {
     thread: std::thread::JoinHandle<()>,
 }
 
+struct LanListening {
+    stop: Arc<AtomicBool>,
+    port: u16,
+    bind_ip: Ipv4Addr,
+    thread: std::thread::JoinHandle<()>,
+    advertiser: Option<Advertiser>,
+}
+
 pub struct Host {
     ts: Tailscale,
     paths: Paths,
     socket: PathBuf,
+    info: HostInfo,
     pub gateway: Gateway,
     state: Mutex<HostState>,
     route: Mutex<RouteStatus>,
     listening: Mutex<Option<Listening>>,
+    lan_listening: Mutex<Option<LanListening>>,
+    lan_error: Mutex<Option<String>>,
+    lan_bind_ip: Ipv4Addr,
+    lan_mdns: bool,
+    in_flight_handshakes: Arc<AtomicUsize>,
     handler: OnceLock<Handler>,
-    /// Serializes changes (enable, disable, repairs) to the route.
+    /// Serializes changes (enable, disable, repairs) to the routes/listeners.
     changing: Mutex<()>,
 }
 
@@ -103,18 +140,32 @@ impl Host {
     /// `socket`: the gateway socket's path ([`crate::gateway_socket`]).
     pub fn new(ts: Tailscale, paths: Paths, socket: PathBuf, info: HostInfo) -> Result<Self> {
         let state: HostState = crate::read_json(&paths.state())?;
-        let gateway = Gateway::new(paths.clone(), info)?;
+        let gateway = Gateway::new(paths.clone(), info.clone())?;
         Ok(Self {
             ts,
             paths,
             socket,
+            info,
             gateway,
             state: Mutex::new(state),
             route: Mutex::new(RouteStatus::Off),
             listening: Mutex::new(None),
+            lan_listening: Mutex::new(None),
+            lan_error: Mutex::new(None),
+            lan_bind_ip: Ipv4Addr::UNSPECIFIED,
+            lan_mdns: true,
+            in_flight_handshakes: Arc::new(AtomicUsize::new(0)),
             handler: OnceLock::new(),
             changing: Mutex::new(()),
         })
+    }
+
+    /// Override the LAN TCP bind address and whether mDNS runs on port 5353
+    /// (for isolated loopback tests that must not touch `0.0.0.0` or multicast).
+    pub fn with_lan_test_config(mut self, bind_ip: Ipv4Addr, mdns: bool) -> Self {
+        self.lan_bind_ip = bind_ip;
+        self.lan_mdns = mdns;
+        self
     }
 
     pub fn state(&self) -> HostState {
@@ -125,8 +176,13 @@ impl Host {
         &self.socket
     }
 
-    /// Where the gateway listens now, as a Serve target (`None` on Windows
-    /// before it has a port).
+    /// The bound LAN TCP port, if the LAN gateway is listening.
+    pub fn lan_bound_port(&self) -> Option<u16> {
+        self.lan_listening.lock().as_ref().map(|l| l.port)
+    }
+
+    /// Where the Tailscale gateway listens now, as a Serve target (`None` on
+    /// Windows before it has a port).
     #[cfg(unix)]
     fn target(&self) -> Option<Target> {
         Some(Target::Unix(self.socket.clone()))
@@ -173,15 +229,20 @@ impl Host {
         crate::write_atomic(&self.paths.state(), &json, 0o600)
     }
 
-    /// Start serving: with the host available, listen and put the route in
-    /// place (repairing it if it went stale); otherwise remove a leftover
-    /// route of ours. Talks to Tailscale, so call it off any hot path.
+    /// Start serving: restore Tailscale Serve if `available` (or clean up a
+    /// leftover route), and restore the LAN encrypted gateway + mDNS if `lan`.
+    /// Talks to Tailscale, so call it off any hot path.
     pub fn start(self: &Arc<Self>, handler: Handler) {
         let _ = self.handler.set(handler);
-        // Held from reading the state to the end: an `Enable` meanwhile must
-        // not have its new route taken for a leftover and removed.
         let _guard = self.changing.lock();
         let state = self.state();
+        if state.lan
+            && self.lan_listening.lock().is_none()
+            && let Err(e) = self.start_lan_listener(state.lan_port)
+        {
+            log::error!("lan: gateway couldn't listen on port {}: {e:#}", state.lan_port);
+            *self.lan_error.lock() = Some(format!("{e:#}"));
+        }
         if state.available {
             if let Err(e) = self.listen() {
                 log::error!("tailnet: the gateway couldn't listen: {e:#}");
@@ -199,10 +260,6 @@ impl Host {
     /// `/run/user/$UID`; the daemon's socket watchdog calls this).
     #[cfg(unix)]
     pub fn check(self: &Arc<Self>) {
-        // Skip while `start`, `enable`, or `disable` is changing the route or
-        // socket: `disable` removes the socket before saving `available = false`,
-        // and blocking here would stall the daemon's main socket watchdog while
-        // `tailscale` runs.
         let Some(_guard) = self.changing.try_lock() else {
             return;
         };
@@ -229,29 +286,39 @@ impl Host {
             Request::Status => Ok(()),
             Request::Enable { port } => self.enable(port),
             Request::Disable => self.disable(),
+            Request::EnableLan { port } => self.enable_lan(port),
+            Request::DisableLan => self.disable_lan(),
             Request::OpenPairing { secs } => {
-                if self.state().available {
+                let state = self.state();
+                if state.available || state.lan {
                     let d = secs.map(Duration::from_secs).unwrap_or(PAIRING_WINDOW).min(MAX_PAIRING);
                     self.gateway.open_pairing(d);
+                    self.refresh_lan_ad();
                     Ok(())
                 } else {
-                    Err(anyhow::anyhow!("make this computer available on the tailnet first"))
+                    Err(anyhow::anyhow!("enable Local network (LAN) or Tailscale sharing first"))
                 }
             }
             Request::ClosePairing => {
                 self.gateway.close_pairing();
+                self.refresh_lan_ad();
                 Ok(())
             }
-            Request::Decide { id, accept } => self.gateway.decide(id, accept),
+            Request::Decide { id, accept } => {
+                let r = self.gateway.decide(id, accept);
+                self.refresh_lan_ad();
+                r
+            }
             Request::AuthorizeDevice { key, name } => self.gateway.authorize_device(&key, &name).map(|_| ()),
             Request::Revoke { key } => self
                 .gateway
                 .revoke(&key)
                 .and_then(|gone| if gone.is_empty() { bail!("no paired device has a key starting with {key}") } else { Ok(()) }),
             Request::Leave => {
-                // Forget the devices even if the route couldn't be removed.
-                let disabled = self.disable();
-                self.gateway.forget_all().and(disabled)
+                // Forget devices and stop LAN even if the Tailscale route couldn't be removed.
+                let disabled_lan = self.disable_lan();
+                let disabled_ts = self.disable();
+                self.gateway.forget_all().and(disabled_lan).and(disabled_ts)
             }
         };
         match done {
@@ -260,13 +327,11 @@ impl Host {
         }
     }
 
-    /// The current status. Reads Tailscale's status (no changes).
+    /// The current status across Tailscale and LAN. Reads Tailscale's status (no changes).
     pub fn status(&self) -> NetStatus {
         let state = self.state();
         let tailscale = self.ts.detect();
         let mut route = self.route.lock().clone();
-        // Re-check the route against the live Serve config: someone may have
-        // removed it (`serve reset`), or Tailscale came back.
         if state.available && tailscale.running().is_some() {
             let target = self.target();
             match self.ts.serve_config().map(|c| (c.route(state.port, &self.targets()), c)) {
@@ -287,19 +352,41 @@ impl Host {
         } else if state.available {
             route = RouteStatus::NoTailscale;
         }
+        let lan_listening_port = self.lan_listening.lock().as_ref().map(|l| l.port);
+        let lan_listening = lan_listening_port.is_some();
+        let lan_port = lan_listening_port.unwrap_or(state.lan_port);
+        let lan_addrs: Vec<String> = if lan_listening {
+            if self.lan_bind_ip.is_loopback() {
+                vec![self.lan_bind_ip.to_string()]
+            } else {
+                lan::local_ipv4_addrs().into_iter().map(|ip| ip.to_string()).collect()
+            }
+        } else {
+            Vec::new()
+        };
+        let lan_error = self.lan_error.lock().clone();
+
         let key = self.gateway.public_key();
         let pairing = self.gateway.pairing().map(|mut w| {
-            if let (Some(secret), Some(ts)) = (self.gateway.pairing_secret(), tailscale.running()) {
-                let tok = PairToken {
-                    version: 1,
-                    dns: ts.me.dns.clone(),
-                    addr: ts.me.addr().unwrap_or_default().to_string(),
-                    name: ts.me.name.clone(),
-                    port: state.port,
-                    key: key.clone(),
-                    secret,
-                };
-                w.token = tok.encode().ok();
+            if let Some(secret) = self.gateway.pairing_secret() {
+                let ts = tailscale.running();
+                let lan_addr = lan_addrs.first().cloned().unwrap_or_default();
+                let has_ts = ts.is_some() && state.available;
+                let has_lan = lan_listening && !lan_addr.is_empty();
+                if has_ts || has_lan {
+                    let tok = PairToken {
+                        version: if has_lan { 2 } else { 1 },
+                        dns: if has_ts { ts.map(|r| r.me.dns.clone()).unwrap_or_default() } else { String::new() },
+                        addr: if has_ts { ts.and_then(|r| r.me.addr()).unwrap_or_default().to_string() } else { String::new() },
+                        name: ts.map(|r| r.me.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.info.name.clone()),
+                        port: if has_ts { state.port } else { 0 },
+                        key: key.clone(),
+                        secret,
+                        lan_addr: if has_lan { lan_addr } else { String::new() },
+                        lan_port: if has_lan { lan_port } else { 0 },
+                    };
+                    w.token = tok.encode().ok();
+                }
             }
             w
         });
@@ -312,6 +399,11 @@ impl Host {
             pairing,
             devices: self.gateway.devices().unwrap_or_default(),
             key,
+            lan_available: state.lan,
+            lan_port,
+            lan_listening,
+            lan_addrs,
+            lan_error,
         }
     }
 
@@ -329,7 +421,6 @@ impl Host {
         self.listen()?;
         match self.ensure_route(port) {
             RouteStatus::Active => {
-                // A port change: our route on the old port goes.
                 if old.available && old.port != port {
                     self.remove_routes(Some(port));
                 }
@@ -339,10 +430,8 @@ impl Host {
             }
             problem => {
                 if old.available {
-                    // Keep serving where it did.
                     self.ensure_route(old.port);
                 } else {
-                    // Nothing to serve without the route.
                     self.stop_listening();
                     *self.route.lock() = problem.clone();
                 }
@@ -353,8 +442,9 @@ impl Host {
 
     fn disable(&self) -> Result<()> {
         let _guard = self.changing.lock();
-        self.gateway.close_pairing();
-        // Tear down first: a failed save must not leave the gateway serving.
+        if !self.state().lan {
+            self.gateway.close_pairing();
+        }
         self.stop_listening();
         let problem = self.remove_routes(None);
         self.prune_moved();
@@ -365,6 +455,156 @@ impl Host {
             bail!("availability is off, but goatty's Serve route is still there: {e}");
         }
         Ok(())
+    }
+
+    fn enable_lan(self: &Arc<Self>, port: Option<u16>) -> Result<()> {
+        let _guard = self.changing.lock();
+        let old = self.state();
+        let port = port.unwrap_or(old.lan_port);
+        let already_same = self.lan_listening.lock().as_ref().is_some_and(|l| l.port == port && port != 0);
+        if !already_same {
+            self.stop_lan_listener();
+            if let Err(e) = self.start_lan_listener(port) {
+                *self.lan_error.lock() = Some(format!("{e:#}"));
+                // If LAN was running on a different port before, try restoring it.
+                if old.lan && old.lan_port != port {
+                    let _ = self.start_lan_listener(old.lan_port);
+                }
+                return Err(e);
+            }
+        }
+        let actual_port = self.lan_listening.lock().as_ref().map(|l| l.port).unwrap_or(port);
+        *self.lan_error.lock() = None;
+        self.save_state(HostState { lan: true, lan_port: actual_port, ..self.state() })?;
+        Ok(())
+    }
+
+    fn disable_lan(&self) -> Result<()> {
+        let _guard = self.changing.lock();
+        if !self.state().available {
+            self.gateway.close_pairing();
+        }
+        self.stop_lan_listener();
+        *self.lan_error.lock() = None;
+        let state = self.state();
+        self.save_state(HostState { lan: false, ..state })?;
+        Ok(())
+    }
+
+    fn build_lan_ad(&self, port: u16) -> LanAdvertisement {
+        let addrs = if self.lan_bind_ip.is_loopback() { vec![self.lan_bind_ip] } else { lan::local_ipv4_addrs() };
+        let tailnet_dns = self.ts.detect().running().map(|s| s.me.dns.clone()).filter(|d| !d.is_empty());
+        LanAdvertisement {
+            name: self.info.name.clone(),
+            key: self.gateway.public_key(),
+            os: std::env::consts::OS.into(),
+            goatty: self.info.goatty.clone(),
+            port,
+            pairing: self.gateway.is_pairing_open(),
+            tailnet_dns,
+            addrs,
+        }
+    }
+
+    fn refresh_lan_ad(&self) {
+        let port = match self.lan_listening.lock().as_ref() {
+            Some(l) if l.advertiser.is_some() => l.port,
+            _ => return,
+        };
+        let ad = self.build_lan_ad(port);
+        if let Some(l) = self.lan_listening.lock().as_ref()
+            && let Some(adv) = &l.advertiser
+        {
+            adv.update(ad);
+        }
+    }
+
+    fn start_lan_listener(self: &Arc<Self>, port: u16) -> Result<()> {
+        let listener = TcpListener::bind((self.lan_bind_ip, port))
+            .with_context(|| format!("port {port} is already in use on this machine; pick another LAN port"))?;
+        let actual_port = listener.local_addr()?.port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (host, flag) = (Arc::downgrade(self), stop.clone());
+        let thread = std::thread::Builder::new().name("lan-gateway-accept".into()).spawn(move || {
+            loop {
+                let accepted = listener.accept();
+                if flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Some(host) = host.upgrade() else { break };
+                match accepted {
+                    Ok((stream, _peer)) => {
+                        let _ = stream.set_nodelay(true);
+                        let active = host.in_flight_handshakes.fetch_add(1, Ordering::AcqRel);
+                        if active >= MAX_CONCURRENT_HANDSHAKES {
+                            host.in_flight_handshakes.fetch_sub(1, Ordering::AcqRel);
+                            log::warn!("lan: too many concurrent handshakes; dropping connection");
+                            continue;
+                        }
+                        let _ = std::thread::Builder::new().name("lan-gateway-conn".into()).spawn(move || {
+                            host.serve_lan(stream);
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("lan gateway accept: {e}");
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        })?;
+        let advertiser = if self.lan_mdns {
+            let ad = self.build_lan_ad(actual_port);
+            match Advertiser::start(ad) {
+                Ok(adv) => Some(adv),
+                Err(e) => {
+                    log::warn!("lan: mDNS advertisement unavailable ({e:#}); direct LAN connections still work on port {actual_port}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        log::info!("lan: encrypted gateway listening on {}:{}", self.lan_bind_ip, actual_port);
+        *self.lan_listening.lock() = Some(LanListening { stop, port: actual_port, bind_ip: self.lan_bind_ip, thread, advertiser });
+        Ok(())
+    }
+
+    fn stop_lan_listener(&self) {
+        let Some(mut l) = self.lan_listening.lock().take() else { return };
+        if let Some(mut adv) = l.advertiser.take() {
+            adv.stop();
+        }
+        l.stop.store(true, Ordering::SeqCst);
+        let wake_ip = if l.bind_ip.is_unspecified() { Ipv4Addr::LOCALHOST } else { l.bind_ip };
+        let woke = TcpStream::connect_timeout(&(wake_ip, l.port).into(), Duration::from_secs(1));
+        if woke.is_ok() && l.thread.thread().id() != std::thread::current().id() {
+            let _ = l.thread.join();
+        }
+    }
+
+    fn serve_lan(&self, mut stream: TcpStream) {
+        let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+        let result = self.gateway.accept_with(&mut stream, true);
+        self.in_flight_handshakes.fetch_sub(1, Ordering::AcqRel);
+        // Pairing may have consumed the single-use code and closed the window:
+        // update mDNS so LAN clients stop seeing "ready to pair".
+        self.refresh_lan_ad();
+        match result {
+            Ok(Accepted::EncryptedDevice(device, cipher)) => {
+                let _ = stream.set_read_timeout(None);
+                let _ = stream.set_write_timeout(None);
+                log::info!("lan: {} connected (E2E encrypted)", device.name);
+                if let Some(handler) = self.handler.get() {
+                    handler(AcceptedStream::Tcp(stream), Some(cipher), device);
+                }
+            }
+            Ok(Accepted::Device(_)) => {
+                log::error!("lan: refused unencrypted device connection");
+            }
+            Ok(Accepted::Done) => {}
+            Err(e) => log::info!("lan: gateway handshake failed: {e:#}"),
+        }
     }
 
     /// Put goatty's route on `port` in place, unless the port serves
@@ -387,7 +627,6 @@ impl Host {
             (Ok(_), None) => RouteStatus::Failed { message: "the gateway isn't listening".into() },
             (Ok(cfg), Some(target)) => match cfg.route(port, &self.targets()) {
                 Route::Ours if cfg.forwards_to(port, &target) => RouteStatus::Active,
-                // Ours, to the port the gateway moved away from: point it here.
                 Route::Ours => match self.ts.serve_tcp_off(port) {
                     Ok(()) => serve(&target),
                     Err(ServeError::Permission(p)) => RouteStatus::Permission(p),
@@ -451,7 +690,6 @@ impl Host {
     /// [`Self::ensure_route`]).
     #[cfg(not(unix))]
     fn listen(self: &Arc<Self>) -> Result<()> {
-        use std::net::{Ipv4Addr, TcpListener};
         let mut listening = self.listening.lock();
         if listening.is_some() {
             return Ok(());
@@ -465,8 +703,6 @@ impl Host {
         let port = listener.local_addr()?.port();
         if saved != Some(port) {
             let state = self.state();
-            // Kept until the route is repaired: goatty's route may still
-            // forward to the old port, or to one it left before that.
             let mut moved_from = state.moved_from.clone();
             moved_from.extend(saved.filter(|p| !moved_from.contains(p)));
             moved_from.retain(|&p| p != port);
@@ -489,8 +725,8 @@ impl Host {
     /// of this user) listens on loopback `port`.
     #[cfg(not(unix))]
     fn gateway_answers(&self, port: u16) -> bool {
-        let addr = (std::net::Ipv4Addr::LOCALHOST, port).into();
-        let Ok(s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)) else { return false };
+        let addr = (Ipv4Addr::LOCALHOST, port).into();
+        let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_secs(1)) else { return false };
         let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
         crate::gateway::read_greeting(&mut std::io::BufReader::new(s)).is_ok_and(|g| g.key == self.gateway.public_key())
     }
@@ -517,7 +753,6 @@ impl Host {
                     }
                     Err(e) => {
                         log::warn!("gateway accept: {e}");
-                        // Don't spin on a persistent error.
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 }
@@ -530,7 +765,6 @@ impl Host {
     fn stop_listening(&self) {
         let Some(l) = self.listening.lock().take() else { return };
         l.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so it sees the flag.
         let _ = UnixStream::connect(&self.socket);
         if std::fs::metadata(&self.socket).is_ok_and(|m| m.ino() == l.ino) {
             let _ = std::fs::remove_file(&self.socket);
@@ -541,9 +775,7 @@ impl Host {
     fn stop_listening(&self) {
         let Some(l) = self.listening.lock().take() else { return };
         l.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so it sees the flag, and wait until it dropped
-        // the listener: listening again right away gets the same port.
-        let woke = std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, l.port).into(), Duration::from_secs(1));
+        let woke = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, l.port).into(), Duration::from_secs(1));
         if woke.is_ok() && l.thread.thread().id() != std::thread::current().id() {
             let _ = l.thread.join();
         }
@@ -558,10 +790,26 @@ impl Host {
                 let _ = stream.set_write_timeout(None);
                 log::info!("tailnet: {} connected", device.name);
                 if let Some(handler) = self.handler.get() {
-                    handler(stream, device);
+                    #[cfg(unix)]
+                    handler(AcceptedStream::Unix(stream), None, device);
+                    #[cfg(not(unix))]
+                    handler(AcceptedStream::Tcp(stream), None, device);
                 }
             }
-            Ok(Accepted::Done) => {}
+            Ok(Accepted::EncryptedDevice(device, cipher)) => {
+                let _ = stream.set_read_timeout(None);
+                let _ = stream.set_write_timeout(None);
+                log::info!("tailnet: {} connected (E2E encrypted)", device.name);
+                if let Some(handler) = self.handler.get() {
+                    #[cfg(unix)]
+                    handler(AcceptedStream::Unix(stream), Some(cipher), device);
+                    #[cfg(not(unix))]
+                    handler(AcceptedStream::Tcp(stream), Some(cipher), device);
+                }
+            }
+            Ok(Accepted::Done) => {
+                self.refresh_lan_ad();
+            }
             Err(e) => log::info!("tailnet: gateway handshake failed: {e:#}"),
         }
     }
@@ -569,14 +817,89 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        self.stop_lan_listener();
         self.stop_listening();
+    }
+}
+
+#[cfg(test)]
+mod lan_tests {
+    use std::io::{BufReader, Read, Write};
+
+    use super::*;
+    use crate::identity::Identity;
+
+    #[test]
+    fn lan_gateway_pairs_with_short_code_and_requires_encryption() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = HostInfo { name: "homelab".into(), goatty: "0.4.6".into(), protocol: (7, 20) };
+        let ts = Tailscale::with_program(dir.path().join("no-tailscale"));
+        let h = Arc::new(
+            Host::new(ts, Paths::new(dir.path().join("tailnet")), dir.path().join("goattyd.gateway.sock"), info)
+                .unwrap()
+                .with_lan_test_config(Ipv4Addr::LOCALHOST, false),
+        );
+        h.start(Box::new(|stream, cipher, _device| {
+            let AcceptedStream::Tcp(tcp) = stream else { panic!("expected TCP") };
+            let cipher = cipher.expect("LAN must be encrypted");
+            let (mut r, mut w) = cipher.wrap(tcp.try_clone().unwrap(), tcp);
+            let mut buf = [0u8; 4];
+            if r.read_exact(&mut buf).is_ok() {
+                let _ = w.write_all(&buf);
+                let _ = w.flush();
+            }
+        }));
+
+        // Enable LAN on ephemeral port 0 (no Tailscale needed!).
+        let s = h.request(Request::EnableLan { port: Some(0) }).into_result().unwrap();
+        assert!(s.lan_available && s.lan_listening);
+        assert!(s.lan_port > 0);
+        assert!(!s.available);
+
+        // Open pairing window: yields BOTH short_code and v2 PairToken with LAN info.
+        let s = h.request(Request::OpenPairing { secs: Some(120) }).into_result().unwrap();
+        let win = s.pairing.expect("pairing open");
+        let short_code = win.short_code.expect("short code");
+        let token_str = win.token.expect("v2 pair token");
+        let tok = PairToken::decode(&token_str).unwrap();
+        assert!(tok.has_lan() && !tok.has_tailnet());
+        assert_eq!(tok.lan_port, s.lan_port);
+
+        // Client pairs with the short code over LAN TCP.
+        let me = Identity::generate().unwrap();
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, s.lan_port)).unwrap();
+        let mut r = BufReader::new(tcp.try_clone().unwrap());
+        let mut w = tcp;
+        let greeting = crate::gateway::pair_with_short_code(&mut r, &mut w, &me, "phone", Some(&s.key), &short_code).unwrap();
+        assert_eq!(greeting.name, "homelab");
+
+        // Plaintext auth over LAN is rejected.
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, s.lan_port)).unwrap();
+        let mut r = BufReader::new(tcp.try_clone().unwrap());
+        let mut w = tcp;
+        assert!(crate::gateway::authenticate(&mut r, &mut w, &me, &s.key).is_err());
+
+        // Encrypted auth succeeds and exchanges encrypted bytes with the handler.
+        let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, s.lan_port)).unwrap();
+        let mut r = BufReader::new(tcp.try_clone().unwrap());
+        let mut w = tcp;
+        let (_, cipher) = crate::gateway::authenticate_encrypted(&mut r, &mut w, &me, &s.key, true).unwrap();
+        let (mut er, mut ew) = cipher.unwrap().wrap(r, w);
+        ew.write_all(b"ping").unwrap();
+        ew.flush().unwrap();
+        let mut back = [0u8; 4];
+        er.read_exact(&mut back).unwrap();
+        assert_eq!(&back, b"ping");
+
+        // Disable LAN stops the listener cleanly.
+        let s = h.request(Request::DisableLan).into_result().unwrap();
+        assert!(!s.lan_available && !s.lan_listening);
     }
 }
 
 #[cfg(all(test, windows))]
 mod tests {
     use std::io::BufReader;
-    use std::net::{Ipv4Addr, TcpListener, TcpStream};
 
     use super::*;
 
@@ -600,13 +923,11 @@ mod tests {
         let port = h.state().local_port.expect("the port is saved");
         assert_eq!(h.target(), Some(Target::Loopback(port)));
         assert_eq!(probe(port).greeting.key, h.gateway.public_key());
-        // A second goattyd of the same install doesn't take over.
         let other = host(dir.path());
         assert!(other.listen().is_err());
         h.stop_listening();
         drop(h);
 
-        // After a restart it listens on the same port, so the route stays valid.
         let h = host(dir.path());
         h.listen().unwrap();
         assert_eq!(h.state().local_port, Some(port));
@@ -614,8 +935,6 @@ mod tests {
         h.stop_listening();
         drop(h);
 
-        // Taken by something else: it moves, and a route to the old port
-        // still counts as goatty's.
         let squatter = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         let h = host(dir.path());
         h.listen().unwrap();
@@ -625,17 +944,15 @@ mod tests {
         assert_eq!(h.targets(), [Target::Loopback(moved), Target::Loopback(port)]);
         h.stop_listening();
         drop(h);
-        // The old port stays goatty's across a restart until the route is repaired.
+
         let h = host(dir.path());
         h.listen().unwrap();
         assert_eq!(h.targets(), [Target::Loopback(moved), Target::Loopback(port)]);
-        // No Serve config to read (no Tailscale): nothing is forgotten on a guess.
         h.prune_moved();
         assert_eq!(h.state().moved_from, [port]);
         h.stop_listening();
         drop(h);
 
-        // Moving again before the route was repaired keeps both old ports.
         let squatter2 = TcpListener::bind((Ipv4Addr::LOCALHOST, moved)).unwrap();
         let h = host(dir.path());
         h.listen().unwrap();
@@ -664,25 +981,19 @@ mod unix_tests {
         h.save_state(HostState { available: true, ..h.state() }).unwrap();
         assert!(h.socket().exists());
 
-        // Simulate `disable()` tearing down the socket while `remove_routes()`
-        // still runs and `available` has not yet been flipped to `false`.
         let guard = h.changing.lock();
         h.stop_listening();
         assert!(!h.socket().exists());
 
-        // `check()` must neither block the watchdog nor recreate the socket.
         let h2 = h.clone();
         std::thread::spawn(move || h2.check()).join().unwrap();
         assert!(!h.socket().exists());
         assert!(h.listening.lock().is_none());
         drop(guard);
 
-        // Outside a transition, `check()` re-listens when the socket is gone.
         h.check();
         assert!(h.socket().exists());
 
-        // Removing the socket file directly (like logind cleaning /run/user)
-        // causes `check()` to bind a fresh one.
         std::fs::remove_file(h.socket()).unwrap();
         h.check();
         assert!(h.socket().exists());
