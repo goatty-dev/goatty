@@ -11,20 +11,25 @@
 #   run.sh rotate-keys new SSH host keys, as after a reinstall
 #   run.sh goattyd FILE    install this goattyd for user dev
 #   run.sh key LINE    let users dev and keyonly log in with this public key
+#   run.sh ca LINE     let everyone in whose key this authority signed
 #   run.sh codes       make all one-time codes of `twofactor` valid again
+#
+# TESTHOST_NAME and TESTHOST_PORT (then also the next port) make a second one,
+# for tests next to a phone that uses the first.
 #
 # User `dev`, password `goatty-test`. Others: `fresh` (no goattyd), `keyonly`,
 # `twofactor` (password, then a code from 10000001 to 10000060).
 set -eu
-name=goatty-mobile-testhost
+name=${TESTHOST_NAME:-goatty-mobile-testhost}
+port=${TESTHOST_PORT:-2200}
 cd "$(dirname "$0")"
 in_host() { docker exec "$name" "$@"; }
 case "${1:-}" in
   up)
-    docker build -q -t "$name" . >/dev/null
+    docker build -q -t goatty-mobile-testhost . >/dev/null
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --init --name "$name" --hostname testhost --cap-add NET_ADMIN --memory 512m \
-      -p 127.0.0.1:2200:22 -p 127.0.0.1:2201:2222 "$name" >/dev/null
+      -p "127.0.0.1:$port:22" -p "127.0.0.1:$((port + 1)):2222" goatty-mobile-testhost >/dev/null
     for _ in $(seq 50); do in_host pgrep -x sshd >/dev/null 2>&1 && exit 0; sleep 0.1; done
     echo "sshd didn't start" >&2; exit 1 ;;
   down) docker rm -f "$name" >/dev/null ;;
@@ -42,5 +47,9 @@ case "${1:-}" in
 $2
 KEY
     done ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  ca) docker exec -i "$name" sh -c 'cat > /etc/ssh/ca.pub' <<KEY
+$2
+KEY
+    ;;
+  *) sed -n '2,24p' "$0"; exit 2 ;;
 esac

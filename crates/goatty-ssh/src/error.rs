@@ -46,6 +46,21 @@ impl Error {
         matches!(self, Error::HostKeyChanged { .. } | Error::HostKeyUnknown { .. } | Error::Denied { .. } | Error::Cancelled)
     }
 
+    /// Nothing usable answered.
+    pub(crate) fn is_unreachable(&self) -> bool {
+        matches!(self, Error::Resolve { .. } | Error::Unreachable { .. } | Error::Timeout { .. })
+    }
+
+    /// What it looks like when something else has the host's address in the
+    /// network the phone is in.
+    pub(crate) fn may_be_another_host(&self) -> bool {
+        self.is_unreachable()
+            || matches!(
+                self,
+                Error::HostKeyChanged { .. } | Error::HostKeyUnknown { .. } | Error::Closed { .. } | Error::NoCommonAlgorithm { .. }
+            )
+    }
+
     pub(crate) fn closed(host: &str, why: impl fmt::Display) -> Self {
         Error::Closed { host: host.into(), why: why.to_string() }
     }

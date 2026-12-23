@@ -10,23 +10,31 @@
 //!   [`Ask`]: unknown host keys, passwords, saved secrets, and signatures by
 //!   keys that never leave the phone's key store.
 //! * Host keys are kept in an OpenSSH `known_hosts` file ([`HostKeys`]).
+//! * [`Login::shell`] opens a terminal, for hosts without goattyd, and can
+//!   lend it the phone's keys, asking every time (agent forwarding).
+//! * [`Config`] reads the hosts of an `ssh_config` file.
 //!
 //! The async runtime behind it is private. Callbacks run on blocking threads,
 //! so they may wait for the user.
 
+mod agent;
 mod auth;
+mod config;
 mod connect;
 mod error;
 mod exec;
 mod hostkeys;
 mod keys;
 mod login;
+mod shell;
 
+pub use config::{Config, ConfigHost, Skipped};
 pub use error::{Error, Result};
 pub use exec::{Control, Exec, Stdin, Stdout};
-pub use hostkeys::{HostKeys, KnownHost};
-pub use keys::{KeyInfo, KeyKind, SoftwareKey, p256_line, parse_public_key, random};
-pub use login::{Ask, Credential, Hop, HostKeyQuestion, LoggedIn, Login, Prompt, Question, Reply};
+pub use hostkeys::{HostKeys, Imported, KnownHost};
+pub use keys::{Certificate, CertificateInfo, KeyInfo, KeyKind, SoftwareKey, p256_line, parse_public_key, random};
+pub use login::{Ask, Credential, Hop, HostKeyQuestion, KeyPurpose, KeyUse, LoggedIn, Login, Prompt, Question, Reply, Route};
+pub use shell::{Size, Terminal};
 pub use zeroize::Zeroizing;
 
 /// The runtime every login shares.

@@ -103,6 +103,89 @@ impl SoftwareKey {
     }
 }
 
+/// An OpenSSH certificate for a user's key: a company's or a team's CA signed
+/// it, and hosts that trust the CA let its holder in.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Certificate(pub(crate) Arc<russh::keys::Certificate>);
+
+/// What an app shows about a certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateInfo {
+    /// The name the CA gave it.
+    pub key_id: String,
+    pub serial: u64,
+    /// The users it can log in as; empty: any.
+    pub users: Vec<String>,
+    /// In Unix seconds. `None`: since ever, and for ever.
+    pub from: Option<u64>,
+    pub until: Option<u64>,
+    /// The fingerprint of the key it belongs to.
+    pub key: String,
+    /// The fingerprint of the CA's key.
+    pub signed_by: String,
+}
+
+impl fmt::Debug for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.info().fmt(f)
+    }
+}
+
+impl Certificate {
+    /// Read a certificate file (`id_ed25519-cert.pub`).
+    pub fn parse(text: &str) -> Result<Self> {
+        let line = text.trim_start_matches('\u{feff}').lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+        if !line.split(' ').next().is_some_and(|t| t.contains("-cert-v01@")) {
+            return Err(Error::Key("This isn't an SSH certificate. Its file usually ends in -cert.pub.".into()));
+        }
+        let c = russh::keys::Certificate::from_openssh(line).map_err(|e| Error::Key(format!("Couldn't read this certificate: {e}")))?;
+        if c.cert_type() != russh::keys::ssh_key::certificate::CertType::User {
+            return Err(Error::Key("This certificate is for a host, not for a user.".into()));
+        }
+        c.verify_signature().map_err(|_| Error::Key("This certificate is damaged: its signature is wrong.".into()))?;
+        Ok(Self(Arc::new(c)))
+    }
+
+    pub fn to_openssh(&self) -> Result<String> {
+        self.0.to_openssh().map_err(|e| Error::Key(e.to_string()))
+    }
+
+    pub fn info(&self) -> CertificateInfo {
+        let of = |k: &KeyData| fingerprint(&PublicKey::new(k.clone(), ""));
+        CertificateInfo {
+            key_id: self.0.key_id().to_string(),
+            serial: self.0.serial(),
+            users: self.0.valid_principals().to_vec(),
+            from: Some(self.0.valid_after()).filter(|t| *t > 0),
+            until: Some(self.0.valid_before()).filter(|t| *t < i64::MAX as u64),
+            key: of(self.0.public_key()),
+            signed_by: of(self.0.signature_key()),
+        }
+    }
+
+    /// Whether it is for the key with this `authorized_keys` line.
+    pub fn is_for(&self, public: &str) -> bool {
+        PublicKey::from_openssh(public.trim()).is_ok_and(|k| k.key_data() == self.0.public_key())
+    }
+
+    /// Why a login as `user` can't work with it now.
+    pub(crate) fn unusable(&self, user: &str) -> Option<&'static str> {
+        let i = self.info();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if i.until.is_some_and(|t| t <= now) {
+            Some("has expired")
+        } else if i.from.is_some_and(|t| t > now + 60) {
+            Some("isn't valid yet")
+        } else {
+            // A host can map other names to a user, so this is only a hint.
+            if !i.users.is_empty() && !i.users.iter().any(|u| u == user) {
+                log::info!("the certificate {} is for {}, not for {user}", i.key_id, i.users.join(", "));
+            }
+            None
+        }
+    }
+}
+
 /// Describe a public key line (`ssh-ed25519 AAAA… comment`).
 pub fn parse_public_key(line: &str) -> Result<KeyInfo> {
     PublicKey::from_openssh(line.trim()).map(|k| info(&k)).map_err(|e| Error::Key(format!("Couldn't read this public key: {e}")))

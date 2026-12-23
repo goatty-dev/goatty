@@ -32,6 +32,9 @@ tempfile = "3"
 flume = "0.12"
 regex = "1"
 sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+data-encoding = "2"
 jni = { version = "0.22.5", default-features = false }
 uniffi = "0.33.0"
 

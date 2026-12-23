@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::keys::append_p256_signature;
 use crate::login::{Clock, Events};
-use crate::{Ask, Credential, Error, Hop, LoggedIn, Prompt, Question, Reply, Result};
+use crate::{Ask, Certificate, Credential, Error, Hop, LoggedIn, Prompt, Question, Reply, Result, SoftwareKey};
 
 /// OpenSSH servers hang up after 6 tries by default; leave some for the
 /// password.
@@ -153,21 +153,17 @@ impl Auth<'_> {
     }
 
     async fn key(&mut self, credential: Credential) -> Result<Step> {
+        if let Credential::Certified { certificate, key } = credential {
+            let step = self.certificate(&certificate, &key).await?;
+            return if matches!(step, Step::Failed) { Box::pin(self.key(*key)).await } else { Ok(step) };
+        }
         let host = self.hop.host.clone();
         let user = self.hop.user.clone();
         match credential {
-            Credential::Password(_) => Ok(Step::Failed),
+            Credential::Password(_) | Credential::Certified { .. } => Ok(Step::Failed),
             Credential::Key(key) => {
                 self.note("a key");
-                let mut hashes = vec![None];
-                if matches!(key.0.algorithm(), Algorithm::Rsa { .. }) {
-                    let best = self.clock.limit(&host, self.limit, self.handle.best_supported_rsa_hash()).await?;
-                    hashes = match best.map_err(|e| Error::from_russh(&host, e))? {
-                        Some(best) => vec![best],
-                        // Didn't say: today's algorithm, then the old one.
-                        None => vec![Some(HashAlg::Sha512), None],
-                    };
-                }
+                let hashes = self.hashes(&key).await?;
                 let mut step = Step::Failed;
                 for hash in hashes {
                     let key = PrivateKeyWithHashAlg::new(key.0.clone(), hash);
@@ -184,18 +180,63 @@ impl Auth<'_> {
                 let public = PublicKey::from_openssh(&public).map_err(|e| Error::Key(e.to_string()))?;
                 let mut signer = Signer { ask: self.ask.clone(), clock: self.clock.clone(), id };
                 let auth = self.handle.authenticate_publickey_with(user.as_str(), public, None, &mut signer);
-                match self.clock.limit(&host, self.limit, auth).await? {
-                    Ok(r) => self.step(Ok(r)),
-                    Err(SignError::Ssh(e)) => Err(Error::from_russh(&host, e)),
-                    // The user dismissed the fingerprint prompt, or the key
-                    // store lost the key: other ways may still work.
-                    Err(SignError::Key(e)) => {
-                        log::warn!("signing with the phone's key failed: {e}");
-                        self.note(&format!("this phone's key ({e})"));
-                        Ok(Step::Failed)
-                    }
-                }
+                let r = self.clock.limit(&host, self.limit, auth).await?;
+                self.signed(r)
             }
+        }
+    }
+
+    fn signed(&mut self, r: std::result::Result<AuthResult, SignError>) -> Result<Step> {
+        match r {
+            Ok(r) => self.step(Ok(r)),
+            Err(SignError::Ssh(e)) => Err(Error::from_russh(&self.hop.host, e)),
+            // The user dismissed the fingerprint prompt, or the key store
+            // lost the key: other ways may still work.
+            Err(SignError::Key(e)) => {
+                log::warn!("signing with the phone's key failed: {e}");
+                self.note(&format!("this phone's key ({e})"));
+                Ok(Step::Failed)
+            }
+        }
+    }
+
+    /// The signature algorithms to try with a key, the best first.
+    async fn hashes(&mut self, key: &SoftwareKey) -> Result<Vec<Option<HashAlg>>> {
+        if !matches!(key.0.algorithm(), Algorithm::Rsa { .. }) {
+            return Ok(vec![None]);
+        }
+        let host = self.hop.host.clone();
+        let best = self.clock.limit(&host, self.limit, self.handle.best_supported_rsa_hash()).await?;
+        Ok(match best.map_err(|e| Error::from_russh(&host, e))? {
+            Some(best) => vec![best],
+            // Didn't say: today's algorithm, then the old one.
+            None => vec![Some(HashAlg::Sha512), None],
+        })
+    }
+
+    async fn certificate(&mut self, certificate: &Certificate, key: &Credential) -> Result<Step> {
+        let (host, user) = (self.hop.host.clone(), self.hop.user.clone());
+        if let Some(why) = certificate.unusable(&user) {
+            // The host would refuse it, and count that as a try.
+            self.note(&format!("a certificate that {why}"));
+            return Ok(Step::Failed);
+        }
+        self.note("a certificate");
+        match key {
+            Credential::Key(key) => {
+                let hash = self.hashes(key).await?.swap_remove(0);
+                let key = PrivateKeyWithHashAlg::new(key.0.clone(), hash);
+                let auth = self.handle.authenticate_openssh_cert(user, key, (*certificate.0).clone());
+                let r = self.clock.limit(&host, self.limit, auth).await?;
+                self.step(r)
+            }
+            Credential::Stored { id, .. } => {
+                let mut signer = Signer { ask: self.ask.clone(), clock: self.clock.clone(), id: id.clone() };
+                let auth = self.handle.authenticate_certificate_with(user, (*certificate.0).clone(), None, &mut signer);
+                let r = self.clock.limit(&host, self.limit, auth).await?;
+                self.signed(r)
+            }
+            _ => Ok(Step::Failed),
         }
     }
 

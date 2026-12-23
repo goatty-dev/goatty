@@ -7,7 +7,12 @@ PubkeyAuthentication yes
 AllowTcpForwarding yes
 MaxAuthTries 6
 MaxSessions 20
+# The tests fail to log in on purpose, all from one address.
+PerSourcePenalties no
+MaxStartups 100
 Subsystem sftp internal-sftp
+AcceptEnv LANG LC_*
+TrustedUserCAKeys /etc/ssh/ca.pub
 
 Match User keyonly
     PasswordAuthentication no
