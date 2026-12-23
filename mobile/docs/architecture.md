@@ -659,7 +659,7 @@ Flow control with an adaptive window, skip-and-resync when a client falls behind
 - [x] **Hidden panes:** on metered networks, only visible panes stream. Others are detached and reattached when shown. Agent state for hidden panes needs U3.
 - [x] **Smaller first load:** fewer history lines on metered networks (500 instead of 2000), the rest on scroll.
 - [ ] **Live output is not compressed** in the protocol today. Try SSH compression (`zlib@openssh.com`), and consider U8. Not tried yet: it needs real numbers from M5.6 first.
-- [x] **Data use** per host, shown in its details. A data saver switch: auto, on, off. Not for hosts over Tailscale, whose connection goatty's client opens and encrypts by itself: they show no data use, load the whole history, and ping every 5 s also in the background.
+- [x] **Data use** per host, shown in its details. A data saver switch: auto, on, off. Not for hosts over Tailscale, where goatty's client talks to the socket directly and the app can't sit in between (needs U2): they show no data use, load the whole history, and ping every 5 s also in the background.
 - [x] **No reconnect loops** without a network. Wait for the system to report one.
 
 ### Background
