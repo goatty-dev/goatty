@@ -167,14 +167,9 @@ impl Dirs {
         self.config.join("plugins")
     }
     /// Personal plugins that came through the shared config, written out
-    /// to be reviewed and installed: `shared-plugins/<id>/`.
+    /// to be installed: `shared-plugins/<id>/`.
     pub fn shared_plugins_dir(&self) -> PathBuf {
         self.data.join("shared-plugins")
-    }
-    /// The content digests of shared personal plugins someone approved on
-    /// this host: the same files install again without another review.
-    pub fn shared_plugins_approved(&self) -> PathBuf {
-        self.state.join("shared-plugins-approved.json")
     }
     /// Verified registry snapshots: `registries/<name>/`.
     pub fn registries_dir(&self) -> PathBuf {

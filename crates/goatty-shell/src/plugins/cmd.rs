@@ -647,7 +647,7 @@ pub(crate) fn share_installed(svc: &HostService, id: &str, this_host_only: bool)
                 let value = value.with_context(|| format!("{id} can't go into the shared config, so it stays on this host"))?;
                 svc.publish(|doc, trust, _, device| crate::shared::personal_entries(doc, trust, id, Some(value), device))?;
                 goatty_config::say!(
-                    "Shared {id} with your other hosts: each one installs it after a review there (Settings → Sync). \
+                    "Shared {id} with your other hosts: each one installs it the next time it syncs. \
                      `goattyd plugin share {id} --remove` keeps it on this host only."
                 );
                 if !svc.shared_doc()?.2.contains(&me) {
@@ -679,8 +679,9 @@ pub fn share(svc: &HostService, id: &str, remove: bool) -> Result<()> {
         return Ok(());
     }
     goatty_config::say!(
-        "{} the shared config. Hosts that follow it install it after a review there (Settings → Sync, or `goattyd sync status`).",
-        if remove { format!("Removed {id} from") } else { format!("Put {id} into") }
+        "{} the shared config. Hosts that follow it {} it the next time they sync.",
+        if remove { format!("Removed {id} from") } else { format!("Put {id} into") },
+        if remove { "uninstall" } else { "install" }
     );
     if !svc.shared_doc()?.2.contains(&me) {
         goatty_config::say!("This host isn't trusted yet: it counts once a trusted goatty approves it (Settings → Sync).");

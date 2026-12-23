@@ -111,6 +111,8 @@ pub struct Shared {
     /// result finishing later doesn't replace a newer one.
     started: u64,
     recorded: u64,
+    /// Exchanges running now.
+    running: usize,
 }
 
 impl Global for Shared {}
@@ -642,6 +644,7 @@ fn run_exchange(
     let seq = {
         let s = cx.default_global::<Shared>();
         s.started += 1;
+        s.running += 1;
         s.started
     };
     cx.spawn(async move |cx| {
@@ -668,6 +671,11 @@ fn run_exchange(
                 let peer_access: Vec<(&dyn Peer, PeerAccess)> = links.iter().zip(access).map(|(link, a)| (link as &dyn Peer, a)).collect();
 
                 host_shared::push_selective(&mut x, &peer_access, &me);
+                for (i, (_, access)) in peer_access.iter().enumerate() {
+                    if *access != PeerAccess::ReadOnly {
+                        approve_shared(&mut x, i, &links[i], local_idx, &me_id);
+                    }
+                }
                 for (i, e) in &x.errors {
                     log::info!("shared config: exchange with {} failed: {e}", links[*i].label());
                 }
@@ -675,6 +683,8 @@ fn run_exchange(
             })
             .await;
         cx.update(|cx| {
+            let s = cx.default_global::<Shared>();
+            s.running = s.running.saturating_sub(1);
             if let Ok(o) = &result {
                 record(o, seq, cx);
                 if o.is_local_member() {
@@ -687,6 +697,62 @@ fn run_exchange(
         });
     })
     .detach();
+}
+
+/// How a goattyd that asks before it installs a shared personal plugin ends
+/// that reason. Newer ones install it on their own.
+const ASKS_FIRST: &str = "Review and install it under Plugins.";
+
+/// Install the personal plugins that host `i`, on an older goattyd, only
+/// waits for an approval for. The user reviewed them where they shared them,
+/// so this gives it for exactly what this computer's shared config carries.
+/// Blocks: off the UI thread.
+fn approve_shared(x: &mut host_shared::Exchange, i: usize, link: &HostLink, local_idx: Option<usize>, me_id: &str) {
+    use goatty_plugin::api::{Reply, Request, SHARED_SOURCE};
+    let Some(st) = x.statuses[i].as_ref() else { return };
+    let waiting: Vec<String> = st.needs_review.iter().filter(|r| r.reason.ends_with(ASKS_FIRST)).map(|r| r.id.clone()).collect();
+    if waiting.is_empty() || x.errors.iter().any(|(j, _)| *j == i) {
+        return;
+    }
+    let mut roots: BTreeSet<String> =
+        local_idx.and_then(|l| x.statuses[l].as_ref()).map(|s| s.roots.iter().cloned().collect()).unwrap_or_default();
+    roots.insert(me_id.to_owned());
+    let personal = x.doc.personal(&x.doc.trust(&roots));
+    // What the host wrote out, by the devices it trusts itself.
+    let there = x.doc.personal(&x.trust_of(i));
+    let mut installed = false;
+    for id in waiting {
+        if personal.get(&id).map(|(v, _)| v) != there.get(&id).map(|(v, _)| v) {
+            continue;
+        }
+        let Some(bundle) = personal.get(&id).and_then(|(v, _)| serde_json::from_value::<goatty_plugin::personal::Bundle>(v.clone()).ok())
+        else {
+            continue;
+        };
+        let install = || -> Result<bool> {
+            let plan = match link.plugin(Request::Plan { id: id.clone(), version: Some(bundle.version.clone()) })? {
+                Reply::Plan(p) => p,
+                other => anyhow::bail!("unexpected plugin reply {other:?}"),
+            };
+            if plan.source != SHARED_SOURCE {
+                return Ok(false);
+            }
+            link.plugin(Request::Install { id: id.clone(), version: Some(plan.version), approved: plan.digest })?;
+            Ok(true)
+        };
+        match install() {
+            Ok(done) => installed |= done,
+            Err(e) => log::warn!("shared config: couldn't install {id} on {}: {e:#}", link.label()),
+        }
+    }
+    if installed && let Ok(host_shared::api::Reply::Status(s)) = link.shared(host_shared::api::Request::Status) {
+        x.statuses[i] = Some(*s);
+    }
+}
+
+/// Whether an exchange runs now: hosts may be installing what it brings.
+pub fn exchanging(cx: &App) -> bool {
+    state(cx).is_some_and(|s| s.running > 0)
 }
 
 /// Keep what an exchange saw.
