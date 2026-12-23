@@ -175,7 +175,7 @@ class AppTest {
         compose.runOnUiThread { state.back() }
         compose.waitForIdle()
 
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Workspace ", substring = true).performClick()
         compose.waitForIdle()
         assertEquals(Screen.Home, state.top)
         compose.onNodeWithText(name).assertIsDisplayed()

@@ -24,27 +24,32 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -93,25 +98,68 @@ private class Place(val spot: PaneSpot, val at: IntRect, val window: Boolean = f
 class StageLook(val settings: Settings, val options: TerminalOptions, val fonts: FontSet)
 
 /**
- * A tab's panes: all of them next to each other where there's room
- * ([splits]), else the one in use, and a floating one over it.
+ * The tab in front, and while one follows another both of them. [splits]:
+ * there's room for a tab's panes next to each other.
  */
 @Composable
-fun Stage(state: AppState, term: TerminalState, tab: TabView, hosts: List<HostView>, panes: List<PaneView>, look: StageLook, splits: Boolean, modifier: Modifier = Modifier) {
-    val front = tab.front
-    // Behind a floating pane is the one that was used before it.
-    val tiled = remember { mutableStateMapOf<ULong, ULong>() }
-    LaunchedEffect(tab.id, front?.session, front?.floating) { if (front != null && !front.floating) tiled[tab.id] = front.session }
+fun Stage(state: AppState, term: TerminalState, tab: TabView, tabs: List<TabView>, hosts: List<HostView>, panes: List<PaneView>, look: StageLook, splits: Boolean, modifier: Modifier = Modifier) {
     var origin by remember { mutableStateOf(IntOffset.Zero) }
+    val pager = term.pager
+    pager.scope = rememberCoroutineScope()
+    term.splits = splits
+    BoxWithConstraints(
+        modifier.fillMaxSize().clipToBounds().background(goatty.sidebar.c).onGloballyPositioned { origin = it.positionInWindow().let { p -> IntOffset(p.x.roundToInt(), p.y.roundToInt()) } },
+    ) {
+        val density = LocalDensity.current
+        with(density) {
+            pager.span = constraints.maxWidth + 14.dp.toPx()
+            pager.give = 72.dp.toPx()
+            pager.fast = 420.dp.toPx()
+        }
+        val size = IntSize(constraints.maxWidth, constraints.maxHeight)
+        val page = term.page(tab)
+        // Before anything is drawn, or the new tab is there for a moment and then comes in.
+        remember(page) { Snapshot.withoutReadObservation { pager.show(page, term::order) } }
+        for (other in pager.still) key(other) {
+            val its = tabs.find { it.id == other.tab }
+            if (its != null) {
+                val shown = if (other.pane == null) its else its.copy(focused = other.pane)
+                Box(Modifier.graphicsLayer { translationX = pager.offsetOf(other).roundToInt().toFloat() }.clearAndSetSemantics {}) {
+                    Panes(state, term, shown, hosts, panes, look, splits, size, origin, live = false)
+                }
+            }
+        }
+        Box(Modifier.graphicsLayer { translationX = pager.offsetOf(page).roundToInt().toFloat() }) {
+            Panes(state, term, tab, hosts, panes, look, splits, size, origin, live = true)
+        }
+    }
+    // The pane in use has the keyboard, whichever view it's in now.
+    val front = tab.front
+    val free = term.sheet == null && state.finder == null
+    LaunchedEffect(tab.id, front?.hostId, front?.session, front?.pane, free) {
+        if (front == null) return@LaunchedEffect
+        term.changed(front.hostId, front.session)
+        if (free) term.focus(front.hostId, front.session)
+    }
+}
 
-    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow().let { p -> IntOffset(p.x.roundToInt(), p.y.roundToInt()) } }) {
-        val (w, h) = constraints.maxWidth to constraints.maxHeight
+/**
+ * A tab's panes: all of them next to each other where there's room
+ * ([splits]), else the one in use, and a floating one over it. Not [live]:
+ * how they look right now, for the way in or out.
+ */
+@Composable
+private fun Panes(
+    state: AppState, term: TerminalState, tab: TabView, hosts: List<HostView>, panes: List<PaneView>, look: StageLook, splits: Boolean, size: IntSize, origin: IntOffset, live: Boolean,
+) {
+    val front = tab.front
+    Box(Modifier.fillMaxSize()) {
+        val (w, h) = size.width to size.height
         val density = LocalDensity.current
         val gap = with(density) { 1.dp.roundToPx() }
         val whole = IntRect(0, 0, w, h)
         val base = tab.panes.filter { !it.floating }
         val side = splits && !tab.zoomed
-        term.split = side && tab.panes.size > 1
         val fold = LocalWindow.current.hinge?.takeIf { it.upright }?.bounds?.let { it.left - origin.x to it.right - origin.x }?.takeIf { it.first > 0 && it.second < w }
         val middle = tab.dividers.find { it.path.isEmpty() && it.upright }?.at
         // The divider sits in the fold, and what's beside it takes the rest.
@@ -132,7 +180,7 @@ fun Stage(state: AppState, term: TerminalState, tab: TabView, hosts: List<HostVi
                 Place(it, IntRect(x, y, x + (it.area.width * w).roundToInt(), y + (it.area.height * h).roundToInt()), true)
             }
         } else {
-            val behind = if (front?.floating == true) base.find { it.session == tiled[tab.id] } ?: base.firstOrNull() else null
+            val behind = if (front?.floating == true) term.under(tab)?.takeIf { it != front } else null
             when {
                 front == null -> emptyList()
                 behind == null -> listOf(Place(front, whole))
@@ -141,7 +189,7 @@ fun Stage(state: AppState, term: TerminalState, tab: TabView, hosts: List<HostVi
         }
 
         val shown = places.map { Shown(it.spot.hostId, it.spot.session) }
-        LaunchedEffect(shown) { state.run({ state.core.app.setVisible(shown) }) }
+        if (live) LaunchedEffect(shown) { state.run({ state.core.app.setVisible(shown) }) }
 
         Box(Modifier.fillMaxSize().background(goatty.divider.c))
         places.forEachIndexed { i, p ->
@@ -159,7 +207,7 @@ fun Stage(state: AppState, term: TerminalState, tab: TabView, hosts: List<HostVi
                         .border(1.dp, if (inUse) goatty.accent.c else goatty.border.c, MaterialTheme.shapes.medium).padding(1.dp),
                 ) {
                     if (p.window) WindowBar(state, term, tab, p.spot, whole, if (side) p.at else null)
-                    Slot(state, term, i, tab, p.spot, hosts.find { it.host.id == p.spot.hostId }, panes.find { it.id == p.spot.pane }, look, inUse, side && places.size > 1, Modifier.weight(1f))
+                    Slot(state, term, i, tab, p.spot, hosts.find { it.host.id == p.spot.hostId }, panes.find { it.id == p.spot.pane }, look, inUse, side && places.size > 1, live, Modifier.weight(1f))
                 }
                 if (p.window && side) Corner(state, tab, p.spot, p.at, whole)
             }
@@ -167,13 +215,6 @@ fun Stage(state: AppState, term: TerminalState, tab: TabView, hosts: List<HostVi
         if (side) {
             for (d in tab.dividers) key(d.path, d.index) { Handle(state, tab, d, w, h, ::across) }
         }
-    }
-    // The pane in use has the keyboard, whichever view it's in now.
-    val free = term.sheet == null && state.finder == null
-    LaunchedEffect(tab.id, front?.hostId, front?.session, front?.pane, free) {
-        if (front == null) return@LaunchedEffect
-        term.changed(front.hostId, front.session)
-        if (free) term.focus(front.hostId, front.session)
     }
 }
 
@@ -195,12 +236,12 @@ private fun offline(core: Core): Boolean {
 /** One pane: its terminal, and what there is to know about it. */
 @Composable
 private fun Slot(
-    state: AppState, term: TerminalState, slot: Int, tab: TabView, spot: PaneSpot, host: HostView?, pane: PaneView?, look: StageLook, inUse: Boolean, among: Boolean, modifier: Modifier,
+    state: AppState, term: TerminalState, slot: Int, tab: TabView, spot: PaneSpot, host: HostView?, pane: PaneView?, look: StageLook, inUse: Boolean, among: Boolean, live: Boolean, modifier: Modifier,
 ) {
     val core = state.core
     val source = remember(spot.pane) { spot.pane?.let { core.app.pane(it) }?.let(::PaneSource) }
-    val surface = term.surface(slot)
-    surface.show(source, spot.pane ?: 0uL, spot, tab.id)
+    val surface = if (live) term.surface(slot) else null
+    surface?.show(source, spot.pane ?: 0uL, spot, tab.id)
     val gone = pane?.link is PaneLink.Exited || pane?.link is PaneLink.Lost
     Column(modifier.fillMaxWidth()) {
         // Next to others, the one in use speaks for all of them.
@@ -212,45 +253,19 @@ private fun Slot(
                 onNew = { state.act(WorkspaceAction.NewTab(spot.hostId)) },
                 onClaim = {
                     source?.claimSize()
-                    surface.view?.wrote()
+                    surface?.view?.wrote()
                 },
                 offline = offline(core),
             )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            // Under the search nothing gives it the focus back, or what's typed there runs here.
-            val covered = state.finder != null
-            AndroidView(
-                { TerminalView(it) },
-                Modifier.fillMaxSize(),
-                update = { view ->
-                    view.isFocusable = !covered
-                    view.isFocusableInTouchMode = !covered
-                    surface.view = view
-                    view.host = surface
-                    view.keepScreenOn = look.settings.keepScreenOn
-                    view.apply(look.options, look.fonts)
-                    view.show(source)
-                },
-                onRelease = {
-                    it.show(null)
-                    it.host = null
-                    surface.view = null
-                },
-            )
-            if (source != null) DisposableEffect(source, spot.pane) {
-                val id = spot.pane!!
-                val dirty: () -> Unit = { surface.view?.paneDirty() }
-                core.watchPane(id, dirty)
-                dirty()
-                onDispose { core.unwatchPane(id, dirty) }
-            }
+            if (surface == null) Still(source, look) else Live(state, surface, source, spot, look)
             if (source == null || pane == null) {
                 Waiting(spot, host, onConnect = { core.app.connect(spot.hostId) }, onHost = { state.go(Screen.Host(spot.hostId)) })
             } else {
-                surface.status?.let { Scrolling(it, surface, term) }
+                surface?.status?.let { Scrolling(it, surface, term) }
             }
-            if (term.sizing > 0f && inUse) SizeSign(term.sizing, surface.status, Modifier.align(Alignment.Center))
+            if (term.sizing > 0f && inUse) SizeSign(term.sizing, surface?.status, Modifier.align(Alignment.Center))
             if (among && !inUse && look.settings.dimInactive > 0u) Box(Modifier.fillMaxSize().background(goatty.bg.c.copy(alpha = look.settings.dimInactive.toInt() / 100f)))
             val waits = spot.report?.takeIf { among && it.state == ProgramState.BLOCKED }
             if (waits != null) {
@@ -260,6 +275,49 @@ private fun Slot(
         }
     }
 }
+
+@Composable
+private fun Live(state: AppState, surface: TermSlot, source: PaneSource?, spot: PaneSpot, look: StageLook) {
+    // Under the search nothing gives it the focus back, or what's typed there runs here.
+    val covered = state.finder != null
+    AndroidView(
+        { TerminalView(it) },
+        Modifier.fillMaxSize(),
+        update = { view ->
+            view.isFocusable = !covered
+            view.isFocusableInTouchMode = !covered
+            surface.view = view
+            view.host = surface
+            view.keepScreenOn = look.settings.keepScreenOn
+            view.apply(look.options, look.fonts)
+            view.show(source)
+        },
+        onRelease = {
+            it.show(null)
+            it.host = null
+            surface.view = null
+        },
+    )
+    if (source != null) DisposableEffect(source, spot.pane) {
+        val id = spot.pane!!
+        val dirty: () -> Unit = { surface.view?.paneDirty() }
+        state.core.watchPane(id, dirty)
+        dirty()
+        onDispose { state.core.unwatchPane(id, dirty) }
+    }
+}
+
+/** What's in a pane, drawn once. */
+@Composable
+private fun Still(source: PaneSource?, look: StageLook) = AndroidView(
+    { TerminalView(it).apply { still = true } },
+    Modifier.fillMaxSize(),
+    update = { view ->
+        view.apply(look.options, look.fonts)
+        view.show(source)
+    },
+    onRelease = { it.show(null) },
+)
 
 /** A pane that isn't here yet, or can't be. */
 @Composable

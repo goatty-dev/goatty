@@ -4,12 +4,14 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -26,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,11 +40,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -49,6 +65,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.Elsewhere
 import dev.goatty.mobile.core.HostView
@@ -65,6 +82,7 @@ import dev.goatty.mobile.ui.Dot
 import dev.goatty.mobile.ui.Finder
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.IconAction
+import dev.goatty.mobile.ui.Monogram
 import dev.goatty.mobile.ui.ProgramMark
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.Spinner
@@ -124,56 +142,136 @@ private fun pieces(ws: WorkspaceView, folded: List<String>): List<Piece> = build
     ws.elsewhere.forEach { add(Piece.Away(it)) }
 }
 
+private fun keyOf(tab: ULong) = "tab $tab"
+
 private val Piece.key: String get() = when (this) {
     is Piece.Sign -> "sign ${host}"
-    is Piece.Of -> "tab ${tab.id}"
+    is Piece.Of -> keyOf(tab.id)
     is Piece.Away -> "away ${where.label}"
 }
 
 /** The workspace's tabs, over the terminal. */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TabBar(ws: WorkspaceView, active: ULong, hosts: List<HostView>, s: Settings, folded: List<String>, window: Window, splitMap: Boolean, act: BarActions = BarActions()) {
+fun TabBar(
+    ws: WorkspaceView, active: ULong, hosts: List<HostView>, s: Settings, folded: List<String>, window: Window, splitMap: Boolean, act: BarActions = BarActions(), pager: Pager = remember { Pager() },
+) {
     val slim = window.low || s.tabLook == TabLook.COMPACT
+    val high = if (slim) 30.dp else 34.dp
     val all = pieces(ws, folded)
+    val front = pager.front?.tab ?: active
     val list = rememberLazyListState()
-    LaunchedEffect(active, all.size) {
-        val at = all.indexOfFirst { it is Piece.Of && it.tab.id == active }
-        if (at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == at && it.offset >= 0 && it.offset + it.size <= list.layoutInfo.viewportEndOffset }) list.animateScrollToItem(at)
-    }
-    Row(Modifier.fillMaxWidth().height(if (slim) 36.dp else 44.dp), verticalAlignment = Alignment.CenterVertically) {
-        WorkspaceName(ws, act, Modifier.fillMaxHeight(), if (window.wide || window.low) 180.dp else 84.dp)
-        LazyRow(Modifier.weight(1f), list, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Follow(list, all, front)
+    // Everything in this row is as high as a tab.
+    Row(Modifier.fillMaxWidth().height(if (slim) 36.dp else 44.dp).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Home(ws, act, high)
+        LazyRow(
+            Modifier.weight(1f).padding(horizontal = 6.dp).fades(list).glide(list, pager, active, ws.tabs, hosts, false), list, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
             items(all, key = { it.key }) { p ->
-                val row = Modifier.height(if (slim) 30.dp else 34.dp).widthIn(max = 200.dp)
+                val row = Modifier.height(high).widthIn(max = 200.dp)
                 when (p) {
                     is Piece.Sign -> Sign(p, hosts, row, act)
                     is Piece.Away -> Away(p.where, hosts, row, act)
-                    is Piece.Of -> Tab(p.tab, p.name, p.tab.id == active, hosts, s, act, row, ws.tabs.any { it.hostId != p.tab.hostId })
+                    is Piece.Of -> Tab(p.tab, p.name, p.tab.id == front, hosts, s, act, row)
                 }
             }
         }
         val several = ws.tabs.find { it.id == active }?.panes.orEmpty().size
-        if (splitMap && several > 1) {
-            IconAction(R.drawable.ic_columns_2, "$several panes", goatty.accentText.c, onClick = act.panes)
-        }
-        IconAction(R.drawable.ic_plus, "New tab", onClick = act.new)
-        IconAction(R.drawable.ic_ellipsis, "Terminal menu", onClick = act.menu)
+        if (splitMap && several > 1) BarButton(R.drawable.ic_columns_2, "$several panes", high, goatty.accentText.c, act.panes)
+        BarButton(R.drawable.ic_plus, "New tab", high, onClick = act.new)
+        BarButton(R.drawable.ic_ellipsis, "Terminal menu", high, onClick = act.menu)
     }
 }
 
-/** Leads to the start screen; held, to another workspace. */
+/** Moves the list as little as it takes to see the tab in front. */
+@Composable
+private fun Follow(list: LazyListState, all: List<Piece>, front: ULong) = LaunchedEffect(front, all.size) {
+    val at = all.indexOfFirst { it is Piece.Of && it.tab.id == front }
+    if (at < 0) return@LaunchedEffect
+    val seen = list.layoutInfo
+    val item = seen.visibleItemsInfo.find { it.index == at } ?: return@LaunchedEffect list.animateScrollToItem(at)
+    val over = item.offset + item.size - seen.viewportEndOffset
+    if (item.offset < 0) list.animateScrollBy(item.offset.toFloat()) else if (over > 0) list.animateScrollBy(over.toFloat())
+}
+
+/** Where more tabs are, those at the edge fade instead of being cut. */
+private fun Modifier.fades(list: LazyListState) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+    drawContent()
+    val part = (18.dp.toPx() / size.width).coerceAtMost(0.5f)
+    val (gone, there) = Color.Transparent to Color.Black
+    if (list.canScrollBackward) drawRect(Brush.horizontalGradient(0f to gone, part to there), blendMode = BlendMode.DstIn)
+    if (list.canScrollForward) drawRect(Brush.horizontalGradient(1 - part to there, 1f to gone), blendMode = BlendMode.DstIn)
+}
+
+/**
+ * What marks the tab in front, behind the tabs: it goes from one to the next
+ * along with the pages under it.
+ */
+@Composable
+private fun Modifier.glide(list: LazyListState, pager: Pager, active: ULong, tabs: List<TabView>, hosts: List<HostView>, upright: Boolean, wide: Dp? = null): Modifier {
+    val back = goatty.control.c
+    val shape = MaterialTheme.shapes.small
+    val several = tabs.distinctBy { it.hostId }.size > 1
+    fun line(tab: ULong) = if (several) tabs.find { it.id == tab }?.let { t -> hosts.find { it.host.id == t.hostId }?.color?.c } else null
+    return drawBehind {
+        val front = pager.front?.tab ?: active
+        val beside = pager.beside?.tab ?: front
+        val part = pager.part
+        val seen = list.layoutInfo.visibleItemsInfo
+        fun find(tab: ULong) = seen.find { it.key == keyOf(tab) }
+        val long = if (upright) size.height else size.width
+        // One that's scrolled away is somewhere past the end on its side.
+        val a = find(front) ?: if (part == 0f) return@drawBehind else null
+        val b = find(beside)
+        val (from, to) = (a ?: b ?: return@drawBehind) to (b ?: a!!)
+        val away = { other: Int -> if (tabs.indexOfFirst { it.id == front } < tabs.indexOfFirst { it.id == beside }) -other.toFloat() else long }
+        val start = lerp(a?.offset?.toFloat() ?: away(from.size), b?.offset?.toFloat() ?: if (a == null) 0f else long - away(0), part)
+        val length = lerp(from.size.toFloat(), to.size.toFloat(), part)
+        val across = wide?.toPx() ?: if (upright) size.width else size.height
+        val at = if (upright) Offset((size.width - across) / 2, start) else Offset(start, 0f)
+        val room = if (upright) Size(across, length) else Size(length, across)
+        clipRect {
+            translate(at.x, at.y) {
+                val outline = shape.createOutline(room, layoutDirection, this)
+                drawOutline(outline, back)
+                val color = line(front)?.let { f -> androidx.compose.ui.graphics.lerp(f, line(beside) ?: f, part) }
+                if (color != null) clipPath(Path().apply { addOutline(outline) }) { drawRect(color, size = Size(room.width, 2.dp.toPx())) }
+            }
+        }
+    }
+}
+
+/** The workspace: leads to the start screen; held, to another workspace. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun WorkspaceName(ws: WorkspaceView, act: BarActions, modifier: Modifier, room: Dp) {
-    Row(
-        modifier.clip(MaterialTheme.shapes.small).combinedClickable(onClickLabel = "Start screen", role = Role.Button, onLongClickLabel = "Switch workspace", onLongClick = act.switch, onClick = act.home)
-            .padding(start = 12.dp, end = 10.dp).semantics(mergeDescendants = true) { contentDescription = "Back" },
-        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+private fun Home(ws: WorkspaceView, act: BarActions, high: Dp, named: Boolean = false, modifier: Modifier = Modifier) {
+    val touch = remember { MutableInteractionSource() }
+    // The whole height of the bar takes the finger, the tile shows it.
+    Box(
+        modifier.fillMaxHeight().combinedClickable(
+            touch, null, onClickLabel = "Start screen", role = Role.Button, onLongClickLabel = "Switch workspace", onLongClick = act.switch, onClick = act.home,
+        ).semantics(mergeDescendants = true) { contentDescription = "Workspace ${ws.name}" + if (ws.saved) "" else ", not saved on its host yet" },
+        Alignment.CenterStart,
     ) {
-        Glyph(R.drawable.ic_arrow_left, null, 20.dp)
-        Text(ws.name, Modifier.widthIn(max = room), goatty.text.c, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!ws.saved) Dot(goatty.warning.c, 6.dp)
+        Row(
+            Modifier.height(high).clip(MaterialTheme.shapes.small).indication(touch, ripple()).padding(end = if (named) 10.dp else 0.dp).clearAndSetSemantics {},
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        ) {
+            Box {
+                Monogram(ws.uid, ws.name, high, MaterialTheme.shapes.small)
+                if (!ws.saved) Box(Modifier.align(Alignment.TopEnd).padding(3.dp)) { Dot(goatty.warning.c, 6.dp) }
+            }
+            if (named) Text(ws.name, Modifier.weight(1f, fill = false), goatty.text.c, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** A button as high as the tabs next to it. */
+@Composable
+private fun BarButton(icon: Int, label: String, high: Dp, tint: Color = goatty.muted.c, onClick: () -> Unit) {
+    val touch = remember { MutableInteractionSource() }
+    Box(Modifier.width(high + 6.dp).fillMaxHeight().clickable(touch, null, role = Role.Button, onClick = onClick), Alignment.Center) {
+        Box(Modifier.size(high).clip(MaterialTheme.shapes.small).indication(touch, ripple()), Alignment.Center) { Glyph(icon, label, 20.dp, tint) }
     }
 }
 
@@ -211,18 +309,16 @@ private fun TabView.state(): String? = report?.words() ?: mark?.words()
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Tab(tab: TabView, name: String, on: Boolean, hosts: List<HostView>, s: Settings, act: BarActions, modifier: Modifier, colored: Boolean, folder: Boolean = false) {
+private fun Tab(tab: TabView, name: String, on: Boolean, hosts: List<HostView>, s: Settings, act: BarActions, modifier: Modifier, folder: Boolean = false) {
     val host = hosts.find { it.host.id == tab.hostId }
-    val line = if (colored) host?.color?.c else null
     val percent = tab.report?.takeIf { it.state == ProgramState.WORKING }?.percent
     val accent = goatty.accent.c
     val away = host != null && host.phase != Phase.Connected
     Row(
-        modifier.clip(MaterialTheme.shapes.small).background(if (on) goatty.control.c else Color.Transparent)
+        modifier.clip(MaterialTheme.shapes.small)
             .combinedClickable(onLongClickLabel = "Tab options", onLongClick = { act.options(tab) }, onClick = { if (on) act.options(tab) else act.select(tab) })
             .drawBehind {
                 val thick = 2.dp.toPx()
-                if (line != null && on) drawRect(line, Offset(0f, 0f), Size(size.width, thick))
                 if (percent != null) drawRect(accent, Offset(0f, size.height - thick), Size(size.width * percent.toInt() / 100f, thick))
             }
             .semantics {
@@ -264,24 +360,26 @@ private fun Mark(tab: TabView, on: Boolean) {
 /** The tabs next to the terminal, where there's room for them. */
 @Composable
 fun SideTabs(
-    ws: WorkspaceView, active: ULong, hosts: List<HostView>, s: Settings, folded: List<String>, act: BarActions = BarActions(),
+    ws: WorkspaceView, active: ULong, hosts: List<HostView>, s: Settings, folded: List<String>, act: BarActions = BarActions(), pager: Pager = remember { Pager() },
     /** Fixed by the window's fold; null: what the user dragged it to. */
     width: Dp? = null,
     collapsed: Boolean = false, onWidth: (Float) -> Unit = {}, onCollapse: () -> Unit = {},
 ) {
+    val front = pager.front?.tab ?: active
+    val list = rememberLazyListState()
     if (collapsed) {
         Column(Modifier.width(52.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-            IconAction(R.drawable.ic_arrow_left, "Back", onClick = act.home)
+            Home(ws, act, 34.dp, modifier = Modifier.height(48.dp))
             IconAction(R.drawable.ic_panel_left_open, "Show the tabs", onClick = onCollapse)
-            LazyColumn(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(ws.tabs, key = { it.id.toLong() }) { t ->
+            LazyColumn(Modifier.weight(1f).glide(list, pager, active, ws.tabs, emptyList(), true, 40.dp), list, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(ws.tabs, key = { keyOf(it.id) }) { t ->
                     Box(
-                        Modifier.size(40.dp).clip(MaterialTheme.shapes.small).background(if (t.id == active) goatty.control.c else Color.Transparent).clickable { act.select(t) }
+                        Modifier.size(40.dp).clip(MaterialTheme.shapes.small).clickable { act.select(t) }
                             .semantics { contentDescription = tabNames(ws.tabs)[ws.tabs.indexOf(t)] },
                         Alignment.Center,
                     ) {
                         ProgramMark(t.front?.icon ?: ProgramIcon.Terminal, 20.dp)
-                        Box(Modifier.align(Alignment.BottomEnd).padding(2.dp).background(goatty.sidebar.c, CircleShape)) { Mark(t, t.id == active) }
+                        Box(Modifier.align(Alignment.BottomEnd).padding(2.dp).background(goatty.sidebar.c, CircleShape)) { Mark(t, t.id == front) }
                     }
                 }
             }
@@ -294,17 +392,16 @@ fun SideTabs(
     Row(Modifier.width(width ?: own.dp).fillMaxHeight()) {
         Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
             Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-                WorkspaceName(ws, act, Modifier.fillMaxHeight(), (own - 96).coerceAtLeast(40f).dp)
-                Spacer(Modifier.weight(1f))
+                Home(ws, act, 34.dp, named = true, Modifier.weight(1f))
                 if (width == null) IconAction(R.drawable.ic_panel_left_close, "Hide the tabs", onClick = onCollapse)
             }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            LazyColumn(Modifier.weight(1f).glide(list, pager, active, ws.tabs, hosts, true), list, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items(pieces(ws, folded), key = { it.key }) { p ->
                     val row = Modifier.fillMaxWidth()
                     when (p) {
                         is Piece.Sign -> Sign(p, hosts, row.height(34.dp), act)
                         is Piece.Away -> Away(p.where, hosts, row.height(40.dp), act)
-                        is Piece.Of -> Tab(p.tab, p.name, p.tab.id == active, hosts, s, act, row.heightIn(min = 46.dp), ws.tabs.any { it.hostId != p.tab.hostId }, folder = true)
+                        is Piece.Of -> Tab(p.tab, p.name, p.tab.id == front, hosts, s, act, row.heightIn(min = 46.dp), folder = true)
                     }
                 }
             }

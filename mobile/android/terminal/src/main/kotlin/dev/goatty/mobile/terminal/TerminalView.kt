@@ -442,7 +442,8 @@ class TerminalView(context: Context) : View(context) {
 
     private fun drawCursor(canvas: Canvas, m: Metrics) {
         if (list.cursorCol < 0 || shadow.pending.isNotEmpty()) return
-        val active = isFocused && hasWindowFocus() && list.connected
+        // In a picture it looks like it will in a moment.
+        val active = (still || isFocused && hasWindowFocus()) && list.connected
         if (active && options.cursorBlink && !blinkOn) return
         val x = (list.cursorCol * m.cellWidth).toFloat()
         val y = (list.cursorRow * m.cellHeight).toFloat()
@@ -737,7 +738,8 @@ class TerminalView(context: Context) : View(context) {
     companion object {
         private const val BEAM = 2
         private const val UNDERLINE = 1
-        private const val BLINK = 530L
+        /** Milliseconds the cursor is there, and then isn't. */
+        const val BLINK = 530L
         private const val BLINK_FOR = 10_000L
         private const val RESIZE_DELAY = 90L
         private const val MIN_FIT = 0.4f
