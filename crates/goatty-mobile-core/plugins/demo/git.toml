@@ -1,0 +1,116 @@
+schema = 1
+id = "git-tools"
+name = "Git"
+version = "1.2.0"
+summary = "Short names and snippets for everyday Git"
+description = "Aliases for the commands you type all day, and snippets that ask for a branch or a commit."
+publisher = "goatty"
+homepage = "https://git-scm.com"
+license = "MIT"
+
+[requires]
+commands = ["git"]
+
+[[setting]]
+id = "short"
+label = "Short names"
+help = "gs, gl and gd for status, log and diff."
+type = "bool"
+default = true
+
+[[setting]]
+id = "log_lines"
+label = "Commits in the log"
+help = "How many gl shows."
+type = "integer"
+default = 20
+min = 5
+max = 200
+step = 5
+unit = "commits"
+
+[[setting]]
+id = "protected"
+label = "Protected branches"
+help = "The cleanup leaves these alone."
+type = "list"
+default = ["main"]
+placeholder = "release"
+
+[[alias]]
+name = "gs"
+command = "git"
+args = ["status", "--short"]
+when = "short"
+description = "What changed"
+
+[[alias]]
+name = "gl"
+command = "git"
+args = ["log", "--oneline", "-n", "{log_lines}"]
+when = "short"
+description = "The last commits"
+
+[[alias]]
+name = "gd"
+command = "git"
+args = ["diff"]
+when = "short"
+description = "The changes themselves"
+
+[[command]]
+id = "switch"
+title = "Switch to a branch"
+keywords = ["checkout"]
+run = ["git", "switch", "{branch}"]
+
+[[command.input]]
+id = "branch"
+label = "Branch"
+strict = true
+[command.input.source]
+run = ["git", "branch"]
+
+[[command]]
+id = "graph"
+title = "Show the history as a graph"
+run = ["git", "log", "--graph", "--oneline", "--all"]
+
+[[snippet]]
+id = "undo-commit"
+title = "Undo the last commit"
+description = "Its changes stay in your files."
+line = "git reset --soft HEAD~{count}"
+tags = ["git"]
+safety = "changes"
+[[snippet.input]]
+id = "count"
+label = "How many commits"
+type = "integer"
+default = "1"
+min = 1
+max = 20
+
+[[snippet]]
+id = "new-branch"
+title = "Start a branch"
+line = "git switch -c {name} {from}"
+tags = ["git"]
+safety = "changes"
+[[snippet.input]]
+id = "name"
+label = "Name"
+placeholder = "fix-login"
+[[snippet.input]]
+id = "from"
+label = "Starting from"
+[snippet.input.source]
+run = ["git", "branch"]
+
+[[expansion]]
+say = "undo last commit"
+to = "git reset --soft HEAD~1"
+position = "command"
+
+[permissions]
+snippet-sources = "Lists your branches."

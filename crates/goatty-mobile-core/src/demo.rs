@@ -14,6 +14,7 @@ use goatty_proto::{
 };
 use parking_lot::{Condvar, Mutex};
 
+use crate::demo_setup::Setup;
 use crate::hosts::Host;
 use crate::now_unix;
 use crate::workspace::layout::{Axis, Node};
@@ -102,6 +103,7 @@ struct World {
     link: u64,
     /// Counts the times somebody came to look.
     visit: u64,
+    setup: Setup,
 }
 
 struct Shared {
@@ -138,7 +140,7 @@ const TESTS: &[&str] = &[
 
 impl World {
     fn new() -> Self {
-        let mut w = Self { sessions: vec![], spaces: vec![], next: 1, seq: 1, out: None, link: 0, visit: 0 };
+        let mut w = Self { sessions: vec![], spaces: vec![], next: 1, seq: 1, out: None, link: 0, visit: 0, setup: Setup::new() };
         let project = format!("{HOME}/weather");
         let shell = w.start_shell(project.clone());
         w.write(
@@ -333,6 +335,8 @@ impl World {
                     self.write(id, "\x08 \x08");
                 }
             }
+            // To the end of the line, where it is already.
+            '\x05' => {}
             '\x15' => {
                 let text = "\x08 \x08".repeat(line.chars().count());
                 line.clear();
@@ -586,8 +590,50 @@ impl World {
             ClientMsg::ReadFile { req, .. } => {
                 self.send(&ServerMsg::Error { req: Some(req), message: "The demo has no files to send.".into() });
             }
+            ClientMsg::Run { req, size, cwd, argv, .. } => {
+                let id = self.start(&argv.join(" "), "demo", cwd.unwrap_or_else(|| HOME.into()), Program::Tests(0));
+                let text = format!("This is where \x1b[1m{}\x1b[0m would run.\r\n\r\n", argv.join(" "));
+                self.write(id, &text);
+                self.attached(req, id, size);
+            }
+            ClientMsg::GetHostSettings { req } => self.send_settings(req),
+            ClientMsg::SetHostSettings { req, json, apply } => {
+                let issues = self.setup.set(&json, apply);
+                let generation = self.setup.generation();
+                self.send(&ServerMsg::HostSettingsApplied { req, issues, diff: vec![], applied: apply, generation });
+            }
+            ClientMsg::Rollback { req, generation } => {
+                self.setup.roll_back(generation);
+                self.send_settings(req);
+            }
+            ClientMsg::ReloadShells { req } => {
+                let count = self.sessions.iter().filter(|s| matches!(s.program, Program::Shell { .. })).count() as u32;
+                self.send(&ServerMsg::ShellsReloaded { req, count });
+            }
+            ClientMsg::Plugin { req, request } => {
+                let reply = self.setup.plugin(&request);
+                self.send(&match reply {
+                    Ok(reply) => ServerMsg::Plugin { req, reply },
+                    Err(message) => ServerMsg::Error { req: Some(req), message },
+                });
+            }
+            ClientMsg::Shell { req, request } => {
+                let reply = self.setup.shell(&request);
+                self.send(&match reply {
+                    Ok(reply) => ServerMsg::Shell { req, reply },
+                    Err(message) => ServerMsg::Error { req: Some(req), message },
+                });
+            }
+            ClientMsg::Shared { req, .. } => {
+                self.send(&ServerMsg::Error { req: Some(req), message: "The demo shares nothing.".into() });
+            }
             _ => {}
         }
+    }
+
+    fn send_settings(&self, req: u32) {
+        let (json, generation) = (self.setup.json(), self.setup.generation());
+        self.send(&ServerMsg::HostSettings { req, json, issues: vec![], env_overrides: vec![], generation });
     }
 
     fn joined(&mut self, req: u32, at: usize) {

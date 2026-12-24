@@ -67,6 +67,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.BuildConfig
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.PaneEvent
+import dev.goatty.mobile.core.Settings
+import dev.goatty.mobile.core.Shown
 import dev.goatty.mobile.ui.hosts.EditHostScreen
 import dev.goatty.mobile.ui.hosts.HomeScreen
 import dev.goatty.mobile.ui.hosts.HostScreen
@@ -75,11 +77,14 @@ import dev.goatty.mobile.ui.hosts.Questions
 import dev.goatty.mobile.ui.keys.KeyScreen
 import dev.goatty.mobile.ui.keys.KeysScreen
 import dev.goatty.mobile.ui.settings.AboutScreen
+import dev.goatty.mobile.ui.settings.BackupScreen
+import dev.goatty.mobile.ui.settings.EditThemeScreen
 import dev.goatty.mobile.ui.settings.FontsScreen
 import dev.goatty.mobile.ui.settings.KeyBarScreen
 import dev.goatty.mobile.ui.settings.SettingsOfScreen
 import dev.goatty.mobile.ui.settings.SettingsScreen
 import dev.goatty.mobile.ui.settings.ThemesScreen
+import dev.goatty.mobile.ui.setup.*
 import dev.goatty.mobile.ui.terminal.OutputScreen
 import dev.goatty.mobile.ui.terminal.TerminalScreen
 import dev.goatty.mobile.ui.terminal.WorkspaceScreen
@@ -87,8 +92,8 @@ import dev.goatty.mobile.ui.ways.AddHostScreen
 import dev.goatty.mobile.ui.ways.HostTailscaleScreen
 import dev.goatty.mobile.ui.ways.ImportScreen
 import dev.goatty.mobile.ui.ways.KnownHostsScreen
-import dev.goatty.mobile.ui.ways.PairQuestion
 import dev.goatty.mobile.ui.ways.PairNearbyScreen
+import dev.goatty.mobile.ui.ways.PairQuestion
 import dev.goatty.mobile.ui.ways.PairScreen
 import dev.goatty.mobile.ui.ways.ScanScreen
 
@@ -113,6 +118,7 @@ fun Root(state: AppState) {
     LaunchedEffect(Unit) {
         core.events.collect { (pane, event) -> state.happened(context, pane, event) { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) } }
     }
+    SavedFades(state)
     LaunchedEffect(Unit) { core.told.collect { if (it.inApp) state.toast(it) } }
     LaunchedEffect(Unit) { core.over.collect { key -> state.toasts.removeAll { it.key == key } } }
 
@@ -132,7 +138,7 @@ fun Root(state: AppState) {
 
         val window = currentWindow()
         SideEffect { state.pairs = window.kind == WindowKind.EXPANDED }
-        CompositionLocalProvider(LocalWindow provides window) {
+        CompositionLocalProvider(LocalWindow provides window, LocalAim provides state.aim) {
             BackHandler(state.canGoBack) { state.back() }
             Screens(state, window)
             Over(state)
@@ -330,6 +336,29 @@ private fun Show(state: AppState, screen: Screen) = when (screen) {
     Screen.Fonts -> FontsScreen(state)
     Screen.KeyBar -> KeyBarScreen(state)
     Screen.About -> AboutScreen(state)
+    is Screen.EditTheme -> EditThemeScreen(state, screen.id)
+    Screen.Backup -> BackupScreen(state)
+    Screen.Shortcuts -> ShortcutsScreen(state)
+    is Screen.Shortcut -> ShortcutScreen(state, screen.action)
+    is Screen.ShellOf -> ShellScreen(state, screen.page)
+    Screen.AgentHooks -> AgentHooksScreen(state)
+    Screen.Prompt -> PromptScreen(state)
+    Screen.PromptParts -> PromptPartsScreen(state)
+    Screen.Folders -> FoldersScreen(state)
+    Screen.Health -> HealthScreen(state)
+    Screen.Versions -> VersionsScreen(state)
+    Screen.Plugins -> PluginsScreen(state)
+    is Screen.Plugin -> PluginScreen(state, screen.id)
+    is Screen.InstallPlugin -> InstallPluginScreen(state, screen.id)
+    Screen.Snippets -> SnippetsScreen(state)
+    is Screen.EditSnippet -> EditSnippetScreen(state, screen.plugin, screen.id, screen.line)
+    Screen.Aliases -> AliasesScreen(state)
+    is Screen.EditAlias -> EditAliasScreen(state, screen.suffix, screen.name)
+    Screen.FoundAliases -> FoundAliasesScreen(state)
+    Screen.Expansions -> ExpansionsScreen(state)
+    is Screen.EditExpansion -> EditExpansionScreen(state, screen.plugin, screen.id)
+    Screen.Commands -> CommandsScreen(state)
+    is Screen.EditCommand -> EditCommandScreen(state, screen.action)
 }
 
 /** Something a program in a terminal did. */

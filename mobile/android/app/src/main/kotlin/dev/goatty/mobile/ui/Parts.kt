@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,10 +61,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -119,6 +122,10 @@ fun IconAction(@DrawableRes icon: Int, label: String, tint: Color = goatty.muted
 /** The space between a page's edge and what's on it. */
 private val EDGE = 16.dp
 
+/** Under the last row of a list that goes on to the edge of the screen. */
+@Composable
+fun below(more: Dp) = PaddingValues(bottom = more + WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding())
+
 /**
  * A screen with a title, scrolling as a whole. [big]: one of the places in the
  * navigation bar, with a large title or [brand] instead of a way back.
@@ -136,6 +143,8 @@ fun Page(
     /** Stays in place above what scrolls. */
     top: (@Composable () -> Unit)? = null,
     scroll: Boolean = true,
+    /** Its own list goes on to the edge of the screen, with [below] under its last row. */
+    list: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val back = onBack.takeIf { !LocalBeside.current }
@@ -176,13 +185,13 @@ fun Page(
             val base = Modifier.widthIn(max = if (low && bottom == null) 900.dp else 640.dp).weight(1f, fill = false).fillMaxWidth()
             Column(
                 (if (scroll) base.verticalScroll(rememberScrollState()) else base)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(if (below) WindowInsetsSides.Horizontal else WindowInsetsSides.Bottom)),
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(if (below) WindowInsetsSides.Horizontal else if (list) WindowInsetsSides.Top else WindowInsetsSides.Bottom)),
             ) {
                 if (away) head()
                 Column(Modifier.padding(horizontal = EDGE), Arrangement.spacedBy(12.dp)) {
                     if (away && top != null) top()
                     content()
-                    Spacer(Modifier.height(20.dp))
+                    if (!list) Spacer(Modifier.height(20.dp))
                 }
             }
             if (bottom != null && low) {
@@ -232,6 +241,13 @@ fun Group(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
     }
 }
 
+/** One row of a group whose other rows are drawn on their own, as in a long list. */
+@Composable
+fun GroupPart(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
+    val (top, bottom) = (if (first) 18.dp else 4.dp) to (if (last) 18.dp else 4.dp)
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))) { CompositionLocalProvider(LocalInGroup provides true, content = content) }
+}
+
 /** Dialogs, sheets and menus opened from a row aren't part of its group. */
 @Composable
 fun NoGroup(content: @Composable () -> Unit) = CompositionLocalProvider(LocalInGroup provides false, content = content)
@@ -263,7 +279,7 @@ fun Item(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     titleColor: Color = goatty.text.c,
-    detailLines: Int = 2,
+    detailLines: Int = 3,
     /** In place of [icon]. */
     leading: (@Composable () -> Unit)? = null,
     /** In place of [detail]. */
@@ -283,7 +299,7 @@ fun Item(
     ) {
         if (leading != null) leading() else if (icon != null) Glyph(icon, tint = iconTint)
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-            Text(title, color = titleColor, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, color = titleColor, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (below != null) {
                 below()
             } else if (!detail.isNullOrEmpty()) {
@@ -404,9 +420,14 @@ private fun Label(text: String, @DrawableRes icon: Int?, busy: Boolean, tint: Co
     Text(text, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
 }
 
+/** What a button stands on that does nothing now: half as much as others. */
+@Composable
+private fun unavailable() = goatty.control.c.run { copy(alpha = alpha * 0.5f) }
+
 @Composable
 fun PrimaryButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Modifier, enabled: Boolean = true, busy: Boolean = false, onClick: () -> Unit) {
-    Button(onClick, modifier.heightIn(min = 50.dp), enabled && !busy, MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 18.dp)) {
+    val colors = ButtonDefaults.buttonColors(disabledContainerColor = unavailable(), disabledContentColor = goatty.muted.c)
+    Button(onClick, modifier.heightIn(min = 50.dp), enabled && !busy, MaterialTheme.shapes.medium, colors, contentPadding = PaddingValues(horizontal = 18.dp)) {
         Label(text, icon, busy, LocalContentColor.current)
     }
 }
@@ -415,7 +436,7 @@ fun PrimaryButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Mo
 fun QuietButton(text: String, @DrawableRes icon: Int?, modifier: Modifier = Modifier, danger: Boolean = false, enabled: Boolean = true, busy: Boolean = false, onClick: () -> Unit) {
     Button(
         onClick, modifier.heightIn(min = 50.dp), enabled && !busy, MaterialTheme.shapes.medium,
-        ButtonDefaults.buttonColors(containerColor = goatty.control.c, contentColor = if (danger) goatty.dangerTone.text.c else goatty.text.c),
+        ButtonDefaults.buttonColors(containerColor = goatty.control.c, contentColor = if (danger) goatty.dangerTone.text.c else goatty.text.c, disabledContainerColor = unavailable(), disabledContentColor = goatty.muted.c),
         contentPadding = PaddingValues(horizontal = 18.dp),
     ) { Label(text, icon, busy, LocalContentColor.current) }
 }
@@ -461,7 +482,7 @@ fun Spinner(size: Dp = 18.dp, color: Color = goatty.accent.c) = CircularProgress
 
 /** Leaves only what fits of a list on the same page. */
 @Composable
-fun FilterField(query: String, onChange: (String) -> Unit, hint: String) {
+fun FilterField(query: String, onChange: (String) -> Unit, hint: String, focus: FocusRequester? = null, /** What the keyboard's own button does. */ onGo: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).background(goatty.inset.c, MaterialTheme.shapes.medium).padding(start = 14.dp, end = 2.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
@@ -470,9 +491,10 @@ fun FilterField(query: String, onChange: (String) -> Unit, hint: String) {
         Box(Modifier.weight(1f), Alignment.CenterStart) {
             if (query.isEmpty()) Text(hint, Modifier.clearAndSetSemantics {}, goatty.muted.c, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
             BasicTextField(
-                query, onChange, Modifier.fillMaxWidth().semantics { contentDescription = hint },
+                query, onChange, Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier).semantics { contentDescription = hint },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = goatty.text.c), singleLine = true, cursorBrush = SolidColor(goatty.accent.c),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                keyboardActions = if (onGo != null) KeyboardActions { onGo() } else KeyboardActions.Default,
             )
         }
         if (query.isNotEmpty()) IconAction(R.drawable.ic_x, "Clear") { onChange("") }
@@ -495,6 +517,18 @@ private fun Modifier.wholeInView(): Modifier {
     }
     return bringIntoViewRequester(field).onFocusChanged { focused = it.hasFocus }
 }
+
+/** Keys above the keyboard that type into the command being written. */
+class Signs {
+    /** Of the field in use. */
+    internal var into by mutableStateOf<((String, Int) -> Unit)?>(null)
+    val shown get() = into != null
+
+    /** Puts [text] at the cursor, which ends up [back] characters before its end. */
+    fun type(text: String, back: Int = 0) = into?.invoke(text, back)
+}
+
+val LocalSigns = staticCompositionLocalOf<Signs?> { null }
 
 @Composable
 fun Field(
@@ -519,8 +553,20 @@ fun Field(
     // What the app filled in is gone on with at its end.
     var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+    val signs = LocalSigns.current.takeIf { mono }
+    val change by rememberUpdatedState(onChange)
+    val type = remember {
+        { text: String, back: Int ->
+            val at = field.selection
+            val end = at.min + text.length - back
+            field = TextFieldValue(field.text.replaceRange(at.min, at.max, text), TextRange(end))
+            change(field.text)
+        }
+    }
+    if (signs != null) DisposableEffect(signs) { onDispose { if (signs.into === type) signs.into = null } }
     OutlinedTextField(
-        field, { field = it; if (it.text != value) onChange(it.text) }, modifier.wholeInView().fillMaxWidth(),
+        field, { field = it; if (it.text != value) onChange(it.text) },
+        modifier.wholeInView().fillMaxWidth().onFocusChanged { if (signs != null) { if (it.isFocused) signs.into = type else if (signs.into === type) signs.into = null } },
         textStyle = MaterialTheme.typography.bodyLarge.let { if (mono) it.copy(fontFamily = Mono) else it },
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it, color = goatty.faint.c) } },

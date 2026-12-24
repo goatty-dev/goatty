@@ -33,6 +33,9 @@ interface TerminalHost {
     /** A plain tap: the terminal wants the keyboard. */
     fun onTap()
 
+    /** False: something over the terminal is being typed in, and stays so when the terminal is touched. */
+    fun takesFocus(): Boolean = true
+
     /** A tap on something that looks like a link. */
     fun onLink(at: CellPos)
 

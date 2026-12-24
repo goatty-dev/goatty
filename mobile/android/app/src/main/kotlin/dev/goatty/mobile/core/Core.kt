@@ -58,6 +58,7 @@ class Core(val context: Context) : Platform {
     private val openingState = MutableStateFlow(app.opening())
     private val startState = MutableStateFlow(app.startView())
     private val noticesState = MutableStateFlow(app.recentNotices())
+    private val setupsState = MutableStateFlow<Map<String, HostSetup>>(emptyMap())
 
     val hosts: StateFlow<List<HostView>> = hostsState
     val panes: StateFlow<List<PaneView>> = panesState
@@ -77,6 +78,9 @@ class Core(val context: Context) : Platform {
     /** What the start screen shows. Only kept up to date while somebody looks. */
     val start: StateFlow<StartView> = startState
     val notices: StateFlow<List<Notice>> = noticesState
+
+    /** How the shells of a host are set up, for those somebody asked about. */
+    val setups: StateFlow<Map<String, HostSetup>> = setupsState
 
     private val networkState = MutableStateFlow<NetworkState?>(null)
 
@@ -143,6 +147,7 @@ class Core(val context: Context) : Platform {
                 layoutState.value = app.keyLayout()
             }
             Topic.MODIFIERS -> modifiersState.value = app.modifiers()
+            Topic.SETUP -> setupsState.value = app.setups().associateBy { it.hostId }
         }
     }
 

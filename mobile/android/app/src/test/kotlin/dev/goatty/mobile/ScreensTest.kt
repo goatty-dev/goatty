@@ -1,51 +1,36 @@
 package dev.goatty.mobile
 
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import com.github.takahirom.roborazzi.captureScreenRoboImage
-import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import dev.goatty.mobile.core.App
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import dev.goatty.mobile.background.Background
 import dev.goatty.mobile.core.Activity
 import dev.goatty.mobile.core.Agent
 import dev.goatty.mobile.core.AgentCard
-import dev.goatty.mobile.core.Area
-import dev.goatty.mobile.core.CardHost
-import dev.goatty.mobile.core.Elsewhere
-import dev.goatty.mobile.core.Notice
-import dev.goatty.mobile.core.NoticeKind
-import dev.goatty.mobile.core.PaneSpot
-import dev.goatty.mobile.core.ProgramIcon
-import dev.goatty.mobile.core.RunningCard
-import dev.goatty.mobile.core.StartView
-import dev.goatty.mobile.core.TabView
-import dev.goatty.mobile.core.WaitsFor
-import dev.goatty.mobile.core.WorkspaceCard
-import dev.goatty.mobile.core.WorkspaceHost
-import dev.goatty.mobile.core.WorkspaceView
-import dev.goatty.mobile.ui.Entry
-import dev.goatty.mobile.ui.FinderPage
-import dev.goatty.mobile.ui.Locked
-import dev.goatty.mobile.ui.NoticesPage
-import dev.goatty.mobile.ui.Toasts
-import dev.goatty.mobile.ui.Window
-import dev.goatty.mobile.ui.terminal.WorkspacePage
-import dev.goatty.mobile.ui.terminal.PanesSheet
-import dev.goatty.mobile.ui.terminal.SideTabs
-import dev.goatty.mobile.ui.terminal.TabBar
-import dev.goatty.mobile.ui.terminal.TabMenu
+import dev.goatty.mobile.core.App
 import dev.goatty.mobile.core.AppConfig
+import dev.goatty.mobile.core.Area
+import dev.goatty.mobile.core.BackupContents
+import dev.goatty.mobile.core.CardHost
 import dev.goatty.mobile.core.DaemonProblem
+import dev.goatty.mobile.core.DesktopSettings
+import dev.goatty.mobile.core.Elsewhere
 import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostView
@@ -55,43 +40,76 @@ import dev.goatty.mobile.core.LinkTarget
 import dev.goatty.mobile.core.LoginWay
 import dev.goatty.mobile.core.ModifierState
 import dev.goatty.mobile.core.ModifierStates
+import dev.goatty.mobile.core.Notice
+import dev.goatty.mobile.core.NoticeKind
 import dev.goatty.mobile.core.PaneLink
+import dev.goatty.mobile.core.PaneSpot
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.PasteWarning
 import dev.goatty.mobile.core.Phase
+import dev.goatty.mobile.core.ProgramIcon
 import dev.goatty.mobile.core.ProgramReport
 import dev.goatty.mobile.core.ProgramState
 import dev.goatty.mobile.core.Question
 import dev.goatty.mobile.core.QuestionField
 import dev.goatty.mobile.core.QuestionKind
+import dev.goatty.mobile.core.RunningCard
+import dev.goatty.mobile.core.Saving
 import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.SshKey
+import dev.goatty.mobile.core.StartView
+import dev.goatty.mobile.core.TabView
+import dev.goatty.mobile.core.WaitsFor
 import dev.goatty.mobile.core.Way
+import dev.goatty.mobile.core.WorkspaceCard
+import dev.goatty.mobile.core.WorkspaceHost
+import dev.goatty.mobile.core.WorkspaceView
+import dev.goatty.mobile.ui.Code
+import dev.goatty.mobile.ui.Entry
+import dev.goatty.mobile.ui.FinderPage
 import dev.goatty.mobile.ui.GoattyTheme
+import dev.goatty.mobile.ui.Locked
+import dev.goatty.mobile.ui.NoticesPage
 import dev.goatty.mobile.ui.Places
 import dev.goatty.mobile.ui.Screen
-import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.Toasts
+import dev.goatty.mobile.ui.Window
 import dev.goatty.mobile.ui.c
+import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.FormActions
+import dev.goatty.mobile.ui.hosts.HomePage
 import dev.goatty.mobile.ui.hosts.HostActions
 import dev.goatty.mobile.ui.hosts.HostForm
 import dev.goatty.mobile.ui.hosts.HostPage
-import dev.goatty.mobile.ui.hosts.HomePage
 import dev.goatty.mobile.ui.hosts.HostsPage
 import dev.goatty.mobile.ui.hosts.QuestionDialog
 import dev.goatty.mobile.ui.keys.KeyPage
 import dev.goatty.mobile.ui.keys.KeysPage
+import dev.goatty.mobile.ui.settings.ColorBars
+import dev.goatty.mobile.ui.settings.DesktopQuestion
+import dev.goatty.mobile.ui.settings.RestoreQuestion
 import dev.goatty.mobile.ui.settings.SettingsHub
 import dev.goatty.mobile.ui.settings.SettingsList
 import dev.goatty.mobile.ui.settings.SettingsPage
 import dev.goatty.mobile.ui.settings.ThemesPage
+import dev.goatty.mobile.ui.setup.Fitting
+import dev.goatty.mobile.ui.setup.RecorderParts
+import dev.goatty.mobile.ui.setup.ToolsNotice
+import dev.goatty.mobile.ui.setup.SavedBar
 import dev.goatty.mobile.ui.terminal.ComposerBox
 import dev.goatty.mobile.ui.terminal.KeyBar
 import dev.goatty.mobile.ui.terminal.LinkBar
 import dev.goatty.mobile.ui.terminal.LinkContent
+import dev.goatty.mobile.ui.terminal.PanesSheet
 import dev.goatty.mobile.ui.terminal.PasteDialog
 import dev.goatty.mobile.ui.terminal.Sheet
+import dev.goatty.mobile.ui.terminal.SideTabs
+import dev.goatty.mobile.ui.terminal.TabBar
+import dev.goatty.mobile.ui.terminal.TabMenu
 import dev.goatty.mobile.ui.terminal.TerminalMenu
+import dev.goatty.mobile.ui.terminal.WorkspacePage
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -100,7 +118,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.nio.file.Files
 
 /** Pictures of the screens, with the real core's themes and settings. */
 @OptIn(ExperimentalRoborazziApi::class)
@@ -256,9 +273,9 @@ class ScreensTest {
 
     @Test fun formNoKey() = shoot("form-no-key") { Form(true, emptyList()) }
 
-    @Test fun settings() = shoot("settings") { SettingsHub(app.settings()) }
+    @Test fun settings() = shoot("settings") { SettingsHub() }
 
-    @Test fun settingsLight() = shoot("settings-light", light = true) { SettingsHub(app.settings()) }
+    @Test fun settingsLight() = shoot("settings-light", light = true) { SettingsHub() }
 
     private fun shoot(page: SettingsPage, light: Boolean = false) =
         shoot("settings-${page.name.lowercase()}" + if (light) "-light" else "", light) { SettingsList(page, app.settings(), app.themes()) }
@@ -281,7 +298,51 @@ class ScreensTest {
 
     @Test fun settingsSecurity() = shoot(SettingsPage.SECURITY)
 
-    @Test fun settingsMouse() = shoot(SettingsPage.MOUSE)
+    @Test fun settingsClipboard() = shoot(SettingsPage.CLIPBOARD)
+
+    @Test fun settingsTroubleshooting() = shoot(SettingsPage.TROUBLESHOOTING)
+
+    @Test fun savedBar() = shoot("saved-bar") {
+        Column {
+            SavedBar(Saving.Now, false)
+            SavedBar(Saving.Done, true)
+            SavedBar(Saving.Failed("The host didn't answer. Your change is still here."), true)
+        }
+    }
+
+    /** Without their dialog: one with a text field never comes to rest under Robolectric, not even Material's own. */
+    @Test fun recorder() = shoot("recorder") { Column(Modifier.padding(24.dp)) { RecorderParts({ app.checkShortcut("find", it) }, { true }, { null }, "ctrl-shift-t") {} } }
+
+    @Test fun color() = shoot("color") { Column(Modifier.padding(24.dp), Arrangement.spacedBy(12.dp)) { ColorBars(0xff1e1e2eu) {} } }
+
+    /** Half a color on the way to a whole one doesn't move the bars; a whole one does. */
+    @Test fun writtenColorsMoveTheBarsWhenWhole() {
+        val picked = mutableListOf<UInt?>()
+        shoot("color-written") { Column(Modifier.padding(24.dp)) { ColorBars(0xff0c0c0fu) { picked += it } } }
+        fun hue() = compose.onNodeWithContentDescription("Hue").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo].current
+        val before = hue()
+        for (text in listOf("#0c0c", "#0c0", "#0c0zzz")) {
+            compose.onNode(hasSetTextAction()).performTextReplacement(text)
+            assertEquals(text, before, hue(), 0.01f)
+        }
+        assertEquals("not a color", null, picked.last())
+        compose.onNode(hasSetTextAction()).performTextReplacement("#00cc00")
+        assertEquals(1 / 3f, hue(), 0.01f)
+        assertEquals(0xff00cc00u, picked.last())
+    }
+
+    @Test fun restore() = shoot("restore") { RestoreQuestion(BackupContents(true, true, listOf("Unknown setting: wobbly")), "devbox") }
+
+    @Test fun desktop() = shoot("desktop") { DesktopQuestion(DesktopSettings("Nord", 3u, 0u)) }
+
+    @Test fun tools() = shoot("tools") {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+            val all = listOf("fzf", "fzf-tab", "Autosuggestions", "Starship")
+            ToolsNotice(all, null, null, {}) {}
+            ToolsNotice(all, Fitting("a", all, 1), null) {}
+            ToolsNotice(all.take(1), null, "Fzf: couldn't reach github.com.") {}
+        }
+    }
 
     @Test fun themes() = shoot("themes") { ThemesPage(app.settings(), app.themes()) }
 

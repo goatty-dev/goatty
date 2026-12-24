@@ -95,6 +95,7 @@ fun Composer(state: AppState, term: TerminalState, pane: PaneView?, enter: Boole
         history = { drafts.history() },
         onHide = { hidden = !hidden },
         onEnter = { state.run({ state.core.change { it.copy(composerEnter = !it.composerEnter) } }) },
+        onSnippets = { term.onAction("snippets") },
         onClose = {
             term.composer = false
             term.view?.showKeyboard()
@@ -130,6 +131,7 @@ fun ComposerBox(
     history: () -> List<String> = { emptyList() },
     onHide: () -> Unit = {},
     onEnter: () -> Unit = {},
+    onSnippets: () -> Unit = {},
     onClose: () -> Unit = {},
     onSend: () -> Unit = {},
 ) {
@@ -174,6 +176,7 @@ fun ComposerBox(
                     }
                 }
             }
+            IconAction(R.drawable.ic_braces, "Snippets", onClick = onSnippets)
             IconAction(R.drawable.ic_rotate_ccw, "Undo", enabled = text.undoState.canUndo) { text.undoState.undo() }
             IconAction(if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye, if (hidden) "Show the text" else "Hide the text", if (hidden) goatty.accentText.c else goatty.muted.c, onClick = onHide)
             Spacer(Modifier.weight(1f))

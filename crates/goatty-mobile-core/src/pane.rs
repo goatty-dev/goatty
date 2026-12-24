@@ -442,12 +442,21 @@ impl Pane {
         pane
     }
 
-    /// Start a new shell. Blocks.
-    pub(crate) fn create(host: &Arc<HostConn>, ctx: &Arc<Ctx>, size: CellSize, cwd: Option<String>) -> Result<Arc<Self>, CoreError> {
+    /// Start a new shell, or the program `argv` without one. Blocks.
+    pub(crate) fn create(
+        host: &Arc<HostConn>,
+        ctx: &Arc<Ctx>,
+        size: CellSize,
+        cwd: Option<String>,
+        argv: Option<Vec<String>>,
+    ) -> Result<Arc<Self>, CoreError> {
         let conn = host.connection().ok_or(CoreError::NotConnected)?;
         let size = size.term();
         let pane = Self::new(host, ctx, &conn, 0, size);
-        let id = conn.create(win(size), cwd, pane.sink.clone())?;
+        let id = match argv {
+            Some(argv) => conn.run(win(size), cwd, argv, pane.sink.clone())?,
+            None => conn.create(win(size), cwd, pane.sink.clone())?,
+        };
         pane.session.store(id, Ordering::Release);
         pane.apply_settings();
         Ok(pane)
@@ -793,6 +802,40 @@ impl Pane {
         p.set_visible(setting.wanted(slow));
         let timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);
         p.input(&self.terminal, bytes, Instant::now(), timeout);
+    }
+
+    // ---- lines for the prompt ----
+
+    pub(crate) fn is_powershell(&self) -> bool {
+        let process = self.meta.lock().process.as_deref().unwrap_or_default().to_ascii_lowercase();
+        matches!(process.trim_end_matches(".exe"), "pwsh" | "powershell")
+    }
+
+    /// What would get a line instead of the shell.
+    pub(crate) fn program_in_front(&self) -> Option<String> {
+        let v = self.view();
+        // Without goattyd nobody knows the program, only that it fills the screen.
+        (v.busy || v.full_screen).then(|| v.process.filter(|p| !is_shell(p)).unwrap_or_else(|| "A program".into()))
+    }
+
+    /// Run `line` at the prompt, instead of what's typed there already.
+    pub(crate) fn run_line(&self, line: &str) {
+        let known = self.line_edit(LineAction::Clear);
+        // Ctrl+E Ctrl+U: to the end, then delete it all. Windows' shells
+        // have other keys for that.
+        if !known && !self.is_powershell() && self.conn.host().os != "windows" {
+            self.write(b"\x05\x15");
+        }
+        self.compose(line.into(), true);
+    }
+
+    pub(crate) fn type_text(&self, text: &str) {
+        let none = KeyMods::default();
+        self.typed(&crate::input::encode_text(text, none, none, self.terminal.mode(), self.key_options()));
+    }
+
+    pub(crate) fn press(&self, key: &KeyInput) {
+        self.typed(&crate::input::encode_tap(key, self.terminal.mode(), self.key_options()));
     }
 
     /// Take the size back, as soon as the new link has the session.

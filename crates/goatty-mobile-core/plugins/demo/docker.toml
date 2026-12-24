@@ -1,0 +1,32 @@
+schema = 1
+id = "docker"
+name = "Docker"
+version = "2.0.1"
+summary = "Containers: open a shell, follow logs, clean up"
+description = "Commands and snippets for Docker that let you pick a container from a list."
+publisher = "goatty"
+homepage = "https://docs.docker.com"
+license = "MIT"
+
+[requires]
+commands = ["docker"]
+
+[[alias]]
+name = "dc"
+command = "docker"
+args = ["compose"]
+
+[[command]]
+id = "logs"
+title = "Follow a container's logs"
+run = ["docker", "logs", "-f", "{container}"]
+open_in = "split-right"
+[[command.input]]
+id = "container"
+label = "Container"
+strict = true
+[command.input.source]
+run = ["docker", "ps"]
+
+[permissions]
+snippet-sources = "Lists your containers."

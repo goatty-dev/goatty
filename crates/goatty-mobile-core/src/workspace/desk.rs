@@ -547,6 +547,17 @@ impl Shared {
     /// Start a shell and put it somewhere. Blocks. Returns the session if
     /// the workspace was gone by then.
     pub fn new_session(self: &Arc<Self>, host: &str, cwd: Option<String>, place: Placement) -> Result<Option<SessionId>, CoreError> {
+        self.new_program(host, cwd, None, place)
+    }
+
+    /// The same with a program instead of the shell.
+    pub fn new_program(
+        self: &Arc<Self>,
+        host: &str,
+        cwd: Option<String>,
+        argv: Option<Vec<String>>,
+        place: Placement,
+    ) -> Result<Option<SessionId>, CoreError> {
         let (size, turn) = {
             let d = self.desk.lock();
             if !d.open.as_ref().and_then(|o| o.host(host)).is_some_and(|h| h.joined) {
@@ -563,7 +574,7 @@ impl Shared {
             };
             (size, d.turn)
         };
-        let pane = Pane::create(&self.conn(host), &self.ctx, size, cwd)?;
+        let pane = Pane::create(&self.conn(host), &self.ctx, size, cwd, argv)?;
         let session = pane.session();
         {
             let mut d = self.desk.lock();

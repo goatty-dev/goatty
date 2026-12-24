@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
@@ -88,6 +89,7 @@ import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
+import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.DEMO
@@ -99,6 +101,10 @@ import dev.goatty.mobile.ui.hosts.label
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.words
 import dev.goatty.mobile.ui.label
+import dev.goatty.mobile.ui.setup.FillPanel
+import dev.goatty.mobile.ui.setup.SnippetActions
+import dev.goatty.mobile.ui.setup.SnippetPicker
+import dev.goatty.mobile.ui.setup.action
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -119,7 +125,10 @@ fun TerminalScreen(state: AppState) {
     val term = remember { TerminalState(state, context) }
     DisposableEffect(term) {
         state.terminal = term
-        onDispose { if (state.terminal === term) state.terminal = null }
+        onDispose {
+            if (state.terminal === term) state.terminal = null
+            state.due = null
+        }
     }
     term.keyboardShown = WindowInsets.isImeVisible
     val accent = goatty.accent.toInt()
@@ -154,11 +163,21 @@ fun TerminalScreen(state: AppState) {
     // The place of last time is there, and live.
     LaunchedEffect(pane?.link) { if (pane?.link == PaneLink.Connected) state.resuming = null }
 
+    LaunchedEffect(state.due, arriving, pane?.link) {
+        val due = state.due ?: return@LaunchedEffect
+        if (arriving || pane?.link != PaneLink.Connected) return@LaunchedEffect
+        // A shell that just started has yet to show its prompt.
+        delay(400)
+        state.due = null
+        term.onAction(due)
+    }
+
     val window = LocalWindow.current
     // In landscape above a keyboard, every line counts.
     val height = LocalWindowInfo.current.containerSize.height
     val ime = WindowInsets.ime
     val density = LocalDensity.current
+    val free by remember(height, ime, density) { derivedStateOf { with(density) { (height - ime.getBottom(density)).toDp() } } }
     val roomy by remember(height, ime, density) { derivedStateOf { with(density) { (height - ime.getBottom(density)).toDp() } > 380.dp } }
     val options = options(settings, term, accent)
     val measure = remember(options.textSize, options.lineHeight, options.padding, options.minColumns, fonts, density) { CellMeasure(context, options, fonts) }
@@ -189,7 +208,8 @@ fun TerminalScreen(state: AppState) {
                     val splits = window.wide || (window.low && tab.panes.filter { !it.floating }.all { measure.columns((it.area.width * w).toInt()) >= LEAST_COLUMNS })
                     val side = splits && tab.panes.size > 1 && !tab.zoomed
                     val area = measure.size(w, h)
-                    LaunchedEffect(area, splits) {
+                    // What's over the bottom for a moment doesn't change the size of anything.
+                    if (term.picking == null) LaunchedEffect(area, splits) {
                         // Once, when the window has settled: every size is a new one for the shell.
                         delay(120)
                         state.run({ core.app.setArea(area, splits) })
@@ -204,7 +224,11 @@ fun TerminalScreen(state: AppState) {
             }
             if (desk != null) Spacer(Modifier.height(with(density) { desk.bounds.height.toDp() }))
         }
-        val below: @Composable () -> Unit = {
+        val below: @Composable () -> Unit = below@{
+            if (term.picking != null && !arriving) {
+                Pickings(state, term, pane, if (free < 380.dp) free - 60.dp else free * 0.56f, hardware)
+                return@below
+            }
             if (term.composer && !arriving) Composer(state, term, pane, settings.composerEnter)
             if (!arriving && tab != null && !(hardware && settings.hideBarWithKeyboard)) {
                 KeyBar(
@@ -232,6 +256,44 @@ fun TerminalScreen(state: AppState) {
     val real = pane?.link == PaneLink.Connected && front?.hostId != DEMO
     AskForNotifications(state, ready = real && term.sheet == null && state.asking == null && state.finder == null && !arriving)
     if (tab != null && ws != null) Sheets(term, ws, tab, pane, hosts, panes)
+}
+
+/** Snippets and commands with blanks, in the key bar's place. */
+@Composable
+private fun Pickings(state: AppState, term: TerminalState, pane: PaneView?, room: Dp, hardware: Boolean) {
+    val setups by state.core.setups.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    when (val p = term.picking) {
+        null -> {}
+        Picking.Snippets -> {
+            // Whoever was typing goes on typing.
+            val typing = remember { term.keyboardShown || hardware }
+            SnippetPicker(
+                setups[term.focused.host], room, typing,
+                SnippetActions(
+                    pick = { if (it.missing.isEmpty()) term.useSnippet(it.plugin, it.id) else state.say("${it.missing.first()} isn't installed there.") },
+                    copy = {
+                        context.copy(it.line.joinToString("") { part -> if (part.blank != null) "{${part.blank}}" else part.text })
+                        term.pick(null)
+                    },
+                    edit = {
+                        state.setupHost = term.focused.host
+                        state.go(Screen.EditSnippet(it.plugin, it.id))
+                    },
+                    pin = { term.pin(it.title.take(14).trim(), it.action) },
+                    new = {
+                        state.setupHost = term.focused.host
+                        state.go(Screen.EditSnippet("", ""))
+                    },
+                    saveTyped = term::saveTyped.takeIf { pane?.lineEditing == true },
+                    close = { term.pick(null) },
+                ),
+            )
+        }
+        is Picking.Fill -> FillPanel(
+            p.filling, pane?.cwd, room, onBack = { term.pick(if (p.back) Picking.Snippets else null) }, onClose = { term.pick(null) },
+        ) { answers, run -> term.place(p.filling, answers, run) }
+    }
 }
 
 /** A pane next to others needs at least this many, or it's shown alone. */

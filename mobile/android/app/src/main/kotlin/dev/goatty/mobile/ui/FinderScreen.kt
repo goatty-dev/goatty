@@ -70,8 +70,8 @@ import dev.goatty.mobile.ui.hosts.icon
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.route
 import dev.goatty.mobile.ui.hosts.shortPath
-import dev.goatty.mobile.ui.settings.SHELVES
-import dev.goatty.mobile.ui.settings.SettingsPage
+import dev.goatty.mobile.ui.settings.settingEntries
+import dev.goatty.mobile.ui.setup.action
 import dev.goatty.mobile.ui.terminal.tabNames
 
 /** Something to find, and what picking it does. */
@@ -126,6 +126,16 @@ fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceV
     if (what == Finder.EVERYTHING) {
         val terminal = state.terminal.takeIf { inTerminal }
         val tab = ws?.tabs?.find { it.id == ws.active }
+        val host = tab?.hostId ?: state.setupHost
+        val run = { action: String -> if (terminal != null) terminal.onAction(action) else state.inTerminal(action) }
+        if (host != null) {
+            for (c in state.core.app.commands(host, terminal?.id)) {
+                add(Entry("Command", c.title, listOfNotNull(c.source, c.detail.ifBlank { null }).joinToString(", "), c.words, if (c.source == null) R.drawable.ic_play else R.drawable.ic_puzzle) { run(c.action) })
+            }
+            for (x in state.core.setups.value[host]?.snippets.orEmpty()) {
+                if (x.enabled && x.missing.isEmpty()) add(Entry("Snippet", x.title, x.line.joinToString("") { it.text }, x.tags + x.words, R.drawable.ic_braces) { run(x.action) })
+            }
+        }
         for (a in ACTIONS) {
             val fits = when (a.needs) {
                 Needs.NOTHING -> true
@@ -136,11 +146,7 @@ fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceV
             }
             if (fits) add(Entry("", a.label, words = listOf(a.words, a.name.replace('_', ' ')), icon = a.icon) { if (terminal != null) terminal.onAction(a.name) else state.does(a.name) })
         }
-        for (page in SettingsPage.entries) {
-            add(Entry("Settings", page.title, words = listOf(page.summary), icon = page.icon) { state.go(Screen.SettingsOf(page)) })
-            for (x in page.sections.flatMap { it.settings }) add(Entry("Settings", x.title, page.title, listOf(x.words), page.icon) { state.go(Screen.SettingsOf(page)) })
-        }
-        for (l in SHELVES.flatMap { it.links }) add(Entry("Settings", l.title, words = listOf(l.words), icon = l.icon) { state.go(l.to) })
+        addAll(settingEntries(state, state.core.setups.value[state.setupHost]))
     }
 }
 
@@ -150,11 +156,16 @@ fun FinderScreen(state: AppState, what: Finder) {
     val hosts by core.hosts.collectAsStateWithLifecycle()
     val ws by core.workspace.collectAsStateWithLifecycle()
     val start by core.start.collectAsStateWithLifecycle()
+    val setups by core.setups.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { core.reread(Topic.WORKSPACES) }
+    // Its snippets and commands are found too, without a visit to its settings.
+    val host = ws?.let { w -> w.tabs.find { it.id == w.active }?.hostId } ?: state.setupHost
+    LaunchedEffect(host) { if (host != null && what == Finder.EVERYTHING) state.edit(failed = {}) { core.app.loadSetup(host) } }
+    val known = setups[host]?.run { snippets.size to plugins.size }
     val close = { state.finder = null }
     BackHandler(onBack = close)
     // From when it was opened, or the list would change under the finger.
-    val all = remember(what, start.workspaces.size, hosts.size) { entries(state, what, hosts, ws, start) }
+    val all = remember(what, start.workspaces.size, hosts.size, known) { entries(state, what, hosts, ws, start) }
     FinderPage(
         all,
         when (what) {
@@ -168,6 +179,10 @@ fun FinderScreen(state: AppState, what: Finder) {
         it.go()
     }
 }
+
+/** What fits [query], the best first. */
+fun find(query: String, all: List<Entry>): List<Entry> =
+    search(query.trim(), all.map { e -> (listOf(e.name) + listOfNotNull(e.detail) + e.words).filter { it.isNotBlank() }.joinToString("\n") }).map { all[it.index.toInt()] }
 
 /** The whole screen on a phone, a box over the rest where there's room. */
 @Composable

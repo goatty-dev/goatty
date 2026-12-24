@@ -85,6 +85,11 @@ pub const APP_ACTIONS: &[(&str, &str)] = &[
     ("next_prompt", "Next command"),
     ("scroll_to_bottom", "Scroll to the bottom"),
     ("clear_screen", "Clear the terminal"),
+    ("snippets", "Snippets"),
+    ("reload_shells", "Reload the shells"),
+    ("save_command_line", "Save the typed command as a snippet"),
+    ("copy_command_line", "Copy the typed command"),
+    ("clear_command_line", "Clear the typed command"),
     ("toggle_sudo", "Put sudo in front of the command"),
     ("edit_command_line", "Edit the command in $EDITOR"),
     ("context_menu", "Terminal menu"),
@@ -120,6 +125,16 @@ pub const APP_ACTIONS: &[(&str, &str)] = &[
     ("decrease_font_size", "Smaller text"),
 ];
 
+/// Something [`KeyAction::App`] can do: the app's own, a command
+/// (`custom.<id>`, `plugin.<plugin>.<id>`) or a snippet
+/// (`snippet.<plugin>.<id>`, without the plugin for the user's own).
+fn known(action: &str) -> bool {
+    APP_ACTIONS.iter().any(|(a, _)| *a == action)
+        || goatty_config::keys::parse_custom_action(action).is_some()
+        || goatty_config::keys::parse_plugin_action(action).is_some()
+        || action.strip_prefix("snippet.").is_some_and(|s| s.split_once('.').is_some_and(|(_, id)| !id.is_empty()))
+}
+
 fn key(label: &str, key: &str, variants: &[(&str, &str)]) -> BarKey {
     BarKey {
         label: label.into(),
@@ -150,6 +165,7 @@ impl Default for KeyLayout {
                 modifier("Ctrl", Modifier::Ctrl),
                 modifier("Alt", Modifier::Alt),
                 BarKey { label: "Arrows".into(), action: KeyAction::Arrows, variants: vec![] },
+                app("Snippets", "snippets"),
                 key("/", "/", &[("\\", "\\"), ("?", "?")]),
                 key("-", "-", &[("_", "_"), ("+", "+"), ("=", "=")]),
                 key("|", "|", &[("&", "&"), (">", ">"), ("<", "<"), (";", ";")]),
@@ -224,7 +240,7 @@ impl KeyLayout {
             for action in std::iter::once(&k.action).chain(k.variants.iter().map(|v| &v.action)) {
                 match action {
                     KeyAction::Key { key } if crate::chord::parse(key).is_none() => return Err(format!("{key} isn't a key")),
-                    KeyAction::App { action } if !APP_ACTIONS.iter().any(|(a, _)| a == action) => {
+                    KeyAction::App { action } if !known(action) => {
                         return Err(format!("{action} isn't something the app can do"));
                     }
                     _ => {}
@@ -232,6 +248,29 @@ impl KeyLayout {
             }
         }
         Ok(())
+    }
+}
+
+impl KeyLayout {
+    pub(crate) fn untouched(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The one every phone had before there were snippets.
+    pub(crate) fn was_ours(&self) -> bool {
+        let mut old = Self::default();
+        old.forget("snippets");
+        *self == old
+    }
+
+    /// Take the keys for `action` away: it's gone.
+    pub fn forget(&mut self, action: &str) {
+        let gone = |a: &KeyAction| matches!(a, KeyAction::App { action: b } if b == action);
+        let rows = self.rows.iter_mut().chain(&mut self.more).map(|r| &mut r.keys).chain(self.programs.iter_mut().map(|p| &mut p.keys));
+        for keys in rows {
+            keys.retain(|k| !gone(&k.action));
+            keys.iter_mut().for_each(|k| k.variants.retain(|v| !gone(&v.action)));
+        }
     }
 }
 

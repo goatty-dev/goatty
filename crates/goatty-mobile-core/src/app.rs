@@ -22,6 +22,7 @@ use crate::platform::{Notice, Platform, Topic};
 use crate::questions::{Answer, Question, Questions};
 use crate::routes::Routes;
 use crate::settings::{Settings, Store, ThemeChoice};
+use crate::setup::Setups;
 use crate::tailnet::{self, Advert, FoundCode, HostTailscale, Nearby, Pairing};
 use crate::theme::UiColors;
 use crate::workspace::Event;
@@ -48,7 +49,8 @@ pub struct AppDescription {
 
 #[derive(uniffi::Object)]
 pub struct App {
-    core: Arc<Shared>,
+    pub(crate) core: Arc<Shared>,
+    pub(crate) setups: Setups,
     left: Mutex<Option<Instant>>,
     /// Hosts that were let go in the background.
     resting: Mutex<Vec<String>>,
@@ -160,7 +162,7 @@ impl App {
         with.or_else(|| parts.iter().max_by_key(|(_, w)| w.active)).map(|(h, _)| (*h).clone())
     }
 
-    fn settings_changed(&self) {
+    pub(crate) fn settings_changed(&self) {
         for p in self.core.panes.lock().iter() {
             p.apply_settings();
         }
@@ -199,7 +201,12 @@ impl App {
             dir,
         };
         ctx.match_colors();
-        Ok(Arc::new(Self { core: Shared::new(Arc::new(ctx), heard), left: Mutex::default(), resting: Mutex::default() }))
+        Ok(Arc::new(Self {
+            core: Shared::new(Arc::new(ctx), heard),
+            setups: Setups::default(),
+            left: Mutex::default(),
+            resting: Mutex::default(),
+        }))
     }
 
     // ---- computers ----
@@ -265,6 +272,7 @@ impl App {
             demo::start_over();
         }
         self.core.conns.lock().remove(&id);
+        self.setups.forget(&id);
         self.core.ctx.catalog.lock().forget(&id);
         self.core.ctx.usage.forget(&id);
         self.core.ctx.routes.lock().forget(&id);
@@ -638,7 +646,7 @@ impl App {
                 }
                 Pane::attach(&conn, &self.core.ctx, id, size)?
             }
-            None => Pane::create(&conn, &self.core.ctx, size, cwd)?,
+            None => Pane::create(&conn, &self.core.ctx, size, cwd, None)?,
         };
         self.core.panes.lock().push(pane.clone());
         self.core.ctx.changed(Topic::Panes);

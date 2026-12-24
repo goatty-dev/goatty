@@ -13,6 +13,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 | **New** | Only on mobile |
 | **Later** | Wanted, but not for 1.0 |
 | *Desktop only* | Makes no sense on a phone. No checkbox, because there is nothing to build |
+| *Left out* | Possible, but not worth its place on a phone. A value set on the desktop stays as it is |
 
 - `M3` is the milestone in the plan. Tick a box when it works on **Android** and its check passes. iOS has its own list at the end, because the shared core brings most of it along.
 - M4 and M5 were ticked on 2026-12-22 after trying them on an **emulator** (Android 16, phone, foldable and tablet sizes) against the test host. A real phone on a real cellular network has not had its say yet. What is still open for it stands at the item and in `architecture.md`, M5.6.
@@ -70,7 +71,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Same · M3** Links from programs (OSC 8), web addresses, file paths
 - [x] **Adapted · M3** Tap shows the target first, then Open or Copy
 - [x] **Same · M3** Remote file paths are checked on the host before they look like links
-- [ ] **Adapted · M7** Open a remote file: preview text and images, or share to another app
+- [x] **Adapted · M7** Open a remote file: preview text and images, or share to another app
 - [x] **Same · M4** `goatty://` links only navigate, from other apps and from OSC 8 links in a terminal
 
 ### Clipboard and paste
@@ -103,9 +104,9 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **New · M3** Arrow joystick
 - [x] **New · M3** Long-press variants and extra pages (F-keys, navigation)
 - [x] **New · M3** Key bar editor, import and export
-- [ ] **New · M7** Key bar layouts per host
-- [ ] **New · M7** Extra keys by running program
-- [ ] **New · M7** Snippets and custom commands as keys
+- [x] **New · M7** Key bar layouts per host
+- [x] **New · M7** Extra keys by running program
+- [x] **New · M7** Snippets and custom commands as keys
 - [ ] **New · M3** Haptic feedback, for keys and never for scrolling. Built, to be tried on a phone
 - [x] **Same · M3** Hardware keyboard with goatty's shortcuts
 - [x] **Same · M3** Kitty keyboard protocol
@@ -171,7 +172,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 
 - [x] **Adapted · M4** Full-screen palette with goatty's fuzzy search
 - [x] **Same · M4** All actions, tabs, hosts, workspaces, settings
-- [ ] **Same · M7** Plugin commands and custom commands with their input fields
+- [x] **Same · M7** Plugin commands and custom commands with their input fields
 
 ## 4. Connections and hosts
 
@@ -198,7 +199,7 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Adapted · M6** Make a host available on Tailscale and in its network, see and revoke paired devices
 - [ ] **Later · M9** Tailscale built into the app
 - [ ] **Adapted · M6** Windows hosts over SSH and Tailscale
-- [ ] **Adapted · M7** WSL distributions behind a Windows host, if goattyd runs in them
+- [x] **Adapted · M7** WSL distributions behind a Windows host, if goattyd runs in them
 - [x] **Same · M6** Jump hosts
 - [ ] **Later · M9** Port forwarding, open a host's port in the browser
 - [ ] **Later · M9** Send a photo or file to the host
@@ -232,23 +233,23 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **New · M5** Private text on the lock screen
 - [ ] **Later · M9** Push while not connected
 - [ ] **Later · M9** Live Activity, widgets
-- [ ] **Same · M7** Install agent hooks on the host (Claude Code, Codex, Copilot CLI, Antigravity, OpenCode)
+- [x] **Same · M7** Install agent hooks on the host (Claude Code, Codex, Copilot CLI, Antigravity, OpenCode)
 
 ## 6. Shell features
 
 These run on the host. The app shows and edits them.
 
 - [ ] **Same · M2** Managed zsh and PowerShell work without any setup in the app. zsh does; PowerShell needs a Windows host to check
-- [ ] **Same · M7** Shell setup and import of existing startup files
-- [ ] **Same · M7** Prompt editor with live preview
-- [ ] **Same · M7** Snippets: picker with input fields and suggestions
-- [ ] **Same · M7** Save the current command as a snippet
-- [ ] **Same · M7** Aliases, suffix aliases, expansions
-- [ ] **Same · M7** Plugins: browse, review permissions and code, install, settings, update, remove
+- [x] **Same · M7** Shell setup and import of existing startup files
+- [x] **Same · M7** Prompt editor with live preview
+- [x] **Same · M7** Snippets: picker with input fields and suggestions
+- [x] **Same · M7** Save the current command as a snippet
+- [x] **Same · M7** Aliases, suffix aliases, expansions
+- [x] **Same · M7** Plugins: browse, review permissions and code, install, settings, update, remove
 - [ ] **Same · M7** Shared shell config: join, conflicts, per-host overrides
 - [ ] **Same · M7** Review changes before trusting a device
-- [ ] **Same · M7** Reload running shells after a change
-- [ ] **Same · M7** Earlier generations and rollback
+- [x] **Same · M7** Reload running shells after a change
+- [x] **Same · M7** Earlier generations and rollback
 
 ## 7. App security
 
@@ -270,10 +271,10 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 
 ### Command line
 
-- [ ] **Same · M7** `copy_command_line` Copy the command typed at the prompt
-- [ ] **Same · M7** `save_command_line` Save it as a snippet
-- [ ] **Same · M7** `toggle_sudo` Put sudo in front, or take it away
-- [ ] **Adapted · M7** `edit_command_line` Edit in `$EDITOR`, or in the composer
+- [x] **Same · M7** `copy_command_line` Copy the command typed at the prompt
+- [x] **Same · M7** `save_command_line` Save it as a snippet
+- [x] **Same · M7** `toggle_sudo` Put sudo in front, or take it away
+- [x] **Adapted · M7** `edit_command_line` Edit in `$EDITOR`
 - [x] **Same · M3** `clear_command_line` Clear the typed command
 - [x] **Same · M3** `clear_screen` Clear the terminal, keep the typed command
 - [x] **Same · M3** `clear_all` Clear both
@@ -298,9 +299,9 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 - [x] **Same · M4** `open_settings` Settings
 - [x] **Same · M4** `command_palette` Command palette
 - [x] **Same · M4** `connect_to_host` Connect to a host
-- [ ] **Same · M7** `snippets` Find and fill in a snippet
+- [x] **Same · M7** `snippets` Find and fill in a snippet
 - [x] **Same · M4** `list_sessions` Sessions on this host
-- [ ] **Same · M7** `reload_shells` Reload running shells
+- [x] **Same · M7** `reload_shells` Reload running shells
 - [x] **Adapted · M3** `context_menu` Terminal menu: two-finger tap or key. A phone's own choice of entries, not the desktop's list
 - `open_folder` Open in the file manager. *Desktop only*
 
@@ -367,8 +368,8 @@ All 96 actions from `goatty-config`. Actions keep their names, so shortcuts and 
 
 ### From other sources
 
-- [ ] **Same · M7** `plugin.<id>.<command>` Plugin commands
-- [ ] **Same · M7** `custom.<id>` Your commands
+- [x] **Same · M7** `plugin.<id>.<command>` Plugin commands
+- [x] **Same · M7** `custom.<id>` Your commands
 
 ## 9. Client settings (`settings.json`)
 
@@ -378,8 +379,8 @@ Defaults are goatty's unless the note says otherwise.
 
 - [x] **Same · M3** `font.family` Font. Bundled or imported on phones
 - [x] **Same · M3** `font.fallbacks` Fallback fonts
-- [ ] **Same · M7** `font.ui_family` Interface font (Inter)
-- [ ] **Same · M7** `font.ui_fallbacks` Interface fallbacks
+- `font.ui_family` Interface font (Inter). *Left out*: the app's own look is fixed
+- `font.ui_fallbacks` Interface fallbacks. *Left out*: the app's own look is fixed
 - [x] **Adapted · M3** `font.size` 6 to 48. Mobile default 12 instead of 14, to be checked on real phones
 - [x] **Adapted · M3** `font.line_height` 1 to 2. Mobile default 1.15 instead of 1.25, to be checked
 - [x] **Same · M3** `terminal.renderer` `glyphs` or `shaped` (ligatures)
@@ -389,14 +390,14 @@ Defaults are goatty's unless the note says otherwise.
 
 ### Theme
 
-- [ ] **Same · M7** `theme.name` Theme (`goatty-night`)
-- [ ] **Same · M7** `theme.follow_system` Follow light and dark mode
-- [ ] **Same · M7** `theme.light` Light theme (`goatty-day`)
-- [ ] **Same · M7** `theme.dark` Dark theme
-- [ ] **Same · M7** `theme.overrides` Single changed colors
-- [ ] **Same · M7** `theme.bold_is_bright` Bold text in bright colors
-- [ ] **Same · M7** Theme picker, editor, contrast check
-- [ ] **Same · M7** Theme files and import from other terminals
+- [x] **Same · M7** `theme.name` Theme (`goatty-night`)
+- [x] **Same · M7** `theme.follow_system` Follow light and dark mode
+- [x] **Same · M7** `theme.light` Light theme (`goatty-day`)
+- [x] **Same · M7** `theme.dark` Dark theme
+- [x] **Adapted · M7** `theme.overrides` Single changed colors. Those there are count; changing a color makes a theme of its own
+- `theme.bold_is_bright` Bold text in bright colors. *Left out*: rarely changed
+- [x] **Same · M7** Theme picker, editor, contrast check
+- [x] **Same · M7** Theme files and import from other terminals
 
 ### Tabs and panes
 
@@ -435,12 +436,12 @@ Defaults are goatty's unless the note says otherwise.
 
 ### Keyboard and commands
 
-- [ ] **Same · M7** `keybindings` Shortcuts, with a recorder for hardware keyboards
+- [x] **Same · M7** `keybindings` Shortcuts, with a recorder for hardware keyboards
 - [x] **Same · M3** `keyboard.ctrl_backspace` `esc_backspace`, `ctrl_w`, `ctrl_h`
 - [x] **Same · M3** `keyboard.ctrl_delete` `standard`, `alt_d`
 - [ ] **Adapted · M8** `keyboard.option_as_meta` iPad keyboards
-- [ ] **Same · M7** `commands.custom` Your commands (`title`, `run`, `open_in`, `send_keys`, `when_program`, `keywords`)
-- [ ] **Same · M7** `commands.open_in` Where plugin commands open
+- [x] **Same · M7** `commands.custom` Your commands (`title`, `run`, `open_in`, `send_keys`, `when_program`, `keywords`)
+- [x] **Same · M7** `commands.open_in` Where plugin commands open
 
 ### Connections, notifications, updates
 
@@ -456,14 +457,14 @@ Defaults are goatty's unless the note says otherwise.
 - [x] **Same · M5** `notifications.agent_waiting` An agent waits
 - [x] **Same · M5** `notifications.agent_done` An agent finished
 - [x] **Same · M5** `notifications.programs` A program asks to notify
-- [ ] **Same · M7** `plugins.notify_updates` Plugin updates
+- `plugins.notify_updates` Plugin updates. *Left out*: the plugins page shows updates
 - `updates.mode` Stores update the app. *Desktop only*
 - `updates.channel` Use the store's beta track. *Desktop only*
-- [ ] **Same · M7** `debug.stats` Frame and network numbers on screen
+- [x] **Adapted · M7** `debug.stats` Frame and network numbers on screen. Here it is `show_stats`
 
 ### Window
 
-- [ ] **Same · M7** `window.roundness` Corner roundness, 0 to 200
+- `window.roundness` Corner roundness, 0 to 200. *Left out*: the app's own look is fixed
 - `window.title_bar` *Desktop only*
 - `terminal.opacity` *Desktop only*
 - `terminal.blur` *Desktop only*
@@ -475,95 +476,95 @@ Edited on the phone, applied on the host through the protocol. All are **Same** 
 
 ### Shell
 
-- [ ] **Same · M7** `shell.program` Shell
-- [ ] **Same · M7** `shell.managed` Use goatty's setup
-- [ ] **Same · M7** `shell.zsh.integration` Shell integration
-- [ ] **Same · M7** `shell.zsh.highlight_paste` Highlight pasted text
-- [ ] **Same · M7** `shell.zsh.user_env` Run `~/.zshenv` and `~/.zprofile`
-- [ ] **Same · M7** `shell.zsh.user_rc` Also run `~/.zshrc`
-- [ ] **Same · M7** `shell.powershell.integration` PowerShell integration
-- [ ] **Same · M7** `shell.powershell.user_profile` Run your PowerShell profile
-- [ ] **Same · M7** `shell.path` Extra folders on PATH
-- [ ] **Same · M7** `shell.import.enabled` Import existing setup
-- [ ] **Same · M7** `shell.import.from` Files to read
-- [ ] **Same · M7** `shell.import.skip_vars` Variables to leave out
-- [ ] **Same · M7** `shell.expansions` Expand as you type
-- [ ] **Same · M7** `shell.expansion_hint` Show what was expanded
-- [ ] **Same · M7** `shell.correct_commands` Suggest a fix for mistyped commands
-- [ ] **Same · M7** `shell.editor` Editor
+- [x] **Same · M7** `shell.program` Shell
+- [x] **Same · M7** `shell.managed` Use goatty's setup
+- [x] **Same · M7** `shell.zsh.integration` Shell integration
+- [x] **Same · M7** `shell.zsh.highlight_paste` Highlight pasted text
+- [x] **Same · M7** `shell.zsh.user_env` Run `~/.zshenv` and `~/.zprofile`
+- [x] **Same · M7** `shell.zsh.user_rc` Also run `~/.zshrc`
+- [ ] **Same · M7** `shell.powershell.integration` PowerShell integration. Built, needs a Windows host to try
+- [ ] **Same · M7** `shell.powershell.user_profile` Run your PowerShell profile. Built, needs a Windows host to try
+- [x] **Same · M7** `shell.path` Extra folders on PATH
+- [x] **Same · M7** `shell.import.enabled` Import existing setup
+- [x] **Same · M7** `shell.import.from` Files to read
+- [x] **Same · M7** `shell.import.skip_vars` Variables to leave out
+- [x] **Same · M7** `shell.expansions` Expand as you type
+- [x] **Same · M7** `shell.expansion_hint` Show what was expanded
+- [x] **Same · M7** `shell.correct_commands` Suggest a fix for mistyped commands
+- [x] **Same · M7** `shell.editor` Editor
 
 ### Prompt
 
-- [ ] **Same · M7** `prompt.style` `rich`, `lean`, `classic`, `rainbow`
-- [ ] **Same · M7** `prompt.symbols` Symbols
-- [ ] **Same · M7** `prompt.show` How much to show
-- [ ] **Same · M7** `prompt.two_line` Input on its own line. Suggested when the host is mostly used from a phone
-- [ ] **Same · M7** `prompt.newline_before` Empty line before
-- [ ] **Same · M7** `prompt.transient` Shrink old prompts
-- [ ] **Same · M7** `prompt.duration_threshold_ms` Show how long commands took
-- [ ] **Same · M7** `prompt.separator` Separators
-- [ ] **Same · M7** `prompt.heads` Segment end
-- [ ] **Same · M7** `prompt.tails` Segment start
-- [ ] **Same · M7** `prompt.frame` Frame
-- [ ] **Same · M7** `prompt.connection` Line across the gap
-- [ ] **Same · M7** `prompt.time_format` Clock format
-- [ ] **Same · M7** `prompt.icons_elsewhere` Icons in other terminals
-- [ ] **Same · M7** `prompt.modules` Modules (`enabled`, `side`, `symbol`, `color`), for example the directory color in `prompt.modules.directory`
-- [ ] **Same · M7** `prompt.order` Order, by drag and drop
-- [ ] **Same · M7** `prompt.directory.truncation_length` Folders shown
-- [ ] **Same · M7** `prompt.directory.truncate_to_repo` Start at the repository
-- [ ] **Same · M7** `prompt.directory.abbreviate` Shorten folders
-- [ ] **Same · M7** `prompt.directory.truncation_symbol` Mark for cut folders
-- [ ] **Same · M7** `prompt.directory.home_symbol` Home folder
-- [ ] **Same · M7** `prompt.directory.read_only` Lock on read-only folders
-- [ ] **Same · M7** `prompt.directory.repo_root` Highlight the repository
-- [ ] **Same · M7** `prompt.directory.substitutions` Path replacements
-- [ ] **Same · M7** `prompt.character.success` Prompt character
-- [ ] **Same · M7** `prompt.character.error` After a failure
-- [ ] **Same · M7** `prompt.character.vicmd` In vi command mode
-- [ ] **Same · M7** `prompt.character.success_color` Color
-- [ ] **Same · M7** `prompt.character.error_color` Color after a failure
-- [ ] **Same · M7** `prompt.colors.follow_theme` Match the terminal theme
-- [ ] **Same · M7** `prompt.colors.palette` Segment colors
-- [ ] **Same · M7** `prompt.colors.accent` Accent
-- [ ] **Same · M7** `prompt.colors.accent_text` Text on the accent
-- [ ] **Same · M7** `prompt.colors.segment` Segment background
-- [ ] **Same · M7** `prompt.colors.segment_text` Segment text
-- [ ] **Same · M7** `prompt.colors.surface` Second segment
-- [ ] **Same · M7** `prompt.colors.separator` Separator
-- [ ] **Same · M7** `prompt.colors.frame` Frame and line
-- [ ] **Same · M7** Starship: on or off (`plugins.starship.enabled`), own file (`plugins.starship.settings.prefer_user_config`)
+- [x] **Same · M7** `prompt.style` `rich`, `lean`, `classic`, `rainbow`
+- [x] **Same · M7** `prompt.symbols` Symbols
+- [x] **Same · M7** `prompt.show` How much to show
+- [x] **Same · M7** `prompt.two_line` Input on its own line. Suggested when the host is mostly used from a phone
+- [x] **Same · M7** `prompt.newline_before` Empty line before
+- [x] **Same · M7** `prompt.transient` Shrink old prompts
+- [x] **Same · M7** `prompt.duration_threshold_ms` Show how long commands took
+- [x] **Same · M7** `prompt.separator` Separators
+- [x] **Same · M7** `prompt.heads` Segment end
+- [x] **Same · M7** `prompt.tails` Segment start
+- [x] **Same · M7** `prompt.frame` Frame
+- [x] **Same · M7** `prompt.connection` Line across the gap
+- [x] **Same · M7** `prompt.time_format` Clock format
+- [x] **Same · M7** `prompt.icons_elsewhere` Icons in other terminals
+- [x] **Adapted · M7** `prompt.modules` Modules (`enabled`, `side`). `symbol` and `color`, for example the directory color in `prompt.modules.directory`, are left out: the look sets them
+- [x] **Same · M7** `prompt.order` Order, by buttons
+- [x] **Same · M7** `prompt.directory.truncation_length` Folders shown
+- [x] **Same · M7** `prompt.directory.truncate_to_repo` Start at the repository
+- [x] **Same · M7** `prompt.directory.abbreviate` Shorten folders
+- `prompt.directory.truncation_symbol` Mark for cut folders. *Left out*: rarely changed
+- `prompt.directory.home_symbol` Home folder. *Left out*: rarely changed
+- [x] **Same · M7** `prompt.directory.read_only` Lock on read-only folders
+- [x] **Same · M7** `prompt.directory.repo_root` Highlight the repository
+- `prompt.directory.substitutions` Path replacements. *Left out*: rarely changed
+- `prompt.character.success` Prompt character. *Left out*: rarely changed
+- `prompt.character.error` After a failure. *Left out*: rarely changed
+- `prompt.character.vicmd` In vi command mode. *Left out*: rarely changed
+- `prompt.character.success_color` Color. *Left out*: comes with the look and its colors
+- `prompt.character.error_color` Color after a failure. *Left out*: comes with the look and its colors
+- [x] **Same · M7** `prompt.colors.follow_theme` Match the terminal theme
+- [x] **Same · M7** `prompt.colors.palette` Segment colors
+- `prompt.colors.accent` Accent. *Left out*: comes with the look and its colors
+- `prompt.colors.accent_text` Text on the accent. *Left out*: comes with the look and its colors
+- `prompt.colors.segment` Segment background. *Left out*: comes with the look and its colors
+- `prompt.colors.segment_text` Segment text. *Left out*: comes with the look and its colors
+- `prompt.colors.surface` Second segment. *Left out*: comes with the look and its colors
+- `prompt.colors.separator` Separator. *Left out*: comes with the look and its colors
+- `prompt.colors.frame` Frame and line. *Left out*: comes with the look and its colors
+- [x] **Same · M7** Starship: on or off (`plugins.starship.enabled`), own file (`plugins.starship.settings.prefer_user_config`)
 
 ### History
 
-- [ ] **Same · M7** `history.size` Commands to keep
-- [ ] **Same · M7** `history.ignore_duplicates` Skip duplicates
-- [ ] **Same · M7** `history.ignore_space` Skip commands that start with a space
-- [ ] **Same · M7** `history.share_between_sessions` Share between shells
-- [ ] **Same · M7** Fuzzy search (`plugins.fzf.enabled`), fuzzy Tab completion (`plugins.fzf-tab.enabled`), previews (`plugins.fzf-tab.settings.previews`)
+- [x] **Same · M7** `history.size` Commands to keep
+- [x] **Same · M7** `history.ignore_duplicates` Skip duplicates
+- [x] **Same · M7** `history.ignore_space` Skip commands that start with a space
+- [x] **Same · M7** `history.share_between_sessions` Share between shells
+- [x] **Same · M7** Fuzzy search (`plugins.fzf.enabled`), fuzzy Tab completion (`plugins.fzf-tab.enabled`), previews (`plugins.fzf-tab.settings.previews`)
 
 ### Your additions
 
-- [ ] **Same · M7** `aliases` Aliases (`command`, `group`, `description`, `enabled`)
-- [ ] **Same · M7** `suffix_aliases` Aliases by file type
-- [ ] **Same · M7** `snippets` Snippets
-- [ ] **Same · M7** `expansions` Expansions
+- [x] **Same · M7** `aliases` Aliases (`command`, `group`, `description`, `enabled`)
+- [x] **Same · M7** `suffix_aliases` Aliases by file type
+- [x] **Same · M7** `snippets` Snippets
+- [x] **Same · M7** `expansions` Expansions
 
 ### Plugins
 
-- [ ] **Same · M7** `plugins.<id>.enabled` On or off
-- [ ] **Same · M7** `plugins.<id>.settings` The plugin's settings, secrets included
-- [ ] **Same · M7** `plugins.<id>.disabled_aliases` Aliases turned off
-- [ ] **Same · M7** `plugins.<id>.disabled_suffix_aliases` Suffix aliases turned off
-- [ ] **Same · M7** `plugins.<id>.disabled_expansions` Expansions turned off
+- [x] **Same · M7** `plugins.<id>.enabled` On or off
+- [x] **Same · M7** `plugins.<id>.settings` The plugin's settings, secrets included
+- [x] **Same · M7** `plugins.<id>.disabled_aliases` Aliases turned off
+- [x] **Same · M7** `plugins.<id>.disabled_suffix_aliases` Suffix aliases turned off
+- [x] **Same · M7** `plugins.<id>.disabled_expansions` Expansions turned off
 
 ### After a reboot, WSL
 
-- [ ] **Same · M7** `restore.sessions` Reopen tabs
-- [ ] **Same · M7** `restore.agents` Continue agents
-- [ ] **Same · M7** `restore.programs` Programs to start again
-- [ ] **Same · M7** `wsl.release_when_idle` Let WSL stop when idle
-- [ ] **Same · M7** `wsl.idle_minutes` Wait before stopping
+- [x] **Same · M7** `restore.sessions` Reopen tabs
+- [x] **Same · M7** `restore.agents` Continue agents
+- [x] **Same · M7** `restore.programs` Programs to start again
+- [ ] **Same · M7** `wsl.release_when_idle` Let WSL stop when idle. Built, needs a Windows host to try
+- [ ] **Same · M7** `wsl.idle_minutes` Wait before stopping. Built, needs a Windows host to try
 
 ## 11. Mobile settings (`mobile.json`)
 
@@ -596,20 +597,11 @@ New. Names of later milestones are proposals. Built ones have the name they have
 
 The desktop's names and search words, so people find things. The groups are made for a phone: fewer rows per page, and only pages that have something on them.
 
-Built in M3b, to be tried on a phone:
-
-| Group | Pages |
-|---|---|
-| Terminal | Appearance (theme, font, text, cursor), Touch and screen, Copy and paste |
-| Input | Keyboard, Key bar, Composer, Mouse and trackpad |
-| Connections | SSH keys |
-| goatty | Troubleshooting, About |
-
-- [ ] **New · M3** Pages in groups, live preview, sliders with single steps. Built, to be tried on a phone
-- [ ] **Same · M7** Search over all settings, at the top of the list. Planned in [`architecture.md`](architecture.md#14-settings-and-sync), and every setting has its search words already
-- [ ] **Same · M7** Problems shown on the row they belong to
+- [x] **New · M3** Pages in groups, live preview, sliders with single steps
+- [x] **Same · M7** Search over all settings, at the top of the list
+- [x] **Adapted · M7** Problems in the host's file are shown on top of its pages
 - [ ] **Same · M7** "Applies to" picker for shared and single-host settings
-- [ ] **Same · M7** Draft, Apply and Discard for host settings
+- [x] **Adapted · M7** Host settings are saved at once, with Undo. No Apply and Discard
 
 The desktop's pages, and where they go:
 
@@ -622,26 +614,26 @@ The desktop's pages, and where they go:
 | Connections | Hosts, Network, Sync |
 | Maintenance | Troubleshooting, Backup & reset, About |
 
-- [ ] **Adapted · M7** Appearance (without window opacity, blur and title bar)
-- [ ] **Same · M7** Prompt
-- [ ] **Adapted · M7** Keyboard (shortcuts for hardware keyboards)
-- [ ] **Adapted · M7** Mouse & clipboard becomes three pages: Touch and screen, Copy and paste, Mouse and trackpad
-- [ ] **Adapted · M7** Tabs & panes, including agent hooks and size
-- [ ] **Adapted · M7** Notifications
-- [ ] **Same · M7** Shell
-- [ ] **Same · M7** Environment
-- [ ] **Same · M7** History
-- [ ] **Same · M7** Plugins
-- [ ] **Same · M7** Aliases
-- [ ] **Same · M7** Expansions
-- [ ] **Same · M7** Snippets
-- [ ] **Same · M7** Custom commands
-- [ ] **Adapted · M7** Hosts, with routes and keys
+- [x] **Adapted · M7** Appearance (without window opacity, blur and title bar)
+- [x] **Same · M7** Prompt
+- [x] **Adapted · M7** Keyboard (shortcuts for hardware keyboards)
+- [x] **Adapted · M7** Mouse & clipboard becomes three pages: Touch and screen, Copy and paste, Mouse and trackpad
+- [x] **Adapted · M7** Tabs & panes, including agent hooks and size
+- [x] **Adapted · M7** Notifications
+- [x] **Same · M7** Shell
+- [x] **Same · M7** Environment
+- [x] **Same · M7** History
+- [x] **Same · M7** Plugins
+- [x] **Same · M7** Aliases
+- [x] **Same · M7** Expansions
+- [x] **Same · M7** Snippets
+- [x] **Same · M7** Custom commands
+- [x] **Adapted · M7** Hosts, with routes and keys
 - [ ] **Adapted · M7** Network, with paired devices and route state
 - [ ] **Same · M7** Sync
 - [ ] **Adapted · M7** Troubleshooting: overrides, startup time, configuration, problems of phone and host, connection log
-- [ ] **Adapted · M7** Backup & reset: export and import a profile through the share sheet
-- [ ] **Adapted · M7** About: app, core and protocol versions, licences
+- [x] **Adapted · M7** Backup & reset: export and import a profile through the share sheet
+- [x] **Adapted · M7** About: app, core and protocol versions, licences
 - [x] **New · M3** Key bar
 - [x] **New · M5** Security and privacy
 - [x] **New · M5** Data and background
@@ -659,10 +651,12 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M4** `TakeSize`, `Kill`
 - [x] **M4** `ListWorkspaces`, `JoinWorkspace`, `LeaveWorkspace`, `CreateWorkspace`, `SaveWorkspace`, `RenameWorkspace`, `CloseWorkspace`, `GetWorkspace`, `SetWorkspacePeers`
 - [x] **M3** `StatPath`
-- [ ] **M7** `ReadFile`, `Run`
+- [x] **M7** `ReadFile`
+- [ ] **M7** `Run`
 - [x] **M6** `Net`, `Platform`, `InstallDaemon`, `Restart`
-- [ ] **M7** `GetHostSettings`, `SetHostSettings`, `ListGenerations`, `Rollback`, `ReloadShells`
-- [ ] **M7** `Plugin`, `Shell`, `Shared`
+- [x] **M7** `GetHostSettings`, `SetHostSettings`, `ListGenerations`, `Rollback`, `ReloadShells`
+- [x] **M7** `Plugin`, `Shell`
+- [ ] **M7** `Shared`
 - `SendInput`, `Shutdown` Used by the command line tool. Not used by the app
 - `RetiredSaveLayout`, `RetiredClaimLayout`, `RetiredListLayouts`, `RetiredClaimLayoutId`, `RetiredReleaseLayout` Retired. Never sent
 
@@ -674,10 +668,11 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M4** `SizeControl`
 - [x] **M4** `Workspaces`, `Joined`, `WorkspaceSaved`, `WorkspaceLayout`, `LayoutChanged`, `WorkspacesChanged`
 - [x] **M3** `PathStat`
-- [ ] **M7** `FileData`
+- [x] **M7** `FileData`
 - [x] **M6** `Net`, `Platform`, `Installed`
-- [ ] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
-- [ ] **M7** `Plugin`, `Shell`, `Shared`
+- [x] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
+- [x] **M7** `Plugin`, `Shell`
+- [ ] **M7** `Shared`
 - `RetiredLayout`, `RetiredLayouts` Retired. Ignored
 
 ## 14. Desktop only

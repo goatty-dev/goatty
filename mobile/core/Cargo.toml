@@ -19,6 +19,7 @@ goatty-mobile-core = { path = "crates/goatty-mobile-core" }
 goatty-client = { git = "https://github.com/goatty-dev/goatty", rev = "016c7fb13ffbfe4e7557f53d7383b9f285ef74d6" }
 goatty-config = { git = "https://github.com/goatty-dev/goatty", rev = "016c7fb13ffbfe4e7557f53d7383b9f285ef74d6" }
 goatty-net = { git = "https://github.com/goatty-dev/goatty", rev = "016c7fb13ffbfe4e7557f53d7383b9f285ef74d6" }
+goatty-plugin = { git = "https://github.com/goatty-dev/goatty", rev = "016c7fb13ffbfe4e7557f53d7383b9f285ef74d6" }
 goatty-proto = { git = "https://github.com/goatty-dev/goatty", rev = "016c7fb13ffbfe4e7557f53d7383b9f285ef74d6" }
 goatty-term = { git = "https://github.com/goatty-dev/goatty", rev = "016c7fb13ffbfe4e7557f53d7383b9f285ef74d6" }
 

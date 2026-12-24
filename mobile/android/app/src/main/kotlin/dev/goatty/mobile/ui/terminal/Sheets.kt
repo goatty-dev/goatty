@@ -56,6 +56,7 @@ import dev.goatty.mobile.core.LinkTarget
 import dev.goatty.mobile.core.PaneSpot
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.PasteWarning
+import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.TabView
 import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.WorkspaceAction
@@ -66,6 +67,7 @@ import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Asking
 import dev.goatty.mobile.ui.Body
 import dev.goatty.mobile.ui.Code
+import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
@@ -131,6 +133,17 @@ fun Sheets(term: TerminalState, ws: WorkspaceView, tab: TabView, pane: PaneView?
                         else -> WorkspaceAction.MovePane(picked?.id)
                     },
                 )
+            }
+        }
+        is Sheet.Busy -> {
+            val context = LocalContext.current
+            Ask("${sheet.program} is running", "Copy it", {
+                context.copy(sheet.line)
+                term.closeSheet()
+                term.pick(null)
+            }, close) {
+                Body("It would get what you insert. Copy the command, or try again at the prompt.")
+                Code(sheet.line)
             }
         }
         is Sheet.Link -> Bottom(close) { LinkSheet(term, sheet) }
@@ -308,6 +321,7 @@ fun TerminalMenu(
             if (pane?.usesMouse == true) SwitchItem("Touch controls the program", "Off: touch scrolls and selects", touchProgram, R.drawable.ic_hand, onChange = onTouch)
             Item("Read last output", "Full screen, with search", R.drawable.ic_file_text, onClick = { onAction("view_last_output") })
         }
+        Group { Item("Snippets", "Commands with blanks to fill in", R.drawable.ic_braces, onClick = { onAction("snippets") }, trailing = { Leads() }) }
         if (pane?.lineEditing == true) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuietButton("Add sudo", R.drawable.ic_shield, Modifier.weight(1f)) { onAction("toggle_sudo") }
