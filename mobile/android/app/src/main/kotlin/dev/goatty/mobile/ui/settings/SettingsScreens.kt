@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.AppLock
 import dev.goatty.mobile.core.HostSetup
+import dev.goatty.mobile.core.Reach
 import dev.goatty.mobile.core.NotifyRule
 import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.ThemeChoice
@@ -72,6 +73,7 @@ import dev.goatty.mobile.ui.hosts.PlainText
 import dev.goatty.mobile.ui.notificationsAllowed
 import dev.goatty.mobile.ui.openNotificationSettings
 import dev.goatty.mobile.ui.rememberNotificationQuestion
+import dev.goatty.mobile.ui.setup.news
 import dev.goatty.mobile.ui.terminal.Drafts
 import dev.goatty.mobile.ui.tile
 import kotlin.math.roundToInt
@@ -86,11 +88,14 @@ fun SettingsScreen(state: AppState) {
     // What the plugins have is found too.
     val setup = setups[state.setupHost]
     LaunchedEffect(state.setupHost) { state.setupHost?.let { host -> state.run({ state.core.app.loadSetup(host) }) } }
-    SettingsHub(back, remember(setup?.plugins) { settingEntries(state, setup) }) { state.go(it) }
+    val sync by state.core.sync.collectAsStateWithLifecycle()
+    // "This host only" is for one visit. Later nobody remembers it was chosen.
+    LaunchedEffect(Unit) { for (s in setups.values) if (s.reach == Reach.Here) state.edit { state.core.app.setOnlyHere(s.hostId, false) } }
+    SettingsHub(back, remember(setup?.plugins) { settingEntries(state, setup) }, sync = sync.news()) { state.go(it) }
 }
 
 @Composable
-fun SettingsHub(onBack: (() -> Unit)? = null, all: List<Entry> = emptyList(), start: String = "", onGo: (Screen) -> Unit = {}) {
+fun SettingsHub(onBack: (() -> Unit)? = null, all: List<Entry> = emptyList(), start: String = "", sync: Pair<String, Boolean>? = null, onGo: (Screen) -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf(start) }
     BackHandler(query.isNotEmpty()) { query = "" }
     Page("Settings", onBack, big = onBack == null, top = { FilterField(query, { query = it }, "Search settings") }) {
@@ -102,7 +107,12 @@ fun SettingsHub(onBack: (() -> Unit)? = null, all: List<Entry> = emptyList(), st
         }
         for (shelf in SHELVES) {
             SectionTitle(shelf.title)
-            Group { for (p in shelf.places) Item(p.title, p.summary, leading = { IconTile(p.icon) }, onClick = { onGo(p.to) }, trailing = { Leads() }) }
+            Group {
+                for (p in shelf.places) {
+                    val news = sync.takeIf { p.to == Screen.Sync }
+                    Item(p.title, news?.first ?: p.summary, leading = { IconTile(p.icon, badge = if (news?.second == true) goatty.warning.c else null) }, onClick = { onGo(p.to) }, trailing = { Leads() })
+                }
+            }
         }
     }
 }

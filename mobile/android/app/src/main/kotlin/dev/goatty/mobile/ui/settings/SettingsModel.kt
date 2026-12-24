@@ -413,12 +413,12 @@ val SHELVES = listOf(
             Place("Custom commands", R.drawable.ic_play, "For the search and the key bar", Screen.Commands, "run program palette"),
         ),
     ),
-    Shelf("Connections", listOf(Place("SSH keys", R.drawable.ic_key_round, "Sign in without passwords", Screen.Keys, "login identity"), SettingsPage.DATA.place)),
+    Shelf("Connections", listOf(Place("Sync", R.drawable.ic_arrow_left_right, "One shell setup for all hosts", Screen.Sync, "shared config same settings share trust devices conflicts other computers machines everywhere"), Place("SSH keys", R.drawable.ic_key_round, "Sign in without passwords", Screen.Keys, "login identity"), SettingsPage.DATA.place)),
     Shelf(
         "goatty",
         listOf(
             SettingsPage.SECURITY.place, SettingsPage.TROUBLESHOOTING.place,
-            Place("Backup", R.drawable.ic_archive, "Save, restore, copy from a computer", Screen.Backup, "export import profile sync reset"),
+            Place("Backup", R.drawable.ic_archive, "Save, restore, copy from a computer", Screen.Backup, "export import profile reset"),
             Place("About", R.drawable.ic_info, "Version ${BuildConfig.VERSION_NAME}", Screen.About, "version licences source"),
         ),
     ),

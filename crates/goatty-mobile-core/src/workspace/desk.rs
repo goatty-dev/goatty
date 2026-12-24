@@ -28,6 +28,8 @@ use crate::notices::Notices;
 use crate::pane::{CellSize, Pane};
 use crate::platform::Topic;
 use crate::settings::SizeOnOpen;
+use crate::setup::Setups;
+use crate::sync::Sync;
 use crate::{CoreError, Ctx, files, now_unix};
 
 /// Where data is dear, a pane keeps its place for this long after leaving
@@ -118,6 +120,9 @@ pub(crate) struct Shared {
     pub panes: Mutex<Vec<Arc<Pane>>>,
     pub desk: Mutex<Desk>,
     pub notices: Mutex<Notices>,
+    /// The settings the user's hosts share.
+    pub sync: Sync,
+    pub setups: Setups,
     recent_file: PathBuf,
     /// This app's one view, to goattyd.
     view: ViewId,
@@ -193,6 +198,8 @@ impl Shared {
         let recent: Recent = files::load(&recent_file);
         let area = recent.area.map(|(cols, rows, cell_width, cell_height)| CellSize { cols, rows, cell_width, cell_height });
         let me = Arc::new(Self {
+            sync: Sync::load(&ctx.dir),
+            setups: Setups::default(),
             ctx,
             conns: Mutex::default(),
             panes: Mutex::default(),
@@ -1198,7 +1205,10 @@ impl Shared {
     fn handle(self: &Arc<Self>, event: Event) {
         match event {
             // The pane on screen can come before the lists.
-            Event::Up => {
+            Event::Up { host } => {
+                if self.sync.joined() && host != crate::demo::ID {
+                    self.sync_soon(&host);
+                }
                 self.sync_panes();
                 self.told();
             }

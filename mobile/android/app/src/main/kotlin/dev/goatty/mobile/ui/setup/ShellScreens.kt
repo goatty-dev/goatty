@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.AgentHook
 import dev.goatty.mobile.core.FoundAlias
@@ -25,6 +26,7 @@ import dev.goatty.mobile.core.Generation
 import dev.goatty.mobile.core.HostConfig
 import dev.goatty.mobile.core.HostSetup
 import dev.goatty.mobile.core.PartState
+import dev.goatty.mobile.core.Reach
 import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.ShellPart
 import dev.goatty.mobile.core.ShellReport
@@ -46,6 +48,7 @@ import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.ago
+import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.Check
 import dev.goatty.mobile.ui.settings.Sections
 import dev.goatty.mobile.ui.settings.ShellPage
@@ -57,26 +60,23 @@ import dev.goatty.mobile.ui.words
 fun AppState.configure(host: String, change: (HostConfig) -> HostConfig) = edit { core.app.setHostConfig(host, change(core.app.setup(host).config)) }
 
 @Composable
-fun ShellScreen(state: AppState, page: ShellPage) = HostPage(state, page.title) { s ->
+fun ShellScreen(state: AppState, page: ShellPage) = HostPage(state, page.title, about = page.about) { s ->
     val change = { f: (HostConfig) -> HostConfig -> state.configure(s.hostId, f) }
-    val sections = page.sections(s.windows)
+    val hosts by state.core.hosts.collectAsStateWithLifecycle()
+    val sections = page.sections(s.windows, hosts.find { it.host.id == s.hostId }?.let { hosts.nameOf(it.host) }.takeIf { s.reach is Reach.All })
     if (!s.config.managed) {
         // Nothing else here does anything without it.
-        val first = sections.first().takeIf { page == ShellPage.SHELL }
+        val first = page.sections(s.windows).first().takeIf { page == ShellPage.SHELL }
         Sections(
             listOf(dev.goatty.mobile.ui.settings.Section(null, first?.settings ?: listOf<Toggle<HostConfig>>(ShellPage.managed(s.windows)))), s.config, state::go, change,
         )
         Body("Off: your own configuration runs unchanged.", goatty.muted.c)
         return@HostPage
     }
-    if (page == ShellPage.SHELL && s.shared) Shared()
     Sections(sections, s.config, state::go, change)
+    if (s.reach is Reach.All && page != ShellPage.HISTORY) Body("To set these for another host, pick it at the top.", goatty.muted.c)
     if (page == ShellPage.HISTORY) Finding(state, s)
 }
-
-/** The host follows settings that several computers share. */
-@Composable
-fun Shared() = Notice(goatty.accentTone, "Follows your shared settings", "What you change here counts for this host only.", R.drawable.ic_arrow_left_right)
 
 /** The plugins that search the history, where people look for them. */
 @Composable
@@ -91,7 +91,7 @@ private fun Finding(state: AppState, s: HostSetup) {
 }
 
 @Composable
-fun FoldersScreen(state: AppState) = HostPage(state, "Your folders", inner = true) { s ->
+fun FoldersScreen(state: AppState) = HostPage(state, "Your folders", inner = true, one = true) { s ->
     Group {
         TextsRow(
             "Folders for programs", "Programs in them work in every new shell.", "Add a folder", if (s.windows) "C:\\tools\\bin" else "~/bin", s.config.path,
@@ -151,7 +151,7 @@ fun Waiting(what: String) {
 // ---- looking after it ----
 
 @Composable
-fun HealthScreen(state: AppState) = HostPage(state, "Shell check") { s ->
+fun HealthScreen(state: AppState) = HostPage(state, "Shell check", one = true) { s ->
     var report by remember(s.hostId) { mutableStateOf<Result<ShellReport>?>(null) }
     var again by remember { mutableIntStateOf(0) }
     LaunchedEffect(s.hostId, again) {
@@ -202,7 +202,7 @@ fun HealthPage(report: Result<ShellReport>?, onPlugin: (ShellPart) -> Unit = {},
 
 /** Which coding agents tell goatty what conversation they have in a tab. */
 @Composable
-fun AgentHooksScreen(state: AppState) = HostPage(state, "Agent hooks", inner = true) { s ->
+fun AgentHooksScreen(state: AppState) = HostPage(state, "Agent hooks", inner = true, one = true) { s ->
     var all by remember(s.hostId) { mutableStateOf<Result<List<AgentHook>>?>(null) }
     val app = state.core.app
     LaunchedEffect(s.hostId) { state.run({ app.agentHooks(s.hostId) }, { all = Result.success(it) }, { all = Result.failure(it) }) }
@@ -227,7 +227,7 @@ fun AgentHooksPage(all: Result<List<AgentHook>>?, onSwitch: (AgentHook, Boolean)
 }
 
 @Composable
-fun VersionsScreen(state: AppState) = HostPage(state, "Earlier versions") { s ->
+fun VersionsScreen(state: AppState) = HostPage(state, "Earlier versions", one = true) { s ->
     var all by remember(s.hostId) { mutableStateOf<Result<List<Generation>>?>(null) }
     var asking by remember { mutableStateOf<Generation?>(null) }
     var round by remember { mutableIntStateOf(0) }
@@ -240,7 +240,8 @@ fun VersionsScreen(state: AppState) = HostPage(state, "Earlier versions") { s ->
                 round++
                 state.say("New shells use that version")
             }) { state.core.app.rollBack(s.hostId, g.number) }
-        }, { asking = null }) { Body("Settings, plugins and aliases of the shell become what they were then: ${ago(g.created).lowercase()}. Nothing newer is lost: it stays in this list.") }
+        }, { asking = null }) { Body("Settings, plugins and aliases of the shell become what they were then: ${ago(g.created).lowercase()}. Nothing newer is lost: it stays in this list.")
+            if (s.reach is Reach.All || s.reach == Reach.Here) Body("Only this host goes back. The others keep what they have.") }
     }
 }
 

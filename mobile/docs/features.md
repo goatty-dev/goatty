@@ -246,8 +246,8 @@ These run on the host. The app shows and edits them.
 - [x] **Same · M7** Save the current command as a snippet
 - [x] **Same · M7** Aliases, suffix aliases, expansions
 - [x] **Same · M7** Plugins: browse, review permissions and code, install, settings, update, remove
-- [ ] **Same · M7** Shared shell config: join, conflicts, per-host overrides
-- [ ] **Same · M7** Review changes before trusting a device
+- [x] **Same · M7** Shared shell config: join, conflicts, per-host overrides
+- [x] **Same · M7** Review changes before trusting a device
 - [x] **Same · M7** Reload running shells after a change
 - [x] **Same · M7** Earlier generations and rollback
 
@@ -600,7 +600,7 @@ The desktop's names and search words, so people find things. The groups are made
 - [x] **New · M3** Pages in groups, live preview, sliders with single steps
 - [x] **Same · M7** Search over all settings, at the top of the list
 - [x] **Adapted · M7** Problems in the host's file are shown on top of its pages
-- [ ] **Same · M7** "Applies to" picker for shared and single-host settings
+- [x] **Same · M7** "Applies to" picker for shared and single-host settings
 - [x] **Adapted · M7** Host settings are saved at once, with Undo. No Apply and Discard
 
 The desktop's pages, and where they go:
@@ -630,7 +630,7 @@ The desktop's pages, and where they go:
 - [x] **Same · M7** Custom commands
 - [x] **Adapted · M7** Hosts, with routes and keys
 - [ ] **Adapted · M7** Network, with paired devices and route state
-- [ ] **Same · M7** Sync
+- [x] **Same · M7** Sync
 - [ ] **Adapted · M7** Troubleshooting: overrides, startup time, configuration, problems of phone and host, connection log
 - [x] **Adapted · M7** Backup & reset: export and import a profile through the share sheet
 - [x] **Adapted · M7** About: app, core and protocol versions, licences
@@ -656,7 +656,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M6** `Net`, `Platform`, `InstallDaemon`, `Restart`
 - [x] **M7** `GetHostSettings`, `SetHostSettings`, `ListGenerations`, `Rollback`, `ReloadShells`
 - [x] **M7** `Plugin`, `Shell`
-- [ ] **M7** `Shared`
+- [x] **M7** `Shared`
 - `SendInput`, `Shutdown` Used by the command line tool. Not used by the app
 - `RetiredSaveLayout`, `RetiredClaimLayout`, `RetiredListLayouts`, `RetiredClaimLayoutId`, `RetiredReleaseLayout` Retired. Never sent
 
@@ -672,7 +672,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M6** `Net`, `Platform`, `Installed`
 - [x] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
 - [x] **M7** `Plugin`, `Shell`
-- [ ] **M7** `Shared`
+- [x] **M7** `Shared`
 - `RetiredLayout`, `RetiredLayouts` Retired. Ignored
 
 ## 14. Desktop only

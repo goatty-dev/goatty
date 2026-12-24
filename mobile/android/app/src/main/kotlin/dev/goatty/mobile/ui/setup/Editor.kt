@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +63,10 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 
 /** What a shell needs and a phone's keyboard hides. */
-private val SIGNS = listOf("|", "$", "\"", "'", "~", "/", "-", "&&", ">", "*", "(", ")", "\\", ";", "<", "=", "`", "#")
+private val SIGNS = listOf("|", "-", "$", "\"", "'", "~", "/", "&&", ">", "*", "(", ")", "\\", ";", "<", "=", "`", "#")
+
+/** Whom what's being edited is for, if that isn't plain: in full, and for a button next to the keyboard's signs. */
+val LocalSaveFor = compositionLocalOf<Pair<String, String>?> { null }
 
 /**
  * A page where one thing is written and then saved. Above the keyboard are the
@@ -88,6 +92,8 @@ fun EditorPage(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val signs = remember { Signs() }
+    val whom = LocalSaveFor.current
+    val (whole, brief) = whom?.takeIf { label == "Save" }?.let { (all, short) -> "Save for $all" to "Save for $short" } ?: (label to label)
     /** Save was tapped too early, which is the time to say what's missing. */
     var asked by remember { mutableStateOf(false) }
     val save = { if (wrong == null) onSave() else asked = true }
@@ -117,10 +123,10 @@ fun EditorPage(
                                 keys(signs)
                                 for (s in SIGNS) SignKey(s) { signs.type(s) }
                             }
-                            PrimaryButton(label, null, onClick = save)
+                            PrimaryButton(brief, null, onClick = save)
                         }
                     } else {
-                        PrimaryButton(label, R.drawable.ic_save, Modifier.fillMaxWidth(), onClick = save)
+                        PrimaryButton(whole, R.drawable.ic_save, Modifier.fillMaxWidth(), onClick = save)
                     }
                 }
             },
@@ -134,7 +140,7 @@ fun EditorPage(
     if (deleting && onDelete != null) Ask("Delete $name?", "Delete", {
         deleting = false
         onDelete()
-    }, { deleting = false }, danger = true) { Body("You can undo it right after.") }
+    }, { deleting = false }, danger = true) { Body((if (whom == null) "" else "It goes for ${whom.first}. ") + "You can undo it right after.") }
 }
 
 @Composable

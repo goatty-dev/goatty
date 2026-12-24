@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -88,6 +91,7 @@ import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.Place
 import dev.goatty.mobile.ui.hosts.size
 import dev.goatty.mobile.ui.label
+import dev.goatty.mobile.ui.waits
 import dev.goatty.mobile.ui.words
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -116,7 +120,7 @@ fun Sheets(term: TerminalState, ws: WorkspaceView, tab: TabView, pane: PaneView?
             val settings by app.core.settings.collectAsStateWithLifecycle()
             TerminalMenu(
                 pane, hosts.find { it.host.id == tab.hostId }, hosts, term.status?.selection == true, settings.fontSize, term.touchProgram,
-                several = tab.panes.size > 1, onAction = ::does, onTouch = { term.touchProgram = it },
+                several = tab.panes.size > 1, waiting = waits(app), onAction = ::does, onTouch = { term.touchProgram = it },
             )
         }
         is Sheet.Tab, is Sheet.Rename, is Sheet.Close -> TabSheets(app, sheet, ws, hosts, tab) { if (it == null) term.closeSheet() else term.sheet = it }
@@ -292,6 +296,8 @@ fun TerminalMenu(
     touchProgram: Boolean,
     /** The tab has more than one pane. */
     several: Boolean = false,
+    /** Something in the settings needs the user. */
+    waiting: Boolean = false,
     onAction: (String) -> Unit = {},
     onTouch: (Boolean) -> Unit = {},
 ) {
@@ -301,7 +307,7 @@ fun TerminalMenu(
             Place(host, hosts, pane?.cwd)
         }
         IconAction(R.drawable.ic_search, "Search everything") { onAction("command_palette") }
-        IconAction(R.drawable.ic_sliders, "Settings") { onAction("open_settings") }
+        BadgedBox({ if (waiting) Badge(Modifier.offset((-12).dp, 10.dp), containerColor = goatty.warning.c) }) { IconAction(R.drawable.ic_sliders, if (waiting) "Settings, something waits for you" else "Settings") { onAction("open_settings") } }
     }
     Column(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -130,7 +130,7 @@ fun SnippetsScreen(state: AppState) {
         var n = 0u
         state.edit(done = { state.say(if (n == 0u) "Nothing new in it" else "Added ${count(n.toInt(), "snippet", "")}") }) { n = state.core.app.importSnippets(host, text) }
     }
-    HostPage(state, "Snippets", scroll = false, plain = true, actions = { s ->
+    HostPage(state, "Snippets", scroll = false, about = listOf("snippets."), plain = true, actions = { s ->
         if (s.state != SetupState.Ready) return@HostPage
         IconAction(R.drawable.ic_plus, "New snippet", goatty.text.c) { state.go(Screen.EditSnippet("", "")) }
         Box {
@@ -240,7 +240,7 @@ fun EditSnippetPage(
         SectionTitle("To find it again")
         Field(d.description, { onChange(d.copy(description = it)) }, "Description", hint = "Only if you want one.")
         Group { TextsRow("Topics", null, "Add a topic", topics.firstOrNull() ?: "git", d.tags) { onChange(d.copy(tags = it)) } }
-        if (d.id.isNotEmpty()) Group { SwitchItem("Show it in the terminal", "Off: it's only kept here", d.enabled) { onChange(d.copy(enabled = it)) } }
+        if (d.id.isNotEmpty()) Group { SwitchItem("Show it in the terminal", "Off: it stays in this list only", d.enabled) { onChange(d.copy(enabled = it)) } }
     }
     adding?.let { put ->
         NameDialog("What goes into the blank?", "", "branch", "A word for it, like branch or file.", "Add", { adding = null }) { name ->

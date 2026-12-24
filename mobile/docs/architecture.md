@@ -757,7 +757,7 @@ Settings start with a short list of pages in groups. A page holds one topic and 
 Shell, prompt, history, environment, plugins, aliases, expansions and snippets belong to a computer, not to the phone. Their pages are drawn by `ui/setup/HostPage.kt`; the core keeps a draft per host in `setup/`.
 
 - **No Apply.** A change shows at once, is saved after 0.9 s of rest, and a bar says so with "Undo" and "Use in open shells". Several changes in a row become one version on the host. If saving fails, the bar stays with the reason and "Try again", and the draft isn't lost.
-- **Which host** is only asked with more than one. It starts with the one the user is on.
+- **Which host** is only asked with more than one. It starts with the one the user is on. If hosts share their settings, all of them are the first choice.
 - **Others may change the same file.** Before saving, the changes are carried over to what the host has now, key by key.
 - **Plugins describe their settings, the app draws them** with the same rows as its own. A new plugin needs no new app. Before installing, what it may do is shown in goatty's words, with its code.
 - **Shell tools are offered, not explained.** If goatty's own plugins miss their programs, the host's page, the plugins page and the shell check offer to install them, one after the other, without sudo.
@@ -790,7 +790,16 @@ Rules for every screen. The parts are in `ui/Parts.kt`.
 ### Sync
 
 - [x] **Bring your look from a computer:** read `settings.json` and themes from a connected goatty desktop (protocol v13 can read files), say what was found, then import theme, shortcuts and custom commands. One time, not live.
-- [ ] Shared shell config (`Shared`, v18): the phone relays between hosts like a desktop client and signs with its own device key. It must be trusted first, using the same review dialog.
+- [x] Shared shell config (`Shared`, v18): the phone relays between hosts like a desktop client and signs with its own device key. A computer that takes part has to trust it first, with goatty's review dialog.
+
+The phone has no shells, so it never follows the shared settings itself: it changes them and carries them from host to host. `core/.../sync/` does that on top of goatty's own `goatty_config::shared`, which makes, merges and checks the signed entries.
+
+- **Nothing is written to a host unasked.** Looking only reads. After taking part, only hosts get something that follow the same settings, or that the user turned on (`sync::access`).
+- **The phone's copy comes first.** A change is signed and kept there, then given to every connected host. One that's off gets it when it connects.
+- **Before a change is saved, the host is asked for news.** What the user does then is the newer answer. Two answers to choose from only appear if both devices really couldn't know of each other.
+- **Whom a change reaches** stands on top of every page of a host: all synced hosts, or only one. What belongs to one computer (shell, editor, folders, startup files) is never shared, and has a group of its own that says so.
+- **Turning a host on** keeps what was set there and adds what it lacks. goatty on a computer also keeps what the host lacks as a difference; on a phone nobody would expect that.
+- **What waits for the user** (conflicts, new devices, changes made on a host, plugins to review) is on the Sync page, and its row in the settings says so.
 - [x] Export and import a goatty profile. Secrets are never included.
 
 ## 15. Changes needed in goatty
@@ -1027,7 +1036,7 @@ Decided while building:
 - [x] **M7.3** Plugins: browse, review, install, configure, update.
 - [x] **M7.4** Snippets and custom commands from palette and key bar.
 - [ ] **M7.5** Theme picker, editor, import. "Bring your look from a computer".
-- [ ] **M7.6** Shared shell config and trust review.
+- [x] **M7.6** Shared shell config and trust review.
 - [ ] **M7.7** Backup, troubleshooting, copyable report.
 - [ ] **M7.8** U7 agreed. Compatibility tests in both repos.
 - [ ] **M7.9** Security review by someone other than the author.

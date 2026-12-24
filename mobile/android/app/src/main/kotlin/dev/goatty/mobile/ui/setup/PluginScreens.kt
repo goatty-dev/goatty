@@ -2,7 +2,6 @@ package dev.goatty.mobile.ui.setup
 
 import android.content.Intent
 import android.net.Uri
-import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.PluginCard
 import dev.goatty.mobile.core.PluginControl
@@ -40,6 +39,7 @@ import dev.goatty.mobile.core.PluginOffer
 import dev.goatty.mobile.core.PluginPlan
 import dev.goatty.mobile.core.PluginProgress
 import dev.goatty.mobile.core.PluginSetting
+import dev.goatty.mobile.core.Reach
 import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.core.search
@@ -51,6 +51,7 @@ import dev.goatty.mobile.ui.ChoiceRow
 import dev.goatty.mobile.ui.Code
 import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.FilterField
+import dev.goatty.mobile.ui.Flip
 import dev.goatty.mobile.ui.Glyph
 import dev.goatty.mobile.ui.Group
 import dev.goatty.mobile.ui.IconAction
@@ -75,6 +76,7 @@ import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.below
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hosts.size
 import dev.goatty.mobile.ui.hosts.More
 import dev.goatty.mobile.ui.settings.AmountRow
 import dev.goatty.mobile.ui.settings.Setting
@@ -88,10 +90,16 @@ import kotlinx.coroutines.delay
 @Composable
 fun PluginsScreen(state: AppState) {
     var gallery by rememberSaveable { mutableStateOf(false) }
-    HostPage(state, "Plugins", scroll = false, top = { Segments(listOf(false to "Installed", true to "Get more"), gallery, icons = listOf(R.drawable.ic_puzzle, R.drawable.ic_download)) { gallery = it } }) { s ->
+    HostPage(state, "Plugins", scroll = false, about = listOf("plugins."), top = { Segments(listOf(false to "Installed", true to "Get more"), gallery, icons = listOf(R.drawable.ic_puzzle, R.drawable.ic_download)) { gallery = it } }) { s ->
         if (!gallery) {
+            // What a host lacks is its own business, also where all have the same setup.
+            val setups by state.core.setups.collectAsStateWithLifecycle()
+            val sync by state.core.sync.collectAsStateWithLifecycle()
+            val others = if (s.reach is Reach.All) sync.hosts.filter { it.follows && it.connected && it.hostId != s.hostId }.mapNotNull { it.hostId } else emptyList()
+            LaunchedEffect(others) { for (h in others) state.edit { state.core.app.loadSetup(h) } }
+            val lacking = (listOf(s) + others.mapNotNull(setups::get)).filter { h -> state.fitting?.host == h.hostId || h.plugins.any { it.unfitted && it.enabled } }
             InstalledPlugins(s.plugins, {
-                if (state.fitting != null || s.plugins.any { it.unfitted && it.enabled }) Column(Modifier.padding(bottom = 14.dp)) { ToolsNotice(state, s) }
+                if (lacking.isNotEmpty()) Column(Modifier.padding(bottom = 14.dp), Arrangement.spacedBy(12.dp)) { for (h in lacking) ToolsNotice(state, h) }
             }, onSwitch = { p, on -> state.edit { state.core.app.setPluginOn(s.hostId, p.id, on) } }, onMore = { gallery = true }) { state.go(Screen.Plugin(it.id)) }
             return@HostPage
         }
@@ -123,7 +131,7 @@ fun ColumnScope.InstalledPlugins(all: List<PluginCard>, head: @Composable () -> 
                     titleColor = if (p.enabled) goatty.text.c else goatty.muted.c, onClick = { onOpen(p) },
                     trailing = {
                         if (p.update != null) Pill("Update", goatty.accentTone)
-                        Switch(p.enabled, { onSwitch(p, it) }, Modifier.semantics { contentDescription = p.name })
+                        Flip(p.enabled, { onSwitch(p, it) }, Modifier.semantics { contentDescription = p.name })
                     },
                 )
             }
@@ -203,7 +211,7 @@ fun PluginScreen(state: AppState, id: String) {
                 state.back()
                 state.say("Removed ${p.name}")
             })
-        }, { removing = false }, danger = true) { Body("What it brought goes with it. Its settings are kept in case it comes back.") }
+        }, { removing = false }, danger = true) { Body((if (s.reach is Reach.All) "All synced hosts lose it, with what it brought. " else "What it brought goes with it. ") + "Its settings are kept in case it comes back.") }
     }) { s ->
         val p = s.plugins.find { it.id == id }
         if (p == null) return@HostPage Empty(R.drawable.ic_puzzle, "Not on this host")
@@ -337,7 +345,7 @@ fun InstallPluginScreen(state: AppState, id: String) {
                 state.run({ app.pluginInstalls(s.hostId)[id] }, { if (busy) progress = it }, {})
             }
         }
-        PlanPage(plan, busy, progress, onCancel = { state.run({ app.cancelPlugin(s.hostId, id) }) }) { agreed ->
+        PlanPage(plan, busy, progress, s.reach is Reach.All, onCancel = { state.run({ app.cancelPlugin(s.hostId, id) }) }) { agreed ->
             busy = true
             state.run({
                 app.installPlugin(s.hostId, agreed)
@@ -357,9 +365,8 @@ fun InstallPluginScreen(state: AppState, id: String) {
 }
 
 @Composable
-fun PlanPage(plan: Result<PluginPlan>?, busy: Boolean = false, progress: PluginProgress? = null, onCancel: () -> Unit = {}, onAgree: (PluginPlan) -> Unit = {}) {
+fun PlanPage(plan: Result<PluginPlan>?, busy: Boolean = false, progress: PluginProgress? = null, all: Boolean = false, onCancel: () -> Unit = {}, onAgree: (PluginPlan) -> Unit = {}) {
     val p = plan?.getOrNull()
-    val context = LocalContext.current
     if (p == null) {
         if (plan == null) Waiting("Reading what it does") else Empty(R.drawable.ic_circle_x, "This can't be installed", plan.exceptionOrNull()?.words())
         return
@@ -377,12 +384,13 @@ fun PlanPage(plan: Result<PluginPlan>?, busy: Boolean = false, progress: PluginP
         QuietButton("Cancel", R.drawable.ic_x, Modifier.fillMaxWidth(), onClick = onCancel)
     } else {
         PrimaryButton(if (p.replaces == null) "Install" else "Update", R.drawable.ic_download, Modifier.fillMaxWidth()) { onAgree(p) }
+        if (all) Body("All synced hosts get it.", goatty.muted.c)
     }
     if (p.items.isNotEmpty()) {
         SectionTitle("What it does")
         Group {
             for (i in p.items) Expandable(i.title, i.meaning, if (i.serious) R.drawable.ic_triangle_alert else R.drawable.ic_check, i.serious, i.details.joinToString("\n"))
-            if (p.download > 0uL) Item("Downloads ${Formatter.formatShortFileSize(context, p.download.toLong())}", null, R.drawable.ic_download)
+            if (p.download > 0uL) Item("Downloads ${size(p.download)}", null, R.drawable.ic_download)
             if (p.also.isNotEmpty()) Item("Brings other plugins", p.also.joinToString(), R.drawable.ic_puzzle)
         }
     }

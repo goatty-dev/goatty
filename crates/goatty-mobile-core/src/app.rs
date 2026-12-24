@@ -22,7 +22,6 @@ use crate::platform::{Notice, Platform, Topic};
 use crate::questions::{Answer, Question, Questions};
 use crate::routes::Routes;
 use crate::settings::{Settings, Store, ThemeChoice};
-use crate::setup::Setups;
 use crate::tailnet::{self, Advert, FoundCode, HostTailscale, Nearby, Pairing};
 use crate::theme::UiColors;
 use crate::workspace::Event;
@@ -50,7 +49,6 @@ pub struct AppDescription {
 #[derive(uniffi::Object)]
 pub struct App {
     pub(crate) core: Arc<Shared>,
-    pub(crate) setups: Setups,
     left: Mutex<Option<Instant>>,
     /// Hosts that were let go in the background.
     resting: Mutex<Vec<String>>,
@@ -201,12 +199,7 @@ impl App {
             dir,
         };
         ctx.match_colors();
-        Ok(Arc::new(Self {
-            core: Shared::new(Arc::new(ctx), heard),
-            setups: Setups::default(),
-            left: Mutex::default(),
-            resting: Mutex::default(),
-        }))
+        Ok(Arc::new(Self { core: Shared::new(Arc::new(ctx), heard), left: Mutex::default(), resting: Mutex::default() }))
     }
 
     // ---- computers ----
@@ -272,7 +265,8 @@ impl App {
             demo::start_over();
         }
         self.core.conns.lock().remove(&id);
-        self.setups.forget(&id);
+        self.core.setups.forget(&id);
+        self.core.sync.forget(&id);
         self.core.ctx.catalog.lock().forget(&id);
         self.core.ctx.usage.forget(&id);
         self.core.ctx.routes.lock().forget(&id);

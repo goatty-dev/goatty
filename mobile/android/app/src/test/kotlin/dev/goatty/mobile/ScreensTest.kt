@@ -338,9 +338,9 @@ class ScreensTest {
     @Test fun tools() = shoot("tools") {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
             val all = listOf("fzf", "fzf-tab", "Autosuggestions", "Starship")
-            ToolsNotice(all, null, null, {}) {}
-            ToolsNotice(all, Fitting("a", all, 1), null) {}
-            ToolsNotice(all.take(1), null, "Fzf: couldn't reach github.com.") {}
+            ToolsNotice(all, "devbox", null, null, {}) {}
+            ToolsNotice(all, "devbox", Fitting("a", all, 1), null) {}
+            ToolsNotice(all.take(1), "devbox", null, "Fzf: couldn't reach github.com.") {}
         }
     }
 

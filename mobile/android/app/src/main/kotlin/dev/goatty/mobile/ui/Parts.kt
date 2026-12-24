@@ -325,13 +325,16 @@ fun SwitchItem(title: String, detail: String? = null, on: Boolean, @DrawableRes 
             Text(title, color = if (enabled) goatty.text.c else goatty.muted.c, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium)
         }
-        // Off has to be as plain to see as on.
-        Switch(
-            on, null, enabled = enabled,
-            colors = SwitchDefaults.colors(uncheckedThumbColor = goatty.muted.c, uncheckedBorderColor = goatty.muted.c, uncheckedTrackColor = goatty.inset.c),
-        )
+        Flip(on, null, enabled = enabled)
     }
 }
+
+/** Off is as plain to see as on. */
+@Composable
+fun Flip(on: Boolean, onChange: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true) = Switch(
+    on, onChange, modifier, enabled = enabled,
+    colors = SwitchDefaults.colors(uncheckedThumbColor = goatty.muted.c, uncheckedBorderColor = goatty.muted.c, uncheckedTrackColor = goatty.inset.c),
+)
 
 /** One of several choices; the current one has the accent and a check. */
 @Composable

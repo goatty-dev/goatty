@@ -74,6 +74,11 @@ sealed interface Screen {
     data object Shortcuts : Screen
     data class Shortcut(val action: String) : Screen
     data object Backup : Screen
+    data object Sync : Screen
+
+    /** What a host shares, and what it has of its own. By the computer's id. */
+    data class SyncHost(val device: String) : Screen
+    data class TrustDevice(val device: String) : Screen
 
     // Of a host's shells: which one is [AppState.setupHost].
     data object AgentHooks : Screen
@@ -192,7 +197,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
 
     /** What a list leads to, not what a page leads to. */
     private val Screen.listed get() = when (this) {
-        is Screen.Host, is Screen.SettingsOf, Screen.Keys, Screen.About, is Screen.ShellOf, Screen.Prompt, Screen.Plugins, Screen.Backup,
+        is Screen.Host, is Screen.SettingsOf, Screen.Keys, Screen.About, is Screen.ShellOf, Screen.Prompt, Screen.Plugins, Screen.Backup, Screen.Sync,
         Screen.Snippets, Screen.Aliases, Screen.Expansions, Screen.Commands,
         -> true
         Screen.AddHost -> true
@@ -333,6 +338,9 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         }
     }
 
+    /** How much is under way with the settings that hosts share. */
+    var syncing by mutableIntStateOf(0)
+
     /** goatty's own plugins on a host are being completed. */
     var fitting by mutableStateOf<Fitting?>(null)
         private set
@@ -365,7 +373,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     }
 
     /** Give running shells the new settings too. */
-    fun reloadShells(host: String) = run({ core.app.reloadShells(host) }, done = { n ->
+    fun reloadShells(vararg hosts: String) = run({ hosts.map { core.app.reloadShells(it) }.sum() }, done = { n ->
         say(if (n == 0u) "No shells to reload" else if (n == 1u) "Reloaded 1 shell" else "Reloaded $n shells")
     })
 

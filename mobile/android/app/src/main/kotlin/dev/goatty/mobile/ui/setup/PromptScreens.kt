@@ -82,7 +82,7 @@ fun PromptScreen(state: AppState) {
     val (_, setup) = rememberSetup(state)
     val prompt = setup?.let { rememberPrompt(state, it) }
     // What one changes stays in sight.
-    HostPage(state, "Prompt", top = prompt?.picture?.takeIf { it.isNotEmpty() }?.let { { Picture(it) } }) { s ->
+    HostPage(state, "Prompt", about = listOf("prompt."), top = prompt?.picture?.takeIf { it.isNotEmpty() }?.let { { Picture(it) } }) { s ->
         if (!s.config.managed) return@HostPage Body("Your shell brings its own prompt. Switch on goatty's setup on the Shell page to choose one here.", goatty.muted.c)
         PromptPage(prompt ?: return@HostPage, onParts = { state.go(Screen.PromptParts) }) { key, value -> state.edit { state.core.app.setPrompt(s.hostId, key, value) } }
     }

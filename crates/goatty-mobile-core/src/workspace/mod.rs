@@ -25,7 +25,9 @@ use goatty_term::StatusRecord;
 #[derive(Debug)]
 pub(crate) enum Event {
     /// A host's link is up (again).
-    Up,
+    Up {
+        host: String,
+    },
     /// The host said what it has.
     Lists {
         host: String,

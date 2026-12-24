@@ -23,7 +23,7 @@ fn gone(what: &str) -> CoreError {
 
 impl App {
     fn setup_of(&self, host: &str) -> Arc<Setup> {
-        self.setups.of(&self.core.ctx, self.core.conn(host))
+        self.core.setups.of(&self.core, self.core.conn(host))
     }
 
     /// Change the app's settings and tell everybody.
@@ -60,12 +60,18 @@ impl App {
 
     /// Every host's whose setup was asked for.
     pub fn setups(&self) -> Vec<HostSetup> {
-        self.setups.all().iter().map(|s| s.view()).collect()
+        self.core.setups.all().iter().map(|s| s.view()).collect()
     }
 
     /// Read it from the host, in the background.
     pub fn load_setup(&self, host: String) {
-        self.setup_of(&host).load();
+        self.setup_of(&host).load(true);
+    }
+
+    /// On a host that shares its settings: change it only (`true`), or all of
+    /// them. Blocks.
+    pub fn set_only_here(&self, host: String, only: bool) -> Result<(), CoreError> {
+        self.setup_of(&host).set_only_here(only)
     }
 
     /// Save again what couldn't be saved.

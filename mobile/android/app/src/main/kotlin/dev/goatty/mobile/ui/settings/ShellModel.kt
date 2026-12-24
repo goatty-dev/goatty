@@ -15,11 +15,23 @@ import java.nio.file.Files
 
 private fun section(title: String?, vararg settings: Setting<HostConfig>?) = Section(title, settings.filterNotNull())
 
-enum class ShellPage(val title: String, @param:DrawableRes val icon: Int, val summary: String) {
-    SHELL("Shell", R.drawable.ic_shell, "zsh, editor, startup files"),
-    ENVIRONMENT("Environment", R.drawable.ic_variable, "Folders for programs, variables"),
-    HISTORY("History", R.drawable.ic_history, "What is kept, and finding it"),
+enum class ShellPage(val title: String, @param:DrawableRes val icon: Int, val summary: String, /** Goatty's names for it. */ val about: List<String>) {
+    SHELL("Shell", R.drawable.ic_shell, "zsh, editor, startup files", listOf("shell.", "restore.", "wsl.")),
+    ENVIRONMENT("Environment", R.drawable.ic_variable, "Folders for programs, variables", emptyList()),
+    HISTORY("History", R.drawable.ic_history, "What is kept, and finding it", listOf("history.")),
     ;
+
+    /**
+     * [only]: the page changes what all synced hosts share, but some settings
+     * belong to one computer. They're set for this one, and say so.
+     */
+    fun sections(windows: Boolean, only: String?): List<Section<HostConfig>> {
+        val all = sections(windows)
+        if (only == null) return all
+        val (here, shared) = all.flatMap { it.settings }.partition { it.title in ONE_COMPUTER }
+        val rest = all.map { s -> Section(s.title, s.settings.filter { it in shared }) }.filter { it.settings.isNotEmpty() }
+        return if (here.isEmpty()) rest else rest + Section("Only on $only", here)
+    }
 
     /** [windows]: PowerShell has some of them only, or by other names. */
     fun sections(windows: Boolean): List<Section<HostConfig>> = when (this) {
@@ -107,6 +119,11 @@ enum class ShellPage(val title: String, @param:DrawableRes val icon: Int, val su
     }
 
     companion object {
+        /** What hosts never share, like `HostSettings::MACHINE` in goatty. */
+        val ONE_COMPUTER = setOf(
+            "Shell", "Editor", "Run my .zshenv and .zprofile", "Also run my .zshrc", "Also run my profile", "Your folders", "Bring in what they set up", "Bring in what your profile sets up", "Files to read", "Leave out",
+        )
+
         /** Everything else is about goatty's own setup. */
         fun managed(windows: Boolean) = Toggle<HostConfig>(
             if (windows) "Use goatty's setup for PowerShell" else "Use goatty's setup for zsh", "Plugins, prompt and history search", "managed framework oh-my-zsh", { it.managed },

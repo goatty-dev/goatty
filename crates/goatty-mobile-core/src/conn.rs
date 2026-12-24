@@ -853,7 +853,7 @@ impl HostConn {
         }
         self.ctx.hosts.lock().edit(&self.id, |h| h.last_used = now_unix());
         self.remember_route();
-        self.ctx.send(Event::Up);
+        self.ctx.send(Event::Up { host: self.id.clone() });
         self.refresh();
         let weak = Arc::downgrade(self);
         let watch = Arc::downgrade(&conn);
@@ -1349,7 +1349,7 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
                 return;
             }
             if up && was.is_some() {
-                host.ctx.send(Event::Up);
+                host.ctx.send(Event::Up { host: host.id.clone() });
                 host.refresh();
             }
             was = Some(now);

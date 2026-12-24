@@ -9,12 +9,6 @@ use super::lists::sentence;
 use super::{Setup, first_line};
 use crate::CoreError;
 
-/// Whether a host follows the settings shared between the user's computers,
-/// from its answer about them.
-pub(crate) fn follows(status: &Value) -> bool {
-    status["member"] == true
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PartState {
     Fine,
@@ -332,7 +326,14 @@ impl Setup {
     }
 
     pub(crate) fn roll_back(&self, number: u32) -> Result<(), CoreError> {
-        let r = self.link()?.rollback(Some(number)).map_err(first_line)?;
+        let conn = self.link()?;
+        let before = conn.host_settings().map_err(first_line)?;
+        let r = conn.rollback(Some(number)).map_err(first_line)?;
+        if let Some(device) = self.shared_as() {
+            // Else the next change of the shared settings would undo it.
+            let of = |json: &str| goatty_config::store::parse::<HostSettings>(json).value;
+            self.core()?.sync_sign(Some(&self.conn.id), |pen| pen.only_on(&device, &of(&before.json), &of(&r.json)))?;
+        }
         self.replaced(&r.json, r.issues);
         Ok(())
     }

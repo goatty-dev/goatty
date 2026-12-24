@@ -370,9 +370,18 @@ impl Setup {
     /// it is meanwhile.
     pub(crate) fn install(&self, plan: PluginPlan) -> Result<(), CoreError> {
         let conn = self.link()?;
+        let before = self.installed();
         ask(&conn, &Request::Install { id: plan.id, version: Some(plan.version), approved: plan.digest })?;
         self.after_install(&conn);
-        Ok(())
+        if !self.is_for_all() {
+            return Ok(());
+        }
+        // With what it needed along with it.
+        let had = |id: &str, version: &str| before.iter().any(|p| p.id == id && p.version == version);
+        let Reply::Catalog(c) = ask(&conn, &Request::Catalog { refresh: false })? else { return Ok(()) };
+        let mut new = crate::sync::entries::pins(&c);
+        new.retain(|id, pin| !had(id, &pin.version));
+        self.core()?.sync_sign(None, |pen| new.iter().for_each(|(id, pin)| pen.plugin(id, Some(pin))))
     }
 
     pub(crate) fn installs(&self) -> Result<HashMap<String, PluginProgress>, CoreError> {
@@ -388,8 +397,17 @@ impl Setup {
 
     pub(crate) fn uninstall(&self, id: String) -> Result<(), CoreError> {
         let conn = self.link()?;
-        ask(&conn, &Request::Uninstall { id })?;
+        let all = self.is_for_all();
+        let core = self.core()?;
+        if !all && self.shared_as().is_some() && core.sync_has_plugin(&id) {
+            // The next exchange would bring it back.
+            return Err("Your hosts share this plugin. Turn it off here, or remove it from all of them.".to_string().into());
+        }
+        ask(&conn, &Request::Uninstall { id: id.clone() })?;
         self.after_install(&conn);
+        if all && core.sync_has_plugin(&id) {
+            core.sync_sign(None, |pen| pen.remove_plugin(&id))?;
+        }
         Ok(())
     }
 

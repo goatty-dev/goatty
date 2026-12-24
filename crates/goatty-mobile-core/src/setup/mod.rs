@@ -16,7 +16,7 @@ pub mod status;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use goatty_client::Connection;
@@ -30,7 +30,8 @@ use serde_json::Value;
 use crate::conn::HostConn;
 use crate::hosts::Way;
 use crate::platform::Topic;
-use crate::workspace::desk::spawn;
+use crate::sync::Place;
+use crate::workspace::desk::{Shared, spawn};
 use crate::{CoreError, Ctx, files};
 
 pub use config::HostConfig;
@@ -70,6 +71,20 @@ pub enum Saving {
     },
 }
 
+/// Which hosts a change on a host's pages reaches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum Reach {
+    /// This host, which shares nothing.
+    #[default]
+    Own,
+    /// This host only, though it shares its settings: the phone takes no part.
+    Apart,
+    /// This host only, because the user chose so.
+    Here,
+    /// Every host that shares its settings.
+    All { hosts: u32 },
+}
+
 /// A host's setup as the settings and the snippet picker show it.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct HostSetup {
@@ -79,9 +94,9 @@ pub struct HostSetup {
     pub can_undo: bool,
     pub config: HostConfig,
     pub windows: bool,
-    /// It follows the settings shared between the user's computers; what's
-    /// changed here is for this host only.
-    pub shared: bool,
+    pub reach: Reach,
+    /// How many shared settings are different on this host.
+    pub own: u32,
     pub aliases: Vec<AliasRow>,
     /// Programs for files by the end of their name.
     pub suffix_aliases: Vec<AliasRow>,
@@ -92,7 +107,9 @@ pub struct HostSetup {
 }
 
 pub(crate) struct Held {
-    /// What the host said last.
+    /// The host's own file, as it was last.
+    file: HostSettings,
+    /// What a change starts from: the file, or what all hosts share.
     base: HostSettings,
     /// The same with what was changed here.
     draft: HostSettings,
@@ -112,12 +129,24 @@ struct Inner {
     saver: bool,
     /// Before and after the last changes.
     undo: Option<(HostSettings, HostSettings)>,
-    shared: bool,
+    /// Change this host only, though it shares its settings.
+    only_here: bool,
+    /// Shared changes are kept here, but the host hasn't got them.
+    unsent: bool,
     problems: Vec<String>,
+}
+
+/// Where the changes go.
+#[derive(Clone, PartialEq, Eq)]
+enum Scope {
+    Own { follows: bool },
+    Here { device: String },
+    All,
 }
 
 pub(crate) struct Setup {
     ctx: Arc<Ctx>,
+    core: Weak<Shared>,
     pub(crate) conn: Arc<HostConn>,
     inner: Mutex<Inner>,
 }
@@ -127,8 +156,19 @@ pub(crate) struct Setup {
 pub(crate) struct Setups(Mutex<HashMap<String, Arc<Setup>>>);
 
 impl Setups {
-    pub fn of(&self, ctx: &Arc<Ctx>, conn: Arc<HostConn>) -> Arc<Setup> {
-        self.0.lock().entry(conn.id.clone()).or_insert_with(|| Setup::new(ctx.clone(), conn)).clone()
+    pub fn of(&self, core: &Arc<Shared>, conn: Arc<HostConn>) -> Arc<Setup> {
+        self.0.lock().entry(conn.id.clone()).or_insert_with(|| Setup::new(core, conn)).clone()
+    }
+
+    /// An exchange with `host` brought something new, or gave it something.
+    pub fn hear(&self, host: &str, news: bool, sent: bool) {
+        for s in self.all() {
+            if sent && s.conn.id == host {
+                s.reload();
+            } else if news && s.is_for_all() {
+                s.rebase();
+            }
+        }
     }
 
     pub fn all(&self) -> Vec<Arc<Setup>> {
@@ -169,6 +209,19 @@ fn difference(from: &Value, to: &Value) -> Vec<(Vec<String>, Option<Value>)> {
     let mut out = Vec::new();
     walk(&mut Vec::new(), from, to, &mut out);
     out
+}
+
+/// `onto` with what only one machine has (goatty's `HostSettings::MACHINE`)
+/// from `from`.
+fn machine_part(onto: &HostSettings, from: &HostSettings) -> HostSettings {
+    let json = |s: &HostSettings| serde_json::to_value(s).unwrap_or_default();
+    let (mut out, from) = (json(onto), json(from));
+    for path in HostSettings::MACHINE {
+        let path: Vec<String> = path.split('.').map(str::to_string).collect();
+        let value = path.iter().try_fold(&from, |v, k| v.get(k)).cloned();
+        put(&mut out, &path, value);
+    }
+    serde_json::from_value(out).unwrap_or_else(|_| onto.clone())
 }
 
 fn put(root: &mut Value, path: &[String], value: Option<Value>) {
@@ -215,6 +268,10 @@ pub(crate) fn first_line(e: impl std::fmt::Display) -> CoreError {
     CoreError::from(if line.ends_with(['.', '!', '?']) { line } else { format!("{line}.") })
 }
 
+fn refusal(issues: &[String]) -> CoreError {
+    issues.first().map_or_else(|| "The host didn't take it.".to_string().into(), first_line)
+}
+
 /// What a phone without goattyd on the other side can offer.
 fn basics(windows: bool) -> SnippetList {
     let Ok(m) = goatty_plugin::manifest::parse(BASICS, None) else { return SnippetList::default() };
@@ -239,8 +296,8 @@ pub(crate) fn demo_basics() -> Option<Manifest> {
 }
 
 impl Setup {
-    fn new(ctx: Arc<Ctx>, conn: Arc<HostConn>) -> Arc<Self> {
-        let me = Self { ctx, conn, inner: Mutex::default() };
+    fn new(core: &Arc<Shared>, conn: Arc<HostConn>) -> Arc<Self> {
+        let me = Self { ctx: core.ctx.clone(), core: Arc::downgrade(core), conn, inner: Mutex::default() };
         // The snippets it had last time are there without waiting.
         let known: Option<SnippetList> = files::load(&me.cache());
         me.inner.lock().lists = known.unwrap_or_default();
@@ -267,8 +324,91 @@ impl Setup {
         self.conn.connection().is_some_and(|c| c.host().os == "windows")
     }
 
-    /// Read everything from the host again, in the background.
-    pub fn load(self: &Arc<Self>) {
+    pub(crate) fn core(&self) -> Result<Arc<Shared>, CoreError> {
+        self.core.upgrade().ok_or(CoreError::NotConnected)
+    }
+
+    fn scope(&self) -> Scope {
+        let only_here = self.inner.lock().only_here;
+        match self.core.upgrade().map(|c| c.sync_place(&self.conn.id)) {
+            Some(Place::Shared { device }) if only_here => Scope::Here { device },
+            Some(Place::Shared { .. }) => Scope::All,
+            Some(Place::Own { follows }) => Scope::Own { follows },
+            None => Scope::Own { follows: false },
+        }
+    }
+
+    /// Whether what's changed here is for every host.
+    pub(crate) fn is_for_all(&self) -> bool {
+        self.scope() == Scope::All
+    }
+
+    /// The host by its id, if it shares its settings with this phone.
+    pub(crate) fn shared_as(&self) -> Option<String> {
+        match self.core.upgrade()?.sync_place(&self.conn.id) {
+            Place::Shared { device } => Some(device),
+            Place::Own { .. } => None,
+        }
+    }
+
+    /// Change this host only from now on, or every host. Blocks: what was
+    /// changed before goes where it was meant for first.
+    pub fn set_only_here(self: &Arc<Self>, only: bool) -> Result<(), CoreError> {
+        let waiting = {
+            let i = self.inner.lock();
+            if i.only_here == only {
+                return Ok(());
+            }
+            i.held.as_ref().is_some_and(|h| h.base != h.draft)
+        };
+        if waiting {
+            self.save()?;
+        }
+        {
+            let mut i = self.inner.lock();
+            (i.only_here, i.undo) = (only, None);
+        }
+        self.rebase();
+        self.changed();
+        Ok(())
+    }
+
+    /// The host may have other settings now.
+    fn reload(self: &Arc<Self>) {
+        let i = self.inner.lock();
+        // Whoever saves reads them again anyway.
+        if i.held.is_some() && i.saving != Saving::Now {
+            drop(i);
+            // It comes from an exchange: another one would go round in circles.
+            self.load(false);
+        }
+    }
+
+    /// The shared settings changed.
+    fn rebase(&self) {
+        let file = self.inner.lock().held.as_ref().map(|h| h.file.clone());
+        if let Some(file) = file {
+            self.put_under(file);
+            self.changed();
+        }
+    }
+
+    /// The host's file is `file` now: what was changed here goes on top.
+    fn put_under(&self, file: HostSettings) {
+        let base = match (self.scope(), self.core.upgrade()) {
+            (Scope::All, Some(core)) => core.sync_resolve(&file),
+            _ => file.clone(),
+        };
+        let mut i = self.inner.lock();
+        if let Some(h) = &mut i.held {
+            h.draft = if h.base == h.draft { base.clone() } else { carry(&h.base, &h.draft, &base) };
+            (h.file, h.base) = (file, base);
+        }
+    }
+
+    /// Read everything from the host again, in the background. `ask`: also
+    /// what other devices changed about shared settings since.
+    pub fn load(self: &Arc<Self>, ask: bool) {
         {
             let mut i = self.inner.lock();
             if self.is_plain() {
@@ -294,7 +434,7 @@ impl Setup {
         self.changed();
         let me = self.clone();
         spawn("goatty-setup", move || {
-            let read = me.read();
+            let read = me.read(ask);
             let mut i = me.inner.lock();
             i.loading = false;
             if let Err(e) = read {
@@ -308,31 +448,48 @@ impl Setup {
         });
     }
 
-    fn read(&self) -> Result<(), CoreError> {
+    fn read(&self, ask: bool) -> Result<(), CoreError> {
         let conn = self.link()?;
-        let reply = conn.host_settings().map_err(first_line)?;
+        let mut reply = conn.host_settings().map_err(first_line)?;
+        if conn.shares_config()
+            && let Ok(core) = self.core()
+        {
+            // Whether it shares them decides what the pages show. Once
+            // that's known they don't wait.
+            let known = core.sync_knows(&self.conn.id);
+            if known && ask && core.sync.joined() {
+                self.take(&reply.json, reply.issues.clone());
+                self.changed();
+            }
+            if !known || (ask && core.sync.joined()) {
+                match core.sync_exchange(&self.conn.id) {
+                    Ok(_) => reply = conn.host_settings().map_err(first_line)?,
+                    Err(e) => log::info!("the shared settings of {}: {e}", self.conn.id),
+                }
+            }
+        }
         self.take(&reply.json, reply.issues);
         self.changed();
         self.read_lists(&conn);
-        if conn.shares_config() {
-            let on = conn.shared(r#"{"op":"status"}"#.into()).ok().and_then(|r| serde_json::from_str::<Value>(&r).ok());
-            let on = on.is_some_and(|v| status::follows(&v));
-            self.inner.lock().shared = on;
-        }
         Ok(())
     }
 
     /// The host's settings are `json` now.
     fn take(&self, json: &str, issues: Vec<String>) {
         let fresh = store::parse::<HostSettings>(json);
-        let mut i = self.inner.lock();
-        let draft = match &i.held {
-            Some(h) if h.base != h.draft => carry(&h.base, &h.draft, &fresh.value),
-            _ => fresh.value.clone(),
-        };
-        i.held = Some(Held { base: fresh.value, draft, unknown: fresh.unknown });
-        i.problems = issues;
-        i.state = SetupState::Ready;
+        {
+            let mut i = self.inner.lock();
+            match &mut i.held {
+                Some(h) => h.unknown = fresh.unknown,
+                None => {
+                    let file = fresh.value.clone();
+                    i.held = Some(Held { base: file.clone(), draft: file.clone(), file, unknown: fresh.unknown });
+                }
+            }
+            i.problems = issues;
+            i.state = SetupState::Ready;
+        }
+        self.put_under(fresh.value);
     }
 
     /// Snippets and plugins.
@@ -446,6 +603,62 @@ impl Setup {
         let conn = self.link()?;
         let fresh = conn.host_settings().map_err(first_line)?;
         self.take(&fresh.json, fresh.issues);
+        match self.scope() {
+            Scope::Own { .. } => self.save_there(&conn)?,
+            scope => self.save_shared(&conn, &scope)?,
+        }
+        // What plugins bring depends on it.
+        self.read_lists(&conn);
+        Ok(())
+    }
+
+    /// Changes for hosts that share their settings: they're signed and kept
+    /// on the phone, and the host gets them from there like every other.
+    fn save_shared(&self, conn: &Connection, scope: &Scope) -> Result<(), CoreError> {
+        let core = self.core()?;
+        // Knowing what others changed before: what the user does now is the
+        // newer answer, not another one to choose from.
+        core.sync_exchange(&self.conn.id)?;
+        let (file, base, draft, unsent) = {
+            let i = self.inner.lock();
+            let h = i.held.as_ref().ok_or(CoreError::NotConnected)?;
+            (h.file.clone(), h.base.clone(), h.draft.clone(), i.unsent)
+        };
+        if !goatty_config::shared::changes(&base, &draft).is_empty() || unsent {
+            // What's in hand was signed: should the host be gone now, only
+            // sending it is left.
+            let sent = core.sync_sign(Some(&self.conn.id), |pen| {
+                match scope {
+                    Scope::Here { device } => pen.only_on(device, &base, &draft),
+                    _ => pen.share(&base, &draft),
+                }
+                let mut i = self.inner.lock();
+                i.unsent = true;
+                if let Some(h) = &mut i.held {
+                    h.base = machine_part(&draft, &base);
+                }
+            });
+            sent?;
+            self.inner.lock().unsent = false;
+        }
+        // The rest is about this one machine.
+        let own = machine_part(&file, &draft);
+        if own != file {
+            let fresh = conn.host_settings().map_err(first_line)?;
+            let now = store::parse::<HostSettings>(&fresh.json);
+            let done = conn.set_host_settings(store::to_json(&machine_part(&now.value, &draft), &now.unknown), true).map_err(first_line)?;
+            if !done.applied {
+                return Err(refusal(&done.issues));
+            }
+        }
+        let fresh = conn.host_settings().map_err(first_line)?;
+        self.inner.lock().held.iter_mut().for_each(|h| h.base = machine_part(&h.base, &draft));
+        self.take(&fresh.json, fresh.issues);
+        Ok(())
+    }
+
+    /// Into the host's own file.
+    fn save_there(&self, conn: &Connection) -> Result<(), CoreError> {
         let (value, json) = {
             let i = self.inner.lock();
             let h = i.held.as_ref().ok_or(CoreError::NotConnected)?;
@@ -456,17 +669,13 @@ impl Setup {
         };
         let done = conn.set_host_settings(json, true).map_err(first_line)?;
         if !done.applied {
-            return Err(done.issues.first().map_or_else(|| "The host didn't take it.".to_string().into(), first_line));
+            return Err(refusal(&done.issues));
         }
-        {
-            let mut i = self.inner.lock();
-            i.problems = done.issues;
-            if let Some(h) = &mut i.held {
-                h.base = value;
-            }
+        let mut i = self.inner.lock();
+        i.problems = done.issues;
+        if let Some(h) = &mut i.held {
+            (h.file, h.base) = (value.clone(), value);
         }
-        // What plugins bring depends on it.
-        self.read_lists(&conn);
         Ok(())
     }
 
@@ -549,6 +758,14 @@ impl Setup {
     pub fn view(&self) -> HostSetup {
         let windows = self.windows();
         let snippets = lists::snippet_rows(&self.ctx, &self.conn.id, self.snippets());
+        let core = self.core.upgrade();
+        let reach = match self.scope() {
+            Scope::Own { follows: false } => Reach::Own,
+            Scope::Own { follows: true } => Reach::Apart,
+            Scope::Here { .. } => Reach::Here,
+            Scope::All => Reach::All { hosts: core.as_ref().map_or(1, |c| c.sync_count()) },
+        };
+        let own = core.map_or(0, |c| c.sync_own(&self.conn.id));
         let i = self.inner.lock();
         let empty = HostSettings::default();
         let settings = i.held.as_ref().map_or(&empty, |h| &h.draft);
@@ -560,7 +777,8 @@ impl Setup {
             can_undo: i.undo.is_some(),
             config: HostConfig::of(settings),
             windows,
-            shared: i.shared,
+            reach,
+            own,
             aliases: lists::aliases(settings, &i.installed),
             suffix_aliases: lists::suffix_aliases(settings, &i.installed),
             expansions: lists::expansions(settings, &i.lists),

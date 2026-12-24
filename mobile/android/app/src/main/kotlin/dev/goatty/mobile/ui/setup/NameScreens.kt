@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +27,7 @@ import dev.goatty.mobile.core.ExpansionRow
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Code
 import dev.goatty.mobile.ui.Empty
+import dev.goatty.mobile.ui.Flip
 import dev.goatty.mobile.ui.Field
 import dev.goatty.mobile.ui.FilterField
 import dev.goatty.mobile.ui.Group
@@ -96,14 +96,14 @@ private fun Short(r: ShortRow) {
             }
         },
         titleColor = if (r.on) goatty.text.c else goatty.muted.c, onClick = r.onOpen,
-        trailing = { Switch(r.on, r.onSwitch, Modifier.semantics { contentDescription = r.short }) },
+        trailing = { Flip(r.on, r.onSwitch, Modifier.semantics { contentDescription = r.short }) },
     )
 }
 
 // ---- aliases ----
 
 @Composable
-fun AliasesScreen(state: AppState) = HostPage(state, "Aliases", scroll = false, actions = { IconAction(R.drawable.ic_plus, "New alias", goatty.text.c) { state.go(Screen.EditAlias(false, null)) } }) { s ->
+fun AliasesScreen(state: AppState) = HostPage(state, "Aliases", scroll = false, about = listOf("aliases.", "suffix_aliases."), actions = { IconAction(R.drawable.ic_plus, "New alias", goatty.text.c) { state.go(Screen.EditAlias(false, null)) } }) { s ->
     val app = state.core.app
     val rows = { all: List<AliasRow>, suffix: Boolean ->
         all.map { a ->
@@ -167,7 +167,7 @@ private fun Becomes(typed: String, runs: String) {
 // ---- expansions ----
 
 @Composable
-fun ExpansionsScreen(state: AppState) = HostPage(state, "Expansions", scroll = false, actions = { IconAction(R.drawable.ic_plus, "New expansion", goatty.text.c) { state.go(Screen.EditExpansion("", "")) } }) { s ->
+fun ExpansionsScreen(state: AppState) = HostPage(state, "Expansions", scroll = false, about = listOf("expansions."), actions = { IconAction(R.drawable.ic_plus, "New expansion", goatty.text.c) { state.go(Screen.EditExpansion("", "")) } }) { s ->
     val app = state.core.app
     val rows = s.expansions.map { e: ExpansionRow ->
         ShortRow(
