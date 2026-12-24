@@ -48,7 +48,7 @@ object FontFiles {
                     require(copied > 0) { "The file is empty." }
                 }
             }
-            val magic = temp.inputStream().use { it.readNBytesCompat(4) }
+            val magic = temp.inputStream().use { it.readUpTo(4) }
             require(MAGIC.any { it.contentEquals(magic) }) { "$shown isn't a font. Use a .ttf, .otf or .ttc file." }
             val face = runCatching { Typeface.Builder(temp).build() }.getOrNull()
             requireNotNull(face) { "Android can't read $shown." }
@@ -68,17 +68,6 @@ object FontFiles {
 
     private const val MAX_SIZE = 64L * 1024 * 1024
     private val MAGIC = listOf(byteArrayOf(0, 1, 0, 0), "OTTO".toByteArray(), "true".toByteArray(), "ttcf".toByteArray())
-
-    private fun java.io.InputStream.readNBytesCompat(n: Int): ByteArray {
-        val out = ByteArray(n)
-        var at = 0
-        while (at < n) {
-            val r = read(out, at, n - at)
-            if (r < 0) break
-            at += r
-        }
-        return out.copyOf(at)
-    }
 
     private class LimitedStream(private val out: java.io.OutputStream, private var left: Long) : java.io.OutputStream() {
         override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)

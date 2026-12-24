@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import dev.goatty.mobile.core.readUpTo
 import dev.goatty.mobile.ui.AppState
 
 private const val MOST = 4 * 1024 * 1024
@@ -22,7 +23,7 @@ fun rememberOpenText(state: AppState, then: (name: String, text: String) -> Unit
         state.run({
             val files = context.contentResolver
             val name = files.query(from, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
-            val bytes = files.openInputStream(from)!!.use { it.readNBytes(MOST + 1) }
+            val bytes = files.openInputStream(from)!!.use { it.readUpTo(MOST + 1) }
             check(bytes.size <= MOST) { "This file is too large." }
             name to bytes.decodeToString()
         }, { (name, text) -> then(name, text) })
