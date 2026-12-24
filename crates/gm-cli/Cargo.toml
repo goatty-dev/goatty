@@ -19,6 +19,7 @@ ureq = "3"
 [dev-dependencies]
 goatty-net.workspace = true
 goatty-ssh.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

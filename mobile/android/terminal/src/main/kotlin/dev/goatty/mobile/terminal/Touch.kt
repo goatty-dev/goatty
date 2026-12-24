@@ -694,7 +694,7 @@ internal class Touch(private val view: TerminalView) {
                 view.host?.onTouched()
                 stopFling()
                 paneChanged()
-                view.requestFocus()
+                if (view.host?.takesFocus() != false) view.requestFocus()
                 lastX = e.x
                 lastY = e.y
                 dragX = e.x

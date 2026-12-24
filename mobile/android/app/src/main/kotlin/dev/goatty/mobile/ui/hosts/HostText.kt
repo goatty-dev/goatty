@@ -1,9 +1,7 @@
 package dev.goatty.mobile.ui.hosts
 
-import android.text.format.Formatter
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.FailureKind
 import dev.goatty.mobile.core.Host
@@ -106,8 +104,17 @@ fun shortPath(path: String): String =
 
 fun SessionView.name(): String = nameOf(title, process, cwd)
 
-@Composable
-fun size(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())
+/** In the app's language, not the phone's: `1.3 MB`. */
+fun size(bytes: ULong): String {
+    val units = listOf("B", "kB", "MB", "GB", "TB")
+    var n = bytes.toDouble()
+    var unit = 0
+    while (n >= 999.5 && unit < units.lastIndex) {
+        n /= 1000
+        unit++
+    }
+    return (if (unit == 0 || n >= 99.95) "%.0f" else "%.1f").format(java.util.Locale.ROOT, n).removeSuffix(".0") + " ${units[unit]}"
+}
 
 /** How long ago, for something that happened at [at] (Unix time). */
 fun ago(at: ULong, now: Long = System.currentTimeMillis() / 1000): String {

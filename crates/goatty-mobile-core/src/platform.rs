@@ -36,6 +36,8 @@ pub enum Topic {
     Settings,
     /// Modifiers held on the key bar.
     Modifiers,
+    /// How the hosts' shells are set up ([`crate::App::setup`]).
+    Setup,
 }
 
 /// A one-time event in a terminal.

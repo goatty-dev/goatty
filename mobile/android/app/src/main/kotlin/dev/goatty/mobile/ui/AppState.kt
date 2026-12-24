@@ -17,9 +17,12 @@ import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.Resume
 import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.Target
+import dev.goatty.mobile.core.PluginCard
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.ui.setup.Fitting
 import dev.goatty.mobile.core.WorkspaceAction
 import dev.goatty.mobile.ui.settings.SettingsPage
+import dev.goatty.mobile.ui.settings.ShellPage
 import dev.goatty.mobile.ui.terminal.TerminalState
 import dev.goatty.mobile.ui.terminal.forgetLastScreen
 import dev.goatty.mobile.ui.terminal.keepLastScreen
@@ -65,6 +68,42 @@ sealed interface Screen {
     data class SettingsOf(val page: SettingsPage) : Screen
     data object Themes : Screen
     data object Fonts : Screen
+
+    /** Change a theme, or make one from it. */
+    data class EditTheme(val id: String) : Screen
+    data object Shortcuts : Screen
+    data class Shortcut(val action: String) : Screen
+    data object Backup : Screen
+    data object Sync : Screen
+
+    /** What a host shares, and what it has of its own. By the computer's id. */
+    data class SyncHost(val device: String) : Screen
+    data class TrustDevice(val device: String) : Screen
+
+    // Of a host's shells: which one is [AppState.setupHost].
+    data object AgentHooks : Screen
+    data class ShellOf(val page: ShellPage) : Screen
+    data object Prompt : Screen
+    data object PromptParts : Screen
+    data object Folders : Screen
+    data object Health : Screen
+    data object Versions : Screen
+    data object Plugins : Screen
+    data class Plugin(val id: String) : Screen
+
+    /** What installing or updating it would do. */
+    data class InstallPlugin(val id: String) : Screen
+    data object Snippets : Screen
+
+    /** [id] empty: a new one, with [line] in it. */
+    data class EditSnippet(val plugin: String, val id: String, val line: String = "") : Screen
+    data object Aliases : Screen
+    data class EditAlias(val suffix: Boolean, val name: String?) : Screen
+    data object FoundAliases : Screen
+    data object Expansions : Screen
+    data class EditExpansion(val plugin: String, val id: String) : Screen
+    data object Commands : Screen
+    data class EditCommand(val action: String?) : Screen
     data object KeyBar : Screen
     data object About : Screen
 }
@@ -158,7 +197,9 @@ class AppState(val core: Core, val scope: CoroutineScope) {
 
     /** What a list leads to, not what a page leads to. */
     private val Screen.listed get() = when (this) {
-        is Screen.Host, is Screen.SettingsOf, Screen.Keys, Screen.About -> true
+        is Screen.Host, is Screen.SettingsOf, Screen.Keys, Screen.About, is Screen.ShellOf, Screen.Prompt, Screen.Plugins, Screen.Backup, Screen.Sync,
+        Screen.Snippets, Screen.Aliases, Screen.Expansions, Screen.Commands,
+        -> true
         Screen.AddHost -> true
         else -> false
     }
@@ -166,6 +207,14 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     fun go(screen: Screen) {
         wanted = false
         move(screen)
+    }
+
+    val aim = Aim()
+
+    /** To [screen], and there to the setting called [title]. */
+    fun aimAt(title: String, screen: Screen) {
+        aim.at = title
+        go(screen)
     }
 
     private fun move(screen: Screen) {
@@ -217,6 +266,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
 
     fun back(): Boolean {
         if (!canGoBack) return false
+        aim.at = null
         if (top == Screen.Terminal) {
             // Only the way there is given up: what's open stays open.
             if (wanted || core.workspace.value == null) core.app.stopOpening()
@@ -260,6 +310,73 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         }
     }
 
+    // ---- how the shells are set up ----
+
+    /** The host the settings are about, once one was picked. */
+    private var pickedHost by mutableStateOf<String?>(null)
+
+    /** That one, or the one the user is on, or was on last. */
+    var setupHost: String?
+        get() {
+            val hosts = core.hosts.value
+            pickedHost?.let { p -> if (hosts.any { it.host.id == p }) return p }
+            val ws = core.workspace.value
+            return ws?.tabs?.find { it.id == ws.active }?.hostId
+                ?: hosts.maxWithOrNull(compareBy({ it.phase == Phase.Connected }, { it.host.lastUsed }))?.host?.id
+        }
+        set(value) {
+            pickedHost = value
+        }
+
+    /** One change after the other: each starts from what the last one left. */
+    private val editing = Dispatchers.IO.limitedParallelism(1)
+
+    /** Change how a host is set up. The core saves it a moment later. */
+    fun edit(failed: (Throwable) -> Unit = { say(it.words()) }, done: () -> Unit = {}, work: () -> Unit) {
+        scope.launch {
+            withContext(editing) { runCatching { work(); core.reread(Topic.SETUP) } }.onSuccess { done() }.onFailure(failed)
+        }
+    }
+
+    /** How much is under way with the settings that hosts share. */
+    var syncing by mutableIntStateOf(0)
+
+    /** goatty's own plugins on a host are being completed. */
+    var fitting by mutableStateOf<Fitting?>(null)
+        private set
+
+    /** Why that didn't work, by host. */
+    var unfit by mutableStateOf(emptyMap<String, String>())
+        private set
+
+    /** Put what [plugins] use on the host, one after the other, and give it to the shells that run there. */
+    fun installTools(host: String, plugins: List<PluginCard>) {
+        if (fitting != null || plugins.isEmpty()) return
+        val names = plugins.map { it.name }
+        fitting = Fitting(host, names, 0)
+        unfit -= host
+        scope.launch {
+            val why = mutableListOf<String>()
+            for ((i, p) in plugins.withIndex()) {
+                fitting = Fitting(host, names, i)
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        core.app.installTool(host, p.id)
+                        core.reread(Topic.SETUP)
+                    }
+                }.onFailure { why += it.words() }
+            }
+            fitting = null
+            if (why.isNotEmpty()) unfit += host to why.distinct().joinToString("\n")
+            if (why.size < plugins.size) run({ core.app.reloadShells(host) }, { say("Your shells use it now") })
+        }
+    }
+
+    /** Give running shells the new settings too. */
+    fun reloadShells(vararg hosts: String) = run({ hosts.map { core.app.reloadShells(it) }.sum() }, done = { n ->
+        say(if (n == 0u) "No shells to reload" else if (n == 1u) "Reloaded 1 shell" else "Reloaded $n shells")
+    })
+
     // ---- workspaces ----
 
     /** The user asked to go somewhere and hasn't moved since: the app may take them there. */
@@ -277,6 +394,15 @@ class AppState(val core: Core, val scope: CoroutineScope) {
             wanted = true
             move(Screen.Terminal)
         })
+    }
+
+    /** What the terminal does as soon as there is one. */
+    var due by mutableStateOf<String?>(null)
+
+    /** Do [action] in the terminal: the one that's open, or a new shell. */
+    fun inTerminal(action: String) {
+        due = action
+        if (core.workspace.value != null) go(Screen.Terminal) else setupHost?.let { open(Target.Shell(it, null)) }
     }
 
     /** All the tabs of a workspace. Its hosts connect meanwhile: one of the tabs is next. */
@@ -335,6 +461,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
     fun does(name: String): Boolean {
         when (name) {
             "open_settings" -> go(Screen.Settings)
+            "reload_shells" -> setupHost?.let(::reloadShells) ?: say("There's no host yet.")
             "switch_workspace" -> goTo(Screen.Home)
             "command_palette" -> finder = Finder.EVERYTHING
             "connect_to_host" -> if (core.hosts.value.isEmpty()) go(Screen.AddHost) else finder = Finder.HOSTS

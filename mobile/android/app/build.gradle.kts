@@ -55,6 +55,8 @@ android {
             it.systemProperty("robolectric.graphicsMode", "NATIVE")
             it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
             it.maxHeapSize = "1500m"
+            // Two at a time are faster, where there's memory for it: -PtestForks=2
+            it.maxParallelForks = providers.gradleProperty("testForks").map(String::toInt).getOrElse(1)
             // Where only the log is left, it has to say what went wrong.
             it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             it.jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED")

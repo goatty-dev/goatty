@@ -10,7 +10,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -89,6 +88,9 @@ private val icons = mapOf(
     "paste" to ("Paste" to R.drawable.ic_clipboard_paste),
     "copy" to ("Copy" to R.drawable.ic_copy),
     "toggle_keyboard" to ("Keyboard" to R.drawable.ic_keyboard),
+    "snippets" to ("Snippets" to R.drawable.ic_braces),
+    "save_command_line" to ("Save command" to R.drawable.ic_bookmark_plus),
+    "reload_shells" to ("Reload shells" to R.drawable.ic_refresh),
     "composer" to ("Compose" to R.drawable.ic_pencil),
     "find" to ("Find" to R.drawable.ic_search),
     "view_last_output" to ("Output" to R.drawable.ic_file_text),

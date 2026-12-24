@@ -740,24 +740,37 @@ goattyd ─► (encrypted for this phone) ─► relay ─► APNs / FCM / Unifi
 
 - The app uses goatty's own `ClientSettings` and file format. Values that make no sense on a phone are kept in the file, hidden in the UI, and marked in [`features.md`](features.md).
 - Phone settings live in `mobile.json`: key bar, gestures, start, size policy, data saver, app lock, background time.
-- Host settings are edited through the protocol, as on the desktop: a draft, a list of problems, Apply, and rollback to earlier generations.
+- Host settings are edited through the protocol, as on the desktop, with rollback to earlier generations. Unlike there, a change counts at once and can be undone.
 
 ### Pages
 
-Settings start with a short list of pages in four groups: Terminal, Input, Connections, goatty. A page holds one topic and its rows are sorted into titled groups. No page is a list of everything.
+Settings start with a short list of pages in groups. A page holds one topic and its rows are sorted into titled groups. No page is a list of everything.
 
 - All settings are data (`ui/settings/SettingsModel.kt`): `Toggle`, `Pick`, `Amount`, `Link` and `Act`, each with a title and search words. One renderer draws them, so spacing, separators and sliders cannot differ from page to page. A test checks that every setting is on a page and changes only itself.
 - `Appearance` keeps a preview of the terminal in place above its rows, which follows a slider while it is held.
-- More than a handful of rows on one topic get a page of their own. Host settings (M7) become a second list under their host, not more rows here.
+- More than a handful of rows on one topic get a page of their own.
+- **The list has goatty's own groups**, in its order: Look, Behavior, Shell, Commands, Connections, goatty. Who knows the desktop finds everything where it was; what only a phone has (key bar, touch, data, app lock) stands where one would look for it.
+- **Not everything of the desktop is here.** Left out is what changes nothing on a phone (roundness, window, interface font) and what only few change after setting it up once (colors of single prompt parts, replaced paths). It stays untouched in the host's files. `features.md` marks each one.
+
+### Settings of a host
+
+Shell, prompt, history, environment, plugins, aliases, expansions and snippets belong to a computer, not to the phone. Their pages are drawn by `ui/setup/HostPage.kt`; the core keeps a draft per host in `setup/`.
+
+- **No Apply.** A change shows at once, is saved after 0.9 s of rest, and a bar says so with "Undo" and "Use in open shells". Several changes in a row become one version on the host. If saving fails, the bar stays with the reason and "Try again", and the draft isn't lost.
+- **Which host** is only asked with more than one. It starts with the one the user is on. If hosts share their settings, all of them are the first choice.
+- **Others may change the same file.** Before saving, the changes are carried over to what the host has now, key by key.
+- **Plugins describe their settings, the app draws them** with the same rows as its own. A new plugin needs no new app. Before installing, what it may do is shown in goatty's words, with its code.
+- **Shell tools are offered, not explained.** If goatty's own plugins miss their programs, the host's page, the plugins page and the shell check offer to install them, one after the other, without sudo.
+
+### Snippets and commands with blanks
+
+They open in the key bar's place, above the keyboard, so the prompt stays in sight and the terminal keeps its size. Search first, then one blank after the other, with the finished line above them. Folders and numbers get what fits them: suggestions of the host, a number pad. "Insert" puts it at the prompt, "Run" also presses Enter; what deletes something only has "Insert". Touching the terminal closes the list, but never throws away blanks that were half filled in.
 
 ### Search (M7.11)
 
-Not built. What it needs is in place, so it is an addition and not another restructuring.
-
-- A search field at the top of the settings list, below the title, that stays there while scrolling. Not shown before it works.
-- It looks through `SettingsPage.entries`: title, detail, choices, page name and `words`. goatty's own search index supplies the desktop's names and keywords for the settings both have, so the same word finds the same thing.
-- Results are the settings themselves, drawn by the same renderer and usable in place, with the name of their page above them. Tapping that name opens the page, scrolled to the row, which lights up once.
-- Typing tolerates one wrong letter in words of five letters or more. An empty result offers the pages.
+- The field stands above the settings list. It looks through every page, setting, plugin and plugin setting (`settingEntries`), by title and by what else one might call it (`words`).
+- Whole words and their beginnings count first, then beginnings of words like `nt` for "New tab". Letters scattered over a name only count if nothing else fits: "path" isn't "Floating **pa**ne wid**th**". One ranking for everything that can be searched (`fuzzy.rs`).
+- Choosing a result opens its page, unfolds and scrolls to the row, and the row lights up once (`ui/Aim.kt`).
 
 ### How the app looks and speaks
 
@@ -776,9 +789,18 @@ Rules for every screen. The parts are in `ui/Parts.kt`.
 
 ### Sync
 
-- [ ] **Bring your look from a computer:** read `settings.json` and themes from a connected goatty desktop (protocol v13 can read files), preview, then import theme, fonts and shortcuts. One time, not live.
-- [ ] Shared shell config (`Shared`, v18): the phone relays between hosts like a desktop client and signs with its own device key. It must be trusted first, using the same review dialog.
-- [ ] Export and import a goatty profile. Secrets are never included.
+- [x] **Bring your look from a computer:** read `settings.json` and themes from a connected goatty desktop (protocol v13 can read files), say what was found, then import theme, shortcuts and custom commands. One time, not live.
+- [x] Shared shell config (`Shared`, v18): the phone relays between hosts like a desktop client and signs with its own device key. A computer that takes part has to trust it first, with goatty's review dialog.
+
+The phone has no shells, so it never follows the shared settings itself: it changes them and carries them from host to host. `core/.../sync/` does that on top of goatty's own `goatty_config::shared`, which makes, merges and checks the signed entries.
+
+- **Nothing is written to a host unasked.** Looking only reads. After taking part, only hosts get something that follow the same settings, or that the user turned on (`sync::access`).
+- **The phone's copy comes first.** A change is signed and kept there, then given to every connected host. One that's off gets it when it connects.
+- **Before a change is saved, the host is asked for news.** What the user does then is the newer answer. Two answers to choose from only appear if both devices really couldn't know of each other.
+- **Whom a change reaches** stands on top of every page of a host: all synced hosts, or only one. What belongs to one computer (shell, editor, folders, startup files) is never shared, and has a group of its own that says so.
+- **Turning a host on** keeps what was set there and adds what it lacks. goatty on a computer also keeps what the host lacks as a difference; on a phone nobody would expect that.
+- **What waits for the user** (conflicts, new devices, changes made on a host, plugins to review) is on the Sync page, and its row in the settings says so.
+- [x] Export and import a goatty profile. Secrets are never included.
 
 ## 15. Changes needed in goatty
 
@@ -1009,17 +1031,18 @@ Decided while building:
 
 ### M7: Parity and Android 1.0 (XL)
 
-- [ ] **M7.1** All client settings marked *same* or *adapted* in `features.md`.
-- [ ] **M7.2** Host settings: Shell, Prompt, History, Environment, Aliases, Expansions, Snippets.
-- [ ] **M7.3** Plugins: browse, review, install, configure, update.
-- [ ] **M7.4** Snippets and custom commands from palette and key bar.
+- [ ] **M7.1** All client settings marked *same* or *adapted* in `features.md`. Open: files of the host (`links.remote_*`), `panes.focus_follows_mouse`, key bars per host.
+- [x] **M7.2** Host settings: Shell, Prompt, History, Environment, Aliases, Expansions, Snippets. PowerShell and WSL are built, but no Windows host has seen them.
+- [x] **M7.3** Plugins: browse, review, install, configure, update.
+- [x] **M7.4** Snippets and custom commands from palette and key bar.
 - [ ] **M7.5** Theme picker, editor, import. "Bring your look from a computer".
-- [ ] **M7.6** Shared shell config and trust review.
+- [x] **M7.6** Shared shell config and trust review.
 - [ ] **M7.7** Backup, troubleshooting, copyable report.
 - [ ] **M7.8** U7 agreed. Compatibility tests in both repos.
 - [ ] **M7.9** Security review by someone other than the author.
 - [ ] **M7.10** Store page, help, Android 1.0.
-- [ ] **M7.11** Search over all settings, as planned in section 14. Before M7.2 fills the settings further.
+- [x] **M7.11** Search over all settings, see section 14.
+- [x] M7.12 (Added after initial planning): Support the same hotkeys as the desktop client, especially things like clearing the terminal, opening snippets and so on should all work the same, users expect that. 
 
 **Done when:** `features.md` has no open item marked M7 or earlier for Android, and every budget is met on the reference phone.
 

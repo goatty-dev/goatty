@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,6 +67,7 @@ import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.PlainText
+import dev.goatty.mobile.ui.setup.action
 import dev.goatty.mobile.ui.terminal.KeyBar
 import dev.goatty.mobile.ui.terminal.icon
 import dev.goatty.mobile.ui.terminal.share
@@ -113,7 +115,15 @@ fun KeyBarScreen(state: AppState) {
     val settings by state.core.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val app = state.core.app
-    val actions = remember { app.appActions() }
+    val setups by state.core.setups.collectAsStateWithLifecycle()
+    LaunchedEffect(state.setupHost) { state.setupHost?.let { host -> state.edit { app.loadSetup(host) } } }
+    val actions = remember(setups) {
+        mapOf(
+            Kind.APP to app.appActions(),
+            Kind.SNIPPET to setups[state.setupHost]?.snippets.orEmpty().filter { it.enabled }.map { AppDescription(it.action, it.title) },
+            Kind.COMMAND to app.commands(state.setupHost, null).map { AppDescription(it.action, it.title) },
+        )
+    }
     var editing by remember { mutableStateOf<Editing?>(null) }
     var ask by remember { mutableStateOf<Any?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -298,17 +308,25 @@ private fun KeyAction.words(): String = when (this) {
     is KeyAction.Text -> text.replace("\u001b", "Esc ").replace("\n", " Enter")
     is KeyAction.Modifier -> "holds ${modifier.name.lowercase()}"
     KeyAction.Arrows -> "arrow stick"
-    is KeyAction.App -> action.replace('_', ' ')
+    is KeyAction.App -> when (action.substringBefore('.', "")) {
+        "snippet" -> "a snippet"
+        "custom", "plugin" -> "a command"
+        else -> action.replace('_', ' ')
+    }
 }
 
-private enum class Kind(val label: String) { KEY("A key"), TEXT("Text"), MODIFIER("A modifier for the next key"), ARROWS("The arrow stick"), APP("An action in goatty") }
+private enum class Kind(val label: String) { KEY("A key"), TEXT("Text"), MODIFIER("A modifier for the next key"), ARROWS("The arrow stick"), SNIPPET("A snippet"), COMMAND("A command"), APP("An action in goatty") }
 
 private fun KeyAction.kind() = when (this) {
     is KeyAction.Key -> Kind.KEY
     is KeyAction.Text -> Kind.TEXT
     is KeyAction.Modifier -> Kind.MODIFIER
     KeyAction.Arrows -> Kind.ARROWS
-    is KeyAction.App -> Kind.APP
+    is KeyAction.App -> when (action.substringBefore('.', "")) {
+        "snippet" -> Kind.SNIPPET
+        "custom", "plugin" -> Kind.COMMAND
+        else -> Kind.APP
+    }
 }
 
 /** Texts are edited with `\e` for Escape and line breaks as Enter. */
@@ -324,7 +342,7 @@ private fun EditKey(
     new: Boolean,
     row: RowAt,
     places: List<Pair<RowAt, String>>,
-    actions: List<AppDescription>,
+    actions: Map<Kind, List<AppDescription>>,
     isChord: (String) -> Boolean,
     onBack: () -> Unit,
     onDelete: () -> Unit,
@@ -334,26 +352,30 @@ private fun EditKey(
     var kind by remember { mutableStateOf(old.action.kind()) }
     var value by remember { mutableStateOf(old.action.value()) }
     var modifier by remember { mutableStateOf((old.action as? KeyAction.Modifier)?.modifier ?: ModifierKey.CTRL) }
-    var action by remember { mutableStateOf((old.action as? KeyAction.App)?.action ?: actions.first().action) }
+    var action by remember { mutableStateOf((old.action as? KeyAction.App)?.action.orEmpty()) }
     var variants by remember { mutableStateOf(old.variants.map { it.label to it.action }) }
     var to by remember { mutableStateOf(row) }
 
+    val known = actions[kind].orEmpty()
+    // One of another host is kept as it is.
+    val offered = if (action.isEmpty() || known.any { it.action == action }) known else known + AppDescription(action, old.label)
     val chordOk = kind != Kind.KEY || isChord(value)
     val made = when (kind) {
         Kind.KEY -> KeyAction.Key(value.trim())
         Kind.TEXT -> KeyAction.Text(value.replace("\\e", "\u001b"))
         Kind.MODIFIER -> KeyAction.Modifier(modifier)
         Kind.ARROWS -> KeyAction.Arrows
-        Kind.APP -> KeyAction.App(action)
+        Kind.APP, Kind.SNIPPET, Kind.COMMAND -> KeyAction.App(action)
     }
     val fallback = when (kind) {
         Kind.KEY -> value
         Kind.TEXT -> value.take(8)
         Kind.MODIFIER -> modifier.name.lowercase().replaceFirstChar(Char::uppercase)
         Kind.ARROWS -> "Arrows"
-        Kind.APP -> actions.find { it.action == action }?.label.orEmpty()
+        Kind.APP -> offered.find { it.action == action }?.label.orEmpty()
+        Kind.SNIPPET, Kind.COMMAND -> offered.find { it.action == action }?.label.orEmpty().take(14).trim()
     }
-    val fine = chordOk && (kind != Kind.TEXT || value.isNotEmpty()) && variants.all { (_, a) -> a !is KeyAction.Key || isChord(a.key) }
+    val fine = chordOk && (kind != Kind.TEXT || value.isNotEmpty()) && !(made is KeyAction.App && action.isEmpty()) && variants.all { (_, a) -> a !is KeyAction.Key || isChord(a.key) }
 
     Page(
         if (new) "New key" else "Change a key", onBack,
@@ -365,8 +387,11 @@ private fun EditKey(
         },
     ) {
         Group {
-            ChoiceRow("It sends", Kind.entries.map { Option(it, it.label) }, kind) {
-                if (it != kind) value = ""
+            ChoiceRow("It does", Kind.entries.filter { it == kind || actions[it]?.isEmpty() != true }.map { Option(it, it.label) }, kind) {
+                if (it != kind) {
+                    value = ""
+                    action = actions[it]?.first()?.action.orEmpty()
+                }
                 kind = it
             }
         }
@@ -379,7 +404,9 @@ private fun EditKey(
             Kind.TEXT -> Field(value, { value = it }, "Text", mono = true, lines = 2, hint = "A new line presses Enter, \\e is Escape.", keyboard = PlainText.copy(imeAction = androidx.compose.ui.text.input.ImeAction.Default))
             Kind.MODIFIER -> Group { ChoiceRow("Modifier", ModifierKey.entries.map { Option(it, it.name.lowercase().replaceFirstChar(Char::uppercase)) }, modifier) { modifier = it } }
             Kind.ARROWS -> Body("Tap a side for one step, pull to repeat.", goatty.muted.c)
-            Kind.APP -> Group { ChoiceRow("Action", actions.map { Option(it.action, it.label) }, action) { action = it } }
+            Kind.APP, Kind.SNIPPET, Kind.COMMAND -> Group {
+                ChoiceRow(if (kind == Kind.APP) "Action" else kind.label.removePrefix("A ").replaceFirstChar(Char::uppercase), offered.map { Option(it.action, it.label) }, action) { action = it }
+            }
         }
         Field(label, { label = it }, "Label", placeholder = fallback.ifBlank { null })
         Group { ChoiceRow("Where", places.map { (at, name) -> Option(at, name) }, to) { to = it } }

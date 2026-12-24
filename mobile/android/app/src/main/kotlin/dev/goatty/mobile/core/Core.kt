@@ -58,6 +58,8 @@ class Core(val context: Context) : Platform {
     private val openingState = MutableStateFlow(app.opening())
     private val startState = MutableStateFlow(app.startView())
     private val noticesState = MutableStateFlow(app.recentNotices())
+    private val setupsState = MutableStateFlow<Map<String, HostSetup>>(emptyMap())
+    private val syncState = MutableStateFlow(SyncView(false, false, emptyList(), emptyList(), emptyList(), emptyList(), emptyList()))
 
     val hosts: StateFlow<List<HostView>> = hostsState
     val panes: StateFlow<List<PaneView>> = panesState
@@ -77,6 +79,12 @@ class Core(val context: Context) : Platform {
     /** What the start screen shows. Only kept up to date while somebody looks. */
     val start: StateFlow<StartView> = startState
     val notices: StateFlow<List<Notice>> = noticesState
+
+    /** How the shells of a host are set up, for those somebody asked about. */
+    val setups: StateFlow<Map<String, HostSetup>> = setupsState
+
+    /** The settings that hosts share. Only kept up to date while somebody looks. */
+    val sync: StateFlow<SyncView> = syncState
 
     private val networkState = MutableStateFlow<NetworkState?>(null)
 
@@ -110,6 +118,7 @@ class Core(val context: Context) : Platform {
         for ((topic, channel) in topics) scope.launch { for (x in channel) read(topic) }
         // What happened while nobody looked.
         scope.launch { startState.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { if (it) read(Topic.WORKSPACES) } }
+        scope.launch { syncState.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { if (it) readSync() } }
         watchNetwork(context)
         // Another network is another chance.
         scope.launch {
@@ -124,6 +133,7 @@ class Core(val context: Context) : Platform {
         when (topic) {
             Topic.HOSTS -> {
                 hostsState.value = app.hosts()
+                readSync()
                 readWorkspaces()
             }
             Topic.PANES -> {
@@ -143,7 +153,16 @@ class Core(val context: Context) : Platform {
                 layoutState.value = app.keyLayout()
             }
             Topic.MODIFIERS -> modifiersState.value = app.modifiers()
+            Topic.SETUP -> {
+                setupsState.value = app.setups().associateBy { it.hostId }
+                readSync()
+            }
         }
+    }
+
+    @Synchronized
+    private fun readSync() {
+        if (syncState.subscriptionCount.value > 0) syncState.value = app.sync()
     }
 
     private fun readWorkspaces() {

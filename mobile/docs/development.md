@@ -75,6 +75,8 @@ Gradle builds the Rust library and the bindings itself.
 
 - `ScreensTest` draws every screen with the real core on the desktop. With `-Proborazzi.test.record=true` the pictures land in `android/app/build/screens`.
 - `DemoTest` runs the whole app with the demo host at five window sizes. Its pictures land in `android/app/build/screens/size`.
+- `SetupTest` walks through the settings of a host, the plugins and the snippets, also with the demo host. Its pictures land in `android/app/build/screens/setup`.
+- `-PtestForks=2 --max-workers=2` runs the tests in two processes (3.3 GB). After a change in Rust only, add `--rerun`: Gradle doesn't see that the library is new and would skip them.
 - `ShellTest` draws a real shell from the test host with the real view: `GOATTY_TESTHOST=1 ./gradlew :app:testDebugUnitTest -Proborazzi.test.record=true`.
 - To connect a phone on USB to the test host: `adb reverse tcp:2200 tcp:2200`, then add `dev@127.0.0.1:2200` with the password `goatty-test`.
 - **Settings, Troubleshooting, Show drawing times** puts frame times and typing latency over the terminal.

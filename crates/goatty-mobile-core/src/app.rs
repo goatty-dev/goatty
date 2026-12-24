@@ -48,7 +48,7 @@ pub struct AppDescription {
 
 #[derive(uniffi::Object)]
 pub struct App {
-    core: Arc<Shared>,
+    pub(crate) core: Arc<Shared>,
     left: Mutex<Option<Instant>>,
     /// Hosts that were let go in the background.
     resting: Mutex<Vec<String>>,
@@ -160,7 +160,7 @@ impl App {
         with.or_else(|| parts.iter().max_by_key(|(_, w)| w.active)).map(|(h, _)| (*h).clone())
     }
 
-    fn settings_changed(&self) {
+    pub(crate) fn settings_changed(&self) {
         for p in self.core.panes.lock().iter() {
             p.apply_settings();
         }
@@ -265,6 +265,8 @@ impl App {
             demo::start_over();
         }
         self.core.conns.lock().remove(&id);
+        self.core.setups.forget(&id);
+        self.core.sync.forget(&id);
         self.core.ctx.catalog.lock().forget(&id);
         self.core.ctx.usage.forget(&id);
         self.core.ctx.routes.lock().forget(&id);
@@ -638,7 +640,7 @@ impl App {
                 }
                 Pane::attach(&conn, &self.core.ctx, id, size)?
             }
-            None => Pane::create(&conn, &self.core.ctx, size, cwd)?,
+            None => Pane::create(&conn, &self.core.ctx, size, cwd, None)?,
         };
         self.core.panes.lock().push(pane.clone());
         self.core.ctx.changed(Topic::Panes);

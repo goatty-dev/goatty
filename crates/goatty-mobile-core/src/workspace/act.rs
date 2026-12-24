@@ -282,15 +282,39 @@ impl Shared {
         open.and_then(Open::front).ok_or_else(|| CoreError::from("There's no open tab.".to_string()))
     }
 
-    fn new_floating(self: &Arc<Self>) -> Result<(), CoreError> {
-        let (host, tab, _) = self.front()?;
+    fn floating_place(&self, tab: u64) -> Placement {
         let (width, height) = {
             let s = self.ctx.settings.read();
             let p = &s.client().panes;
             (p.floating_width, p.floating_height)
         };
         let share = |v: f32| (v * 1000.0) as u32;
-        self.new_session(&host, self.folder(&host), Placement::Floating { tab, width: share(width), height: share(height) })?;
+        Placement::Floating { tab, width: share(width), height: share(height) }
+    }
+
+    fn new_floating(self: &Arc<Self>) -> Result<(), CoreError> {
+        let (host, tab, _) = self.front()?;
+        self.new_session(&host, self.folder(&host), self.floating_place(tab))?;
+        Ok(())
+    }
+
+    /// Start a program without a shell: beside the focused pane, over it, or
+    /// in a tab. Blocks.
+    pub fn start_program(
+        self: &Arc<Self>,
+        host: &str,
+        cwd: Option<String>,
+        argv: Vec<String>,
+        side: Option<Side>,
+        floating: bool,
+    ) -> Result<(), CoreError> {
+        let front = self.front().ok().filter(|f| f.0 == host);
+        let place = match (front, side) {
+            (Some((_, tab, of)), Some(side)) => Placement::Split { tab, of, dir: side.into() },
+            (Some((_, tab, _)), None) if floating => self.floating_place(tab),
+            (front, _) => Placement::Tab { after: front.map(|f| f.1) },
+        };
+        self.new_program(host, cwd, Some(argv), place)?;
         Ok(())
     }
 

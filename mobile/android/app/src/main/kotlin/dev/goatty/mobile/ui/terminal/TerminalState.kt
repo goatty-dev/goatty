@@ -11,12 +11,15 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.goatty.mobile.core.BarKey
 import dev.goatty.mobile.core.CellPos
+import dev.goatty.mobile.core.Filling
 import dev.goatty.mobile.core.FoundLink
 import dev.goatty.mobile.core.InputMode
 import dev.goatty.mobile.core.Jumped
 import dev.goatty.mobile.core.KeyAction
 import dev.goatty.mobile.core.KeyInput
+import dev.goatty.mobile.core.KeyRow
 import dev.goatty.mobile.core.LineAction
 import dev.goatty.mobile.core.LinkTap
 import dev.goatty.mobile.core.LinkTarget
@@ -25,6 +28,7 @@ import dev.goatty.mobile.core.PaneSpot
 import dev.goatty.mobile.core.PaneView
 import dev.goatty.mobile.core.PasteWarning
 import dev.goatty.mobile.core.Pasted
+import dev.goatty.mobile.core.Placed
 import dev.goatty.mobile.core.TabLook
 import dev.goatty.mobile.core.TabView
 import dev.goatty.mobile.core.Topic
@@ -62,8 +66,19 @@ sealed interface Sheet {
     data class Link(val link: FoundLink) : Sheet
     data class Paste(val text: String, val warnings: List<PasteWarning>) : Sheet
 
+    /** A command that can't be typed now: [program] would get it. */
+    data class Busy(val program: String, val line: String) : Sheet
+
     /** Something still runs in what is about to be closed. */
     data class Close(val name: String, val close: List<WorkspaceAction>, val detach: List<WorkspaceAction>) : Sheet
+}
+
+/** What's in the key bar's place to put a command together. */
+sealed interface Picking {
+    data object Snippets : Picking
+
+    /** The blanks of one. [back]: it was picked from the list. */
+    class Fill(val filling: Filling, val back: Boolean) : Picking
 }
 
 /** One pane's place on screen: the view stays there while the panes in it change. */
@@ -94,6 +109,7 @@ class TermSlot(private val term: TerminalState) : TerminalHost {
 
     override fun onTouched() = term.touched(this, tab)
     override fun onTap() = term.tapped()
+    override fun takesFocus() = term.picking == null
     override fun onLink(at: CellPos) = term.link(at)
     override fun onMenu(x: Float, y: Float) {
         term.sheet = Sheet.Menu
@@ -129,6 +145,11 @@ class TerminalState(val app: AppState, private val context: Context) {
 
     var sheet by mutableStateOf<Sheet?>(null)
     var composer by mutableStateOf(false)
+    var picking by mutableStateOf<Picking?>(null)
+        private set
+
+    /** The keyboard was open before something took the key bar's place. */
+    private var wasTyping = false
 
     /** Taps and drags go to programs that use the mouse, not to the text. */
     var touchProgram by mutableStateOf(true)
@@ -167,6 +188,7 @@ class TerminalState(val app: AppState, private val context: Context) {
         if (first) return
         sheet = null
         composer = false
+        picking = null
         touchProgram = true
         app.core.app.clearModifiers()
         app.core.reread(Topic.MODIFIERS)
@@ -183,6 +205,8 @@ class TerminalState(val app: AppState, private val context: Context) {
     }
 
     fun tapped() {
+        // The list goes when something else is touched. Blanks half filled in stay.
+        if (picking != null) return if (picking == Picking.Snippets) pick(null) else Unit
         if (settings.inputMode == InputMode.COMPOSER) composer = true else view?.showKeyboard()
     }
 
@@ -291,12 +315,93 @@ class TerminalState(val app: AppState, private val context: Context) {
         return true
     }
 
+    // ---- snippets and commands ----
+
+    private val host get() = focused.host
+
+    fun pick(what: Picking?) {
+        if (picking == null && what != null) wasTyping = keyboardShown
+        picking = what
+        if (what != null) return
+        // Back to where one was typing, with the keyboard if it was there.
+        if (!composer) view?.run { if (wasTyping) showKeyboard() else { requestFocus(); hideKeyboard() } }
+    }
+
+    private fun snippets() {
+        val host = host
+        app.edit { app.core.app.loadSetup(host) }
+        pick(Picking.Snippets)
+    }
+
+    /** Fill it in, or use it right away if there's nothing to. */
+    fun use(from: () -> Filling) = app.run(from, done = { f ->
+        if (f.fields(emptyMap()).isEmpty()) place(f, emptyMap(), !f.isSnippet()) else pick(Picking.Fill(f, picking == Picking.Snippets))
+    })
+
+    fun useSnippet(plugin: String, id: String) {
+        val host = host
+        use { app.core.app.fillSnippet(host, plugin, id) }
+    }
+
+    /** To the prompt, or into the text that's being written. */
+    fun place(f: Filling, answers: Map<String, String>, run: Boolean) {
+        if (composer && f.isSnippet() && !run) {
+            val drafts = Drafts(context)
+            val before = drafts.load(host, session)
+            drafts.save(host, session, listOf(before, f.line(answers)).filter { it.isNotBlank() }.joinToString(if (before.endsWith("\n")) "" else " "))
+            return pick(null)
+        }
+        val number = id
+        app.run({ f.place(number, answers, run) }, done = { placed ->
+            when (placed) {
+                Placed.Done -> {
+                    pick(null)
+                    view?.wrote()
+                    app.core.reread(Topic.WORKSPACES)
+                }
+                is Placed.Busy -> sheet = Sheet.Busy(placed.program, placed.line)
+                is Placed.Confirm -> {
+                    pick(null)
+                    sheet = Sheet.Paste(placed.line, placed.warnings)
+                }
+            }
+        })
+    }
+
+    private val session get() = focused.session
+
+    /** What's typed at the prompt becomes a new snippet. */
+    fun saveTyped() {
+        app.scope.launch {
+            val line = askCommandLine()
+            when {
+                line == null -> app.say("This needs goatty's shell at its prompt.")
+                line.isBlank() -> app.say("There's no typed command to save.")
+                else -> {
+                    app.setupHost = host
+                    app.go(Screen.EditSnippet("", "", line))
+                }
+            }
+        }
+    }
+
+    /** Put something on the key bar, among the keys behind More. */
+    fun pin(label: String, action: String) = app.run({
+        val core = app.core.app
+        val layout = core.keyLayout()
+        val key = BarKey(label, KeyAction.App(action), emptyList())
+        val more = layout.more.ifEmpty { listOf(KeyRow(emptyList())) }
+        if ((layout.rows + layout.more).none { r -> r.keys.any { it.action == key.action } }) core.setKeyLayout(layout.copy(more = listOf(KeyRow(more[0].keys + key)) + more.drop(1)))
+        app.core.reread(Topic.SETTINGS)
+    }, done = { app.say("On the key bar, under More") })
+
     // ---- actions ----
 
     /** One of the app's or goatty's actions, by name. False: there's nothing to do. */
     fun onAction(action: String): Boolean {
         if (onWorkspace(action) || app.does(action)) return true
         val pane = pane ?: return false
+        if (action != "snippets" && picking == Picking.Snippets) pick(null)
         when (action) {
             "paste" -> paste()
             "copy" -> copySelection(settings.clearAfterCopy)
@@ -340,11 +445,24 @@ class TerminalState(val app: AppState, private val context: Context) {
             }
             "toggle_keyboard" -> if (keyboardShown) view?.hideKeyboard() else view?.showKeyboard()
             "composer" -> composer = !composer
+            "snippets" -> if (picking == null) snippets() else pick(null)
+            "save_command_line" -> saveTyped()
             "context_menu" -> sheet = Sheet.Menu
             "take_session_size" -> {
                 pane.claimSize()
                 view?.wrote()
             }
+            else -> return command(action)
+        }
+        return true
+    }
+
+    /** One of the user's commands, a plugin's or a snippet, by its name. */
+    private fun command(action: String): Boolean {
+        val host = host
+        when {
+            action.startsWith("snippet.") -> action.removePrefix("snippet.").split('.', limit = 2).let { if (it.size == 2) useSnippet(it[0], it[1]) }
+            action.startsWith("custom.") || action.startsWith("plugin.") -> use { app.core.app.fillCommand(host, action) }
             else -> return false
         }
         return true

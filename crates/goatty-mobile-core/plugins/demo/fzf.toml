@@ -1,0 +1,124 @@
+# Built into goatty (crates/goatty-shell/plugins/): always available, turned
+# off rather than uninstalled. Same format as registry plugins (docs/plugins.md).
+schema = 1
+id = "fzf"
+name = "fzf"
+version = "1.1.1"
+summary = "Fuzzy search: Ctrl+R history, Ctrl+T files, Alt+C directories"
+description = """
+fzf filters any list as you type. Ctrl+R searches your whole history and puts the command you pick on the command line, Ctrl+T inserts files picked from the current directory, Alt+C changes into a directory picked the same way. Its colors come from goatty's theme. With fd installed it lists files faster (hidden ones included, .git left out); with bat and eza it shows a preview of the file or directory under the cursor. Tab completion in fzf is the fzf-tab plugin."""
+publisher = "goatty"
+homepage = "https://github.com/junegunn/fzf"
+license = "MIT"
+keywords = ["fuzzy", "finder", "files", "history", "search", "ctrl-r"]
+
+[[package]]
+id = "fzf"
+version = "0.74.5"
+bin = ["fzf"]
+# `fzf --zsh` (the key bindings) and --walker are from 0.48; older distro
+# copies (Ubuntu 24.04 ships 0.44) give way to goatty's.
+min_system_version = "0.48.0"
+
+[[package.asset]]
+target = "x86_64-linux"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-linux_amd64.tar.gz"
+sha256 = "d47d7f882972c7d674dbbba998ffa4116e68379616ffac7695d0671e9a722c5f"
+size = 2291079
+
+[[package.asset]]
+target = "aarch64-linux"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-linux_arm64.tar.gz"
+sha256 = "cf058001da21724a469b714a29cf4aab9cbe860d218a0d6c1b5b661efad7784c"
+size = 2078357
+
+[[package.asset]]
+target = "arm-linux"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-linux_armv6.tar.gz"
+sha256 = "8615ce6e3eadcae3be9b38aaee8d432361a39c2983e0ab94cea6254492b70eaf"
+size = 2155367
+
+[[package.asset]]
+target = "riscv64-linux"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-linux_riscv64.tar.gz"
+sha256 = "6ca2259cd2002ea7dd23e53c484d966b10c759cf0dae022359c681234dc81e74"
+size = 2150796
+
+[[package.asset]]
+target = "x86_64-macos"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-darwin_amd64.tar.gz"
+sha256 = "aca6cab692e6c069e724a43070a448e18586c7c0fdd1139f6d487ec1680599ed"
+size = 2362114
+
+[[package.asset]]
+target = "aarch64-macos"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-darwin_arm64.tar.gz"
+sha256 = "ada808c7401b9949ce8842274ac16a6b6193fd32dcada396884a6a9a89e5985a"
+size = 2154490
+
+[[package.asset]]
+target = "x86_64-windows"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-windows_amd64.zip"
+sha256 = "01f854ec8b9b47c99a7d78023638f7d2056cfb0af56b72dabd112032eed3993e"
+size = 2544236
+format = "zip"
+
+[[package.asset]]
+target = "aarch64-windows"
+url = "https://github.com/junegunn/fzf/releases/download/v0.74.5/fzf-0.74.5-windows_arm64.zip"
+sha256 = "45d8f69b7660ac0c59118c9ccaccdea305d56fdd74a3599aa357cbb374ebd61e"
+size = 2292730
+format = "zip"
+
+[[setting]]
+id = "hidden_files"
+label = "Hidden files too"
+help = "Ctrl+T and Alt+C also list files and directories starting with a dot. .git is always left out."
+type = "bool"
+default = true
+
+[[setting]]
+id = "previews"
+label = "Previews"
+help = "Ctrl+T shows the file under the cursor (needs bat), Alt+C what's in the directory (needs eza). Ctrl+/ moves the preview or hides it."
+type = "bool"
+default = true
+
+# fzf's look and layout, read through FZF_DEFAULT_OPTS_FILE (set by
+# zsh/init.zsh unless you point it at your own file). Options in your own
+# FZF_DEFAULT_OPTS come after these and win. fzf's key bindings paste this
+# file into FZF_DEFAULT_OPTS, which fzf splits like a shell: quote values
+# with | < ( or spaces, and keep comments out (fzf < 0.55 rejects `#` lines).
+[[file]]
+name = "fzfrc"
+format = "lines"
+lines = [
+  # The colors are the terminal's 16, so fzf follows goatty's theme.
+  "--layout=reverse",
+  "--height=60%",
+  "--info=inline-right",
+  "--prompt='❯ '",
+  "--pointer='▌'",
+  "--marker='┃'",
+  "--color=fg:-1,bg:-1,hl:2,fg+:-1:bold,bg+:-1,hl+:2:bold,gutter:8",
+  "--color=info:8,border:8,separator:8,scrollbar:8,spinner:5,prompt:4,pointer:4,marker:5,header:6",
+  # Previews on the right, below in narrow panes; Ctrl+/ moves or hides them.
+  "--preview-window='right:60%,border-left,wrap,<80(down:50%,border-top,wrap)'",
+  "--bind='ctrl-/:change-preview-window(down,50%,border-top|hidden|)'",
+]
+
+[compat]
+os = ["linux", "macos", "windows"]
+shells = ["zsh", "powershell"]
+
+[zsh]
+init = "zsh/init.zsh"
+load = "line-editor"
+
+[powershell]
+init = "pwsh/init.ps1"
+load = "line-editor"
+
+[permissions]
+binaries = "fzf is a program: unless it's already installed, goatty downloads its official release from GitHub."
+shell-code = "Points fzf at goatty's options, makes fd list the files (when it's installed), sets up the previews and loads fzf's key bindings when the shell has a terminal."

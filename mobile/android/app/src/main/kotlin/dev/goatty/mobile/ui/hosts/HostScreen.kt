@@ -77,6 +77,8 @@ import dev.goatty.mobile.ui.SheetTitle
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.setup.ToolsNotice
+import dev.goatty.mobile.ui.setup.unfitted
 import dev.goatty.mobile.ui.terminal.Bottom
 import dev.goatty.mobile.ui.tile
 import dev.goatty.mobile.ui.ways.TailscaleOff
@@ -142,6 +144,11 @@ fun HostScreen(state: AppState, id: String) {
     }
     val app = state.core.app
     val context = LocalContext.current
+    val setups by state.core.setups.collectAsStateWithLifecycle()
+    // Whether goatty's shell is complete there.
+    val fits = view.phase == Phase.Connected && view.host.way != Way.SHELL && id != DEMO
+    LaunchedEffect(fits) { if (fits) state.edit(failed = {}) { app.loadSetup(id) } }
+    var later by remember { mutableStateOf(state.core.prefs.getStringSet(LATER, emptySet()).orEmpty()) }
     HostPage(
         view, keyBusy,
         HostActions(
@@ -208,13 +215,27 @@ fun HostScreen(state: AppState, id: String) {
             },
         ),
         opening = opening != null, title = hosts.nameOf(view.host), data = data, at = hosts.indexOf(view), count = hosts.size, through = hosts.through(view.host),
+        tools = {
+            val setup = setups[id]
+            if (fits && setup != null && id !in later) {
+                val offers = setup.plugins.any { it.unfitted && it.enabled }
+                LaunchedEffect(offers) { if (offers) state.run({ app.toolsOffered(id) }, failed = {}) }
+                ToolsNotice(state, setup) {
+                    later = later + id
+                    state.core.prefs.edit().putStringSet(LATER, later).apply()
+                }
+            }
+        },
     )
 }
+
+/** Hosts whose shell stays as it is. */
+private const val LATER = "tools-later"
 
 @Composable
 fun HostPage(
     view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolean = false, title: String = view.host.label, startWithDetails: Boolean = false,
-    data: DataUse? = null, at: Int = 0, count: Int = 1, through: String? = null,
+    data: DataUse? = null, at: Int = 0, count: Int = 1, through: String? = null, tools: @Composable () -> Unit = {},
 ) {
     var ask by remember { mutableStateOf<Any?>(null) }
     val phase = view.phase
@@ -266,6 +287,7 @@ fun HostPage(
                 }
             }
         }
+        if (phase == Phase.Connected) tools()
         if (view.sessions.isNotEmpty()) {
             SectionTitle("Sessions")
             Group {

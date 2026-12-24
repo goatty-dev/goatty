@@ -375,7 +375,16 @@ pub struct Mobile {
     pub hide_in_switcher: bool,
     pub block_screenshots: bool,
     pub lock_screen_text: bool,
+    /// Only kept once it was changed, or a better one of ours would never arrive.
+    #[serde(rename = "key_bar", skip_serializing_if = "KeyLayout::untouched")]
     pub keys: KeyLayout,
+}
+
+/// Where the key bar was kept at first, changed or not.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Before {
+    keys: Option<KeyLayout>,
 }
 
 impl Default for Mobile {
@@ -422,14 +431,16 @@ pub struct ThemeChoice {
     pub accent: u32,
     /// The 16 ANSI colors.
     pub ansi: Vec<u32>,
+    /// The user's own, to change or delete.
+    pub own: bool,
 }
 
 pub struct Store {
-    dir: PathBuf,
-    client: ClientSettings,
-    unknown: Vec<goatty_config::store::Unknown>,
+    pub(crate) dir: PathBuf,
+    pub(crate) client: ClientSettings,
+    pub(crate) unknown: Vec<goatty_config::store::Unknown>,
     pub mobile: Mobile,
-    themes: ThemeLibrary,
+    pub(crate) themes: ThemeLibrary,
     system_dark: bool,
 }
 
@@ -442,6 +453,11 @@ impl Store {
             loaded.value.font.line_height = 1.15;
         }
         let mut mobile: Mobile = files::load(&dir.join("mobile.json"));
+        if let Some(keys) = files::load::<Before>(&dir.join("mobile.json")).keys
+            && !keys.was_ours()
+        {
+            mobile.keys = keys;
+        }
         if let Err(e) = mobile.keys.check() {
             log::warn!("key bar: {e}; using the default");
             mobile.keys = KeyLayout::default();
@@ -467,7 +483,7 @@ impl Store {
         std::mem::replace(&mut self.system_dark, dark) != dark && self.client.theme.follow_system
     }
 
-    fn colors(&self) -> ThemeColors {
+    pub(crate) fn colors(&self) -> ThemeColors {
         self.themes.resolve(&self.client.theme, self.system_dark).0
     }
 
@@ -487,6 +503,7 @@ impl Store {
             foreground: color(t.colors.foreground),
             accent: color(t.colors.accent()),
             ansi: t.colors.ansi.iter().map(|&c| color(c)).collect(),
+            own: t.user,
             id: t.id,
             name: t.name,
         };
@@ -908,6 +925,32 @@ mod tests {
         store.set_host_color("dev", Some(1));
         assert!(!store.match_host_colors(&both));
         assert_ne!(store.host_color("dev"), store.host_color(&other));
+    }
+
+    #[test]
+    fn only_a_changed_key_bar_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mobile.json");
+        let mut old = KeyLayout::default();
+        old.forget("snippets");
+        let write = |keys: &KeyLayout| std::fs::write(&file, serde_json::json!({ "keys": keys, "font_size": 20 }).to_string()).unwrap();
+        write(&old);
+        let store = Store::load(dir.path());
+        assert_eq!(store.mobile.keys, KeyLayout::default(), "it never was changed");
+        store.save().unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("key_bar"));
+        // One the user made comes along, and ours without a key stays that way.
+        old.rows[0].keys.truncate(3);
+        write(&old);
+        let store = Store::load(dir.path());
+        assert_eq!(store.mobile.keys, old);
+        store.save().unwrap();
+        assert_eq!(Store::load(dir.path()).mobile.keys, old);
+        let mut store = Store::load(dir.path());
+        store.mobile.keys = KeyLayout::default();
+        store.mobile.keys.forget("snippets");
+        store.save().unwrap();
+        assert_ne!(Store::load(dir.path()).mobile.keys, KeyLayout::default());
     }
 
     #[test]

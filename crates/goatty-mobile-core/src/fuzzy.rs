@@ -196,20 +196,96 @@ pub struct Found {
     pub positions: Vec<u32>,
 }
 
+/// How well something fits, the best last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// Somewhere in the words it's also found by.
+    InMore,
+    /// The beginning of one of those words.
+    StartsMore,
+    InName,
+    /// Beginnings of words of its name, like `nt` in "New tab".
+    Initials,
+    StartsName,
+}
+
+fn starts_word(chars: &[char], at: usize) -> bool {
+    at == 0 || !chars[at - 1].is_alphanumeric() || (chars[at].is_uppercase() && !chars[at - 1].is_uppercase())
+}
+
+/// Where `word` (in lower case) is in `text`, at the beginning of a word if it can be.
+fn place(word: &[char], text: &[char]) -> Option<(bool, usize)> {
+    let same = |a: &char, b: &char| a.to_lowercase().eq(b.to_lowercase());
+    let mut inside = None;
+    for at in 0..(text.len() + 1).saturating_sub(word.len()) {
+        if text[at..at + word.len()].iter().zip(word).all(|(a, b)| same(a, b)) {
+            if starts_word(text, at) {
+                return Some((true, at));
+            }
+            inside.get_or_insert((false, at));
+        }
+    }
+    inside
+}
+
+/// How `label` fits all of `words`, and what of its name to mark.
+fn fit(query: &str, words: &[Vec<char>], label: &str) -> Option<(Fit, i32, Vec<u32>)> {
+    let (name, more) = label.split_once('\n').unwrap_or((label, ""));
+    let (name_chars, more) = (name.chars().collect::<Vec<_>>(), more.chars().collect::<Vec<_>>());
+    let loose = fuzzy_match(query, name);
+    // All letters begin a word, or follow one that does.
+    let initials = loose.as_ref().filter(|m| {
+        let at = &m.positions;
+        at.iter().enumerate().all(|(i, &p)| starts_word(&name_chars, p) || (i > 0 && at[i - 1] + 1 == p))
+    });
+    let initials = initials.map(|m| (Fit::Initials, m.score, m.positions.iter().map(|&p| p as u32).collect()));
+    let mut worst = Fit::StartsName;
+    let mut marks = Vec::new();
+    for w in words {
+        let one = match (place(w, &name_chars), place(w, &more)) {
+            (Some((start, at)), _) => {
+                marks.extend(at as u32..(at + w.len()) as u32);
+                if start { Fit::StartsName } else { Fit::InName }
+            }
+            (None, Some((true, _))) => Fit::StartsMore,
+            (None, Some(_)) if w.len() > 2 => Fit::InMore,
+            _ => return initials,
+        };
+        worst = worst.min(one);
+    }
+    if worst < Fit::Initials && initials.is_some() {
+        return initials;
+    }
+    marks.sort_unstable();
+    marks.dedup();
+    Some((worst, loose.map_or(0, |m| m.score), marks))
+}
+
 /// The labels that fit `query`, best first. Each may have more words to find
-/// it by after a line break; those count less and aren't marked.
+/// it by after a line break; those count less and aren't marked. Letters
+/// scattered over a name only count where nothing has the words themselves:
+/// "path" isn't "Floating pane width".
 #[uniffi::export]
 pub fn search(query: &str, labels: &[String]) -> Vec<Found> {
-    let find = |label: &str| {
-        let (name, more) = label.split_once('\n').unwrap_or((label, ""));
-        let own = fuzzy_match(query, name).map(|m| (m.score, m.positions.into_iter().map(|p| p as u32).collect()));
-        own.or_else(|| more.split('\n').filter_map(|w| fuzzy_match(query, w)).map(|m| (m.score / 2 - 1, vec![])).max_by_key(|m| m.0))
-    };
-    let found =
-        labels.iter().enumerate().filter_map(|(i, l)| find(l).map(|(score, positions)| Found { index: i as u32, score, positions }));
-    let mut found: Vec<Found> = found.collect();
-    found.sort_by_key(|f| (std::cmp::Reverse(f.score), f.index));
-    found
+    let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.to_lowercase().chars().collect()).collect();
+    let mut found: Vec<(Fit, Found)> = labels
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| fit(query, &words, l).map(|(fit, score, positions)| (fit, Found { index: i as u32, score, positions })))
+        .collect();
+    if found.is_empty() {
+        let own = |l: &String| fuzzy_match(query, l.split('\n').next().unwrap_or_default());
+        found = labels
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| own(l).map(|m| (i, m)))
+            .map(|(i, m)| {
+                (Fit::Initials, Found { index: i as u32, score: m.score, positions: m.positions.iter().map(|&p| p as u32).collect() })
+            })
+            .collect();
+    }
+    found.sort_by_key(|(fit, f)| (std::cmp::Reverse((*fit, f.score)), f.index));
+    found.into_iter().map(|(_, f)| f).collect()
 }
 
 #[cfg(test)]
@@ -223,6 +299,30 @@ mod tests {
         assert_eq!(found.iter().map(|f| f.index).collect::<Vec<_>>(), [1, 0]);
         assert_eq!((&found[0].positions[..], &found[1].positions[..]), (&[4, 5, 6][..], &[][..]));
         assert_eq!(search("", &labels).len(), 3);
+    }
+
+    #[test]
+    fn scattered_letters_are_the_last_resort() {
+        let labels: Vec<String> = [
+            "Floating pane width",
+            "Your folders\nPATH programs",
+            "New tab",
+            "Font",
+            "Forget sent texts",
+            "Text size\nfont bigger",
+            "Theme",
+        ]
+        .map(Into::into)
+        .into();
+        let names = |q: &str| search(q, &labels).iter().map(|f| labels[f.index as usize].split('\n').next().unwrap()).collect::<Vec<_>>();
+        assert_eq!(names("path"), ["Your folders"]);
+        assert_eq!(names("font"), ["Font", "Text size"]);
+        assert_eq!(names("nt")[0], "New tab");
+        assert_eq!(names("ntab"), ["New tab"]);
+        assert_eq!(names("size text"), ["Text size"]);
+        // A slip still finds it.
+        assert_eq!(names("teme"), ["Theme"]);
+        assert_eq!(search("size", &labels)[0].positions, [5, 6, 7, 8]);
     }
 
     fn score(q: &str, label: &str) -> i32 {
