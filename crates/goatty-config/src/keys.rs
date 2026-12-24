@@ -198,14 +198,14 @@ pub fn is_valid_action(name: &str) -> bool {
 }
 
 /// The default keystroke → action table on this platform: [`MACOS_DEFAULT_BINDINGS`]
-/// on macOS, [`DEFAULT_BINDINGS`] elsewhere. Keybinding overrides in
+/// on macOS and iOS, [`DEFAULT_BINDINGS`] elsewhere. Keybinding overrides in
 /// `settings.json` are relative to it.
 pub fn default_bindings() -> &'static [(&'static str, &'static str)] {
     #[cfg(test)]
     if let Some(table) = tests::TABLE.with(std::cell::Cell::get) {
         return table;
     }
-    if cfg!(target_os = "macos") { MACOS_DEFAULT_BINDINGS } else { DEFAULT_BINDINGS }
+    if cfg!(any(target_os = "macos", target_os = "ios")) { MACOS_DEFAULT_BINDINGS } else { DEFAULT_BINDINGS }
 }
 
 /// Default keystroke → action table on Linux and Windows (canonical spellings).
@@ -286,9 +286,9 @@ pub static DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("ctrl-alt-shift-f", "new_floating_pane"),
 ];
 
-/// Default keystroke → action table on macOS (canonical spellings, `super`
-/// is Cmd): the Mac's own shortcuts (Cmd+C/V/T/W/N/,), iTerm2's for panes
-/// (Cmd+D splits, Cmd+Option+arrows focus, Cmd+Ctrl+arrows resize,
+/// Default keystroke → action table on macOS and iOS (canonical spellings,
+/// `super` is Cmd): the Mac's own shortcuts (Cmd+C/V/T/W/N/,), iTerm2's for
+/// panes (Cmd+D splits, Cmd+Option+arrows focus, Cmd+Ctrl+arrows resize,
 /// Cmd+Shift+Enter zooms). Ctrl and Option keep reaching the terminal:
 /// Ctrl+C interrupts, Ctrl+R searches history, and Option types characters
 /// (`[`, `@`, `|` on many layouts) unless it's set to act as Meta.
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn platform_defaults() {
         TABLE.with(|t| t.set(None));
-        let expected = if cfg!(target_os = "macos") { MACOS_DEFAULT_BINDINGS } else { DEFAULT_BINDINGS };
+        let expected = if cfg!(any(target_os = "macos", target_os = "ios")) { MACOS_DEFAULT_BINDINGS } else { DEFAULT_BINDINGS };
         assert_eq!(default_bindings(), expected);
     }
 
