@@ -689,7 +689,7 @@ Besides the settings and actions marked above:
 
 ## 15. iOS
 
-Ticked during M8, when the area reaches the level of Android.
+Everything here but push, Live Activity and several windows is built and works in the simulator. A tick means it has the level of Android on a real iPhone or iPad.
 
 - [ ] Terminal display (section 1)
 - [ ] Touch, keyboard, IME, key bar (section 2)
