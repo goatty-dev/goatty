@@ -1,0 +1,203 @@
+import XCTest
+
+/// Real fingers on the real app, with the host that lives inside it.
+@MainActor
+final class TouchTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launch()
+        let demo = app.buttons["Look around first"]
+        // The app goes back to where one was.
+        for _ in 0..<20 where !line("$").exists {
+            if demo.exists { demo.tap() } else if starting("Weather").exists { openWeather() }
+            sleep(1)
+        }
+        XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 20), app.debugDescription)
+        // The demo's agent asks for something, over the first lines.
+        let notice = app.buttons["Dismiss"].firstMatch
+        if notice.waitForExistence(timeout: 8) { notice.tap() }
+    }
+
+    override func tearDown() async throws {
+        if testRun?.hasSucceeded == false { shoot("failed-\(name.filter(\.isLetter))") }
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// From the start screen into the workspace, and there to its first tab.
+    private func openWeather() {
+        starting("Weather").tap()
+        XCTAssertTrue(app.staticTexts["Detached"].firstMatch.waitForExistence(timeout: 5))
+        shoot("workspace")
+        starting("Shell").tap()
+    }
+
+    private func starting(_ text: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch }
+
+    private func shoot(_ what: String) {
+        guard let dir = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: dir).appending(path: "touch-\(what).png"))
+    }
+
+    /// A line of the terminal that has this in it.
+    private func line(_ text: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
+    private func lines(_ text: String) -> Int { app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).count }
+    private func key(_ name: String) -> XCUIElement { app.buttons[name].firstMatch }
+
+    /// In the middle of the terminal.
+    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+
+    private func gone(_ e: XCUIElement, _ why: String) { XCTAssertTrue(e.waitForNonExistence(timeout: 5), why) }
+
+    private func openKeyboard() {
+        if !app.keyboards.firstMatch.exists { at(0.6, 0.4).tap() }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "a tap opens the keyboard")
+    }
+
+    func testTyping() {
+        openKeyboard()
+        app.keyboards.keys["l"].tap()
+        app.keyboards.keys["s"].tap()
+        XCTAssertTrue(line("$ ls").waitForExistence(timeout: 5))
+        app.keyboards.buttons["Return"].firstMatch.tap()
+        XCTAssertTrue(line("Cargo.toml").waitForExistence(timeout: 5))
+        app.typeText("echo Grüße, 世界 👍🏽\n")
+        XCTAssertTrue(line("世界 👍🏽").waitForExistence(timeout: 5))
+        app.typeText("colors\n")
+        app.typeText("ab")
+        app.keyboards.keys["delete"].tap()
+        XCTAssertTrue(line("$ a").waitForExistence(timeout: 5))
+        shoot("typing")
+        // Ctrl of the key bar, for the next key only.
+        key("Ctrl").tap()
+        app.keyboards.keys["u"].tap()
+        app.keyboards.keys["x"].tap()
+        XCTAssertTrue(line("$ x").waitForExistence(timeout: 5), "Ctrl+U emptied the line")
+        key("Ctrl").tap()
+        app.keyboards.keys["l"].tap()
+        gone(line("Cargo.toml"), "Ctrl+L empties the screen")
+    }
+
+    func testScrolling() {
+        openKeyboard()
+        for _ in 0..<9 { app.typeText("help\n") }
+        app.typeText("cat README.md\n")
+        gone(line("This is a demo"), "it has scrolled away")
+        at(0.5, 0.2).press(forDuration: 0.05, thenDragTo: at(0.5, 0.42))
+        at(0.5, 0.2).press(forDuration: 0.05, thenDragTo: at(0.5, 0.42))
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 5), "the first line again")
+        shoot("scrolled")
+        // Typing goes back to the newest line.
+        app.typeText("pwd")
+        XCTAssertTrue(line("$ pwd").waitForExistence(timeout: 5))
+    }
+
+    func testSelecting() {
+        let word = line("This is a demo")
+        word.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).withOffset(CGVector(dx: 8, dy: 0)).press(forDuration: 0.9)
+        let copy = app.menuItems["Copy"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "a long press selects a word\n" + app.debugDescription)
+        shoot("selected")
+        copy.tap()
+        gone(copy, "copied")
+        openKeyboard()
+        app.typeText("echo ")
+        app.buttons["Terminal menu"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Paste"].firstMatch.waitForExistence(timeout: 5))
+        shoot("menu")
+        // Behind the sheet, the key bar has one as well.
+        app.buttons.matching(identifier: "Paste").allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        // The first time, iOS asks whether the app may.
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        XCTAssertTrue(line("$ echo This").waitForExistence(timeout: 5), "the word was copied and pasted")
+    }
+
+    /// Runs last: the text size stays. The prompt is the line that never scrolls away.
+    func testZooming() {
+        let text = app.textViews["Terminal"].firstMatch
+        let height = { self.line("guest@demo").frame.height }
+        let before = height()
+        text.pinch(withScale: 6, velocity: 6)
+        XCTAssertTrue(line("guest@demo").waitForExistence(timeout: 5))
+        shoot("pinched")
+        let large = height()
+        XCTAssertGreaterThan(large, before * 1.1)
+        text.pinch(withScale: 0.4, velocity: -3)
+        XCTAssertTrue(line("guest@demo").waitForExistence(timeout: 5))
+        shoot("pinched-in")
+        XCTAssertLessThan(height(), large)
+    }
+
+    func testSwipingBetweenPanesAndTabs() {
+        at(0.8, 0.5).press(forDuration: 0.02, thenDragTo: at(0.15, 0.5), withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(line("test result").waitForExistence(timeout: 5), "the next pane")
+        at(0.8, 0.5).press(forDuration: 0.02, thenDragTo: at(0.15, 0.5), withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(line("units.rs").waitForExistence(timeout: 5), "the next tab")
+        shoot("agent")
+        for _ in 0..<2 { at(0.2, 0.5).press(forDuration: 0.02, thenDragTo: at(0.85, 0.5), withVelocity: .fast, thenHoldForDuration: 0) }
+        XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 5), "and back")
+    }
+
+    func testKeyBar() {
+        openKeyboard()
+        app.typeText("ab")
+        // Held, a key offers what else is on it.
+        key("tab").press(forDuration: 0.9)
+        shoot("held")
+        key("More keys").tap()
+        shoot("more-keys")
+        key("Fewer keys").tap()
+        XCTAssertTrue(line("$ ab").exists)
+    }
+
+    private func swipeBack() { at(0.001, 0.5).press(forDuration: 0.02, thenDragTo: at(0.9, 0.5)) }
+
+    private func toStart() {
+        swipeBack()
+        // On the way there may be the workspace it was opened from.
+        if app.staticTexts["Detached"].firstMatch.waitForExistence(timeout: 2) { swipeBack() }
+        XCTAssertTrue(starting("Homelab").waitForExistence(timeout: 5), "from the edge, back to the start screen")
+    }
+
+    /// The swipe from the edge closes one page at a time, also those inside a screen.
+    func testGoingBack() {
+        toStart()
+        app.buttons["Settings"].firstMatch.tap()
+        let about = starting("About")
+        for _ in 0..<8 where !about.isHittable { app.swipeUp() }
+        about.tap()
+        let source = starting("Source code")
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        let licence = starting("Inter")
+        for _ in 0..<8 where !licence.isHittable { app.swipeUp() }
+        licence.tap()
+        gone(source, "the licence is there")
+        swipeBack()
+        XCTAssertTrue(source.waitForExistence(timeout: 5), "back to About, not past it")
+        swipeBack()
+        gone(source, "and from there to the settings")
+    }
+
+    func testMovingAround() {
+        toStart()
+        shoot("home")
+        openWeather()
+        XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 10))
+        // Away and back.
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        app.activate()
+        XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 10))
+        openKeyboard()
+        app.typeText("whoami\n")
+        XCTAssertTrue(line("guest").waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 5))
+        sleep(1)
+        shoot("landscape")
+    }
+}

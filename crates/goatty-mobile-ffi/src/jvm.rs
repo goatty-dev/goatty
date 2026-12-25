@@ -65,11 +65,7 @@ pub extern "system" fn Java_dev_goatty_mobile_core_Native_image<'a>(
         let out = unsafe { bytes(env, &buffer)? };
         let fits = out.len() == image.rgba.len();
         if fits {
-            for (to, from) in out.as_chunks_mut::<4>().0.iter_mut().zip(image.rgba.as_chunks::<4>().0) {
-                let [r, g, b, a] = *from;
-                let mul = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
-                *to = if a == 255 { *from } else { [mul(r), mul(g), mul(b), a] };
-            }
+            crate::premultiply(&image.rgba, out);
         }
         Ok(fits)
     })

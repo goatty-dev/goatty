@@ -3,6 +3,7 @@
 ```
 core/       Rust: SSH, goattyd, terminals, settings. Shared by both apps.
 android/    :core (bindings and the Rust library), :terminal (the view), :app
+ios/        App (SwiftUI), Terminal (the view), Tests, project.yml
 testhost/   A container with sshd and goattyd, to test against
 scripts/    Checks and generators
 docs/       The plan, the features, this file
@@ -84,6 +85,24 @@ Gradle builds the Rust library and the bindings itself.
 The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed next to a release. If one from another machine is on the phone already, `-Pbeside=.check` gives yours a further id instead of replacing it.
 
 The emulator reports a hardware keyboard, which hides the key bar: **Settings, Key bar, Hide the key bar** brings it back.
+
+## iOS
+
+Needs a Mac with Xcode 26 and `brew install xcodegen`.
+
+```sh
+scripts/ios-setup.sh                           # the core, the pictures, ios/Goatty.xcodeproj
+xcodebuild build-for-testing -project ios/Goatty.xcodeproj -scheme Goatty \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=-
+scripts/ios-shots.sh "iPhone 17" shots/phone   # all tests, and a picture of every screen
+scripts/ios-ipa.sh                             # an app without a signature
+```
+
+- The project isn't in git. Change `ios/project.yml` and run `xcodegen --spec ios/project.yml`.
+- **Without a Mac**, CI is the Mac: every pull request builds the app, runs the tests in simulators of an iPhone and an iPad, and keeps the pictures (`ios-screens`) and an app for real phones (`goatty-ios`). [Swift for Linux](https://www.swift.org/install/linux/) at least finds mistakes in the syntax: `swiftc -frontend -parse FILE`.
+- `DemoTests` walks through the whole app with the demo host.
+- Icons, colours and fonts come from the Android app's files, see `scripts/ios-assets.py`. There's one source for both.
+- On someone's iPhone or iPad: [ios-testing.md](ios-testing.md).
 
 ## Checks
 

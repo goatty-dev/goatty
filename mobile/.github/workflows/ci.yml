@@ -70,15 +70,47 @@ jobs:
           name: goatty-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
 
+  # The app in simulators, with a picture of every screen, and one for real
+  # phones without a signature: see docs/ios-testing.md.
   ios:
     if: github.event_name != 'schedule'
-    runs-on: macos-15
+    runs-on: macos-26
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal -t aarch64-apple-ios -t aarch64-apple-ios-sim && rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      - id: core
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/build/swift
+            ios/build/GoattyMobile.xcframework
+          key: ios-core-${{ hashFiles('core/**', '!core/target/**', 'scripts/ios-framework.sh') }}
+      - if: steps.core.outputs.cache-hit != 'true'
+        run: rustup toolchain install stable --profile minimal -t aarch64-apple-ios -t aarch64-apple-ios-sim && rustup default stable
+      - if: steps.core.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
         with: { workspaces: core }
-      - run: scripts/ios-framework.sh
+      - if: steps.core.outputs.cache-hit != 'true'
+        run: scripts/ios-framework.sh phone
+      - run: which xcodegen || brew install xcodegen
+      - run: scripts/ios-assets.py && xcodegen --spec ios/project.yml
+      - name: Build
+        run: |
+          xcodebuild build-for-testing -project ios/Goatty.xcodeproj -scheme Goatty -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO > build.log 2>&1 && exit 0
+          grep -E '(error|fatal):' build.log | sort -u | head -100
+          tail -30 build.log
+          exit 1
+      - run: scripts/ios-ipa.sh > ipa.log 2>&1 || { grep -E 'error:' ipa.log | sort -u | head -50; tail -20 ipa.log; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: { name: goatty-ios, path: ios/build/goatty.ipa }
+      - name: Tests on a phone
+        run: scripts/ios-shots.sh "iPhone 17" shots/phone
+      - name: Tests on a tablet
+        run: scripts/ios-shots.sh "iPad Pro 13-inch (M5)" shots/tablet -only-testing:GoattyTests/DemoTests
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: ios-screens, path: shots, if-no-files-found: ignore }
 
   audit:
     runs-on: ubuntu-24.04

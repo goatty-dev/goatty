@@ -310,7 +310,7 @@ fn near(network: u64, to: SocketAddr, timeout: Duration) -> Result<TcpStream> {
     // A VPN may forbid to go around it. Then the system still knows the way,
     // unless everything has to go through the VPN.
     if network != 0
-        && let Err(e) = bind(&socket, network)
+        && let Err(e) = bind(&socket, network, &to)
     {
         log::info!("{e:#}");
         socket = new()?;
@@ -322,7 +322,7 @@ fn near(network: u64, to: SocketAddr, timeout: Duration) -> Result<TcpStream> {
 /// Connect to `to` over `network`, the tunnel.
 fn through(network: u64, to: SocketAddr, timeout: Duration) -> Result<TcpStream> {
     let socket = socket2::Socket::new(socket2::Domain::for_address(to), socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
-    bind(&socket, network)?;
+    bind(&socket, network, &to)?;
     socket.connect_timeout(&to.into(), timeout)?;
     let stream = TcpStream::from(socket);
     // The tunnel could have closed since it was looked at.
@@ -332,7 +332,7 @@ fn through(network: u64, to: SocketAddr, timeout: Duration) -> Result<TcpStream>
 }
 
 #[cfg(target_os = "android")]
-fn bind(socket: &socket2::Socket, network: u64) -> Result<()> {
+fn bind(socket: &socket2::Socket, network: u64, _: &SocketAddr) -> Result<()> {
     use std::os::fd::AsRawFd;
     #[link(name = "android")]
     unsafe extern "C" {
@@ -347,9 +347,17 @@ fn bind(socket: &socket2::Socket, network: u64) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "android"))]
-fn bind(_: &socket2::Socket, network: u64) -> Result<()> {
-    anyhow::ensure!(network == 0, "only Android has networks to bind to");
+/// `network` is the index of the interface that leads there.
+#[cfg(target_vendor = "apple")]
+fn bind(socket: &socket2::Socket, network: u64, to: &SocketAddr) -> Result<()> {
+    let index = u32::try_from(network).ok().and_then(std::num::NonZeroU32::new).context("no network to bind to")?;
+    let bound = if to.is_ipv6() { socket.bind_device_by_index_v6(Some(index)) } else { socket.bind_device_by_index_v4(Some(index)) };
+    bound.context("binding to a network")
+}
+
+#[cfg(not(any(target_os = "android", target_vendor = "apple")))]
+fn bind(_: &socket2::Socket, network: u64, _: &SocketAddr) -> Result<()> {
+    anyhow::ensure!(network == 0, "only phones have networks to bind to");
     Ok(())
 }
 

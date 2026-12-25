@@ -206,7 +206,10 @@ goatty-mobile/
     core/                     the Rust library and its bindings
     app/                      Compose app, navigation, vault, screens
     terminal/                 terminal view, IME, gestures (no app knowledge)
-  ios/                        (from M8) SwiftUI app and Metal view
+  ios/
+    App/                      SwiftUI app: core and vault, screens, background
+    Terminal/                 Metal view, text input, gestures (no app knowledge)
+    project.yml               what XcodeGen makes the Xcode project from
   testhost/                   container with sshd + goattyd, network shaping
   scripts/                    build and check scripts
   docs/
@@ -298,6 +301,11 @@ Termix and Retty also draw on Canvas. If M0 shows it misses the budget on a mid-
 ### iOS
 
 `CAMetalLayer` with a glyph atlas filled by CoreText, driven by `CADisplayLink`, paused when nothing changes. Spectty shows this approach at small scale. ProMotion needs `CADisableMinimumFrameDurationOnPhone`.
+
+- The same render lists as on Android, read through a small C header (`goatty_frames.h`), without a copy on the Swift side.
+- One vertex kind for everything: backgrounds, glyphs, box lines, curls and images are rectangles, drawn in one or two calls per frame. Rows that didn't change keep their rectangles.
+- One atlas is shared by all panes with the same font and size. When it's full it starts over, and the rows are built again.
+- What composed text (Japanese, dead keys) shows is always held back and drawn at the cursor by the view itself. The setting "Typing" only decides about autocorrect.
 
 ### Fonts
 
@@ -886,7 +894,7 @@ The debug build on the same phone: 9 / 12 / 13 / 17 ms while flinging with 0.48 
 
 - [ ] Rust checks and tests on Linux for every change, plus type checks for both phone targets.
 - [ ] Android build and emulator tests on Linux (`cargo-ndk`).
-- [ ] iOS build and simulator tests on macOS.
+- [ ] iOS build and simulator tests on macOS, with pictures of every screen on an iPhone and an iPad, and an unsigned app to install (`docs/ios-testing.md`).
 - [ ] Licence check that refuses GPL and AGPL, and a dependency security audit.
 - [ ] A weekly build against goatty `main`, to notice breaking changes early.
 
@@ -1050,6 +1058,8 @@ Decided while building:
 
 Can start after M4 and run beside M5 to M7.
 
+M8.1 to M8.7 are built, up to what Android has, and tested in simulators of an iPhone and an iPad: every screen, and real touches in the terminal. They get their ticks once somebody has used them on a device (`docs/ios-testing.md`). Several windows on an iPad aren't there yet, like on Android tablets.
+
 - [ ] **M8.1** Metal terminal view with glyph atlas.
 - [ ] **M8.2** `UITextInput`, marked text, hardware keyboard, key bar.
 - [ ] **M8.3** Gestures, selection, menus.
@@ -1079,7 +1089,7 @@ Can start after M4 and run beside M5 to M7.
 | Android IMEs misbehave | High | Bad typing, bad reviews | M0.5 early, recorded tests, composer as a way out |
 | Play rejects `specialUse` | Medium | No long background connection | Early test track. goattyd keeps sessions, so the fallback is fast resume |
 | Canvas too slow on cheap phones | Low to medium | Extra renderer work | M0.2 decides, same frame format |
-| No Mac available | Certain for now | iOS stalls | CI on macOS from M1, hardware needed by M8 |
+| No Mac available | Certain for now | Bugs only a device shows are found late | Simulator tests with pictures in CI, testers with an iPhone (`docs/ios-testing.md`), an account before M8.8 |
 | Scope grows like Haven's | High | Never polished | Non-goals in section 2, "done when" gates |
 | rio-vt is pinned to one version and lags on fixes | Medium | Terminal bugs | Same risk as the desktop, fixed once for both |
 | Lost trust through a key or host key bug | Low | Severe | Small `goatty-ssh`, fuzzing, outside review (M7.9) |
@@ -1091,7 +1101,7 @@ The plan assumes the recommendation. None of them blocks M0.
 - [x] **D1 Rust core instead of Kotlin.** Decided: yes.
 - [ ] **D2 Protocol promise (U7).** Recommended: 6 months of client compatibility from the first store release.
 - [x] **D3 Push relay.** Decided: left out for now. Everything else works without it.
-- [x] **D4 iOS.** Decided: Android first. There is no Mac or Apple developer account yet, so iOS is only compiled.
+- [x] **D4 iOS.** Decided: Android first. There is no Mac or Apple developer account yet, so iOS is built and tested in simulators on GitHub's Macs, and by others on their devices.
 - [ ] **D5 Size on open.** Recommended: the phone watches while a desktop has control. The alternative copies the desktop and takes the size at once.
 - [ ] **D6 Name and app id.** For example `goatty` with `dev.goatty.mobile`. Cannot be changed after the first store upload.
 

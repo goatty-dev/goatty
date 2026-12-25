@@ -57,7 +57,7 @@ russh = { version = "0.66.2", default-features = false, features = [
     "key-encryption",
     "hash-sha1",
 ] }
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1.55", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 
 [workspace.lints.rust]
