@@ -277,7 +277,13 @@ pub const INDEX: &[Entry] = &[
         Page::Network,
         "Connect your computers",
         "Connect your computers",
-        "pair pairing add a computer show pairing code lan local network mdns discover autodiscovery tailscale tailnet ssh headless vps server goattyd net pair token short code phone mobile without ssh",
+        "pair pairing add a computer show pairing code lan local network mdns discover autodiscovery tailscale tailnet ssh headless vps server goattyd net pair token short code without ssh",
+    ),
+    e(
+        Page::Network,
+        "Connect your computers",
+        "Pair a phone",
+        "qr code scan phone mobile android iphone ios ipad tablet app pairing connect show",
     ),
     e(
         Page::Network,

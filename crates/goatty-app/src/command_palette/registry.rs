@@ -290,6 +290,8 @@ pub fn builtins() -> Vec<Command> {
             Page::Network,
             &["tailscale", "tailnet", "lan", "local", "mdns", "discover", "pair", "devices", "phone", "remote"],
         ),
+        Command::handler("network.pair_phone", "Network", "Pair a phone…", |_, cx| crate::settings_window::open_pair_phone(cx))
+            .keywords(&["qr", "scan", "mobile", "android", "iphone", "ios", "ipad", "tablet", "app", "code", "connect", "show"]),
         Command::handler("tailnet.pair_host", "Network", "Pair with a host or code…", crate::tailnet::ask_pair_host).keywords(&[
             "tailscale",
             "tailnet",
