@@ -503,7 +503,7 @@ A host's color comes from its name, as in goatty on a computer, or is picked on 
 
 Three ways in, best first:
 
-1. **Scan a code** (M6). Run one command on the computer, point the camera at it (section 10).
+1. **Scan a code** (M6). Choose **Pair a phone** in goatty's settings on the computer, or run one command there, and point the camera at it (section 10). The first button on the start screen.
 2. **Connect with SSH.** Host, user, password once. The app then offers to set up its own key.
 3. **Look around.** An offline demo with a recorded session. App store reviewers need this too.
 
@@ -597,7 +597,7 @@ Off until someone turns it on at the computer (`goattyd net enable --lan`, goatt
 
 ### Pairing with a code
 
-A pairing code (`goattyd net pair --qr`) is single use and pairs with a goattyd in the tailnet. An SSH code (`goattyd ssh-code --qr`) carries **addresses, port, user and host key fingerprints**, never a private key: it fills in the form, and the app checks the host's key against it instead of asking. Both come from the camera, the clipboard or a link (`goatty-pair:`, `goatty-ssh:`), and nothing pairs or connects before the user said yes. A pairing code with a saved host's name but another key says that it replaces it. The keys of an SSH code only count for the addresses it named. If Tailscale is off, pairing goes on by itself once it's on. Without a camera, both screens show the same six digits. In the same network, the computer can show a short code instead (`goattyd net pair --lan`), which is typed on the phone. Both sides prove that they know it without sending it, so nobody in between can take the computer's place. It works once.
+A pairing code (**Pair a phone** in goatty's settings under Network, or `goattyd net pair --qr`) is single use and pairs with a goattyd in the tailnet. An SSH code (`goattyd ssh-code --qr`) carries **addresses, port, user and host key fingerprints**, never a private key: it fills in the form, and the app checks the host's key against it instead of asking. Both come from the camera, the clipboard or a link (`goatty-pair:`, `goatty-ssh:`), and nothing pairs or connects before the user said yes. Pointing the app's own camera at a pairing code is a yes: it pairs at once. A code from the clipboard or a link asks first, because someone else may have put it there, and so does a scanned one with a saved host's name but another key: it says that it replaces that host. The keys of an SSH code only count for the addresses it named. If Tailscale is off, pairing goes on by itself once it's on. Without a camera, both screens show the same six digits. In the same network, the computer can show a short code instead (`goattyd net pair --lan`), which is typed on the phone. Both sides prove that they know it without sending it, so nobody in between can take the computer's place. It works once.
 
 The phone can also do the host's part: a connected host's page **Pairing and devices** turns its availability on and off, over Tailscale and in the same network, lists and unpairs devices, shows a code for another device and compares its digits. A host that is connected over SSH can be paired from there without any code.
 

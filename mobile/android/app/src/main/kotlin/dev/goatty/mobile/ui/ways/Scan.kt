@@ -120,7 +120,7 @@ fun ScanScreen(state: AppState) {
         // Not while a code that was found waits for an answer.
         Camera(state.code == null, { problem = "The camera doesn't work right now. Copy the code on the computer and paste it here." }) { text ->
             problem = null
-            state.useCode(text) { problem = it }
+            state.useCode(text, scanned = true) { problem = it }
         }
     }
 }
@@ -144,14 +144,13 @@ fun ScanPage(sight: Sight, problem: String? = null, onAllow: () -> Unit = {}, on
         }
         if (problem != null) Body(problem, goatty.dangerTone.text.c)
         SectionTitle("On the computer")
-        Body("goattyd comes with goatty, from goatty.dev.", goatty.muted.c)
-        Body("If both are in the same Tailscale network, run:", goatty.muted.c)
+        Body("Open goatty's settings, go to Network and choose Pair a phone. Then point the camera at the code.")
+        Body("goatty is at goatty.dev. On a computer without a screen, run goattyd, which comes with it. If both are in the same Tailscale network:", goatty.muted.c)
         Code("goattyd net pair --qr")
-        Body("If both are in the same Wi-Fi, run:", goatty.muted.c)
+        Body("If both are in the same Wi-Fi:", goatty.muted.c)
         Code("goattyd net pair --lan --qr")
-        Body("To connect over SSH, run:", goatty.muted.c)
+        Body("To connect over SSH:", goatty.muted.c)
         Code("goattyd ssh-code --qr")
-        Body("goatty's settings show a code too, under Network. Copy it and paste it here.", goatty.muted.c)
     }
 }
 

@@ -14,6 +14,7 @@ struct HomeActions {
     var shell: (HostView) -> Void = { _ in }
     var host: (HostView) -> Void = { _ in }
     var add: () -> Void = {}
+    var scan: () -> Void = {}
     var lookAround: () -> Void = {}
     var search: () -> Void = {}
     var notices: () -> Void = {}
@@ -74,6 +75,7 @@ struct HomeScreen: View {
         act.shell = { state.open(.shell(host: $0.host.id, cwd: nil)) }
         act.host = { state.go(.host($0.host.id)) }
         act.add = { state.go(.addHost) }
+        act.scan = { state.go(.scan) }
         act.lookAround = { state.lookAround() }
         act.search = { state.finder = .everything }
         act.notices = { state.go(.notices) }
@@ -137,7 +139,7 @@ struct HomePage: View {
     var body: some View {
         Page("goatty", big: true) {
             if hosts.isEmpty {
-                Welcome(onAdd: act.add, onLookAround: act.lookAround)
+                Welcome(onScan: act.scan, onAdd: act.add, onLookAround: act.lookAround)
             } else {
                 demo
                 agents
@@ -328,6 +330,7 @@ private struct Told: View {
 }
 
 struct Welcome: View {
+    let onScan: () -> Void
     let onAdd: () -> Void
     var onLookAround: () -> Void = {}
     @Environment(\.window) private var window
@@ -341,7 +344,7 @@ struct Welcome: View {
                 Color.clear.frame(height: 4)
             }
             Text("Your terminals, still running").style(.headlineMedium, goatty.text.c).multilineTextAlignment(.center)
-            Text("Connect to a computer over SSH. What you start there keeps going when you leave.")
+            Text("In goatty on your computer, open the settings, go to Network and choose Pair a phone. Then scan the code.")
                 .style(.bodyLarge, goatty.muted.c).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             Color.clear.frame(height: 12)
             if low {
@@ -354,7 +357,8 @@ struct Welcome: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        PrimaryButton("Add a host", .plus, wide: true, action: onAdd)
+        PrimaryButton("Scan a code", .scanQrCode, wide: true, action: onScan)
+        QuietButton("Add a host", .plus, wide: true, action: onAdd)
         QuietButton("Look around first", .play, wide: true, action: onLookAround)
     }
 }

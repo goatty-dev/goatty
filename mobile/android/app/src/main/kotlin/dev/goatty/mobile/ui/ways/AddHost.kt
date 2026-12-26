@@ -100,15 +100,24 @@ private fun Way(icon: Int, title: String, detail: String, onClick: () -> Unit) =
 
 // ---- codes ----
 
-/** A code to pair with, waiting for a yes. */
-class PairCode(val text: String, val found: FoundCode.Pair)
+/** A code to pair with, waiting for a yes. [now]: it has one, so pairing starts by itself, once. */
+class PairCode(val text: String, val found: FoundCode.Pair, now: Boolean = false) {
+    var now = now
+        private set
 
-/** Do what a scanned, pasted or opened code is for. [unknown]: it isn't one. */
-fun AppState.useCode(text: String, unknown: (String) -> Unit = ::say) = run(
+    /** Whether to start by itself. No second time, also not on a screen that was turned. */
+    fun start() = now.also { now = false }
+}
+
+/**
+ * Do what a scanned, pasted or opened code is for. [scanned]: with this app's camera, which is a yes to
+ * pairing. Others can open links, and a clipboard holds what somebody else put there. [unknown]: it isn't one.
+ */
+fun AppState.useCode(text: String, scanned: Boolean = false, unknown: (String) -> Unit = ::say) = run(
     { core.app.readCode(text) },
     done = { found ->
         when (found) {
-            is FoundCode.Pair -> code = PairCode(text, found)
+            is FoundCode.Pair -> code = PairCode(text, found, now = scanned && found.replaces == null)
             is FoundCode.Ssh -> {
                 val known = found.known
                 if (known != null) {
@@ -129,7 +138,7 @@ fun AppState.useCode(text: String, unknown: (String) -> Unit = ::say) = run(
 fun PairQuestion(state: AppState) {
     val code = state.code ?: return
     val context = LocalContext.current
-    var busy by remember(code) { mutableStateOf(false) }
+    var busy by remember(code) { mutableStateOf(code.now) }
     var failed by remember(code) { mutableStateOf<Throwable?>(null) }
     val pair = {
             busy = true
@@ -152,6 +161,7 @@ fun PairQuestion(state: AppState) {
                 },
             )
     }
+    LaunchedEffect(code) { if (code.start()) pair() }
     TailscaleBack(state, failed is CoreException.TailscaleOff, pair)
     PairDialog(code.found, busy, failed, pair, context::openTailscale) { state.code = null }
 }
@@ -160,7 +170,7 @@ fun PairQuestion(state: AppState) {
 fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? = null, onPair: () -> Unit = {}, onTailscale: () -> Unit = {}, onDismiss: () -> Unit = {}) {
     val off = failed is CoreException.TailscaleOff
     Ask(
-        if (found.replaces != null) "Replace ${found.replaces}?" else if (found.known) "Pair with ${found.name} again?" else "Pair with ${found.name}?",
+        if (busy) "Pairing with ${found.name}" else if (found.replaces != null) "Replace ${found.replaces}?" else if (found.known) "Pair with ${found.name} again?" else "Pair with ${found.name}?",
         if (busy) "Pairing" else if (failed != null) "Try again" else if (found.replaces != null) "Replace" else "Pair", onPair, onDismiss, enabled = !busy, outside = !busy,
         dismiss = if (busy) "Hide" else "Cancel", danger = found.replaces != null,
     ) {

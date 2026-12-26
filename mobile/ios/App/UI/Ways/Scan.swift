@@ -43,7 +43,7 @@ struct ScanScreen: View {
                 // Not while a code that was found waits for an answer.
                 looking: state.code == nil,
                 onBroken: { problem = "The camera doesn't work right now. Copy the code on the computer and paste it here." },
-                onCode: { use($0) }
+                onCode: { use($0, scanned: true) }
             )
         }
         .task {
@@ -60,9 +60,9 @@ struct ScanScreen: View {
         use(pasted())
     }
 
-    private func use(_ text: String) {
+    private func use(_ text: String, scanned: Bool = false) {
         problem = nil
-        state.useCode(text, unknown: { problem = $0 })
+        state.useCode(text, scanned: scanned, unknown: { problem = $0 })
     }
 }
 
@@ -81,9 +81,8 @@ struct ScanPage<Picture: View>: View {
             view
             if let problem { BodyText(problem, goatty.dangerTone.front) }
             SectionTitle("On the computer")
-            BodyText("goattyd comes with goatty, from goatty.dev.", goatty.muted.c)
+            BodyText("Open goatty's settings, go to Network and choose Pair a phone. Then point the camera at the code.")
             commands
-            BodyText("goatty's settings show a code too, under Network. Copy it and paste it here.", goatty.muted.c)
         }
         .bottom { QuietButton("Paste a code", .clipboardPaste, wide: true, action: onPaste) }
     }
@@ -108,11 +107,11 @@ struct ScanPage<Picture: View>: View {
     }
 
     @ViewBuilder private var commands: some View {
-        BodyText("If both are in the same Tailscale network, run:", goatty.muted.c)
+        BodyText("goatty is at goatty.dev. On a computer without a screen, run goattyd, which comes with it. If both are in the same Tailscale network:", goatty.muted.c)
         CodeBlock("goattyd net pair --qr")
-        BodyText("If both are in the same Wi-Fi, run:", goatty.muted.c)
+        BodyText("If both are in the same Wi-Fi:", goatty.muted.c)
         CodeBlock("goattyd net pair --lan --qr")
-        BodyText("To connect over SSH, run:", goatty.muted.c)
+        BodyText("To connect over SSH:", goatty.muted.c)
         CodeBlock("goattyd ssh-code --qr")
     }
 }
