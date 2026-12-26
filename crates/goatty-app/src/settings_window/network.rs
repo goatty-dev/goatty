@@ -7,9 +7,12 @@
 //!   with end-to-end encryption, and over Tailscale too when available); on
 //!   the computer or phone you're using, click *Pair* next to the discovered
 //!   device and enter the code (or *Add a computer* to paste a code).
-//! - **The panels** for those two actions open right under it: the code to
-//!   paste (or an SSH host to pair over SSH), and this host's short code
-//!   (`XXXX-XXXX`), full `goatty-pair:…` code, and incoming 6-digit requests.
+//! - **Pair a phone** is one step: it shows the one-time code as a QR code,
+//!   and goatty's app pairs as soon as it scanned it.
+//! - **The panels** for those actions open right under it (the QR code above
+//!   it, so all of it shows): the code to paste (or an SSH host to pair over
+//!   SSH), the QR code for a phone, or this host's short code (`XXXX-XXXX`)
+//!   and full `goatty-pair:…` code, with incoming 6-digit requests.
 //! - **Your computers** is one list merging paired hosts, inbound paired
 //!   devices, and auto-discovered devices from both LAN (mDNS) and Tailscale.
 //!   Clicking *Pair* on a discovered device opens an inline short-code box
@@ -38,9 +41,13 @@ use crate::toast::{self, Toast};
 use crate::ui::controls::{ButtonKind, Tone, banner, button_with, icon_button, toggle};
 use crate::ui::focus;
 use crate::ui::icons::Icon;
+use crate::ui::qr::Qr;
 use crate::ui::style::radius;
 use crate::ui::style::{Ui, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
+
+/// About how wide the QR code is: its small modules still scan from an arm's length.
+const QR_WIDTH: f32 = 264.;
 
 /// Search labels of the rows inside Advanced: a search for one opens it.
 const ADVANCED_ROWS: [&str; 6] = [
@@ -51,6 +58,15 @@ const ADVANCED_ROWS: [&str; 6] = [
     "Find computers on your Tailscale network",
     "Include tagged and shared devices",
 ];
+
+/// What the open pairing window is shown for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pairs {
+    /// Codes to type or paste.
+    Computer,
+    /// A QR code.
+    Phone,
+}
 
 pub struct NetPage {
     pub status: Option<NetStatus>,
@@ -72,6 +88,10 @@ pub struct NetPage {
     pub ssh_input: Entity<TextInput>,
     /// The "Add a computer" panel is open.
     adding: bool,
+    /// Whom the pairing window is for.
+    pairs: Pairs,
+    /// The pairing window's code and the QR code drawn from it.
+    qr: Option<(String, Qr)>,
     /// Its "over SSH" option is unfolded.
     server: bool,
     /// The Unpair button that was clicked once and now asks to confirm.
@@ -137,6 +157,8 @@ impl NetPage {
             pairing_device: None,
             ssh_input,
             adding: false,
+            pairs: Pairs::Computer,
+            qr: None,
             server: false,
             unpair: None,
             advanced: false,
@@ -156,6 +178,7 @@ impl NetPage {
         self.loading = false;
         self.busy = false;
         self.pairing_device = None;
+        self.qr = None;
         self.host_gen += 1;
     }
 
@@ -163,6 +186,18 @@ impl NetPage {
         self.seq += 1;
         self.seq
     }
+}
+
+/// The device that was paired while `old`'s pairing window was open: new in
+/// `new`, or paired again.
+fn just_paired<'a>(old: &NetStatus, new: &'a NetStatus) -> Option<&'a Device> {
+    old.pairing.as_ref()?;
+    new.devices.iter().find(|d| !old.devices.iter().any(|o| o.key == d.key && o.paired_unix == d.paired_unix))
+}
+
+/// How a device reaches a host: (over its local network, over Tailscale).
+fn reach(s: &NetStatus) -> (bool, bool) {
+    (s.lan_listening && !s.lan_addrs.is_empty(), s.route == RouteStatus::Active)
 }
 
 /// `4:05`.
@@ -330,6 +365,19 @@ impl SettingsWindow {
                     let lp = s.lan_port.to_string();
                     self.net.lan_port.update(cx, |i, cx| i.set_text(&lp, cx));
                 }
+                if let Some(d) = self.net.status.as_ref().and_then(|old| just_paired(old, &s)) {
+                    let here = self.link.as_ref().filter(|l| !l.is_local()).map_or_else(|| "this computer".into(), |l| l.label());
+                    toast::show(
+                        cx,
+                        Toast::success(format!("Paired with {}", d.name))
+                            .body(format!("It can open {here} now"))
+                            .key("settings.net.paired"),
+                    );
+                }
+                let token = s.pairing.as_ref().and_then(|w| w.token.as_deref());
+                if self.net.qr.as_ref().map(|(t, _)| t.as_str()) != token {
+                    self.net.qr = token.and_then(|t| Some((t.to_string(), Qr::new(t)?)));
+                }
                 self.net.status = Some(s);
                 self.net.error = None;
             }
@@ -385,13 +433,19 @@ impl SettingsWindow {
     }
 
     /// Open the pairing window, enabling LAN sharing automatically if neither
-    /// LAN nor Tailscale is enabled yet (and trying Tailscale if running).
-    fn net_show_code(&mut self, cx: &mut Context<'_, Self>) {
+    /// LAN nor Tailscale is enabled yet (and trying Tailscale if running). For
+    /// a phone, both are: it may not have Tailscale, and it leaves the house.
+    pub(super) fn net_show_code(&mut self, pairs: Pairs, cx: &mut Context<'_, Self>) {
         let Some(link) = self.link.clone() else { return };
+        self.net.pairs = pairs;
+        self.net.adding = false;
+        if pairs == Pairs::Phone {
+            self.scroll.reset();
+        }
+        cx.notify();
         if self.net.busy {
             return;
         }
-        let status = self.net.status.clone();
         self.net.busy = true;
         let (host_gen, seq) = (self.net.host_gen, self.net.next());
         self.net.changed = seq;
@@ -400,14 +454,24 @@ impl SettingsWindow {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let s = match status {
-                        Some(s) => s,
-                        None => link.net(&Request::Status)?,
-                    };
+                    // What this page last saw may be old: it isn't refreshed while another one shows.
+                    let s = link.net(&Request::Status)?;
+                    // Already open: only shown differently, and its codes stay valid.
+                    if s.pairing.is_some() {
+                        return Ok(s);
+                    }
                     // Respect whichever transport(s) the user already opted into.
                     // Only enable a transport automatically when neither is enabled yet.
                     if !s.available && !s.lan_available {
-                        if s.tailscale.running().is_some() {
+                        let tailscale = s.tailscale.running().is_some();
+                        if pairs == Pairs::Phone {
+                            let lan = link.net(&Request::EnableLan { port: None });
+                            // Tailscale may need root for it; the local network is enough then.
+                            let ts = tailscale && link.net(&Request::Enable { port: None }).is_ok();
+                            if !ts {
+                                lan?;
+                            }
+                        } else if tailscale {
                             if let Err(e) = link.net(&Request::Enable { port: None }) {
                                 // Tailscale needs root permission or failed: try private LAN if available.
                                 if link.net(&Request::EnableLan { port: None }).is_err() {
@@ -572,6 +636,22 @@ impl SettingsWindow {
             status_parts.push(format!("Tailscale is on (“{}”)", ts.me.name));
         }
         let any_on = s.lan_listening || s.tailscale.running().is_some();
+        let stop = |id: &'static str| {
+            let close = self.act(cx, |v, cx| v.net_do(vec![Request::ClosePairing], cx));
+            button_with(id, None, "Stop showing code", ButtonKind::Normal, ui, close)
+        };
+        let phone = if open && self.net.pairs == Pairs::Phone {
+            stop("net-pair-phone")
+        } else {
+            button_with(
+                "net-pair-phone",
+                Some(Icon::Smartphone),
+                "Pair a phone",
+                ButtonKind::Normal,
+                ui,
+                self.act(cx, |v, cx| v.net_show_code(Pairs::Phone, cx)),
+            )
+        };
         kit::card(ui)
             .p(px(20.))
             .gap(px(14.))
@@ -589,11 +669,8 @@ impl SettingsWindow {
                     .flex_col()
                     .gap(px(8.))
                     .child(step(ui, "1", with_bold(ui, "On the computer you want to open: ", "Show pairing code", ".")))
-                    .child(step(
-                        ui,
-                        "2",
-                        with_bold(ui, "On the computer or phone you're using: click ", "Pair", " on it below and enter the code."),
-                    )),
+                    .child(step(ui, "2", with_bold(ui, "On the computer you're using: click ", "Pair", " on it below and enter the code.")))
+                    .child(kit::hint(ui, "A phone needs no typing: click Pair a phone, then scan the code with the goatty app.")),
             )
             .child(
                 div()
@@ -611,15 +688,9 @@ impl SettingsWindow {
                             cx.notify();
                         }),
                     ))
-                    .child(if open {
-                        button_with(
-                            "net-pair-open",
-                            None,
-                            "Stop showing code",
-                            ButtonKind::Normal,
-                            ui,
-                            self.act(cx, |v, cx| v.net_do(vec![Request::ClosePairing], cx)),
-                        )
+                    .child(kit::focus_target(ui, "Pair a phone", div().child(phone)))
+                    .child(if open && self.net.pairs == Pairs::Computer {
+                        stop("net-pair-open")
                     } else {
                         button_with(
                             "net-pair-open",
@@ -627,10 +698,7 @@ impl SettingsWindow {
                             if local { "Show pairing code".to_string() } else { format!("Show pairing code for {label}") },
                             ButtonKind::Normal,
                             ui,
-                            self.act(cx, |v, cx| {
-                                v.net.adding = false;
-                                v.net_show_code(cx);
-                            }),
+                            self.act(cx, |v, cx| v.net_show_code(Pairs::Computer, cx)),
                         )
                     }),
             )
@@ -827,11 +895,75 @@ impl SettingsWindow {
         sec
     }
 
-    /// The open pairing window: the short code (for discovered devices / phone
-    /// app), the full `goatty-pair:…` token, and waiting 6-digit requests.
+    /// The QR code and what to do with it, for [`Self::code_panel`].
+    fn phone_rows(&self, mut sec: kit::Section, ui: Ui, s: &NetStatus, here: &str, cx: &Context<'_, Self>) -> kit::Section {
+        let Some(w) = s.pairing.as_ref() else { return sec };
+        let (lan, tailscale) = reach(s);
+        let reached = match (lan, tailscale) {
+            (true, true) => format!("Works on the same Wi-Fi as {here}, and from anywhere with Tailscale on the phone."),
+            (true, false) => format!("The phone has to be on the same Wi-Fi or network as {here}."),
+            (false, _) => "The phone needs Tailscale, signed in to the same account.".to_string(),
+        };
+        let Some((_, qr)) = &self.net.qr else {
+            let why = s.lan_error.clone().unwrap_or_else(|| format!("{here} isn't connected to a network a phone could reach it on."));
+            return sec.child(div().p(px(16.)).child(banner(ui, Tone::Warning, "There's no code to scan yet", vec![why])));
+        };
+        let steps = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(240.))
+            .gap(px(12.))
+            .child(step(ui, "1", with_bold(ui, "Open ", "goatty", " on your phone.")))
+            .child(step(ui, "2", with_bold(ui, "Tap ", "Scan a code", " (under Add a host).")))
+            .child(step(ui, "3", "Point the camera at this code. That's all."))
+            .child(kit::hint(ui, reached))
+            .child(kit::hint(ui, format!("The code works once, for {} more.", mm_ss(w.secs_left))));
+        sec = sec.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(24.))
+                .p(px(20.))
+                .child(qr.show("net-phone-qr", "QR code to scan with goatty on your phone", QR_WIDTH))
+                .child(steps),
+        );
+        if !lan {
+            sec = sec.child(
+                row(ui, "No Tailscale on the phone?")
+                    .icon(Icon::Globe)
+                    .desc(format!("Let devices on your local network find and pair with {here} too, end-to-end encrypted"))
+                    .disabled(self.net.busy)
+                    .control(button_with(
+                        "net-phone-lan",
+                        None,
+                        "Allow local network",
+                        ButtonKind::Normal,
+                        ui,
+                        self.act(cx, |v, cx| v.net_do(vec![Request::EnableLan { port: None }], cx)),
+                    )),
+            );
+        } else if let Some(sc) = &w.short_code {
+            sec = sec.child(
+                row(ui, "Can't scan it?")
+                    .icon(Icon::KeyRound)
+                    .desc(format!("In the app, tap Add a host, pick {here} from the list and type this code"))
+                    .below(copyable_short_code("net-copy-short-code", sc.clone(), ui, cx)),
+            );
+        }
+        sec
+    }
+
+    /// The open pairing window. For a phone the QR code; for a computer the
+    /// short code (for discovered devices) and the full `goatty-pair:…` token.
+    /// Then waiting 6-digit requests.
     fn code_panel(&self, ui: Ui, s: &NetStatus, label: &str, local: bool, cx: &Context<'_, Self>) -> Option<kit::Section> {
         let w = s.pairing.as_ref()?;
-        let title = if local { "Pairing code for this computer".to_string() } else { format!("Pairing code for {label}") };
+        let here = if local { "this computer" } else { label };
+        let phone = self.net.pairs == Pairs::Phone;
+        let title = if phone { format!("Pair a phone with {here}") } else { format!("Pairing code for {here}") };
+        let opener = if phone { "net-pair-phone" } else { "net-pair-open" };
         let mut sec = section(ui, title).action(button_with(
             "net-pair-stop",
             None,
@@ -839,11 +971,14 @@ impl SettingsWindow {
             ButtonKind::Normal,
             ui,
             self.act_window(cx, |v, window, cx| {
-                focus::hand_over(&v.focus, focus::Handover::Control("net-pair-open".into()), window, cx);
+                focus::hand_over(&v.focus, focus::Handover::Control(opener.into()), window, cx);
                 v.net_do(vec![Request::ClosePairing], cx);
             }),
         ));
-        if let Some(sc) = &w.short_code {
+        if phone {
+            sec = self.phone_rows(sec, ui, s, here, cx);
+        }
+        if let Some(sc) = w.short_code.as_ref().filter(|_| !phone) {
             sec = sec.child(
                 row(ui, "Short code for discovered devices & phone")
                     .icon(Icon::KeyRound)
@@ -854,7 +989,7 @@ impl SettingsWindow {
                     .below(copyable_short_code("net-copy-short-code", sc.clone(), ui, cx)),
             );
         }
-        if let Some(tok) = &w.token {
+        if let Some(tok) = w.token.as_ref().filter(|_| !phone) {
             sec = sec.child(
                 row(ui, "Full pairing code (for manual entry)")
                     .icon(Icon::Copy)
@@ -871,6 +1006,9 @@ impl SettingsWindow {
                     .icon(Icon::CircleX)
                     .desc("It isn't paired. To try again, start on that device and compare the new code."),
             );
+        }
+        if w.pending.is_empty() && phone {
+            return Some(sec);
         }
         if w.pending.is_empty() {
             let name = s.tailscale.running().map_or(label, |r| r.me.name.as_str());
@@ -1347,13 +1485,17 @@ impl SettingsWindow {
         if let Some(quick) = s.filter(|_| !local).and_then(|s| self.ssh_quick_pair(ui, s, &label, cx)) {
             page = page.child(quick);
         }
+        // The QR code comes first, whole at any window size: it's all there is to do.
+        let code = s.and_then(|s| self.code_panel(ui, s, &label, local, cx));
+        let (first, code) = if self.net.pairs == Pairs::Phone { (code, None) } else { (None, code) };
+        let shown = first.is_some() || code.is_some();
+        page = page.children(first);
         page = page.child(kit::focus_target(ui, "Connect your computers", self.intro(ui, s, &label, local, cx)));
         if self.net.adding {
             page = page.child(self.add_panel(ui, cx));
         }
-        if let Some(code) = s.and_then(|s| self.code_panel(ui, s, &label, local, cx)) {
-            page = page.child(code);
-        } else if let Some(problem) = s.and_then(|s| self.route_problem(ui, s, cx)) {
+        page = page.children(code);
+        if let Some(problem) = s.filter(|_| !shown).and_then(|s| self.route_problem(ui, s, cx)) {
             page = page.child(problem);
         }
         if !local && let Some(s) = s {
@@ -1376,5 +1518,57 @@ fn device_via(d: &goatty_net::discovery::DiscoveredDevice) -> String {
         (Some(lan), None) => format!("LAN {}", lan.addr),
         (None, Some(_)) => "Tailscale".into(),
         (None, None) => "network".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use goatty_net::gateway::PairingWindow;
+
+    use super::*;
+
+    fn device(key: &str, paired_unix: u64) -> Device {
+        Device { key: key.into(), name: format!("phone {key}"), paired_unix }
+    }
+
+    fn status(open: bool, devices: Vec<Device>) -> NetStatus {
+        NetStatus {
+            tailscale: State::NotInstalled,
+            available: false,
+            port: 7422,
+            route: RouteStatus::Off,
+            listening: false,
+            pairing: open.then(|| PairingWindow { secs_left: 300, pending: vec![], withdrawn: vec![], token: None, short_code: None }),
+            devices,
+            key: String::new(),
+            lan_available: true,
+            lan_port: 7422,
+            lan_listening: true,
+            lan_addrs: vec!["192.168.1.20".into()],
+            lan_error: None,
+        }
+    }
+
+    #[test]
+    fn says_who_was_paired_through_the_open_window() {
+        let old = status(true, vec![device("a", 1)]);
+        let name = |new: &NetStatus| just_paired(&old, new).map(|d| d.key.clone());
+        assert_eq!(name(&status(false, vec![device("a", 1), device("b", 2)])), Some("b".into()));
+        assert_eq!(name(&status(false, vec![device("a", 2)])), Some("a".into()), "paired again");
+        assert_eq!(name(&status(false, vec![device("a", 1)])), None, "the time ran out");
+        assert_eq!(name(&status(false, vec![])), None, "unpaired");
+        // A device that came while no code was shown isn't news.
+        assert_eq!(just_paired(&status(false, vec![]), &old), None);
+    }
+
+    #[test]
+    fn reach_counts_only_ways_that_work() {
+        let mut s = status(true, vec![]);
+        assert_eq!(reach(&s), (true, false));
+        s.lan_addrs.clear();
+        s.available = true;
+        assert_eq!(reach(&s), (false, false), "wanted, but the route isn't there");
+        s.route = RouteStatus::Active;
+        assert_eq!(reach(&s), (false, true));
     }
 }

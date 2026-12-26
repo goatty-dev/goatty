@@ -218,6 +218,18 @@ pub fn open_host_color(cx: &mut App, host: &str) {
     }
 }
 
+/// Open Settings → Network with the QR code a phone scans to pair with the
+/// host the window follows.
+pub fn open_pair_phone(cx: &mut App) {
+    open_at(cx, Some(Page::Network));
+    if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
+        let _ = handle.update(cx, |view, _, cx| {
+            view.search.update(cx, |i, cx| i.set_text("", cx));
+            view.net_show_code(network::Pairs::Phone, cx);
+        });
+    }
+}
+
 /// Reload the Settings window's host view after a background update (such as
 /// automatic prompt-theme syncing) when the user has no unapplied draft.
 pub fn refresh_host_if_clean(cx: &mut App) {
@@ -628,7 +640,7 @@ impl Page {
             Page::Environment => "path variables import",
             Page::Commands => "custom shortcuts palette",
             Page::Network => {
-                "lan local network mdns bonjour autodiscovery discover devices tailscale tailnet pair pairing code phone mobile"
+                "lan local network mdns bonjour autodiscovery discover devices tailscale tailnet pair pairing code phone mobile qr"
             }
             Page::Sync => "shared config hosts",
             Page::Troubleshooting => "diagnostics doctor status problems",

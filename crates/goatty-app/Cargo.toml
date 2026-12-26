@@ -31,6 +31,7 @@ serde_json.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 image.workspace = true
+qrcodegen.workspace = true
 regex.workspace = true
 unicode-width.workspace = true
 ttf-parser.workspace = true

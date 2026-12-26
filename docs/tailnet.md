@@ -39,7 +39,9 @@ Non-interactive / scripted form: `goatty net pair "$(ssh vps goattyd net pair --
 
 ### A phone
 
-`goattyd net pair --qr` also draws the pairing code as a QR code for goatty's phone app. It is always black on white, whatever the terminal's theme, and keeps its colors when piped (`ssh vps goattyd net pair --qr`). `--token-only` prints only the code and can't be combined with it.
+On the computer to open, click **Settings → Network → Pair a phone** (or run **Network: Pair a phone…** from the command palette) and scan the QR code with goatty's app: tap **Scan a code** there. That's all: the app pairs as soon as it read the code. If neither way in was on yet, the button turns on the local network, and Tailscale too when it's running and lets goatty, so the phone gets in with or without Tailscale. If only Tailscale is on, that choice is kept, and the panel offers the local network in one click for a phone without Tailscale. Nothing new goes over the wire: the QR code is the pairing window's one-time `goatty-pair:…` code (`goatty-app/src/ui/qr.rs`), so it also works for a remote host whose settings are open.
+
+In a terminal, `goattyd net pair --qr` also draws the pairing code as a QR code. It is always black on white, whatever the terminal's theme, and keeps its colors when piped (`ssh vps goattyd net pair --qr`). `--token-only` prints only the code and can't be combined with it.
 
 A computer without Tailscale: `goattyd ssh-code` (`--qr`) prints a `goatty-ssh:…` code to reach it over SSH, see [`remote-architecture.md`](remote-architecture.md) §5.
 

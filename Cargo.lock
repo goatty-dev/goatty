@@ -2324,6 +2324,7 @@ dependencies = [
  "libc",
  "log",
  "parking_lot 0.13.0",
+ "qrcodegen",
  "regex",
  "semver",
  "serde",

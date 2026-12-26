@@ -11,6 +11,7 @@ pub mod gallery;
 pub mod icons;
 pub mod previews;
 pub mod prompt_preview;
+pub mod qr;
 pub mod smooth_scroll;
 pub mod style;
 pub mod text_input;
