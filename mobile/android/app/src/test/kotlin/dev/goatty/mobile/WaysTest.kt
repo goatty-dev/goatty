@@ -75,6 +75,7 @@ import dev.goatty.mobile.ui.ways.HostTailscalePage
 import dev.goatty.mobile.ui.ways.ImportPage
 import dev.goatty.mobile.ui.ways.ImportedDialog
 import dev.goatty.mobile.ui.ways.KnownHostsPage
+import dev.goatty.mobile.ui.ways.PairCode
 import dev.goatty.mobile.ui.ways.PairDialog
 import dev.goatty.mobile.ui.ways.PairNearbyPage
 import dev.goatty.mobile.ui.ways.PairPage
@@ -169,6 +170,14 @@ class WaysTest {
     }
 
     @Test fun pair() = shoot("pair") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, null, false)) }
+    @Test fun pairing() = shoot("pair-busy") { PairDialog(FoundCode.Pair("box", "192.168.1.22", false, null, true), busy = true) }
+    @Test fun scannedCodeStartsOnce() {
+        val found = FoundCode.Pair("box", "192.168.1.22", false, null, true)
+        assertFalse(PairCode("", found).start())
+        val scanned = PairCode("", found, now = true)
+        assertTrue(scanned.start())
+        assertFalse(scanned.start())
+    }
     @Test fun pairInPlaceOfAnother() = shoot("pair-replace") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net (100.64.0.9)", false, "My box", false)) }
 
     @Test fun pairWithTailscaleOff() {

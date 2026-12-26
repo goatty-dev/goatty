@@ -27,7 +27,7 @@ In Xcode, pick the target **Goatty**, then **Signing & Capabilities**, choose yo
 
 ## What to try
 
-**Look around first** on the start screen opens a demo that needs no computer. For your own computer, tap **Add a host**.
+**Look around first** on the start screen opens a demo that needs no computer. For your own computer, tap **Scan a code** or **Add a host**.
 
 Nobody has held this app on a real device yet, so these are the parts to look at first:
 
@@ -36,7 +36,7 @@ Nobody has held this app on a real device yet, so these are the parts to look at
 - [ ] Scrolling: by hand, with a fling, at the top and the bottom, in `less` and `vim`
 - [ ] Selecting text: the handles, the loupe, Copy, dragging to the edge
 - [ ] Pinch to change the text size, swiping between tabs and panes
-- [ ] A code from the computer with the camera (`goattyd net pair --qr`), a dark terminal and a light one
+- [ ] A code from the computer with the camera: **Pair a phone** in goatty's settings under Network, and `goattyd net pair --qr` in a dark terminal and a light one
 - [ ] A key in the Secure Enclave ("Set up a key for me"), Face ID, the app lock
 - [ ] The question about the local network, and computers found nearby
 - [ ] Leaving the app for a minute and an hour, then coming back: the last screen is there at once and the shell goes on

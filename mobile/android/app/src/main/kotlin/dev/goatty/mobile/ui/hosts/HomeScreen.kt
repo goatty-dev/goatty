@@ -83,6 +83,7 @@ class HomeActions(
     val shell: (HostView) -> Unit = {},
     val host: (HostView) -> Unit = {},
     val add: () -> Unit = {},
+    val scan: () -> Unit = {},
     val lookAround: () -> Unit = {},
     val search: () -> Unit = {},
     val notices: () -> Unit = {},
@@ -122,6 +123,7 @@ fun HomeScreen(state: AppState) {
             shell = { state.open(Target.Shell(it.host.id, null)) },
             host = { state.go(Screen.Host(it.host.id)) },
             add = { state.go(Screen.AddHost) },
+            scan = { state.go(Screen.Scan) },
             lookAround = state::lookAround,
             search = { state.finder = Finder.EVERYTHING },
             notices = { state.go(Screen.Notices) },
@@ -180,7 +182,7 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
         }
     }) {
         if (hosts.isEmpty()) {
-            Welcome(act.add, act.lookAround)
+            Welcome(act.scan, act.add, act.lookAround)
             return@Page
         }
         hints()
@@ -276,7 +278,7 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
 private fun Told(text: String) = Text(text, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
 @Composable
-fun Welcome(onAdd: () -> Unit, onLookAround: () -> Unit = {}) {
+fun Welcome(onScan: () -> Unit, onAdd: () -> Unit, onLookAround: () -> Unit = {}) {
     // On its side a phone has no height to spare, and the buttons are what matters.
     val low = LocalWindow.current.low
     Column(Modifier.fillMaxWidth().padding(vertical = if (low) 12.dp else 48.dp, horizontal = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
@@ -286,15 +288,17 @@ fun Welcome(onAdd: () -> Unit, onLookAround: () -> Unit = {}) {
         }
         Text("Your terminals, still running", style = MaterialTheme.typography.headlineMedium, color = goatty.text.c, textAlign = TextAlign.Center)
         Text(
-            "Connect to a computer over SSH. What you start there keeps going when you leave.",
+            "In goatty on your computer, open the settings, go to Network and choose Pair a phone. Then scan the code.",
             style = MaterialTheme.typography.bodyLarge, color = goatty.muted.c, textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(12.dp))
         if (low) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PrimaryButton("Add a host", R.drawable.ic_plus, Modifier.weight(1f), onClick = onAdd)
+            PrimaryButton("Scan a code", R.drawable.ic_scan_qr_code, Modifier.weight(1f), onClick = onScan)
+            QuietButton("Add a host", R.drawable.ic_plus, Modifier.weight(1f), onClick = onAdd)
             QuietButton("Look around first", R.drawable.ic_play, Modifier.weight(1f), onClick = onLookAround)
         } else {
-            PrimaryButton("Add a host", R.drawable.ic_plus, Modifier.fillMaxWidth(), onClick = onAdd)
+            PrimaryButton("Scan a code", R.drawable.ic_scan_qr_code, Modifier.fillMaxWidth(), onClick = onScan)
+            QuietButton("Add a host", R.drawable.ic_plus, Modifier.fillMaxWidth(), onClick = onAdd)
             QuietButton("Look around first", R.drawable.ic_play, Modifier.fillMaxWidth(), onClick = onLookAround)
         }
     }

@@ -77,15 +77,20 @@ struct PairCode: Equatable {
     let replaces: String?
     /// It's only reached in its own network, not over Tailscale.
     let near: Bool
+    /// It has its yes already: pairing starts by itself, once.
+    var now = false
 }
 
 extension AppState {
-    /// Do what a scanned, pasted or opened code is for. `unknown`: it isn't one.
-    func useCode(_ text: String, unknown: (@MainActor (String) -> Void)? = nil) {
+    /// Do what a scanned, pasted or opened code is for. `scanned`: with this app's camera, which is a yes to
+    /// pairing. Others can open links, and a clipboard holds what somebody else put there. `unknown`: it isn't one.
+    func useCode(_ text: String, scanned: Bool = false, unknown: (@MainActor (String) -> Void)? = nil) {
         run({ [core] in try core.app.readCode(text: text) }, done: { found in
             switch found {
             case .pair(let name, let address, let known, let replaces, let near):
-                self.code = PairCode(text: text, name: name, address: address, known: known, replaces: replaces, near: near)
+                self.code = PairCode(
+                    text: text, name: name, address: address, known: known, replaces: replaces, near: near, now: scanned && replaces == nil
+                )
             case .ssh(let host, let known):
                 if let known {
                     self.say("You have this host already.")
@@ -124,11 +129,19 @@ private struct PairAsk: View {
     init(state: AppState, code: PairCode) {
         self.state = state
         self.code = code
+        _busy = State(initialValue: code.now)
     }
 
     var body: some View {
         PairDialog(found: code, busy: busy, failed: failed, onPair: { pair() }, onTailscale: { openTailscale() }, onDismiss: { state.code = nil })
             .modifier(TailscaleBack(state: state, waiting: isOff(failed), onBack: { pair() }))
+            .onAppear {
+                if code.now {
+                    // Not a second time, should it appear again.
+                    state.code?.now = false
+                    pair()
+                }
+            }
     }
 
     private func pair() {
@@ -164,6 +177,7 @@ struct PairDialog: View {
     var onDismiss: () -> Void = {}
 
     private var title: String {
+        if busy { return "Pairing with \(found.name)" }
         if let replaces = found.replaces { return "Replace \(replaces)?" }
         return found.known ? "Pair with \(found.name) again?" : "Pair with \(found.name)?"
     }
