@@ -52,7 +52,7 @@ If the headless server is reachable over SSH right now (for example on your loca
 - From an active SSH tab in goatty: **Ctrl+Shift+P → Tailnet: Pair this SSH host over Tailscale**, right-click the host's tab group → **Pair over Tailscale**, or open **Settings → Network** → **Open HOST without SSH** → **Pair**.
 - From anywhere: **Settings → Network → Add a computer → Reach it with SSH instead?**, **Ctrl+Shift+P → Tailnet: Pair an SSH host over Tailscale…**, or `goatty net pair --ssh HOST`.
 
-goatty enables Tailscale Serve on the remote host over the already-authenticated SSH link, authorizes this computer's device key there, pins the host locally, and verifies Tailscale reachability. From then on it connects directly over Tailscale without SSH (`Ctrl+Shift+H` or `goatty --tailnet HOST`).
+goatty enables Tailscale Serve on the remote host over the already-authenticated SSH link, authorizes this computer's device key there, pins the host locally, and verifies Tailscale reachability. From then on it connects directly over Tailscale without SSH (`Ctrl+Shift+H` or `goatty --tailnet HOST`). The SSH host and the paired one are one computer in goatty's lists, and SSH stays as the fallback ([`remote-architecture.md`](remote-architecture.md) §5a, "One computer, several routes").
 
 ### Two computers with screens (6-digit code)
 

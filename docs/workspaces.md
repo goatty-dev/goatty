@@ -28,6 +28,7 @@ Not to be confused with `crates/goatty-app/src/workspace/`, the GUI window's roo
 - **Cross-machine peer discovery (`SetWorkspacePeers`):** each participating daemon stores lightweight `WorkspacePeer` hints (host id, label, Tailnet DNS, SSH alias, tab count) of the other hosts in that workspace. When another goatty instance connects to one host in the workspace:
   - **Local**, **already-connected**, and **paired Tailnet** peer hosts auto-connect in the background and join the workspace's `WorkspaceUid`.
   - **Unconnected SSH**, **unconfigured**, or **offline** peer hosts never trigger blind SSH connections; they appear as **click-to-connect ghost pills** in the tab bar / sidebar (with a hover `×` to dismiss them for that workspace).
+  - A peer that is another route to a host the window has already (`routes::same_host`) is that host, not another peer.
 
 ## Lifecycle and windows
 

@@ -207,7 +207,7 @@ impl SavedWorkspaces {
                 }
                 rec.active = rec.active.max(active);
                 if let Some(h) = host
-                    && !rec.hosts.contains(&h)
+                    && !rec.hosts.iter().any(|o| o.is(&h))
                 {
                     rec.hosts.push(h);
                 }
@@ -250,11 +250,11 @@ impl SavedWorkspaces {
                     rec.active = rec.active.max(w.active);
                     if let Some(sh) = saved_host {
                         if has_presence {
-                            if !rec.hosts.contains(sh) {
+                            if !rec.hosts.iter().any(|o| o.is(sh)) {
                                 rec.hosts.push(sh.clone());
                             }
                         } else {
-                            rec.hosts.retain(|h| h != sh);
+                            rec.hosts.retain(|h| !h.is(sh));
                         }
                     }
                 }
@@ -280,7 +280,7 @@ impl SavedWorkspaces {
         if let Some(sh) = saved_host {
             for rec in &mut self.workspaces {
                 if !seen_uids.contains(&rec.uid) {
-                    rec.hosts.retain(|h| h != sh);
+                    rec.hosts.retain(|h| !h.is(sh));
                 }
             }
         }
@@ -314,14 +314,14 @@ impl SavedWorkspaces {
     pub fn remove_host(&mut self, uid: WorkspaceUid, host: &SavedHost) -> bool {
         let Some(rec) = self.get_mut(uid) else { return false };
         let before = rec.hosts.len();
-        rec.hosts.retain(|h| h != host);
+        rec.hosts.retain(|h| !h.is(host));
         rec.hosts.len() != before
     }
 
     /// Add `host` to workspace `uid`'s persisted host list.
     pub fn add_host(&mut self, uid: WorkspaceUid, host: SavedHost) -> bool {
         let Some(rec) = self.get_mut(uid) else { return false };
-        if rec.hosts.contains(&host) {
+        if rec.hosts.iter().any(|o| o.is(&host)) {
             return false;
         }
         rec.hosts.push(host);
@@ -549,7 +549,7 @@ impl Store {
                 name_updated_at: rec.name_updated_at,
                 active: rec.active,
                 live_members: Vec::new(),
-                saved_hosts: rec.hosts.clone(),
+                saved_hosts: once_each(&rec.hosts),
                 peers: Vec::new(),
             });
         }
@@ -616,6 +616,17 @@ impl Store {
     pub fn summary(&self, uid: WorkspaceUid) -> Option<WorkspaceSummary> {
         self.summaries(Some(uid)).into_iter().find(|s| s.uid == uid)
     }
+}
+
+/// `hosts` with each computer once, as it's known now.
+fn once_each(hosts: &[SavedHost]) -> Vec<SavedHost> {
+    let mut out: Vec<SavedHost> = Vec::with_capacity(hosts.len());
+    for h in hosts.iter().map(SavedHost::canonical) {
+        if !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    out
 }
 
 /// Initialize the global store and flush pending writes on quit.

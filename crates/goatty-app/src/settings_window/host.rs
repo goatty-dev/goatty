@@ -77,10 +77,10 @@ impl HostLink {
         }
     }
 
-    /// The underlying SSH daemon connection, if this link reaches a host over SSH.
+    /// The daemon connection, if it currently reaches its host over SSH.
     pub fn ssh_connection(&self) -> Option<Arc<Connection>> {
         match self {
-            HostLink::Daemon(c) if matches!(c.endpoint(), goatty_client::Endpoint::Ssh(_)) => Some(c.clone()),
+            HostLink::Daemon(c) if matches!(c.route(), goatty_client::Endpoint::Ssh(_)) => Some(c.clone()),
             _ => None,
         }
     }

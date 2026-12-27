@@ -97,13 +97,30 @@ pub(super) enum StripItem {
     Tab(TabView),
 }
 
-/// The color of the tab group of the host named `name`: its chosen color,
-/// else the automatic one.
+/// The color of the tab group of the host named `name`: its chosen color
+/// (under any name the computer has), else the automatic one.
 pub(crate) fn host_rgb(name: &str, settings: &AppSettings) -> goatty_config::Color {
-    match settings.client.tabs.host_color(name).unwrap_or_else(|| HostColor::automatic(name)) {
+    match chosen_color(name, settings).unwrap_or_else(|| HostColor::automatic(name)) {
         HostColor::Ansi(i) => settings.colors.ansi[usize::from(i) % 16],
         HostColor::Custom(c) => c,
     }
+}
+
+/// The color chosen for the host named `name`, if any.
+pub(crate) fn chosen_color(name: &str, settings: &AppSettings) -> Option<HostColor> {
+    let tabs = &settings.client.tabs;
+    tabs.host_color(name).or_else(|| crate::routes::other_names(name).iter().find_map(|n| tabs.host_color(n)))
+}
+
+/// Choose the color of the host named `name`; `None`: automatic again,
+/// also under the computer's other names.
+pub(crate) fn choose_color(tabs: &mut goatty_config::TabSettings, name: &str, color: Option<HostColor>) {
+    if color.is_none() {
+        for other in crate::routes::other_names(name) {
+            tabs.set_host_color(&other, None);
+        }
+    }
+    tabs.set_host_color(name, color);
 }
 
 /// [`host_rgb`] as the tab strip draws it.

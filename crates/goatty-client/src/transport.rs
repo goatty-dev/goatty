@@ -155,6 +155,8 @@ pub struct SshTarget {
     /// terminal: `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force`. The GUI
     /// passes itself (see [`crate::askpass`]).
     pub askpass: Option<PathBuf>,
+    /// ssh's `ConnectTimeout`, in seconds ([`CONNECT_TIMEOUT`]).
+    pub connect_timeout: u32,
     /// The ssh client to run (tests substitute a fake).
     pub program: String,
     /// The host turned out to run Windows (its OpenSSH runs commands with
@@ -182,6 +184,13 @@ pub struct SshTarget {
 /// and the reconnects after it, and for opening another window soon after.
 pub const SHARED_LOGIN_PERSIST: &str = "300";
 
+/// How long ssh may take to reach a host, in seconds.
+pub const CONNECT_TIMEOUT: u32 = 10;
+/// The same for a route with another one to try after it
+/// ([`Endpoint::with_quick_timeout`]): away from home, the home network's
+/// address shouldn't hold up the one that works.
+const QUICK_CONNECT_TIMEOUT: u32 = 5;
+
 /// The OpenSSH client to run: `ssh` from `PATH`. On Windows, when it isn't
 /// on `PATH`, the one Windows ships (`%SystemRoot%\System32\OpenSSH\ssh.exe`,
 /// Windows 10 1809 and later) if it's there.
@@ -205,6 +214,7 @@ impl SshTarget {
             host: host.into(),
             remote_daemon: None,
             askpass: None,
+            connect_timeout: CONNECT_TIMEOUT,
             program: ssh_program(),
             windows: Arc::default(),
             via: Via::Ssh,
@@ -261,7 +271,8 @@ impl SshTarget {
         if !interactive {
             c.args(["-o", "BatchMode=yes"]);
         }
-        c.args(["-T", "-e", "none", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=10"]);
+        c.args(["-T", "-e", "none", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o"]);
+        c.arg(format!("ConnectTimeout={}", self.connect_timeout));
         if let Some(path) = self.shared_login() {
             c.args(["-o", "ControlMaster=auto", "-o"]).arg(format!("ControlPath=\"{path}\""));
             c.args(["-o", &format!("ControlPersist={SHARED_LOGIN_PERSIST}")]);
@@ -511,6 +522,29 @@ impl Endpoint {
 
     pub fn is_local(&self) -> bool {
         matches!(self, Endpoint::Local)
+    }
+
+    /// Whether both take the same way to the same goattyd.
+    pub fn same(&self, other: &Endpoint) -> bool {
+        match (self, other) {
+            (Endpoint::Local, Endpoint::Local) => true,
+            (Endpoint::Ssh(a), Endpoint::Ssh(b)) | (Endpoint::Wsl(a), Endpoint::Wsl(b)) => {
+                a.host == b.host && a.remote_daemon == b.remote_daemon
+            }
+            (Endpoint::Tailnet(a), Endpoint::Tailnet(b)) => a.dns == b.dns,
+            (Endpoint::Command { label: a, program: pa, args: aa }, Endpoint::Command { label: b, program: pb, args: ab }) => {
+                a == b && pa == pb && aa == ab
+            }
+            _ => false,
+        }
+    }
+
+    /// This endpoint, giving up sooner when nothing answers.
+    pub(crate) fn with_quick_timeout(mut self) -> Self {
+        if let Endpoint::Ssh(t) = &mut self {
+            t.connect_timeout = t.connect_timeout.min(QUICK_CONNECT_TIMEOUT);
+        }
+        self
     }
 
     pub fn label(&self) -> &str {

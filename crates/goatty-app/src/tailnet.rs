@@ -24,6 +24,7 @@ use parking_lot::Mutex;
 use crate::command_palette::input::Suggestion;
 use crate::command_palette::{Ask, Command, Field};
 use crate::hosts::{self, HostRef, OpenRequest};
+use crate::session::AttachMode;
 use crate::settings::AppSettings;
 use crate::settings_window::{HostLink, HostLinkGlobal};
 use crate::toast::{self, Toast};
@@ -36,7 +37,7 @@ pub fn paths() -> Option<Paths> {
 }
 
 /// The hosts this computer paired with.
-fn known() -> Vec<KnownHost> {
+pub fn known() -> Vec<KnownHost> {
     paths().map(|p| tailnet::known_hosts(&p)).unwrap_or_default()
 }
 
@@ -53,6 +54,13 @@ pub struct TailnetList {
     /// When the last discovery finished: the palette opens often, and each
     /// discovery probes online peers / queries mDNS.
     finished: Option<std::time::Instant>,
+}
+
+impl TailnetList {
+    /// A refresh finished: `known` is what the file says.
+    pub fn has_read(&self) -> bool {
+        self.finished.is_some() || self.discovery.is_some()
+    }
 }
 
 /// Discovery runs at most this often unless explicitly forced.
@@ -129,6 +137,8 @@ pub fn refresh(cx: &mut App) {
 pub struct Entry {
     pub dns: String,
     pub name: String,
+    /// The name to show: the user's own for the computer, else `name`.
+    pub label: String,
     pub paired: bool,
     /// One line: transport, path, offline, ready to pair, ….
     pub detail: String,
@@ -191,9 +201,13 @@ pub fn entries(known: &[KnownHost], discovery: Option<&Discovery>) -> Vec<Entry>
                     }
                 }
             };
+            // The name the user gave one of its SSH hosts, if any.
+            let host = HostRef::Tailnet { dns: h.dns.clone(), name: h.name.clone() };
+            let label = crate::routes::computer(&host).map(|c| c.label.clone());
             Entry {
                 dns: h.dns.clone(),
                 name: h.name.clone(),
+                label: label.unwrap_or_else(|| h.name.clone()),
                 paired: fd.is_none_or(|f| !f.key_changed),
                 detail,
                 device: fd.cloned(),
@@ -212,6 +226,7 @@ pub fn entries(known: &[KnownHost], discovery: Option<&Discovery>) -> Vec<Entry>
             out.push(Entry {
                 dns: fd.device.host_id(),
                 name: fd.device.name.clone(),
+                label: fd.device.name.clone(),
                 paired: false,
                 detail,
                 device: Some(fd.clone()),
@@ -272,7 +287,7 @@ pub fn command(e: &Entry) -> Command {
         let host = HostRef::Tailnet { dns: e.dns.clone(), name: e.name.clone() };
         let id = format!("tailnet.host:{}", e.dns);
         let category = if e.has_lan && !e.has_tailscale { "LAN" } else { "Tailnet" };
-        let mut c = Command::handler(&id, category, &format!("Connect to {}", e.name), move |_, cx| {
+        let mut c = Command::handler(&id, category, &format!("Connect to {}", e.label), move |_, cx| {
             let place = cx.global::<AppSettings>().client.ssh.open_in;
             hosts::open(cx, OpenRequest { host: host.clone(), attach: hosts::default_attach(cx), conn: None, place });
         });
@@ -301,6 +316,9 @@ pub fn command(e: &Entry) -> Command {
             words.push(lan.addr.as_str());
         }
     }
+    let computer = crate::routes::computer(&HostRef::Tailnet { dns: e.dns.clone(), name: e.name.clone() });
+    words.push(&e.name);
+    words.extend(computer.iter().flat_map(|c| &c.routes).map(|r| r.host.label()));
     c = c.keywords(&words);
     c.only_when_searched = true;
     c
@@ -354,41 +372,15 @@ pub fn connect(cx: &mut App, dns: &str, name: &str) {
     );
 }
 
-/// Switch an existing SSH connection (`replace`) to its paired tailnet host
-/// (`dns`, `name`), replacing its tabs in-place in any window that shows it
-/// (#614). Falls back to [`connect`] if no window currently shows `replace`.
-pub fn switch_from_ssh(cx: &mut App, replace: Arc<Connection>, dns: &str, name: &str) {
-    let endpoint = HostRef::Tailnet { dns: dns.to_string(), name: name.to_string() }.endpoint();
-    let dns = dns.to_string();
-    let name = name.to_string();
-    cx.defer(move |cx| {
-        let last = cx.try_global::<crate::hosts::LastWorkspace>().map(|w| w.0);
-        let mut windows = cx.windows();
-        if let Some(last) = last
-            && let Some(pos) = windows.iter().position(|w| *w == last)
-        {
-            let w = windows.remove(pos);
-            windows.insert(0, w);
-        }
-        let mut replaced_any = false;
-        for handle in windows {
-            let replaced = handle.update(cx, |root, window, cx| {
-                let Ok(ws) = root.downcast::<crate::workspace::Workspace>() else { return false };
-                if !ws.read(cx).shows_connection(&replace) {
-                    return false;
-                }
-                if !replaced_any {
-                    window.activate_window();
-                }
-                ws.update(cx, |ws, cx| ws.replace_connection(replace.clone(), endpoint.clone(), window, cx));
-                true
-            });
-            if matches!(replaced, Ok(true)) {
-                replaced_any = true;
-            }
-        }
-        if !replaced_any {
-            connect(cx, &dns, &name);
+/// Move an SSH connection to its paired host (`dns`, `name`) and show it:
+/// its tabs stay as they are (#614).
+pub fn switch_from_ssh(cx: &mut App, conn: Arc<Connection>, dns: &str, name: &str) {
+    let host = HostRef::Tailnet { dns: dns.to_string(), name: name.to_string() };
+    let shown = conn.endpoint().label().to_string();
+    crate::routes::switch(conn.clone(), host.endpoint(), shown, "Paired, without SSH".into(), cx, move |ok, cx| {
+        if ok {
+            let place = cx.global::<AppSettings>().client.ssh.open_in;
+            hosts::open(cx, OpenRequest { host, attach: AttachMode::Join(None), conn: Some(conn), place });
         }
     });
 }
@@ -659,8 +651,8 @@ pub fn ask_pair_host(window: &mut Window, cx: &mut App) {
 pub fn pair_current_ssh_host(window: &mut Window, cx: &mut App) {
     let link = cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.clone());
     match link {
-        Some(HostLink::Daemon(conn)) if matches!(conn.endpoint(), Endpoint::Ssh(_)) => pair_ssh_connection(conn, cx),
-        Some(HostLink::Daemon(conn)) if matches!(conn.endpoint(), Endpoint::Tailnet(_)) => {
+        Some(HostLink::Daemon(conn)) if matches!(conn.route(), Endpoint::Ssh(_)) => pair_ssh_connection(conn, cx),
+        Some(HostLink::Daemon(conn)) if matches!(conn.route(), Endpoint::Tailnet(_)) => {
             toast::show(cx, Toast::info(format!("Already connected to {} directly", conn.endpoint().label())).key("tailnet.pair.ssh"));
         }
         _ => ask_pair_ssh(window, cx),
@@ -697,7 +689,8 @@ pub fn pair_ssh_host(cx: &mut App, ssh_host: String) {
     );
     cx.spawn(async move |cx| {
         let ep = endpoint.clone();
-        let opened = cx.background_executor().spawn(async move { hosts::pool::open(ep) }).await;
+        // Over SSH itself: this also repairs a pairing that stopped working.
+        let opened = cx.background_executor().spawn(async move { hosts::pool::open_exact(ep) }).await;
         match opened {
             Ok(conn) => cx.update(|cx| pair_ssh_connection_in(conn, Some(id), cx)),
             Err(e) => {

@@ -158,7 +158,14 @@ struct View {
 type Reader = std::io::BufReader<Box<dyn Read + Send>>;
 
 struct Shared {
+    /// The host as it was opened: its name and identity for as long as the
+    /// connection lives, whichever route the link takes.
     endpoint: Endpoint,
+    /// The ways to reach that host's goattyd, tried in this order on every
+    /// connect. Never empty.
+    routes: Mutex<Vec<Endpoint>>,
+    /// The route the current (or last) link took.
+    route: Mutex<Endpoint>,
     opts: StreamOpts,
     /// Active flow-control window in bytes (starts at `opts.window` and
     /// tracks `ServerMsg::FlowWindow` on remote v15+ links).
@@ -228,22 +235,58 @@ impl Shared {
         }
     }
 
-    /// Open a transport and shake hands, announcing a lower version once if
-    /// an old daemon asks for it.
+    /// Connect over the first route that gets there. A route that can't be
+    /// reached makes way for the next one, unless that's no help
+    /// ([`is_final`]).
+    fn connect(&self, interactive: bool) -> Result<(Reader, HostInfo, u32)> {
+        let routes = self.routes.lock().clone();
+        let last = routes.len() - 1;
+        let mut failed: Vec<anyhow::Error> = Vec::new();
+        for (i, route) in routes.into_iter().enumerate() {
+            let route = if i < last { route.with_quick_timeout() } else { route };
+            match self.connect_route(&route, interactive) {
+                Ok(link) => {
+                    if last > 0 {
+                        log::info!("reached goattyd on {} over {}", self.endpoint.label(), route.cache_key());
+                    }
+                    return Ok(link);
+                }
+                Err(e) => {
+                    self.close_transport();
+                    if self.closed.load(Ordering::Acquire) || is_final(&e, interactive) {
+                        return Err(e);
+                    }
+                    if last > 0 {
+                        log::info!("no way to {} over {}: {e:#}", self.endpoint.label(), route.cache_key());
+                    }
+                    failed.push(e);
+                }
+            }
+        }
+        // An automatic retry gives up (until the user steps in) only when
+        // every route needs them: a route that's merely down may come back.
+        // The user hears first of what they can do something about.
+        let shown = failed.iter().position(|e| needs_user_input(e) == interactive).unwrap_or(0);
+        let e = failed.swap_remove(shown);
+        Err(if last > 0 { e.context(format!("none of the {} connections to {} work", last + 1, self.endpoint.label())) } else { e })
+    }
+
+    /// Open a transport over `route` and shake hands, announcing a lower
+    /// version once if an old daemon asks for it.
     /// `interactive: false` for automatic reconnects (ssh must not prompt).
     /// A host that turns out to run Windows is asked again, the Windows way
     /// (`remote::RetryAsWindows`).
-    fn connect(&self, interactive: bool) -> Result<(Reader, HostInfo, u32)> {
+    fn connect_route(&self, route: &Endpoint, interactive: bool) -> Result<(Reader, HostInfo, u32)> {
         for _ in 0..3 {
             if self.closed.load(Ordering::Acquire) {
                 bail!("connection closed");
             }
-            match self.handshake(self.endpoint.connect(interactive)?, interactive) {
+            match self.handshake(route, route.connect(interactive)?, interactive) {
                 Ok(Some(ok)) => return Ok(ok),
                 Ok(None) => {}
                 Err(e) if e.downcast_ref::<remote::RetryAsWindows>().is_some() => log::info!("{e}"),
                 Err(e) => {
-                    if let Endpoint::Wsl(t) = &self.endpoint
+                    if let Endpoint::Wsl(t) = route
                         && t.wsl_vsock.lock().take().is_some()
                     {
                         log::debug!("WSL handshake failed with cached AF_VSOCK endpoint ({e:#}); retrying");
@@ -253,11 +296,11 @@ impl Shared {
                 }
             }
         }
-        bail!("goattyd via {} keeps rejecting the handshake", self.endpoint.label())
+        bail!("goattyd via {} keeps rejecting the handshake", route.label())
     }
 
     /// `None`: try again with the (now lowered) announced version.
-    fn handshake(&self, mut t: Transport, interactive: bool) -> Result<Option<(Reader, HostInfo, u32)>> {
+    fn handshake(&self, route: &Endpoint, mut t: Transport, interactive: bool) -> Result<Option<(Reader, HostInfo, u32)>> {
         let announced = self.announce.load(Ordering::Relaxed);
         let stderr = t.stderr.clone();
         // A transport that never answers (hung ssh) is torn down by the caller
@@ -276,9 +319,17 @@ impl Shared {
             .write_all(&handshake::hello(&self.client_name, announced)?)
             .and_then(|()| t.writer.flush())
             .map_err(anyhow::Error::from)
-            .and_then(|()| handshake::read_greeting(&mut t.reader, self.endpoint.label(), announced));
+            .and_then(|()| handshake::read_greeting(&mut t.reader, route.label(), announced));
         match greeting {
             Ok(Outcome::Ok(g)) => {
+                // Another route than last time must lead to the same goattyd:
+                // the panes attach to its sessions by number.
+                if !route.same(&self.route.lock()) && !self.same_daemon(&g.host, g.pid) {
+                    let known = self.host.lock().clone();
+                    self.close_transport();
+                    bail!("{} leads to {}@{}, not to {}@{}", route.label(), g.host.user, g.host.hostname, known.user, known.hostname);
+                }
+                *self.route.lock() = route.clone();
                 let _ = self.out.send(WriterCmd::Replace(t.writer));
                 self.version.store(g.version, Ordering::Relaxed);
                 self.daemon_pid.store(g.pid, Ordering::Relaxed);
@@ -291,13 +342,11 @@ impl Shared {
                 if g.version >= HISTORY_SINCE && !matches!(self.endpoint, Endpoint::Local | Endpoint::Wsl(_)) {
                     self.send(&ClientMsg::Compress { zstd: true });
                 }
-                if self.endpoint.remote_target().is_some() {
-                    *self.remote_probe.lock() = remote::parse_probe(&stderr.snapshot());
-                }
+                *self.remote_probe.lock() = route.remote_target().and_then(|_| remote::parse_probe(&stderr.snapshot()));
                 Ok(Some((t.reader, g.host, g.pid)))
             }
             Ok(Outcome::RetryWith(v)) => {
-                log::info!("goattyd via {} only speaks protocol v{v}; reconnecting with that", self.endpoint.label());
+                log::info!("goattyd via {} only speaks protocol v{v}; reconnecting with that", route.label());
                 self.close_transport();
                 self.announce.store(v, Ordering::Relaxed);
                 Ok(None)
@@ -310,13 +359,24 @@ impl Shared {
                     c.reap(EXIT_GRACE);
                 }
                 let lines = stderr.wait(STDERR_GRACE);
-                Err(match &self.endpoint {
+                Err(match route {
                     Endpoint::Ssh(target) | Endpoint::Wsl(target) => remote::diagnose(target, e, &lines, stderr.exit(), interactive),
                     Endpoint::Local => crate::local::diagnose(e),
                     _ => remote::with_stderr(e, &lines),
                 })
             }
         }
+    }
+
+    /// Whether the goattyd that answered as `host` (process `pid`) is the one
+    /// this connection was on: the same process, or after a restart the same
+    /// user on the same computer (macOS changes the domain of its host name
+    /// with the network). Anything goes for the first link.
+    fn same_daemon(&self, host: &HostInfo, pid: u32) -> bool {
+        let known = self.host.lock();
+        let name = |h: &HostInfo| h.hostname.split('.').next().unwrap_or_default().to_ascii_lowercase();
+        known.hostname.is_empty()
+            || (known.user == host.user && (name(&known) == name(host) || pid == self.daemon_pid.load(Ordering::Relaxed)))
     }
 }
 
@@ -328,20 +388,38 @@ pub struct Connection {
 
 impl Connection {
     pub fn open(endpoint: Endpoint, client_name: &str) -> Result<Arc<Self>> {
-        Self::open_inner(endpoint, client_name, true, None)
+        Self::open_inner(endpoint, Vec::new(), client_name, true, None)
+    }
+
+    /// Connect to `endpoint`'s goattyd over the first of `routes` that gets
+    /// there, now and after every lost link. `endpoint` names the host
+    /// ([`Self::endpoint`]) and is the only route when `routes` is empty.
+    pub fn open_routes(endpoint: Endpoint, routes: Vec<Endpoint>, client_name: &str) -> Result<Arc<Self>> {
+        Self::open_inner(endpoint, routes, client_name, true, None)
     }
 
     /// One-shot link that does not automatically reconnect if it drops, and
     /// optionally bounds the initial `Hello` handshake with `handshake_timeout`.
     pub fn open_once(endpoint: Endpoint, client_name: &str, handshake_timeout: Option<Duration>) -> Result<Arc<Self>> {
-        Self::open_inner(endpoint, client_name, false, handshake_timeout)
+        Self::open_inner(endpoint, Vec::new(), client_name, false, handshake_timeout)
     }
 
-    fn open_inner(endpoint: Endpoint, client_name: &str, auto_reconnect: bool, handshake_timeout: Option<Duration>) -> Result<Arc<Self>> {
+    fn open_inner(
+        endpoint: Endpoint,
+        mut routes: Vec<Endpoint>,
+        client_name: &str,
+        auto_reconnect: bool,
+        handshake_timeout: Option<Duration>,
+    ) -> Result<Arc<Self>> {
+        if routes.is_empty() {
+            routes.push(endpoint.clone());
+        }
         let opts = endpoint.default_opts();
         let (out, out_rx) = flume::unbounded();
         let (reconnect_tx, reconnect_rx) = flume::bounded(1);
         let shared = Arc::new(Shared {
+            route: Mutex::new(routes[0].clone()),
+            routes: Mutex::new(routes),
             endpoint,
             opts,
             flow_window: AtomicU32::new(opts.window),
@@ -418,6 +496,55 @@ impl Connection {
 
     pub fn endpoint(&self) -> &Endpoint {
         &self.shared.endpoint
+    }
+
+    /// The route the current (or last) link took: one of [`Self::routes`].
+    pub fn route(&self) -> Endpoint {
+        self.shared.route.lock().clone()
+    }
+
+    /// The ways to reach the host, in the order they are tried.
+    pub fn routes(&self) -> Vec<Endpoint> {
+        self.shared.routes.lock().clone()
+    }
+
+    /// Use `routes` from the next connect on (ignored when empty). The
+    /// current link stays.
+    pub fn set_routes(&self, routes: Vec<Endpoint>) {
+        if !routes.is_empty() {
+            *self.shared.routes.lock() = routes;
+        }
+    }
+
+    /// Move the link to `route`, trying it before the others; its sessions
+    /// attach again by themselves. Waits up to `timeout` for the new link and
+    /// returns whether it took `route` (else another route, or none yet).
+    /// ssh may prompt. Blocks.
+    pub fn switch_route(&self, route: &Endpoint, timeout: Duration) -> bool {
+        let s = &self.shared;
+        {
+            let mut routes = s.routes.lock();
+            routes.retain(|r| !r.same(route));
+            routes.insert(0, route.clone());
+        }
+        if self.is_connected() && s.route.lock().same(route) {
+            return true;
+        }
+        let before = s.link_gen.load(Ordering::Acquire);
+        if self.is_connected() {
+            s.close_transport();
+        }
+        self.reconnect();
+        let deadline = Instant::now() + timeout;
+        // The generation changes when the old link is gone, before the next one.
+        let was_down = !self.is_connected();
+        while Instant::now() < deadline {
+            if self.is_connected() && (was_down || s.link_gen.load(Ordering::Acquire) != before) {
+                return s.route.lock().same(route);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
     }
 
     pub fn host(&self) -> HostInfo {
@@ -1192,11 +1319,13 @@ impl Connection {
         self.shared.close_transport();
     }
 
-    /// Connectable SSH host destination for this endpoint (`SshTarget::host`, or
-    /// the Tailnet MagicDNS name without a trailing dot), or `None` for local
-    /// and custom `--via` command endpoints.
+    /// Connectable SSH host destination for this host (`SshTarget::host` of
+    /// the route in use, else of another SSH route, else the Tailnet MagicDNS
+    /// name without a trailing dot), or `None` for local and custom `--via`
+    /// command endpoints.
     pub fn ssh_host(&self) -> Option<String> {
-        match self.endpoint() {
+        let ssh = std::iter::once(self.route()).chain(self.routes()).find(|r| matches!(r, Endpoint::Ssh(_)));
+        match ssh.as_ref().unwrap_or(self.endpoint()) {
             Endpoint::Ssh(t) => Some(t.host.clone()),
             Endpoint::Tailnet(t) => {
                 let dns = t.dns.trim_end_matches('.');
@@ -1515,6 +1644,20 @@ fn reader_main(s: Arc<Shared>, mut reader: Reader) {
             }
         }
     }
+}
+
+/// Whether to stop at `e` instead of trying the next route: the host was
+/// reached and goattyd there is the problem (missing, incompatible), or ssh
+/// asked the user (`interactive`) for a password and they got it wrong or
+/// cancelled; the next route would only ask again. A login that failed
+/// without asking goes on: Tailscale SSH needs no key where the local
+/// network does. So does another host key: on somebody else's network,
+/// another computer has the home network's address, and every route checks
+/// for itself who answers.
+fn is_final(e: &anyhow::Error, interactive: bool) -> bool {
+    let text = format!("{e:#}");
+    let asked = || text.contains("Permission denied (") && (text.contains("password") || text.contains("keyboard-interactive"));
+    e.downcast_ref::<remote::RemoteProblem>().is_some() || interactive && asked()
 }
 
 /// Did ssh fail where only the user can help (no key/agent worked, or the
@@ -1918,6 +2061,35 @@ mod tests {
     }
 
     #[test]
+    fn what_ends_the_search_for_a_route() {
+        let not_installed = anyhow::Error::new(remote::RemoteProblem::NotInstalled {
+            host: "box".into(),
+            platform: remote::Platform { os: "linux".into(), arch: "x86_64".into() },
+        });
+        assert!(is_final(&not_installed, true) && is_final(&not_installed, false));
+        let password = anyhow::anyhow!("me@box: Permission denied (publickey,password).");
+        assert!(is_final(&password, true) && !is_final(&password, false));
+        for next in
+            ["me@box: Permission denied (publickey).", "Host key verification failed.", "ssh: connect to host box port 22: timed out"]
+        {
+            assert!(!is_final(&anyhow::anyhow!(next), true), "{next}");
+        }
+    }
+
+    #[test]
+    fn another_route_must_lead_to_the_same_goattyd() {
+        let (conn, _reader, _server) = mock_connection(|mut r, _w| while read_msg::<_, ClientMsg>(&mut r).is_ok() {});
+        let host = |user: &str, hostname: &str| HostInfo { user: user.into(), hostname: hostname.into(), ..Default::default() };
+        // The first link decides who it is.
+        assert!(conn.shared.same_daemon(&host("me", "box"), 7));
+        *conn.shared.host.lock() = host("me", "box.fritz.box");
+        assert!(conn.shared.same_daemon(&host("me", "Box.local"), 7), "restarted, on another network");
+        assert!(conn.shared.same_daemon(&host("me", "renamed"), 1), "the same process");
+        assert!(!conn.shared.same_daemon(&host("me", "other"), 7));
+        assert!(!conn.shared.same_daemon(&host("root", "box"), 7));
+    }
+
+    #[test]
     fn open_once_does_not_reconnect_and_reports_reply_lost() {
         let (tx_req, rx_req) = flume::unbounded::<ClientMsg>();
         let (client_w, server_r) = crate::ipc::LocalStream::pair().unwrap();
@@ -1943,6 +2115,8 @@ mod tests {
         let (reconnect_tx, reconnect_rx) = flume::bounded(1);
         let shared = Arc::new(Shared {
             endpoint: Endpoint::command_line("false").unwrap(),
+            routes: Mutex::new(vec![Endpoint::command_line("false").unwrap()]),
+            route: Mutex::new(Endpoint::command_line("false").unwrap()),
             opts: StreamOpts::LOCAL,
             flow_window: AtomicU32::new(StreamOpts::LOCAL.window),
             client_name: "test".into(),
@@ -2041,6 +2215,8 @@ mod tests {
         let (reconnect_tx, reconnect_rx) = flume::bounded(1);
         let shared = Arc::new(Shared {
             endpoint: Endpoint::command_line("false").unwrap(),
+            routes: Mutex::new(vec![Endpoint::command_line("false").unwrap()]),
+            route: Mutex::new(Endpoint::command_line("false").unwrap()),
             opts: StreamOpts::REMOTE,
             flow_window: AtomicU32::new(StreamOpts::REMOTE.window),
             client_name: "test".into(),

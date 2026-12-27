@@ -488,14 +488,15 @@ fn connect_once(
     let mut conn = match conn {
         Some(c) => c,
         None if check => open_local(restarted)?,
-        None if endpoint.remote_target().is_some() => open_remote(endpoint.clone(), restarted)?,
-        None => pool::open(endpoint.clone())?,
+        None => open_remote(endpoint, restarted)?,
     };
+    // The route it took may not be the one asked for.
+    let route = conn.route();
     if check {
         conn = check_local(conn, restarted)?;
-    } else if endpoint.remote_target().is_some() {
-        conn = check_remote(conn, &endpoint, restarted)?;
-    } else if let Endpoint::Tailnet(t) = &endpoint {
+    } else if route.remote_target().is_some() {
+        conn = check_remote(conn, &route, restarted)?;
+    } else if let Endpoint::Tailnet(t) = &route {
         conn = check_tailnet(conn, &t.name, restarted);
     }
     let startup = start(&conn, mode, join.as_ref())?;
@@ -541,7 +542,7 @@ fn one_remote_restart() -> std::sync::MutexGuard<'static, ()> {
     RESTARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Connect to an SSH host or a WSL distribution. When an older goattyd is running there and can
+/// Connect to a host. When an older goattyd is running there and can
 /// keep its sessions over a restart (Unix, protocol v10+), upload this
 /// build's goattyd if needed and restart it right away without asking.
 fn open_remote(endpoint: Endpoint, restarted: &Mutex<Option<Restart>>) -> Result<Arc<Connection>> {
@@ -549,13 +550,14 @@ fn open_remote(endpoint: Endpoint, restarted: &Mutex<Option<Restart>>) -> Result
         Ok(conn) => return Ok(conn),
         Err(e) => e,
     };
-    let Some(target) = endpoint.remote_target() else { return Err(err) };
+    let Some(problem @ RemoteProblem::Incompatible { host, mismatch, probe }) = err.downcast_ref::<RemoteProblem>() else {
+        return Err(err);
+    };
+    let reached = crate::routes::with_problem(&endpoint, problem);
+    let Some(target) = reached.remote_target() else { return Err(err) };
     if target.remote_daemon.is_some() {
         return Err(err);
     }
-    let Some(RemoteProblem::Incompatible { host, mismatch, probe }) = err.downcast_ref::<RemoteProblem>() else {
-        return Err(err);
-    };
     let platform = probe.as_ref().map(|p| &p.platform);
     if !remote_keeps_sessions(mismatch, platform) {
         return Err(err);
@@ -942,6 +944,8 @@ impl ConnectView {
                 self.outdated = None;
                 self.installing = false;
                 let ask = if let Some(problem) = e.downcast_ref::<RemoteProblem>() {
+                    // What it offers (an install, a restart) goes where it was found.
+                    self.plan.endpoint = crate::routes::with_problem(&self.plan.endpoint, problem);
                     describe(problem, self.ssh_target().is_some_and(|t| t.is_wsl()), remote::find_bundled)
                 } else if let Some(problem) = e.downcast_ref::<LocalProblem>() {
                     if let LocalProblem::Outdated { outdated, .. } = problem {

@@ -17,7 +17,9 @@
 //!
 //! Tabs on the same host share one [`Connection`] ([`pool`]): a second tab
 //! on a host doesn't log in again, and the switcher can show that host's
-//! link while any tab uses it.
+//! link while any tab uses it. A computer that several hosts lead to is one
+//! host with several routes (`crate::routes`): it's listed once ([`listed`]),
+//! and the pool tries its routes in turn.
 //!
 //! Computers on the user's tailnet that run goatty come from
 //! `crate::tailnet` (paired ones connect, found ones offer to pair).
@@ -71,7 +73,7 @@ pub mod pool {
 
     /// Which connections can be shared: the local daemon's, SSH hosts' and
     /// WSL distributions' (`--via` commands are one-offs).
-    fn key(endpoint: &Endpoint) -> Option<String> {
+    pub fn key(endpoint: &Endpoint) -> Option<String> {
         match endpoint {
             Endpoint::Local => Some("local".into()),
             Endpoint::Ssh(t) if t.remote_daemon.is_none() => Some(format!("ssh:{}", t.host)),
@@ -81,12 +83,23 @@ pub mod pool {
         }
     }
 
-    /// The open connection to `endpoint`, if a tab uses one.
+    /// The open connection to `endpoint`'s host, if a tab uses one,
+    /// whichever of the host's routes it was opened for.
     pub fn live(endpoint: &Endpoint) -> Option<Arc<Connection>> {
         let key = key(endpoint)?;
-        let mut live = LIVE.lock();
-        live.retain(|(_, w)| w.strong_count() > 0);
-        live.iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade())
+        let exact = {
+            let mut live = LIVE.lock();
+            live.retain(|(_, w)| w.strong_count() > 0);
+            live.iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade())
+        };
+        exact.or_else(|| {
+            matches!(endpoint, Endpoint::Ssh(_) | Endpoint::Tailnet(_)).then(|| all().into_iter().find(|c| leads_to(c, endpoint))).flatten()
+        })
+    }
+
+    /// Whether `conn` is on the goattyd `endpoint` leads to.
+    pub fn leads_to(conn: &Connection, endpoint: &Endpoint) -> bool {
+        crate::routes::same_host(conn.endpoint(), endpoint) || conn.routes().iter().any(|r| r.same(endpoint))
     }
 
     /// Every open, shared connection (the shared shell config relays
@@ -146,6 +159,7 @@ pub mod pool {
         if let Some(conn) = live(&endpoint) {
             return Ok(conn);
         }
+        let (endpoint, routes) = crate::routes::plan(endpoint);
         let Some(k) = key(&endpoint) else { return Connection::open(endpoint, crate::CLIENT) };
         let flight = {
             let mut opening = OPENING.lock();
@@ -185,12 +199,21 @@ pub mod pool {
         if let Some(conn) = live(&endpoint) {
             return Ok(conn);
         }
-        let result = Connection::open(endpoint, crate::CLIENT).inspect(add);
+        let result = Connection::open_routes(endpoint, routes, crate::CLIENT).inspect(add);
         *outcome = Some(match &result {
             Ok(conn) => Ok(conn.clone()),
             Err(e) => Err(Failed::of(e)),
         });
         result
+    }
+
+    /// Connect to `endpoint` itself, not over another route to its host (to
+    /// repair one of them).
+    pub fn open_exact(endpoint: Endpoint) -> Result<Arc<Connection>> {
+        if let Some(conn) = live(&endpoint) {
+            return Ok(conn);
+        }
+        Connection::open(endpoint, crate::CLIENT).inspect(add)
     }
 
     /// Share `conn` from now on (opened elsewhere, e.g. after installing goattyd).
@@ -283,6 +306,8 @@ pub struct OpenRequest {
 #[derive(Default)]
 pub struct HostList {
     pub discovered: Arc<Vec<ConfigHost>>,
+    /// `~/.ssh/config` was read at least once.
+    pub read: bool,
     reading: bool,
 }
 
@@ -294,6 +319,11 @@ impl Global for HostList {}
 pub fn refresh(cx: &mut App) {
     crate::tailnet::refresh(cx);
     crate::wsl::refresh(cx);
+    read_ssh_config(cx);
+}
+
+/// Re-read `~/.ssh/config` in the background.
+pub fn read_ssh_config(cx: &mut App) {
     let list = cx.default_global::<HostList>();
     if list.reading {
         return;
@@ -302,11 +332,12 @@ pub fn refresh(cx: &mut App) {
     cx.spawn(async move |cx| {
         let found = cx.background_executor().spawn(async move { ssh_config::user_hosts() }).await;
         cx.update(|cx| {
-            if *cx.global::<HostList>().discovered == found {
+            let list = cx.global::<HostList>();
+            if list.read && *list.discovered == found {
                 cx.global_mut::<HostList>().reading = false;
             } else {
                 log::debug!("ssh config: {} hosts", found.len());
-                cx.set_global(HostList { discovered: Arc::new(found), reading: false });
+                cx.set_global(HostList { discovered: Arc::new(found), read: true, reading: false });
             }
         });
     })
@@ -355,6 +386,19 @@ pub fn entries(settings: &ClientSettings, discovered: &[ConfigHost]) -> Vec<Host
 pub fn current(cx: &App) -> Vec<HostEntry> {
     let discovered = cx.try_global::<HostList>().map(|l| l.discovered.clone()).unwrap_or_default();
     entries(&cx.global::<AppSettings>().client, &discovered)
+}
+
+/// [`current`], with each computer once: without the hosts that are other
+/// routes to a computer listed already (here or among the paired ones).
+pub fn listed(cx: &App) -> Vec<HostEntry> {
+    let mut out = current(cx);
+    out.retain(|e| e.plain || !crate::routes::listed_elsewhere(&HostRef::Ssh(e.host.clone())));
+    for e in &mut out {
+        if let Some(c) = crate::routes::computer(&HostRef::Ssh(e.host.clone())).filter(|_| !e.plain) {
+            e.label = c.label.clone();
+        }
+    }
+    out
 }
 
 /// The attach mode for a connection without an explicit session: the
@@ -450,6 +494,10 @@ pub fn live_detail(host: &HostRef) -> Option<String> {
     } else if let Some(rtt) = conn.rtt() {
         parts.push(format_rtt(rtt));
     }
+    // Which way it goes, when there's a choice.
+    if let Some(route) = crate::routes::computer(host).and_then(|c| c.route(&conn.route()).map(crate::routes::Route::label)) {
+        parts.push(route);
+    }
     Some(parts.join(" · "))
 }
 
@@ -485,6 +533,8 @@ pub fn command(e: &HostEntry) -> Command {
     let mut words: Vec<&str> = vec!["remote", "server"];
     words.extend([e.host.as_str()].into_iter().filter(|h| *h != e.label));
     words.extend(e.detail.as_deref());
+    let computer = if e.plain { None } else { crate::routes::computer(&HostRef::Ssh(e.host.clone())) };
+    words.extend(computer.iter().flat_map(|c| &c.routes).map(|r| r.host.label()));
     c = c.keywords(&words);
     let live = if e.plain { None } else { live_detail(&HostRef::Ssh(e.host.clone())) };
     let detail = match (&e.detail, e.plain) {
@@ -509,7 +559,7 @@ pub fn typed_command(host: &str) -> Command {
 
 /// The hosts to suggest when asking for one: (host, label).
 fn known_hosts(cx: &App) -> Vec<(String, String)> {
-    current(cx).into_iter().map(|e| (e.host, e.label)).collect()
+    listed(cx).into_iter().map(|e| (e.host, e.label)).collect()
 }
 
 /// "SSH: Connect to a custom host…": ask for an address (your hosts are
@@ -617,8 +667,8 @@ mod tests {
             SshHost { host: "nas".into(), name: None, plain: true },
         ];
         let found = vec![
-            ConfigHost { alias: "nas".into(), hostname: Some("192.168.1.2".into()), user: Some("admin".into()) },
-            ConfigHost { alias: "box".into(), hostname: None, user: None },
+            ConfigHost { alias: "nas".into(), hostname: Some("192.168.1.2".into()), user: Some("admin".into()), ..Default::default() },
+            ConfigHost { alias: "box".into(), ..Default::default() },
         ];
         let e = entries(&s, &found);
         let summary: Vec<_> = e.iter().map(|e| (e.host.as_str(), e.label.as_str(), e.plain, e.discovered)).collect();

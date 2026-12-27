@@ -773,9 +773,13 @@ fn record(o: &Outcome, seq: u64, cx: &mut App) {
     state.doc = o.x.doc.clone();
     state.trust = trust;
     state.me = Some(o.me.clone());
+    let mut learned = Vec::new();
     for (i, link) in o.links.iter().enumerate() {
         let error = o.x.errors.iter().find(|(j, _)| *j == i).map(|(_, e)| e.clone());
         let Some(status) = o.x.statuses[i].clone() else { continue };
+        if let HostLink::Daemon(conn) = link {
+            learned.push((conn.clone(), status.host.clone()));
+        }
         let label = if link.is_local() {
             "This computer".into()
         } else if link.is_wsl() {
@@ -792,6 +796,10 @@ fn record(o: &Outcome, seq: u64, cx: &mut App) {
         if k.link.as_ref().is_some_and(|l| !l.is_connected()) {
             k.link = None;
         }
+    }
+    // Which hosts are the same computer.
+    for (conn, key) in learned {
+        crate::routes::learn(&conn, &key, cx);
     }
 }
 

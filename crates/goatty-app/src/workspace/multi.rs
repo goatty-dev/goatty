@@ -101,14 +101,8 @@ fn resolve_peer(peer: &WorkspacePeer, cx: &gpui::App) -> PeerTarget {
         {
             return PeerTarget::Live(conn);
         }
-        match conn.endpoint() {
-            Endpoint::Tailnet(t) if peer.tailnet_dns.as_deref() == Some(t.dns.as_str()) => {
-                return PeerTarget::Live(conn);
-            }
-            Endpoint::Ssh(s) if peer.ssh_host.as_deref() == Some(s.host.as_str()) => {
-                return PeerTarget::Live(conn);
-            }
-            _ => {}
+        if reaches(&conn, peer) {
+            return PeerTarget::Live(conn);
         }
     }
 
@@ -136,6 +130,15 @@ fn resolve_peer(peer: &WorkspacePeer, cx: &gpui::App) -> PeerTarget {
     }
 
     PeerTarget::Manual
+}
+
+/// Whether one of `conn`'s routes is how `peer` says it can be reached.
+fn reaches(conn: &Connection, peer: &WorkspacePeer) -> bool {
+    std::iter::once(conn.endpoint().clone()).chain(conn.routes()).any(|r| match r {
+        Endpoint::Tailnet(t) => peer.tailnet_dns.as_deref() == Some(t.dns.as_str()),
+        Endpoint::Ssh(s) => peer.ssh_host.as_deref() == Some(s.host.as_str()),
+        _ => false,
+    })
 }
 
 /// Build a [`WorkspacePeer`] describing a live daemon connection `conn` so
@@ -187,12 +190,14 @@ pub(super) fn peer_for_conn(conn: &Arc<Connection>, tabs: u32, cx: &gpui::App) -
 /// Build a [`WorkspacePeer`] hint from a persisted [`SavedHost`] (for SSH hosts
 /// remembered in `workspaces.json` that aren't connected yet).
 fn peer_for_saved_host(host: &SavedHost) -> Option<WorkspacePeer> {
+    // Its key tells it apart from a peer another host names differently.
+    let host_id = crate::routes::computer(&host.host_ref()).and_then(|c| c.key.clone()).unwrap_or_default();
     match host {
         SavedHost::Ssh { host } => {
-            Some(WorkspacePeer { host_id: String::new(), label: host.clone(), tailnet_dns: None, ssh_host: Some(host.clone()), tabs: 0 })
+            Some(WorkspacePeer { host_id, label: host.clone(), tailnet_dns: None, ssh_host: Some(host.clone()), tabs: 0 })
         }
         SavedHost::Tailnet { dns, name } => {
-            Some(WorkspacePeer { host_id: String::new(), label: name.clone(), tailnet_dns: Some(dns.clone()), ssh_host: None, tabs: 0 })
+            Some(WorkspacePeer { host_id, label: name.clone(), tailnet_dns: Some(dns.clone()), ssh_host: None, tabs: 0 })
         }
         SavedHost::Local | SavedHost::Wsl { .. } => None,
     }
@@ -202,7 +207,7 @@ fn peer_for_saved_host(host: &SavedHost) -> Option<WorkspacePeer> {
 /// or as a ghost peer when it's already shown).
 fn conn_matches_peer(conn: &Arc<Connection>, peer: &WorkspacePeer, cx: &gpui::App) -> bool {
     let mine = peer_for_conn(conn, 0, cx);
-    mine.same_host(peer)
+    mine.same_host(peer) || reaches(conn, peer)
 }
 
 impl Workspace {
@@ -266,7 +271,7 @@ impl Workspace {
     /// Host `conn` is on its way to a workspace (a connecting tab or a
     /// background join): leave it alone until it's there.
     fn host_busy(&self, endpoint: &Endpoint, cx: &gpui::App) -> bool {
-        self.tabs.iter().any(|t| t.connecting.as_ref().is_some_and(|(v, _)| super::same_endpoint(v.read(cx).endpoint(), endpoint)))
+        self.tabs.iter().any(|t| t.connecting.as_ref().is_some_and(|(v, _)| crate::routes::same_host(v.read(cx).endpoint(), endpoint)))
     }
 
     fn conn_busy(&self, conn: &Arc<Connection>, cx: &gpui::App) -> bool {
