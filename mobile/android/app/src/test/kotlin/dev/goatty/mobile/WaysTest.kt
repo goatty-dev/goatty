@@ -66,6 +66,8 @@ import dev.goatty.mobile.ui.hosts.HostPage
 import dev.goatty.mobile.ui.hosts.HostsPage
 import dev.goatty.mobile.ui.hosts.More
 import dev.goatty.mobile.ui.hosts.QuestionDialog
+import dev.goatty.mobile.ui.hosts.nameAbove
+import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.wayTo
 import dev.goatty.mobile.ui.keys.KeyPage
 import dev.goatty.mobile.ui.keys.holdsPrivateKey
@@ -286,6 +288,19 @@ class WaysTest {
         val home = box.copy(address = "192.168.1.20", tailnet = TailnetPeer("", "", "", 0u, "box", "k", 0uL, "192.168.1.20", 7422u, true))
         assertEquals("In the same network", all.wayTo(home))
         assertEquals("Through 192.168.1.20", all.wayTo(inner))
+    }
+
+    /** Hosts with the same name are told apart by a word, not by their addresses. */
+    @Test fun sameNames() {
+        fun names(vararg hosts: Host) = hosts.map { view(it, Phase.Idle) }.let { all -> hosts.map { all.nameOf(it) } to hosts.map { all.nameAbove(it, all::wayTo) } }
+        val ssh = Host(id = "s", name = "box", address = "100.64.0.5", port = 22u, user = "me", way = Way.GOATTYD)
+        shoot("hosts-same-name") { HostsPage(listOf(ssh, box, inner).map { view(it, Phase.Idle) }) }
+        assertEquals(listOf("box (SSH)", "box (Tailscale)", "inner") to listOf("box", "box", "inner"), names(ssh, box, inner))
+        assertEquals(listOf("box (me)", "box (root)") to listOf("box", "box"), names(ssh, ssh.copy(id = "r", user = "root")))
+        assertEquals(listOf("box (port 22)", "box (port 2222)") to listOf("box", "box"), names(ssh, ssh.copy(id = "p", port = 2222u)))
+        // Numbers mean nothing unless the list has them too.
+        listOf("box (1)", "box (2)").let { assertEquals(it to it, names(ssh, ssh.copy(id = "o", address = "100.64.0.6"))) }
+        listOf("box (1)", "box (2)").let { assertEquals(it to it, names(box, box.copy(id = "o", address = "box-1.tail1234.ts.net"))) }
     }
 
     /** On its side, pages with and without buttons beside them start at the same edge. */

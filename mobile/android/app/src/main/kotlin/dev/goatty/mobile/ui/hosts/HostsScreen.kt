@@ -59,7 +59,7 @@ fun HostsPage(
         Group {
             for (h in hosts) {
                 Item(
-                    hosts.nameOf(h.host), hosts.wayTo(h.host), detailLines = 1, leading = { HostTile(h) },
+                    hosts.nameAbove(h.host, hosts::wayTo), hosts.wayTo(h.host), detailLines = 1, leading = { HostTile(h) },
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },
                     trailing = {
                         when (h.phase) {

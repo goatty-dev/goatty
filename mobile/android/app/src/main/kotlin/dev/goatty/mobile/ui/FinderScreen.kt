@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
+import dev.goatty.mobile.core.Host
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.ProgramIcon
 import dev.goatty.mobile.core.StartView
@@ -67,6 +68,7 @@ import dev.goatty.mobile.core.WorkspaceAction
 import dev.goatty.mobile.core.WorkspaceView
 import dev.goatty.mobile.core.search
 import dev.goatty.mobile.ui.hosts.icon
+import dev.goatty.mobile.ui.hosts.nameAbove
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.route
 import dev.goatty.mobile.ui.hosts.shortPath
@@ -118,7 +120,7 @@ fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceV
     }
     if (what != Finder.WORKSPACES) for (h in hosts.sortedByDescending { it.host.lastUsed }) {
         // Into the workspace that's open; the host becomes a part of it.
-        add(Entry(if (what == Finder.HOSTS) "" else "New shell", hosts.nameOf(h.host), h.host.route, listOf("shell host ssh"), h.icon(), tint = h.color) {
+        add(Entry(if (what == Finder.HOSTS) "" else "New shell", hosts.nameAbove(h.host, Host::route), h.host.route, listOf("shell host ssh"), h.icon(), tint = h.color) {
             state.open(if (inTerminal) Target.AddHost(h.host.id) else Target.Shell(h.host.id, null))
         })
     }

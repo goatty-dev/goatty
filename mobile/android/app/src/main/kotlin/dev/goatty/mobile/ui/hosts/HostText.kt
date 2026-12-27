@@ -19,12 +19,28 @@ import dev.goatty.mobile.ui.nameOf
 
 val Host.label get() = name.ifBlank { address }
 
-/** Its name, with the way there when another computer has the same one. */
-fun List<HostView>.nameOf(host: Host): String = when {
-    none { it.host.id != host.id && it.host.label == host.label } -> host.label
-    host.name.isBlank() -> host.route
-    else -> "${host.name} (${host.route})"
+/** Its name. When others have the same one, with the least that tells it apart: `box (SSH)`. */
+fun List<HostView>.nameOf(host: Host): String {
+    val same = namesakes(host)
+    if (same.none { it.id != host.id }) return host.label
+    return "${host.label} (${host.apart(same) ?: (same.indexOfFirst { it.id == host.id } + 1)})"
 }
+
+/** Its name above a line with its [detail], which often tells hosts with the same name apart already. */
+fun List<HostView>.nameAbove(host: Host, detail: (Host) -> String): String {
+    val same = namesakes(host)
+    val told = host.apart(same) != null && same.none { it.id != host.id && detail(it) == detail(host) }
+    return if (told) host.label else nameOf(host)
+}
+
+private fun List<HostView>.namesakes(host: Host) = map { it.host }.filter { it.label == host.label }
+
+/** What only this one of the hosts with its name has. Null: nothing short, so they are numbered. */
+private fun Host.apart(same: List<Host>): String? = listOf<(Host) -> String?>(
+    { if (it.way != Way.TAILSCALE) "SSH" else if (it.onTailnet) "Tailscale" else "Nearby" },
+    { h -> h.user.takeIf { h.way != Way.TAILSCALE && it.isNotBlank() } },
+    { h -> "port ${h.port}".takeIf { h.way != Way.TAILSCALE } },
+).firstNotNullOfOrNull { of -> of(this)?.takeIf { mine -> same.none { it.id != id && of(it) == mine } } }
 
 val Host.route get() = if (way == Way.TAILSCALE) address else "$user@$address" + if (port.toInt() == 22) "" else ":$port"
 

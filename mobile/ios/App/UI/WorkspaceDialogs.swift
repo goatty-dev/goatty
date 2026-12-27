@@ -50,7 +50,7 @@ struct WorkspaceDialogs: View {
     private var options: [Option<String>] {
         let all = hosts
         return all.sorted { $0.host.lastUsed > $1.host.lastUsed }.map { h in
-            Option<String>(h.host.id, all.nameOf(h.host), h.host.route, icon: h.icon())
+            Option<String>(h.host.id, all.nameAbove(h.host, \.route), h.host.route, icon: h.icon())
         }
     }
 
