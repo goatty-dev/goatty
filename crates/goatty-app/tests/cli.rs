@@ -619,3 +619,57 @@ fn net_cli_lists_forgets_and_validates_flags() {
     assert!(!o.status.success());
     assert!(err(&o).contains("don't apply here"), "{}", err(&o));
 }
+
+/// `goatty plugin …` runs the goattyd next to goatty, with the arguments and
+/// the exit status passed through.
+#[cfg(unix)]
+#[test]
+fn host_commands_run_the_goattyd_next_to_goatty() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Next to the build, so the (large) binary can be hard-linked.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let exe = dir.path().join("goatty");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_goatty"), &exe).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(&exe)
+            .args(args)
+            .env("HOME", dir.path())
+            .env("GOATTY_SOCKET", dir.path().join("none.sock"))
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let o = run(&["plugin", "list"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("goattyd isn't next to goatty"), "{}", err(&o));
+
+    let daemon = dir.path().join("goattyd");
+    std::fs::write(&daemon, "#!/bin/sh\nprintf '<%s>' \"$@\"\nexit 7\n").unwrap();
+    std::fs::set_permissions(&daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = run(&["alias", "add", "gs", "--group", "My Git", "--", "git", "status", "-s"]);
+    assert_eq!(out(&o), "<alias><add><gs><--group><My Git><--><git><status><-s>");
+    assert_eq!(o.status.code(), Some(7));
+
+    // Help, and arguments that don't parse, are goatty's own.
+    assert!(out(&run(&["plugin", "--help"])).contains("Usage: goatty plugin"));
+    assert_eq!(out(&run(&["plugin", "nope"])), "");
+
+    // Options before the command are for windows or other hosts.
+    for args in [&["--ssh", "box", "plugin", "list"][..], &["--new", "list"]] {
+        let o = run(args);
+        assert!(!o.status.success() && out(&o).is_empty(), "{args:?}: {}", out(&o));
+        assert!(err(&o).contains("acts on this computer"), "{}", err(&o));
+    }
+}
+
+#[test]
+fn an_unknown_command_is_not_taken_for_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = goatty(dir.path(), &["restart"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("goatty has no command `restart`") && err(&o).contains("goattyd --help"), "{}", err(&o));
+}

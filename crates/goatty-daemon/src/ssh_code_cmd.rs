@@ -19,28 +19,7 @@ use anyhow::{Context, Result, bail};
 use goatty_config::cli_style::{self as st, eprintln, println};
 use goatty_net::ssh_code::{MAX_ADDRS, MAX_KEYS, MAX_NAME, SshCode, fingerprint, is_address};
 use goatty_net::tailscale::{Tailscale, is_tailnet_ip};
-
-#[derive(clap::Args)]
-pub struct SshCodeArgs {
-    /// Also draw it as a QR code, to scan with a phone.
-    #[arg(long)]
-    qr: bool,
-    /// Add a name or address that works from elsewhere, such as your router's DynDNS name (repeatable).
-    #[arg(long, value_name = "HOST", conflicts_with = "address")]
-    public: Vec<String>,
-    /// Use only this name or address, not the ones found on this computer (repeatable).
-    #[arg(long, value_name = "HOST")]
-    address: Vec<String>,
-    /// The port phones connect to (default: the one sshd listens on here).
-    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
-    port: Option<u16>,
-    /// The user to log in as (default: you).
-    #[arg(long)]
-    user: Option<String>,
-    /// A public host key file of the SSH server (default: the ones in its configuration directory; repeatable).
-    #[arg(long, value_name = "FILE.pub")]
-    host_key: Vec<PathBuf>,
-}
+use goatty_shell::cli::SshCodeArgs;
 
 pub fn run(args: SshCodeArgs) -> Result<()> {
     let user = args.user.or_else(current_user).context("couldn't tell your user name: pass --user NAME")?;
