@@ -1654,6 +1654,9 @@ mod tests {
             start_pairing(&mut r, &mut w, &me, "phone").unwrap();
             let id = g.pairing().unwrap().pending[0].id;
             // Gone, and confirmed before the host's next look at the connection.
+            // Dropping the socket alone may close it later: a program another
+            // test is starting holds a copy of it until its `exec`.
+            w.shutdown(std::net::Shutdown::Both).unwrap();
             drop((r, w));
             let e = g.decide(id, true).unwrap_err();
             assert!(e.to_string().contains("cancelled"), "{e:#}");
