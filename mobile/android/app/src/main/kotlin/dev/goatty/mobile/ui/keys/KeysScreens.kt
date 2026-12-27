@@ -67,7 +67,9 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.PasswordText
-import dev.goatty.mobile.ui.hosts.label
+import dev.goatty.mobile.ui.hosts.computers
+import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.ways
 import dev.goatty.mobile.ui.terminal.share
 import dev.goatty.mobile.ui.ways.FromComputer
 import dev.goatty.mobile.ui.ways.pasted
@@ -224,7 +226,7 @@ fun KeyScreen(state: AppState, id: String) {
         LaunchedEffect(Unit) { state.back() }
         return
     }
-    val users = hosts.filter { it.host.key == id }.map { it.host.label }
+    val users = hosts.computers().filter { h -> hosts.ways(h.host.id).any { it.host.key == id } }.map { hosts.nameOf(it.host) }
     var ask by remember { mutableStateOf<String?>(null) }
     KeyPage(
         key, users, { state.back() },

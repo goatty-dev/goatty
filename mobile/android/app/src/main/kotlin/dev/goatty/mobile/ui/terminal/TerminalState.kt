@@ -46,6 +46,7 @@ import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.follow
 import dev.goatty.mobile.ui.front
+import dev.goatty.mobile.ui.hosts.computerOf
 import dev.goatty.mobile.ui.label
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -347,8 +348,9 @@ class TerminalState(val app: AppState, private val context: Context) {
     fun place(f: Filling, answers: Map<String, String>, run: Boolean) {
         if (composer && f.isSnippet() && !run) {
             val drafts = Drafts(context)
-            val before = drafts.load(host, session)
-            drafts.save(host, session, listOf(before, f.line(answers)).filter { it.isNotBlank() }.joinToString(if (before.endsWith("\n")) "" else " "))
+            val computer = app.core.hosts.value.computerOf(host)
+            val before = drafts.load(computer, session)
+            drafts.save(computer, session, listOf(before, f.line(answers)).filter { it.isNotBlank() }.joinToString(if (before.endsWith("\n")) "" else " "))
             return pick(null)
         }
         val number = id

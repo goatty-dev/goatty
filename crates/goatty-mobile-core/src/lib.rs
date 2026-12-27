@@ -14,6 +14,7 @@ pub mod agent;
 pub mod app;
 mod chord;
 pub mod commands;
+mod computers;
 pub mod conn;
 pub mod custom;
 pub mod demo;
@@ -136,10 +137,7 @@ impl Ctx {
     /// color it has over SSH too.
     fn labels_of(&self, host: &str) -> Vec<String> {
         let mut hosts = self.hosts.lock().all().to_vec();
-        {
-            let catalog = self.catalog.lock();
-            hosts.retain(|h| h.id == host || catalog.is_twin(host, &h.id));
-        }
+        hosts.retain(|h| self.is_same(host, &h.id));
         hosts.sort_by_key(|h| h.way == hosts::Way::Tailscale);
         hosts.iter().map(|h| h.label().to_string()).collect()
     }

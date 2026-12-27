@@ -124,6 +124,12 @@ pub struct KnownHost {
     /// SSH and over Tailscale.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub twins: BTreeSet<String>,
+    /// The key of the goattyd it leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Whose goattyd that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// `workspaces.json`.
@@ -196,12 +202,16 @@ impl Catalog {
             pid: s.pid,
             created: s.created_unix,
         });
-        let new = KnownHost { at: now, workspaces: workspaces.collect(), sessions: sessions.collect(), twins: old.twins.clone() };
+        let (workspaces, sessions) = (workspaces.collect(), sessions.collect());
+        let new = KnownHost { at: now, workspaces, sessions, ..old.clone() };
         let mut changed = (&new.workspaces, &new.sessions) != (&old.workspaces, &old.sessions);
         let (mut twins, mut strangers) = (vec![], vec![]);
         for (id, other) in &self.hosts {
             if other.sessions.iter().any(|a| new.sessions.iter().any(|b| a.is(b))) {
                 twins.push(id.clone());
+            } else if new.key.is_some() && new.key == other.key {
+                // The key says more than sessions that came and went between
+                // two looks.
             } else if now < other.at + 60 && !other.sessions.is_empty() && !new.sessions.is_empty() {
                 strangers.push(id.clone());
             }
@@ -241,6 +251,34 @@ impl Catalog {
         }
     }
 
+    /// `host` leads to `user`'s goattyd with this key. True if that's news.
+    pub fn learn(&mut self, host: &str, key: &str, user: Option<&str>) -> bool {
+        let known = self.hosts.entry(host.to_string()).or_default();
+        let user = user.filter(|u| !u.is_empty()).map(str::to_string).or_else(|| known.user.clone());
+        let mut changed = known.key.as_deref() != Some(key) || known.user != user;
+        (known.key, known.user) = (Some(key.to_string()), user);
+        let others = self.hosts.iter().filter(|(id, _)| *id != host);
+        let others: Vec<_> = others.filter_map(|(id, h)| Some((id.clone(), h.key.as_deref()? == key))).collect();
+        for (id, same) in others {
+            changed |= self.set_twins(host, &id, same);
+        }
+        self.dirty |= changed;
+        changed
+    }
+
+    /// It may lead somewhere else from now on.
+    pub fn unlearn(&mut self, host: &str) {
+        if let Some(h) = self.hosts.get_mut(host) {
+            (h.key, h.user) = (None, None);
+            for twin in std::mem::take(&mut h.twins) {
+                if let Some(t) = self.hosts.get_mut(&twin) {
+                    t.twins.remove(host);
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
     /// Whether both lead to the same goattyd.
     pub fn is_twin(&self, a: &str, b: &str) -> bool {
         self.hosts.get(a).is_some_and(|h| h.twins.contains(b))
@@ -261,17 +299,6 @@ impl Catalog {
         }
         self.dirty = true;
         true
-    }
-
-    /// Of twins only the first.
-    pub fn one_way(&self, hosts: Vec<String>) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for h in hosts {
-            if !out.iter().any(|o| self.is_twin(o, &h)) {
-                out.push(h);
-            }
-        }
-        out
     }
 
     pub fn forget(&mut self, host: &str) {
@@ -471,17 +498,37 @@ mod tests {
         c.update("tailnet", 101, &[of(10)], &[], &HashMap::new());
         c.update("other", 102, &[of(11)], &[], &HashMap::new());
         assert!(c.is_twin("ssh", "tailnet") && c.is_twin("tailnet", "ssh") && !c.is_twin("ssh", "other"));
-        let all = |c: &Catalog| c.one_way(["tailnet", "ssh", "other"].map(String::from).into());
-        assert_eq!(all(&c), ["tailnet", "other"]);
         // Long after one was used last, its sessions say nothing.
         c.update("tailnet", 1000, &[of(12)], &[], &HashMap::new());
         assert!(c.is_twin("ssh", "tailnet"));
         // Its address leads somewhere else now.
         c.update("ssh", 1001, &[of(13)], &[], &HashMap::new());
-        assert_eq!(all(&c).len(), 3);
+        assert!(!c.is_twin("ssh", "tailnet"));
         c.set_twins("ssh", "tailnet", true);
         c.forget("ssh");
         assert!(!c.is_twin("tailnet", "ssh"));
+    }
+
+    #[test]
+    fn a_goattyds_key_tells_who_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.json");
+        let mut c = Catalog::load(path.clone());
+        assert!(c.learn("paired", "k1", None) && c.learn("ssh", "k1", Some("me")) && c.learn("nas", "k2", Some("me")));
+        assert!(c.is_twin("ssh", "paired") && c.is_twin("paired", "ssh") && !c.is_twin("ssh", "nas"));
+        assert!(!c.learn("ssh", "k1", Some("me")), "known already");
+        // Two looks, and what ran at the first is over at the second.
+        let of = |pid| SessionInfo { pid: Some(pid), created_unix: 5, ..session(1, "zsh") };
+        c.update("ssh", 100, &[of(10)], &[], &HashMap::new());
+        c.update("paired", 101, &[of(11)], &[], &HashMap::new());
+        assert!(c.is_twin("ssh", "paired"));
+        c.save_if_changed();
+        let mut c = Catalog::load(path);
+        assert!(c.is_twin("ssh", "paired") && c.host("ssh").unwrap().user.as_deref() == Some("me"));
+        assert!(c.learn("ssh", "k2", Some("me")), "another computer has its address now");
+        assert!(!c.is_twin("ssh", "paired") && c.is_twin("nas", "ssh"));
+        c.unlearn("ssh");
+        assert!(!c.is_twin("nas", "ssh") && c.host("ssh").unwrap().key.is_none());
     }
 
     #[test]

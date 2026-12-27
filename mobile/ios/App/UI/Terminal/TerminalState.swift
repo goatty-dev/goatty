@@ -343,9 +343,10 @@ final class TerminalState {
     func place(_ f: Filling, _ answers: [String: String], run: Bool) {
         if composer, f.isSnippet(), !run {
             let drafts = Drafts()
-            let before = drafts.load(host, session)
+            let computer = app.core.hosts.computerOf(host)
+            let before = drafts.load(computer, session)
             let blank = { (s: String) in s.allSatisfy(\.isWhitespace) }
-            drafts.save(host, session, [before, f.line(answers: answers)].filter { !blank($0) }.joined(separator: before.hasSuffix("\n") ? "" : " "))
+            drafts.save(computer, session, [before, f.line(answers: answers)].filter { !blank($0) }.joined(separator: before.hasSuffix("\n") ? "" : " "))
             return pick(nil)
         }
         let number = id

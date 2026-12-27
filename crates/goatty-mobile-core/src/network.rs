@@ -78,6 +78,17 @@ pub struct DataUse {
     pub since: u64,
 }
 
+impl DataUse {
+    fn and(self, other: Self) -> Self {
+        Self {
+            received: self.received + other.received,
+            sent: self.sent + other.sent,
+            cellular: self.cellular + other.cellular,
+            since: self.since.min(other.since),
+        }
+    }
+}
+
 /// `usage.json`.
 pub struct Usage {
     path: PathBuf,
@@ -102,8 +113,10 @@ impl Usage {
         }
     }
 
-    pub fn of(&self, host: &str) -> DataUse {
-        self.hosts.lock().0.get(host).copied().unwrap_or_default()
+    /// What went over these ways to one computer.
+    pub fn of(&self, ways: &[String]) -> DataUse {
+        let hosts = self.hosts.lock();
+        ways.iter().filter_map(|w| hosts.0.get(w)).copied().reduce(DataUse::and).unwrap_or_default()
     }
 
     pub fn forget(&self, host: &str) {
@@ -165,10 +178,10 @@ mod tests {
         u.add("a", 1, 2, true);
         u.save();
         let u = Usage::load(path);
-        let a = u.of("a");
+        let a = u.of(&["a".into()]);
         assert_eq!((a.received, a.sent, a.cellular), (101, 22, 3));
         assert!(a.since > 0);
         u.forget("a");
-        assert_eq!(u.of("a"), DataUse::default());
+        assert_eq!(u.of(&["a".into()]), DataUse::default());
     }
 }

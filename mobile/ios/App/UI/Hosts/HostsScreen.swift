@@ -41,7 +41,7 @@ struct HostsPage: View {
                 }
             } else {
                 RowGroup {
-                    ForEach(hosts) { row($0) }
+                    ForEach(hosts.computers()) { row($0) }
                 }
             }
         }

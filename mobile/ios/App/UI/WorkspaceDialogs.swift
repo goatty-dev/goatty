@@ -31,13 +31,13 @@ struct WorkspaceDialogs: View {
 
     /// The one asked for, or the only one there is.
     private func startsOn(_ host: String?) -> String? {
-        host ?? (hosts.count == 1 ? hosts.first?.host.id : nil)
+        host ?? (hosts.computers().count == 1 ? hosts.computers().first?.host.id : nil)
     }
 
     /// Whether there's still a host to choose.
     private var needsHost: Bool {
         guard case .newWorkspace(.none) = state.asking else { return false }
-        return picked == nil && hosts.count > 1
+        return picked == nil && hosts.computers().count > 1
     }
 
     private var choosing: Binding<Bool> {
@@ -49,7 +49,7 @@ struct WorkspaceDialogs: View {
 
     private var options: [Option<String>] {
         let all = hosts
-        return all.sorted { $0.host.lastUsed > $1.host.lastUsed }.map { h in
+        return all.recent().map { h in
             Option<String>(h.host.id, all.nameAbove(h.host, \.route), h.host.route, icon: h.icon())
         }
     }
@@ -90,7 +90,7 @@ struct WorkspaceDialogs: View {
 
     private func create(_ on: String) -> some View {
         let all = hosts
-        let hint: String? = all.first(where: { $0.host.id == on }).map { "Starts with a shell on \(all.nameOf($0.host))" }
+        let hint: String? = all.of(on).map { "Starts with a shell on \(all.nameOf($0.host))" }
         return NameDialog("New workspace", start: "", placeholder: "Workspace", hint: hint, confirm: "Create", onDismiss: { close() }, onName: { name in
             close()
             state.open(.newWorkspace(host: on, name: name.isEmpty ? nil : name))
@@ -116,7 +116,7 @@ struct WorkspaceDialogs: View {
 
     private func detach(_ host: String) -> some View {
         let all = hosts
-        let name = all.first(where: { $0.host.id == host }).map { all.nameOf($0.host) } ?? ""
+        let name = all.of(host).map { all.nameOf($0.host) } ?? ""
         return Ask("Take \(name) out?", confirm: "Take it out", onConfirm: {
             close()
             state.act(.detachHost(host: host))

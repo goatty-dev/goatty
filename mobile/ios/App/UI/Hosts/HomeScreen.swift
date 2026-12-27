@@ -50,12 +50,13 @@ struct HomeScreen: View {
     private func look() {
         guard onTop, !state.lock.locked, let net = state.core.network, net.online else { return }
         let since = Int64(Date().timeIntervalSince1970) - QUIET_DAYS * 86_400
-        let quiet = state.core.hosts.filter { h in
-            guard h.phase == .idle, h.host.key != nil || h.host.hasPassword || h.host.way == .tailscale else { return false }
-            return Int64(clamping: h.host.lastUsed) > since && !state.left.contains(h.host.id)
+        let all = state.core.hosts
+        let quiet = all.recent().filter { h in
+            let asksNothing = all.ways(h.host.id).contains { $0.host.key != nil || $0.host.hasPassword || $0.host.way == .tailscale }
+            return h.phase == .idle && asksNothing && Int64(clamping: all.lastUsed(h)) > since && !state.left.contains(h.host.id)
         }
         let most = net.cellular || net.metered ? 1 : QUIET_HOSTS
-        let ids: [String] = quiet.sorted { $0.host.lastUsed > $1.host.lastUsed }.prefix(most).map { $0.host.id }
+        let ids: [String] = quiet.prefix(most).map { $0.host.id }
         if ids.isEmpty { return }
         state.run { [core = state.core] in
             for id in ids { core.app.connectQuietly(id: id) }
@@ -157,7 +158,7 @@ struct HomePage: View {
         }
     }
 
-    private func on(_ id: String) -> HostView? { hosts.first { $0.host.id == id } }
+    private func on(_ id: String) -> HostView? { hosts.of(id) }
 
     @ViewBuilder private var demo: some View {
         if hosts.allSatisfy({ $0.host.id == DEMO }) {
@@ -223,7 +224,7 @@ struct HomePage: View {
     }
 
     @ViewBuilder private var shells: some View {
-        let recent = hosts.sorted { $0.host.lastUsed > $1.host.lastUsed }
+        let recent = hosts.recent()
         SectionTitle("New shell")
         RowGroup {
             ForEach(order.hosts.sorted(recent, by: { $0.host.id })) { shellRow($0) }
@@ -253,7 +254,7 @@ private struct WorkspaceRow: View {
     @State private var pressed = false
 
     private var on: [HostView] {
-        w.hosts.compactMap { h in hosts.first { $0.host.id == h.hostId } }
+        w.hosts.compactMap { h in hosts.of(h.hostId) }
     }
 
     private var used: String {

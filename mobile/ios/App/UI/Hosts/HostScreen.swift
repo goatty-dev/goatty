@@ -10,7 +10,10 @@ struct HostActions {
     var open: (SessionView) -> Void = { _ in }
     var shell: () -> Void = {}
     var end: (SessionView) -> Void = { _ in }
-    var edit: () -> Void = {}
+    /// One of its connections.
+    var edit: (String) -> Void = { _ in }
+    /// Which connection to try first; nil: the app chooses.
+    var first: (String?) -> Void = { _ in }
     var remove: () -> Void = {}
     var color: (UInt8?) -> Void = { _ in }
     /// Up (-1) or down (1) in the list.
@@ -35,7 +38,7 @@ let TMUX = "tmux new -A -s goatty"
 
 struct HostScreen: View {
     let state: AppState
-    let id: String
+    private let opened: String
     @State private var keyBusy = false
     @State private var counted = 0
     @State private var data: DataUse?
@@ -44,20 +47,28 @@ struct HostScreen: View {
 
     init(state: AppState, id: String) {
         self.state = state
-        self.id = id
+        opened = id
         _later = State(initialValue: Set(state.core.prefs.stringArray(forKey: LATER) ?? []))
     }
 
+    /// The connection in use: it may be another one than when this page was opened.
+    private var id: String { state.core.hosts.of(opened)?.host.id ?? opened }
+
+    private var ways: [HostView] { state.core.hosts.ways(opened) }
+
     var body: some View {
-        if let view = state.core.hosts.first(where: { $0.host.id == id }) {
+        if let view = state.core.hosts.of(opened) {
             page(view)
         } else {
             // Gone: so is its page, once it's the one on top.
             Color.clear.onChange(of: state.top, initial: true) {
-                if state.top == .host(id) { state.back() }
+                if state.top == .host(opened) { state.back() }
             }
         }
     }
+
+    /// It said no to completing its shell.
+    private var dismissed: Bool { ways.contains { later.contains($0.host.id) } }
 
     private struct Counting: Equatable {
         let counted: Int
@@ -71,7 +82,7 @@ struct HostScreen: View {
         let fits = view.phase == .connected && view.host.way != .shell && id != DEMO
         let setup = state.core.setups[id]
         let lacking = setup?.plugins.contains { $0.unfitted && $0.enabled } ?? false
-        let offered = fits && !later.contains(id) && lacking
+        let offered = fits && !dismissed && lacking
         return detail(view, fits: fits)
             .task(id: Counting(counted: counted, way: view.host.way, onTop: onTop)) { await count(view.host.way) }
             // A download's progress comes without a word.
@@ -82,7 +93,7 @@ struct HostScreen: View {
                     state.core.changed(topic: .hosts)
                 }
             }
-            .task(id: fits && onTop) {
+            .task(id: fits && onTop ? id : nil) {
                 if fits && onTop { state.edit({ [core = state.core, id = id] in core.app.loadSetup(host: id) }, failed: { _ in }) }
             }
             .task(id: offered) {
@@ -107,13 +118,14 @@ struct HostScreen: View {
         let hosts = state.core.hosts
         return HostDetailPage(
             view: view, keyBusy: keyBusy, act: actions(view), opening: state.core.opening != nil, title: hosts.nameOf(view.host),
-            data: data, at: hosts.firstIndex(of: view) ?? 0, count: hosts.count, through: hosts.through(view.host),
+            data: data, at: hosts.computers().firstIndex(of: view) ?? 0, count: hosts.computers().count, through: hosts.through(view.host),
+            ways: ways.map { Connection(way: $0, name: hosts.wayName($0)) },
             tools: { tools(fits) }
         )
     }
 
     @ViewBuilder private func tools(_ fits: Bool) -> some View {
-        if fits, let setup = state.core.setups[id], !later.contains(id) {
+        if fits, let setup = state.core.setups[id], !dismissed {
             ToolsNotice(state: state, setup: setup, onLater: {
                 later.insert(id)
                 state.core.prefs.set(Array(later), forKey: LATER)
@@ -126,11 +138,11 @@ struct HostScreen: View {
         let id = self.id
         var act = HostActions()
         act.connect = {
-            state.left.remove(id)
+            state.left.subtract(ways.map(\.host.id))
             state.run { core.app.connect(id: id) }
         }
         act.disconnect = {
-            state.left.insert(id)
+            state.left.formUnion(ways.map(\.host.id))
             state.run { core.app.disconnect(id: id) }
         }
         act.install = { end in state.run { core.app.installDaemon(id: id, endSessions: end) } }
@@ -150,7 +162,13 @@ struct HostScreen: View {
                 core.reread(.panes)
             }
         }
-        act.edit = { state.go(.editHost(id)) }
+        act.edit = { state.go(.editHost($0)) }
+        act.first = { way in
+            state.run {
+                try core.app.preferWay(host: id, way: way)
+                core.reread(.hosts)
+            }
+        }
         // Nothing is lost with it, so nothing is asked.
         act.remove = {
             state.run {
@@ -198,7 +216,7 @@ struct HostScreen: View {
     private func setUpKey(_ view: HostView) {
         let id = self.id
         let current = view.host.key
-        let label = view.host.label
+        let label = state.core.hosts.nameOf(view.host)
         keyBusy = true
         state.run({ [core = state.core] () throws -> SshKey in
             let key = try core.app.setUpKey(host: id, key: current)
@@ -214,6 +232,13 @@ struct HostScreen: View {
     }
 }
 
+/// One way to a host, and what it's called.
+struct Connection: Identifiable {
+    let way: HostView
+    let name: String
+    var id: String { way.host.id }
+}
+
 /// One host: how it's doing, what runs there, and what can be done about it.
 struct HostDetailPage<Tools: View>: View {
     let view: HostView
@@ -225,6 +250,8 @@ struct HostDetailPage<Tools: View>: View {
     let at: Int
     let count: Int
     let through: String?
+    /// All that lead to the host.
+    let ways: [Connection]
     @ViewBuilder let tools: () -> Tools
 
     @State private var ending: SessionView?
@@ -233,7 +260,7 @@ struct HostDetailPage<Tools: View>: View {
     @State private var picking = false
     @State private var menu = false
 
-    init(view: HostView, keyBusy: Bool, act: HostActions, opening: Bool = false, title: String, data: DataUse? = nil, at: Int = 0, count: Int = 1, through: String? = nil, @ViewBuilder tools: @escaping () -> Tools) {
+    init(view: HostView, keyBusy: Bool, act: HostActions, opening: Bool = false, title: String, data: DataUse? = nil, at: Int = 0, count: Int = 1, through: String? = nil, ways: [Connection] = [], @ViewBuilder tools: @escaping () -> Tools) {
         self.view = view
         self.keyBusy = keyBusy
         self.act = act
@@ -243,6 +270,7 @@ struct HostDetailPage<Tools: View>: View {
         self.at = at
         self.count = count
         self.through = through
+        self.ways = ways
         self.tools = tools
     }
 
@@ -266,6 +294,7 @@ struct HostDetailPage<Tools: View>: View {
                 if connected { offers }
                 if connected { tools() }
                 sessions
+                if ways.count > 1 { connections }
                 HostDetails(view: view, data: data, at: at, count: count, through: through, act: act, onColor: { picking = true }, onOpen: {
                     // It opens downwards, where there may be no room for it.
                     DispatchQueue.main.async { withAnimation { proxy.scrollTo("details") } }
@@ -275,7 +304,7 @@ struct HostDetailPage<Tools: View>: View {
                 if demo {
                     IconAction(.trash, "Remove the demo", action: act.remove)
                 } else {
-                    IconAction(.pencil, "Edit", action: act.edit)
+                    IconAction(.pencil, "Edit") { act.edit(view.host.id) }
                 }
                 hostMenu
             }
@@ -421,7 +450,7 @@ struct HostDetailPage<Tools: View>: View {
     @ViewBuilder private var plain: some View {
         if let command = view.host.onConnect {
             RowGroup {
-                Item("Runs on connect", command, icon: .play, onClick: act.edit)
+                Item("Runs on connect", command, icon: .play, onClick: { act.edit(view.host.id) })
                     .trailing { Leads() }
             }
         } else {
@@ -430,6 +459,29 @@ struct HostDetailPage<Tools: View>: View {
                 QuietButton("Use tmux", .terminal, action: act.useTmux)
             }
         }
+    }
+
+    /// The ways to a host that has more than one. When one fails, the app takes the next.
+    @ViewBuilder private var connections: some View {
+        let automatic = Option<String?>(nil, "Automatic", "Without SSH if you paired, else what's nearest")
+        let options = [automatic] + ways.map { Option<String?>($0.id, $0.name, $0.way.host.route) }
+        SectionTitle("Connections")
+        RowGroup {
+            ForEach(ways) { connection($0) }
+            ChoiceRow("Try first", options, chosen: ways.first(where: { $0.way.picked })?.id, icon: .list, onPick: act.first)
+        }
+    }
+
+    private func connection(_ c: Connection) -> some View {
+        Item(c.name, c.way.host.route, detailLines: 1, onClick: { act.edit(c.id) })
+            .leading { IconTile(c.way.host.way == .tailscale ? .link : .terminal) }
+            .trailing {
+                switch c.way.phase {
+                case .connected: Pill("In use", goatty.accentTone)
+                case .failed: Pill(c.way.words(), goatty.dangerTone)
+                default: if c.way.busy { Spinner() }
+                }
+            }
     }
 
     @ViewBuilder private var sessions: some View {
@@ -525,7 +577,7 @@ struct HostDetailPage<Tools: View>: View {
 
     @ViewBuilder private func again(edit: Bool) -> some View {
         PrimaryButton("Try again", .refresh, action: act.connect)
-        if edit { QuietButton("Edit", .pencil, action: act.edit) }
+        if edit { QuietButton("Edit", .pencil) { act.edit(view.host.id) } }
     }
 
     @ViewBuilder private func daemon(_ problem: DaemonProblem, _ system: String, _ available: UInt64?) -> some View {

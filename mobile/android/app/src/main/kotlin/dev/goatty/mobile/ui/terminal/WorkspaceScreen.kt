@@ -66,8 +66,11 @@ import dev.goatty.mobile.ui.hosts.DEMO
 import dev.goatty.mobile.ui.hosts.HostTile
 import dev.goatty.mobile.ui.hosts.Place
 import dev.goatty.mobile.ui.hosts.busy
+import dev.goatty.mobile.ui.hosts.computers
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.shortPath
+import dev.goatty.mobile.ui.hosts.ways
 import dev.goatty.mobile.ui.hosts.words
 import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.words
@@ -114,7 +117,7 @@ fun WorkspaceScreen(state: AppState) {
         ws?.hosts?.let { all -> state.run({ all.forEach { core.app.refresh(it.hostId) } }, failed = {}) }
         core.reread(Topic.WORKSPACES)
     }
-    fun phase(host: String) = hosts.find { it.host.id == host }?.phase
+    fun phase(host: String) = hosts.of(host)?.phase
 
     /** Change the workspace, and then see it in the terminal. */
     fun there(action: WorkspaceAction) = state.run({
@@ -165,7 +168,7 @@ fun WorkspacePage(
         query = ""
         go()
     }
-    fun host(id: String) = hosts.find { it.host.id == id }
+    fun host(id: String) = hosts.of(id)
     fun words(t: TabView) = t.panes.flatMap { listOfNotNull(it.title, it.process, it.cwd, it.report?.app) } + listOfNotNull(host(t.hostId)?.let { hosts.nameOf(it.host) }, t.report?.words())
     Page(
         ws?.name.orEmpty(), act.back, sign = { if (ws != null) Monogram(ws.uid, ws.name, 32.dp) },
@@ -219,7 +222,7 @@ fun WorkspacePage(
             if (tabs.isEmpty() && detached.isEmpty() && others.isEmpty()) Text("Nothing found", Modifier.padding(8.dp), goatty.muted.c, style = MaterialTheme.typography.bodyLarge)
             return@Page
         }
-        val free = hosts.filter { h -> h.host.id != DEMO && h.host.id !in inside && ws.elsewhere.none { it.hostId == h.host.id } }
+        val free = hosts.computers().filter { h -> h.host.id != DEMO && hosts.ways(h.host.id).none { w -> w.host.id in inside || ws.elsewhere.any { it.hostId == w.host.id } } }
         if (free.isNotEmpty()) {
             SectionTitle("New tab on another host")
             Group {

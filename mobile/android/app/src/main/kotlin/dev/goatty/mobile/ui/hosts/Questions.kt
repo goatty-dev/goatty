@@ -36,7 +36,7 @@ fun Questions(core: Core) {
     val hosts by core.hosts.collectAsStateWithLifecycle()
     val q = questions.firstOrNull() ?: return
     // It may come from a jump host, and then that's the one to name.
-    val to = hosts.find { it.host.id == q.hostId }?.let { hosts.nameOf(it.host) }?.takeIf { it != q.name }
+    val to = hosts.of(q.hostId)?.let { hosts.nameOf(it.host) }?.takeIf { it != q.name }
     QuestionDialog(q, to) { accept, fields, remember ->
         core.app.answer(q.id, accept, fields, remember)
         core.changed(dev.goatty.mobile.core.Topic.QUESTIONS)

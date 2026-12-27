@@ -19,6 +19,9 @@ import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.core.Target
 import dev.goatty.mobile.core.PluginCard
 import dev.goatty.mobile.core.Topic
+import dev.goatty.mobile.ui.hosts.computers
+import dev.goatty.mobile.ui.hosts.lastUsed
+import dev.goatty.mobile.ui.hosts.ways
 import dev.goatty.mobile.ui.setup.Fitting
 import dev.goatty.mobile.core.WorkspaceAction
 import dev.goatty.mobile.ui.settings.SettingsPage
@@ -322,7 +325,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
             pickedHost?.let { p -> if (hosts.any { it.host.id == p }) return p }
             val ws = core.workspace.value
             return ws?.tabs?.find { it.id == ws.active }?.hostId
-                ?: hosts.maxWithOrNull(compareBy({ it.phase == Phase.Connected }, { it.host.lastUsed }))?.host?.id
+                ?: hosts.computers().maxWithOrNull(compareBy({ it.phase == Phase.Connected }, { hosts.lastUsed(it) }))?.host?.id
         }
         set(value) {
             pickedHost = value
@@ -557,9 +560,9 @@ class AppState(val core: Core, val scope: CoroutineScope) {
 
     /** The user said so: nothing connects again by itself. */
     fun disconnectAll() {
-        val all = core.hosts.value.filter { it.phase != Phase.Idle }.map { it.host.id }
-        left += all
-        run({ all.forEach(core.app::disconnect) })
+        val on = core.hosts.value.computers().filter { it.phase != Phase.Idle }.map { it.host.id }
+        left += on.flatMap { id -> core.hosts.value.ways(id).map { it.host.id } }
+        run({ on.forEach(core.app::disconnect) })
     }
 
     /** The app is on screen again. */

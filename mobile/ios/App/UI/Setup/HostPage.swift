@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The host whose shells the settings are about, and what's known of them.
 @MainActor func rememberSetup(_ state: AppState) -> (HostView?, HostSetup?) {
-    let host = state.core.hosts.first { $0.host.id == state.setupHost }
+    let host = state.core.hosts.of(state.setupHost)
     let setup = host.flatMap { state.core.setups[$0.host.id] }
     // Pages that aren't a `HostPage` may be the first to ask about this host.
     if let id = host?.host.id, setup == nil, !askedAbout.contains(id) {
@@ -267,7 +267,7 @@ struct HostChoice: View {
     private var options: [Option<Whose>] {
         var list: [Option<Whose>] = []
         if let through { list.append(Option(Whose(all: true, host: through), "All synced hosts", names(sharing.map { $0.name }), icon: .arrowLeftRight)) }
-        for h in hosts {
+        for h in hosts.computers() {
             let only = sharing.contains { $0.hostId == h.host.id } ? " only" : ""
             list.append(Option(Whose(all: false, host: h.host.id), hosts.nameOf(h.host) + only, h.words(), icon: h.icon()))
         }
@@ -280,7 +280,7 @@ struct HostChoice: View {
     }
 
     var body: some View {
-        if hosts.count >= 2 || !sharing.isEmpty {
+        if hosts.computers().count >= 2 || !sharing.isEmpty {
             RowGroup { row }
         }
     }

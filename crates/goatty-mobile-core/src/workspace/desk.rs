@@ -21,6 +21,7 @@ use super::catalog::{KnownWorkspace, is_peer};
 use super::saved;
 use super::slice::{After, SaveFailure, Slice};
 use super::tabs::{HostTabs, Open, Placement};
+use crate::computers::Searches;
 use crate::conn::HostConn;
 use crate::hosts::{Host, Way};
 use crate::icons::ProgramIcon;
@@ -123,6 +124,7 @@ pub(crate) struct Shared {
     /// The settings the user's hosts share.
     pub sync: Sync,
     pub setups: Setups,
+    pub searches: Searches,
     recent_file: PathBuf,
     /// This app's one view, to goattyd.
     view: ViewId,
@@ -200,6 +202,7 @@ impl Shared {
         let me = Arc::new(Self {
             sync: Sync::load(&ctx.dir),
             setups: Setups::default(),
+            searches: Searches::default(),
             ctx,
             conns: Mutex::default(),
             panes: Mutex::default(),
@@ -226,10 +229,12 @@ impl Shared {
     pub fn one_way(&self, first: Option<&str>) -> Vec<String> {
         let saved = self.ctx.hosts.lock().all().iter().map(|h| (h.id.clone(), h.last_used)).collect::<Vec<_>>();
         let open: Vec<String> = self.desk.lock().open.iter().flat_map(|o| o.hosts.iter().map(|h| h.host.clone())).collect();
-        let mut hosts: Vec<_> =
-            saved.into_iter().map(|(id, used)| (Some(id.as_str()) == first, self.is_linked(&id), open.contains(&id), used, id)).collect();
-        hosts.sort_by_key(|h| std::cmp::Reverse((h.0, h.1, h.2, h.3)));
-        self.ctx.catalog.lock().one_way(hosts.into_iter().map(|h| h.4).collect())
+        // A new way knows nothing yet that another one could tell.
+        let known = |id: &str| self.ctx.catalog.lock().host(id).is_some_and(|h| h.at > 0);
+        let rank = |id: &str, used| (Some(id) == first, known(id), self.is_linked(id), open.iter().any(|o| o == id), used);
+        let mut hosts: Vec<_> = saved.into_iter().map(|(id, used)| (rank(&id, used), id)).collect();
+        hosts.sort_by_key(|h| std::cmp::Reverse(h.0));
+        self.ctx.one_of_each(hosts.into_iter().map(|h| h.1).collect())
     }
 
     fn is_linked(&self, host: &str) -> bool {
@@ -238,8 +243,7 @@ impl Shared {
 
     /// A host of the open workspace that leads to the same goattyd as `host`.
     fn twin(&self, open: &Open, host: &str) -> Option<String> {
-        let catalog = self.ctx.catalog.lock();
-        open.hosts.iter().find(|h| catalog.is_twin(&h.host, host)).map(|h| h.host.clone())
+        open.hosts.iter().find(|h| h.host != host && self.ctx.is_same(&h.host, host)).map(|h| h.host.clone())
     }
 
     /// The other way to a host of the open workspace takes over when the one
@@ -251,7 +255,7 @@ impl Shared {
         };
         for host in lost.iter().filter(|h| !self.is_linked(h)) {
             let others: Vec<String> = self.conns.lock().keys().filter(|h| !lost.contains(h)).cloned().collect();
-            let twin = others.into_iter().find(|o| self.is_linked(o) && self.ctx.catalog.lock().is_twin(host, o));
+            let twin = others.into_iter().find(|o| self.is_linked(o) && self.ctx.is_same(host, o));
             if let Some(twin) = twin {
                 self.join(&twin);
             }
@@ -304,20 +308,24 @@ impl Shared {
     }
 
     /// Go somewhere. Returns at once.
-    pub fn go(self: &Arc<Self>, goal: Goal) {
+    pub fn go(self: &Arc<Self>, mut goal: Goal) {
+        if let Some(way) = self.way_in_use(&goal.host) {
+            goal.host = way;
+        }
         let host = goal.host.clone();
         {
             let mut d = self.desk.lock();
             d.note = None;
             d.goal = Some(goal);
         }
-        self.conn(&host).connect();
+        self.reach(&host, true);
         self.proceed();
         self.told();
     }
 
     /// A new workspace, on `host` at first.
     pub fn go_new(self: &Arc<Self>, host: String, name: Option<String>) {
+        let host = self.way_in_use(&host).unwrap_or(host);
         self.leave();
         let uid = WorkspaceUid::random();
         let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.ctx.catalog.lock().next_name());
@@ -334,6 +342,7 @@ impl Shared {
 
     /// Bring another host into the open workspace, with a shell there.
     pub fn go_add(self: &Arc<Self>, mut host: String) {
+        host = self.way_in_use(&host).unwrap_or(host);
         let uid = {
             let mut d = self.desk.lock();
             let Some(open) = &d.open else { return };
@@ -412,12 +421,7 @@ impl Shared {
     fn connect_for(self: &Arc<Self>, wanted: &str) {
         let hosts: Vec<String> = self.desk.lock().open.iter().flat_map(|o| o.hosts.iter().map(|h| h.host.clone())).collect();
         for host in hosts {
-            let conn = self.conn(&host);
-            if host == wanted {
-                conn.connect()
-            } else {
-                conn.connect_quietly()
-            }
+            self.reach(&host, host == wanted);
             self.join(&host);
         }
     }
@@ -612,7 +616,7 @@ impl Shared {
     // ---- joining and leaving ----
 
     /// Join the open workspace on `host` if it's time to.
-    fn join(self: &Arc<Self>, host: &str) {
+    pub fn join(self: &Arc<Self>, host: &str) {
         let conn = self.conn(host);
         if !conn.has_listed() {
             return;
@@ -645,6 +649,9 @@ impl Shared {
                 // The tabs are the same, and so are changes that wait there.
                 if let Some(part) = open.host_mut(&twin) {
                     (part.host, part.joined, part.joining) = (host.to_string(), false, false);
+                }
+                if d.fresh.remove(&twin) {
+                    d.fresh.insert(host.to_string());
                 }
                 if let Some(g) = d.goal.as_mut().filter(|g| g.host == twin) {
                     g.host = host.to_string();
@@ -1209,10 +1216,13 @@ impl Shared {
                 if self.sync.joined() && host != crate::demo::ID {
                     self.sync_soon(&host);
                 }
+                self.keep_only(&host);
+                self.join(&host);
                 self.sync_panes();
                 self.told();
             }
             Event::Lists { host } => {
+                self.merge_links(&host);
                 let (sessions, at) = self.conn(&host).sessions();
                 let twins: Vec<_> = {
                     let (conns, catalog) = (self.conns.lock(), self.ctx.catalog.lock());
@@ -1380,6 +1390,7 @@ impl Shared {
     }
 
     fn tick(self: &Arc<Self>) {
+        self.look_for_other_ways();
         self.change_ways();
         self.sync_panes();
         self.keep();

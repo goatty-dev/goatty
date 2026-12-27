@@ -224,7 +224,7 @@ private struct Arriving: View {
     let hosts: [HostView]
 
     var body: some View {
-        let host = hosts.first { $0.host.id == way?.hostId }
+        let host = hosts.of(way?.hostId)
         ArrivingPage(name: host.map { hosts.nameOf($0.host) } ?? "", host: host, way: way, onBack: { state.back() }, onAgain: { state.goTo(.home) })
             .task(id: host?.phase) {
                 guard let host else { return }
@@ -276,7 +276,7 @@ private struct Going: View {
     let onStop: () -> Void
 
     var body: some View {
-        let name = hosts.first { $0.host.id == way.hostId }.map { hosts.nameOf($0.host) } ?? "the host"
+        let name = hosts.of(way.hostId).map { hosts.nameOf($0.host) } ?? "the host"
         HStack(spacing: 10) {
             if way.error == nil { Spinner(size: 14) } else { Glyph(.circleX, size: 16, tint: goatty.danger.c) }
             Text(way.error ?? (way.newShell ? "New shell on \(name)" : "Connecting to \(name)")).style(.bodyMedium, goatty.text.c)
@@ -295,7 +295,7 @@ private struct Returning: View {
     @State private var slow = false
 
     var body: some View {
-        let host = hosts.first { $0.host.id == resume.hostId }
+        let host = hosts.of(resume.hostId)
         ZStack(alignment: .topLeading) {
             if let picture { Color.clear.overlay(alignment: .topLeading) { Image(uiImage: picture).opacity(0.6) }.background(goatty.bg.c).clipped() }
             ReturningBar(

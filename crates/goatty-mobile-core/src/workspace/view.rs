@@ -7,6 +7,8 @@ use super::desk::{Shared, Then};
 use super::layout::{Axis, Divider, Rect};
 use super::saved::SavedTab;
 use super::tabs::{HostTabs, Open};
+use crate::computers::same;
+use crate::hosts::Host;
 use crate::icons::ProgramIcon;
 use crate::pane::{Activity, PaneLink, PaneView, ProgramReport, ProgramState};
 use crate::{agent, now_unix};
@@ -249,7 +251,8 @@ impl Shared {
         for (_, w) in catalog.parts(open.uid) {
             for peer in &w.peers {
                 let host = saved.iter().find(|h| is_peer(peer, h));
-                if host.is_some_and(|h| open.hosts.iter().any(|o| o.host == h.id || catalog.is_twin(&o.host, &h.id))) {
+                let is_open = |h: &Host| saved.iter().filter(|s| open.host(&s.id).is_some()).any(|s| same(s, h, &catalog));
+                if host.is_some_and(is_open) {
                     continue;
                 }
                 let new = Elsewhere { label: peer.label.clone(), host_id: host.map(|h| h.id.clone()) };

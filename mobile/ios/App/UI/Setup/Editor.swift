@@ -289,7 +289,7 @@ private struct LoadingSetup: ViewModifier {
     let state: AppState
 
     func body(content: Content) -> some View {
-        let host = state.core.hosts.first { $0.host.id == state.setupHost }
+        let host = state.core.hosts.of(state.setupHost)
         let id = host?.host.id
         let there = host?.phase == .connected
         content.task(id: [id ?? "", there ? "there" : ""]) {

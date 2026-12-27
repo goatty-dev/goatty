@@ -9,13 +9,18 @@ struct Composer: View {
     let enter: Bool
 
     var body: some View {
-        if let pane { Writing(state: state, term: term, pane: pane, enter: enter).id("\(pane.hostId) \(pane.session)") }
+        if let pane {
+            // Another connection may take over while something is written.
+            let host = state.core.hosts.computerOf(pane.hostId)
+            Writing(state: state, term: term, pane: pane, host: host, enter: enter).id("\(host) \(pane.session)")
+        }
     }
 
     private struct Writing: View {
         let state: AppState
         let term: TerminalState
         let pane: PaneView
+        let host: String
         let enter: Bool
         private let drafts = Drafts()
         @State private var text = ""
@@ -39,7 +44,7 @@ struct Composer: View {
             .onAppear {
                 guard !loaded else { return }
                 loaded = true
-                text = drafts.load(pane.hostId, pane.session)
+                text = drafts.load(host, pane.session)
             }
             .task {
                 guard text.isEmpty, let line = await term.askCommandLine(), !line.isEmpty, text.isEmpty else { return }
@@ -55,7 +60,7 @@ struct Composer: View {
             .onDisappear { if !hidden { save(text) } }
         }
 
-        private func save(_ s: String) { drafts.save(pane.hostId, pane.session, s) }
+        private func save(_ s: String) { drafts.save(host, pane.session, s) }
 
         private func send() {
             if term.status?.connected == false { return state.say("Not connected. Your text is kept here.") }

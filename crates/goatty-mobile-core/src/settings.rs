@@ -300,6 +300,8 @@ pub struct Settings {
     /// 0: as many as fit.
     pub min_columns: u32,
     pub data_saver: DataSaver,
+    /// Saved hosts that lead to the same goattyd are shown as one.
+    pub merge_ways: bool,
     pub keep_alive: KeepAlive,
     pub app_lock: AppLock,
     pub hide_in_switcher: bool,
@@ -370,6 +372,10 @@ pub struct Mobile {
     pub size_on_open: SizeOnOpen,
     pub min_columns: u32,
     pub data_saver: DataSaver,
+    pub merge_ways: bool,
+    /// The saved hosts to try first, one for a computer at most.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub first_ways: Vec<String>,
     pub keep_alive: KeepAlive,
     pub app_lock: AppLock,
     pub hide_in_switcher: bool,
@@ -410,6 +416,8 @@ impl Default for Mobile {
             size_on_open: SizeOnOpen::default(),
             min_columns: 0,
             data_saver: DataSaver::default(),
+            merge_ways: true,
+            first_ways: vec![],
             keep_alive: KeepAlive::default(),
             app_lock: AppLock::default(),
             hide_in_switcher: true,
@@ -689,6 +697,7 @@ impl Store {
             size_on_open: m.size_on_open,
             min_columns: m.min_columns,
             data_saver: m.data_saver,
+            merge_ways: m.merge_ways,
             keep_alive: m.keep_alive,
             app_lock: m.app_lock,
             hide_in_switcher: m.hide_in_switcher,
@@ -809,6 +818,7 @@ impl Store {
         m.size_on_open = s.size_on_open;
         m.min_columns = s.min_columns.min(400);
         m.data_saver = s.data_saver;
+        m.merge_ways = s.merge_ways;
         m.keep_alive = s.keep_alive;
         m.app_lock = s.app_lock;
         m.hide_in_switcher = s.hide_in_switcher;
@@ -868,6 +878,7 @@ mod tests {
             size_on_open: SizeOnOpen::Take,
             min_columns: 100,
             data_saver: DataSaver::On,
+            merge_ways: false,
             keep_alive: KeepAlive::Always,
             app_lock: AppLock::AfterFive,
             hide_in_switcher: false,

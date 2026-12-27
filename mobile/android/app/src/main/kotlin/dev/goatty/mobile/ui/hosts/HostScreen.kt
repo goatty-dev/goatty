@@ -52,6 +52,7 @@ import dev.goatty.mobile.core.openTailscale
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Ask
 import dev.goatty.mobile.ui.Body
+import dev.goatty.mobile.ui.ChoiceRow
 import dev.goatty.mobile.ui.Code
 import dev.goatty.mobile.ui.Dot
 import dev.goatty.mobile.ui.Empty
@@ -67,6 +68,7 @@ import dev.goatty.mobile.ui.Menu
 import dev.goatty.mobile.ui.MenuItem
 import dev.goatty.mobile.ui.Mono
 import dev.goatty.mobile.ui.Notice
+import dev.goatty.mobile.ui.Option
 import dev.goatty.mobile.ui.Page
 import dev.goatty.mobile.ui.Pill
 import dev.goatty.mobile.ui.PrimaryButton
@@ -98,7 +100,10 @@ class HostActions(
     val open: (SessionView) -> Unit = {},
     val shell: () -> Unit = {},
     val end: (SessionView) -> Unit = {},
-    val edit: () -> Unit = {},
+    /** One of its connections. */
+    val edit: (String) -> Unit = {},
+    /** Which connection to try first; null: the app chooses. */
+    val first: (String?) -> Unit = {},
     val remove: () -> Unit = {},
     val color: (UByte?) -> Unit = {},
     /** Up (-1) or down (1) in the list. */
@@ -116,13 +121,16 @@ class HostActions(
 )
 
 @Composable
-fun HostScreen(state: AppState, id: String) {
+fun HostScreen(state: AppState, opened: String) {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
-    val view = hosts.find { it.host.id == id }
+    // The connection in use: it may be another one than when this page was opened.
+    val view = hosts.of(opened)
     if (view == null) {
         LaunchedEffect(Unit) { state.back() }
         return
     }
+    val id = view.host.id
+    val ways = hosts.ways(id)
     var keyBusy by remember { mutableStateOf(false) }
     val opening by state.core.opening.collectAsStateWithLifecycle()
     var counted by remember { mutableIntStateOf(0) }
@@ -153,11 +161,11 @@ fun HostScreen(state: AppState, id: String) {
         view, keyBusy,
         HostActions(
             connect = {
-                state.left -= id
+                state.left -= ways.map { it.host.id }.toSet()
                 app.connect(id)
             },
             disconnect = {
-                state.left += id
+                state.left += ways.map { it.host.id }
                 state.run({ app.disconnect(id) })
             },
             install = { app.installDaemon(id, it) },
@@ -168,7 +176,7 @@ fun HostScreen(state: AppState, id: String) {
                     { app.setUpKey(id, view.host.key).also { state.core.reread(Topic.KEYS) } },
                     done = {
                         keyBusy = false
-                        state.say("${it.name} signs in to ${view.host.label} from now on.")
+                        state.say("${it.name} signs in to ${hosts.nameOf(view.host)} from now on.")
                     },
                     failed = {
                         keyBusy = false
@@ -179,7 +187,13 @@ fun HostScreen(state: AppState, id: String) {
             open = { state.open(Target.Session(id, it.id)) },
             shell = { state.open(Target.Shell(id, null)) },
             end = { s -> state.run({ app.endSession(id, s.id); state.core.reread(Topic.PANES) }) },
-            edit = { state.go(Screen.EditHost(id)) },
+            edit = { state.go(Screen.EditHost(it)) },
+            first = { way ->
+                state.run({
+                    app.preferWay(id, way)
+                    state.core.reread(Topic.HOSTS)
+                })
+            },
             // Nothing is lost with it, so nothing is asked.
             remove = {
                 state.run({
@@ -214,10 +228,11 @@ fun HostScreen(state: AppState, id: String) {
                 })
             },
         ),
-        opening = opening != null, title = hosts.nameOf(view.host), data = data, at = hosts.indexOf(view), count = hosts.size, through = hosts.through(view.host),
+        opening = opening != null, title = hosts.nameOf(view.host), data = data, at = hosts.computers().indexOf(view), count = hosts.computers().size, through = hosts.through(view.host),
+        ways = ways.map { it to hosts.wayName(it) },
         tools = {
             val setup = setups[id]
-            if (fits && setup != null && id !in later) {
+            if (fits && setup != null && ways.none { it.host.id in later }) {
                 val offers = setup.plugins.any { it.unfitted && it.enabled }
                 LaunchedEffect(offers) { if (offers) state.run({ app.toolsOffered(id) }, failed = {}) }
                 ToolsNotice(state, setup) {
@@ -235,7 +250,9 @@ private const val LATER = "tools-later"
 @Composable
 fun HostPage(
     view: HostView, keyBusy: Boolean, act: HostActions, opening: Boolean = false, title: String = view.host.label, startWithDetails: Boolean = false,
-    data: DataUse? = null, at: Int = 0, count: Int = 1, through: String? = null, tools: @Composable () -> Unit = {},
+    data: DataUse? = null, at: Int = 0, count: Int = 1, through: String? = null,
+    /** All that lead to the host, with what they are called. */
+    ways: List<Pair<HostView, String>> = emptyList(), tools: @Composable () -> Unit = {},
 ) {
     var ask by remember { mutableStateOf<Any?>(null) }
     val phase = view.phase
@@ -244,7 +261,7 @@ fun HostPage(
     Page(
         title, onBack = act.back,
         actions = {
-            if (demo) IconAction(R.drawable.ic_trash, "Remove the demo", onClick = act.remove) else IconAction(R.drawable.ic_pencil, "Edit", onClick = act.edit)
+            if (demo) IconAction(R.drawable.ic_trash, "Remove the demo", onClick = act.remove) else IconAction(R.drawable.ic_pencil, "Edit") { act.edit(view.host.id) }
             HostMenu(view, act)
         },
         bottom = when (phase) {
@@ -309,6 +326,7 @@ fun HostPage(
         } else if (phase == Phase.Connected && view.sessionsAt != null) {
             Empty(R.drawable.ic_square_terminal, "No sessions", if (view.host.way == Way.SHELL) "A shell you start ends with the connection." else "A shell you start keeps running when you leave.")
         }
+        if (ways.size > 1) Connections(ways, act)
         Details(view, startWithDetails, data, at, count, through, act) { ask = "color" }
     }
     when (val a = ask) {
@@ -402,6 +420,26 @@ private fun Head(view: HostView, through: String?) {
                 if (connected) view.rttMs?.let { Pill("$it ms", icon = R.drawable.ic_zap) }
             }
         }
+    }
+}
+
+/** The ways to a host that has more than one. When one fails, the app takes the next. */
+@Composable
+private fun Connections(ways: List<Pair<HostView, String>>, act: HostActions) {
+    SectionTitle("Connections")
+    Group {
+        for ((way, name) in ways) Item(name, way.host.route, detailLines = 1, leading = { IconTile(if (way.host.way == Way.TAILSCALE) R.drawable.ic_link else R.drawable.ic_terminal) }, onClick = { act.edit(way.host.id) }) {
+            when {
+                way.phase == Phase.Connected -> Pill("In use", goatty.accentTone)
+                way.phase is Phase.Failed -> Pill(way.words(), goatty.dangerTone)
+                way.busy -> Spinner()
+                else -> {}
+            }
+        }
+        ChoiceRow(
+            "Try first", listOf(Option(null, "Automatic", "Without SSH if you paired, else what's nearest")) + ways.map { (way, name) -> Option(way.host.id, name, way.host.route) },
+            ways.find { it.first.picked }?.first?.host?.id, R.drawable.ic_list, act.first,
+        )
     }
 }
 
@@ -500,9 +538,9 @@ private fun Failure(view: HostView, phase: Phase.Failed, act: HostActions, onHos
             PrimaryButton("Try again", R.drawable.ic_refresh, onClick = act.connect)
             QuietButton("Compare keys", R.drawable.ic_key_round, onClick = act.forgetHostKey)
         }
-        FailureKind.DENIED -> Notice(goatty.dangerTone, "Sign-in refused", phase.why, R.drawable.ic_lock) { Again(act, true) }
-        FailureKind.NETWORK -> Notice(goatty.dangerTone, "Can't reach ${view.host.address}", phase.why, R.drawable.ic_globe) { Again(act, true) }
-        FailureKind.OTHER -> Notice(goatty.dangerTone, "That didn't work", phase.why, R.drawable.ic_circle_x) { Again(act, false) }
+        FailureKind.DENIED -> Notice(goatty.dangerTone, "Sign-in refused", phase.why, R.drawable.ic_lock) { Again(act, view.host.id, true) }
+        FailureKind.NETWORK -> Notice(goatty.dangerTone, "Can't reach ${view.host.address}", phase.why, R.drawable.ic_globe) { Again(act, view.host.id, true) }
+        FailureKind.OTHER -> Notice(goatty.dangerTone, "That didn't work", phase.why, R.drawable.ic_circle_x) { Again(act, view.host.id, false) }
     }
 }
 
@@ -522,14 +560,14 @@ private fun Plain(view: HostView, act: HostActions) {
             QuietButton("Use tmux", R.drawable.ic_terminal, onClick = act.useTmux)
         }
     } else {
-        Group { Item("Runs on connect", command, R.drawable.ic_play, onClick = act.edit, trailing = { Leads() }) }
+        Group { Item("Runs on connect", command, R.drawable.ic_play, onClick = { act.edit(view.host.id) }, trailing = { Leads() }) }
     }
 }
 
 @Composable
-private fun Again(act: HostActions, edit: Boolean) {
+private fun Again(act: HostActions, host: String, edit: Boolean) {
     PrimaryButton("Try again", R.drawable.ic_refresh, onClick = act.connect)
-    if (edit) QuietButton("Edit", R.drawable.ic_pencil, onClick = act.edit)
+    if (edit) QuietButton("Edit", R.drawable.ic_pencil) { act.edit(host) }
 }
 
 @Composable

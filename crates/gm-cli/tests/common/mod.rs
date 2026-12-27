@@ -136,7 +136,7 @@ pub fn quiet() -> RwLockReadGuard<'static, ()> {
 }
 
 /// Puts the network back in order also when the test fails.
-pub struct Upset(#[expect(dead_code)] pub RwLockWriteGuard<'static, ()>);
+pub struct Upset(pub RwLockWriteGuard<'static, ()>);
 
 impl Drop for Upset {
     fn drop(&mut self) {

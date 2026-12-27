@@ -75,7 +75,7 @@ struct Sheets: View {
         switch sheet {
         case .menu:
             TerminalMenu(
-                pane: pane, host: hosts.first { $0.host.id == tab.hostId }, hosts: hosts, selection: term.status?.selection == true,
+                pane: pane, host: hosts.of(tab.hostId), hosts: hosts, selection: term.status?.selection == true,
                 textSize: app.core.settings.fontSize, touchProgram: term.touchProgram, several: tab.panes.count > 1, waiting: waits(app),
                 onAction: { does($0) }, onTouch: { term.touchProgram = $0 }, leave: leave
             )
@@ -229,7 +229,7 @@ private struct TabSheet: View {
         let at = ws.tabs.firstIndex { $0.id == t.id } ?? 0
         let names = tabNames(ws.tabs)
         TabMenu(
-            tab: t, name: names.indices.contains(at) ? names[at] : t.label, host: hosts.first { $0.host.id == t.hostId }, hosts: hosts,
+            tab: t, name: names.indices.contains(at) ? names[at] : t.label, host: hosts.of(t.hostId), hosts: hosts,
             at: at, count: ws.tabs.count, severalHosts: ws.hosts.count > 1, act: actions, look: look, leave: leave
         )
         .task(id: t.front?.pane) {

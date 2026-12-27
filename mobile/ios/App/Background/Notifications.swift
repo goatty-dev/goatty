@@ -38,7 +38,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     func show(_ n: Notice) {
         let core = state.core
-        let host = core.hosts.first { $0.host.id == n.hostId }.map { core.hosts.nameOf($0.host) }
+        let host = core.hosts.of(n.hostId).map { core.hosts.nameOf($0.host) }
         let content = UNMutableNotificationContent()
         // Somebody else may be reading along: names and texts stay out. Nothing can be reworded once the phone is unlocked.
         if core.settings.lockScreenText || UIApplication.shared.isProtectedDataAvailable {

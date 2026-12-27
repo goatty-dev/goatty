@@ -99,6 +99,7 @@ import dev.goatty.mobile.ui.hosts.color
 import dev.goatty.mobile.ui.hosts.icon
 import dev.goatty.mobile.ui.hosts.label
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.words
 import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.setup.FillPanel
@@ -302,7 +303,7 @@ private const val LEAST_COLUMNS = 40
 /** Nothing to show yet: where it's going, and why that takes a while. */
 @Composable
 private fun Arriving(state: AppState, way: Opening?, hosts: List<HostView>, modifier: Modifier) {
-    val host = hosts.find { it.host.id == way?.hostId }
+    val host = hosts.of(way?.hostId)
     LaunchedEffect(host?.phase) {
         val p = host?.phase
         if (p !is Phase.NeedsDaemon && p !is Phase.Installing && p !is Phase.Failed && p !is Phase.NeedsUser) return@LaunchedEffect
@@ -338,7 +339,7 @@ fun ArrivingPage(name: String, host: HostView?, way: Opening?, modifier: Modifie
 /** Something else is on its way into what's on screen. */
 @Composable
 private fun Going(way: Opening, hosts: List<HostView>, modifier: Modifier, onStop: () -> Unit) {
-    val name = hosts.find { it.host.id == way.hostId }?.let { hosts.nameOf(it.host) } ?: "the host"
+    val name = hosts.of(way.hostId)?.let { hosts.nameOf(it.host) } ?: "the host"
     Surface(modifier.padding(8.dp), MaterialTheme.shapes.medium, goatty.popover.c, goatty.text.c, shadowElevation = 4.dp) {
         Row(Modifier.padding(start = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             if (way.error == null) Spinner(14.dp) else Glyph(R.drawable.ic_circle_x, null, 16.dp, goatty.danger.c)
@@ -356,7 +357,7 @@ private fun Returning(state: AppState, resume: Resume, hosts: List<HostView>) {
         delay(4_000)
         value = true
     }
-    val host = hosts.find { it.host.id == resume.hostId }
+    val host = hosts.of(resume.hostId)
     Box(Modifier.fillMaxSize()) {
         picture?.let {
             Image(it.asImageBitmap(), null, Modifier.fillMaxSize().background(goatty.bg.c), Alignment.TopStart, ContentScale.None, alpha = 0.6f)

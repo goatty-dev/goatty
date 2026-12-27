@@ -88,6 +88,8 @@ private fun HostEditor(state: AppState, id: String?) {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
     val keys by state.core.keys.collectAsStateWithLifecycle()
     val old = remember(id) { hosts.find { it.host.id == id }?.host }
+    // It's only one way to a computer that has more.
+    val others = old != null && hosts.ways(old.id).size > 1
     // What a scanned code says about a new host.
     val draft = remember { state.draft.also { state.draft = null }.takeIf { id == null } }
     val from = old ?: draft
@@ -200,7 +202,7 @@ private fun HostEditor(state: AppState, id: String?) {
     }
     when (pick) {
         "delete" -> Ask(
-            "Remove ${old?.label}?", "Remove", danger = true, onDismiss = { pick = null },
+            if (others) "Remove this connection?" else "Remove ${old?.label}?", "Remove", danger = true, onDismiss = { pick = null },
             onConfirm = {
                 pick = null
                 state.run(
@@ -213,7 +215,7 @@ private fun HostEditor(state: AppState, id: String?) {
             },
         ) {
             Body(
-                when (old?.way) {
+                if (others) "${old?.label} stays, with its other connections." else when (old?.way) {
                     Way.TAILSCALE -> "Its address is deleted from this phone. Sessions on the host keep running. To use it again, pair again."
                     Way.SHELL -> "Its address and password are deleted from this phone. Open shells end."
                     else -> "Its address and password are deleted from this phone. Sessions on the host keep running."

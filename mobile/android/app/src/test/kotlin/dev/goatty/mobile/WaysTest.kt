@@ -68,6 +68,7 @@ import dev.goatty.mobile.ui.hosts.More
 import dev.goatty.mobile.ui.hosts.QuestionDialog
 import dev.goatty.mobile.ui.hosts.nameAbove
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.wayName
 import dev.goatty.mobile.ui.hosts.wayTo
 import dev.goatty.mobile.ui.keys.KeyPage
 import dev.goatty.mobile.ui.keys.holdsPrivateKey
@@ -244,6 +245,18 @@ class WaysTest {
         compose.onNodeWithText("Use goattyd").performClick()
         assertEquals(listOf(Way.GOATTYD), ways)
         assertEquals(1, tmux)
+    }
+
+    @Test fun severalConnections() {
+        val lan = Host(id = "l", name = "box", address = "192.168.1.22", user = "me", way = Way.GOATTYD)
+        val ways = listOf(view(lan, Phase.Idle), view(box, Phase.Connected).copy(picked = true))
+        val said = mutableListOf<String?>()
+        shoot("connections") { HostPage(ways[1], false, HostActions(edit = { said += it }, first = { said += it }), ways = ways.map { it to ways.wayName(it) }) }
+        compose.onNodeWithText("In use").assertIsDisplayed()
+        compose.onNodeWithText("me@192.168.1.22").performClick()
+        compose.onNodeWithText("Try first").performClick()
+        compose.onNodeWithText("Automatic").performClick()
+        assertEquals(listOf("l", null), said)
     }
 
     @Test fun sessionsOfAHost() {

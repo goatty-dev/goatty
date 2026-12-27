@@ -303,9 +303,10 @@ final class AppState {
         get {
             if let p = pickedHost, core.hosts.contains(where: { $0.host.id == p }) { return p }
             if let ws = core.workspace, let tab = ws.tabs.first(where: { $0.id == ws.active }) { return tab.hostId }
-            return core.hosts.max { a, b in
+            let hosts = core.hosts
+            return hosts.computers().max { a, b in
                 let (x, y) = (a.phase == .connected, b.phase == .connected)
-                return x != y ? y : a.host.lastUsed < b.host.lastUsed
+                return x != y ? y : hosts.lastUsed(a) < hosts.lastUsed(b)
             }?.host.id
         }
         set { pickedHost = newValue }
@@ -583,9 +584,9 @@ final class AppState {
 
     /// The user said so: nothing connects again by itself.
     func disconnectAll() {
-        let all = core.hosts.filter { $0.phase != .idle }.map(\.host.id)
-        left.formUnion(all)
-        run { [core] in all.forEach { core.app.disconnect(id: $0) } }
+        let on = core.hosts.computers().filter { $0.phase != .idle }.map(\.host.id)
+        for id in on { left.formUnion(core.hosts.ways(id).map(\.host.id)) }
+        run { [core] in on.forEach { core.app.disconnect(id: $0) } }
     }
 
     /// The app is on screen again.

@@ -56,7 +56,8 @@ import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.goatty
-import dev.goatty.mobile.ui.hosts.label
+import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.keys.Qr
 import dev.goatty.mobile.ui.words
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HostTailscaleScreen(state: AppState, id: String) {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
-    val view = hosts.find { it.host.id == id }
+    val view = hosts.of(id)
     val host = view?.host
     if (host == null) {
         LaunchedEffect(Unit) { state.back() }
@@ -107,7 +108,7 @@ fun HostTailscaleScreen(state: AppState, id: String) {
         })
     }
     HostTailscalePage(
-        host.label, now, error, busy, over = host.way == Way.TAILSCALE, near = view.near,
+        hosts.nameOf(host), now, error, busy, over = host.way == Way.TAILSCALE, near = view.near,
         TailscaleActions(
             back = { state.back() },
             available = { on -> change { app.setAvailable(id, on) } },
@@ -132,7 +133,7 @@ fun HostTailscaleScreen(state: AppState, id: String) {
                 busy = true
                 state.run({ app.pairOverSsh(id).also { state.core.reread(Topic.HOSTS) } }, done = {
                     busy = false
-                    state.say("Added ${host.label} without SSH")
+                    state.say("${hosts.nameOf(host)} works without SSH now")
                     state.replace(Screen.Host(it))
                 }, failed = {
                     busy = false
@@ -210,7 +211,7 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
         if (open && !over && now.devices.none { it.thisPhone }) {
             Notice(
                 goatty.accentTone, "Use it from this phone",
-                if (now.works) "Adds the host once more, over Tailscale. That works from anywhere, without SSH." else "Adds the host once more, without SSH. That works while both are in the same network.", R.drawable.ic_smartphone,
+                if (now.works) "Adds a connection over Tailscale. That works from anywhere, without SSH." else "Adds a connection without SSH. That works while both are in the same network.", R.drawable.ic_smartphone,
             ) {
                 QuietButton("Pair this phone", R.drawable.ic_link, busy = busy, onClick = act.thisPhone)
             }

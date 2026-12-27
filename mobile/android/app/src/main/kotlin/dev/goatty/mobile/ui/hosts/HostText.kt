@@ -19,21 +19,49 @@ import dev.goatty.mobile.ui.nameOf
 
 val Host.label get() = name.ifBlank { address }
 
+/** The same for all that lead to one computer. */
+private val HostView.group get() = computer.ifEmpty { host.id }
+
+/** Each computer once, by the connection to show for it. */
+fun List<HostView>.computers(): List<HostView> = groupBy { it.group }.values.map { ways -> ways.find { it.front } ?: ways[0] }
+
+/** The connections to the computer that [id] is one of. */
+fun List<HostView>.ways(id: String): List<HostView> = computerOf(id).let { group -> filter { it.group == group } }
+
+/** What stays the same for a computer, whichever connection is in use. */
+fun List<HostView>.computerOf(id: String): String = find { it.host.id == id }?.group ?: id
+
+/** The connection to show for the computer that [id] leads to. */
+fun List<HostView>.of(id: String?): HostView? = id?.let { ways(it) }?.let { ways -> ways.find { it.front } ?: ways.firstOrNull() }
+
+/** When the computer was last used, over whichever connection. */
+fun List<HostView>.lastUsed(host: HostView): ULong = ways(host.host.id).maxOfOrNull { it.host.lastUsed } ?: host.host.lastUsed
+
+/** The first connection stands for its computer, with the name that all of them have. */
+private fun List<HostView>.first(host: Host): Host {
+    val ways = ways(host.id).map { it.host }
+    val first = ways.firstOrNull() ?: return host
+    return first.copy(name = (ways.find { it.name.isNotBlank() } ?: first).label)
+}
+
 /** Its name. When others have the same one, with the least that tells it apart: `box (SSH)`. */
 fun List<HostView>.nameOf(host: Host): String {
-    val same = namesakes(host)
-    if (same.none { it.id != host.id }) return host.label
-    return "${host.label} (${host.apart(same) ?: (same.indexOfFirst { it.id == host.id } + 1)})"
+    val one = first(host)
+    val same = namesakes(one)
+    if (same.none { it.id != one.id }) return one.label
+    return "${one.label} (${one.apart(same) ?: (same.indexOfFirst { it.id == one.id } + 1)})"
 }
 
 /** Its name above a line with its [detail], which often tells hosts with the same name apart already. */
 fun List<HostView>.nameAbove(host: Host, detail: (Host) -> String): String {
-    val same = namesakes(host)
-    val told = host.apart(same) != null && same.none { it.id != host.id && detail(it) == detail(host) }
-    return if (told) host.label else nameOf(host)
+    val one = first(host)
+    val same = namesakes(one)
+    val told = one.apart(same) != null && same.none { it.id != one.id && detail(of(it.id)?.host ?: it) == detail(host) }
+    return if (told) one.label else nameOf(host)
 }
 
-private fun List<HostView>.namesakes(host: Host) = map { it.host }.filter { it.label == host.label }
+/** The computers with the name of [one], itself among them. */
+private fun List<HostView>.namesakes(one: Host) = distinctBy { it.group }.map { first(it.host) }.filter { it.label == one.label }
 
 /** What only this one of the hosts with its name has. Null: nothing short, so they are numbered. */
 private fun Host.apart(same: List<Host>): String? = listOf<(Host) -> String?>(
@@ -53,6 +81,10 @@ fun List<HostView>.wayTo(host: Host): String = when {
     host.name.isBlank() -> host.route
     else -> host.pairedWay(find { it.host.id == host.id }?.near == true)
 }
+
+/** What a connection to a host with several is called. Its address says the rest. */
+fun List<HostView>.wayName(way: HostView): String =
+    if (way.host.way == Way.TAILSCALE) way.host.pairedWay(way.near) else through(way.host)?.let { "SSH through $it" } ?: "SSH"
 
 /** How a paired host is reached. [near]: it was in the same network just now. */
 fun Host.pairedWay(near: Boolean): String = if (near || !onTailnet) "In the same network" else "Over Tailscale"
