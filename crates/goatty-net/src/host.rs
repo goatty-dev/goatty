@@ -1395,22 +1395,33 @@ mod lan_tests {
         let stop = Arc::new(AtomicBool::new(false));
         h.open.lock().active_lan_gen = Some(1);
         let mut calls = 0usize;
+        let ended = Arc::new(AtomicBool::new(false));
         let err = h
             .spawn_lan_accept_threads(vec![(Ipv4Addr::LOCALHOST, l1), (Ipv4Addr::LOCALHOST, l2)], port1, 1, &stop, |name, f| {
                 calls += 1;
                 if calls == 2 {
                     Err(io::Error::other("simulated thread spawn failure"))
                 } else {
-                    std::thread::Builder::new().name(name).spawn(f)
+                    let ended = ended.clone();
+                    std::thread::Builder::new().name(name).spawn(move || {
+                        f();
+                        ended.store(true, Ordering::SeqCst);
+                    })
                 }
             })
             .unwrap_err();
         assert!(format!("{err:#}").contains("simulated thread spawn failure"), "{err:#}");
         assert!(stop.load(Ordering::SeqCst));
         assert!(h.open.lock().active_lan_gen.is_none());
-        // Earlier listener's port is released immediately without any wake-up connect.
-        let rebound = TcpListener::bind((Ipv4Addr::LOCALHOST, port1));
-        assert!(rebound.is_ok(), "earlier listener port {port1} was not released on rollback");
+        // The earlier listener is gone when the rollback returns, without any wake-up connect.
+        assert!(ended.load(Ordering::SeqCst), "the rollback didn't wait for the earlier accept thread");
+        // Its port may stay taken a little longer: a program another test is
+        // starting holds a copy of the listener until its `exec`.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Err(e) = TcpListener::bind((Ipv4Addr::LOCALHOST, port1)) {
+            assert!(Instant::now() < deadline, "earlier listener port {port1} was not released on rollback: {e}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -1549,12 +1560,16 @@ mod revoke_tests {
         s.write_all(b"hi").and_then(|()| s.read_exact(&mut buf)).is_ok() && &buf == b"hi"
     }
 
-    /// The host closed `s` (rather than the read timing out).
+    /// The host closed `s` (rather than the read timing out), maybe after
+    /// sending something, like its greeting.
     fn closed(mut s: &GatewayStream) -> bool {
         use std::io::ErrorKind::{TimedOut, WouldBlock};
-        match s.read(&mut [0u8; 8]) {
-            Ok(n) => n == 0,
-            Err(e) => !matches!(e.kind(), TimedOut | WouldBlock),
+        loop {
+            match s.read(&mut [0u8; 64]) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(e) => return !matches!(e.kind(), TimedOut | WouldBlock),
+            }
         }
     }
 
