@@ -93,6 +93,7 @@ import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.busy
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.shortPath
 import dev.goatty.mobile.ui.words
 
@@ -212,7 +213,7 @@ private fun Modifier.fades(list: LazyListState) = graphicsLayer { compositingStr
 private fun Modifier.glide(list: LazyListState, pager: Pager, active: ULong, tabs: List<TabView>, hosts: List<HostView>, upright: Boolean, wide: Dp? = null): Modifier {
     val back = goatty.control.c
     val shape = MaterialTheme.shapes.small
-    fun line(tab: ULong) = tabs.find { it.id == tab }?.let { t -> hosts.find { it.host.id == t.hostId }?.color?.c }
+    fun line(tab: ULong) = tabs.find { it.id == tab }?.let { t -> hosts.of(t.hostId)?.color?.c }
     return drawBehind {
         val front = pager.front?.tab ?: active
         val beside = pager.beside?.tab ?: front
@@ -277,7 +278,7 @@ private fun BarButton(icon: Int, label: String, high: Dp, tint: Color = goatty.m
 
 @Composable
 private fun Sign(p: Piece.Sign, hosts: List<HostView>, modifier: Modifier, act: BarActions) {
-    val host = hosts.find { it.host.id == p.host }
+    val host = hosts.of(p.host)
     val name = host?.let { hosts.nameOf(it.host) } ?: "Unknown host"
     Row(
         modifier.clip(MaterialTheme.shapes.small).clickable(onClickLabel = if (p.folded) "Show its tabs" else "Fold its tabs") { act.fold(p.host) }.padding(horizontal = 8.dp),
@@ -293,7 +294,7 @@ private fun Sign(p: Piece.Sign, hosts: List<HostView>, modifier: Modifier, act: 
 /** A host the workspace also has tabs on. */
 @Composable
 private fun Away(e: Elsewhere, hosts: List<HostView>, modifier: Modifier, act: BarActions) {
-    val host = hosts.find { it.host.id == e.hostId }
+    val host = hosts.of(e.hostId)
     val name = host?.let { hosts.nameOf(it.host) } ?: e.label
     Row(
         modifier.clip(MaterialTheme.shapes.small).clickable(onClickLabel = if (e.hostId == null) "Add this host" else "Connect") { act.connect(e) }.padding(horizontal = 10.dp),
@@ -310,7 +311,7 @@ private fun TabView.state(): String? = report?.words() ?: mark?.words()
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Tab(tab: TabView, name: String, on: Boolean, hosts: List<HostView>, s: Settings, act: BarActions, modifier: Modifier, folder: Boolean = false) {
-    val host = hosts.find { it.host.id == tab.hostId }
+    val host = hosts.of(tab.hostId)
     val percent = tab.report?.takeIf { it.state == ProgramState.WORKING }?.percent
     val accent = goatty.accent.c
     val away = host != null && host.phase != Phase.Connected

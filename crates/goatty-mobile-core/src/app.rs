@@ -10,7 +10,7 @@ use goatty_proto::WorkspaceUid;
 use parking_lot::{Mutex, RwLock};
 use zeroize::Zeroizing;
 
-use crate::conn::{HostView, Phase};
+use crate::conn::{HostConn, HostView, Phase};
 use crate::hosts::{Host, Hosts, TailnetPeer, Way};
 use crate::import::{self, FoundHosts, ImportedHostKeys, KeyChoice, KnownHostKey};
 use crate::input::KeyInput;
@@ -130,14 +130,26 @@ impl App {
         // An open connection only believes the key it was made with.
         let new = peers().into_iter().find(|(n, _)| *n == id);
         if old.iter().any(|o| o.0 == id && o.1.is_some() && Some(o) != new.as_ref()) {
-            self.disconnect(id.clone());
+            self.cut(&id);
         }
         self.core.conn(&id).connect();
         Ok(id)
     }
 
+    /// Close this one connection, and what's open over it.
+    fn cut(&self, id: &str) {
+        self.drop_panes(id);
+        self.core.conn(id).disconnect();
+        self.core.host_left(id);
+    }
+
+    /// Its connection, over whichever way that is.
+    fn conn_in_use(&self, host: &str) -> Arc<HostConn> {
+        self.core.conn(&self.core.way_in_use(host).unwrap_or_else(|| host.to_string()))
+    }
+
     fn ask_tailscale(&self, host: &str, request: Request) -> Result<HostTailscale, CoreError> {
-        self.core.conn(host).tailscale(&request)
+        self.conn_in_use(host).tailscale(&request)
     }
 
     fn add_key(&self, key: SshKey) -> Result<SshKey, KeyError> {
@@ -207,7 +219,9 @@ impl App {
     pub fn hosts(&self) -> Vec<HostView> {
         let hosts = self.core.ctx.hosts.lock().all().to_vec();
         let panes = self.core.panes.lock().iter().map(|p| ((p.host.id.clone(), p.session()), p.id())).collect();
-        hosts.into_iter().map(|h| self.core.conn(&h.id).view(h, &panes)).collect()
+        let mut views: Vec<HostView> = hosts.iter().map(|h| self.core.conn(&h.id).view(h.clone(), &panes)).collect();
+        self.core.mark_computers(&hosts, &mut views);
+        views
     }
 
     /// How many open shells end if `host` is saved like this. Those that
@@ -225,8 +239,16 @@ impl App {
     pub fn save_host(&self, mut host: Host, password: Option<String>) -> Result<String, CoreError> {
         let old = self.core.ctx.hosts.lock().get(&host.id).cloned();
         host.has_password = old.as_ref().is_some_and(|h| h.has_password);
-        let moved = old.is_some_and(|o| made_from(&o) != made_from(&host));
+        let moved = old.as_ref().is_some_and(|o| made_from(o) != made_from(&host));
+        let renamed = old.as_ref().is_some_and(|o| o.name != host.name.trim());
+        // The computer has one name, whichever connection it was changed at.
+        let others: Vec<String> = if renamed { self.core.ctx.ways_to(&host.id) } else { vec![] };
         let id = self.core.ctx.hosts.lock().put(host)?;
+        for other in others.iter().filter(|o| **o != id) {
+            let mut hosts = self.core.ctx.hosts.lock();
+            let name = hosts.get(&id).map(|h| h.name.clone()).unwrap_or_default();
+            hosts.edit(other, |h| h.name = name);
+        }
         if let Some(password) = password {
             let name = Host::password_secret(&id);
             let keep = !password.is_empty();
@@ -238,7 +260,9 @@ impl App {
             self.core.ctx.hosts.lock().edit(&id, |h| h.has_password = keep);
         }
         if moved {
-            self.disconnect(id.clone());
+            // It may be another computer now.
+            self.core.ctx.catalog.lock().unlearn(&id);
+            self.cut(&id);
         }
         self.core.ctx.match_colors();
         self.core.ctx.changed(Topic::Hosts);
@@ -260,7 +284,15 @@ impl App {
 
     pub fn forget_host(&self, id: String) -> Result<(), CoreError> {
         self.core.ctx.hosts.lock().remove(&id)?;
-        self.disconnect(id.clone());
+        self.core.stop_searches(std::slice::from_ref(&id));
+        self.cut(&id);
+        {
+            let mut s = self.core.ctx.settings.write();
+            if s.mobile.first_ways.contains(&id) {
+                s.mobile.first_ways.retain(|w| *w != id);
+                s.save()?;
+            }
+        }
         if id == demo::ID {
             demo::start_over();
         }
@@ -280,6 +312,8 @@ impl App {
     /// ([`Way::Goattyd`]), and connect that way. The login goes on.
     pub fn set_way(&self, id: String, way: Way) {
         self.drop_panes(&id);
+        // Without goattyd it's nobody's other way.
+        self.core.ctx.catalog.lock().unlearn(&id);
         self.core.conn(&id).set_way(way);
         self.core.ctx.changed(Topic::Hosts);
     }
@@ -341,20 +375,43 @@ impl App {
         Ok(())
     }
 
+    /// Connect to the computer, over the first of its ways that works.
     pub fn connect(&self, id: String) {
-        self.core.conn(&id).connect();
+        self.core.reach(&id, true);
     }
 
     /// Connect if that needs no question to the user.
     pub fn connect_quietly(&self, id: String) {
-        self.core.conn(&id).connect_quietly();
+        self.core.reach(&id, false);
     }
 
     /// Also closes the computer's terminals here. They keep running there.
     pub fn disconnect(&self, id: String) {
-        self.drop_panes(&id);
-        self.core.conn(&id).disconnect();
-        self.core.host_left(&id);
+        let ways = self.core.ctx.ways_to(&id);
+        self.core.stop_searches(&ways);
+        for way in &ways {
+            self.cut(way);
+        }
+    }
+
+    /// Try `way` first of all that lead to the computer `host`, and go over it
+    /// now if the computer is in use. `None`: the app chooses.
+    pub fn prefer_way(&self, host: String, way: Option<String>) -> Result<(), CoreError> {
+        let ways = self.core.ctx.ways_to(&host);
+        let way = way.filter(|w| ways.contains(w));
+        {
+            let mut s = self.core.ctx.settings.write();
+            s.mobile.first_ways.retain(|w| !ways.contains(w));
+            s.mobile.first_ways.extend(way.clone());
+            s.save()?;
+        }
+        if let (Some(way), Some(now)) = (way, self.core.way_in_use(&host))
+            && way != now
+        {
+            self.core.switch_to(&way);
+        }
+        self.core.ctx.changed(Topic::Hosts);
+        Ok(())
     }
 
     /// Shells of a computer without goattyd are open. They end with the link.
@@ -367,6 +424,8 @@ impl App {
     /// open workspace stays, and coming to the front connects again. Only
     /// those stay that shells depend on.
     pub fn rest(&self) {
+        let all: Vec<String> = self.core.conns.lock().keys().cloned().collect();
+        self.core.stop_searches(&all);
         let ids: Vec<String> = {
             let conns = self.core.conns.lock();
             conns.iter().filter(|(_, c)| c.connection().is_some()).map(|(id, _)| id.clone()).collect()
@@ -399,18 +458,26 @@ impl App {
 
     /// Move a host up or down in the list.
     pub fn move_host(&self, id: String, by: i32) -> Result<(), CoreError> {
-        self.core.ctx.hosts.lock().shift(&id, by)?;
+        let hosts = self.core.ctx.hosts.lock().all().to_vec();
+        let mut computers = self.core.ctx.computers(&hosts);
+        let Some(at) = computers.iter().position(|c| c.contains(&id)) else { return Ok(()) };
+        let to = (at as i64 + i64::from(by)).clamp(0, computers.len() as i64 - 1) as usize;
+        let moved = computers.remove(at);
+        computers.insert(to, moved);
+        self.core.ctx.hosts.lock().arrange(&computers.concat())?;
         self.core.ctx.changed(Topic::Hosts);
         Ok(())
     }
 
     /// How much data went to and from it.
     pub fn data_use(&self, id: String) -> DataUse {
-        self.core.conn(&id).data_use()
+        self.core.ctx.usage.of(&self.core.ctx.ways_to(&id))
     }
 
     pub fn reset_data_use(&self, id: String) {
-        self.core.ctx.usage.forget(&id);
+        for way in self.core.ctx.ways_to(&id) {
+            self.core.ctx.usage.forget(&way);
+        }
     }
 
     /// Read the computer's sessions again. Blocks.
@@ -477,7 +544,7 @@ impl App {
     /// own: makes it available over Tailscale, unless it's open to its network
     /// only, and pairs. Returns the new one's id. Blocks.
     pub fn pair_over_ssh(&self, host: String) -> Result<String, CoreError> {
-        let conn = self.core.conn(&host).connection().ok_or(CoreError::NotConnected)?;
+        let conn = self.conn_in_use(&host).connection().ok_or(CoreError::NotConnected)?;
         let id = self.paired(tailnet::pair_over(&self.core.ctx, &conn)?)?;
         self.core.ctx.catalog.lock().set_twins(&host, &id, true);
         self.core.ctx.match_colors();
@@ -495,8 +562,9 @@ impl App {
     /// paired.
     pub fn set_near(&self, host: String, on: bool) -> Result<HostTailscale, CoreError> {
         let now = self.ask_tailscale(&host, if on { Request::EnableLan { port: None } } else { Request::DisableLan })?;
-        if let Some(conn) = self.core.conn(&host).connection() {
-            tailnet::learn_lan(&self.core.ctx, &host, &conn);
+        let conn = self.conn_in_use(&host);
+        if let Some(link) = conn.connection() {
+            tailnet::learn_lan(&self.core.ctx, &conn.id, &link);
         }
         Ok(now)
     }
@@ -787,8 +855,9 @@ impl App {
             *left = Some(Instant::now());
             return;
         }
+        self.core.searches.hurry();
         for id in std::mem::take(&mut *self.resting.lock()) {
-            self.core.conn(&id).connect();
+            self.core.reach(&id, true);
         }
         for p in self.core.panes.lock().iter() {
             p.wake();
@@ -814,6 +883,7 @@ impl App {
         let before = self.core.ctx.network.get();
         self.core.ctx.network.set(state);
         if switched && state.online {
+            self.core.searches.hurry();
             for conn in self.core.conns.lock().values().map(Arc::clone) {
                 // Asking whether a link still answers takes seconds.
                 std::thread::spawn(move || conn.network_changed());
@@ -836,10 +906,19 @@ impl App {
     }
 
     pub fn set_settings(&self, settings: Settings) -> Result<(), CoreError> {
-        {
+        let merged = {
             let mut store = self.core.ctx.settings.write();
+            let before = store.mobile.merge_ways;
             store.apply(settings);
             store.save()?;
+            store.mobile.merge_ways != before
+        };
+        if merged {
+            // Two ways to one computer may be in use.
+            for host in self.core.conns.lock().keys() {
+                self.core.ctx.send(Event::Lists { host: host.clone() });
+            }
+            self.core.ctx.changed(Topic::Hosts);
         }
         self.settings_changed();
         Ok(())

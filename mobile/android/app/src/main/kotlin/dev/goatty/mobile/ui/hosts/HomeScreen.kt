@@ -92,6 +92,9 @@ class HomeActions(
 /** The host that lives inside the app. */
 const val DEMO = "demo"
 
+/** Signing in there needs no question, as far as the app knows. */
+private val HostView.asksNothing get() = host.key != null || host.hasPassword || host.way == Way.TAILSCALE
+
 /** Where the app starts: back into what's there, or into something new. */
 @Composable
 fun HomeScreen(state: AppState) {
@@ -106,8 +109,9 @@ fun HomeScreen(state: AppState) {
     LaunchedEffect(network, state.lock.locked) {
         val net = network?.takeIf { it.online } ?: return@LaunchedEffect
         val since = System.currentTimeMillis() / 1000 - QUIET_DAYS * 86_400
-        core.hosts.value.filter { it.phase == Phase.Idle && (it.host.key != null || it.host.hasPassword || it.host.way == Way.TAILSCALE) && it.host.lastUsed.toLong() > since && it.host.id !in state.left }
-            .sortedByDescending { it.host.lastUsed }.take(if (net.cellular || net.metered) 1 else QUIET_HOSTS).forEach { core.app.connectQuietly(it.host.id) }
+        val all = core.hosts.value
+        all.computers().filter { it.phase == Phase.Idle && all.ways(it.host.id).any { w -> w.asksNothing } && all.lastUsed(it).toLong() > since && it.host.id !in state.left }
+            .sortedByDescending(all::lastUsed).take(if (net.cellular || net.metered) 1 else QUIET_HOSTS).forEach { core.app.connectQuietly(it.host.id) }
     }
     HomePage(
         hosts, start, settings.pinned, notices.size,
@@ -189,7 +193,7 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
         if (hosts.all { it.host.id == DEMO }) {
             Notice(goatty.accentTone, "Now with your own", "Any computer you reach over SSH.", R.drawable.ic_server) { PrimaryButton("Add a host", R.drawable.ic_plus, onClick = act.add) }
         }
-        val on = { id: String -> hosts.find { it.host.id == id } }
+        val on = { id: String -> hosts.of(id) }
         val (waiting, busy) = steady(start.agents) { "${it.hostId} ${it.session}" }.partition { it.report?.state == ProgramState.BLOCKED }
         for ((title, agents) in listOf("Needs you" to waiting, "Agents" to busy)) {
             if (agents.isEmpty()) continue
@@ -224,7 +228,7 @@ fun HomePage(hosts: List<HostView>, start: StartView, pinned: String? = null, no
         }
         SectionTitle("New shell")
         Group {
-            for (h in steady(hosts.sortedByDescending { it.host.lastUsed }) { it.host.id }) {
+            for (h in steady(hosts.computers().sortedByDescending(hosts::lastUsed)) { it.host.id }) {
                 Item(
                     hosts.nameOf(h.host), h.words().takeIf { h.phase != Phase.Connected }, leading = { HostTile(h) }, onClick = { act.shell(h) }, onLongClick = { act.host(h) },
                     trailing = { if (h.busy) Spinner() else Glyph(if (h.phase == Phase.Connected) R.drawable.ic_plus else R.drawable.ic_plug, null, 20.dp) },
@@ -249,7 +253,7 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
                 Text(w.name, Modifier.weight(1f, fill = false), goatty.text.c, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (pinned) Glyph(R.drawable.ic_bookmark, "Opens at the start", 15.dp, goatty.accentText.c)
             }
-            val on = w.hosts.mapNotNull { h -> hosts.find { it.host.id == h.hostId } }
+            val on = w.hosts.mapNotNull { h -> hosts.of(h.hostId) }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Two names fit next to each other on a phone, the rest is a number.
                 for (h in on.take(2)) Fact(R.drawable.ic_server, hosts.nameOf(h.host), tint = h.color.c)

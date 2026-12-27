@@ -85,6 +85,7 @@ import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.label
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.words
 import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.words
@@ -207,7 +208,7 @@ private fun Panes(
                         .border(1.dp, if (inUse) goatty.accent.c else goatty.border.c, MaterialTheme.shapes.medium).padding(1.dp),
                 ) {
                     if (p.window) WindowBar(state, term, tab, p.spot, whole, if (side) p.at else null)
-                    Slot(state, term, i, tab, p.spot, hosts.find { it.host.id == p.spot.hostId }, panes.find { it.id == p.spot.pane }, look, inUse, side && places.size > 1, live, Modifier.weight(1f))
+                    Slot(state, term, i, tab, p.spot, hosts.of(p.spot.hostId), panes.find { it.id == p.spot.pane }, look, inUse, side && places.size > 1, live, Modifier.weight(1f))
                 }
                 if (p.window && side) Corner(state, tab, p.spot, p.at, whole)
             }

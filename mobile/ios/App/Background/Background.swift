@@ -4,7 +4,7 @@ import UIKit
 extension [HostView] {
     /// Hosts whose connection is worth staying alive for. The demo is inside the app.
     func held() -> [HostView] {
-        filter { h in
+        computers().filter { h in
             if h.host.id == DEMO { return false }
             switch h.phase {
             case .connected, .reconnecting: return true

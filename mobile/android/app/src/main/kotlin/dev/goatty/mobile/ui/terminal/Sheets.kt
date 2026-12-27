@@ -89,6 +89,7 @@ import dev.goatty.mobile.ui.copy
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.Place
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.size
 import dev.goatty.mobile.ui.label
 import dev.goatty.mobile.ui.waits
@@ -119,7 +120,7 @@ fun Sheets(term: TerminalState, ws: WorkspaceView, tab: TabView, pane: PaneView?
         Sheet.Menu -> Bottom(close) {
             val settings by app.core.settings.collectAsStateWithLifecycle()
             TerminalMenu(
-                pane, hosts.find { it.host.id == tab.hostId }, hosts, term.status?.selection == true, settings.fontSize, term.touchProgram,
+                pane, hosts.of(tab.hostId), hosts, term.status?.selection == true, settings.fontSize, term.touchProgram,
                 several = tab.panes.size > 1, waiting = waits(app), onAction = ::does, onTouch = { term.touchProgram = it },
             )
         }
@@ -174,7 +175,7 @@ fun TabSheets(app: AppState, sheet: Sheet?, ws: WorkspaceView, hosts: List<HostV
                     value = withContext(Dispatchers.IO) { t.front?.pane?.let(app.core.app::pane)?.let { lastLines(it.screenText(), LOOK) }.orEmpty() }
                 }
                 val at = ws.tabs.indexOf(t)
-                TabMenu(t, tabNames(ws.tabs)[at], hosts.find { it.host.id == t.hostId }, hosts, at, ws.tabs.size, ws.hosts.size > 1, TabActions(
+                TabMenu(t, tabNames(ws.tabs)[at], hosts.of(t.hostId), hosts, at, ws.tabs.size, ws.hosts.size > 1, TabActions(
                     rename = { show(Sheet.Rename(t.id)) },
                     duplicate = { act(WorkspaceAction.DuplicateTab(t.id)) },
                     move = { app.act(WorkspaceAction.MoveTab(t.id, it)) },

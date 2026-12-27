@@ -3,7 +3,7 @@ import SwiftUI
 /// Who may open a host without SSH: over Tailscale, or in its network.
 struct HostTailscaleScreen: View {
     let state: AppState
-    let id: String
+    private let opened: String
     @State private var now: HostTailscale?
     @State private var error: String?
     @State private var busy = false
@@ -14,8 +14,11 @@ struct HostTailscaleScreen: View {
 
     init(state: AppState, id: String) {
         self.state = state
-        self.id = id
+        opened = id
     }
+
+    /// The connection in use: it may be another one than when this page was opened.
+    private var id: String { state.core.hosts.of(opened)?.host.id ?? opened }
 
     private struct Polling: Equatable {
         let id: String
@@ -24,10 +27,10 @@ struct HostTailscaleScreen: View {
     }
 
     var body: some View {
-        if let view = state.core.hosts.first(where: { $0.host.id == id }) {
+        if let view = state.core.hosts.of(opened) {
             page(view)
         } else {
-            Color.clear.onAppear { if state.top == .hostTailscale(id) { state.back() } }
+            Color.clear.onAppear { if state.top == .hostTailscale(opened) { state.back() } }
         }
     }
 
@@ -35,7 +38,7 @@ struct HostTailscaleScreen: View {
         let host = view.host
         let polling = Polling(id: id, open: now?.pairing != nil, on: onTop && phase != .background)
         return HostTailscalePage(
-            host: host.label, now: now, error: error, busy: busy, over: host.way == .tailscale, near: view.near,
+            host: state.core.hosts.nameOf(host), now: now, error: error, busy: busy, over: host.way == .tailscale, near: view.near,
             act: actions(host)
         )
         // Devices knock while a pairing is open; otherwise little changes by itself.
@@ -91,7 +94,7 @@ struct HostTailscaleScreen: View {
                     change { try core.app.revokeDevice(host: id, key: d.key) }
                 }
             },
-            thisPhone: { pairThisPhone(host.label) },
+            thisPhone: { pairThisPhone(state.core.hosts.nameOf(host)) },
             copy: {
                 copy($0)
                 state.say("Copied")
@@ -105,7 +108,7 @@ struct HostTailscaleScreen: View {
         state.run({ [core = state.core, id = id] in try core.app.unpairThisPhone(host: id) }, done: {
             busy = false
             state.say("Unpaired")
-            if state.top == .hostTailscale(id) { state.back() }
+            if state.top == .hostTailscale(opened) { state.back() }
         }, failed: { e in
             busy = false
             state.say(e.words)
@@ -120,7 +123,7 @@ struct HostTailscaleScreen: View {
             return added
         }, done: { added in
             busy = false
-            state.say("Added \(label) without SSH")
+            state.say("\(label) works without SSH now")
             state.replace(.host(added))
         }, failed: { e in
             busy = false
@@ -248,7 +251,7 @@ struct HostTailscalePage: View {
             }
         }
         if open(now) && !over && !now.devices.contains(where: { $0.thisPhone }) {
-            let text = now.works ? "Adds the host once more, over Tailscale. That works from anywhere, without SSH." : "Adds the host once more, without SSH. That works while both are in the same network."
+            let text = now.works ? "Adds a connection over Tailscale. That works from anywhere, without SSH." : "Adds a connection without SSH. That works while both are in the same network."
             NoticeCard(goatty.accentTone, "Use it from this phone", text, icon: .smartphone) {
                 QuietButton("Pair this phone", .link, busy: busy, action: act.thisPhone)
             }

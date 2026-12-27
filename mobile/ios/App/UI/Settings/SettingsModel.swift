@@ -401,7 +401,11 @@ private let dataSettings: [Setting<Settings>] = [
     PickSetting<Settings, DataSaver>("Save data", dataSavers, words: "cellular mobile metered saver traffic", at: \.dataSaver),
 ]
 
-private let dataPage: [SettingsSection<Settings>] = [SettingsSection("Data", dataSettings)]
+private let hostSettings: [Setting<Settings>] = [
+    ToggleSetting<Settings>("Show each computer once", "Uses whichever of its connections works", words: "merge duplicate connection fallback tailscale ssh", at: \.mergeWays),
+]
+
+private let dataPage: [SettingsSection<Settings>] = [SettingsSection("Data", dataSettings), SettingsSection("Hosts", hostSettings)]
 
 // ---- security ----
 

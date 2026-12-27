@@ -605,7 +605,17 @@ The phone can also do the host's part: a connected host's page **Pairing and dev
 
 - [x] A host can have several addresses: home network, Tailscale, public name. They race with a short head start for the best one, and the last good route per network is remembered (`routes.json`).
 - [x] All routes must show the same pinned host key. If one shows another, the warning names the address it came from.
-- [x] A computer saved twice, over SSH and over Tailscale, is one computer to workspaces: nothing is listed or opened twice, and when one way is gone, the other takes over within seconds. goattyd has no name for itself that both ways could ask for, so they are recognized by their sessions (number, process and start time), or by having been paired over SSH.
+
+### Several connections to one computer
+
+A computer that was saved over SSH, paired, and saved once more for the way through a jump host is one computer. As in goatty, the app shows it once, and what was saved are its **connections** (`computers.rs`).
+
+- [x] **goattyd's key decides.** It's asked for over SSH and known from pairing, and it's kept with the host. Without it, the same sessions tell (number, process and start time). Until a host was connected once, only the same address, port and user count as the same computer. Hosts without goattyd stay on their own.
+- [x] **Order:** the one that was picked for this host, then paired, SSH in the same network, other SSH, SSH over Tailscale. The next one gets a try after 3 s, or at once when one fails. It ends early only when goattyd itself is the problem, or when the user said no or got a password wrong.
+- [x] **When the connection is lost,** the others are tried after 10 s, and terminals go on over the one that works. Only one stays connected. An attempt nobody asked for never asks for a password.
+- [x] A host's page lists its connections, says which one is in use, and lets the user choose the one to try first. Name, color, place in the list and data use belong to the computer. Removing one connection leaves the others.
+- [x] The setting **Show each computer once** turns it off: then every saved host is there on its own.
+- [ ] goatty's setting for the kind of connection to prefer everywhere (`ssh.prefer_route`). Here it's chosen per host.
 
 ### Plain SSH
 

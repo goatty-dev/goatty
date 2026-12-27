@@ -24,6 +24,7 @@ import dev.goatty.mobile.core.Settings
 import dev.goatty.mobile.ui.cleanName
 import dev.goatty.mobile.ui.cleanText
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import java.util.UUID
 
 /** The kinds the user can silence in the phone's settings, one by one. */
@@ -114,7 +115,7 @@ class Notifications(private val context: Context, private val core: Core) {
         told[n.key] = n
         while (told.size > MOST) told.remove(told.keys.first())
         val hushed = context.overheard(settings, present)
-        val host = if (hushed) null else hosts.find { it.host.id == n.hostId }?.let { hosts.nameOf(it.host) }
+        val host = if (hushed) null else hosts.of(n.hostId)?.let { hosts.nameOf(it.host) }
         val group = "host ${n.hostId}"
         fun start(title: String) = NotificationCompat.Builder(context, n.kind.kind().id).setSmallIcon(R.drawable.ic_notification).setContentTitle(title)
             .setWhen(n.at.toLong() * 1000).setShowWhen(true)

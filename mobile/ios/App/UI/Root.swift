@@ -134,7 +134,7 @@ private struct Screens: View {
     private func beside(_ list: Screen) -> Screen? {
         switch list {
         case .settings: .settingsOf(.appearance)
-        case .hosts: state.core.hosts.max { $0.host.lastUsed < $1.host.lastUsed }.map { .host($0.host.id) }
+        case .hosts: state.core.hosts.recent().first.map { .host($0.host.id) }
         default: nil
         }
     }
@@ -271,7 +271,7 @@ private struct SaveFor<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         let hosts = state.core.hosts
-        let host = hosts.first { $0.host.id == state.setupHost }?.host
+        let host = hosts.of(state.setupHost)?.host
         let reach = host.flatMap { state.core.setups[$0.id]?.reach }
         let all = if case .all = reach { true } else { false }
         let words = host.flatMap { h in reach?.words(hosts.nameOf(h)) }
@@ -391,7 +391,7 @@ private struct LostHosts: ViewModifier {
 
     func body(content: Content) -> some View {
         let core = state.core
-        let lost = core.inFront && core.hosts.contains(where: \.isLost)
+        let lost = core.inFront && core.hosts.computers().contains(where: \.isLost)
         content.task(id: Look(lost: lost, network: core.network)) { if lost { await core.findLost() } }
     }
 }

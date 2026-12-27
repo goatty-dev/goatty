@@ -18,7 +18,7 @@ struct Questions: View {
     /// It may come from a jump host, and then that's the one to name.
     private func leads(_ q: Question) -> String? {
         let hosts = core.hosts
-        guard let host = hosts.first(where: { $0.host.id == q.hostId }) else { return nil }
+        guard let host = hosts.of(q.hostId) else { return nil }
         let name = hosts.nameOf(host.host)
         return name == q.name ? nil : name
     }

@@ -32,7 +32,7 @@ struct Entry {
 @MainActor func entries(_ state: AppState, what: Finder, hosts: [HostView], ws: WorkspaceView?, start: StartView) -> [Entry] {
     var all: [Entry] = []
     let named = { (id: String) -> String in
-        guard let h = hosts.first(where: { $0.host.id == id }) else { return "" }
+        guard let h = hosts.of(id) else { return "" }
         return hosts.nameOf(h.host)
     }
     let inTerminal = state.top == .terminal && ws != nil
@@ -79,7 +79,7 @@ struct Entry {
         all.append(Entry(kind: "", name: "Start screen", icon: .house) { state.goTo(.home) })
     }
     if what != .workspaces {
-        for h in hosts.sorted(by: { $0.host.lastUsed > $1.host.lastUsed }) {
+        for h in hosts.recent() {
             let id = h.host.id
             // Into the workspace that's open; the host becomes a part of it.
             all.append(Entry(kind: what == .hosts ? "" : "New shell", name: hosts.nameAbove(h.host, \.route), detail: h.host.route, words: ["shell host ssh"], icon: h.icon(), tint: h.color) {

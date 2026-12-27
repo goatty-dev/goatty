@@ -246,7 +246,7 @@ private struct TabGlide: View {
 
     private func color(_ tab: UInt64) -> UInt32? {
         guard let t = tabs.first(where: { $0.id == tab }) else { return nil }
-        return hosts.first { $0.host.id == t.hostId }?.color
+        return hosts.of(t.hostId)?.color
     }
 
     private func mark(_ front: UInt64, _ beside: UInt64, _ part: Double) -> some View {
@@ -331,7 +331,7 @@ private struct TabSign: View {
     var wide = false
 
     var body: some View {
-        let view = hosts.first { $0.host.id == host }
+        let view = hosts.of(host)
         let name = view.map { hosts.nameOf($0.host) } ?? "Unknown host"
         Button { act.fold(host) } label: {
             HStack(spacing: 6) {
@@ -356,7 +356,7 @@ private struct TabAway: View {
     var wide = false
 
     var body: some View {
-        let view = hosts.first { $0.host.id == e.hostId }
+        let view = hosts.of(e.hostId)
         let name = view.map { hosts.nameOf($0.host) } ?? e.label
         Button { act.connect(e) } label: {
             HStack(spacing: 7) {
@@ -385,7 +385,7 @@ private struct BarTab: View {
     var high: CGFloat?
 
     var body: some View {
-        let host = hosts.first { $0.host.id == tab.hostId }
+        let host = hosts.of(tab.hostId)
         let away = host.map { $0.phase != .connected } ?? false
         let percent: UInt8? = tab.report?.state == .working ? tab.report?.percent : nil
         let color = away ? goatty.faint.c : on ? goatty.text.c : goatty.muted.c

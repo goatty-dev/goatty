@@ -67,9 +67,12 @@ import dev.goatty.mobile.core.Topic
 import dev.goatty.mobile.core.WorkspaceAction
 import dev.goatty.mobile.core.WorkspaceView
 import dev.goatty.mobile.core.search
+import dev.goatty.mobile.ui.hosts.computers
 import dev.goatty.mobile.ui.hosts.icon
+import dev.goatty.mobile.ui.hosts.lastUsed
 import dev.goatty.mobile.ui.hosts.nameAbove
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.route
 import dev.goatty.mobile.ui.hosts.shortPath
 import dev.goatty.mobile.ui.settings.settingEntries
@@ -94,7 +97,7 @@ class Entry(
 
 /** What the search knows, with what's needed most first. */
 fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceView?, start: StartView): List<Entry> = buildList {
-    val named = { id: String -> hosts.find { it.host.id == id }?.let { hosts.nameOf(it.host) }.orEmpty() }
+    val named = { id: String -> hosts.of(id)?.let { hosts.nameOf(it.host) }.orEmpty() }
     val inTerminal = state.top == Screen.Terminal && ws != null
     if (what == Finder.EVERYTHING) {
         val names = ws?.let { tabNames(it.tabs) }.orEmpty()
@@ -118,7 +121,7 @@ fun entries(state: AppState, what: Finder, hosts: List<HostView>, ws: WorkspaceV
         add(Entry("", "New workspace", icon = R.drawable.ic_plus) { state.does("new_workspace") })
         add(Entry("", "Start screen", icon = R.drawable.ic_house) { state.goTo(Screen.Home) })
     }
-    if (what != Finder.WORKSPACES) for (h in hosts.sortedByDescending { it.host.lastUsed }) {
+    if (what != Finder.WORKSPACES) for (h in hosts.computers().sortedByDescending { hosts.lastUsed(it) }) {
         // Into the workspace that's open; the host becomes a part of it.
         add(Entry(if (what == Finder.HOSTS) "" else "New shell", hosts.nameAbove(h.host, Host::route), h.host.route, listOf("shell host ssh"), h.icon(), tint = h.color) {
             state.open(if (inTerminal) Target.AddHost(h.host.id) else Target.Shell(h.host.id, null))

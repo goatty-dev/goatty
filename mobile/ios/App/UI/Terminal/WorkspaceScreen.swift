@@ -71,7 +71,7 @@ struct WorkspaceScreen: View {
             back: { state.back() },
             // Where nothing is connected, that's the first thing to do, and it may need the user.
             tab: { tab in
-                if core.hosts.first(where: { $0.host.id == tab.hostId })?.phase == .connected {
+                if core.hosts.of(tab.hostId)?.phase == .connected {
                     there(.selectTab(tab: tab.id))
                 } else {
                     state.open(.session(host: tab.hostId, session: tab.focused))
@@ -189,7 +189,7 @@ struct WorkspacePage: View {
         return said
     }
 
-    private func host(_ id: String) -> HostView? { hosts.first { $0.host.id == id } }
+    private func host(_ id: String) -> HostView? { hosts.of(id) }
 
     /// Found: next time it's another one.
     private func found(_ go: () -> Void) {
@@ -294,7 +294,7 @@ struct WorkspacePage: View {
     /// The hosts that could get a first tab.
     @ViewBuilder private func free(_ ws: WorkspaceView) -> some View {
         let taken = inside + ws.elsewhere.compactMap(\.hostId)
-        let rest = hosts.filter { $0.host.id != DEMO && !taken.contains($0.host.id) }
+        let rest = hosts.computers().filter { h in h.host.id != DEMO && !hosts.ways(h.host.id).contains { taken.contains($0.host.id) } }
         if !rest.isEmpty {
             SectionTitle("New tab on another host")
             RowGroup {

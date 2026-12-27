@@ -205,7 +205,7 @@ private struct HostForm: View {
                 }
             }
             .ask($deleting) {
-                Ask("Remove \(old?.label ?? "")?", confirm: "Remove", danger: true, onConfirm: { remove() }, onDismiss: { deleting = false }) {
+                Ask(isOneOfMany ? "Remove this connection?" : "Remove \(old?.label ?? "")?", confirm: "Remove", danger: true, onConfirm: { remove() }, onDismiss: { deleting = false }) {
                     BodyText(removalText)
                 }
             }
@@ -228,8 +228,12 @@ private struct HostForm: View {
         return start + ", because the app has to connect again for this change."
     }
 
+    /// It's only one way to a computer that has more.
+    private var isOneOfMany: Bool { old.map { state.core.hosts.ways($0.id).count > 1 } ?? false }
+
     private var removalText: String {
-        switch old?.way {
+        if isOneOfMany { return "\(old?.label ?? "") stays, with its other connections." }
+        return switch old?.way {
         case .tailscale?: "Its address is deleted from this phone. Sessions on the host keep running. To use it again, pair again."
         case .shell?: "Its address and password are deleted from this phone. Open shells end."
         default: "Its address and password are deleted from this phone. Sessions on the host keep running."

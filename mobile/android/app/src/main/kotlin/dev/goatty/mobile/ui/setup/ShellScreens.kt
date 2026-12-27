@@ -50,6 +50,7 @@ import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.ago
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.Check
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.settings.Sections
 import dev.goatty.mobile.ui.settings.ShellPage
 import dev.goatty.mobile.ui.settings.TextsRow
@@ -63,7 +64,7 @@ fun AppState.configure(host: String, change: (HostConfig) -> HostConfig) = edit 
 fun ShellScreen(state: AppState, page: ShellPage) = HostPage(state, page.title, about = page.about) { s ->
     val change = { f: (HostConfig) -> HostConfig -> state.configure(s.hostId, f) }
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
-    val sections = page.sections(s.windows, hosts.find { it.host.id == s.hostId }?.let { hosts.nameOf(it.host) }.takeIf { s.reach is Reach.All })
+    val sections = page.sections(s.windows, hosts.of(s.hostId)?.let { hosts.nameOf(it.host) }.takeIf { s.reach is Reach.All })
     if (!s.config.managed) {
         // Nothing else here does anything without it.
         val first = page.sections(s.windows).first().takeIf { page == ShellPage.SHELL }

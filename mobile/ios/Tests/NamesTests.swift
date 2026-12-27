@@ -85,4 +85,24 @@ final class NamesTests: XCTestCase {
         XCTAssertEqual(RowAccess.newLines(before, before), [])
         XCTAssertEqual(RowAccess.newLines(before, ["$ ls", "a", "a", "b"]), ["a"])
     }
+
+    private func view(_ id: String, _ name: String, _ address: String, way: Way = .goattyd, used: UInt64 = 0, computer: String, front: Bool) -> HostView {
+        let host = Host(id: id, name: name, address: address, user: "me", lastUsed: used, way: way)
+        return HostView(
+            host: host, phase: .idle, hostname: nil, os: nil, daemonVersion: nil, updateAvailable: false, rttMs: nil, login: nil, sessions: [], sessionsAt: nil,
+            computer: computer, front: front)
+    }
+
+    func testOneComputerIsThereOnce() {
+        let views = [
+            view("1", "box", "10.0.0.1", used: 5, computer: "1", front: false), view("3", "nas", "c", computer: "3", front: true),
+            view("2", "", "box.tail1.ts.net", way: .tailscale, used: 9, computer: "1", front: true),
+        ]
+        XCTAssertEqual(views.computers().map(\.host.id), ["2", "3"], "in the place of the first, as the one in use")
+        XCTAssertEqual(views.of("1")?.host.id, "2")
+        XCTAssertNil(views.of("9"))
+        XCTAssertEqual(views.map { views.nameOf($0.host) }, ["box", "nas", "box"])
+        XCTAssertEqual(views.lastUsed(views[0]), 9)
+        XCTAssertEqual(views.ways("2").map(views.wayName), ["SSH", "Over Tailscale"])
+    }
 }

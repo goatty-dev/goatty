@@ -72,8 +72,10 @@ import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.HostTile
 import dev.goatty.mobile.ui.hosts.busy
+import dev.goatty.mobile.ui.hosts.computers
 import dev.goatty.mobile.ui.hosts.icon
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.words
 import dev.goatty.mobile.ui.settings.count
 import dev.goatty.mobile.ui.words
@@ -84,7 +86,7 @@ import kotlinx.coroutines.delay
 fun rememberSetup(state: AppState): Pair<HostView?, HostSetup?> {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
     val setups by state.core.setups.collectAsStateWithLifecycle()
-    val host = hosts.find { it.host.id == state.setupHost }
+    val host = hosts.of(state.setupHost)
     val id = host?.host?.id
     LaunchedEffect(id, host?.phase == Phase.Connected) { if (id != null) state.edit { state.core.app.loadSetup(id) } }
     return host to setups[id]
@@ -183,7 +185,7 @@ fun HostChoice(host: HostView, hosts: List<HostView>, setup: HostSetup?, sharing
     var open by remember { mutableStateOf(false) }
     val id = host.host.id
     val all = sharing.isNotEmpty() && setup?.reach is Reach.All
-    if (hosts.size < 2 && sharing.isEmpty()) return
+    if (hosts.computers().size < 2 && sharing.isEmpty()) return
     val name = hosts.nameOf(host.host)
     val own = setup?.own?.toInt() ?: 0
     Group {
@@ -199,7 +201,7 @@ fun HostChoice(host: HostView, hosts: List<HostView>, setup: HostSetup?, sharing
                 val through = (sharing.find { it.hostId == id && it.connected } ?: sharing.find { it.connected && it.hostId != null } ?: sharing.find { it.hostId != null })?.hostId
                 val options = buildList {
                     if (through != null) add(Option("" to through, "All synced hosts", names(sharing.map { it.name }), R.drawable.ic_arrow_left_right))
-                    for (h in hosts) add(Option(h.host.id to h.host.id, hosts.nameOf(h.host) + if (sharing.any { it.hostId == h.host.id }) " only" else "", h.words(), h.icon()))
+                    for (h in hosts.computers()) add(Option(h.host.id to h.host.id, hosts.nameOf(h.host) + if (sharing.any { it.hostId == h.host.id }) " only" else "", h.words(), h.icon()))
                 }
                 Choice("Settings of", options, if (all) "" to through else id to id, { open = false }, anchored = true) { (which, to) -> onPick(which.isEmpty(), to.orEmpty()) }
             }

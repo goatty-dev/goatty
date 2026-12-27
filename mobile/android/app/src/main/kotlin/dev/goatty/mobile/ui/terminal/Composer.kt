@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.LineAction
 import dev.goatty.mobile.core.PaneView
@@ -53,6 +54,7 @@ import dev.goatty.mobile.ui.Menu
 import dev.goatty.mobile.ui.MenuItem
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hosts.computerOf
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 
@@ -65,7 +67,7 @@ import kotlinx.coroutines.flow.debounce
 fun Composer(state: AppState, term: TerminalState, pane: PaneView?, enter: Boolean) {
     val context = LocalContext.current
     val drafts = remember { Drafts(context) }
-    val host = pane?.hostId ?: return
+    val host = state.core.hosts.collectAsStateWithLifecycle().value.computerOf(pane?.hostId ?: return)
     val session = pane.session
     val text = remember(host, session) { TextFieldState(drafts.load(host, session)) }
     var hidden by remember { mutableStateOf(false) }

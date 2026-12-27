@@ -81,7 +81,10 @@ import dev.goatty.mobile.ui.hosts.HomeScreen
 import dev.goatty.mobile.ui.hosts.HostScreen
 import dev.goatty.mobile.ui.hosts.HostsScreen
 import dev.goatty.mobile.ui.hosts.Questions
+import dev.goatty.mobile.ui.hosts.computers
+import dev.goatty.mobile.ui.hosts.lastUsed
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.keys.KeyScreen
 import dev.goatty.mobile.ui.keys.KeysScreen
 import dev.goatty.mobile.ui.settings.AboutScreen
@@ -229,7 +232,7 @@ private val Screen.alone get() = this == Screen.Terminal || this is Screen.Outpu
 /** What's next to a list before something in it was picked. */
 private fun AppState.beside(list: Screen?): Screen? = when (list) {
     Screen.Settings -> Screen.SettingsOf(dev.goatty.mobile.ui.settings.SettingsPage.APPEARANCE)
-    Screen.Hosts -> core.hosts.value.maxByOrNull { it.host.lastUsed }?.let { Screen.Host(it.host.id) }
+    Screen.Hosts -> core.hosts.value.let { all -> all.computers().maxByOrNull(all::lastUsed) }?.let { Screen.Host(it.host.id) }
     else -> null
 }
 
@@ -336,7 +339,7 @@ fun Places(current: Screen, waiting: Boolean = false, onGo: (Screen) -> Unit = {
 private fun SaveFor(state: AppState, content: @Composable () -> Unit) {
     val hosts by state.core.hosts.collectAsStateWithLifecycle()
     val setups by state.core.setups.collectAsStateWithLifecycle()
-    val host = hosts.find { it.host.id == state.setupHost }?.host
+    val host = hosts.of(state.setupHost)?.host
     val reach = host?.let { setups[it.id]?.reach }
     CompositionLocalProvider(LocalSaveFor provides reach?.words(hosts.nameOf(host))?.let { it to if (reach is Reach.All) "all" else "1 host" }, content)
 }

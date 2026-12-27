@@ -20,7 +20,6 @@ use parking_lot::Mutex;
 use crate::hosts::{Host, Way};
 use crate::install::{self, InstallStep};
 use crate::keys;
-use crate::network::DataUse;
 use crate::platform::{Progress, Topic};
 use crate::questions::{Answer, KeyUse, QuestionField, QuestionKind, Who};
 use crate::tailnet::{self, Dialer, HostTailscale};
@@ -174,6 +173,16 @@ pub struct HostView {
     /// The host's color on its tabs, as `0xAARRGGBB`.
     #[uniffi(default = 0)]
     pub color: u32,
+    /// The first saved host that leads to the same computer. The app shows
+    /// those with the same one as one host, with several connections.
+    #[uniffi(default = "")]
+    pub computer: String,
+    /// Of those, the one to show: in use, or what comes closest to it.
+    #[uniffi(default = true)]
+    pub front: bool,
+    /// The user wants this one to be tried first.
+    #[uniffi(default = false)]
+    pub picked: bool,
 }
 
 /// The saved key a login was made with, to tell a refused key from one that
@@ -398,6 +407,8 @@ struct Asker {
     tried: Arc<Mutex<TriedKey>>,
     /// See [`HostConn::connect_quietly`].
     quiet: Arc<AtomicBool>,
+    /// See [`HostConn::has_asked`].
+    asked: Arc<AtomicBool>,
 }
 
 impl Asker {
@@ -406,6 +417,7 @@ impl Asker {
         if self.quiet.load(Ordering::Acquire) {
             return None;
         }
+        self.asked.store(true, Ordering::Release);
         let name = self.ctx.hosts.lock().get(&hop.id).map_or_else(|| hop.host.clone(), |h| h.label().to_string());
         let who = Who { host_id: self.host_id.clone(), name, asker: format!("{}@{}", hop.user, hop.host) };
         self.ctx.questions.ask(who, kind, || self.ctx.changed(Topic::Questions))
@@ -517,6 +529,8 @@ struct State {
     /// For a host over Tailscale, instead of `shell`.
     dialer: Option<Arc<Dialer>>,
     conn: Option<Arc<Connection>>,
+    /// Since when `conn` has no link.
+    down: Option<Instant>,
     /// goatty's name for the computer's system (`x86_64-linux`).
     platform: Option<String>,
     sessions: Vec<goatty_proto::SessionInfo>,
@@ -539,6 +553,10 @@ pub struct HostConn {
     stale: AtomicBool,
     /// Nobody asked for this connection: don't ask them anything.
     quiet: Arc<AtomicBool>,
+    /// The user was asked something since the last [`Self::connect`].
+    asked: Arc<AtomicBool>,
+    /// The host is about to refuse this phone, as it was told to.
+    unpairing: AtomicBool,
     /// Held while this app's view changes what it shows there.
     pub(crate) view_order: Mutex<()>,
 }
@@ -560,6 +578,8 @@ impl HostConn {
             refreshing: AtomicBool::new(false),
             stale: AtomicBool::new(false),
             quiet: Arc::default(),
+            asked: Arc::default(),
+            unpairing: AtomicBool::new(false),
             view_order: Mutex::default(),
         })
     }
@@ -574,16 +594,25 @@ impl HostConn {
         self.state.lock().sessions.iter().any(|s| s.id == session && s.attached > 1)
     }
 
-    pub(crate) fn data_use(&self) -> DataUse {
-        self.ctx.usage.of(&self.id)
-    }
-
     pub fn connection(&self) -> Option<Arc<Connection>> {
         self.state.lock().conn.clone()
     }
 
     pub fn phase(&self) -> Phase {
         self.state.lock().phase.clone()
+    }
+
+    /// Whether the user had to answer something for this login.
+    pub(crate) fn has_asked(&self) -> bool {
+        self.asked.load(Ordering::Acquire)
+    }
+
+    /// There was a link, and it's gone for longer than `t`.
+    pub(crate) fn is_lost_for(&self, t: Duration) -> bool {
+        let s = self.state.lock();
+        s.down.is_some_and(|d| d.elapsed() > t)
+            && matches!(s.phase, Phase::Reconnecting { .. } | Phase::NeedsUser { .. } | Phase::Failed { .. })
+            && !self.unpairing.load(Ordering::Acquire)
     }
 
     /// Change the state, if `attempt` is still the one that counts.
@@ -618,13 +647,21 @@ impl HostConn {
         let hops = hops.collect();
         drop(ways);
         let tried = Arc::<Mutex<TriedKey>>::default();
-        let ask = Asker { ctx: self.ctx.clone(), host_id: self.id.clone(), only, tried: tried.clone(), quiet: self.quiet.clone() };
+        let ask = Asker {
+            ctx: self.ctx.clone(),
+            host_id: self.id.clone(),
+            only,
+            tried: tried.clone(),
+            quiet: self.quiet.clone(),
+            asked: self.asked.clone(),
+        };
         Some((Login::new(hops, Arc::new(ask), self.ctx.host_keys.clone()), tried))
     }
 
     /// Connect unless it's connected or busy. Returns at once.
     pub fn connect(self: &Arc<Self>) {
         self.quiet.store(false, Ordering::Release);
+        self.asked.store(false, Ordering::Release);
         self.connect_with(None);
     }
 
@@ -748,6 +785,13 @@ impl HostConn {
     /// Make a host forget this phone, over the connection that ends with it.
     /// Blocks.
     pub(crate) fn unpair(&self) -> Result<(), CoreError> {
+        self.unpairing.store(true, Ordering::Release);
+        let done = self.ask_to_unpair();
+        self.unpairing.store(false, Ordering::Release);
+        done
+    }
+
+    fn ask_to_unpair(&self) -> Result<(), CoreError> {
         let conn = self.connection().ok_or(CoreError::NotConnected)?;
         let key = tailnet::identity(&self.ctx).map_err(CoreError::failed)?.public();
         let Err(e) = tailnet::ask(&self.ctx, &conn, &api::Request::Revoke { key }) else {
@@ -858,6 +902,30 @@ impl HostConn {
         let weak = Arc::downgrade(self);
         let watch = Arc::downgrade(&conn);
         let _ = std::thread::Builder::new().name("goatty-watch".into()).spawn(move || watch_link(&weak, &watch, attempt));
+        self.learn_who(&conn);
+    }
+
+    /// Which goattyd this is, by its key: another saved host may lead there
+    /// too. Blocks.
+    fn learn_who(&self, conn: &Arc<Connection>) {
+        let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned().filter(|h| h.id != demo::ID) else { return };
+        let key = match host.way {
+            Way::Shell => return,
+            Way::Tailscale => host.tailnet.map(|p| p.key),
+            // An older goattyd has none.
+            Way::Goattyd => tailnet::key_of(conn),
+        };
+        let Some(key) = key.filter(|k| !k.is_empty()) else { return };
+        // Meanwhile the host may have been changed, or connected again.
+        if !self.connection().is_some_and(|c| Arc::ptr_eq(&c, conn)) {
+            return;
+        }
+        if self.ctx.catalog.lock().learn(&self.id, &key, Some(&conn.host().user)) {
+            self.ctx.match_colors();
+            self.ctx.changed(Topic::Hosts);
+            self.ctx.changed(Topic::Workspaces);
+            self.ctx.send(Event::Lists { host: self.id.clone() });
+        }
     }
 
     /// The first hop's address is one that only Tailscale leads to, and it's
@@ -1146,6 +1214,9 @@ impl HostConn {
             os: info.as_ref().map(|i| i.os.clone()),
             daemon_version: info.map(|i| i.daemon_version),
             phase,
+            computer: String::new(),
+            front: true,
+            picked: false,
             host,
         }
     }
@@ -1299,7 +1370,8 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
             (asked, wrong) = (None, None);
         }
         let (shell, dialer) = {
-            let s = host.state.lock();
+            let mut s = host.state.lock();
+            s.down = if up { None } else { s.down.or_else(|| Some(Instant::now())) };
             (s.shell.clone(), s.dialer.clone())
         };
         let mut reached = shell.as_ref().and_then(|s| *s.reached.lock());

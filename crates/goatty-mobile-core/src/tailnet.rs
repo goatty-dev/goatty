@@ -747,6 +747,11 @@ fn raw(conn: &Connection, request: &api::Request) -> Result<(api::NetStatus, boo
     Ok((reply.into_result()?, answer.contains("\"lan_available\"")))
 }
 
+/// goattyd's own key, the one that pairing pins.
+pub(crate) fn key_of(conn: &Connection) -> Option<String> {
+    raw(conn, &api::Request::Status).ok().map(|(s, _)| s.key)
+}
+
 /// Where a paired host is found in its network, as it says itself. Blocks.
 pub(crate) fn learn_lan(ctx: &Ctx, id: &str, conn: &Connection) {
     let Ok((s, true)) = raw(conn, &api::Request::Status) else { return };

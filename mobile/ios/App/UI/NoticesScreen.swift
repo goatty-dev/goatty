@@ -64,7 +64,7 @@ struct NoticesPage: View {
         return VStack(alignment: .leading, spacing: 3) {
             if !text.isEmpty { Text(text).style(.bodyMedium, goatty.muted.c).lineLimit(3) }
             Facts {
-                if let host = hosts.first(where: { $0.host.id == n.hostId }) { HostFact(host: host, hosts: hosts) }
+                if let host = hosts.of(n.hostId) { HostFact(host: host, hosts: hosts) }
                 Fact(.history, ago(n.at))
             }
         }
@@ -100,7 +100,7 @@ private struct Toast: View {
     private var more: String {
         let text = n.text()
         if !text.isEmpty { return text }
-        guard let host = hosts.first(where: { $0.host.id == n.hostId }) else { return "" }
+        guard let host = hosts.of(n.hostId) else { return "" }
         return hosts.nameOf(host.host)
     }
 

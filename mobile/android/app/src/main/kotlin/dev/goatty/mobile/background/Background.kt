@@ -21,13 +21,14 @@ import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.hosts.DEMO
 import dev.goatty.mobile.ui.hosts.KILLED
 import dev.goatty.mobile.ui.hosts.KILLED_OVER
+import dev.goatty.mobile.ui.hosts.computers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Hosts whose connection is worth staying alive for. The demo is inside the app. */
-fun List<HostView>.held() = filter { it.host.id != DEMO && (it.phase == Phase.Connected || it.phase is Phase.Reconnecting) }
+fun List<HostView>.held() = computers().filter { it.host.id != DEMO && (it.phase == Phase.Connected || it.phase is Phase.Reconnecting) }
 
 /** How long to stay connected, in milliseconds. Null: until the user disconnects. */
 fun KeepAlive.time(): Long? = when (this) {

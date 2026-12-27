@@ -20,7 +20,7 @@ struct ToolsNotice: View {
 
     private var host: String {
         let all = state.core.hosts
-        guard let found = all.first(where: { $0.host.id == setup.hostId }) else { return "this host" }
+        guard let found = all.of(setup.hostId) else { return "this host" }
         return all.nameOf(found.host)
     }
 

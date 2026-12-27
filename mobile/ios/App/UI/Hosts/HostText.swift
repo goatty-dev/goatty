@@ -37,24 +37,74 @@ private extension String {
     var hostBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
+private extension HostView {
+    /// The same for all that lead to one computer.
+    var group: String { computer.isEmpty ? host.id : computer }
+}
+
 extension [HostView] {
+    /// Each computer once, by the connection to show for it.
+    func computers() -> [HostView] {
+        var seen: Set<String> = []
+        return filter { seen.insert($0.group).inserted }.map { of($0.host.id) ?? $0 }
+    }
+
+    /// The connections to the computer that `id` is one of.
+    func ways(_ id: String) -> [HostView] {
+        let group = computerOf(id)
+        return filter { $0.group == group }
+    }
+
+    /// What stays the same for a computer, whichever connection is in use.
+    func computerOf(_ id: String) -> String { first(where: { $0.host.id == id })?.group ?? id }
+
+    /// The connection to show for the computer that `id` leads to.
+    func of(_ id: String?) -> HostView? {
+        guard let id else { return nil }
+        let all = ways(id)
+        return all.first(where: \.front) ?? all.first
+    }
+
+    /// When the computer was last used, over whichever connection.
+    func lastUsed(_ host: HostView) -> UInt64 { ways(host.host.id).map(\.host.lastUsed).max() ?? host.host.lastUsed }
+
+    /// The computers, the one that was used last first.
+    func recent() -> [HostView] { computers().sorted { lastUsed($0) > lastUsed($1) } }
+
+    /// The first connection stands for its computer, with the name that all of them have.
+    private func standing(_ host: Host) -> Host {
+        let all = ways(host.id).map(\.host)
+        guard var first = all.first else { return host }
+        first.name = (all.first(where: { !$0.name.hostBlank }) ?? first).label
+        return first
+    }
+
     /// Its name. When others have the same one, with the least that tells it apart: `box (SSH)`.
     func nameOf(_ host: Host) -> String {
-        let same = namesakes(host)
-        if !same.contains(where: { $0.id != host.id }) { return host.label }
-        let number = (same.firstIndex(where: { $0.id == host.id }) ?? -1) + 1
-        return "\(host.label) (\(host.apart(same) ?? String(number)))"
+        let one = standing(host)
+        let same = namesakes(one)
+        if !same.contains(where: { $0.id != one.id }) { return one.label }
+        let number = (same.firstIndex(where: { $0.id == one.id }) ?? -1) + 1
+        return "\(one.label) (\(one.apart(same) ?? String(number)))"
     }
 
     /// Its name above a line with its `detail`, which often tells hosts with the same name apart already.
     func nameAbove(_ host: Host, _ detail: (Host) -> String) -> String {
-        let same = namesakes(host)
+        let one = standing(host)
+        let same = namesakes(one)
         let mine = detail(host)
-        let told = host.apart(same) != nil && !same.contains(where: { $0.id != host.id && detail($0) == mine })
-        return told ? host.label : nameOf(host)
+        let told = one.apart(same) != nil && !same.contains(where: { $0.id != one.id && detail(of($0.id)?.host ?? $0) == mine })
+        return told ? one.label : nameOf(host)
     }
 
-    private func namesakes(_ host: Host) -> [Host] { map(\.host).filter { $0.label == host.label } }
+    /// The computers with the name of `one`, itself among them.
+    private func namesakes(_ one: Host) -> [Host] { computers().map { standing($0.host) }.filter { $0.label == one.label } }
+
+    /// What a connection to a host with several is called. Its address says the rest.
+    func wayName(_ way: HostView) -> String {
+        if way.host.way == .tailscale { return way.host.pairedWay(way.near) }
+        return through(way.host).map { "SSH through \($0)" } ?? "SSH"
+    }
 
     /// The host that `host` is reached through.
     func through(_ host: Host) -> String? {

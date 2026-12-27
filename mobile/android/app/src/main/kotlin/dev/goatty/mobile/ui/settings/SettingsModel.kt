@@ -285,6 +285,13 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                     ) { copy(dataSaver = it) },
                 ),
                 section(
+                    "Hosts",
+                    Toggle(
+                        "Show each computer once", "Uses whichever of its connections works",
+                        "merge duplicate connection fallback tailscale ssh", { it.mergeWays },
+                    ) { copy(mergeWays = it) },
+                ),
+                section(
                     "In the background",
                     Pick(
                         "Stay connected for",

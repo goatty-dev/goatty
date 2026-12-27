@@ -15,6 +15,7 @@ import dev.goatty.mobile.ui.Notice
 import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 
 /** goatty's own plugins are being given the programs they use. */
 data class Fitting(val host: String, val names: List<String>, val at: Int)
@@ -32,7 +33,7 @@ fun names(all: List<String>) = when {
 /** Offers to complete goatty's shell on a host, shows how far it is, and is nothing where nothing's missing. */
 @Composable
 fun ToolsNotice(state: AppState, setup: HostSetup, onLater: (() -> Unit)? = null) = ToolsNotice(
-    setup.plugins.filter { it.unfitted && it.enabled }.map { it.name }, state.core.hosts.collectAsStateWithLifecycle().value.let { all -> all.find { it.host.id == setup.hostId }?.let { all.nameOf(it.host) } } ?: "this host", state.fitting?.takeIf { it.host == setup.hostId }, state.unfit[setup.hostId], onLater,
+    setup.plugins.filter { it.unfitted && it.enabled }.map { it.name }, state.core.hosts.collectAsStateWithLifecycle().value.let { all -> all.of(setup.hostId)?.let { all.nameOf(it.host) } } ?: "this host", state.fitting?.takeIf { it.host == setup.hostId }, state.unfit[setup.hostId], onLater,
 ) { state.installTools(setup.hostId, setup.plugins.filter { it.unfitted && it.enabled }) }
 
 @Composable

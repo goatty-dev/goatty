@@ -30,7 +30,7 @@ struct ShellScreen: View {
     private func only(_ s: HostSetup) -> String? {
         guard case .all = s.reach else { return nil }
         let hosts = state.core.hosts
-        return hosts.first { $0.host.id == s.hostId }.map { hosts.nameOf($0.host) }
+        return hosts.of(s.hostId).map { hosts.nameOf($0.host) }
     }
 
     @ViewBuilder private func settings(_ s: HostSetup) -> some View {

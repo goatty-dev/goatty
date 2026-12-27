@@ -183,7 +183,7 @@ private struct Slot: View {
 
     var body: some View {
         let core = state.core
-        let host = core.hosts.first { $0.host.id == spot.hostId }
+        let host = core.hosts.of(spot.hostId)
         let pane = core.panes.first { $0.id == spot.pane }
         let surface = live ? term.surface(slot) : nil
         VStack(spacing: 0) {

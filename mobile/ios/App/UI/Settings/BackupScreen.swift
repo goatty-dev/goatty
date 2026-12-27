@@ -42,13 +42,13 @@ struct BackupScreen: View {
 
     private var host: HostView? {
         let id = state.setupHost
-        return state.core.hosts.first { $0.host.id == id }
+        return state.core.hosts.of(id)
     }
 
     private var setup: HostSetup? { host.flatMap { state.core.setups[$0.host.id] } }
     private var name: String? { host.map { state.core.hosts.nameOf($0.host) } }
     private var ready: Bool { setup?.state == .ready }
-    private var connected: [HostView] { state.core.hosts.filter { $0.phase == .connected } }
+    private var connected: [HostView] { state.core.hosts.computers().filter { $0.phase == .connected } }
 
     private struct Load: Equatable {
         let id: String?

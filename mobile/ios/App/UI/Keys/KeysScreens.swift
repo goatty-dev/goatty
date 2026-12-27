@@ -245,7 +245,8 @@ struct KeyScreen: View {
     }
 
     private func page(_ key: SshKey) -> some View {
-        let users = state.core.hosts.filter { $0.host.key == id }.map { $0.host.label }
+        let hosts = state.core.hosts
+        let users = hosts.computers().filter { h in hosts.ways(h.host.id).contains { $0.host.key == id } }.map { hosts.nameOf($0.host) }
         return KeyPage(
             key: key, users: users, onBack: { state.back() },
             onCopy: {

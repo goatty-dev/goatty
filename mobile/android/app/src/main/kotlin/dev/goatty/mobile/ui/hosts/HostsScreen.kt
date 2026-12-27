@@ -57,7 +57,7 @@ fun HostsPage(
             return@Page
         }
         Group {
-            for (h in hosts) {
+            for (h in hosts.computers()) {
                 Item(
                     hosts.nameAbove(h.host, hosts::wayTo), hosts.wayTo(h.host), detailLines = 1, leading = { HostTile(h) },
                     onClick = { onHost(h) }, onLongClick = { onEdit(h) },

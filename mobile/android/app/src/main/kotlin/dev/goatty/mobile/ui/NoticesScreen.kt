@@ -28,6 +28,7 @@ import dev.goatty.mobile.core.NoticeKind
 import dev.goatty.mobile.ui.hosts.HostFact
 import dev.goatty.mobile.ui.hosts.ago
 import dev.goatty.mobile.ui.hosts.nameOf
+import dev.goatty.mobile.ui.hosts.of
 
 fun NoticeKind.icon() = when (this) {
     NoticeKind.WAITING -> R.drawable.ic_hand
@@ -66,7 +67,7 @@ fun NoticesPage(notices: List<Notice>, hosts: List<HostView>, onBack: () -> Unit
                         val body = n.text()
                         if (body.isNotEmpty()) Text(body, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Facts {
-                            hosts.find { it.host.id == n.hostId }?.let { HostFact(it, hosts) }
+                            hosts.of(n.hostId)?.let { HostFact(it, hosts) }
                             Fact(R.drawable.ic_history, ago(n.at))
                         }
                     },
@@ -87,7 +88,7 @@ fun Toasts(toasts: List<Notice>, hosts: List<HostView>, modifier: Modifier = Mod
                         Glyph(n.kind.icon(), null, 20.dp, n.kind.tint())
                         Column(Modifier.weight(1f)) {
                             Text(n.name(), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val more = n.text().ifEmpty { hosts.find { it.host.id == n.hostId }?.let { hosts.nameOf(it.host) }.orEmpty() }
+                            val more = n.text().ifEmpty { hosts.of(n.hostId)?.let { hosts.nameOf(it.host) }.orEmpty() }
                             if (more.isNotEmpty()) Text(more, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         IconAction(R.drawable.ic_x, "Dismiss") { onDismiss(n) }
