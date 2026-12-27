@@ -97,8 +97,13 @@ pub enum SavedHost {
 
 impl SavedHost {
     /// The host behind `endpoint`, when goatty can connect to it again by
-    /// name (`--via` commands and a custom remote goattyd can't).
+    /// name (`--via` commands and a custom remote goattyd can't). A computer
+    /// with several routes is saved as the one that names it.
     pub fn of(endpoint: &Endpoint) -> Option<Self> {
+        Self::named(endpoint).map(|h| h.canonical())
+    }
+
+    fn named(endpoint: &Endpoint) -> Option<Self> {
         match endpoint {
             Endpoint::Local => Some(SavedHost::Local),
             Endpoint::Ssh(t) if t.remote_daemon.is_none() => Some(SavedHost::Ssh { host: t.host.clone() }),
@@ -108,6 +113,21 @@ impl SavedHost {
         }
     }
 
+    /// The host its computer is known by now (`crate::routes`).
+    pub fn canonical(&self) -> Self {
+        match crate::routes::canonical(self.host_ref()) {
+            HostRef::Local => SavedHost::Local,
+            HostRef::Ssh(host) => SavedHost::Ssh { host },
+            HostRef::Tailnet { dns, name } => SavedHost::Tailnet { dns, name },
+            HostRef::Wsl(distro) => SavedHost::Wsl { distro },
+        }
+    }
+
+    /// Whether both are the same computer.
+    pub fn is(&self, other: &Self) -> bool {
+        self == other || self.canonical() == other.canonical()
+    }
+
     pub fn host_ref(&self) -> HostRef {
         match self {
             SavedHost::Local => HostRef::Local,
@@ -115,6 +135,33 @@ impl SavedHost {
             SavedHost::Tailnet { dns, name } => HostRef::Tailnet { dns: dns.clone(), name: name.clone() },
             SavedHost::Wsl { distro } => HostRef::Wsl(distro.clone()),
         }
+    }
+}
+
+impl WindowRecord {
+    /// Hosts that turned out to be one computer since the record was
+    /// written become one host. Reads the computers if nothing did yet.
+    fn merge_hosts(self) -> Self {
+        if self.hosts.iter().any(|h| matches!(h.host, SavedHost::Ssh { .. } | SavedHost::Tailnet { .. })) {
+            crate::routes::load();
+        }
+        self.merge_by(SavedHost::canonical)
+    }
+
+    /// One host for all that `canonical` gives the same name.
+    fn merge_by(mut self, canonical: impl Fn(&SavedHost) -> SavedHost) -> Self {
+        let active = self.hosts.get(self.active).map(|h| canonical(&h.host));
+        let mut hosts: Vec<HostRecord> = Vec::with_capacity(self.hosts.len());
+        for mut h in std::mem::take(&mut self.hosts) {
+            h.host = canonical(&h.host);
+            match hosts.iter_mut().find(|o| o.host == h.host) {
+                Some(o) => o.active_tab = o.active_tab.or(h.active_tab),
+                None => hosts.push(h),
+            }
+        }
+        self.active = active.and_then(|a| hosts.iter().position(|h| h.host == a)).unwrap_or(0);
+        self.hosts = hosts;
+        self
     }
 }
 
@@ -311,7 +358,7 @@ pub fn take_for_launch() -> Vec<WindowRecord> {
             if !taken.is_empty() {
                 log::info!("reopening {} window(s) from the last run", taken.len());
             }
-            taken
+            taken.into_iter().map(WindowRecord::merge_hosts).collect()
         }
         Err(e) => {
             log::warn!("reading {}: {e}", path.display());
@@ -485,7 +532,7 @@ pub fn take_standby_records(cx: &mut App) -> Vec<WindowRecord> {
             w.reserved.push(r.clone());
         }
     }
-    records
+    records.into_iter().map(WindowRecord::merge_hosts).collect()
 }
 
 /// A record's process key: random per window.
@@ -548,6 +595,18 @@ mod tests {
         assert!(file.reserve_dead(4, |pid| pid == 2 || pid == 3).is_empty());
         assert_eq!(file.reserve_dead(4, |pid| pid == 2).len(), 1, "3 exited first");
         assert!(file.take_dead(|_| true).is_empty());
+    }
+
+    #[test]
+    fn hosts_that_are_one_computer_become_one() {
+        let ssh = |h: &str| SavedHost::Ssh { host: h.into() };
+        let mut r = rec(1, &[(SavedHost::Local, 1), (ssh("lan"), 2), (ssh("other"), 3), (ssh("box"), 4)]);
+        r.hosts[3].active_tab = Some(9);
+        r.active = 3;
+        let merged = r.merge_by(|h| if *h == ssh("lan") { ssh("box") } else { h.clone() });
+        let hosts: Vec<_> = merged.hosts.iter().map(|h| (h.host.clone(), h.workspace, h.active_tab)).collect();
+        assert_eq!(hosts, [(SavedHost::Local, 1, None), (ssh("box"), 2, Some(9)), (ssh("other"), 3, None)]);
+        assert_eq!(merged.active, 1);
     }
 
     #[test]

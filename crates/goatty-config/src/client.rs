@@ -1229,12 +1229,42 @@ pub struct SshSettings {
     pub open_in: OpenIn,
     /// Show typed characters before the host echoes them (#16).
     pub local_echo: LocalEcho,
+    /// List a computer that can be reached several ways once, and fall back
+    /// to another way when one doesn't work.
+    pub merge_routes: bool,
+    /// Which way to try first.
+    pub prefer_route: RoutePreference,
+    /// The ways the user picked for single computers, tried before
+    /// `prefer_route`: `ssh:<host>` or `tailnet:<name>`, one per computer.
+    pub first_routes: Vec<String>,
 }
 
 impl Default for SshSettings {
     fn default() -> Self {
-        Self { discover: true, hosts: Vec::new(), open_in: OpenIn::Tab, local_echo: LocalEcho::Auto }
+        Self {
+            discover: true,
+            hosts: Vec::new(),
+            open_in: OpenIn::Tab,
+            local_echo: LocalEcho::Auto,
+            merge_routes: true,
+            prefer_route: RoutePreference::Paired,
+            first_routes: Vec::new(),
+        }
     }
+}
+
+/// Which way to try first to a computer that can be reached several ways.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutePreference {
+    /// The paired connection (over Tailscale or the local network): no login,
+    /// and it follows the computer between networks.
+    #[default]
+    Paired,
+    /// SSH to an address on the local network.
+    SshLan,
+    /// SSH to a Tailscale address.
+    SshTailscale,
 }
 
 /// Local echo prediction: draw what is typed (underlined) right away and

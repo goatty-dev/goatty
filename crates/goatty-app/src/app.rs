@@ -109,6 +109,7 @@ pub fn run(
         crate::agent::notify::init(cx);
         crate::workspace::reopen::init(cx);
         crate::workspace::store::init(cx);
+        crate::routes::init(cx);
         links::init_active_writer(cx);
         let has_listener = match AppListener::bind(inbox.clone()) {
             Ok(listener) => {
@@ -278,6 +279,8 @@ pub fn run(
         // delaying Frame 1.
         crate::plugin_updates::init(cx);
         crate::update::init(cx);
+        // Which hosts are the same computer.
+        crate::hosts::read_ssh_config(cx);
         // The WSL distributions, for the new-tab menu and the palette. Delay
         // slightly on Windows so `wsl.exe --list` doesn't contend with Frame 1
         // or initial PowerShell startup.

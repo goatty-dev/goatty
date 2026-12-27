@@ -7,6 +7,8 @@
 //!   of buffering without bound,
 //! * the remote path (`goattyd proxy` over stdio, exactly what ssh runs)
 //!   works, including transparent reconnect + reattach,
+//! * a host with several routes is reached over the first that works, now and
+//!   after the link is lost, and its sessions follow a switch to another one,
 //! * windows share a workspace and hear each other's saves (#215),
 //! * a client fills its scrollback from the daemon on demand (compressed
 //!   over the remote path).
@@ -436,6 +438,54 @@ fn client_over_proxy_reconnects_and_reattaches() {
     conn.input(id, b"echo still-$MARK\r");
     sink.wait_for("still-proxied2");
     assert_eq!(session_info(&d.sock, id).pid, pid, "same shell process");
+}
+
+/// [`proxy_endpoint`] as a route that works only while the file `up` exists.
+fn route(d: &Daemon, up: &Path) -> Endpoint {
+    let sh = r#"test -e "$1" && GOATTY_SOCKET="$2" exec "$3" proxy; echo unreachable >&2; exit 1"#;
+    let args = [Path::new("-c"), Path::new(sh), Path::new("sh"), up, &d.sock, Path::new(env!("CARGO_BIN_EXE_goattyd"))];
+    Endpoint::Command {
+        label: up.file_name().unwrap().to_str().unwrap().into(),
+        program: "sh".into(),
+        args: args.iter().map(|a| a.to_str().unwrap().to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_host_is_reached_over_the_first_route_that_works() {
+    let d = start_daemon();
+    let up = |name: &str| d.sock.with_file_name(name);
+    let (lan, tailnet) = (route(&d, &up("lan")), route(&d, &up("tailnet")));
+    let routes = vec![lan.clone(), tailnet.clone()];
+    let err = Connection::open_routes(lan.clone(), routes.clone(), "test").err().expect("no route works yet");
+    assert!(format!("{err:#}").contains("none of the 2 connections"), "{err:#}");
+
+    // The first route is down: the next one gets there, under the same name.
+    std::fs::write(up("tailnet"), "").unwrap();
+    let conn = Connection::open_routes(lan.clone(), routes, "test").unwrap();
+    assert!(conn.route().same(&tailnet) && conn.endpoint().same(&lan));
+    let sink = Arc::new(TestSink::default());
+    let id = conn.create(SIZE, None, sink.clone()).unwrap();
+    conn.input(id, b"export MARK=routed$((1+1)); echo \"$MARK\"\r");
+    sink.wait_for("routed2");
+
+    // It's lost while the first one is back: the sessions go on over that.
+    std::fs::write(up("lan"), "").unwrap();
+    std::fs::remove_file(up("tailnet")).unwrap();
+    conn.force_disconnect();
+    eventually("the link comes back over the first route", || conn.is_connected() && conn.route().same(&lan));
+    conn.input(id, b"echo one-$MARK\r");
+    sink.wait_for("one-routed2");
+
+    // By hand to the other one, which has to work.
+    assert!(!conn.switch_route(&tailnet, Duration::from_secs(10)), "it's down");
+    assert!(conn.is_connected() && conn.route().same(&lan), "the old route takes over again");
+    std::fs::write(up("tailnet"), "").unwrap();
+    assert!(conn.switch_route(&tailnet, Duration::from_secs(10)));
+    assert!(conn.route().same(&tailnet));
+    conn.input(id, b"echo two-$MARK\r");
+    sink.wait_for("two-routed2");
+    assert!(conn.switch_route(&tailnet, Duration::from_secs(10)), "it's on it already");
 }
 
 #[test]

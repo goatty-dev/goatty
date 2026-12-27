@@ -1,9 +1,12 @@
 //! The settings window's Hosts page (#115): the hosts the command palette
 //! offers to connect to. Hosts added here and the choices for hosts from
 //! `~/.ssh/config` are client settings (`ssh` in `settings.json`), saved
-//! right away.
+//! right away. A computer that several hosts lead to has one row, with its
+//! connections under it (`crate::routes`).
 
-use goatty_config::{Color, HostColor, Issue, LocalEcho, OpenIn, SshHost, WslSettings, ssh_host_problem};
+use std::sync::Arc;
+
+use goatty_config::{Color, HostColor, Issue, LocalEcho, OpenIn, RoutePreference, SshHost, WslSettings, ssh_host_problem};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Subscription, div, prelude::*, px,
 };
@@ -11,7 +14,8 @@ use gpui::{
 use super::kit::{self, card, divider, field, row, section};
 use super::scope::Scope;
 use super::{Page, SettingsWindow};
-use crate::hosts::{self, HostEntry, HostList};
+use crate::hosts::{self, HostEntry, HostList, HostRef};
+use crate::routes::{self, Computer};
 use crate::settings::AppSettings;
 use crate::ui::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::ui::controls::{ButtonKind, Tone, banner, button_with, icon_button, segmented, toggle, tooltip};
@@ -20,6 +24,7 @@ use crate::ui::icons::Icon;
 use crate::ui::style::{self, radius};
 use crate::ui::style::{Ui, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
+use crate::workspace::groups;
 
 pub struct HostsPage {
     host: Entity<TextInput>,
@@ -126,7 +131,7 @@ impl SettingsWindow {
     /// A palette color for `host`, or `None`: automatic again.
     fn set_host_color(&mut self, host: &str, color: Option<HostColor>, cx: &mut Context<'_, Self>) {
         self.hosts.pending = None;
-        AppSettings::update(cx, |s| s.tabs.set_host_color(host, color));
+        AppSettings::update(cx, |s| groups::choose_color(&mut s.tabs, host, color));
         let shown = Self::host_rgb(host, cx);
         self.hosts.picker.update(cx, |p, cx| p.open(shown, cx));
         cx.notify();
@@ -178,7 +183,7 @@ impl SettingsWindow {
     /// to automatic, and the picker for any other color.
     pub(super) fn host_color_editor(&self, ui: Ui, host: &str, cx: &Context<'_, Self>) -> AnyElement {
         let app = cx.global::<AppSettings>();
-        let chosen = app.client.tabs.host_color(host);
+        let chosen = groups::chosen_color(host, app);
         let key = hash(host);
         let swatch = |i: usize, name: &'static str, ansi: u8| {
             let (h, on) = (host.to_string(), chosen == Some(HostColor::Ansi(ansi)));
@@ -233,40 +238,156 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    fn host_row(&self, ui: Ui, e: &HostEntry, cx: &Context<'_, Self>) -> AnyElement {
+    /// The row of a computer that several hosts lead to: which connection it
+    /// uses, and the connections themselves under it.
+    fn computer_row(&self, ui: Ui, c: &Arc<Computer>, entries: &[HostEntry], cx: &Context<'_, Self>) -> AnyElement {
+        let lead = c.lead().host.clone();
+        let name = lead.label().to_owned();
+        let id = hash(&c.lead().id());
+        let detail = hosts::live_detail(&lead).unwrap_or_else(|| format!("{} connections", c.routes.len()));
+        let mut options = vec![kit::opt(None, "Automatic").desc(routes::automatic_detail(c))];
+        options.extend(c.routes.iter().map(|r| {
+            let o = kit::opt(Some(r.id()), r.label());
+            match r.network() {
+                Some(n) => o.desc(n),
+                None => o,
+            }
+        }));
+        let picked = c.routes.iter().find(|r| c.is_picked(r)).map(routes::Route::id);
+        let computer = c.clone();
+        let choice = self.select(
+            &format!("host-route-{id}"),
+            &format!("Connection to {}", c.label),
+            options,
+            &picked,
+            cx,
+            move |id: Option<String>, _, cx| {
+                let route = computer.routes.iter().find(|r| Some(r.id()) == id);
+                routes::pick(&computer, route, cx);
+            },
+        );
+        let connect = button_with(("host-connect", id), Some(Icon::Terminal), "Connect", ButtonKind::Normal, ui, move |_, cx| {
+            let place = cx.global::<AppSettings>().client.ssh.open_in;
+            hosts::open(cx, hosts::OpenRequest { host: lead.clone(), attach: hosts::default_attach(cx), conn: None, place });
+        })
+        .aria_label(SharedString::from(format!("Connect to {}", c.label)));
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .min_h(px(60.))
+            .px(px(16.))
+            .py(px(10.))
+            .child(row_icon(ui, Icon::Server))
+            .child(row_text(ui, c.label.clone(), detail))
+            .child(self.host_color_button(ui, &name, &c.label, cx))
+            .child(choice)
+            .child(connect);
+        let editor = (self.hosts.editing.as_deref() == Some(name.as_str())).then(|| self.host_color_editor(ui, &name, cx));
+        let mut list = div().flex().flex_col().pl(px(66.)).pr(px(16.)).pb(px(10.));
+        for r in &c.routes {
+            let entry = match &r.host {
+                HostRef::Ssh(h) => entries.iter().find(|e| e.host == *h),
+                _ => None,
+            };
+            let mut detail: Vec<String> = Vec::new();
+            detail.extend(entry.and_then(|e| e.detail.clone()));
+            detail.extend(r.network().map(str::to_owned));
+            if entry.is_some_and(|e| e.discovered) {
+                detail.push("~/.ssh/config".into());
+            }
+            if entry.is_none() {
+                detail.push("unpair it in Network".into());
+            }
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .min_h(px(36.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_size(px(text::SMALL)).truncate().child(SharedString::from(r.label())))
+                            .child(
+                                div()
+                                    .text_size(px(text::SMALL))
+                                    .text_color(ui.muted)
+                                    .truncate()
+                                    .child(SharedString::from(detail.join(" · "))),
+                            ),
+                    )
+                    .children(entry.map(|e| self.plain_toggle(ui, e)))
+                    .children(entry.filter(|e| !e.discovered).map(|e| self.remove_button(ui, e, cx))),
+            );
+        }
+        div().flex().flex_col().child(row).children(editor).child(list).into_any_element()
+    }
+
+    /// Whether `e` is reached with plain SSH.
+    fn plain_toggle(&self, ui: Ui, e: &HostEntry) -> AnyElement {
         let (host, discovered, plain) = (e.host.clone(), e.discovered, e.plain);
+        div()
+            .id(("host-plain-wrap", hash(&e.host)))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child("Plain SSH"))
+            .child(
+                toggle(("host-plain", hash(&e.host)), plain, ui, move |_, cx| {
+                    AppSettings::update(cx, |s| s.ssh.edit(&host, !discovered, |h| h.plain = !plain));
+                })
+                .aria_label(SharedString::from(format!("Plain SSH for {}", e.host))),
+            )
+            .tooltip(tooltip("Run ssh in a local session instead of goattyd on the host: nothing gets installed there"))
+            .into_any_element()
+    }
+
+    /// Takes `e` off the list of added hosts.
+    fn remove_button(&self, ui: Ui, e: &HostEntry, cx: &Context<'_, Self>) -> AnyElement {
+        let host = e.host.clone();
+        icon_button(
+            ("host-remove", hash(&e.host)),
+            Icon::Trash,
+            "Remove from the list",
+            ui,
+            self.act(cx, move |v, cx| {
+                if v.hosts.editing.as_deref() == Some(host.as_str()) {
+                    v.hosts.editing = None;
+                }
+                v.hosts.pending = v.hosts.pending.take().filter(|(h, _)| *h != host);
+                let route = format!("ssh:{host}");
+                AppSettings::update(cx, |s| {
+                    s.ssh.hosts.retain(|h| h.host != host);
+                    s.ssh.first_routes.retain(|r| *r != route);
+                    s.tabs.set_host_color(&host, None);
+                });
+            }),
+        )
+        .into_any_element()
+    }
+
+    fn host_row(&self, ui: Ui, e: &HostEntry, cx: &Context<'_, Self>) -> AnyElement {
         let gid = SharedString::from(format!("host-row-{}", hash(&e.host)));
         let mut detail: Vec<String> = Vec::new();
         if e.label != e.host {
             detail.push(e.host.clone());
         }
         detail.extend(e.detail.clone());
-        if plain {
+        if e.plain {
             detail.push("plain SSH".into());
         }
-        let plain_toggle = {
-            let host = host.clone();
-            div()
-                .id(("host-plain-wrap", hash(&e.host)))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(div().text_size(px(text::SMALL)).text_color(ui.muted).child("Plain SSH"))
-                .child(
-                    toggle(("host-plain", hash(&e.host)), plain, ui, move |_, cx| {
-                        AppSettings::update(cx, |s| s.ssh.edit(&host, !discovered, |h| h.plain = !plain));
-                    })
-                    .aria_label(SharedString::from(format!("Plain SSH for {}", e.label))),
-                )
-                .tooltip(tooltip("Run ssh in a local session instead of goattyd on the host: nothing gets installed there"))
-        };
         let connect = {
-            let host = host.clone();
+            let host = e.host.clone();
             button_with(("host-connect", hash(&e.host)), Some(Icon::Terminal), "Connect", ButtonKind::Normal, ui, move |_, cx| {
                 hosts::connect(cx, &host)
             })
         };
-        let color_button = self.host_color_button(ui, &e.host, &e.label, cx);
         let row = div()
             .id(gid.clone())
             .group(gid.clone())
@@ -276,58 +397,12 @@ impl SettingsWindow {
             .min_h(px(60.))
             .px(px(16.))
             .py(px(10.))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(36.))
-                    .rounded(px(radius::of(10.)))
-                    .bg(ui.field)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::Server.svg().size(px(17.)).text_color(ui.muted)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(text::BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(SharedString::from(e.label.clone())),
-                    )
-                    .when(!detail.is_empty(), |d| {
-                        d.child(
-                            div().text_size(px(text::SMALL)).text_color(ui.muted).truncate().child(SharedString::from(detail.join(" · "))),
-                        )
-                    }),
-            )
-            .child(color_button)
-            .child(plain_toggle)
+            .child(row_icon(ui, Icon::Server))
+            .child(row_text(ui, e.label.clone(), detail.join(" · ")))
+            .child(self.host_color_button(ui, &e.host, &e.label, cx))
+            .child(self.plain_toggle(ui, e))
             .child(connect)
-            .when(!discovered, |d| {
-                d.child(icon_button(
-                    ("host-remove", hash(&e.host)),
-                    Icon::Trash,
-                    "Remove from the list",
-                    ui,
-                    self.act(cx, move |v, cx| {
-                        if v.hosts.editing.as_deref() == Some(host.as_str()) {
-                            v.hosts.editing = None;
-                        }
-                        v.hosts.pending = v.hosts.pending.take().filter(|(h, _)| *h != host);
-                        AppSettings::update(cx, |s| {
-                            s.ssh.hosts.retain(|h| h.host != host);
-                            s.tabs.set_host_color(&host, None);
-                        });
-                    }),
-                ))
-            });
+            .children((!e.discovered).then(|| self.remove_button(ui, e, cx)));
         let editor = (self.hosts.editing.as_deref() == Some(e.host.as_str())).then(|| self.host_color_editor(ui, &e.host, cx));
         div().flex().flex_col().child(row).children(editor).into_any_element()
     }
@@ -377,33 +452,8 @@ impl SettingsWindow {
             .min_h(px(60.))
             .px(px(16.))
             .py(px(10.))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(36.))
-                    .rounded(px(radius::of(10.)))
-                    .bg(ui.field)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::Linux.svg().size(px(17.)).text_color(ui.muted)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(text::BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(SharedString::from(d.name.clone())),
-                    )
-                    .child(div().text_size(px(text::SMALL)).text_color(ui.muted).truncate().child(SharedString::from(detail.join(" · ")))),
-            )
+            .child(row_icon(ui, Icon::Linux))
+            .child(row_text(ui, d.name.clone(), detail.join(" · ")))
             .child(self.host_color_button(ui, &entry.host, &entry.label, cx))
             .children(configure)
             .child(open);
@@ -411,15 +461,11 @@ impl SettingsWindow {
         div().flex().flex_col().child(row).children(editor).into_any_element()
     }
 
-    fn host_list(&self, ui: Ui, entries: &[&HostEntry], cx: &Context<'_, Self>) -> gpui::Div {
-        let mut c = card(ui);
-        for (i, e) in entries.iter().enumerate() {
-            if i > 0 {
-                c = c.child(divider(ui));
-            }
-            c = c.child(self.host_row(ui, e, cx));
+    fn listed_row(&self, ui: Ui, listed: &Listed<'_>, entries: &[HostEntry], cx: &Context<'_, Self>) -> AnyElement {
+        match listed {
+            Listed::Host(e) => self.host_row(ui, e, cx),
+            Listed::Computer(c) => self.computer_row(ui, c, entries, cx),
         }
-        c
     }
 
     /// The banner for [`skipped_hosts`], with a button that saves the list
@@ -451,32 +497,56 @@ impl SettingsWindow {
     pub(super) fn hosts_page(&self, ui: Ui, cx: &Context<'_, Self>) -> AnyElement {
         let settings = &cx.global::<AppSettings>().file.value.ssh;
         let (discover, open_in, local_echo) = (settings.discover, settings.open_in, settings.local_echo);
+        let (merge, prefer) = (settings.merge_routes, settings.prefer_route);
         let entries = hosts::current(cx);
-        let (added, found): (Vec<&HostEntry>, Vec<&HostEntry>) = entries.iter().partition(|e| !e.discovered);
+        let (added, found) = listed(&entries, |e| routes::computer(&HostRef::Ssh(e.host.clone())).filter(|_| !e.plain));
+        let weak = cx.entity().downgrade();
 
-        let connecting = section(ui, "Connecting")
-            .child(row(ui, "Open hosts in").desc("Shift+Enter in the session list opens it the other way").control(segmented(
-                "ssh-open-in",
-                &[(OpenIn::Window, "New window"), (OpenIn::Tab, "New tab")],
-                &open_in,
-                ui,
-                |v, _, cx| AppSettings::update(cx, |s| s.ssh.open_in = v),
-            )))
-            .child(
-                row(ui, "Show typing before the host echoes it")
-                    .desc("Underlined until the host confirms it; Auto: above 30 ms round trip")
-                    .control(segmented(
-                        "ssh-local-echo",
-                        &[(LocalEcho::Auto, "Auto"), (LocalEcho::Always, "Always"), (LocalEcho::Never, "Never")],
-                        &local_echo,
-                        ui,
-                        |v, _, cx| AppSettings::update(cx, |s| s.ssh.local_echo = v),
-                    )),
-            )
-            .footer(
-                "Ctrl+Shift+H lists your hosts and their sessions. goatty runs its session daemon on a host so shells survive \
+        let prefer_options = vec![
+            kit::opt(RoutePreference::Paired, "Paired connection").desc("No SSH login; follows the computer between networks"),
+            kit::opt(RoutePreference::SshLan, "SSH on the local network").desc("Hosts with a local address"),
+            kit::opt(RoutePreference::SshTailscale, "SSH over Tailscale").desc("Hosts with a Tailscale name or address"),
+        ];
+        let connecting =
+            section(ui, "Connecting")
+                .child(row(ui, "Show each computer once").desc("Hosts that lead to the same computer become its connections").control(
+                    toggle("ssh-merge-routes", merge, ui, |_, cx| AppSettings::update(cx, |s| s.ssh.merge_routes = !s.ssh.merge_routes)),
+                ))
+                .child(
+                    row(ui, "Try first")
+                        .desc(if merge {
+                            "The other connections follow when it fails; a host's own choice counts before this"
+                        } else {
+                            "Only when each computer shows once"
+                        })
+                        .disabled(!merge)
+                        .control(self.select("ssh-prefer-route", "Try first", prefer_options, &prefer, cx, move |v, _, cx| {
+                            AppSettings::update(cx, |s| s.ssh.prefer_route = v);
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        })),
+                )
+                .child(row(ui, "Open hosts in").desc("Shift+Enter in the session list opens it the other way").control(segmented(
+                    "ssh-open-in",
+                    &[(OpenIn::Window, "New window"), (OpenIn::Tab, "New tab")],
+                    &open_in,
+                    ui,
+                    |v, _, cx| AppSettings::update(cx, |s| s.ssh.open_in = v),
+                )))
+                .child(
+                    row(ui, "Show typing before the host echoes it")
+                        .desc("Underlined until the host confirms it; Auto: above 30 ms round trip")
+                        .control(segmented(
+                            "ssh-local-echo",
+                            &[(LocalEcho::Auto, "Auto"), (LocalEcho::Always, "Always"), (LocalEcho::Never, "Never")],
+                            &local_echo,
+                            ui,
+                            |v, _, cx| AppSettings::update(cx, |s| s.ssh.local_echo = v),
+                        )),
+                )
+                .footer(
+                    "Ctrl+Shift+H lists your hosts and their sessions. goatty runs its session daemon on a host so shells survive \
                  disconnects; it asks before copying it there (to ~/.local/share/goatty, no sudo).",
-            );
+                );
 
         let form = card(ui)
             .p(px(16.))
@@ -502,7 +572,14 @@ impl SettingsWindow {
             None => yours.child(kit::focus_target(ui, "Your hosts", form)),
         };
         if !added.is_empty() {
-            yours = yours.child(self.host_list(ui, &added, cx));
+            let mut list = card(ui);
+            for (i, l) in added.iter().enumerate() {
+                if i > 0 {
+                    list = list.child(divider(ui));
+                }
+                list = list.child(self.listed_row(ui, l, &entries, cx));
+            }
+            yours = yours.child(list);
         }
 
         let mut config = section(ui, "From ~/.ssh/config").child(
@@ -514,10 +591,10 @@ impl SettingsWindow {
             )),
         );
         if discover {
-            config = if found.is_empty() {
+            config = if !entries.iter().any(|e| e.discovered) {
                 config.child(kit::empty(ui, Icon::Server, "No hosts found", "~/.ssh/config has no Host entries without wildcards."))
             } else {
-                config.children(found.iter().map(|e| self.host_row(ui, e, cx)))
+                config.children(found.iter().map(|l| self.listed_row(ui, l, &entries, cx)))
             };
         }
         let distros = crate::wsl::current(cx);
@@ -596,6 +673,57 @@ impl SettingsWindow {
     }
 }
 
+/// A row of the page's lists.
+#[derive(Debug, PartialEq)]
+enum Listed<'a> {
+    Host(&'a HostEntry),
+    Computer(Arc<Computer>),
+}
+
+/// The rows of "Your hosts" and "From ~/.ssh/config". Each computer once:
+/// under "Your hosts" when any of its hosts was added there.
+fn listed(entries: &[HostEntry], computer: impl Fn(&HostEntry) -> Option<Arc<Computer>>) -> (Vec<Listed<'_>>, Vec<Listed<'_>>) {
+    let (mut added, mut found) = (Vec::new(), Vec::new());
+    // The added hosts come first in `entries`, so they decide.
+    for e in entries {
+        let row = match computer(e) {
+            Some(c) => Listed::Computer(c),
+            None => Listed::Host(e),
+        };
+        if added.contains(&row) || found.contains(&row) {
+            continue;
+        }
+        if e.discovered { &mut found } else { &mut added }.push(row);
+    }
+    (added, found)
+}
+
+fn row_icon(ui: Ui, icon: Icon) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .size(px(36.))
+        .rounded(px(radius::of(10.)))
+        .bg(ui.field)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon.svg().size(px(17.)).text_color(ui.muted))
+}
+
+/// A host's name over one muted line (left out when empty).
+fn row_text(ui: Ui, label: String, detail: String) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .flex_1()
+        .min_w_0()
+        .child(div().text_size(px(text::BODY)).font_weight(FontWeight::MEDIUM).truncate().child(SharedString::from(label)))
+        .when(!detail.is_empty(), |d| {
+            d.child(div().text_size(px(text::SMALL)).text_color(ui.muted).truncate().child(SharedString::from(detail)))
+        })
+}
+
 /// Problems with `ssh.hosts` entries, which loading dropped (a host ssh
 /// can't take, one listed twice): the list has no row for them, so they
 /// show over it (#149).
@@ -622,6 +750,17 @@ mod tests {
         assert!(check_new_host(&existing, "box").unwrap_err().contains("already"));
         assert!(check_new_host(&existing, "").is_err());
         assert!(check_new_host(&existing, "a b").is_err());
+    }
+
+    #[test]
+    fn a_computer_has_one_row_where_its_first_host_is() {
+        let entry = |host: &str, discovered| HostEntry { host: host.into(), label: host.into(), detail: None, plain: false, discovered };
+        let entries = [entry("10.0.0.5", false), entry("pi", false), entry("box", true), entry("nas", true)];
+        let computer = routes::tests::computer_of(&["10.0.0.5", "box"]);
+        let (added, found) =
+            listed(&entries, |e| computer.route(&HostRef::Ssh(e.host.clone()).endpoint()).is_some().then(|| computer.clone()));
+        assert_eq!(added, [Listed::Computer(computer.clone()), Listed::Host(&entries[1])]);
+        assert_eq!(found, [Listed::Host(&entries[3])]);
     }
 
     #[test]

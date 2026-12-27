@@ -12,12 +12,16 @@ use std::path::{Path, PathBuf};
 const MAX_DEPTH: usize = 16;
 
 /// A host from the ssh configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigHost {
     /// The `Host` name: what goatty passes to ssh.
     pub alias: String,
     pub hostname: Option<String>,
     pub user: Option<String>,
+    pub port: Option<u16>,
+    /// Reached through another host (`ProxyJump`, `ProxyCommand`): its
+    /// address means something only there.
+    pub proxied: bool,
 }
 
 impl ConfigHost {
@@ -85,7 +89,7 @@ impl Parser<'_> {
                         let i = match self.hosts.iter().position(|h| &h.alias == name) {
                             Some(i) => i,
                             None => {
-                                self.hosts.push(ConfigHost { alias: name.clone(), hostname: None, user: None });
+                                self.hosts.push(ConfigHost { alias: name.clone(), ..Default::default() });
                                 self.hosts.len() - 1
                             }
                         };
@@ -110,6 +114,18 @@ impl Parser<'_> {
                         if h.user.is_none() {
                             h.user = args.first().cloned();
                         }
+                    }
+                }
+                "port" => {
+                    for &i in targets.iter() {
+                        let h = &mut self.hosts[i];
+                        h.port = h.port.or_else(|| args.first().and_then(|p| p.parse().ok()));
+                    }
+                }
+                "proxyjump" | "proxycommand" => {
+                    let proxied = args.first().is_some_and(|v| !v.eq_ignore_ascii_case("none"));
+                    for &i in targets.iter() {
+                        self.hosts[i].proxied |= proxied;
                     }
                 }
                 "include" => {
@@ -262,7 +278,7 @@ mod tests {
     use super::*;
 
     fn host(alias: &str, hostname: Option<&str>, user: Option<&str>) -> ConfigHost {
-        ConfigHost { alias: alias.into(), hostname: hostname.map(Into::into), user: user.map(Into::into) }
+        ConfigHost { alias: alias.into(), hostname: hostname.map(Into::into), user: user.map(Into::into), ..Default::default() }
     }
 
     #[test]

@@ -738,7 +738,7 @@ impl CommandPalette {
         let registry = cx.try_global::<CommandRegistry>().map(|r| r.commands().to_vec()).unwrap_or_default();
         let tailnet: Vec<_> = crate::tailnet::current(cx).iter().map(|e| Rc::new(crate::tailnet::command(e))).collect();
         let wsl: Vec<_> = crate::wsl::current(cx).iter().map(|d| Rc::new(crate::wsl::command(d))).collect();
-        let hosts = hosts::current(cx).into_iter().map(|e| Rc::new(hosts::command(&e))).chain(wsl).chain(tailnet);
+        let hosts = hosts::listed(cx).into_iter().map(|e| Rc::new(hosts::command(&e))).chain(wsl).chain(tailnet);
         self.commands = match self.scope {
             Scope::All => {
                 registry.into_iter().filter(|c| fits_pane(c, self.pane.as_ref()) && crate::wsl::lists(cx, &c.id)).chain(hosts).collect()
@@ -782,7 +782,9 @@ impl CommandPalette {
                 let manage = self.hits.remove(i);
                 self.hits.push(manage);
             }
-            if let Some(host) = typed_host(query, self.commands.iter().map(|c| c.id.as_ref())) {
+            if let Some(host) = typed_host(query, self.commands.iter().map(|c| c.id.as_ref()))
+                .filter(|h| !crate::routes::listed_elsewhere(&HostRef::Ssh(h.clone())))
+            {
                 let c = Rc::new(hosts::typed_command(&host));
                 self.labels.push(c.label().into());
                 self.shortcuts.push(Vec::new());
@@ -2260,6 +2262,7 @@ mod tests {
         assert_eq!(top("connect"), "SSH: Connect to a host…");
         assert_eq!(top("custom host"), "SSH: Connect to a custom host…");
         assert_eq!(top("user@host"), "SSH: Connect to a custom host…");
+        assert_eq!(top("switch route"), "SSH: Pick a host's connection…");
         assert_eq!(top("add host"), "SSH: Add a host to the list…");
         assert_eq!(top("add path"), "Shell: Add a folder to PATH…");
         assert_eq!(top("path"), "Shell: Add a folder to PATH…");

@@ -259,6 +259,10 @@ pub const INDEX: &[Entry] = &[
     e(Page::Hosts, "Connecting", "Open hosts in", "ssh window tab remote").keys(&["ssh.open_in"]),
     e(Page::Hosts, "Connecting", "Show typing before the host echoes it", "local echo prediction latency lag slow mosh remote")
         .keys(&["ssh.local_echo"]),
+    e(Page::Hosts, "Connecting", "Show each computer once", "merge combine duplicate hosts routes tailscale lan ssh paired fallback")
+        .keys(&["ssh.merge_routes", "ssh.first_routes"]),
+    e(Page::Hosts, "Connecting", "Try first", "prefer preferred connection route tailscale lan ssh paired fallback default")
+        .keys(&["ssh.prefer_route"]),
     e(
         Page::Sync,
         super::sync::HOSTS,

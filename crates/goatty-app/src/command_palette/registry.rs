@@ -415,6 +415,17 @@ pub fn builtins() -> Vec<Command> {
             "type",
             "enter",
         ]),
+        Command::handler("ssh.route", "SSH", "Pick a host's connection…", crate::routes::ask_pick).keywords(&[
+            "connection",
+            "route",
+            "switch",
+            "tailscale",
+            "tailnet",
+            "lan",
+            "paired",
+            "fallback",
+            "prefer",
+        ]),
         Command::handler("ssh.add_host", "SSH", "Add a host to the list…", crate::hosts::ask_add_host).keywords(&[
             "remote",
             "server",

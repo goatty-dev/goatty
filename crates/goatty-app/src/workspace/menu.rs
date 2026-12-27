@@ -18,8 +18,9 @@
 //! * a workspace's (the switcher's chip and rows): switch, rename, open in
 //!   a new window, close,
 //! * a host group's label (`groups`): a new tab on that host, fold or
-//!   unfold, show only this host, every host, the host's settings, close
-//!   its tabs.
+//!   unfold, show only this host, every host, its color, which connection
+//!   it uses when there are several (`crate::routes`), the host's settings,
+//!   close its tabs.
 //!
 //! One menu is open at a time. Items run after it closed and focus is
 //! back on the terminal, so the actions they dispatch reach that pane.
@@ -628,8 +629,18 @@ impl Workspace {
                 }
             };
             entries.push(Self::group_color_menu(&g.label, editable, cx).into());
-            if let Some(crate::session::Spawner::Daemon(conn)) = host
-                && matches!(conn.endpoint(), goatty_client::Endpoint::Ssh(_))
+            let daemon = match host {
+                Some(crate::session::Spawner::Daemon(conn)) => Some(conn),
+                _ => None,
+            };
+            let computer = daemon.and_then(|conn| crate::routes::of(conn.endpoint()));
+            if let (Some(conn), Some(computer)) = (daemon, &computer) {
+                entries.push(Self::group_route_menu(conn, computer).into());
+            }
+            let paired = computer.is_some_and(|c| c.is_paired());
+            if let Some(conn) = daemon
+                && !paired
+                && matches!(conn.route(), goatty_client::Endpoint::Ssh(_))
             {
                 let conn = conn.clone();
                 entries.push(
@@ -700,15 +711,40 @@ impl Workspace {
         self.open_menu(owner, entries, at, false, window, cx);
     }
 
+    /// "Connection" in a host group's menu: how the computer is reached, one
+    /// entry per route. The one in use says so; the check is on the choice.
+    fn group_route_menu(conn: &goatty_client::Connection, computer: &std::sync::Arc<crate::routes::Computer>) -> Item {
+        let using = conn.route();
+        let pick = |route: Option<crate::routes::Route>| {
+            let computer = computer.clone();
+            move |_: &mut Window, cx: &mut gpui::App| crate::routes::pick(&computer, route.as_ref(), cx)
+        };
+        let mut automatic = Item::new("Automatic", pick(None));
+        if !computer.picked {
+            automatic = automatic.icon(Icon::Check);
+        }
+        let mut entries: Vec<Entry> = vec![automatic.into(), Entry::Separator];
+        for r in &computer.routes {
+            let mut item = Item::new(r.label(), pick(Some(r.clone())));
+            if computer.is_picked(r) {
+                item = item.icon(Icon::Check);
+            }
+            let in_use = conn.is_connected() && r.host.endpoint().same(&using);
+            item.shortcut = if in_use { Some("in use".into()) } else { r.network().map(Into::into) };
+            entries.push(item.into());
+        }
+        Item::submenu("Connection", entries).icon(Icon::ArrowLeftRight)
+    }
+
     /// "Color" in a host group's menu (#257): the theme's colors by name,
     /// back to automatic, and the Hosts page for any other color.
     fn group_color_menu(host: &str, editable: bool, cx: &gpui::App) -> Item {
         use goatty_config::HostColor;
-        let chosen = cx.global::<AppSettings>().client.tabs.host_color(host);
+        let chosen = super::groups::chosen_color(host, cx.global::<AppSettings>());
         let set = |color: Option<HostColor>| {
             let host = host.to_string();
             move |_: &mut Window, cx: &mut gpui::App| {
-                AppSettings::update(cx, |s| s.tabs.set_host_color(&host, color));
+                AppSettings::update(cx, |s| super::groups::choose_color(&mut s.tabs, &host, color));
             }
         };
         let mut entries: Vec<Entry> = HostColor::PALETTE
@@ -874,7 +910,7 @@ impl Workspace {
                 hosts.push(Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Linux).into());
             }
         }
-        let ssh = crate::hosts::current(cx);
+        let ssh = crate::hosts::listed(cx);
         if !ssh.is_empty() {
             hosts.push(Entry::Header("SSH".into()));
             for e in ssh {
@@ -888,7 +924,7 @@ impl Workspace {
             hosts.push(Entry::Header("Network".into()));
             for e in tailnet {
                 let host = HostRef::Tailnet { dns: e.dns.clone(), name: e.name.clone() };
-                hosts.push(Item::new(e.name.clone(), on_host(host, false)).icon(Icon::Globe).into());
+                hosts.push(Item::new(e.label.clone(), on_host(host, false)).icon(Icon::Globe).into());
             }
         }
         hosts.push(Entry::Separator);

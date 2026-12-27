@@ -36,6 +36,7 @@ pub mod color_history;
 pub mod colorspace;
 pub mod command_history;
 mod host;
+pub mod host_ids;
 pub mod keys;
 pub mod profile;
 pub mod prompt;
@@ -52,8 +53,8 @@ pub use client::{
     ClientSettings, ClipboardSettings, CloseRunning, CommandOpenIn, CommandSettings, CtrlBackspace, CtrlDelete, CursorShape, DebugSettings,
     FontSettings, HostColor, KeyboardSettings, LinkClick, LinkSettings, LocalEcho, MiddleClick, MouseSettings, NotificationSettings,
     NotifyWhen, OnLaunch, OpenIn, Padding, PaneSettings, PasteConfirm, PasteSettings, PluginNotifySettings, ProgramCopy, RemoteFileOpen,
-    Renderer, RightClick, SelectionSettings, SshHost, SshSettings, TabActivity, TabBarShow, TabSettings, TabStyle, TailnetSettings,
-    TerminalSettings, TitleBar, UpdateChannel, UpdateMode, UpdateSettings, UserCommand, WindowSettings, WorkspaceSettings,
+    Renderer, RightClick, RoutePreference, SelectionSettings, SshHost, SshSettings, TabActivity, TabBarShow, TabSettings, TabStyle,
+    TailnetSettings, TerminalSettings, TitleBar, UpdateChannel, UpdateMode, UpdateSettings, UserCommand, WindowSettings, WorkspaceSettings,
     split_command_words, ssh_host_problem,
 };
 pub use color_history::ColorHistory;
