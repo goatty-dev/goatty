@@ -391,7 +391,7 @@ private struct HostForm: View {
         let hosts = state.core.hosts
         var all = [Option<String?>(nil, "Directly", icon: .smartphone)]
         for h in hosts where h.host.id != id && h.host.way != .tailscale {
-            all.append(Option<String?>(h.host.id, hosts.nameOf(h.host), h.host.route, icon: h.icon()))
+            all.append(Option<String?>(h.host.id, hosts.nameAbove(h.host, \.route), h.host.route, icon: h.icon()))
         }
         return all
     }

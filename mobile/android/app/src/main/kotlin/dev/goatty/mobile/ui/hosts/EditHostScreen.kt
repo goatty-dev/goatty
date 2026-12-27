@@ -188,7 +188,7 @@ private fun HostEditor(state: AppState, id: String?) {
             forgetPassword = { forgetPassword = true }, advanced = { advanced = !advanced }, jump = { jump = it; error = null }, daemon = { daemon = it; error = null },
             more = { more = it; error = null },
         ),
-        listOf(Option(null, "Directly", icon = R.drawable.ic_smartphone)) + hosts.filter { it.host.id != id && it.host.way != Way.TAILSCALE }.map { Option(it.host.id, hosts.nameOf(it.host), it.host.route, it.icon()) },
+        listOf(Option(null, "Directly", icon = R.drawable.ic_smartphone)) + hosts.filter { it.host.id != id && it.host.way != Way.TAILSCALE }.map { Option(it.host.id, hosts.nameAbove(it.host, Host::route), it.host.route, it.icon()) },
         more, checked = checked && old == null,
     )
     }

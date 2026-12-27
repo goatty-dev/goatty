@@ -82,7 +82,7 @@ struct Entry {
         for h in hosts.sorted(by: { $0.host.lastUsed > $1.host.lastUsed }) {
             let id = h.host.id
             // Into the workspace that's open; the host becomes a part of it.
-            all.append(Entry(kind: what == .hosts ? "" : "New shell", name: hosts.nameOf(h.host), detail: h.host.route, words: ["shell host ssh"], icon: h.icon(), tint: h.color) {
+            all.append(Entry(kind: what == .hosts ? "" : "New shell", name: hosts.nameAbove(h.host, \.route), detail: h.host.route, words: ["shell host ssh"], icon: h.icon(), tint: h.color) {
                 state.open(inTerminal ? .addHost(host: id) : .shell(host: id, cwd: nil))
             })
         }

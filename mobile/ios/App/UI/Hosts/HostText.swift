@@ -17,16 +17,44 @@ extension Host {
     var onLan: Bool { !(tailnet?.lan.isEmpty ?? true) }
 }
 
+private extension Host {
+    /// What only this one of the hosts with its name has. Nil: nothing short, so they are numbered.
+    func apart(_ same: [Host]) -> String? {
+        let others = same.filter { $0.id != id }
+        let kinds: [(Host) -> String?] = [
+            { $0.way != .tailscale ? "SSH" : $0.onTailnet ? "Tailscale" : "Nearby" },
+            { $0.way != .tailscale && !$0.user.hostBlank ? $0.user : nil },
+            { $0.way != .tailscale ? "port \($0.port)" : nil },
+        ]
+        for of in kinds {
+            if let mine = of(self), !others.contains(where: { of($0) == mine }) { return mine }
+        }
+        return nil
+    }
+}
+
 private extension String {
     var hostBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 extension [HostView] {
-    /// Its name, with the way there when another computer has the same one.
+    /// Its name. When others have the same one, with the least that tells it apart: `box (SSH)`.
     func nameOf(_ host: Host) -> String {
-        if !contains(where: { $0.host.id != host.id && $0.host.label == host.label }) { return host.label }
-        return host.name.hostBlank ? host.route : "\(host.name) (\(host.route))"
+        let same = namesakes(host)
+        if !same.contains(where: { $0.id != host.id }) { return host.label }
+        let number = (same.firstIndex(where: { $0.id == host.id }) ?? -1) + 1
+        return "\(host.label) (\(host.apart(same) ?? String(number)))"
     }
+
+    /// Its name above a line with its `detail`, which often tells hosts with the same name apart already.
+    func nameAbove(_ host: Host, _ detail: (Host) -> String) -> String {
+        let same = namesakes(host)
+        let mine = detail(host)
+        let told = host.apart(same) != nil && !same.contains(where: { $0.id != host.id && detail($0) == mine })
+        return told ? host.label : nameOf(host)
+    }
+
+    private func namesakes(_ host: Host) -> [Host] { map(\.host).filter { $0.label == host.label } }
 
     /// The host that `host` is reached through.
     func through(_ host: Host) -> String? {
