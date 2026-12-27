@@ -204,7 +204,7 @@ goatty splits the terminal in two. The window you see only draws. The shells bel
 - **Detach and reattach.** Detach a tab and pick it up later from any window (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> reattaches the last one). Detach toasts have an Undo button.
 - **Workspaces.** A workspace is a named set of tabs that the daemon keeps, like a tmux session. Several windows can show the same workspace, and <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> switches between them.
 - **Restarts and upgrades.** Sessions survive restarts and upgrades of `goattyd`. After a reboot goatty restores the layout and starts fresh shells.
-- **Scriptable.** `goattyd list` shows your sessions, `goattyd send 1 'make\r'` types into one, and `goatty --attach ID` opens it.
+- **Scriptable.** `goatty list` shows your sessions, `goatty send 1 'make\r'` types into one, and `goatty --attach ID` opens it.
 
 ### 🐚 A shell that works on the first command
 
@@ -333,15 +333,17 @@ goatty --settings plugins   # also open the settings at a page
 goatty net pair <code>      # pair with a tailnet host
 goatty theme --help         # list, import, export and pick themes
 
-goattyd list                # sessions
-goattyd send 1 'htop\r'     # type into session 1
+goatty list                 # sessions
+goatty send 1 'htop\r'      # type into session 1
+goatty plugin search        # plugins, aliases, snippets and the shell setup of this computer
+goatty ssh-code --qr        # a code for phones to reach this computer over SSH
+
 goattyd icat photo.jpg      # show an image (in goatty's shell: icat photo.jpg)
 goattyd net pair            # on a server: print a pairing code for Tailscale (--qr: for phones)
-goattyd ssh-code --qr       # a code for phones to reach this computer over SSH
 goattyd stop                # stop the daemon (ends its sessions)
 ```
 
-`goatty --help` and `goattyd --help` list everything. Completions for bash, zsh, fish, elvish and PowerShell: `goatty completions SHELL`.
+`goatty --help` and `goattyd --help` list everything. On a host without the app, `goattyd` has the same `list`, `send`, `plugin` and so on. Completions for bash, zsh, fish, elvish and PowerShell: `goatty completions SHELL`.
 
 </details>
 

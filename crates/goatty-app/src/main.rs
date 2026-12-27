@@ -19,6 +19,7 @@ mod commands;
 mod connect;
 mod custom_commands;
 mod fonts;
+mod forward;
 mod hosts;
 mod links;
 mod output_view;
@@ -93,7 +94,8 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     let parent_console = attach_parent_console();
     // Finder on old macOS versions passes `-psn_<n>_<n>` to apps it starts.
-    let cli = Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
+    let args: Vec<_> = std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")).collect();
+    let cli = Cli::parse_from(&args);
     if cli.ui_gallery {
         ui::gallery::run();
     }
@@ -102,6 +104,9 @@ fn main() -> Result<()> {
     // GUI if one is reachable, or fall through to start the GUI normally.
     let mut pending_urls: Vec<String> = Vec::new();
     if let Some(cmd) = cli.cmd.as_ref() {
+        if matches!(cmd, cli::Command::Host(_)) {
+            return forward::run(&args[1..]);
+        }
         if cli.smoke_test {
             anyhow::bail!("--smoke-test only applies when opening a terminal window");
         }
@@ -219,6 +224,7 @@ fn main() -> Result<()> {
                 }
                 return update::cli(*check, *yes);
             }
+            cli::Command::Host(_) => unreachable!("forwarded above"),
             cli::Command::Completions { shell } => {
                 if remote {
                     anyhow::bail!("--ssh and --via don't apply to `completions`");
@@ -239,6 +245,9 @@ fn main() -> Result<()> {
                 }
             }
         }
+    } else if let Some(word) = cli.urls.first().filter(|u| !u.contains(':')) {
+        // clap takes a word it has no command for as a link.
+        anyhow::bail!("goatty has no command `{word}` (see `goatty --help`, and `goattyd --help` for running the daemon)");
     } else if !cli.urls.is_empty() {
         if cli.plain || !cli.remote.is_empty() {
             anyhow::bail!("--ssh, --via, --tailnet, and --plain don't apply when opening a goatty:// link");

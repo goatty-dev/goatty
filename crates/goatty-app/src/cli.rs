@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use goatty_client::Endpoint;
+use goatty_shell::cli::HostCommand;
 
 use crate::session::AttachMode;
 
@@ -41,14 +42,22 @@ impl RemoteArgs {
     }
 }
 
+/// Where the commands of [`HostCommand`] act, and what only goattyd has.
+const AFTER_HELP: &str = "\
+list, workspaces, kill, send, shell, plugin, alias, snippet, expansion, agent-skill, agent-hooks and ssh-code act on this computer, \
+not on the host of the current tab: run them as `goattyd …` on that host.
+
+`goattyd --help` has the rest: running the daemon (restart, stop, service), this computer's shell settings (settings, sync) and letting \
+other devices connect to it (net).";
+
 #[derive(Debug, Parser)]
-#[command(name = "goatty", version, about = "A fast, batteries-included terminal", styles = goatty_config::cli_style::clap_styles())]
+#[command(name = "goatty", version, about = "A fast, batteries-included terminal", styles = goatty_config::cli_style::clap_styles(), after_help = AFTER_HELP)]
 pub struct Cli {
     /// Always create a new session: a fresh tab in the most recently active workspace (default: restore the windows of the last run, else join that workspace, with a fresh shell when it has no tabs).
     #[arg(long, conflicts_with_all = ["attach", "local"])]
     pub new: bool,
 
-    /// Attach to a specific session (see `goattyd list`).
+    /// Attach to a specific session (see `goatty list`).
     #[arg(long, value_name = "ID", conflicts_with = "local")]
     pub attach: Option<u64>,
 
@@ -93,7 +102,7 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run a command (or shell) in a tab, split, or floating pane of a running goatty window.
-    /// Prints the created session id (stop it later with `goattyd kill <ID>`).
+    /// Prints the created session id (stop it later with `goatty kill <ID>`).
     Run(RunArgs),
     /// Open a `goatty://` link in a running goatty window (or start goatty).
     Open {
@@ -107,16 +116,17 @@ pub enum Command {
     #[command(subcommand, visible_alias = "keys")]
     Keybind(KeybindCmd),
     /// Inspect and change settings, export and import profiles.
-    #[command(subcommand)]
+    #[command(subcommand, after_help = "This computer's shell settings (prompt, history): goattyd settings")]
     Settings(SettingsCmd),
     /// List, import, export and pick color themes.
     #[command(subcommand)]
     Theme(ThemeCmd),
     /// Pair with and manage remote computers on your tailnet (client side).
-    #[command(subcommand)]
+    #[command(subcommand, after_help = "To let other devices connect to this computer: goattyd net")]
     Net(NetCmd),
     /// Sync the shared shell config between this computer's goattyd and the
     /// goattyd on each HOST (ssh destinations), the way connecting does.
+    #[command(after_help = "This computer's view of the shared config: goattyd sync status")]
     Sync {
         /// SSH hosts to sync with (goattyd must be installed there).
         hosts: Vec<String>,
@@ -146,6 +156,8 @@ pub enum Command {
         #[arg(short, long)]
         yes: bool,
     },
+    #[command(flatten)]
+    Host(HostCommand),
     /// Print the completion script for SHELL (goatty's managed shell has it already).
     Completions {
         #[arg(value_enum)]
@@ -424,8 +436,16 @@ pub enum ThemeCmd {
 /// goatty's completion script for `shell`.
 pub fn completion_script(shell: clap_complete::Shell) -> String {
     use clap::CommandFactory;
+    // Without the `goatty://` links: with an argument next to the subcommands,
+    // the zsh script offers every program on PATH after `goatty`, and
+    // goatty's own commands again after `goatty plugin`.
+    let full = Cli::command();
+    let mut cmd = clap::Command::new("goatty")
+        .version(env!("CARGO_PKG_VERSION"))
+        .args(full.get_arguments().filter(|a| !a.is_positional()).cloned())
+        .subcommands(full.get_subcommands().filter(|c| !c.is_hide_set()).cloned());
     let mut out = Vec::new();
-    clap_complete::generate(shell, &mut Cli::command(), "goatty", &mut out);
+    clap_complete::generate(shell, &mut cmd, "goatty", &mut out);
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -604,10 +624,39 @@ mod tests {
         assert!(matches!(cli.cmd, Some(Command::Keybind(KeybindCmd::Set { .. }))));
     }
 
+    /// goatty has every command of `HostCommand`, down to the flags, in its
+    /// help and its completions.
+    #[test]
+    fn has_the_shared_host_commands() {
+        #[derive(Parser)]
+        struct Shared {
+            #[command(subcommand)]
+            _cmd: HostCommand,
+        }
+        let goatty = Cli::command();
+        let help = goatty.clone().render_help().to_string();
+        let zsh = completion_script(clap_complete::Shell::Zsh);
+        for cmd in Shared::command().get_subcommands() {
+            let name = cmd.get_name();
+            assert!(goatty.find_subcommand(name).is_some(), "goatty {name}");
+            assert!(AFTER_HELP.contains(name), "{name} is missing in AFTER_HELP");
+            assert!(help.contains(&format!("\n  {name} ")), "{help}");
+            assert!(zsh.contains(&format!("\n'{name}:")), "no completion for {name}");
+        }
+        assert!(zsh.contains("--script"), "flags of nested commands (`plugin create --script`)");
+        assert!(matches!(
+            Cli::parse_from(["goatty", "plugin", "list"]).cmd,
+            Some(Command::Host(HostCommand::Plugin(goatty_shell::cli::PluginCmd::List)))
+        ));
+    }
+
     #[test]
     fn zsh_completions() {
         let s = completion_script(clap_complete::Shell::Zsh);
         assert!(s.starts_with("#compdef goatty"), "{s}");
         assert!(s.contains("--settings") && s.contains("theme"), "{s}");
+        // An argument next to the subcommands breaks completing theirs.
+        assert!(!s.contains("::urls"), "{s}");
+        assert!(!s.contains("shortcut-id"), "hidden commands stay out");
     }
 }

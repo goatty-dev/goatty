@@ -28,6 +28,7 @@
 //! * [`setup`]: diagnostics and installing the built-in tools, for the GUI,
 //! * [`requirement`]: the shell goatty's features need (zsh, PowerShell 7.6+), when it's missing or old,
 //! * [`sync`]: what bringing this computer's shell setup to another host takes,
+//! * [`cli`]: the commands `goatty` and `goattyd` share (clap definitions),
 //! * [`cmd`]: the `goattyd shell ...` commands.
 //!
 //! goatty writes under its own directories ([`dirs`]): no edits to
@@ -39,6 +40,7 @@ pub mod agent_hooks;
 pub mod agent_skills;
 pub mod aliases;
 pub mod builtins;
+pub mod cli;
 pub mod cmd;
 pub mod completions;
 pub mod dirs;
