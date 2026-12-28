@@ -1,5 +1,8 @@
 name: CI
 
+# Without macOS and iOS: those jobs wait long for a runner, so they are in
+# macos.yml and run less often.
+
 on:
   push:
     branches: [main]
@@ -20,7 +23,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUST_BACKTRACE: 1
   # The mobile apps' crates. They're tested on Linux, and built for Android and
-  # iOS; the macOS and Windows jobs leave them out.
+  # iOS; the jobs for Windows and macOS (macos.yml) leave them out.
   NOT_MOBILE: >-
     --exclude goatty-ssh --exclude goatty-plain --exclude goatty-mobile-core
     --exclude goatty-mobile-ffi --exclude gm-cli --exclude uniffi-bindgen
@@ -142,34 +145,6 @@ jobs:
           FLOOD_MB=50 cargo run --release --locked -p goatty-daemon --example netbench
           FLOOD_MB=50 cargo run --release --locked -p goatty-daemon --example netbench -- proxy
 
-  macos:
-    # goatty on macOS (#97, #225): goattyd, plugin packages in every format,
-    # the managed zsh, sessions and the GUI. goatty.app is the macos-app job.
-    name: clippy + tests (macos)
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Compile the workspace crates unoptimised
-        # Only the workspace crates: the dependencies keep opt-level 3 from
-        # [profile.dev.package."*"], so the restored cache still matches. The
-        # release builds (benchmarks, goatty.app) are not affected. Written to
-        # GITHUB_ENV after rust-cache on purpose: its cache key hashes CARGO_*
-        # variables, and a changed key would start from a cold cache.
-        run: echo "CARGO_PROFILE_DEV_OPT_LEVEL=0" >> "$GITHUB_ENV"
-      - name: Clippy
-        run: cargo clippy --locked --workspace $NOT_MOBILE --all-targets -- -D warnings
-      - name: Tests
-        run: >-
-          cargo test --locked --no-fail-fast -p goatty-plugin -p goatty-shell -p goatty-term
-          -p goatty-client -p goatty-daemon -p goatty-config -p goatty-app
-
   changes:
     # Which of the slow, rarely affected jobs a pull request needs.
     name: changed paths
@@ -179,7 +154,6 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      macos-app: ${{ steps.paths.outputs.macos-app }}
       mobile: ${{ steps.paths.outputs.mobile }}
       mobile-hosts: ${{ steps.paths.outputs.mobile-hosts }}
     steps:
@@ -191,19 +165,10 @@ jobs:
         run: |
           # Everything but a pull request (main, a manual run) builds all.
           if [ "$EVENT" != pull_request ]; then
-            printf '%s=true\n' macos-app mobile mobile-hosts >> "$GITHUB_OUTPUT"
+            printf '%s=true\n' mobile mobile-hosts >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
-          # What goatty.app is built from: the packaging script and its inputs,
-          # the app crate's manifest and build script, the lockfile and version.
-          pattern='^(scripts/package-macos\.sh|scripts/version\.sh|packaging/macos/|crates/goatty-app/(Cargo\.toml|build\.rs)|Cargo\.(toml|lock)|\.github/workflows/ci\.yml)'
-          if grep -Eq "$pattern" <<<"$files"; then
-            echo "macos-app=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "macos-app=false" >> "$GITHUB_OUTPUT"
-            echo "No packaging change: goatty.app is built on main and in the release workflow."
-          fi
           # What the mobile apps are built from (`cargo tree -p goatty-mobile-ffi`),
           # and for the tests against real hosts also goattyd.
           code=$(grep -v '\.md$' <<<"$files" || true)
@@ -215,35 +180,6 @@ jobs:
           if grep -Eq "$hosts" <<<"$code"; then mobile_hosts=true; fi
           echo "mobile=$mobile" >> "$GITHUB_OUTPUT"
           echo "mobile-hosts=$mobile_hosts" >> "$GITHUB_OUTPUT"
-
-  macos-app:
-    # goatty.app, ad-hoc signed the way docs/macos.md builds it locally. A
-    # separate job so it runs beside the tests, and only when something it is
-    # built from changed (pull requests) or on main.
-    name: goatty.app (macos)
-    needs: changes
-    if: needs.changes.outputs.macos-app == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Compile the workspace crates unoptimised
-        # As in the macos job. The app is checked for how it is put together
-        # (bundle, signature, it starts), not for speed, so it needs no release
-        # build: release.yml builds and tests the shipped one.
-        run: echo "CARGO_PROFILE_DEV_OPT_LEVEL=0" >> "$GITHUB_ENV"
-      - name: goatty.app
-        run: |
-          scripts/package-macos.sh --profile dev --no-dmg --out "$RUNNER_TEMP/dist"
-          app="$RUNNER_TEMP/dist/goatty.app"
-          codesign --verify --deep --strict "$app"
-          "$app/Contents/MacOS/goatty" --version
-          "$app/Contents/MacOS/goattyd" --version
-          plutil -p "$app/Contents/Info.plist"
 
   mobile-hosts:
     # The mobile apps' core against this goattyd and a real sshd in a
@@ -292,61 +228,6 @@ jobs:
         with:
           name: goatty-debug-apk
           path: mobile/android/app/build/outputs/apk/debug/*.apk
-
-  mobile-ios:
-    # The app in simulators, with a picture of every screen, and one for real
-    # phones without a signature: see mobile/docs/ios-testing.md.
-    name: iOS app
-    needs: changes
-    if: needs.changes.outputs.mobile == 'true'
-    runs-on: macos-26
-    timeout-minutes: 90
-    defaults: { run: { working-directory: mobile } }
-    steps:
-      - uses: actions/checkout@v7
-      - id: core
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            mobile/ios/build/swift
-            mobile/ios/build/GoattyMobile.xcframework
-          key: ios-core-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', '!crates/goatty-app/**', '!crates/goatty-daemon/**', '!crates/goatty-shell/**', 'mobile/scripts/ios-framework.sh') }}
-      - if: steps.core.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - if: steps.core.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: steps.core.outputs.cache-hit != 'true'
-        run: scripts/ios-framework.sh phone
-      - if: github.ref == 'refs/heads/main' && steps.core.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            mobile/ios/build/swift
-            mobile/ios/build/GoattyMobile.xcframework
-          key: ${{ steps.core.outputs.cache-primary-key }}
-      - run: which xcodegen || brew install xcodegen
-      - run: scripts/ios-assets.py && xcodegen --spec ios/project.yml
-      - name: Build
-        run: |
-          xcodebuild build-for-testing -project ios/Goatty.xcodeproj -scheme Goatty -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath ios/build/derived CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO > build.log 2>&1 && exit 0
-          grep -E '(error|fatal):' build.log | sort -u | head -100
-          tail -30 build.log
-          exit 1
-      - run: scripts/ios-ipa.sh > ipa.log 2>&1 || { grep -E 'error:' ipa.log | sort -u | head -50; tail -20 ipa.log; exit 1; }
-      - uses: actions/upload-artifact@v7
-        with: { name: goatty-ios, path: mobile/ios/build/goatty.ipa }
-      - name: Tests on a phone
-        run: scripts/ios-shots.sh "iPhone 17" shots/phone
-      - name: Tests on a tablet
-        run: scripts/ios-shots.sh "iPad Pro 13-inch (M5)" shots/tablet -only-testing:GoattyTests/DemoTests
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with: { name: ios-screens, path: mobile/shots, if-no-files-found: ignore }
 
   audit:
     # Known vulnerabilities in the dependencies.
@@ -436,27 +317,6 @@ jobs:
             [ "${{ matrix.arch }}" = aarch64 ] && echo "$out" | grep -q "has no goatty for aarch64-linux yet"
           fi
           if sh scripts/get-goatty.sh --version 0.0.0; then exit 1; fi
-
-  installer-macos:
-    name: installer (macos)
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install into a sandboxed HOME
-        # Releases before the first macOS one have no .zip: then the script
-        # must say so.
-        run: |
-          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
-          if out=$(sh scripts/get-goatty.sh 2>&1); then
-            echo "$out"
-            "$HOME/.local/bin/goatty" --version
-            "$HOME/.local/bin/goattyd" --version
-            test -d /Applications/goatty.app || test -d "$HOME/Applications/goatty.app"
-          else
-            echo "$out"
-            echo "$out" | grep -q "has no macOS build yet"
-          fi
 
   installer-windows:
     name: installer (windows)
