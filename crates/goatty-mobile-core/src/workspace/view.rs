@@ -281,7 +281,11 @@ impl Shared {
         let saved = self.one_way(None);
         let (mut workspaces, mut running, known) = {
             let c = self.ctx.catalog.lock();
-            (c.cards(), c.running(), saved.iter().filter_map(|h| Some((h.clone(), c.host(h)?.clone(), c.uid_on(h, WorkspaceUid::MAIN)))).collect::<Vec<_>>())
+            (
+                c.cards(),
+                c.running(),
+                saved.iter().filter_map(|h| Some((h.clone(), c.host(h)?.clone(), c.uid_on(h, WorkspaceUid::MAIN)))).collect::<Vec<_>>(),
+            )
         };
         for w in &mut workspaces {
             w.hosts.retain(|h| saved.contains(&h.host_id));

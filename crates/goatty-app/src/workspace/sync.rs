@@ -1093,6 +1093,7 @@ impl Workspace {
             super::reopen::SavedHost::of(conn.endpoint()),
         );
         let before = self.current_uid();
+        self.host_came(&conn, uid, cx);
         let lead = before.is_none() || focus;
         if lead {
             self.set_current_workspace(uid, canonical_name, canonical_updated_at);
@@ -1105,8 +1106,9 @@ impl Workspace {
                 self.align_host_to_uid(&conn, cur, window, cx);
             }
         }
-        self.publish_peers(cx);
+        // Look first: publishing leaves out who isn't shown, a ghost or on its way.
         self.refresh_peers(window, cx);
+        self.publish_peers(cx);
         self.refresh_switcher(cx);
         self.record_window(cx);
     }
@@ -1409,6 +1411,7 @@ impl Workspace {
         if let Some(saved) = super::reopen::SavedHost::of(sh.conn.endpoint()) {
             cx.default_global::<super::store::Store>().remove_host(sh.uid, &saved);
         }
+        self.host_left(&sh, cx);
         sh.conn.leave_workspace(self.join.view);
         self.publish_peers(cx);
         self.record_window(cx);

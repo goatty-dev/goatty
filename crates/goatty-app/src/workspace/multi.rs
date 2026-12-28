@@ -211,6 +211,48 @@ fn conn_matches_peer(conn: &Arc<Connection>, peer: &WorkspacePeer, cx: &gpui::Ap
 }
 
 impl Workspace {
+    // ---- which hosts belong to it -------------------------------------------
+
+    /// `conn` shows its part of `uid` in this window now.
+    pub(super) fn host_came(&mut self, conn: &Arc<Connection>, uid: WorkspaceUid, cx: &gpui::App) {
+        if uid.is_main() {
+            self.main_hosts.insert(conn.key());
+        }
+        self.left_peers.retain(|(u, p)| *u != uid || !conn_matches_peer(conn, p, cx));
+    }
+
+    /// The window is done with `sh`'s host in that workspace: its last tab
+    /// there was closed or detached. The hosts forget each other, or they'd
+    /// bring each other back the next time one of them opens it.
+    pub(super) fn host_left(&mut self, sh: &sync::Shown, cx: &mut Context<'_, Self>) {
+        if sh.uid.is_main() {
+            self.main_hosts.remove(&sh.conn.key());
+        }
+        self.left_peers.push((sh.uid, peer_for_conn(&sh.conn, 0, cx)));
+        let (conn, id) = (sh.conn.clone(), sh.id);
+        cx.background_executor()
+            .spawn(async move {
+                // It may have ended with its last tab.
+                if let Err(e) = conn.set_workspace_peers(id, Vec::new()) {
+                    log::debug!("clearing workspace peers on {}: {e:#}", conn.endpoint().label());
+                }
+            })
+            .detach();
+    }
+
+    /// Whether `conn`'s slice of `uid` is part of the workspace this window
+    /// shows. Only a question for Main, which every goattyd has: it is if it
+    /// was shown here, or if a host that is (or `lead`) names it.
+    fn belongs(&self, conn: &Arc<Connection>, uid: WorkspaceUid, lead: Option<&Arc<Connection>>, cx: &gpui::App) -> bool {
+        if !uid.is_main() || self.main_hosts.contains(&conn.key()) {
+            return true;
+        }
+        let Some(store) = cx.try_global::<Store>() else { return false };
+        let shown = self.shown.iter().filter(|sh| sh.uid == uid).map(|sh| &sh.conn);
+        let peers = shown.chain(lead).filter_map(|c| store.find_on_conn(c, uid)).flat_map(|w| w.peers);
+        peers.filter(|p| p.tabs > 0).any(|p| conn_matches_peer(conn, &p, cx))
+    }
+
     // ---- current workspace identity -----------------------------------------
 
     /// The UID of the workspace this window currently shows.
@@ -265,7 +307,19 @@ impl Workspace {
     /// every live connection), omitting empty ones except the current one.
     pub(super) fn workspace_summaries(&self, cx: &gpui::App) -> Vec<WorkspaceSummary> {
         let cur = self.current_uid();
-        cx.try_global::<Store>().map(|s| s.summaries(cur)).unwrap_or_default()
+        let mut out = cx.try_global::<Store>().map(|s| s.summaries(cur)).unwrap_or_default();
+        out.iter_mut().for_each(|s| self.keep_own_main(s, cx));
+        out
+    }
+
+    /// Leave the Main workspaces of unrelated hosts out of `s`: renaming or
+    /// closing this window's is none of theirs.
+    fn keep_own_main(&self, s: &mut WorkspaceSummary, cx: &gpui::App) {
+        let own: Vec<bool> = s.live_members.iter().map(|(c, _)| self.belongs(c, s.uid, None, cx)).collect();
+        if own.contains(&true) {
+            let mut own = own.into_iter();
+            s.live_members.retain(|_| own.next().unwrap_or_default());
+        }
     }
 
     /// Host `conn` is on its way to a workspace (a connecting tab or a
@@ -334,9 +388,20 @@ impl Workspace {
 
         let conns = self.all_live_conns(cx);
         let active_conn = self.active_tab().and_then(|t| t.host.as_ref()).and_then(Spawner::connection).cloned();
+        // Main: the one this window showed before, else this computer's, not
+        // whichever the active tab's host has.
+        let near = |c: &&Arc<Connection>| !uid.is_main() || self.main_hosts.contains(&c.key());
+        let local = |c: &&Arc<Connection>| uid.is_main() && c.endpoint().is_local();
+        let has = |c: &&Arc<Connection>| self.slice_on(c, uid, cx).is_some();
         let lead_conn = active_conn
-            .filter(|c| self.slice_on(c, uid, cx).is_some())
-            .or_else(|| conns.iter().find(|c| self.slice_on(c, uid, cx).is_some()).cloned());
+            .iter()
+            .filter(near)
+            .chain(conns.iter().filter(near))
+            .chain(conns.iter().filter(local))
+            .chain(&active_conn)
+            .chain(&conns)
+            .find(has)
+            .cloned();
 
         // Find a saved host to connect if no live connection currently has tabs for `uid`.
         let lead_saved = if lead_conn.is_none() { summary.saved_hosts.first().cloned() } else { None };
@@ -413,7 +478,7 @@ impl Workspace {
             if except.is_some_and(|e| Arc::ptr_eq(e, &conn)) {
                 continue;
             }
-            changed |= self.align_host_to_uid(&conn, uid, window, cx);
+            changed |= self.align_host(&conn, uid, except, window, cx);
         }
         if changed && !self.tabs.is_empty() {
             let at = active.and_then(|id| self.tab_index(id)).unwrap_or(self.active).min(self.tabs.len() - 1);
@@ -431,10 +496,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        self.align_host(conn, uid, None, window, cx)
+    }
+
+    fn align_host(
+        &mut self,
+        conn: &Arc<Connection>,
+        uid: WorkspaceUid,
+        lead: Option<&Arc<Connection>>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         if self.conn_busy(conn, cx) {
             return false;
         }
-        let target = self.slice_on(conn, uid, cx);
+        let target = self.slice_on(conn, uid, cx).filter(|_| self.belongs(conn, uid, lead, cx));
         match (self.shown_index(conn), target) {
             (Some(i), _) if self.shown[i].uid == uid => false,
             (Some(i), Some(id)) => {
@@ -646,7 +722,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(target) = cx.try_global::<Store>().and_then(|s| s.summary(uid)) else { return };
+        let Some(mut target) = cx.try_global::<Store>().and_then(|s| s.summary(uid)) else { return };
+        self.keep_own_main(&mut target, cx);
         let into_rec = cx.try_global::<Store>().and_then(|s| s.summary(into_uid));
         let (into_name, into_updated_at) =
             into_rec.as_ref().map(|r| (r.name.clone(), r.name_updated_at)).unwrap_or_else(|| ("Main".into(), 0));
@@ -667,6 +744,10 @@ impl Workspace {
 
         for (conn, w) in target.live_members {
             let id = w.id;
+            if !kill && into_uid.is_main() {
+                // What moves there comes along.
+                self.main_hosts.insert(conn.key());
+            }
             let dest = cx.try_global::<Store>().and_then(|s| s.find_on_conn(&conn, into_uid)).filter(|d| d.id != id);
             let here = self.shown_index(&conn).is_some_and(|i| self.shown[i].id == id);
             let confirmed = confirmed.get(&conn.key()).cloned().unwrap_or_default();
@@ -846,7 +927,8 @@ impl Workspace {
 
     /// Open multi-host workspace `uid` in a new window, with all its hosts.
     pub(super) fn open_workspace_in_new_window(&mut self, uid: WorkspaceUid, active_tab: Option<u64>, cx: &mut Context<'_, Self>) {
-        let Some(summary) = cx.try_global::<Store>().and_then(|s| s.summary(uid)) else { return };
+        let Some(mut summary) = cx.try_global::<Store>().and_then(|s| s.summary(uid)) else { return };
+        self.keep_own_main(&mut summary, cx);
         let active_conn = self.active_tab().and_then(|t| t.host.as_ref()).and_then(Spawner::connection).cloned();
 
         let mut members: Vec<_> = summary.live_members.iter().filter(|(_, w)| w.tabs > 0 || !w.sessions.is_empty()).collect();
@@ -867,7 +949,7 @@ impl Workspace {
             }
         }
         // Also include persisted local/tailnet hosts from `Store` that aren't live yet.
-        for saved in &summary.saved_hosts {
+        for saved in summary.returning_hosts() {
             if matches!(saved, SavedHost::Local | SavedHost::Tailnet { .. }) && !hosts.iter().any(|h| &h.host == saved) {
                 hosts.push(HostRecord { host: saved.clone(), workspace: 0, active_tab: None });
             }
@@ -938,6 +1020,12 @@ impl Workspace {
                 all_peers.push(g.peer.clone());
             }
         }
+        // So are the ones being connected to: they're neither yet.
+        for p in &self.coming_peers {
+            if !all_peers.iter().any(|existing| existing.same_host(p)) {
+                all_peers.push(p.clone());
+            }
+        }
         for sh in &mut self.shown {
             if sh.uid != uid {
                 continue;
@@ -965,6 +1053,7 @@ impl Workspace {
     /// - Populates `self.ghost_peers` for SSH / offline / unconfigured hosts so
     ///   they render as click-to-connect pills without blind SSH prompts.
     pub(super) fn refresh_peers(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.coming_peers.clear();
         let Some(uid) = self.current_uid() else {
             self.ghost_peers.clear();
             return;
@@ -977,8 +1066,24 @@ impl Workspace {
             cx.try_global::<Store>().and_then(|s| s.record(uid)).map(|r| r.dismissed_peers.iter().cloned().collect()).unwrap_or_default();
 
         // Combine daemon-advertised peers with persisted hosts from `Store`.
-        let mut candidates: Vec<WorkspacePeer> = summary.peers;
-        for sh in &summary.saved_hosts {
+        // An unrelated Main's peers are none of this window's business.
+        let returning = summary.returning_hosts().to_vec();
+        let mut candidates: Vec<WorkspacePeer> = if uid.is_main() {
+            let shown = |c: &Arc<Connection>| self.shown.iter().any(|sh| sh.uid == uid && Arc::ptr_eq(&sh.conn, c));
+            let mut peers: Vec<WorkspacePeer> = Vec::new();
+            for p in summary.live_members.iter().filter(|(c, _)| shown(c)).flat_map(|(_, w)| &w.peers).filter(|p| p.tabs > 0) {
+                if !peers.iter().any(|existing| existing.same_host(p)) {
+                    peers.push(p.clone());
+                }
+            }
+            peers
+        } else {
+            summary.peers
+        };
+        // Done with here, until every daemon has heard of it.
+        self.left_peers.retain(|(u, left)| *u != uid || candidates.iter().any(|p| p.same_host(left)));
+        candidates.retain(|p| !self.left_peers.iter().any(|(u, left)| *u == uid && left.same_host(p)));
+        for sh in &returning {
             if let Some(p) = peer_for_saved_host(sh)
                 && !candidates.iter().any(|existing| existing.same_host(&p))
             {
@@ -999,8 +1104,12 @@ impl Workspace {
 
             match resolve_peer(&peer, cx) {
                 PeerTarget::Local => {
-                    if !self.host_busy(&Endpoint::Local, cx) && self.auto_tried_peers.insert((uid, key.clone())) {
-                        self.auto_connect_peer(uid, key, Endpoint::Local, window, cx);
+                    let busy = self.host_busy(&Endpoint::Local, cx);
+                    if !busy && self.auto_tried_peers.insert((uid, key.clone())) {
+                        self.auto_connect_peer(uid, key.clone(), Endpoint::Local, window, cx);
+                    }
+                    if busy || self.connecting_peers.contains(&(uid, key)) {
+                        self.coming_peers.push(peer);
                     }
                 }
                 PeerTarget::Live(conn) => {
@@ -1008,30 +1117,38 @@ impl Workspace {
                         && let Some(id) = self.slice_on(&conn, uid, cx)
                     {
                         let at = self.tabs.len();
-                        self.join_in_background(conn, id, at, window, cx);
+                        self.join_in_background(conn.clone(), id, at, window, cx);
                     } else if !self.conn_busy(&conn, cx) && self.auto_tried_peers.insert((uid, key.clone())) {
-                        self.auto_restore_on_conn(uid, key, conn, window, cx);
+                        self.auto_restore_on_conn(uid, key, conn.clone(), window, cx);
+                    }
+                    if self.conn_busy(&conn, cx) {
+                        self.coming_peers.push(peer);
                     }
                 }
                 PeerTarget::PairedTailnet(endpoint) => {
-                    if self.host_busy(&endpoint, cx) {
-                        continue;
+                    let busy = self.host_busy(&endpoint, cx);
+                    if !busy && self.auto_tried_peers.insert((uid, key.clone())) {
+                        self.auto_connect_peer(uid, key.clone(), endpoint, window, cx);
                     }
-                    if self.auto_tried_peers.insert((uid, key.clone())) {
-                        self.auto_connect_peer(uid, key, endpoint, window, cx);
+                    if busy || self.connecting_peers.contains(&(uid, key.clone())) {
+                        self.coming_peers.push(peer);
                     } else if self.offline_peers.contains(&(uid, key.clone())) {
                         ghosts.push(GhostPeer { key, peer, offline: true });
                     }
                 }
                 PeerTarget::ClickSsh(ref host) => {
                     let ep = Endpoint::ssh(host, None);
-                    if !self.host_busy(&ep, cx) {
+                    if self.host_busy(&ep, cx) {
+                        self.coming_peers.push(peer);
+                    } else {
                         ghosts.push(GhostPeer { key, peer, offline: false });
                     }
                 }
                 PeerTarget::ClickHost(ref host_ref) => {
                     let ep = host_ref.endpoint();
-                    if !self.host_busy(&ep, cx) {
+                    if self.host_busy(&ep, cx) {
+                        self.coming_peers.push(peer);
+                    } else {
                         ghosts.push(GhostPeer { key, peer, offline: false });
                     }
                 }
@@ -1057,6 +1174,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.connecting_peers.insert((uid, peer_key.clone()));
         let (join, size) = (self.join.clone(), self.pane_size(cx));
         let view = self.join.view;
         let task = cx.background_executor().spawn(async move {
@@ -1066,29 +1184,38 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Some(task.await);
-            let delivered = this.update_in(cx, |this, window, cx| match result.take().expect("peer result") {
-                Ok((conn, Startup::Joined(j))) if !j.is_empty() && this.shown_index(&conn).is_none() && this.current_uid() == Some(uid) => {
-                    this.offline_peers.remove(&(uid, peer_key));
-                    let at = this.tabs.len();
-                    this.show_joined(at, j, Spawner::Daemon(conn), None, false, window, cx);
-                }
-                Ok((conn, Startup::Joined(j))) => {
-                    release_joined(&j);
-                    if this.shown_index(&conn).is_none() {
-                        conn.leave_workspace(view);
+            let delivered = this.update_in(cx, |this, window, cx| {
+                this.connecting_peers.remove(&(uid, peer_key.clone()));
+                match result.take().expect("peer result") {
+                    Ok((conn, Startup::Joined(j)))
+                        if !j.is_empty() && this.shown_index(&conn).is_none() && this.current_uid() == Some(uid) =>
+                    {
+                        this.offline_peers.remove(&(uid, peer_key));
+                        let at = this.tabs.len();
+                        this.show_joined(at, j, Spawner::Daemon(conn), None, false, window, cx);
                     }
-                }
-                Ok((_, Startup::Session(s))) => {
-                    s.release_view();
-                }
-                Ok((_, Startup::Nothing)) => {
-                    // Peer is reachable but has no tabs in `uid` any more.
-                    this.offline_peers.remove(&(uid, peer_key));
-                }
-                Err(e) => {
-                    log::info!("auto-connecting peer {peer_key} for workspace {}: {e:#}", uid.short());
-                    this.offline_peers.insert((uid, peer_key));
-                    this.refresh_peers(window, cx);
+                    Ok((conn, Startup::Joined(j))) => {
+                        release_joined(&j);
+                        if this.shown_index(&conn).is_none() {
+                            conn.leave_workspace(view);
+                        }
+                        this.refresh_peers(window, cx);
+                        this.publish_peers(cx);
+                    }
+                    Ok((_, Startup::Session(s))) => {
+                        s.release_view();
+                    }
+                    Ok((_, Startup::Nothing)) => {
+                        // Peer is reachable but has no tabs in `uid` any more.
+                        this.offline_peers.remove(&(uid, peer_key));
+                        this.refresh_peers(window, cx);
+                        this.publish_peers(cx);
+                    }
+                    Err(e) => {
+                        log::info!("auto-connecting peer {peer_key} for workspace {}: {e:#}", uid.short());
+                        this.offline_peers.insert((uid, peer_key));
+                        this.refresh_peers(window, cx);
+                    }
                 }
             });
             if delivered.is_err()
@@ -1313,6 +1440,9 @@ impl Workspace {
             }
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok((seq, list)) => {
+                    if target_uid.is_main() {
+                        this.main_hosts.insert(conn.key());
+                    }
                     cx.default_global::<Store>().ensure(target_uid, &target_name, target_updated_at, saved::now_ms(), saved_host);
                     this.ingest_host_list(&conn, seq, &list, cx);
                     if was_only_tab {

@@ -554,6 +554,17 @@ pub struct Workspace {
     /// `(workspace_uid, peer_key)` pairs whose automatic Tailnet connect failed
     /// or timed out (shown as "Offline · click to retry" ghost pills).
     offline_peers: std::collections::HashSet<(goatty_proto::WorkspaceUid, String)>,
+    /// Peers of the current workspace on their way into this window: still
+    /// published, though neither shown nor ghosts.
+    coming_peers: Vec<goatty_proto::WorkspacePeer>,
+    /// Automatic connects of [`Self::auto_tried_peers`] without an answer yet.
+    connecting_peers: std::collections::HashSet<(goatty_proto::WorkspaceUid, String)>,
+    /// Hosts this window closed or detached the last tab on, until the other
+    /// daemons' lists come without them: an older list must not bring them back.
+    left_peers: Vec<(goatty_proto::WorkspaceUid, goatty_proto::WorkspacePeer)>,
+    /// Connections (by key) whose Main workspace is part of this window's.
+    /// Every goattyd has a Main with the same uid, most of them unrelated.
+    main_hosts: std::collections::HashSet<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -763,6 +774,10 @@ impl Workspace {
             ghost_peers: Vec::new(),
             auto_tried_peers: std::collections::HashSet::new(),
             offline_peers: std::collections::HashSet::new(),
+            coming_peers: Vec::new(),
+            connecting_peers: std::collections::HashSet::new(),
+            left_peers: Vec::new(),
+            main_hosts: std::collections::HashSet::new(),
             _subscriptions: vec![appearance, button_layout, settings, window_effects, activation, bounds],
         };
         this._subscriptions.push(cx.observe_global_in::<store::Store>(window, |this, _window, cx| {
@@ -770,8 +785,8 @@ impl Workspace {
             cx.notify();
         }));
         this._subscriptions.push(cx.observe_global_in::<crate::tailnet::TailnetList>(window, |this, window, cx| {
-            this.publish_peers(cx);
             this.refresh_peers(window, cx);
+            this.publish_peers(cx);
         }));
         reopen::window_opened(cx, this.window_id);
         this._subscriptions.push(cx.on_release(|this: &mut Self, cx| this.released(cx)));
@@ -2316,6 +2331,7 @@ impl Workspace {
                 cx.default_global::<store::Store>().remove_host(sh.uid, &saved);
             }
             ended_uid = Some(sh.uid);
+            self.host_left(&sh, cx);
             sh.conn.leave_workspace(self.join.view);
             left.push(sh.conn);
         }
@@ -2672,6 +2688,10 @@ impl Workspace {
                     continue;
                 }
                 let sh = self.shown.remove(i);
+                if self.tabs.iter().any(|t| !detachable_ids.contains(&t.id)) {
+                    // Detached all together, they stay together.
+                    self.host_left(&sh, cx);
+                }
                 sh.conn.leave_workspace(self.join.view);
                 undo.push(Undo::Host { conn: conn.clone(), workspace: sh.id });
                 self.release_parked_of(&conn, cx);

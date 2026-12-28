@@ -29,6 +29,10 @@ Not to be confused with `crates/goatty-app/src/workspace/`, the GUI window's roo
   - **Local**, **already-connected**, and **paired Tailnet** peer hosts auto-connect in the background and join the workspace's `WorkspaceUid`.
   - **Unconnected SSH**, **unconfigured**, or **offline** peer hosts never trigger blind SSH connections; they appear as **click-to-connect ghost pills** in the tab bar / sidebar (with a hover `×` to dismiss them for that workspace).
   - A peer that is another route to a host the window has already (`routes::same_host`) is that host, not another peer.
+  - A peer counts only while it has tabs there (`WorkspacePeer::tabs` above 0). When a host's last tab in a window is closed, or its tabs are detached while others stay, the hosts forget each other (`Workspace::host_left`), so neither brings the other back later. A list from before that doesn't either (`left_peers`), and hosts still being connected to stay published (`coming_peers`).
+- **Every host's Main has the same uid** (`WorkspaceUid::MAIN`), so the uid alone doesn't say that two of them are one workspace. They're one when they were brought together:
+  - On the desktop, a host's Main belongs to the window's if it was shown there, if tabs were moved into it from there, or if a host already shown names it as a peer (`Workspace::belongs`). `workspaces.json` lists a host under Main only once a window showed it, and those entries never bring a host back: only the daemons' peers do.
+  - In the mobile apps, two Mains are one when both have tabs and name each other (`Catalog::link_mains`). Each host's Main has an id of its own in the app (`main_of`), translated at the wire (`Catalog::wire_uid`), so unrelated ones are separate cards.
 
 ## Lifecycle and windows
 

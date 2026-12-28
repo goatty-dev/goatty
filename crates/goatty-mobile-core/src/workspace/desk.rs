@@ -990,8 +990,7 @@ impl Shared {
             let d = &mut *d;
             let Some(open) = &mut d.open else { return };
             let fresh = &d.fresh;
-            let over =
-                d.goal.is_none() && open.hosts.iter().all(|h| h.joined && h.slice.mine.tabs.is_empty() && !fresh.contains(&h.host));
+            let over = d.goal.is_none() && open.hosts.iter().all(|h| h.joined && h.slice.mine.tabs.is_empty() && !fresh.contains(&h.host));
             if d.goal.is_none() && !over {
                 left = open.hosts.extract_if(.., |h| h.joined && h.slice.is_over() && !fresh.contains(&h.host)).collect();
                 for part in &left {

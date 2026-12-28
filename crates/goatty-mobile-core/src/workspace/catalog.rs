@@ -404,7 +404,8 @@ impl Catalog {
             Some(host) => (WorkspaceUid::MAIN, self.main_hosts(host)),
             None => (uid, self.hosts.keys().collect()),
         };
-        let part = |h| self.hosts.get(h).into_iter().flat_map(move |k| k.workspaces.iter().filter(move |w| w.uid == wire).map(move |w| (h, w)));
+        let part =
+            |h| self.hosts.get(h).into_iter().flat_map(move |k| k.workspaces.iter().filter(move |w| w.uid == wire).map(move |w| (h, w)));
         hosts.into_iter().flat_map(part).collect()
     }
 
@@ -434,7 +435,7 @@ impl Catalog {
 
     /// The workspaces with something in them, last used first.
     pub fn cards(&self) -> Vec<WorkspaceCard> {
-        let mut uids: Vec<WorkspaceUid> = 
+        let mut uids: Vec<WorkspaceUid> =
             self.hosts.iter().flat_map(|(h, k)| k.workspaces.iter().map(move |w| self.uid_on(h, w.uid))).collect();
         uids.sort_unstable();
         uids.dedup();
@@ -591,7 +592,7 @@ mod tests {
             tabs,
         };
         let one = Layout::new(vec![tab(1, Node::Leaf(1))], vec![]);
-        let mut say = |c: &mut Catalog, host: &str, layout: &Layout, peers: Vec<WorkspacePeer>| {
+        let say = |c: &mut Catalog, host: &str, layout: &Layout, peers: Vec<WorkspacePeer>| {
             let w = WorkspaceInfo { peers, ..info(1, WorkspaceUid::MAIN, "Main", 1, layout) };
             c.update(host, 1000, &[], &[w], &[(1, layout.clone())].into());
             c.link_mains(&saved)
