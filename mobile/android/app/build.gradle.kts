@@ -49,7 +49,7 @@ android {
     testOptions.unitTests {
         isIncludeAndroidResources = true
         all {
-            val library = rootDir.resolve("../core/target/debug").path
+            val library = rootDir.resolve("../../target/debug").path
             it.systemProperty("jna.library.path", library)
             it.systemProperty("java.library.path", library)
             it.systemProperty("robolectric.graphicsMode", "NATIVE")

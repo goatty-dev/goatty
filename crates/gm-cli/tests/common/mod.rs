@@ -27,7 +27,7 @@ pub fn port(port: u16) -> u16 {
 }
 
 pub fn testhost(what: &str) {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testhost/run.sh");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mobile/testhost/run.sh");
     assert!(Command::new("sh").arg(script).arg(what).status().unwrap().success(), "run.sh {what}");
 }
 

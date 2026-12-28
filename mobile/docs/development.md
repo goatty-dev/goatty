@@ -1,7 +1,10 @@
 # Development
 
+Commands run in `mobile/` unless they say otherwise.
+
 ```
-core/       Rust: SSH, goattyd, terminals, settings. Shared by both apps.
+../crates/  Rust, shared by both apps: goatty-mobile-core, goatty-mobile-ffi,
+            goatty-ssh, goatty-plain, and gm-cli and uniffi-bindgen for development
 android/    :core (bindings and the Rust library), :terminal (the view), :app
 ios/        App (SwiftUI), Terminal (the view), Tests, project.yml
 testhost/   A container with sshd and goattyd, to test against
@@ -22,36 +25,31 @@ Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` (`$ANDROID_HOME/ndk/28.2.
 ## Core
 
 ```sh
-cd core
-cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo test -p goatty-ssh -p goatty-plain -p goatty-mobile-core -p gm-cli
+cargo clippy -p goatty-mobile-ffi -p gm-cli --all-targets
 ```
 
-`goatty-client`, `goatty-config`, `goatty-proto` and `goatty-term` come from [goatty](https://github.com/goatty-dev/goatty) at the revision in `core/Cargo.toml`. To work on both at once:
+The apps are built with the `goatty-*` crates of the same checkout, so a change to the protocol or a setting and its mobile side go into one pull request. `goatty-mobile-ffi` is what the apps load. A release builds it with the `mobile` profile of the root `Cargo.toml`, a debug build with `phone`.
 
-```sh
-scripts/use-goatty.sh ../goatty   # build against a checkout
-scripts/use-goatty.sh             # back to the pinned revision
-```
-
-When you raise the revision, also look at `VERSION` and the checksums in `core/crates/goatty-mobile-core/src/install.rs`: that's the goattyd the app installs, and both must speak the same protocol.
+The app installs a released goattyd: `VERSION` and the checksums in `crates/goatty-mobile-core/src/install.rs`. It must speak the protocol of this checkout.
 
 ## The test host
 
 ```sh
 testhost/run.sh up
-scripts/fetch-goattyd.sh /tmp/goattyd
-testhost/run.sh goattyd /tmp/goattyd
+cargo build -p goatty-daemon
+testhost/run.sh goattyd ../target/debug/goattyd
 
-cd core
 cargo test -p goatty-ssh -p goatty-plain -p gm-cli -- --ignored --test-threads=1
 ```
 
 `run.sh up` makes a new container, so install goattyd again after it.
 
+The container has Debian 13's glibc (2.41). If yours is newer, goattyd built like that doesn't start there: use a static one (`cargo zigbuild -p goatty-daemon --target x86_64-unknown-linux-musl`), or the released one with `scripts/fetch-goattyd.sh /tmp/goattyd`.
+
 - `gm-cli/tests/testhost.rs`: connecting, terminals, bad networks, sizes.
 - `gm-cli/tests/workspaces.rs`: several clients that edit one workspace at the same time, workspaces over two hosts (users `dev` and `second`), resting in the background, agents.
-- `gm-cli/tests/ways.rs`: Tailscale, hosts without goattyd, several addresses, imports. The tests over Tailscale need `TESTHOST_TAILNET` (see `run.sh`) and pass without a word otherwise. Those in the same network and with codes need a goattyd from goatty's main branch (`run.sh goattyd FILE`) until there's a release, and are skipped with an older one.
+- `gm-cli/tests/ways.rs`: Tailscale, hosts without goattyd, several addresses, imports. The tests over Tailscale need `TESTHOST_TAILNET` (see `run.sh`) and pass without a word otherwise. Those in the same network and with codes are skipped with a goattyd that is too old for them.
 - `gm-cli/tests/computers.rs`: one computer with several connections: the next one takes over when one fails or is lost.
 - `gm-cli/tests/demo.rs`: the demo host. Needs no container.
 
@@ -110,10 +108,10 @@ scripts/ios-ipa.sh                             # an app without a signature
 | Command | What it does |
 |---|---|
 | `scripts/licenses.py` | Writes the licences of all Rust libraries for the About screen. Refuses GPL and AGPL. `--check` in CI. |
-| `scripts/features.py ../goatty` | Every action, setting and protocol message of goatty must be in `features.md`. |
+| `scripts/features.py` | Every action, setting and protocol message of goatty must be in `features.md`. In CI. |
 | `scripts/ui-text.py` | Refuses dashes, arrows, dots and other signs used as decoration in the app's texts. In CI. |
-| `scripts/icons.py ../goatty/crates/goatty-app/assets/icons` | Converts goatty's icons for Android. |
-| `scripts/agent-icons.sh ../goatty/crates/goatty-app/assets/agents` | Turns goatty's logos of coding agents into pictures for Android. |
+| `scripts/icons.py ../crates/goatty-app/assets/icons` | Converts goatty's icons for Android. |
+| `scripts/agent-icons.sh ../crates/goatty-app/assets/agents` | Turns goatty's logos of coding agents into pictures for Android. |
 | `scripts/ios-framework.sh` | Builds `GoattyCore.xcframework`. Needs a Mac. |
 
 ## Rules

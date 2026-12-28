@@ -24,6 +24,8 @@ goatty-term ◄──────┼────────┼─────�
    └── goatty-app ─────────────────┘            (GPUI client, bin `goatty`)
 ```
 
+The Android and iOS apps (`mobile/`, see [`mobile/docs/architecture.md`](../mobile/docs/architecture.md)) sit next to `goatty-app`: `goatty-mobile-ffi` (what the apps load) → `goatty-mobile-core` (everything but the UI) → `goatty-plain` (hosts without goattyd) → `goatty-ssh` (an SSH client on russh). They use `goatty-client`, `goatty-net`, `goatty-config`, `goatty-plugin`, `goatty-proto` and `goatty-term`, never `goatty-shell` or `goatty-daemon`. `gm-cli` and `uniffi-bindgen` are development tools.
+
 Rules:
 
 - **rio-vt stays inside `goatty-term`.** Other crates use `Terminal`, `Frame`, `TermSize`, `TermMode` and the input encoders. `Terminal::with_term` is crate-private on purpose.

@@ -1,5 +1,5 @@
 // The calls made for every frame, which the bindings would copy too often.
-// Written in Rust: core/crates/goatty-mobile-ffi/src/native.rs
+// Written in Rust: crates/goatty-mobile-ffi/src/native.rs
 #ifndef GOATTY_FRAMES_H
 #define GOATTY_FRAMES_H
 

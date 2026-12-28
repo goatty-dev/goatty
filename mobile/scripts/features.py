@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Checks that docs/features.md names everything goatty has.
 
-    scripts/features.py ../goatty
+    scripts/features.py
 
-Every action, setting and protocol message in the given goatty checkout must
+Every action, setting and protocol message in goatty's crates must
 appear in the document, and every box there needs a milestone.
 """
 
@@ -11,7 +11,9 @@ import pathlib
 import re
 import sys
 
-DOCS = pathlib.Path(__file__).resolve().parent.parent / "docs"
+MOBILE = pathlib.Path(__file__).resolve().parent.parent
+DOCS = MOBILE / "docs"
+CRATES = MOBILE.parent / "crates"
 BOX = re.compile(r"- \[[ x]\] ")
 TAGGED = re.compile(r"- \[[ x]\] \*\*((Same|Adapted|New|Later) · )?M\d\*\*")
 
@@ -28,8 +30,7 @@ def fields(source: str) -> dict:
 
 
 def main():
-    crates = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "../goatty") / "crates"
-    read = lambda p: (crates / p).read_text()
+    read = lambda p: (CRATES / p).read_text()
     features = (DOCS / "features.md").read_text()
     known = set(re.findall(r"`([^`\n]+)`", features))
     missing = [f"action {a}" for a in re.findall(r'ActionInfo \{ name: "([^"]+)"', read("goatty-config/src/keys.rs")) if a not in known]

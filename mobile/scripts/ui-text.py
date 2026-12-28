@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PLACES = ["android/app/src/main", "android/terminal/src/main", "ios/App", "ios/Terminal", "core/crates/goatty-mobile-core/src"]
+PLACES = ["android/app/src/main", "android/terminal/src/main", "ios/App", "ios/Terminal", "../crates/goatty-mobile-core/src"]
 # Dashes, bullets, ellipsis, quotes, x-like signs, arrows, technical signs, shapes, dingbats.
 BAD = re.compile("[\u2010-\u2015\u2018-\u2022\u2026\u2032-\u203a\u00b7\u00d7\u2190-\u21ff\u2300-\u23ff\u25a0-\u25ff\u2600-\u27bf\u2b00-\u2bff]")
 STRING = re.compile(r'"""(.*?)"""|"((?:\\.|[^"\\\n])*)"', re.S)

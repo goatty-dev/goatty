@@ -2,7 +2,7 @@
 # Turns goatty's logos of coding agents into pictures for the app. Android's
 # own vector format has no filters or masks, and reads arcs differently.
 #
-#     scripts/agent-icons.sh ../goatty/crates/goatty-app/assets/agents
+#     scripts/agent-icons.sh ../crates/goatty-app/assets/agents
 #
 # Needs rsvg-convert and cwebp.
 set -eu

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the iPhone app without a signature, as ios/build/goatty.ipa. AltStore
 # and Sideloadly sign it with anyone's Apple ID and put it on their phone: see
-# docs/ios-testing.md. Run scripts/ios-setup.sh release first. Needs a Mac.
+# docs/ios-testing.md. Run scripts/ios-setup.sh mobile first. Needs a Mac.
 set -eu
 cd "$(dirname "$0")/.."
 out=ios/build/ipa

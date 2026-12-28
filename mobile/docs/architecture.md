@@ -42,7 +42,7 @@ How to use the checkboxes: tick a box when the item is done **and** its check pa
                     \                    /
               UniFFI (calls and state) + a flat frame buffer (cells)
                                 |
-                      goatty-mobile-core (Rust, new, this repo)
+                      goatty-mobile-core (Rust, new)
       start screen, tabs and panes, key bar, hosts, lifecycle, SSH (russh)
                                 |
    goatty-client   goatty-term   goatty-proto   goatty-config   goatty-net
@@ -187,7 +187,7 @@ Further decisions:
 - [x] **AD-4** Native renderers per platform behind one frame format (section 7). No shared GPU renderer.
 - [x] **AD-5** Android service type is `specialUse` (section 12).
 - [x] **AD-6** Minimum versions: Android 10 (API 29) for `RenderNode` and custom font fallback chains, iOS 17 for Observation. The project builds for `arm64-v8a`, `x86_64` (emulator, Chromebook) and 16 KB pages.
-- [x] **AD-7** This repo stays separate from goatty and pins it by git tag. Logic useful to both moves into goatty.
+- [x] **AD-7** The apps live in goatty's repository and Cargo workspace (since 2026-12-28; before, in goatty-mobile, which pinned a commit of goatty). A change to the protocol or a setting and its mobile side go into one pull request, and logic useful to both goes into a shared crate.
 - [x] **AD-8** Licence: MIT OR Apache-2.0, like goatty. AGPL and GPL projects are read for ideas only.
 
 ## 6. System design
@@ -195,13 +195,14 @@ Further decisions:
 ### Repository layout
 
 ```
-goatty-mobile/
-  core/                       Rust workspace
-    crates/goatty-mobile-core/   hosts, connections, panes, key bar, settings, render lists
-    crates/goatty-ssh/           russh: connect, auth, host keys, jump hosts, channels
-    crates/goatty-plain/         stands in for goattyd on hosts without it
-    crates/goatty-mobile-ffi/    UniFFI surface + JNI frame access (no logic)
-    crates/gm-cli/               command line client on the core, for tests without a phone
+crates/                     goatty's Rust workspace, with
+  goatty-mobile-core/          hosts, connections, panes, key bar, settings, render lists
+  goatty-ssh/                  russh: connect, auth, host keys, jump hosts, channels
+  goatty-plain/                stands in for goattyd on hosts without it
+  goatty-mobile-ffi/           UniFFI surface + JNI frame access (no logic)
+  gm-cli/                      command line client on the core, for tests without a phone
+  uniffi-bindgen/              writes the Kotlin and Swift bindings
+mobile/
   android/
     core/                     the Rust library and its bindings
     app/                      Compose app, navigation, vault, screens
@@ -215,7 +216,6 @@ goatty-mobile/
   docs/
 ```
 
-- goatty crates come in as `git` dependencies on a pinned revision. `scripts/use-goatty.sh` points them to a local checkout.
 - goatty's own `[patch.crates-io]` entries only concern GPUI on Linux and Windows, so the core does not need them.
 - `goatty-shell` and `goatty-daemon` are not linked into the app. Host work happens on hosts.
 
@@ -840,7 +840,7 @@ These are proposals for the goatty repo. Nothing there has been changed. The mil
   | `workspace/store.rs` | 737 | 10 |
   | `workspace/sync.rs`, `multi.rs`, `shared_sync.rs` | 5905 | 287 |
 
-  The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. **That is how M4 did it** (`core/crates/goatty-mobile-core/src/workspace`). Two races found there while saving may exist in the desktop's loop as well and are worth a look. The desktop must use the new crates too, or they will drift.
+  The last row needs real refactoring: it holds the loop that saves, rebases and reconciles a workspace. If that split is not ready by M4, `goatty-mobile-core` gets its own small loop on top of the shared `merge`, tested against the same cases, and is replaced later. **That is how M4 did it** (`crates/goatty-mobile-core/src/workspace`). Two races found there while saving may exist in the desktop's loop as well and are worth a look. The desktop must use the new crates too, or they will drift.
 - [x] **U5 Injectable identity and address** (`goatty-net`, before M6). Merged with goatty's pull request 673. `Identity` from bytes held by a vault, and pairing or login with a plain address instead of a `Tailscale` command line object.
 - [x] **U6 Codes for phones** (`goattyd`, before M6). Merged with the same pull request, not in a goatty release yet. `goattyd net pair --qr`, and an SSH variant with address, user and host key fingerprint.
 - [ ] **U7 Compatibility promise** (protocol, before the first store release). Client and daemon already negotiate: both use the lower of their two versions, as long as it is inside `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`. New messages therefore don't lock anyone out. Only raising the minimum does, as v20 did (minimum and newest are both 20 today). Proposal: after the first store release, the minimum stays at least 6 months behind, tested in goatty's CI.

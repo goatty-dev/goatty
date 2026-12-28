@@ -5,7 +5,7 @@
 #   scripts/fetch-goattyd.sh FILE
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-install=$root/core/crates/goatty-mobile-core/src/install.rs
+install=$root/../crates/goatty-mobile-core/src/install.rs
 version=$(sed -n 's/^.*const VERSION: &str = "\(.*\)";.*$/\1/p' "$install")
 target=$(uname -m)-linux
 name=goattyd-$target

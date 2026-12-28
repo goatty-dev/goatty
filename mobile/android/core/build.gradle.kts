@@ -4,20 +4,21 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
-val rustDir = rootDir.resolve("../core")
-val target = rustDir.resolve("target")
+/** The workspace of the whole repository. */
+val rustDir = rootDir.resolve("../..")
 val ndk = "28.2.13676358"
 
 /** `-Pabis=arm64-v8a,x86_64`; the default is what phones have. */
 val abis = providers.gradleProperty("abis").orElse("arm64-v8a").map { it.split(",") }
 
-/** The full optimisation needs about 4 GB and many minutes: only for releases, or with `-PrustProfile=release`. */
+/** The full optimisation needs about 4 GB and many minutes: only for releases, or with `-PrustProfile=mobile`. */
 val profile: String = providers.gradleProperty("rustProfile").orNull
-    ?: if (gradle.startParameter.taskNames.any { "Release" in it }) "release" else "phone"
+    ?: if (gradle.startParameter.taskNames.any { "Release" in it }) "mobile" else "phone"
 
 val rustSources = fileTree(rustDir) {
-    include("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "crates/**/*.rs", "crates/**/*.toml")
-    exclude("target/**")
+    include("Cargo.toml", "Cargo.lock", "crates/**/*.rs", "crates/**/*.toml")
+    // The desktop's crates, which the core doesn't use.
+    exclude("crates/goatty-app/**", "crates/goatty-daemon/**", "crates/goatty-shell/**", "target/**", "mobile/**")
 }
 
 val buildRust = tasks.register<Exec>("buildRust") {

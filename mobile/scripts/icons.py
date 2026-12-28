@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turns goatty's icons (Lucide's, 24 x 24, stroked) into vector drawables.
 
-    scripts/icons.py ../goatty/crates/goatty-app/assets/icons
+    scripts/icons.py ../crates/goatty-app/assets/icons
 
 Which ones: the drawables that are there already, and names given after the
 directory.

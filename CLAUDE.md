@@ -8,6 +8,7 @@ Before larger work, read `docs/architecture.md` (crate rules and **where new wor
 
 - Repo https://github.com/goatty-dev/goatty, default branch `main`. Do feature work on branches and open PRs. CI (`.github/workflows/ci.yml`) must be green. Releases: `just bump X.Y.Z` opens a version-bump PR, and merging it tags `vX.Y.Z` and publishes packages (`docs/releasing.md`). The version lives only in the root `Cargo.toml`.
 - Keep this file and `.claude/rules/*` current when conventions change. Don't add status or progress notes.
+- The Android and iOS apps are in `mobile/`, their Rust core in `crates/` (`mobile/docs/development.md`). A new action, setting or wire message also gets a line in `mobile/docs/features.md` (CI checks it, `mobile/scripts/features.py`), as **Later** if the apps don't have it yet.
 - Back performance claims with measurements and record the numbers in the relevant doc: `cargo run --release -p goatty-term --example vtbench` (VT parsing), `cargo run --release -p goatty-daemon --example netbench [proxy | slow 2m | ssh HOST]` (latency, flood), `cargo run --release -p goatty-daemon --example snapbench` (snapshot/history size, compression, history insert), `cargo run --release -p goatty-term --example imgcheck -- SECS CMD` (images: cost per image, daemon/mirror/attach agree), `FLOOD=big.txt scripts/bench.sh goatty ./target/release/goatty --local` (GUI throughput).
 - The test build compiles gpui and is slow the first time, so run long cargo commands in the background.
 - Dev environment: `nix develop` (or direnv) gives the toolchain, `just` and the GPUI system libraries; without nix, use `scripts/ci-deps.sh` (Debian/Ubuntu) and rustup. Keep `flake.nix` in sync with `scripts/ci-deps.sh`. `just ci` runs what CI checks.
@@ -40,7 +41,7 @@ The issue list is the backlog, so only file issues that are worth reading.
 
 - **The daemon owns sessions and the GUI is always a client.** The daemon's VT is authoritative and the only one that answers terminal queries. Clients mirror it by feeding the same bytes into their own `Terminal` (`answer_queries = false`).
 - **Never block the UI thread on I/O.** Writes go through the client's writer thread. The UI is woken through the coalescing `Waker` (one notify per frame).
-- **Use threads, not async**, until a QUIC transport needs tokio.
+- **Use threads, not async**, until a QUIC transport needs tokio. `goatty-ssh` (the mobile apps' SSH client) hides russh's tokio behind a blocking API.
 - **Settings go through `goatty-config`.** Don't read `GOATTY_*` env vars anywhere else. The exceptions are `GOATTY_SOCKET` in `goatty_proto::socket_path` and `GOATTY_ASKPASS` in `goatty_client::askpass`.
 - **CLI output people read is colored through `goatty_config::cli_style`** (cargo's palette): clap help via `clap_styles()`, prose via `say!`/`esay!` (backtick commands, bare `goattyd …` commands, asides and ✓/⚠/✗ marks), headings/labels/names via its helpers. Print styled text with its `println!`/`eprintln!` (anstream), which drop colors when piped or under `NO_COLOR`; data meant for scripts or pasting (JSON, generated files) stays plain. `goatty-plugin` keeps its own copy of the palette.
 - Every `unsafe` block needs a `// SAFETY:` comment. Lints live in the root `[workspace.lints]`, and every crate has `[lints] workspace = true`.

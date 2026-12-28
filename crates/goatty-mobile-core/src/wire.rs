@@ -1,5 +1,5 @@
 //! What goes over the SSH channel to `goattyd proxy`, with two savings that
-//! goatty's client has no setting for (`docs/architecture.md`, upstream
+//! goatty's client has no setting for (`mobile/docs/architecture.md`, upstream
 //! change U2):
 //!
 //! * In the background, a ping every 45 s instead of every 5 s: the ones

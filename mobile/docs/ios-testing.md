@@ -6,7 +6,7 @@ With a free Apple ID an app runs for 7 days. After that, sign and install it aga
 
 ## With the finished file
 
-1. Download `goatty-ios` from the newest successful run of [CI](https://github.com/goatty-dev/goatty-mobile/actions/workflows/ci.yml?query=is%3Asuccess) (you have to be logged in to GitHub) and unpack it. Inside is `goatty.ipa`.
+1. Download `goatty-ios` from the newest successful run of [CI](https://github.com/goatty-dev/goatty/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) (you have to be logged in to GitHub) and unpack it. Inside is `goatty.ipa`.
 2. Install [Sideloadly](https://sideloadly.io) on Windows or macOS, or [AltStore](https://altstore.io).
 3. Connect the phone with a cable, open `goatty.ipa` in Sideloadly, enter your Apple ID and start.
 4. On the phone, turn on **Settings, Privacy & Security, Developer Mode**. It appears after the first install and restarts the phone.
@@ -17,13 +17,13 @@ With a free Apple ID an app runs for 7 days. After that, sign and install it aga
 Needs a Mac with Xcode 26, [Rust](https://rustup.rs) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
-git clone https://github.com/goatty-dev/goatty-mobile
-cd goatty-mobile
+git clone https://github.com/goatty-dev/goatty
+cd goatty/mobile
 scripts/ios-setup.sh          # builds the core and makes ios/Goatty.xcodeproj, about 10 minutes
 open ios/Goatty.xcodeproj
 ```
 
-In Xcode, pick the target **Goatty**, then **Signing & Capabilities**, choose your team, and change the bundle identifier to one of your own if Xcode says it's taken. Then pick your phone at the top and run. For a build as fast as a release, use `scripts/ios-setup.sh release` and the **Release** configuration.
+In Xcode, pick the target **Goatty**, then **Signing & Capabilities**, choose your team, and change the bundle identifier to one of your own if Xcode says it's taken. Then pick your phone at the top and run. For a build as fast as a release, use `scripts/ios-setup.sh mobile` and the **Release** configuration.
 
 ## What to try
 

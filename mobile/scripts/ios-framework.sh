@@ -2,13 +2,13 @@
 # Builds the core as GoattyMobile.xcframework for iPhones and the simulator,
 # with its Swift bindings next to it. Needs a Mac with Xcode.
 #
-#   scripts/ios-framework.sh [phone|release]
+#   scripts/ios-framework.sh [phone|mobile]
 #
 # `phone` builds much faster and is nearly as fast to use.
 set -eu
-cd "$(dirname "$0")/../core"
-profile=${1:-release}
-out=../ios/build
+cd "$(dirname "$0")/../.."
+profile=${1:-mobile}
+out=mobile/ios/build
 mkdir -p "$out"
 rm -rf "$out/headers" "$out/swift" "$out/GoattyMobile.xcframework"
 mkdir -p "$out/headers"

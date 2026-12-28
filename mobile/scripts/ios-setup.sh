@@ -3,7 +3,7 @@
 # after a change to the core, the icons or ios/project.yml. Needs a Mac with
 # Xcode, Rust and XcodeGen (brew install xcodegen).
 #
-#   scripts/ios-setup.sh [phone|release]
+#   scripts/ios-setup.sh [phone|mobile]
 set -eu
 cd "$(dirname "$0")/.."
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim

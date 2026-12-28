@@ -21,7 +21,7 @@ fn port(port: u16) -> u16 {
 }
 
 fn script(args: &[&str]) {
-    let run = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testhost/run.sh");
+    let run = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mobile/testhost/run.sh");
     assert!(Command::new(run).args(args).status().unwrap().success(), "run.sh {args:?}");
 }
 

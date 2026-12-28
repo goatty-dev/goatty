@@ -29,25 +29,20 @@ def allowed(expression: str) -> bool:
     return any(all(part.strip() in ALLOWED for part in one.split(" AND ")) for one in text.split(" OR "))
 
 
+def cargo(*args):
+    return subprocess.check_output(["cargo", *args, "--locked"], cwd=ROOT.parent, text=True)
+
+
 def packages():
-    meta = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--format-version=1", "--locked", "--filter-platform=aarch64-linux-android"], cwd=ROOT / "core"))
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    by_id = {p["id"]: p for p in meta["packages"]}
-    # What's linked into the app: no build scripts, macros or tests.
-    todo = [p["id"] for p in meta["packages"] if p["name"] == "goatty-mobile-ffi"]
-    seen = set()
-    while todo:
-        at = todo.pop()
-        if at in seen:
-            continue
-        seen.add(at)
-        for dep in nodes[at]["deps"]:
-            target = by_id[dep["pkg"]]
-            macro = any("proc-macro" in t["kind"] for t in target["targets"])
-            if not macro and any(k["kind"] is None for k in dep["dep_kinds"]):
-                todo.append(dep["pkg"])
-    return sorted((by_id[i] for i in seen), key=lambda p: (p["name"], p["version"]))
+    target = "aarch64-linux-android"
+    # What's linked into the app: no build scripts, macros or tests. `cargo
+    # metadata` alone would add what only the desktop's features need.
+    tree = cargo("tree", "-p", "goatty-mobile-ffi", "--target", target, "-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
+    linked = {tuple(line.split()[:2]) for line in tree.splitlines() if line}
+    meta = json.loads(cargo("metadata", "--format-version=1", f"--filter-platform={target}"))
+    found = [p for p in meta["packages"] if (p["name"], "v" + p["version"]) in linked]
+    assert len(found) == len(linked), "cargo tree and cargo metadata disagree"
+    return sorted(found, key=lambda p: (p["name"], p["version"]))
 
 
 def texts(package):
@@ -60,7 +55,7 @@ def main():
     refused, shared = [], {}
     names = []
     for p in packages():
-        if p["name"].startswith(("goatty-mobile", "goatty-ssh")):
+        if p["name"].startswith("goatty-"):
             continue
         licence = p.get("license") or "unknown"
         if not allowed(licence):
