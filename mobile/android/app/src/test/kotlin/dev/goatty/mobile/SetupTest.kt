@@ -220,7 +220,8 @@ class SetupTest(private val name: String, qualifiers: String, private val scale:
         compose.onNode(hasSetTextAction()).performTextInput("weath")
         shoot("33-picker-found")
         compose.onNodeWithText("Weather for a city").performClick()
-        until("its blanks") { there("City") }
+        // The row in the list says "City" too, and its search would take what's typed.
+        until("its blanks") { compose.onAllNodes(hasSetTextAction() and hasContentDescription("City")).fetchSemanticsNodes().isNotEmpty() }
         shoot("34-fill")
         compose.onNode(hasSetTextAction()).performTextInput("oslo")
         shoot("35-filled")
