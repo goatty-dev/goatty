@@ -197,7 +197,11 @@ impl Desk {
 impl Shared {
     pub fn new(ctx: Arc<Ctx>, events: flume::Receiver<Event>) -> Arc<Self> {
         let recent_file = ctx.dir.join("recent.json");
-        let recent: Recent = files::load(&recent_file);
+        let mut recent: Recent = files::load(&recent_file);
+        // From before every host's Main had an id of its own.
+        if recent.uid.is_some_and(WorkspaceUid::is_main) {
+            recent.uid = Some(ctx.catalog.lock().uid_on(&recent.host, WorkspaceUid::MAIN));
+        }
         let area = recent.area.map(|(cols, rows, cell_width, cell_height)| CellSize { cols, rows, cell_width, cell_height });
         let me = Arc::new(Self {
             sync: Sync::load(&ctx.dir),
@@ -237,8 +241,27 @@ impl Shared {
         self.ctx.one_of_each(hosts.into_iter().map(|h| h.1).collect())
     }
 
-    fn is_linked(&self, host: &str) -> bool {
+    pub(super) fn is_linked(&self, host: &str) -> bool {
         self.conns.lock().get(host).and_then(|c| c.connection()).is_some_and(|c| c.is_connected())
+    }
+
+    /// Whether that's the open workspace.
+    pub(super) fn is_workspace(&self, open: &Open, uid: WorkspaceUid) -> bool {
+        let catalog = self.ctx.catalog.lock();
+        catalog.canonical(open.uid) == catalog.canonical(uid)
+    }
+
+    /// The Main workspace may be named after a host that left it.
+    fn rename_main(&self, d: &mut Desk) {
+        let Some(open) = &mut d.open else { return };
+        let catalog = self.ctx.catalog.lock();
+        if let Some(first) = open.hosts.first().filter(|_| catalog.wire_uid(open.uid).is_main()) {
+            let uid = catalog.uid_on(&first.host, WorkspaceUid::MAIN);
+            if let Some(g) = d.goal.as_mut().filter(|g| g.uid == Some(open.uid)) {
+                g.uid = Some(uid);
+            }
+            open.uid = uid;
+        }
     }
 
     /// A host of the open workspace that leads to the same goattyd as `host`.
@@ -278,20 +301,24 @@ impl Shared {
     fn follow(&self) {
         let d = self.desk.lock();
         let Some(open) = &d.open else { return };
-        let mut catalog = self.ctx.catalog.lock();
         for part in open.hosts.iter().filter(|h| h.joined) {
-            let known = KnownWorkspace {
-                id: part.slice.id,
-                uid: open.uid,
-                name: open.name.clone(),
-                name_updated_at: open.name_updated_at,
-                active: saved::now_ms(),
-                revision: part.slice.revision,
-                layout: part.slice.mine.clone(),
-                peers: vec![],
-            };
-            catalog.follow(&part.host, known);
+            self.note(open, part);
         }
+    }
+
+    fn note(&self, open: &Open, part: &HostTabs) {
+        let mut catalog = self.ctx.catalog.lock();
+        let known = KnownWorkspace {
+            id: part.slice.id,
+            uid: catalog.wire_uid(open.uid),
+            name: open.name.clone(),
+            name_updated_at: open.name_updated_at,
+            active: saved::now_ms(),
+            revision: part.slice.revision,
+            layout: part.slice.mine.clone(),
+            peers: vec![],
+        };
+        catalog.follow(&part.host, known);
     }
 
     // ---- opening ----
@@ -299,12 +326,12 @@ impl Shared {
     /// The workspace somebody used last on `host`.
     fn last_used_on(&self, host: &str) -> Option<WorkspaceUid> {
         let catalog = self.ctx.catalog.lock();
-        catalog.host(host)?.workspaces.iter().max_by_key(|w| (w.active, std::cmp::Reverse(w.id))).map(|w| w.uid)
+        catalog.host(host)?.workspaces.iter().max_by_key(|w| (w.active, std::cmp::Reverse(w.id))).map(|w| catalog.uid_on(host, w.uid))
     }
 
     fn holding(&self, host: &str, session: SessionId) -> Option<WorkspaceUid> {
         let catalog = self.ctx.catalog.lock();
-        catalog.host(host)?.workspaces.iter().find(|w| w.layout.sessions().contains(&session)).map(|w| w.uid)
+        catalog.host(host)?.workspaces.iter().find(|w| w.layout.sessions().contains(&session)).map(|w| catalog.uid_on(host, w.uid))
     }
 
     /// Go somewhere. Returns at once.
@@ -382,9 +409,21 @@ impl Shared {
     /// Show workspace `uid` as far as it's known, and join it where it's
     /// connected.
     fn show(self: &Arc<Self>, uid: WorkspaceUid, first: &str) {
-        if self.desk.lock().open.as_ref().is_some_and(|o| o.uid == uid) {
-            self.connect_for(first);
-            return;
+        {
+            let mut d = self.desk.lock();
+            if let Some(open) = d.open.as_mut().filter(|o| self.is_workspace(o, uid)) {
+                // It has no tabs there yet, so it was left out.
+                if open.host(first).is_none()
+                    && self.twin(open, first).is_none()
+                    && let Some(w) = self.ctx.catalog.lock().part(first, uid)
+                {
+                    let slice = Slice::cached(w.id, w.layout.clone());
+                    open.hosts.push(HostTabs { host: first.into(), slice, joined: false, joining: false });
+                }
+                drop(d);
+                self.connect_for(first);
+                return;
+            }
         }
         self.leave();
         let (parts, name): (Vec<(String, KnownWorkspace)>, _) = {
@@ -392,7 +431,8 @@ impl Shared {
             (catalog.parts(uid).into_iter().map(|(h, w)| (h.clone(), w.clone())).collect(), catalog.name(uid))
         };
         let ways = self.one_way(Some(first));
-        let parts = parts.into_iter().filter(|(h, _)| ways.contains(h));
+        // Every goattyd has some workspace, also if there's nothing in it.
+        let parts = parts.into_iter().filter(|(h, w)| ways.contains(h) && (h == first || !w.layout.tabs.is_empty()));
         let hosts = parts.map(|(host, w)| HostTabs { host, slice: Slice::cached(w.id, w.layout), joined: false, joining: false });
         let (name, name_updated_at) = name.unwrap_or_default();
         let mut open = Open::new(uid, name, name_updated_at, hosts.collect());
@@ -622,16 +662,16 @@ impl Shared {
             return;
         }
         let Some(link) = conn.connection().filter(|c| c.is_connected()) else { return };
-        let known: Vec<(WorkspaceUid, u64)> = {
-            let catalog = self.ctx.catalog.lock();
-            catalog.host(host).map(|h| h.workspaces.iter().map(|w| (w.uid, w.id)).collect()).unwrap_or_default()
-        };
         let (how, turn) = {
             let mut d = self.desk.lock();
             let d = &mut *d;
             let Some(open) = &mut d.open else { return };
-            let id = known.iter().find(|(uid, _)| *uid == open.uid).map(|(_, id)| *id);
-            let (uid, name, at) = (open.uid, open.name.clone(), open.name_updated_at);
+            let (uid, id, has_tabs) = {
+                let catalog = self.ctx.catalog.lock();
+                let has_tabs = catalog.parts(open.uid).iter().any(|(h, w)| *h == host && !w.layout.tabs.is_empty());
+                (catalog.wire_uid(open.uid), catalog.part(host, open.uid).map(|w| w.id), has_tabs)
+            };
+            let (name, at) = (open.name.clone(), open.name_updated_at);
             if let Some(twin) = self.twin(open, host) {
                 if let Some(at) = open.hosts.iter().position(|h| h.host == host) {
                     // One way is enough.
@@ -659,7 +699,9 @@ impl Shared {
             }
             if open.host(host).is_none() {
                 // Somebody brought this host in, or it wasn't known before.
-                let Some(id) = id else { return };
+                // Without tabs it would only be left again, and joined again
+                // as soon as goattyd tells about that.
+                let Some(id) = id.filter(|_| has_tabs) else { return };
                 open.hosts.push(HostTabs {
                     host: host.into(),
                     slice: Slice::cached(id, saved::Layout::default()),
@@ -705,7 +747,7 @@ impl Shared {
         // That isn't ours to change.
         let other = joined.as_ref().is_ok_and(|(info, _)| {
             let d = self.desk.lock();
-            d.turn == turn && d.open.as_ref().is_some_and(|o| o.uid != info.uid)
+            d.turn == turn && d.open.as_ref().is_some_and(|o| self.ctx.catalog.lock().wire_uid(o.uid) != info.uid)
         });
         if other {
             link.leave_workspace(self.view);
@@ -718,7 +760,7 @@ impl Shared {
             self.conn(host).refresh();
             let mut d = self.desk.lock();
             let uid = d.open.as_ref().filter(|_| d.turn == turn).map(|o| o.uid);
-            let listed = |uid| self.ctx.catalog.lock().parts(uid).iter().any(|(h, _)| *h == host);
+            let listed = |uid| self.ctx.catalog.lock().part(host, uid).is_some();
             if uid.is_some_and(|uid| !listed(uid)) && !d.fresh.contains(host) {
                 self.part_gone(&mut d, host);
                 return;
@@ -808,6 +850,7 @@ impl Shared {
                 d.note = Some("This workspace was closed.".into());
             }
         }
+        self.rename_main(d);
         self.told();
     }
 
@@ -867,16 +910,24 @@ impl Shared {
         }
     }
 
-    /// Every host tells the others' names to clients that don't know them.
+    /// Every host tells the others' names to clients that don't know them,
+    /// and forgets those that have no tabs in the workspace anymore.
     fn publish_peers(self: &Arc<Self>) {
+        let uid;
         let parts: Vec<(String, u64, u32)> = {
             let d = self.desk.lock();
             let Some(open) = &d.open else { return };
-            open.hosts.iter().filter(|h| h.joined).map(|h| (h.host.clone(), h.slice.id, h.slice.mine.tabs.len() as u32)).collect()
+            let parts = open.hosts.iter().filter(|h| h.joined).map(|h| (h.host.clone(), h.slice.id, h.slice.mine.tabs.len() as u32));
+            uid = open.uid;
+            parts.filter(|p| p.2 > 0).collect()
         };
-        if parts.len() < 2 {
-            return;
-        }
+        let saved = self.ctx.hosts.lock().all().to_vec();
+        let is_over = |h: &Host| {
+            self.is_linked(&h.id)
+                && !parts.iter().any(|(p, _, _)| self.ctx.is_same(p, &h.id))
+                && self.ctx.catalog.lock().part(&h.id, uid).is_none_or(|w| w.layout.tabs.is_empty())
+        };
+        let over: Vec<&Host> = saved.iter().filter(|h| is_over(h)).collect();
         let peer = |host: &str, tabs: u32| {
             let h = self.saved_host(host)?;
             let dns = h.address.ends_with(".ts.net").then(|| h.address.clone());
@@ -894,10 +945,12 @@ impl Shared {
                 catalog.host(host).and_then(|h| h.workspaces.iter().find(|w| w.id == *id)).map(|w| w.peers.clone()).unwrap_or_default()
             };
             let mut peers = known.clone();
+            peers.retain(|p| !over.iter().any(|h| is_peer(p, h)));
             for (other, _, tabs) in parts.iter().filter(|(o, _, _)| o != host) {
                 let (Some(h), Some(new)) = (self.saved_host(other), peer(other, *tabs)) else { continue };
-                if !peers.iter().any(|p| is_peer(p, &h)) {
-                    peers.push(new);
+                match peers.iter_mut().find(|p| is_peer(p, &h)) {
+                    Some(p) => p.tabs = *tabs,
+                    None => peers.push(new),
                 }
             }
             let (id, link) = (*id, self.conn(host).connection());
@@ -931,19 +984,52 @@ impl Shared {
 
     /// The last tab is closed: there's nothing left to show.
     fn close_if_over(self: &Arc<Self>) {
+        let mut left = Vec::new();
         let over = {
             let mut d = self.desk.lock();
             let d = &mut *d;
             let Some(open) = &mut d.open else { return };
             let fresh = &d.fresh;
-            if d.goal.is_none() && open.hosts.len() > 1 {
-                open.hosts.retain(|h| fresh.contains(&h.host) || !(h.joined && h.slice.is_over()));
+            let over = d.goal.is_none() && open.hosts.iter().all(|h| h.joined && h.slice.mine.tabs.is_empty() && !fresh.contains(&h.host));
+            if d.goal.is_none() && !over {
+                left = open.hosts.extract_if(.., |h| h.joined && h.slice.is_over() && !fresh.contains(&h.host)).collect();
+                for part in &left {
+                    // Or the next look at the catalog brings it back.
+                    self.note(open, part);
+                }
+                if !left.is_empty() {
+                    self.rename_main(d);
+                }
             }
-            d.goal.is_none() && open.hosts.iter().all(|h| h.joined && h.slice.mine.tabs.is_empty() && !fresh.contains(&h.host))
+            over
         };
         if over {
-            self.leave();
+            return self.leave();
         }
+        if left.is_empty() {
+            return;
+        }
+        for part in left {
+            self.leave_part(part);
+        }
+        self.publish_peers();
+    }
+
+    /// The last tab on this host is closed, and there are some on others.
+    fn leave_part(self: &Arc<Self>, part: HostTabs) {
+        let me = self.clone();
+        spawn("goatty-leave", move || {
+            let conn = me.conn(&part.host);
+            let _order = conn.view_order.lock();
+            // It may be back already.
+            let Some(link) = conn.connection().filter(|_| me.desk.lock().part(&part.host).is_none()) else { return };
+            if link.shown_workspace(me.view) == Some(part.slice.id) {
+                link.leave_workspace(me.view);
+            }
+            // What's opened there later has nothing to do with the others.
+            // goattyd may have ended the workspace, and them with it.
+            let _ = link.set_workspace_peers(part.slice.id, vec![]);
+        });
     }
 
     fn save(self: &Arc<Self>, host: &str) {
@@ -1000,6 +1086,7 @@ impl Shared {
             }
         }
         self.close_if_over();
+        self.publish_peers();
         self.sync_panes();
         self.follow();
         self.told();
@@ -1231,7 +1318,11 @@ impl Shared {
                 for twin in twins {
                     twin.hear_sessions(sessions.clone(), at);
                 }
-                self.join(&host);
+                // It may have named another one that's connected already.
+                let others: Vec<String> = self.conns.lock().keys().filter(|h| **h != host).cloned().collect();
+                for host in std::iter::once(host).chain(others) {
+                    self.join(&host);
+                }
                 self.proceed();
                 self.told();
             }
@@ -1306,7 +1397,7 @@ impl Shared {
             WorkspaceEvent::Rejoined { info, layout } => {
                 let mut d = self.desk.lock();
                 let Some(open) = &mut d.open else { return };
-                if info.uid != open.uid {
+                if info.uid != self.ctx.catalog.lock().wire_uid(open.uid) {
                     // It was closed meanwhile, and goattyd gave us another.
                     self.part_gone(&mut d, host);
                     if d.open.is_some()

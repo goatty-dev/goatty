@@ -491,7 +491,7 @@ impl Shared {
             return Err(CoreError::NotConnected);
         }
         // Hosts that aren't connected hear it when they're joined.
-        if let Some(o) = self.desk.lock().open.as_mut().filter(|o| o.uid == uid) {
+        if let Some(o) = self.desk.lock().open.as_mut().filter(|o| self.is_workspace(o, uid)) {
             (o.name, o.name_updated_at) = (name.into(), now);
         }
         self.ctx.changed(crate::Topic::Workspaces);
@@ -510,7 +510,7 @@ impl Shared {
                 None => return Err(format!("{} isn't connected. Connect it first.", self.host_label(&host)).into()),
             }
         }
-        if self.desk.lock().open.as_ref().is_some_and(|o| o.uid == uid) {
+        if self.desk.lock().open.as_ref().is_some_and(|o| self.is_workspace(o, uid)) {
             self.leave();
         }
         for (conn, link, id) in links {
@@ -541,7 +541,10 @@ impl Shared {
     /// made.
     pub fn neighbor_workspace(&self, by: i32) -> Option<WorkspaceUid> {
         let open = self.desk.lock().open.as_ref().map(|o| o.uid);
-        let all = self.ctx.catalog.lock().order();
+        let (open, all) = {
+            let catalog = self.ctx.catalog.lock();
+            (open.map(|o| catalog.canonical(o)), catalog.order())
+        };
         let at = all.iter().position(|u| Some(*u) == open);
         let next = match at {
             Some(at) => (at as i32 + by).rem_euclid(all.len() as i32) as usize,

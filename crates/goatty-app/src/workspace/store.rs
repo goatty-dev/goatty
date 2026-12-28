@@ -92,11 +92,20 @@ pub struct WorkspaceSummary {
     pub live_members: Vec<(Arc<Connection>, WorkspaceInfo)>,
     /// All persisted hosts belonging to this workspace (including not-yet-connected ones).
     pub saved_hosts: Vec<SavedHost>,
-    /// Deduplicated peers advertised by `live_members`, minus user-dismissed ones.
+    /// Deduplicated peers with tabs advertised by `live_members`, minus
+    /// user-dismissed ones.
     pub peers: Vec<WorkspacePeer>,
 }
 
 impl WorkspaceSummary {
+    /// The saved hosts to bring back with this workspace. None for Main:
+    /// every goattyd has one under the same uid, so a host saved with it may
+    /// only have been seen with a Main of its own (in another window, say).
+    /// Which ones belong together is what its daemons say ([`Self::peers`]).
+    pub fn returning_hosts(&self) -> &[SavedHost] {
+        if self.uid.is_main() { &[] } else { &self.saved_hosts }
+    }
+
     /// Whether this workspace has any tabs, running sessions, or saved hosts.
     pub fn is_empty(&self) -> bool {
         self.live_members.iter().all(|(_, w)| w.tabs == 0 && w.sessions.is_empty()) && self.saved_hosts.is_empty()
@@ -250,7 +259,9 @@ impl SavedWorkspaces {
                     rec.active = rec.active.max(w.active);
                     if let Some(sh) = saved_host {
                         if has_presence {
-                            if !rec.hosts.iter().any(|o| o.is(sh)) {
+                            // That it has tabs in its own Main doesn't bring
+                            // it into this computer's (see `ensure`).
+                            if !w.uid.is_main() && !rec.hosts.iter().any(|o| o.is(sh)) {
                                 rec.hosts.push(sh.clone());
                             }
                         } else {
@@ -267,7 +278,7 @@ impl SavedWorkspaces {
                             name: w.name.clone(),
                             name_updated_at: w.name_updated_at,
                             active: w.active,
-                            hosts: if has_presence { saved_host.cloned().into_iter().collect() } else { Vec::new() },
+                            hosts: if has_presence && !w.uid.is_main() { saved_host.cloned().into_iter().collect() } else { Vec::new() },
                             dismissed_peers: Vec::new(),
                         });
                     }
@@ -595,7 +606,7 @@ impl Store {
         for s in &mut out {
             let dismissed: &[String] = self.saved.get(s.uid).map(|r| r.dismissed_peers.as_slice()).unwrap_or(&[]);
             for (_, w) in &s.live_members {
-                for p in &w.peers {
+                for p in w.peers.iter().filter(|p| p.tabs > 0) {
                     let key = peer_key(p);
                     if dismissed.iter().any(|d| d == &key) {
                         continue;
@@ -722,7 +733,13 @@ mod tests {
         let (changed, _) = reloaded.ingest_host(Some(&devbox), &[info(8, WorkspaceUid::MAIN, "Main", 0, 1, 600)]);
         assert!(changed);
         assert_eq!(reloaded.get(api_uid).unwrap().hosts, vec![local.clone()]);
-        assert_eq!(reloaded.get(WorkspaceUid::MAIN).unwrap().hosts, vec![local, devbox]);
+        // Each has a Main of its own; only showing them together joins them.
+        assert!(reloaded.get(WorkspaceUid::MAIN).unwrap().hosts.is_empty());
+        assert!(reloaded.ensure(WorkspaceUid::MAIN, "Main", 0, 700, Some(devbox.clone())));
+        reloaded.ingest_host(Some(&devbox), &[info(8, WorkspaceUid::MAIN, "Main", 0, 1, 800)]);
+        assert_eq!(reloaded.get(WorkspaceUid::MAIN).unwrap().hosts, vec![devbox.clone()]);
+        reloaded.ingest_host(Some(&devbox), &[info(8, WorkspaceUid::MAIN, "Main", 0, 0, 900)]);
+        assert!(reloaded.get(WorkspaceUid::MAIN).unwrap().hosts.is_empty(), "its last tab closed");
     }
 
     #[test]

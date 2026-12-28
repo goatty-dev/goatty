@@ -884,7 +884,7 @@ impl Host {
         let result = {
             let mut timed = DeadlineStream::new(&mut stream, deadline);
             self.gateway.accept_with_io(&mut timed, true, move || {
-                // Human approval wait finished: grant a fresh I/O deadline for the final reply.
+                // The wait for a human and the save are over: a fresh I/O deadline for the final answer.
                 deadline_reset.set(Instant::now() + timeout);
             })
         };

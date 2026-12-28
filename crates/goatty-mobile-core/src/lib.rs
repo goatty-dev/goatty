@@ -142,6 +142,12 @@ impl Ctx {
         hosts.iter().map(|h| h.label().to_string()).collect()
     }
 
+    /// See [`Catalog::link_mains`].
+    fn link_mains(&self) -> bool {
+        let hosts = self.hosts.lock().all().to_vec();
+        self.catalog.lock().link_mains(&hosts)
+    }
+
     /// One computer has one color, whichever way leads to it. True if that
     /// changes anything.
     fn match_colors(&self) -> bool {

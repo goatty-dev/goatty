@@ -1068,6 +1068,7 @@ impl HostConn {
             return Ok(());
         }
         let known = self.ctx.catalog.lock().update(&self.id, now_unix(), &sessions, &workspaces, &layouts);
+        let known = self.ctx.link_mains() || known;
         let (changed, first) = {
             let mut s = self.state.lock();
             s.sessions_at = Some(now_unix());

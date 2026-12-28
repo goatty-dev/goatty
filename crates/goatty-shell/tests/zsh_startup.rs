@@ -842,7 +842,9 @@ fn reloads_on_request() {
     assert_eq!(svc.reload_shells().unwrap(), 1);
     sh.wait_for_prompts(n + 1);
     sh.wait_for_idle();
-    sh.run("print -r -- W=${w:-unset}; kill %1");
+    // `wait`: or zsh may report the killed job while it sets up the next
+    // prompt, and draws that again without turning bracketed paste on.
+    sh.run("print -r -- W=${w:-unset}; kill %1; wait %1");
     let text = sh.text();
     assert!(text.contains("once your jobs are done") && text.contains("W=1"), "{text}");
 

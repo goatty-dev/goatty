@@ -381,6 +381,72 @@ fn a_workspace_spans_two_hosts() {
 
 #[test]
 #[ignore = "needs testhost/run.sh up"]
+fn every_host_has_its_own_main() {
+    let _upset = Upset(HOST.write());
+    // What other tests left there: only a new goattyd surely has a Main.
+    in_host("for u in dev second; do su $u -c '~/.local/bin/goattyd stop --force; rm -rf ~/.local/state/goatty/sessions'; done");
+    let p = phone("dev");
+    p.app.set_area(SIZE, false);
+    assert_eq!(p.connect().phase, Phase::Connected);
+    let other = p.app.save_host(host("second"), None).unwrap();
+    p.app.connect(other.clone());
+    let main = |id: &str| p.app.start_view().workspaces.into_iter().find(|w| w.name == "Main" && w.hosts.iter().any(|h| h.host_id == id));
+    p.wait("both connected", || {
+        gm_cli::answer_all(&p.app, PASSWORD);
+        p.app.hosts().iter().all(|h| h.phase == Phase::Connected && h.sessions_at.is_some()).then_some(())
+    });
+    for id in [&p.host, &other] {
+        if let Some(w) = main(id) {
+            p.app.close_workspace(w.uid, true).unwrap();
+        }
+    }
+    p.wait("nothing in them", || (main(&p.host).is_none() && main(&other).is_none()).then_some(()));
+    // Nothing may come and go, whatever the other host has.
+    let steady = |what: &str, hosts: &[&String]| {
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < until {
+            let w = p.app.workspace().unwrap();
+            assert_eq!(w.hosts.iter().map(|h| &h.host_id).collect::<Vec<_>>(), hosts, "{what}");
+            assert!(w.elsewhere.is_empty(), "{what}: {w:#?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let shell = |host: &String| {
+        p.app.open(Target::Shell { host: host.clone(), cwd: None }).unwrap();
+        p.workspace("a shell", |w| w.saved && w.tabs.len() == 1 && w.tabs[0].host_id == *host && attached(&w.tabs[0]))
+    };
+    let here = shell(&p.host);
+    steady("the other Main is empty", &[&p.host]);
+
+    let there = shell(&other);
+    assert_ne!(here.uid, there.uid);
+    p.wait("a card each", || (main(&p.host)?.uid != main(&other)?.uid).then_some(()));
+    p.app.open(Target::Workspace { uid: here.uid.clone(), tab: None }).unwrap();
+    p.workspace("back", |w| w.uid == here.uid && w.hosts[0].joined);
+    steady("the other Main has a tab of its own", &[&p.host]);
+
+    // Brought in, it belongs to this one until its last tab there is closed.
+    p.app.open(Target::AddHost { host: other.clone() }).unwrap();
+    p.workspace("both", |w| w.saved && w.hosts.len() == 2 && w.tabs.len() == 3 && w.tabs.iter().all(attached));
+    p.wait("one card", || (main(&p.host)?.uid == main(&other)?.uid).then_some(()));
+    steady("shared", &[&p.host, &other]);
+    for _ in 0..2 {
+        let w = p.app.workspace().unwrap();
+        let tab = w.tabs.iter().find(|t| t.host_id == other).unwrap().id;
+        p.act(A::CloseTab { tab: Some(tab) });
+        p.workspace("closed", |v| v.saved && v.tabs.len() == w.tabs.len() - 1);
+    }
+    p.workspace("one host left", |w| w.hosts.len() == 1);
+    steady("the other one is over", &[&p.host]);
+    p.app.leave_workspace();
+    p.app.open(Target::Workspace { uid: here.uid, tab: None }).unwrap();
+    p.workspace("again", |w| w.hosts[0].joined);
+    steady("and stays so", &[&p.host]);
+    end(&p);
+}
+
+#[test]
+#[ignore = "needs testhost/run.sh up"]
 fn agents_tell_when_they_wait() {
     let _host = quiet();
     let p = phone("dev");
