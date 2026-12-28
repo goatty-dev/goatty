@@ -172,6 +172,7 @@ impl Workspace {
         let width = sidebar.drawn_width(f32::from(window.viewport_size().width) - super::chrome::frame_width(window));
         let c = Colors::get(cx);
         let strip = self.strip_items(cx);
+        self.strip_motion.reset();
         let ui_font = cx.global::<AppSettings>().ui_font.clone();
         let frame = div()
             .id("tab-sidebar")
@@ -192,7 +193,7 @@ impl Workspace {
             if title { this.title_bar_area(rest, window, cx) } else { rest }
         };
         // The highlight as it glides between tabs: like the active row or tile.
-        let glide = super::tab_motion::Look::Row { radius: px(radius::of(radius::CONTROL)) };
+        let glide = px(radius::of(radius::CONTROL));
         if sidebar.folded {
             let mut tiles: Vec<AnyElement> = Vec::with_capacity(strip.len());
             for (n, item) in strip.into_iter().enumerate() {
@@ -424,7 +425,7 @@ impl Workspace {
     fn sidebar_row(&self, t: TabView, row_width: f32, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let hover_group = SharedString::from(format!("tab-{}", t.id));
         let icon = self.tab_icon(&t, 15.0, c, cx, || Icon::Terminal.svg().size(px(15.)).text_color(c.ui.muted).into_any_element());
-        let icon = quiet_icon(icon, t.active, hover_group);
+        let icon = quiet_icon(icon, t.emphasis, hover_group);
         let title = self.tab_title(&t);
         // While an agent works or waits, what it does says more than where.
         let doing = t.status.as_ref().filter(|s| matches!(s.state, StatusState::Working | StatusState::Blocked)).map(|s| {
@@ -476,7 +477,7 @@ impl Workspace {
                 d.when(!t.gliding, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
                     .text_color(c.ui.text)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
+                    .child(self.tab_motion.record(self.tab_scroll.handle().clone()))
             })
             .when(!t.active, |d| d.text_color(c.ui.muted).hover(|s| s.bg(c.hover).text_color(c.ui.text)))
             .when(waiting, |d| d.bg(c.ui.warning.opacity(0.12)).text_color(c.ui.text))
@@ -712,7 +713,7 @@ impl Workspace {
             shell
                 .when(t.active, |d| {
                     d.when(!t.gliding, |d| d.bg(c.terminal).when(!c.translucent, |d| d.shadow_sm()))
-                        .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
+                        .child(self.tab_motion.record(self.tab_scroll.handle().clone()))
                 })
                 .when(!t.active, |d| d.hover(|s| s.bg(c.hover)))
                 .tooltip(tooltip(tip))

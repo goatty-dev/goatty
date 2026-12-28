@@ -56,12 +56,15 @@ use gpui::{
 
 use goatty_term::{ProgressState, StatusState};
 
+use super::backdrop::{GroupLine, Highlight, TabBarLook};
 use super::gestures::{Wheel, reorder_target};
 use super::groups::{Group, StripItem};
 use super::icons::{IconColor, icon_for};
+use super::pane_motion::mix_color;
 use super::switcher::ChipPlace;
 use super::tab_detail::{self, Detail, Facts};
-use super::{DraggedTab, Tab, Workspace, marks, tab_motion};
+use super::tab_motion::Key;
+use super::{DraggedTab, Tab, Workspace, marks};
 use super::{backdrop, chrome};
 use crate::actions::{NewTab, OpenSettings};
 use crate::agent::{self, AgentStatus, Identity};
@@ -93,6 +96,9 @@ fn active_compact() -> backdrop::TabShape {
 /// How far background modern tabs float above the bar's bottom edge.
 pub(super) const MODERN_LIFT: f32 = MODERN_TAB_HEIGHT - MODERN_BACK_HEIGHT - 2.0;
 const COMPACT_HEIGHT: f32 = 26.0;
+/// How far compact background tabs end above the bar's bottom edge, where
+/// the seam and the groups' lines run.
+const COMPACT_LIFT: f32 = 2.0;
 /// Modern tabs share the strip down to this width; then it scrolls.
 const MIN_TAB: f32 = 96.0;
 const MAX_TAB: f32 = 220.0;
@@ -460,13 +466,12 @@ pub(super) struct TabView {
     pub group_end: bool,
     /// Drawn after another background tab: a faint divider between them.
     pub divider: bool,
-    /// Right after / right before the active tab in the strip (a group's
-    /// line makes room for its flared corners).
-    pub prev_active: bool,
-    pub next_active: bool,
     /// Active, and its highlight is still gliding here from the tab shown
-    /// before (`tab_motion`): it doesn't paint its own.
+    /// before (`tab_motion`): a sidebar row doesn't paint its own.
     pub gliding: bool,
+    /// How much it looks like the active tab (`0..=1`), as the highlight
+    /// arrives or leaves.
+    pub emphasis: f32,
 }
 
 /// A progress line: how full, or moving when it can't tell.
@@ -621,13 +626,10 @@ impl Workspace {
         let c = Colors::get(cx);
         let style = cx.global::<AppSettings>().client.tabs.style;
         let modern = style != TabStyle::Compact;
-        // The active tab records itself during prepaint, if it's shown.
-        self.active_tab_slot.set(None);
         let (labels, tabs) = strip.iter().fold((0.0, 0), |(l, t), i| match i {
             StripItem::Group(g) => (l + group_label_width(g), t),
             StripItem::Tab(_) => (l, t + 1),
         });
-        let active_at = strip.iter().position(|i| matches!(i, StripItem::Tab(t) if t.active));
         let bar = self.caption;
         let win_bar = bar == chrome::Caption::Windows;
         let csd = self.has_custom_title_bar(window);
@@ -641,36 +643,57 @@ impl Workspace {
         let width = modern_tab_width(room, tabs);
         let height = if modern { MODERN_HEIGHT } else { COMPACT_HEIGHT };
         let overflow = Overflow::of(self.tab_scroll.handle());
-        // The highlight as it glides between tabs: like the active tab.
-        let glide = tab_motion::Look::Tab {
+        // Tabs that were opened, closed or moved slide to their places.
+        let keys = strip.iter().map(|i| match i {
+            StripItem::Group(g) => Key::Group(g.label.clone()),
+            StripItem::Tab(t) => Key::Tab(t.id),
+        });
+        let keys = keys.chain(self.ghost_peers.iter().map(|g| Key::Ghost(g.peer.label.clone().into()))).collect();
+        if self.strip_motion.begin(keys, cx.reduce_motion(), Instant::now()) {
+            window.request_animation_frame();
+        }
+        // Everything still slides in from past the strip's end when tabs
+        // closed: unless the strip is full, it draws that far.
+        let overhang = if overflow.any() { 0.0 } else { self.strip_motion.overhang() };
+        let line = strip.iter().find_map(|i| match i {
+            StripItem::Tab(t) if t.active => Some(outline(t, c)),
+            _ => None,
+        });
+        let look = TabBarLook {
             shape: if modern { active_modern() } else { active_compact() },
-            // See-through, the bar's fill draws the flares around it.
-            flares: !c.translucent,
-            line: strip
-                .iter()
-                .find_map(|i| match i {
-                    StripItem::Tab(t) if t.active => Some(outline(t, c)),
-                    _ => None,
-                })
-                .map_or((px(0.), c.terminal), |(w, line)| (px(w), line)),
+            top: chrome::top_radii(window),
+            bar: c.bar,
+            terminal: c.terminal,
+            translucent: c.translucent,
+            seam: seam(c),
+            line: line.map_or((1.0, seam(c)), |line| self.tab_motion.line(line)),
+            group_line: GROUP_LINE,
         };
+        let backdrop = backdrop::tab_bar(look, self.bar_places(&strip));
         // A divider goes between two background tabs, never next to the
         // active one or a group's label.
         let mut after_tab = false;
         let mut items: Vec<AnyElement> = Vec::with_capacity(strip.len());
         for (at, item) in strip.into_iter().enumerate() {
-            let next_active = active_at == Some(at + 1);
             match item {
                 StripItem::Group(g) => {
                     after_tab = false;
-                    items.push(self.group_label(g, modern, at == 0, next_active, c, cx));
+                    let key = Key::Group(g.label.clone());
+                    let label = self.group_label(g, modern, at == 0, c, cx);
+                    items.push(self.strip_item(key, false, label));
                 }
                 StripItem::Tab(mut t) => {
-                    t.divider = after_tab && !t.active;
-                    t.prev_active = at > 0 && active_at == Some(at - 1);
-                    t.next_active = next_active;
-                    after_tab = !t.active;
-                    items.push(if modern { self.modern_tab(t, width, c, cx) } else { self.compact_tab(t, c, cx) });
+                    // Nor where the highlight is just leaving.
+                    let background = !t.active && t.emphasis == 0.0;
+                    t.divider = after_tab && background;
+                    after_tab = background;
+                    // A dragged tab leaves its place empty: no highlight.
+                    let (key, active) = (Key::Tab(t.id), t.active && !t.dragged);
+                    if t.dragged {
+                        self.strip_motion.settle(&key);
+                    }
+                    let tab = if modern { self.modern_tab(t, width, c, cx) } else { self.compact_tab(t, c, cx) };
+                    items.push(self.strip_item(key, active, tab));
                 }
             }
         }
@@ -722,6 +745,8 @@ impl Workspace {
             .when(!modern, |d| d.h_full())
             .child(new_tab)
             .child(more);
+        // The tabs push it along.
+        let new_tab = self.strip_motion.item(Key::NewTab, new_tab.into_any_element(), None, None);
         let settings = div()
             .id("tab-settings")
             .flex_none()
@@ -758,15 +783,7 @@ impl Workspace {
             .on_scroll(cx.listener(Self::on_tabs_scroll))
             .when(modern, |d| d.items_end().pl(px(6.)).when(!win_bar, |d| d.pr(px(6.))).gap(px(2.)))
             .when(!modern, |d| d.items_stretch().text_size(px(12.)))
-            .map(|d| {
-                if c.translucent {
-                    let shape = if modern { active_modern() } else { active_compact() };
-                    d.child(backdrop::tab_bar(self.active_tab_slot.clone(), shape, chrome::top_radii(window), c.bar, c.terminal, seam(c)))
-                } else {
-                    // The seam to the panes, which the active tab opens.
-                    d.bg(c.bar).child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(seam(c)))
-                }
-            })
+            .child(backdrop)
             .children(chrome::traffic_light_room(bar, window, cx))
             .children(left)
             .children(self.workspace_chip(if modern { ChipPlace::Modern } else { ChipPlace::Compact }, cx))
@@ -778,8 +795,6 @@ impl Workspace {
                     .min_w_0()
                     .flex_shrink(1.)
                     .h_full()
-                    // Under the tabs, and not one of the strip's items.
-                    .child(self.tab_motion.highlight(glide, c.terminal))
                     .child(self.tab_scroll.keep_alive())
                     .child(
                         // The tabs scroll sideways when they don't fit.
@@ -793,12 +808,14 @@ impl Workspace {
                             .track_scroll(self.tab_scroll.handle())
                             // Room for the active tab's flared corners.
                             .when(modern, |d| d.items_end().gap(px(2.)).px(px(FLARE)))
+                            .when(overhang > 0.0, |d| d.pr(px(overhang + if modern { FLARE } else { 0.0 })).mr(px(-overhang)))
                             .children(items)
                             .children(self.ghost_peer_chips(modern, c, cx)),
                     )
-                    // More tabs this way.
-                    .when(overflow.back, |d| d.child(edge_fade(Scroll::Back, c)))
-                    .when(overflow.forward, |d| d.child(edge_fade(Scroll::Forward, c)))
+                    // More tabs this way. See-through, the bar's color over
+                    // the bar would be a dark band: the arrows say it alone.
+                    .when(overflow.back && !c.translucent, |d| d.child(edge_fade(Scroll::Back, c)))
+                    .when(overflow.forward && !c.translucent, |d| d.child(edge_fade(Scroll::Forward, c)))
                     .child(watch_overflow(self.tab_scroll.handle().clone(), overflow)),
             )
             .when(overflow.any(), |d| {
@@ -809,6 +826,45 @@ impl Workspace {
             .child(settings)
             .children(right);
         chrome::round_top(bar, window).into_any_element()
+    }
+
+    /// `child`, the strip's item `key`, where it's drawn this frame.
+    fn strip_item(&self, key: Key, active: bool, child: AnyElement) -> AnyElement {
+        let motion = active.then(|| self.tab_motion.clone());
+        self.strip_motion.item(key, child, Some(self.tab_scroll.handle().clone()), motion).into_any_element()
+    }
+
+    /// Where the strip, the active tab's highlight and the host groups'
+    /// lines are, once the strip was prepainted (for `backdrop::tab_bar`).
+    fn bar_places(
+        &self,
+        strip: &[StripItem],
+    ) -> impl FnOnce() -> (gpui::Bounds<gpui::Pixels>, Option<Highlight>, Vec<GroupLine>) + 'static {
+        // Each open group's line runs from its label to its last tab.
+        let mut groups: Vec<(Hsla, Key, Vec<Key>)> = Vec::new();
+        for item in strip {
+            match item {
+                StripItem::Group(g) if !g.folded => groups.push((g.color, Key::Group(g.label.clone()), Vec::new())),
+                StripItem::Group(_) => {}
+                StripItem::Tab(t) => {
+                    if let Some((_, _, tabs)) = groups.last_mut() {
+                        tabs.push(Key::Tab(t.id));
+                    }
+                }
+            }
+        }
+        let (scroll, items, motion) = (self.tab_scroll.handle().clone(), self.strip_motion.clone(), self.tab_motion.clone());
+        move || {
+            let offset = scroll.offset();
+            let lines = groups.into_iter().filter_map(|(color, label, tabs)| {
+                let from = items.span(&label, offset)?.0 + px(GROUP_LABEL_INSET);
+                // Tabs trade places while they slide: the one furthest along.
+                let to = tabs.iter().filter_map(|t| items.span(t, offset)).map(|(_, right)| right).max()? - px(2.);
+                (from < to).then_some(GroupLine { from, to, color })
+            });
+            let highlight = motion.frame().map(|(tab, strip)| Highlight { tab, strip });
+            (scroll.bounds(), highlight, lines.collect())
+        }
     }
 
     /// Build the pill chip for an unconnected/offline peer host, matching
@@ -920,14 +976,15 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.connect_ghost_peer(&key, window, cx);
                     }));
-                div()
+                let chip = div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .when(modern, |d| d.h(px(MODERN_BACK_HEIGHT)).mb(px(MODERN_LIFT)).ml(px(6.)))
                     .when(!modern, |d| d.h_full().ml(px(6.)))
                     .child(pill)
-                    .into_any_element()
+                    .into_any_element();
+                self.strip_item(Key::Ghost(g.peer.label.clone().into()), false, chip)
             })
             .collect()
     }
@@ -1032,9 +1089,8 @@ impl Workspace {
             group_start: false,
             group_end: false,
             divider: false,
-            prev_active: false,
-            next_active: false,
             gliding: active && self.tab_motion.gliding(),
+            emphasis: self.tab_motion.emphasis(tab.id, active),
         }
     }
 
@@ -1349,6 +1405,8 @@ impl Workspace {
             .justify_center()
             .hover(|s| s.bg(c.ui.text.opacity(0.1)))
             .tooltip(tooltip(tip))
+            // It comes with the highlight.
+            .when(t.active && t.emphasis < 1.0, |d| d.opacity(t.emphasis))
             .child(Icon::Close.svg().size(px(size * 0.66)).text_color(c.ui.muted))
             .map(|d| match no_room {
                 _ if t.active => d,
@@ -1368,7 +1426,7 @@ impl Workspace {
     fn modern_tab(&self, t: TabView, width: f32, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let hover_group = SharedString::from(format!("tab-{}", t.id));
         let icon = self.tab_icon(&t, 14.0, c, cx, || Icon::Terminal.svg().size(px(14.)).text_color(c.ui.muted).into_any_element());
-        let icon = quiet_icon(icon, t.active, hover_group.clone());
+        let icon = quiet_icon(icon, t.emphasis, hover_group.clone());
         // Narrow background tabs leave the room to the title (middle-click
         // or the menu still close them).
         let close = (t.active || width >= NARROW_TAB).then(|| self.close_button(&t, 18.0, None, c, cx));
@@ -1394,61 +1452,31 @@ impl Workspace {
             .tab_shell(&t, Axis::Row, look, cx)
             .flex_none()
             .w(px(width))
+            .pl(px(10.))
+            .pr(px(6.))
             .gap(px(if width < NARROW_TAB { 6. } else { 8. }))
             .text_size(px(text::LABEL))
+            .text_color(mix_color(c.ui.muted, c.ui.text, t.emphasis))
+            .opacity(self.strip_motion.revealed(&Key::Tab(t.id)))
             .child(icon)
             .child(title)
             .children(marker)
             .children(panes)
             .children(close);
         let shell = if t.active {
-            // Outlined in its group's color (continuing the group's line up
-            // its flared corners and around it), else by the bar's seam; it
-            // reaches down and merges into the panes.
-            // Its outline takes room: the padding gives it back, so the
-            // content sits where a background tab's does (#312).
-            // While its highlight glides here, that draws all of it
-            // (`tab_motion`).
-            let (w, line) = outline(&t, c);
-            shell
-                .h(px(MODERN_TAB_HEIGHT))
-                .pl(px(10. - w))
-                .pr(px(6. - w))
-                .pb(px(2. + w))
-                .rounded_t(active_modern().radius)
-                .when(!t.gliding, |d| d.bg(c.terminal))
-                .border_t(px(w))
-                .border_l(px(w))
-                .border_r(px(w))
-                .border_color(if t.gliding { gpui::transparent_black() } else { line })
-                .text_color(c.ui.text)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
-                .when(!t.gliding, |d| d.child(flare(true, w, line, c)).child(flare(false, w, line, c)))
+            // It reaches down and merges into the panes. Its fill, outline
+            // and flared corners are the bar's (`backdrop::tab_bar`).
+            shell.h(px(MODERN_TAB_HEIGHT)).pb(px(2.)).font_weight(gpui::FontWeight::MEDIUM)
         } else {
             // Background tabs float above the bar's bottom edge, where their
-            // group's line runs; the line makes room for the active tab's
-            // flared corners next to it.
-            let room = FLARE - 2.0 - ACTIVE_GROUP_LINE;
-            let left = if t.prev_active { room } else { 0. };
-            let right = if t.group_end {
-                2.
-            } else if t.next_active {
-                room
-            } else {
-                -2.
-            };
+            // group's line runs.
             shell
-                .pl(px(10.))
-                .pr(px(6.))
                 .h(px(MODERN_BACK_HEIGHT))
                 .mb(px(MODERN_LIFT))
                 .rounded(px(radius::of(radius::CONTROL - 2.)))
-                .text_color(c.ui.muted)
                 .hover(|s| s.bg(c.hover).text_color(c.ui.text))
                 .when(waiting, |d| d.bg(c.ui.warning.opacity(0.14)).text_color(c.ui.text))
                 .when(t.divider, |d| d.child(divider(hover_group, -1.5, c)))
-                .when_some(t.group, |d, color| d.child(group_line(color, -MODERN_LIFT, left, right, false, t.group_end)))
         };
         shell.children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 10.0, c))).into_any_element()
     }
@@ -1456,15 +1484,14 @@ impl Workspace {
     fn compact_tab(&self, t: TabView, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let mono = cx.global::<AppSettings>().client.font.family.clone().unwrap_or_else(|| "monospace".into());
         let hover_group = SharedString::from(format!("tab-{}", t.id));
-        let fg = if t.active { c.ui.text } else { c.ui.muted };
+        let fg = mix_color(c.ui.muted, c.ui.text, t.emphasis);
         let icon = self.agent_logo(&t, 12.0, fg, cx).or_else(|| self.process_icon(t.process.as_deref(), 12.0, None, c, cx));
-        let icon = icon.map(|i| quiet_icon(i, t.active, hover_group.clone()));
+        let icon = icon.map(|i| quiet_icon(i, t.emphasis, hover_group.clone()));
         let title = self.tab_title(&t);
         let marker = self.tab_marker(&t, 11.0, c);
         let waiting = !t.active && is_waiting(&t);
         let number = SharedString::from(format!("{}", t.index + 1));
         let number_color = if t.active { t.group.unwrap_or(c.ui.accent_text) } else { c.ui.muted.opacity(0.75) };
-        let (w, line) = outline(&t, c);
         let look = super::TabDragLook::Compact { width: 160.0, height: COMPACT_HEIGHT };
         let shell = self.tab_shell(&t, Axis::Row, look, cx).flex_none().max_w(px(220.)).gap(px(6.)).font_family(mono).text_color(fg);
         if t.dragged {
@@ -1477,25 +1504,15 @@ impl Workspace {
                 .into_any_element();
         }
         shell
+            .px(px(10.))
+            .opacity(self.strip_motion.revealed(&Key::Tab(t.id)))
             .when(t.active, |d| {
-                // Like the modern tab: outlined in its group's color (or by the
-                // seam) and merging into the panes.
-                // Inset from the window's top edge, so the outline's top shows.
-                // The padding gives back the room the inset and the outline
-                // take, so the content doesn't move when the tab activates (#312).
-                d.when(!t.gliding, |d| d.bg(c.terminal))
-                    .mt(px(2.))
-                    .px(px(10. - w))
-                    .pb(px(2. + w))
-                    .rounded_t(active_compact().radius)
-                    .border_t(px(w))
-                    .border_l(px(w))
-                    .border_r(px(w))
-                    .border_color(if t.gliding { gpui::transparent_black() } else { line })
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(self.tab_motion.record(self.tab_scroll.handle().clone(), self.active_tab_slot.clone()))
+                // Like the modern tab, drawn by the bar. Inset from the
+                // window's top edge, so the outline's top shows.
+                d.mt(px(COMPACT_LIFT)).pb(px(COMPACT_LIFT)).font_weight(gpui::FontWeight::MEDIUM)
             })
-            .when(!t.active, |d| d.px(px(10.)).hover(|s| s.bg(c.hover).text_color(c.ui.text)))
+            // The padding keeps the content where the active tab's is (#312).
+            .when(!t.active, |d| d.mb(px(COMPACT_LIFT)).pt(px(COMPACT_LIFT)).hover(|s| s.bg(c.hover).text_color(c.ui.text)))
             .when(waiting, |d| d.bg(c.ui.warning.opacity(0.16)).text_color(c.ui.text))
             .when(t.divider, |d| d.child(divider(hover_group, -0.5, c)))
             .child(div().flex_none().text_color(number_color).child(number))
@@ -1503,9 +1520,6 @@ impl Workspace {
             .child(title)
             .children(marker)
             .when(t.panes > 1, |d| d.child(div().flex_none().opacity(0.7).child(SharedString::from(format!("[{}]", t.panes)))))
-            .when_some(t.group.filter(|_| !t.active), |d, color| {
-                d.child(group_line(color, 0.0, 0.0, if t.group_end { 2. } else { 0. }, false, t.group_end))
-            })
             .children(t.progress.map(|bar| progress_line(bar, ("tab-progress", t.id), 4.0, c)))
             .into_any_element()
     }
@@ -1601,15 +1615,13 @@ impl Workspace {
         }
     }
 
-    /// A host group's label in the strip: its chip (`group_chip`), with the
-    /// group's line along the bar's bottom edge starting under it.
-    fn group_label(&self, g: Group, modern: bool, first: bool, next_active: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
-        let folded = g.folded;
+    /// A host group's label in the strip: its chip (`group_chip`). The
+    /// group's line along the bar's bottom edge starts under it.
+    fn group_label(&self, g: Group, modern: bool, first: bool, c: Colors, cx: &mut Context<'_, Self>) -> AnyElement {
         let chip = self.group_chip(&g, !modern, c, cx);
         // The chip sits in a slot as tall as a background tab, so the
         // group's line starts under it.
-        let (slot_h, lift, gap) = if modern { (MODERN_BACK_HEIGHT, MODERN_LIFT, 2.) } else { (COMPACT_HEIGHT, 0., 0.) };
-        let right = if next_active && modern { FLARE - 2. - ACTIVE_GROUP_LINE } else { -gap };
+        let (slot_h, lift) = if modern { (MODERN_BACK_HEIGHT, MODERN_LIFT) } else { (COMPACT_HEIGHT, 0.) };
         div()
             .flex_none()
             .relative()
@@ -1619,10 +1631,10 @@ impl Workspace {
             .mb(px(lift))
             // Groups keep a little apart from each other.
             .when(!first, |d| d.ml(px(if modern { 8. } else { 6. })))
-            .pl(px(6.))
+            .pl(px(GROUP_LABEL_INSET))
             .pr(px(4.))
+            .opacity(self.strip_motion.revealed(&Key::Group(g.label.clone())))
             .child(chip)
-            .when(!folded, |d| d.child(group_line(g.color, -lift, 6., right, true, false)))
             .into_any_element()
     }
 }
@@ -1639,32 +1651,17 @@ pub(super) fn group_tooltip(g: &Group) -> String {
     format!("{tip}\n{tabs} · {click} · Shift+click to detach · right-click for more")
 }
 
-/// How wide the active tab's outline is when it's in a host group (as
-/// wide as the group's line, which it continues).
-const ACTIVE_GROUP_LINE: f32 = 2.0;
-
-/// A stretch of a host group's line along the bottom of the bar, under
-/// its label and background tabs. `bottom` places it at the bar's edge
-/// from an item lifted above it; `left`/`right` are insets (negative
-/// bridges the gap to the next item); it rounds off where the group
-/// starts and ends.
-fn group_line(color: Hsla, bottom: f32, left: f32, right: f32, start: bool, end: bool) -> impl IntoElement {
-    div()
-        .absolute()
-        .bottom(px(bottom))
-        .h(px(2.))
-        .left(px(left))
-        .right(px(right))
-        .bg(color)
-        .when(start, |d| d.rounded_l(px(radius::of(1.))))
-        .when(end, |d| d.rounded_r(px(radius::of(1.))))
-}
+/// How wide a host group's line along the bottom of the bar is, and the
+/// active tab's outline that continues it.
+const GROUP_LINE: f32 = 2.0;
+/// Where a group's chip, and the line under it, starts in its label's slot.
+const GROUP_LABEL_INSET: f32 = 6.0;
 
 /// The active tab's outline: its host group's color, as wide as the
 /// group's line, else the bar's seam.
-pub(super) fn outline(t: &TabView, c: Colors) -> (f32, Hsla) {
+fn outline(t: &TabView, c: Colors) -> (f32, Hsla) {
     match t.group {
-        Some(color) => (ACTIVE_GROUP_LINE, color),
+        Some(color) => (GROUP_LINE, color),
         None => (1.0, seam(c)),
     }
 }
@@ -1691,23 +1688,12 @@ fn divider(hover_group: SharedString, left: f32, c: Colors) -> impl IntoElement 
 }
 
 /// A background tab's icon recedes a little, until the tab is hovered.
-pub(super) fn quiet_icon(icon: AnyElement, active: bool, hover_group: SharedString) -> AnyElement {
-    if active {
+/// `emphasis`: how much the tab looks like the active one.
+pub(super) fn quiet_icon(icon: AnyElement, emphasis: f32, hover_group: SharedString) -> AnyElement {
+    if emphasis >= 1.0 {
         return icon;
     }
-    div().flex_none().flex().opacity(0.65).group_hover(hover_group, |s| s.opacity(1.)).child(icon).into_any_element()
-}
-
-/// One of the active modern tab's flared bottom corners, curving its
-/// sides out into the bar like a browser tab. Its edge, `w` px of `line`,
-/// carries the tab's outline on into the bar's seam or group line.
-///
-/// See-through, only the edge: `backdrop` paints the fills around it.
-fn flare(left: bool, w: f32, line: Hsla, c: Colors) -> impl IntoElement {
-    let cut = div().size_full().when(!c.translucent, |d| d.bg(c.bar)).border_b(px(w)).border_color(line);
-    let cut = if left { cut.border_r(px(w)).rounded_br(px(flare_radius())) } else { cut.border_l(px(w)).rounded_bl(px(flare_radius())) };
-    let corner = div().absolute().bottom_0().size(px(FLARE)).when(!c.translucent, |d| d.bg(c.terminal)).child(cut);
-    if left { corner.left(px(-FLARE)) } else { corner.right(px(-FLARE)) }
+    div().flex_none().flex().opacity(0.65 + 0.35 * emphasis).group_hover(hover_group, |s| s.opacity(1.)).child(icon).into_any_element()
 }
 
 /// How many panes a tab holds, as a small badge.
