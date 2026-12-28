@@ -98,7 +98,7 @@ scripts/ios-ipa.sh                             # an app without a signature
 ```
 
 - The project isn't in git. Change `ios/project.yml` and run `xcodegen --spec ios/project.yml`.
-- **Without a Mac**, CI is the Mac: every pull request builds the app, runs the tests in simulators of an iPhone and an iPad, and keeps the pictures (`ios-screens`) and an app for real phones (`goatty-ios`). [Swift for Linux](https://www.swift.org/install/linux/) at least finds mistakes in the syntax: `swiftc -frontend -parse FILE`.
+- **Without a Mac**, the workflow `macos.yml` is the Mac: every night, for pull requests that change `ios/`, and with `gh workflow run macos.yml --ref BRANCH`, it builds the app, runs the tests in simulators of an iPhone and an iPad, and keeps the pictures (`ios-screens`) and an app for real phones (`goatty-ios`). [Swift for Linux](https://www.swift.org/install/linux/) at least finds mistakes in the syntax: `swiftc -frontend -parse FILE`.
 - `DemoTests` walks through the whole app with the demo host.
 - Icons, colours and fonts come from the Android app's files, see `scripts/ios-assets.py`. There's one source for both.
 - On someone's iPhone or iPad: [ios-testing.md](ios-testing.md).

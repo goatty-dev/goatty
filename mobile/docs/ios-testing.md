@@ -6,7 +6,7 @@ With a free Apple ID an app runs for 7 days. After that, sign and install it aga
 
 ## With the finished file
 
-1. Download `goatty-ios` from the newest successful run of [CI](https://github.com/goatty-dev/goatty/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) (you have to be logged in to GitHub) and unpack it. Inside is `goatty.ipa`.
+1. Download `goatty-ios` from the newest successful run of the [macOS workflow](https://github.com/goatty-dev/goatty/actions/workflows/macos.yml?query=branch%3Amain+is%3Asuccess) (you have to be logged in to GitHub) and unpack it. Inside is `goatty.ipa`.
 2. Install [Sideloadly](https://sideloadly.io) on Windows or macOS, or [AltStore](https://altstore.io).
 3. Connect the phone with a cable, open `goatty.ipa` in Sideloadly, enter your Apple ID and start.
 4. On the phone, turn on **Settings, Privacy & Security, Developer Mode**. It appears after the first install and restarts the phone.
