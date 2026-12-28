@@ -451,6 +451,10 @@ fn paired_over_ssh_and_updated_over_tailscale() {
     p.settle();
     let pane = p.open();
     run(&pane, "x=still-here");
+    if !goatty_mobile_core::can_install() {
+        eprintln!("not updated: this version of goattyd isn't released");
+        return;
+    }
     // The same version again: what matters is that it's put there and that
     // the terminal lives through the restart.
     p.os.wait_for(Duration::from_secs(5), || Some(())).unwrap();

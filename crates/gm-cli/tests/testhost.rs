@@ -12,7 +12,7 @@ use goatty_mobile_core::keys::KeyHome;
 use goatty_mobile_core::network::NetworkState;
 use goatty_mobile_core::pane::{CellPos, CellSize, Granularity, Jumped, LineAction, PaneLink, Scrolled};
 use goatty_mobile_core::settings::{ProgramClipboard, Settings};
-use goatty_mobile_core::{DAEMON_VERSION, PaneEvent};
+use goatty_mobile_core::{DAEMON_VERSION, PaneEvent, can_install};
 
 mod common;
 use common::*;
@@ -202,6 +202,10 @@ fn a_wrong_password_is_told() {
 #[test]
 #[ignore = "needs testhost/run.sh up"]
 fn goattyd_is_installed_after_consent() {
+    if !can_install() {
+        eprintln!("skipped: this version of goattyd isn't released");
+        return;
+    }
     let _upset = Upset(HOST.write());
     let forget = "pkill -u fresh goattyd; sleep 0.3; rm -rf /home/fresh/.local /home/fresh/.cache; sed -i /github.com/d /etc/hosts 2>/dev/null || \
                   { grep -v github.com /etc/hosts > /tmp/hosts; cat /tmp/hosts > /etc/hosts; }";
@@ -240,6 +244,10 @@ fn goattyd_is_installed_after_consent() {
 #[test]
 #[ignore = "needs testhost/run.sh up"]
 fn a_goattyd_that_is_gone_is_told_and_comes_back() {
+    if !can_install() {
+        eprintln!("skipped: this version of goattyd isn't released");
+        return;
+    }
     let _upset = Upset(HOST.write());
     const FORGET: &str = "pkill -u fresh goattyd; sleep 0.3; rm -rf /home/fresh/.local /home/fresh/.cache";
     const BIN: &str = "/home/fresh/.local/share/goatty/bin";

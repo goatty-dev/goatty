@@ -52,7 +52,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use app::{App, AppConfig, AppDescription};
-pub use install::{InstallStep, VERSION as DAEMON_VERSION};
+pub use install::{InstallStep, VERSION as DAEMON_VERSION, can_install};
 pub use pane::Pane;
 use parking_lot::{Mutex, RwLock};
 pub use platform::{Notice, NoticeKind, PaneEvent, Platform, PlatformError, Progress, Topic};

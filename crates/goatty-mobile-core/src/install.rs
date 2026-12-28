@@ -15,10 +15,22 @@ use sha2::{Digest, Sha256};
 
 use crate::platform::{Platform, Progress};
 
-/// The goatty release whose goattyd goes with this app.
-pub const VERSION: &str = "0.4.6-rc.2";
+/// The goattyd that goes with this app: the one of the same goatty.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// A goattyd build of [`VERSION`]: its target, size and SHA-256.
+/// The release [`BUILDS`] is from. Written by `mobile/scripts/pin-goattyd.py`.
+///
+/// Until a new version is released there's nothing to pin, and an app built
+/// then offers no installation: under this version's file name, another
+/// goattyd would be mistaken for it (see `remote::binary_name`).
+const PINNED: &str = "0.4.7";
+
+/// Whether this app can install goattyd: not before its version is released.
+pub fn can_install() -> bool {
+    VERSION == PINNED
+}
+
+/// A goattyd build of [`PINNED`]: its target, size and SHA-256.
 struct Build {
     target: &'static str,
     size: u64,
@@ -26,11 +38,11 @@ struct Build {
 }
 
 const BUILDS: &[Build] = &[
-    Build { target: "aarch64-linux", size: 17_452_760, sha256: "dbfb75cf0ad6fde034e1c266cea54af7168cdf7728460fe58dacf70868607319" },
-    Build { target: "aarch64-macos", size: 24_083_808, sha256: "a40676772514946a61d8145b5b7228648d8816a509391d1ff291e3137435ae1c" },
-    Build { target: "x86_64-linux", size: 20_564_824, sha256: "afc0a65fa38e44ddab0f8c8c11d09f9ecb5d3b716f457e61777c62e9d46ba8dc" },
-    Build { target: "x86_64-macos", size: 26_427_344, sha256: "c58e17de3878bfe2a2f5526db38d539a6047b17583854340cb37996573dc6f21" },
-    Build { target: "x86_64-windows", size: 23_655_936, sha256: "06763ab27085671239e88d39f137fa0c6d89a767eff01b4513c9b62b508baecf" },
+    Build { target: "aarch64-linux", size: 17_899_584, sha256: "73fcb1d8023b1469a21f784a16b2837263110c05f7db081527d52204aec78a2f" },
+    Build { target: "aarch64-macos", size: 24_622_768, sha256: "26f4049ab1abc6d2dc565f3f30bfa58b67dd6ecbc1b2a73f04d01b03a22cac7d" },
+    Build { target: "x86_64-linux", size: 21_145_024, sha256: "568cafd17ed4f9e09dae2b3d9434922cb5520587ea82d470c3a3e05da5d41f9f" },
+    Build { target: "x86_64-macos", size: 27_038_720, sha256: "d8cef1774cf714d9dcafd286519a612777cebf714b1c2322835cc82f5e354e53" },
+    Build { target: "x86_64-windows", size: 24_125_440, sha256: "479d6883e7ffddf5b43989ab61c90ba90d00797af1e0af2a4c2b3f2b8ff1c374" },
 ];
 
 impl Build {
@@ -48,7 +60,11 @@ impl Build {
 }
 
 fn build(target: &str) -> Option<&'static Build> {
-    BUILDS.iter().find(|b| b.target == target)
+    build_for(target, VERSION)
+}
+
+fn build_for(target: &str, version: &str) -> Option<&'static Build> {
+    BUILDS.iter().filter(|_| version == PINNED).find(|b| b.target == target)
 }
 
 /// Bytes to download for `target`; `None` if there's no goattyd for it.
@@ -222,12 +238,13 @@ mod tests {
         for b in BUILDS {
             assert_eq!(b.sha256.len(), 64);
         }
-        assert!(size_for("x86_64-linux").is_some() && size_for("riscv64-linux").is_none());
+        assert!(build_for("x86_64-linux", PINNED).is_some() && build_for("riscv64-linux", PINNED).is_none());
+        assert!(build_for("x86_64-linux", "0.0.1").is_none(), "only the version it was made for");
     }
 
     #[test]
     fn the_host_script_is_valid_sh() {
-        let script = host_script(build("x86_64-linux").unwrap());
+        let script = host_script(build_for("x86_64-linux", PINNED).unwrap());
         assert!(Command::new("sh").args(["-n", "-c", &script]).status().unwrap().success());
         let quoted = Command::new("sh").args(["-c", &format!("printf %s {}", quote(&script))]).output().unwrap();
         assert_eq!(String::from_utf8(quoted.stdout).unwrap(), script);

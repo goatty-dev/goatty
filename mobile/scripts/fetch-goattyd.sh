@@ -6,7 +6,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 install=$root/../crates/goatty-mobile-core/src/install.rs
-version=$(sed -n 's/^.*const VERSION: &str = "\(.*\)";.*$/\1/p' "$install")
+version=$(sed -n 's/^.*const PINNED: &str = "\(.*\)";.*$/\1/p' "$install")
 target=$(uname -m)-linux
 name=goattyd-$target
 sum=$(grep "target: \"$target\"" "$install" | grep -oE '[0-9a-f]{64}')
