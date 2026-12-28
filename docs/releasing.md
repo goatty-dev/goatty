@@ -23,6 +23,8 @@ It needs `git`, `cargo` and an authenticated `gh`. On Windows, `just` runs the s
 8. **aur** updates [goatty-bin](https://aur.archlinux.org/packages/goatty-bin) on the AUR for stable releases, and [goatty-prerelease-bin](https://aur.archlinux.org/packages/goatty-prerelease-bin) for every release, pre-releases included. It needs the `AUR_SSH_PRIVATE_KEY` secret; without it, the job only prints a warning.
    **homebrew** does the same for the Homebrew cask in [goatty-dev/homebrew-tap](https://github.com/goatty-dev/homebrew-tap) (`brew install --cask goatty-dev/tap/goatty`). It needs the `HOMEBREW_TAP_TOKEN` secret.
 
+After a release, run `mobile/scripts/pin-goattyd.py` and merge what it changes: the mobile apps install goattyd by the checksums in there, and offer no installation until they are for the current version.
+
 Pushing a `v*` tag by hand also publishes, but only if the tag matches the version in `Cargo.toml`. Tags created by the workflow's token don't start other workflows, so the merge never triggers a second run.
 
 ### GUI smoke test

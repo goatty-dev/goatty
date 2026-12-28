@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "dev.goatty.mobile.core"
+cdylib_name = "goatty_mobile"
+android = true
+
+[bindings.swift]
+module_name = "GoattyCore"

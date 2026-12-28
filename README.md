@@ -265,14 +265,14 @@ After that it's in the host list (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>)
 
 ### 📱 goatty on your phone
 
-[**goatty-mobile**](https://github.com/goatty-dev/goatty-mobile) is a native app for Android and iOS that opens the sessions and workspaces of any `goattyd`. Start something at your desk and carry on from the sofa or the train.
+[**The mobile app**](mobile/README.md) is a native app for Android and iOS that opens the sessions and workspaces of any `goattyd`. Start something at your desk and carry on from the sofa or the train.
 
 1. On your computer, open *Settings → Network → **Pair a phone***. On a headless server, run `goattyd net pair --qr` (with `--lan` if it doesn't use Tailscale).
 2. In the app, tap **Scan a code**. That's it, the phone is paired.
 
 On the same Wi-Fi this works without anything else. To connect **from anywhere**, have Tailscale on both devices. A computer you'd rather reach over SSH has a code too: `goatty ssh-code --qr`.
 
-The app is young and not in the app stores yet. Its [repository](https://github.com/goatty-dev/goatty-mobile) explains how to build it, and how to [put it on an iPhone or iPad](https://github.com/goatty-dev/goatty-mobile/blob/main/docs/ios-testing.md).
+The app is young and not in the app stores yet. You can [build it yourself](mobile/docs/development.md), or [put it on an iPhone or iPad](mobile/docs/ios-testing.md).
 
 ### ⚙️ A GUI for every setting
 
@@ -402,12 +402,12 @@ goattyd stop                # stop the daemon (ends its sessions)
 | [Settings and profiles](docs/profiles.md) | Client and host settings, themes, sharing settings between hosts |
 | [Remote goattyd](docs/remote-architecture.md) | SSH, WSL and stdio transports, reconnects, auto-install |
 | [Local network and Tailscale](docs/tailnet.md) | Pairing computers and phones, and how it's secured |
-| [goatty-mobile](https://github.com/goatty-dev/goatty-mobile) | The Android and iOS app |
 | [Workspaces](docs/workspaces.md) | Named tab sets that live on the daemon |
 | [Plugins](docs/plugins.md) | Plugin format, permissions and the signed registry |
 | [Snippets](docs/snippets.md) | Guided commands and expansions |
 | [Coding agents](docs/coding-agents.md) | Agent status, notifications and hooks |
 | [`goatty://` links](docs/links.md) | Deep links into settings and plugins |
+| [Mobile app](mobile/docs/development.md) | Building and testing the Android and iOS app |
 | [macOS](docs/macos.md) · [Releasing](docs/releasing.md) | Platform notes and the release process |
 
 ## Contributing
