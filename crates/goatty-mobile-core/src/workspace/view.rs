@@ -1,6 +1,6 @@
 //! What the UI shows of workspaces, as plain values.
 
-use goatty_proto::SessionId;
+use goatty_proto::{SessionId, WorkspaceUid};
 
 use super::catalog::{Area, KnownSession, RunningCard, WorkspaceCard, is_peer, uid_text};
 use super::desk::{Shared, Then};
@@ -228,8 +228,9 @@ impl Shared {
         let mut detached: Vec<(&HostTabs, &SavedTab)> =
             open.hosts.iter().flat_map(|h| h.slice.mine.detached.iter().map(move |t| (h, t))).collect();
         detached.sort_by_key(|(_, t)| std::cmp::Reverse(t.detached_at));
+        let uid = self.ctx.catalog.lock().canonical(open.uid);
         Some(WorkspaceView {
-            uid: uid_text(open.uid),
+            uid: uid_text(uid),
             name: open.name.clone(),
             hosts: open
                 .hosts
@@ -244,12 +245,18 @@ impl Shared {
         })
     }
 
+    /// Only hosts that aren't connected: what the others have is known.
     fn elsewhere(&self, open: &Open) -> Vec<Elsewhere> {
         let saved = self.ctx.hosts.lock().all().to_vec();
+        let linked: Vec<bool> = saved.iter().map(|h| self.is_linked(&h.id)).collect();
         let catalog = self.ctx.catalog.lock();
         let mut out: Vec<Elsewhere> = Vec::new();
-        for (_, w) in catalog.parts(open.uid) {
-            for peer in &w.peers {
+        for w in open.hosts.iter().filter_map(|h| catalog.part(&h.host, open.uid)) {
+            // Without tabs there's nothing to go there for.
+            for peer in w.peers.iter().filter(|p| p.tabs > 0) {
+                if saved.iter().zip(&linked).any(|(h, on)| *on && is_peer(peer, h)) {
+                    continue;
+                }
                 let host = saved.iter().find(|h| is_peer(peer, h));
                 let is_open = |h: &Host| saved.iter().filter(|s| open.host(&s.id).is_some()).any(|s| same(s, h, &catalog));
                 if host.is_some_and(is_open) {
@@ -274,7 +281,7 @@ impl Shared {
         let saved = self.one_way(None);
         let (mut workspaces, mut running, known) = {
             let c = self.ctx.catalog.lock();
-            (c.cards(), c.running(), saved.iter().filter_map(|h| Some((h.clone(), c.host(h)?.clone()))).collect::<Vec<_>>())
+            (c.cards(), c.running(), saved.iter().filter_map(|h| Some((h.clone(), c.host(h)?.clone(), c.uid_on(h, WorkspaceUid::MAIN)))).collect::<Vec<_>>())
         };
         for w in &mut workspaces {
             w.hosts.retain(|h| saved.contains(&h.host_id));
@@ -283,7 +290,7 @@ impl Shared {
         workspaces.retain(|w| !w.hosts.is_empty());
         running.retain(|r| saved.contains(&r.host_id));
         let mut agents = Vec::new();
-        for (host, k) in &known {
+        for (host, k, main) in &known {
             for s in &k.sessions {
                 let view = self.pane_of(host, s.id).map(|p| {
                     let v = p.view();
@@ -300,7 +307,7 @@ impl Shared {
                 agents.push(AgentCard {
                     host_id: host.clone(),
                     session: s.id,
-                    workspace: place.map(|w| uid_text(w.uid)),
+                    workspace: place.map(|w| uid_text(if w.uid.is_main() { *main } else { w.uid })),
                     tab: place.and_then(|w| w.layout.tabs.iter().find(|t| t.contains_session(s.id))).map(|t| t.id),
                     icon,
                     name,
@@ -322,12 +329,12 @@ impl Shared {
         };
         let recent = self.recent();
         let saved = |id: &str| self.ctx.hosts.lock().get(id).is_some();
-        if let Some(uid) = pinned.and_then(|p| p.parse::<goatty_proto::WorkspaceUid>().ok()) {
+        if let Some(uid) = pinned.and_then(|p| p.parse::<WorkspaceUid>().ok()) {
             let ways = self.one_way(None);
             let catalog = self.ctx.catalog.lock();
             let host = catalog.parts(uid).into_iter().find(|(h, _)| ways.contains(h)).map(|(h, _)| h.clone());
             if let (Some(host_id), Some((name, _))) = (host, catalog.name(uid)) {
-                let same = recent.uid == Some(uid);
+                let same = recent.uid.is_some_and(|r| catalog.canonical(r) == catalog.canonical(uid));
                 let tab = same.then_some(recent.tab);
                 return Some(Resume { uid: uid_text(uid), name, host_id, tab, session: if same { recent.session } else { 0 } });
             }

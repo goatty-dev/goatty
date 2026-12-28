@@ -86,7 +86,7 @@ impl Shared {
         let (visible, workspace, tab) = {
             let d = self.desk.lock();
             let tab = d.open.as_ref().and_then(|o| o.tab_of(&host, session));
-            (d.is_visible(&host, session), d.open.as_ref().filter(|_| tab.is_some()).map(|o| uid_text(o.uid)), tab)
+            (d.is_visible(&host, session), d.open.as_ref().filter(|_| tab.is_some()).map(|o| uid_text(self.ctx.catalog.lock().canonical(o.uid))), tab)
         };
         let (in_app, system) = {
             let s = self.ctx.settings.read();

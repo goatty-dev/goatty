@@ -138,6 +138,20 @@ pub struct Catalog {
     hosts: BTreeMap<String, KnownHost>,
     written: u64,
     dirty: bool,
+    /// Hosts whose Main workspaces are one, both ways round
+    /// ([`Self::link_mains`]).
+    mains: BTreeSet<(String, String)>,
+}
+
+/// The id of `host`'s Main workspace in this app. Every goattyd's Main has
+/// the same one ([`WorkspaceUid::MAIN`]), though most have nothing to do with
+/// each other. It's kept in files, so it must stay what it is.
+fn main_of(host: &str) -> WorkspaceUid {
+    // FNV-1a.
+    let hash = host.bytes().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |h, b| {
+        (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+    });
+    WorkspaceUid(hash | 2)
 }
 
 /// Whether a peer another client told about is this saved host.
@@ -156,11 +170,78 @@ pub fn is_peer(peer: &WorkspacePeer, host: &Host) -> bool {
 
 impl Catalog {
     pub fn load(path: PathBuf) -> Self {
-        Self { hosts: files::load(&path), path, written: 0, dirty: false }
+        Self { hosts: files::load(&path), path, written: 0, dirty: false, mains: BTreeSet::new() }
     }
 
     pub fn host(&self, host: &str) -> Option<&KnownHost> {
         self.hosts.get(host)
+    }
+
+    /// Find out which hosts share their Main workspace: those with tabs in it
+    /// that name each other. One that's named by the other only was let go of
+    /// since, or its own Main is meant for something else. True if that's news.
+    pub fn link_mains(&mut self, saved: &[Host]) -> bool {
+        let named: BTreeMap<&String, BTreeSet<&String>> = self
+            .hosts
+            .iter()
+            .filter_map(|(id, h)| {
+                let main = h.workspaces.iter().find(|w| w.uid.is_main() && !w.layout.tabs.is_empty())?;
+                let hosts = saved.iter().filter(|s| main.peers.iter().any(|p| p.tabs > 0 && is_peer(p, s)));
+                let ways = hosts.flat_map(|s| self.hosts.iter().filter(|(o, k)| **o == s.id || k.twins.contains(&s.id)).map(|(o, _)| o));
+                Some((id, ways.filter(|o| *o != id).collect()))
+            })
+            .collect();
+        let both = |a: &String, b: &String| named.get(b).is_some_and(|n| n.contains(a));
+        let mains = named.iter().flat_map(|(a, n)| n.iter().filter(|b| both(a, b)).map(|b| ((*a).clone(), (*b).clone()))).collect();
+        std::mem::replace(&mut self.mains, mains) != self.mains
+    }
+
+    /// The hosts that share `host`'s Main workspace, itself included.
+    fn main_hosts(&self, host: &str) -> BTreeSet<&String> {
+        let mut found: BTreeSet<&String> = self.hosts.get_key_value(host).into_iter().map(|(h, _)| h).collect();
+        loop {
+            let more = |h: &String| found.iter().any(|f| self.is_twin(f, h) || self.mains.contains(&((*f).clone(), h.clone())));
+            let new: Vec<&String> = self.hosts.keys().filter(|h| !found.contains(h) && more(h)).collect();
+            if new.is_empty() {
+                return found;
+            }
+            found.extend(new);
+        }
+    }
+
+    /// The host whose Main workspace `uid` is.
+    fn main_host(&self, uid: WorkspaceUid) -> Option<&String> {
+        if uid.is_main() {
+            // From before each had an id of its own.
+            let mains = self.hosts.iter().filter_map(|(h, k)| Some((h, k.workspaces.iter().find(|w| w.uid.is_main())?)));
+            return mains.max_by_key(|(_, w)| (!w.layout.tabs.is_empty(), w.active)).map(|(h, _)| h);
+        }
+        self.hosts.keys().find(|h| main_of(h) == uid)
+    }
+
+    /// What goattyd calls workspace `uid`.
+    pub fn wire_uid(&self, uid: WorkspaceUid) -> WorkspaceUid {
+        if self.main_host(uid).is_some() { WorkspaceUid::MAIN } else { uid }
+    }
+
+    /// The app's id for what goattyd on `host` calls `uid`.
+    pub fn uid_on(&self, host: &str, uid: WorkspaceUid) -> WorkspaceUid {
+        if !uid.is_main() {
+            return uid;
+        }
+        main_of(self.main_hosts(host).first().map_or(host, |h| h.as_str()))
+    }
+
+    /// The one id of a workspace that may have several.
+    pub fn canonical(&self, uid: WorkspaceUid) -> WorkspaceUid {
+        self.main_host(uid).map_or(uid, |h| self.uid_on(h, WorkspaceUid::MAIN))
+    }
+
+    /// `host`'s part of workspace `uid`, whether or not it still belongs to
+    /// the others.
+    pub fn part(&self, host: &str, uid: WorkspaceUid) -> Option<&KnownWorkspace> {
+        let wire = self.wire_uid(uid);
+        self.hosts.get(host)?.workspaces.iter().find(|w| w.uid == wire)
     }
 
     /// The workspaces whose layout has to be read again.
@@ -319,7 +400,12 @@ impl Catalog {
 
     /// Every host's part of workspace `uid`.
     pub fn parts(&self, uid: WorkspaceUid) -> Vec<(&String, &KnownWorkspace)> {
-        self.hosts.iter().flat_map(|(h, k)| k.workspaces.iter().filter(move |w| w.uid == uid).map(move |w| (h, w))).collect()
+        let (wire, hosts) = match self.main_host(uid) {
+            Some(host) => (WorkspaceUid::MAIN, self.main_hosts(host)),
+            None => (uid, self.hosts.keys().collect()),
+        };
+        let part = |h| self.hosts.get(h).into_iter().flat_map(move |k| k.workspaces.iter().filter(move |w| w.uid == wire).map(move |w| (h, w)));
+        hosts.into_iter().flat_map(part).collect()
     }
 
     /// The newest name of workspace `uid`, and since when it has it.
@@ -337,9 +423,10 @@ impl Catalog {
     /// The workspaces with something in them, in the order they were made.
     pub fn order(&self) -> Vec<WorkspaceUid> {
         let mut out = Vec::new();
-        for w in self.hosts.values().flat_map(|h| &h.workspaces) {
-            if !w.layout.tabs.is_empty() && !out.contains(&w.uid) {
-                out.push(w.uid);
+        for (h, w) in self.hosts.iter().flat_map(|(h, k)| k.workspaces.iter().map(move |w| (h, w))) {
+            let uid = self.uid_on(h, w.uid);
+            if !w.layout.tabs.is_empty() && !out.contains(&uid) {
+                out.push(uid);
             }
         }
         out
@@ -347,7 +434,8 @@ impl Catalog {
 
     /// The workspaces with something in them, last used first.
     pub fn cards(&self) -> Vec<WorkspaceCard> {
-        let mut uids: Vec<WorkspaceUid> = self.hosts.values().flat_map(|h| h.workspaces.iter().map(|w| w.uid)).collect();
+        let mut uids: Vec<WorkspaceUid> = 
+            self.hosts.iter().flat_map(|(h, k)| k.workspaces.iter().map(move |w| self.uid_on(h, w.uid))).collect();
         uids.sort_unstable();
         uids.dedup();
         let card = |uid: WorkspaceUid| {
@@ -388,7 +476,7 @@ impl Catalog {
                 cwd: s.cwd.clone(),
                 icon: agent::icon_of_process(s.process.as_deref()),
                 created: s.created,
-                workspace: tab.map(|(w, _)| uid_text(w.uid)),
+                workspace: tab.map(|(w, _)| uid_text(self.uid_on(host_id, w.uid))),
                 tab: tab.map(|(_, t)| t.id),
                 panes: tab.map_or(1, |(_, t)| t.sessions().len() as u32),
             };
@@ -487,6 +575,51 @@ mod tests {
         let running = c.running();
         assert_eq!(running.iter().map(|r| (r.session, r.tab)).collect::<Vec<_>>(), [(3, Some(2)), (4, None)]);
         assert_eq!(c.next_name(), "Workspace 2");
+    }
+
+    #[test]
+    fn every_host_has_a_main_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Catalog::load(dir.path().join("w.json"));
+        let host = |id: &str| Host { id: id.into(), name: id.into(), ..Host::new(&format!("{id}.lan"), 22, "me") };
+        let saved = [host("laptop"), host("nas"), host("pc")];
+        let peer = |name: &str, tabs| WorkspacePeer {
+            host_id: String::new(),
+            label: name.into(),
+            tailnet_dns: None,
+            ssh_host: Some(format!("me@{name}.lan")),
+            tabs,
+        };
+        let one = Layout::new(vec![tab(1, Node::Leaf(1))], vec![]);
+        let mut say = |c: &mut Catalog, host: &str, layout: &Layout, peers: Vec<WorkspacePeer>| {
+            let w = WorkspaceInfo { peers, ..info(1, WorkspaceUid::MAIN, "Main", 1, layout) };
+            c.update(host, 1000, &[], &[w], &[(1, layout.clone())].into());
+            c.link_mains(&saved)
+        };
+        // Named by one side only: the other one let go of it.
+        say(&mut c, "laptop", &one, vec![]);
+        say(&mut c, "nas", &one, vec![peer("laptop", 1)]);
+        say(&mut c, "pc", &Layout::default(), vec![]);
+        let cards = c.cards();
+        assert_eq!(cards.iter().map(|w| w.hosts.len()).collect::<Vec<_>>(), [1, 1], "{cards:?}");
+        let (laptop, nas) = (c.uid_on("laptop", WorkspaceUid::MAIN), c.uid_on("nas", WorkspaceUid::MAIN));
+        assert!(laptop != nas && !laptop.is_main());
+        assert_eq!((c.wire_uid(laptop), c.canonical(nas)), (WorkspaceUid::MAIN, nas));
+        assert_eq!(c.parts(laptop).len(), 1);
+        assert_eq!(uid_text(laptop).parse(), Ok(laptop));
+
+        // Both have tabs in it and say so.
+        assert!(say(&mut c, "laptop", &one, vec![peer("nas", 1), peer("pc", 0)]));
+        let cards = c.cards();
+        assert_eq!((cards.len(), cards[0].tabs), (1, 2));
+        // Either id leads there.
+        assert_eq!((c.parts(laptop).len(), c.parts(nas).len()), (2, 2));
+        assert_eq!(c.canonical(laptop), c.canonical(nas));
+        assert_eq!(c.parts(WorkspaceUid::MAIN).len(), 2, "from an older version's files");
+
+        // The last tab there was closed.
+        say(&mut c, "nas", &Layout::default(), vec![peer("laptop", 1)]);
+        assert_eq!((c.parts(laptop).len(), c.cards().len()), (1, 1));
     }
 
     #[test]

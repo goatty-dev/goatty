@@ -169,7 +169,7 @@ impl App {
         let catalog = self.core.ctx.catalog.lock();
         let parts: Vec<_> = catalog.parts(uid).into_iter().filter(|(h, _)| ways.contains(h)).collect();
         let with = parts.iter().find(|(_, w)| w.layout.tabs.iter().chain(&w.layout.detached).any(|t| Some(t.id) == tab));
-        with.or_else(|| parts.iter().max_by_key(|(_, w)| w.active)).map(|(h, _)| (*h).clone())
+        with.or_else(|| parts.iter().max_by_key(|(_, w)| (!w.layout.tabs.is_empty(), w.active))).map(|(h, _)| (*h).clone())
     }
 
     pub(crate) fn settings_changed(&self) {
@@ -211,6 +211,7 @@ impl App {
             dir,
         };
         ctx.match_colors();
+        ctx.link_mains();
         Ok(Arc::new(Self { core: Shared::new(Arc::new(ctx), heard), left: Mutex::default(), resting: Mutex::default() }))
     }
 
@@ -265,6 +266,7 @@ impl App {
             self.cut(&id);
         }
         self.core.ctx.match_colors();
+        self.core.ctx.link_mains();
         self.core.ctx.changed(Topic::Hosts);
         Ok(id)
     }
