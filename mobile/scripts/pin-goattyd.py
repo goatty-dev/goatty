@@ -3,10 +3,15 @@
 
     scripts/pin-goattyd.py            the release of the version in Cargo.toml
     scripts/pin-goattyd.py 0.4.7
+    scripts/pin-goattyd.py --if-released    nothing to do if there's none yet
+    scripts/pin-goattyd.py --from DIR       files about to be released
 
-Run it after a release. Needs an authenticated `gh`.
+The release workflow does it for the apps it builds. Needs an authenticated
+`gh`, except with --from.
 """
 
+import argparse
+import hashlib
 import json
 import pathlib
 import re
@@ -24,16 +29,37 @@ def replace(pattern, new, text):
     return text
 
 
+def released(version):
+    """Name to size and SHA-256, or None if there's no such release."""
+    out = subprocess.run(["gh", "release", "view", f"v{version}", "-R", "goatty-dev/goatty", "--json", "assets"], capture_output=True, text=True)
+    if out.returncode:
+        if "release not found" in out.stderr:
+            return None
+        sys.exit(out.stderr)
+    return {a["name"]: (a["size"], a["digest"].removeprefix("sha256:")) for a in json.loads(out.stdout)["assets"]}
+
+
 def main():
-    version = sys.argv[1] if len(sys.argv) > 1 else subprocess.check_output([ROOT / "scripts/version.sh"], text=True).strip()
-    release = subprocess.check_output(["gh", "release", "view", f"v{version}", "-R", "goatty-dev/goatty", "--json", "assets"])
-    assets = {a["name"]: a for a in json.loads(release)["assets"]}
+    args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    args.add_argument("version", nargs="?")
+    args.add_argument("--if-released", action="store_true")
+    args.add_argument("--from", dest="files", type=pathlib.Path)
+    args = args.parse_args()
+    version = args.version or subprocess.check_output([ROOT / "scripts/version.sh"], text=True).strip()
+    if args.files:
+        assets = {f.name: (f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest()) for f in args.files.iterdir() if f.is_file()}
+    else:
+        assets = released(version)
+        if assets is None:
+            if args.if_released:
+                print(f"goatty {version} isn't released")
+                return
+            sys.exit(f"goatty {version} isn't released")
     lines = []
     for target in TARGETS:
-        asset = assets[f"goattyd-{target}" + (".exe" if target.endswith("-windows") else "")]
-        kind, digest = asset["digest"].split(":")
-        assert kind == "sha256" and re.fullmatch("[0-9a-f]{64}", digest), asset
-        lines.append(f'    Build {{ target: "{target}", size: {asset["size"]:_}, sha256: "{digest}" }},\n')
+        size, digest = assets[f"goattyd-{target}" + (".exe" if target.endswith("-windows") else "")]
+        assert re.fullmatch("[0-9a-f]{64}", digest), (target, digest)
+        lines.append(f'    Build {{ target: "{target}", size: {size:_}, sha256: "{digest}" }},\n')
     text = INSTALL.read_text()
     text = replace(r'^const PINNED: &str = "[^"]*";', f'const PINNED: &str = "{version}";', text)
     text = replace(r"^const BUILDS: &\[Build\] = &\[\n.*?^\];", "const BUILDS: &[Build] = &[\n" + "".join(lines) + "];", text)

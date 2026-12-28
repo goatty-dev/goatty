@@ -23,7 +23,9 @@ It needs `git`, `cargo` and an authenticated `gh`. On Windows, `just` runs the s
 8. **aur** updates [goatty-bin](https://aur.archlinux.org/packages/goatty-bin) on the AUR for stable releases, and [goatty-prerelease-bin](https://aur.archlinux.org/packages/goatty-prerelease-bin) for every release, pre-releases included. It needs the `AUR_SSH_PRIVATE_KEY` secret; without it, the job only prints a warning.
    **homebrew** does the same for the Homebrew cask in [goatty-dev/homebrew-tap](https://github.com/goatty-dev/homebrew-tap) (`brew install --cask goatty-dev/tap/goatty`). It needs the `HOMEBREW_TAP_TOKEN` secret.
 
-After a release, run `mobile/scripts/pin-goattyd.py` and merge what it changes: the mobile apps install goattyd by the checksums in there, and offer no installation until they are for the current version.
+9. **mobile-android** and **mobile-ios** build the mobile apps with the checksums of this release's goattyds (**mobile-pins**), which is what the apps install on hosts, and **mobile-publish** adds them to the release afterwards. Neither holds the release up. If an app is missing (macOS runners are often short), re-run the failed jobs. The apps have goatty's version. The Android app is only published with the [signing key](#android-signing); the iOS app is unsigned, for sideloading.
+
+The checksums in the repository (`crates/goatty-mobile-core/src/install.rs`) are for apps built from a checkout. `mobile/scripts/pin-goattyd.py` updates them to the last release. An app built without the checksums of its own version offers no installation.
 
 Pushing a `v*` tag by hand also publishes, but only if the tag matches the version in `Cargo.toml`. Tags created by the workflow's token don't start other workflows, so the merge never triggers a second run.
 
@@ -116,6 +118,21 @@ The app is signed with the hardened runtime and `packaging/macos/goatty.entitlem
 For the Homebrew cask, create the repository `goatty-dev/homebrew-tap` (Homebrew finds it as `goatty-dev/tap`) and a fine-grained token with *Contents: read and write* on it, then `gh secret set HOMEBREW_TAP_TOKEN -R goatty-dev/goatty`. The homebrew job writes `Casks/goatty.rb` from `packaging/homebrew/goatty.rb` (`scripts/homebrew-cask.sh`); change the template here, not in the tap.
 
 The icon, `packaging/macos/goatty.icns`, is made from `packaging/macos/icon.svg` with `just icns` (`scripts/make-icns.py`, needs `rsvg-convert`). Building the app locally is in [macos.md](macos.md).
+
+## Android signing
+
+Android updates an app only with one signed by the same key, so all releases need the same one, for good. **If it's lost, nobody can update: they have to uninstall the app, and lose the hosts and keys in it.** Until the secrets are set, the release workflow builds the app as a test and publishes none.
+
+One-time setup, done by the account holder:
+
+1. Make the key. It asks for a password; the name doesn't matter.
+   ```sh
+   keytool -genkeypair -keystore goatty-release.jks -alias goatty -keyalg RSA -keysize 4096 -validity 20000
+   ```
+2. Keep `goatty-release.jks` and its password somewhere safe and backed up, such as a password manager. Never in a repository.
+3. Store both: `base64 -w0 goatty-release.jks | gh secret set ANDROID_KEYSTORE -R goatty-dev/goatty` and `gh secret set ANDROID_KEYSTORE_PASSWORD -R goatty-dev/goatty`.
+
+For a signed build of your own, set `ANDROID_KEYSTORE` to the file's path and `ANDROID_KEYSTORE_PASSWORD`, then `./gradlew :app:assembleRelease` in `mobile/android`.
 
 ## Windows installer
 

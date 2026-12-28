@@ -3,7 +3,8 @@
 
     scripts/ios-assets.py [ios/build]
 
-Writes `Assets.xcassets`, and `Icon.swift` with a name for every icon. The
+Writes `Assets.xcassets`, `Icon.swift` with a name for every icon, and
+`Version.xcconfig` with goatty's version. The
 agents' logos and the app's icon are drawn by `ios-pictures.swift`, on a Mac;
 without one they're missing.
 """
@@ -69,7 +70,20 @@ def write(path, text):
     path.write_text(text)
 
 
+def version():
+    """goatty's version as Apple wants it: numbers only, and a build number that
+    rises with every version. As in android/app/build.gradle.kts."""
+    text = subprocess.check_output([ROOT.parent / "scripts/version.sh"], text=True).strip()
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", text)
+    if not m:
+        sys.exit(f"no build number for {text}: it's neither X.Y.Z nor X.Y.Z-rc.N")
+    major, minor, patch, rc = (int(n) if n else 99 for n in m.groups())
+    build = ((major * 100 + minor) * 100 + patch) * 100 + rc
+    return f"// Written by scripts/ios-assets.py\nMARKETING_VERSION = {major}.{minor}.{patch}\nCURRENT_PROJECT_VERSION = {build}\n"
+
+
 def main():
+    write(OUT / "Version.xcconfig", version())
     assets = OUT / "Assets.xcassets"
     shutil.rmtree(assets, ignore_errors=True)
     write(assets / "Contents.json", json.dumps({"info": INFO}))

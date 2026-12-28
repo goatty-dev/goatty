@@ -5,13 +5,13 @@ options:
   deploymentTarget: { iOS: "17.0" }
   createIntermediateGroups: true
   generateEmptyDirectories: false
+# goatty's version, written by scripts/ios-assets.py.
+configFiles: { Debug: build/Version.xcconfig, Release: build/Version.xcconfig }
 settings:
   base:
     SWIFT_VERSION: "5.0"
     # Checks the rules of Swift 6 where they're about data races, as warnings.
     SWIFT_STRICT_CONCURRENCY: minimal
-    MARKETING_VERSION: 0.1.0
-    CURRENT_PROJECT_VERSION: 1
     # Your team, for a build on a real device: ios/Signing.xcconfig or Xcode.
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1,2"
