@@ -1,5 +1,8 @@
 name: CI
 
+# Without macOS and iOS: those jobs wait long for a runner, so they are in
+# macos.yml and run less often.
+
 on:
   push:
     branches: [main]
@@ -19,6 +22,11 @@ env:
   # target dirs (the cache) and slows compiling and linking.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUST_BACKTRACE: 1
+  # The mobile apps' crates. They're tested on Linux, and built for Android and
+  # iOS; the jobs for Windows and macOS (macos.yml) leave them out.
+  NOT_MOBILE: >-
+    --exclude goatty-ssh --exclude goatty-plain --exclude goatty-mobile-core
+    --exclude goatty-mobile-ffi --exclude gm-cli --exclude uniffi-bindgen
   RUST_LOG: rio_vt=error,warn
 
 jobs:
@@ -33,7 +41,7 @@ jobs:
       - run: cargo fmt --all --check
 
   android:
-    # Crates shared with the mobile apps (goatty-mobile).
+    # The mobile apps' library, and with it the crates it shares with goatty.
     name: check (android)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -53,7 +61,7 @@ jobs:
           CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android24-clang" \
           CXX_aarch64_linux_android="$ndk_bin/aarch64-linux-android24-clang++" \
           AR_aarch64_linux_android="$ndk_bin/llvm-ar" \
-          cargo check --locked -p goatty-term -p goatty-client -p goatty-net -p goatty-proto -p goatty-config --target aarch64-linux-android
+          cargo check --locked -p goatty-mobile-ffi --target aarch64-linux-android
 
   musl:
     # The static goattyd that goatty uploads to remote hosts (release.yml).
@@ -119,6 +127,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Mobile apps (features, licences, texts)
+        # Every action, setting and wire message must be in
+        # mobile/docs/features.md, if only as "Later".
+        run: |
+          mobile/scripts/features.py
+          mobile/scripts/licenses.py --check
+          mobile/scripts/ui-text.py
       - name: Benchmarks (smoke, small)
         # Catches gross regressions; the numbers on shared runners are not
         # comparable to docs/. Not on PRs: the examples are compiled by
@@ -130,34 +145,6 @@ jobs:
           FLOOD_MB=50 cargo run --release --locked -p goatty-daemon --example netbench
           FLOOD_MB=50 cargo run --release --locked -p goatty-daemon --example netbench -- proxy
 
-  macos:
-    # goatty on macOS (#97, #225): goattyd, plugin packages in every format,
-    # the managed zsh, sessions and the GUI. goatty.app is the macos-app job.
-    name: clippy + tests (macos)
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Compile the workspace crates unoptimised
-        # Only the workspace crates: the dependencies keep opt-level 3 from
-        # [profile.dev.package."*"], so the restored cache still matches. The
-        # release builds (benchmarks, goatty.app) are not affected. Written to
-        # GITHUB_ENV after rust-cache on purpose: its cache key hashes CARGO_*
-        # variables, and a changed key would start from a cold cache.
-        run: echo "CARGO_PROFILE_DEV_OPT_LEVEL=0" >> "$GITHUB_ENV"
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: >-
-          cargo test --locked --no-fail-fast -p goatty-plugin -p goatty-shell -p goatty-term
-          -p goatty-client -p goatty-daemon -p goatty-config -p goatty-app
-
   changes:
     # Which of the slow, rarely affected jobs a pull request needs.
     name: changed paths
@@ -167,7 +154,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      macos-app: ${{ steps.paths.outputs.macos-app }}
+      mobile: ${{ steps.paths.outputs.mobile }}
+      mobile-hosts: ${{ steps.paths.outputs.mobile-hosts }}
     steps:
       - id: paths
         env:
@@ -175,50 +163,88 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          # Everything but a pull request (main, a manual run) builds it.
+          # Everything but a pull request (main, a manual run) builds all.
           if [ "$EVENT" != pull_request ]; then
-            echo "macos-app=true" >> "$GITHUB_OUTPUT"
+            printf '%s=true\n' mobile mobile-hosts >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
-          # What goatty.app is built from: the packaging script and its inputs,
-          # the app crate's manifest and build script, the lockfile and version.
-          pattern='^(scripts/package-macos\.sh|scripts/version\.sh|packaging/macos/|crates/goatty-app/(Cargo\.toml|build\.rs)|Cargo\.(toml|lock)|\.github/workflows/ci\.yml)'
-          if grep -Eq "$pattern" <<<"$files"; then
-            echo "macos-app=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "macos-app=false" >> "$GITHUB_OUTPUT"
-            echo "No packaging change: goatty.app is built on main and in the release workflow."
-          fi
+          # What the mobile apps are built from (`cargo tree -p goatty-mobile-ffi`),
+          # and for the tests against real hosts also goattyd.
+          code=$(grep -v '\.md$' <<<"$files" || true)
+          apps='^(mobile/|crates/(goatty-(ssh|plain|mobile-core|mobile-ffi|term|client|config|net|plugin|proto)|gm-cli|uniffi-bindgen)/|Cargo\.(toml|lock)|\.github/workflows/ci\.yml)'
+          hosts='^crates/goatty-(daemon|shell)/'
+          mobile=false
+          mobile_hosts=false
+          if grep -Eq "$apps" <<<"$code"; then mobile=true mobile_hosts=true; fi
+          if grep -Eq "$hosts" <<<"$code"; then mobile_hosts=true; fi
+          echo "mobile=$mobile" >> "$GITHUB_OUTPUT"
+          echo "mobile-hosts=$mobile_hosts" >> "$GITHUB_OUTPUT"
 
-  macos-app:
-    # goatty.app, ad-hoc signed the way docs/macos.md builds it locally. A
-    # separate job so it runs beside the tests, and only when something it is
-    # built from changed (pull requests) or on main.
-    name: goatty.app (macos)
+  mobile-hosts:
+    # The mobile apps' core against this goattyd and a real sshd in a
+    # container, with outages and address changes (mobile/docs/development.md).
+    name: mobile core with real hosts
     needs: changes
-    if: needs.changes.outputs.macos-app == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 60
+    if: needs.changes.outputs.mobile-hosts == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Compile the workspace crates unoptimised
-        # As in the macos job. The app is checked for how it is put together
-        # (bundle, signature, it starts), not for speed, so it needs no release
-        # build: release.yml builds and tests the shipped one.
-        run: echo "CARGO_PROFILE_DEV_OPT_LEVEL=0" >> "$GITHUB_ENV"
-      - name: goatty.app
+      # The tests that install goattyd need the release of this version, and
+      # are skipped while there's none.
+      - run: mobile/scripts/pin-goattyd.py --if-released
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: cargo build --locked -p goatty-daemon
+      - run: mobile/testhost/run.sh up && mobile/testhost/run.sh goattyd target/debug/goattyd
+      - run: cargo test --locked -p goatty-ssh -p goatty-plain -p gm-cli -- --ignored --test-threads=1
+
+  mobile-android:
+    name: Android app
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NDK: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "ndk;$NDK" >/dev/null
+      - name: Build, tests and lint
+        working-directory: mobile/android
         run: |
-          scripts/package-macos.sh --profile dev --no-dmg --out "$RUNNER_TEMP/dist"
-          app="$RUNNER_TEMP/dist/goatty.app"
-          codesign --verify --deep --strict "$app"
-          "$app/Contents/MacOS/goatty" --version
-          "$app/Contents/MacOS/goattyd" --version
-          plutil -p "$app/Contents/Info.plist"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK"
+          ./gradlew :terminal:testDebugUnitTest :app:testDebugUnitTest lintDebug :app:assembleDebug
+      - uses: actions/upload-artifact@v7
+        with:
+          name: goatty-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+
+  audit:
+    # Known vulnerabilities in the dependencies.
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
 
   windows:
     # Full Windows build & tests: core platform, ConPTY, Named Pipes IPC, local
@@ -248,9 +274,11 @@ jobs:
         shell: bash
         run: echo "CARGO_PROFILE_DEV_OPT_LEVEL=0" >> "$GITHUB_ENV"
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        shell: bash
+        run: cargo clippy --locked --workspace $NOT_MOBILE --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --locked --workspace --no-fail-fast -- -q
+        shell: bash
+        run: cargo test --locked --workspace $NOT_MOBILE --no-fail-fast -- -q
       # The PTY tests again with Microsoft's ConPTY beside the test binaries,
       # as the release ships it (#356); the run above used the in-box one.
       - name: PTY tests with the bundled ConPTY
@@ -294,27 +322,6 @@ jobs:
             [ "${{ matrix.arch }}" = aarch64 ] && echo "$out" | grep -q "has no goatty for aarch64-linux yet"
           fi
           if sh scripts/get-goatty.sh --version 0.0.0; then exit 1; fi
-
-  installer-macos:
-    name: installer (macos)
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install into a sandboxed HOME
-        # Releases before the first macOS one have no .zip: then the script
-        # must say so.
-        run: |
-          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
-          if out=$(sh scripts/get-goatty.sh 2>&1); then
-            echo "$out"
-            "$HOME/.local/bin/goatty" --version
-            "$HOME/.local/bin/goattyd" --version
-            test -d /Applications/goatty.app || test -d "$HOME/Applications/goatty.app"
-          else
-            echo "$out"
-            echo "$out" | grep -q "has no macOS build yet"
-          fi
 
   installer-windows:
     name: installer (windows)

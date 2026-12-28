@@ -18,6 +18,7 @@
   <a href="https://goatty.leon-goett.workers.dev/"><b>Website</b></a> ·
   <a href="#install"><b>Install</b></a> ·
   <a href="#features"><b>Features</b></a> ·
+  <a href="#-goatty-on-your-phone"><b>Mobile app</b></a> ·
   <a href="#keyboard-shortcuts"><b>Shortcuts</b></a> ·
   <a href="#documentation"><b>Docs</b></a> ·
   <a href="https://github.com/goatty-dev/goatty-registry"><b>Plugins</b></a> ·
@@ -28,12 +29,12 @@
 
 **goatty** is a fast, GPU-rendered terminal for Linux, macOS and Windows that comes **ready to use**. Open it and you get a shell with autosuggestions, syntax highlighting, fuzzy history search, smart completion and a prompt that shows your git branch, with no dotfiles to write and no plugin manager to learn. Every setting is in a settings window, written in plain words.
 
-Your shells don't belong to the window. They live in **`goattyd`**, a small daemon that runs in the background like a built-in tmux. Close the window or let the laptop sleep, and your programs keep running. Open goatty again and every window, tab and split comes back where you left it. The same daemon runs on your servers, so goatty connects to them **over SSH or Tailscale** and shows remote sessions as ordinary tabs that also survive a dropped connection.
+Your shells don't belong to the window. They live in **`goattyd`**, a small daemon that runs in the background like a built-in tmux. Close the window or let the laptop sleep, and your programs keep running. Open goatty again and every window, tab and split comes back where you left it. The same daemon runs on your other computers and servers (Linux, macOS or Windows), so goatty connects to them **over your local network, Tailscale or SSH** and shows remote sessions as ordinary tabs that also survive a dropped connection. With the [mobile app](#-goatty-on-your-phone), scan one QR code and the same sessions are on your phone.
 
 goatty is opinionated about the defaults and careful about your system: it never edits your dotfiles, changes your login shell, touches the global `PATH` or asks for root.
 
 > [!NOTE]
-> goatty is in **early development** and moves fast. Linux is the main platform. The macOS and Windows builds are previews. Expect rough edges, and please [report them](https://github.com/goatty-dev/goatty/issues).
+> goatty is in **early development** and moves fast. Linux and Windows are fully supported, and the macOS build is a preview. Expect rough edges, and please [report them](https://github.com/goatty-dev/goatty/issues).
 
 ## At a glance
 
@@ -48,14 +49,14 @@ goatty is opinionated about the defaults and careful about your system: it never
       <p><code>goattyd</code> keeps every shell running in the background. Close the window and reopen it: every window, tab and split comes back with its scrollback.</p>
     </td>
     <td width="33%" valign="top">
-      <h3>🐚 zsh, set up</h3>
-      <p>Autosuggestions, syntax highlighting, fzf history and completion, and a Starship prompt work from the first command. PowerShell on Windows.</p>
+      <h3>🐚 A shell, set up</h3>
+      <p>Autosuggestions, syntax highlighting, fzf history and completion, and a Starship prompt work from the first command. On Windows, PowerShell gets the same care.</p>
     </td>
   </tr>
   <tr>
     <td width="33%" valign="top">
-      <h3>🌐 SSH &amp; Tailscale</h3>
-      <p>Open a server like a local tab. goatty installs <code>goattyd</code> there for you, reconnects on its own and lets you pair tailnet machines without SSH.</p>
+      <h3>🌐 Every computer, and your phone</h3>
+      <p>Open another machine like a local tab. Pair it with a short code on your network or over Tailscale, or use SSH. Your phone pairs by scanning a QR code.</p>
     </td>
     <td width="33%" valign="top">
       <h3>📋 Keys you already know</h3>
@@ -99,7 +100,7 @@ paru -S goatty-bin     # or: yay -S goatty-bin
 
 For release candidates too (the **Pre-releases** channel in **About**), install `goatty-prerelease-bin` instead; it replaces `goatty-bin`.
 
-Or download the package from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) and install it with `sudo pacman -U goatty-<version>-1-x86_64.pkg.tar.zst` (x86_64 only; on aarch64 use the installer above).
+Or download the package from the [latest release](https://github.com/goatty-dev/goatty/releases/latest) and install it with `sudo pacman -U goatty-<version>-1-x86_64.pkg.tar.zst` (`-aarch64.pkg.tar.zst` on aarch64, which the AUR packages don't cover).
 
 </details>
 
@@ -152,7 +153,7 @@ On a Mac the shortcuts use <kbd>Cmd</kbd> (<kbd>Cmd</kbd>+<kbd>C</kbd>, <kbd>Cmd
 </details>
 
 <details>
-<summary><b>Windows (preview)</b></summary>
+<summary><b>Windows</b></summary>
 
 <br>
 
@@ -203,12 +204,12 @@ goatty splits the terminal in two. The window you see only draws. The shells bel
 - **Close the window, keep the work.** A long build, an SSH session or a coding agent keeps running after you close goatty. The next `goatty` restores every window with its tabs and splits, on every host.
 - **Detach and reattach.** Detach a tab and pick it up later from any window (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> reattaches the last one). Detach toasts have an Undo button.
 - **Workspaces.** A workspace is a named set of tabs that the daemon keeps, like a tmux session. Several windows can show the same workspace, and <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> switches between them.
-- **Restarts and upgrades.** Sessions survive restarts and upgrades of `goattyd`. After a reboot goatty restores the layout and starts fresh shells.
-- **Scriptable.** `goatty list` shows your sessions, `goatty send 1 'make\r'` types into one, and `goatty --attach ID` opens it.
+- **Restarts and upgrades.** On Linux and macOS, sessions survive restarts and upgrades of `goattyd`. On Windows an upgrade ends them, so goatty asks first. After that or a reboot, goatty restores the layout and starts fresh shells.
+- **Scriptable.** `goatty run -- npm run dev` opens a command in a new tab (`--split right` and `--float` work too), `goatty list` shows your sessions, `goatty send 1 'make\r'` types into one, and `goatty --attach ID` opens it.
 
 ### 🐚 A shell that works on the first command
 
-goatty runs zsh with a configuration it generates and keeps up to date. None of it needs setting up, and each part can be switched off in *Settings → Shell*.
+goatty runs zsh (PowerShell on Windows) with a configuration it generates and keeps up to date. None of it needs setting up, and each part can be switched off in *Settings → Shell*.
 
 | | What you get |
 |---|---|
@@ -242,16 +243,36 @@ goatty generates its startup files into its own directory and starts `zsh` with 
 
 Full-screen programs like vim and htop still get their keys. Copy-on-select and the Linux primary selection are one switch away in *Settings*, and goatty warns before a paste that would run commands right away or hides control characters. On macOS the same keys use <kbd>Cmd</kbd>.
 
-### 🌐 Remote hosts over SSH and Tailscale
+### 🌐 Your other computers, from anywhere
 
-goatty connects to a `goattyd` on another machine as easily as to the local one. Remote tabs get everything local tabs have: sessions that survive, the managed shell, plugins and settings. Rendering stays on your GPU, so typing feels local.
+goatty connects to a `goattyd` on another machine as easily as to the local one, whether that runs Linux, macOS or Windows. Remote tabs get everything local tabs have: sessions that survive, the managed shell, plugins and settings. Rendering stays on your GPU, so typing feels local.
 
-- **SSH**: `goatty --ssh myserver`, or pick a host from `~/.ssh/config` with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>. goatty uses your own `ssh`, so keys, the agent, `ProxyJump` and `known_hosts` all work. If the server has no `goattyd`, goatty offers to install one (static Linux builds are bundled, nothing needs root). Password and passphrase prompts appear in the window.
-- **Tailscale**: pair a machine on your tailnet once and open it without SSH. On a headless server run `goattyd net pair` and paste the code into goatty, or pair a host you can already reach over SSH in one click. goatty uses the Tailscale you installed and never binds a network socket of its own. See [docs/tailnet.md](docs/tailnet.md).
+**Pair once, then just open it.** Pairing needs no SSH keys and no port forwarding:
+
+1. On the computer you want to open, go to *Settings → Network* and click **Show pairing code**. On a headless server, run `goattyd net pair` (add `--lan` if it doesn't use Tailscale).
+2. On the computer you're using, click **Pair** next to it in the same page and type the short code (`XXXX-XXXX`), or click **Add a computer** and paste the long one. In a terminal, `goatty net pair` asks for the code.
+
+After that it's in the host list (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>). A code works once and expires after five minutes.
+
+- **Local network**: computers that share themselves are found on their own. No Tailscale or SSH needed, and the connection is end-to-end encrypted.
+- **Tailscale**: the same pairing also works away from home, through the Tailscale you installed. goatty never installs it or logs in for you. If Tailscale wants root to share a computer, goatty shows you the one command to run. See [docs/tailnet.md](docs/tailnet.md).
+- **SSH**: `goatty --ssh myserver`, or pick a host from `~/.ssh/config` with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>. goatty uses your own `ssh`, so keys, the agent, `ProxyJump` and `known_hosts` all work. If the server has no `goattyd`, goatty offers to install one, without root. Password and passphrase prompts appear in the window. To switch such a host to Tailscale, run `goatty net pair --ssh myserver`; no code needed.
+- **One computer, several ways in**: a machine you reach over SSH, the local network and Tailscale is listed once, and goatty falls back to another connection when one fails.
 - **WSL** (Windows): every WSL distribution is a host in the new-tab menu and the palette (or `goatty --wsl Ubuntu`). goatty installs `goattyd` in the distribution after asking and keeps the distribution running while it has sessions, so they survive closing the window. PowerShell 7 (without goatty's config), Command Prompt and the older Windows PowerShell 5.1 are in the new-tab menu too.
 - **Anything else**: `goatty --via 'docker exec -i box goattyd proxy'` reaches a daemon behind any command, such as a container.
 - **Bad links**: compressed history, local echo prediction and automatic reconnects. The title shows *(reconnecting…)* while the link is down, and nothing is lost.
 - **The same shell everywhere**: your prompt, aliases, snippets and plugins can follow you to every host, with per-host overrides where you need them.
+
+### 📱 goatty on your phone
+
+[**The mobile app**](mobile/README.md) is a native app for Android and iOS that opens the sessions and workspaces of any `goattyd`. Start something at your desk and carry on from the sofa or the train.
+
+1. On your computer, open *Settings → Network → **Pair a phone***. On a headless server, run `goattyd net pair --qr` (with `--lan` if it doesn't use Tailscale).
+2. In the app, tap **Scan a code**. That's it, the phone is paired.
+
+On the same Wi-Fi this works without anything else. To connect **from anywhere**, have Tailscale on both devices. A computer you'd rather reach over SSH has a code too: `goatty ssh-code --qr`.
+
+The app is young and not in the app stores yet. You can [build it yourself](mobile/docs/development.md), or [put it on an iPhone or iPad](mobile/docs/ios-testing.md).
 
 ### ⚙️ A GUI for every setting
 
@@ -265,11 +286,11 @@ The **Plugins** page installs command-line tools from the signed [goatty registr
 
 ### 🤖 Made for coding agents
 
-Claude Code, Codex, OpenCode and Antigravity report their state to goatty without any setup. Tabs show which agent runs in them and whether it's working, waiting for you or done, and goatty sends a desktop notification when an agent needs a decision. Combined with `goattyd`, you can start an agent, close the laptop and check on it later from another machine. See [docs/coding-agents.md](docs/coding-agents.md).
+Claude Code, Codex, OpenCode and Antigravity report their state to goatty without any setup. Tabs show which agent runs in them and whether it's working, waiting for you or done, and goatty sends a desktop notification when an agent needs a decision. Combined with `goattyd`, you can start an agent, close the laptop and check on it later from another machine or your phone. See [docs/coding-agents.md](docs/coding-agents.md).
 
 ### 🪟 And the rest of what a terminal needs
 
-- **Tabs and splits**: browser-like tabs or a compact one-line bar, a vertical tab sidebar, Nerd Font icons for the running program, splits you can resize and zoom.
+- **Tabs and splits**: browser-like tabs or a compact one-line bar, a vertical tab sidebar, Nerd Font icons for the running program, splits you can resize and zoom, and floating panes above them (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd>).
 - **Images**: kitty graphics, sixel and iTerm2 images. `icat photo.jpg` shows one.
 - **Search** in the scrollback (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>), clickable links and `goatty://` deep links into the settings.
 - **Font size** with <kbd>Ctrl</kbd>+<kbd>+</kbd>/<kbd>-</kbd>, on US and German layouts.
@@ -307,6 +328,7 @@ Claude Code, Codex, OpenCode and Antigravity report their state to goatty withou
 | <kbd>Alt</kbd>+<kbd>arrows</kbd> | Move between panes |
 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>arrows</kbd> | Resize the pane |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Zoom the pane |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> | Show or hide floating panes (with <kbd>Shift</kbd>: open another one) |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | Switch workspace |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | Next / previous workspace |
 
@@ -321,29 +343,44 @@ Change any of them in *Settings → Keyboard*.
 
 <br>
 
+`goatty` is the command for everyday use. `goattyd` runs the daemon and holds the settings that belong to a host.
+
 ```sh
+# open
 goatty                      # restore the last windows, or join the last workspace (starts goattyd if needed)
 goatty --new                # a fresh tab
 goatty --ssh host           # goattyd on another machine (goatty offers to install it there)
 goatty --ssh host --plain   # a plain ssh session, nothing installed on the host
-goatty --tailnet host       # goattyd on a paired Tailscale machine
+goatty --tailnet host       # a paired computer, over the local network or Tailscale
+goatty --wsl Ubuntu         # Windows: goattyd in a WSL distribution
 goatty --via 'docker exec -i box goattyd proxy'
 goatty --local              # no daemon: the window owns the shell (debugging)
 goatty --settings plugins   # also open the settings at a page
-goatty net pair <code>      # pair with a tailnet host
-goatty theme --help         # list, import, export and pick themes
 
-goatty list                 # sessions
+# this computer's sessions and shell
+goatty run -- npm run dev   # run a command in a new tab (--split right, --float)
+goatty list                 # sessions (goatty workspaces: workspaces)
 goatty send 1 'htop\r'      # type into session 1
-goatty plugin search        # plugins, aliases, snippets and the shell setup of this computer
+goatty kill 1               # end session 1
+goatty plugin search        # plugins; also: goatty alias, snippet, expansion, shell
+goatty theme --help         # list, import, export and pick themes
+goatty icat photo.jpg       # show an image (in goatty's shell: icat photo.jpg)
+goatty update               # install the latest release now
+
+# connect computers and phones
+goatty net list             # paired computers and the ones found nearby
+goatty net pair             # open another computer: asks for its pairing code
+goattyd net pair            # let another device open this computer: prints the code (--lan, --qr)
+goattyd net devices         # who can open this computer (goattyd net revoke KEY)
 goatty ssh-code --qr        # a code for phones to reach this computer over SSH
 
-goattyd icat photo.jpg      # show an image (in goatty's shell: icat photo.jpg)
-goattyd net pair            # on a server: print a pairing code for Tailscale (--qr: for phones)
+# the daemon
+goattyd service install     # keep goattyd available across restarts, e.g. on a server
+goattyd restart             # restart the daemon
 goattyd stop                # stop the daemon (ends its sessions)
 ```
 
-`goatty --help` and `goattyd --help` list everything. On a host without the app, `goattyd` has the same `list`, `send`, `plugin` and so on. Completions for bash, zsh, fish, elvish and PowerShell: `goatty completions SHELL`.
+`goatty --help` and `goattyd --help` list everything. `goatty list`, `send`, `plugin` and the like are passed on to this computer's `goattyd`, so on a host without the app you run the same commands as `goattyd list` and so on. `net`, `settings` and `sync` exist in both and differ: `goatty net` opens other computers, while `goattyd net` lets others open this one. Completions for bash, zsh, fish, elvish and PowerShell: `goatty completions SHELL`.
 
 </details>
 
@@ -352,7 +389,7 @@ goattyd stop                # stop the daemon (ends its sessions)
 - goatty writes only to its own directories (`~/.config/goatty`, `~/.local/share/goatty`, …).
 - It never changes your login shell, `/etc/shells`, the global `PATH` or the contents of your dotfiles. The two opt-in exceptions, the `.zshenv` line for goatty's shell in every terminal and a session hook in a coding agent's config, are shown to you first and undone when you turn them off.
 - Nothing runs as root, and nothing asks for `sudo` without telling you why.
-- The daemon's socket is private to your user and never exposed on the network. Remote access goes through your own SSH or Tailscale.
+- The daemon's socket is private to your user and never exposed on the network. Other devices get in through your own SSH, or through sharing over Tailscale or the local network, which is off until you turn it on and only lets in devices you paired. Local network connections are end-to-end encrypted.
 - Programs can't read your clipboard through the terminal (OSC 52 reads are denied).
 
 ## Documentation
@@ -363,13 +400,14 @@ goattyd stop                # stop the daemon (ends its sessions)
 | [Architecture](docs/architecture.md) | How the crates fit together and where new work goes |
 | [Managed zsh](docs/managed-zsh.md) | How the shell is generated and how your dotfiles fit in |
 | [Settings and profiles](docs/profiles.md) | Client and host settings, themes, sharing settings between hosts |
-| [Remote goattyd](docs/remote-architecture.md) | SSH and stdio transports, reconnects, auto-install |
-| [Tailscale](docs/tailnet.md) | Pairing and connecting over your tailnet |
+| [Remote goattyd](docs/remote-architecture.md) | SSH, WSL and stdio transports, reconnects, auto-install |
+| [Local network and Tailscale](docs/tailnet.md) | Pairing computers and phones, and how it's secured |
 | [Workspaces](docs/workspaces.md) | Named tab sets that live on the daemon |
 | [Plugins](docs/plugins.md) | Plugin format, permissions and the signed registry |
 | [Snippets](docs/snippets.md) | Guided commands and expansions |
 | [Coding agents](docs/coding-agents.md) | Agent status, notifications and hooks |
 | [`goatty://` links](docs/links.md) | Deep links into settings and plugins |
+| [Mobile app](mobile/docs/development.md) | Building and testing the Android and iOS app |
 | [macOS](docs/macos.md) · [Releasing](docs/releasing.md) | Platform notes and the release process |
 
 ## Contributing
@@ -396,11 +434,11 @@ FLOOD=/path/to/big.txt scripts/bench.sh goatty ./target/release/goatty --local  
 crates/
   goatty-term/    terminal engine: rio-vt wrapper, frame snapshots, input encoding, PTY, reattach snapshots
   goatty-proto/   goatty ⇄ goattyd wire protocol (transport-independent)
-  goatty-client/  connection to a goattyd: local socket, ssh, tailnet, any stdio command; reconnect
+  goatty-client/  connection to a goattyd: local socket, ssh, paired hosts, WSL, any stdio command; reconnect
   goatty-config/  settings: client and host documents, themes, keys, the prompt model
-  goatty-shell/   the managed zsh, tool installs, plugins on a host, diagnostics
+  goatty-shell/   the managed zsh and PowerShell, tool installs, plugins on a host, diagnostics
   goatty-plugin/  plugin format, permissions, signed registry index
-  goatty-net/     the tailnet: device keys, pairing, gateway
+  goatty-net/     local network and Tailscale: device keys, pairing, gateway
   goatty-daemon/  goattyd library and binary: owns PTYs, sessions and workspaces
   goatty-app/     GPUI desktop client (bin: goatty)
 ```

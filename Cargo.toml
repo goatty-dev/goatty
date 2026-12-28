@@ -136,6 +136,35 @@ goatty-daemon = { path = "crates/goatty-daemon" }
 goatty-shell = { path = "crates/goatty-shell" }
 goatty-plugin = { path = "crates/goatty-plugin" }
 goatty-net = { path = "crates/goatty-net" }
+# The mobile apps' core (mobile/).
+goatty-ssh = { path = "crates/goatty-ssh" }
+goatty-plain = { path = "crates/goatty-plain" }
+goatty-mobile-core = { path = "crates/goatty-mobile-core" }
+# Only the mobile apps' crates use these.
+thiserror = "2"
+sha1 = "0.11"
+hmac = "0.13"
+data-encoding = "2"
+jni = { version = "0.22.5", default-features = false }
+uniffi = "0.33.0"
+# `ring` instead of the default aws-lc-rs: no CMake or assembler needed for
+# Android and iOS, and a smaller library.
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-ctr",
+    "cipher-aes-cbc",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -161,6 +190,24 @@ debug = "line-tables-only"
 inherits = "release"
 debug = false
 strip = "debuginfo"
+
+# The mobile apps' library in a release: small, and a phone keeps no debug info.
+# Unwinding stays on, since every entry point catches panics (goatty-mobile-ffi).
+[profile.mobile]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+debug = false
+strip = "debuginfo"
+
+# For debug builds of the apps: nearly as fast at run time, but linking needs a
+# fraction of the memory and time.
+[profile.phone]
+inherits = "mobile"
+lto = "off"
+codegen-units = 16
 
 [patch.crates-io]
 # Startup optimizations for Linux GPUI: shared/lazy/parallel wgpu pipelines,

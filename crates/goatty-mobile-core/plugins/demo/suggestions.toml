@@ -1,0 +1,32 @@
+schema = 1
+id = "autosuggestions"
+name = "Autosuggestions"
+version = "1.0.0"
+summary = "Suggests the rest of a command in grey while you type"
+description = "Completes what you're typing from your history. The right arrow accepts the suggestion."
+publisher = "goatty"
+homepage = "https://github.com/zsh-users/zsh-autosuggestions"
+license = "MIT"
+
+[[setting]]
+id = "strategy"
+label = "Suggest from"
+help = "Where suggestions come from."
+type = "choice"
+default = "history-completion"
+choices = [
+  { value = "history-completion", label = "History, then completion" },
+  { value = "history", label = "History only" },
+]
+
+[[setting]]
+id = "max_length"
+label = "No suggestions past"
+help = "Long command lines get no suggestions, so typing stays fast."
+type = "integer"
+default = 80
+min = 10
+max = 2000
+step = 10
+unit = "characters"
+advanced = true
