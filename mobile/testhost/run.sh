@@ -26,6 +26,9 @@
 set -eu
 name=${TESTHOST_NAME:-goatty-mobile-testhost}
 port=${TESTHOST_PORT:-2200}
+# A file named from where this was called.
+file=${2:-}
+case "$file" in /* | "") ;; *) file=$PWD/$file ;; esac
 cd "$(dirname "$0")"
 in_host() { docker exec "$name" "$@"; }
 case "${1:-}" in
@@ -45,7 +48,7 @@ case "${1:-}" in
   ok) in_host tc qdisc del dev eth0 root 2>/dev/null || true ;;
   goattyd)
     for u in dev second; do
-      docker exec -i "$name" sh -c "umask 022; d=/home/$u/.local; mkdir -p \$d/bin; cat > \$d/bin/goattyd; chmod 755 \$d/bin/goattyd; chown -R $u:$u \$d" <"$2"
+      docker exec -i "$name" sh -c "umask 022; d=/home/$u/.local; mkdir -p \$d/bin; cat > \$d/bin/goattyd; chmod 755 \$d/bin/goattyd; chown -R $u:$u \$d" <"$file"
     done ;;
   rotate-keys) in_host sh -c 'rm -f /etc/ssh/ssh_host_*; ssh-keygen -q -A; pkill -HUP -o -x sshd' ;;
   codes) in_host sh -c 'f=/home/twofactor/.google_authenticator; { echo JBSWY3DPEHPK3PXP; echo "\" TOTP_AUTH"; seq 10000001 10000060; } > $f; chown twofactor $f; chmod 400 $f' ;;
