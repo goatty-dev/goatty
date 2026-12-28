@@ -31,7 +31,7 @@ cargo clippy -p goatty-mobile-ffi -p gm-cli --all-targets
 
 The apps are built with the `goatty-*` crates of the same checkout, so a change to the protocol or a setting and its mobile side go into one pull request. `goatty-mobile-ffi` is what the apps load. A release builds it with the `mobile` profile of the root `Cargo.toml`, a debug build with `phone`.
 
-The app installs the released goattyd of its own version, whose checksums are in `crates/goatty-mobile-core/src/install.rs`. After a release, run `scripts/pin-goattyd.py` to put in the new ones. An app built between a version bump and that offers no installation.
+The app installs the released goattyd of its own version, whose checksums are in `crates/goatty-mobile-core/src/install.rs`. The release workflow puts in those of the release it makes. For an app you build yourself, `scripts/pin-goattyd.py` does; without them, it offers no installation.
 
 ## The test host
 

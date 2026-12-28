@@ -4,6 +4,22 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
+/** goatty's version, from the workspace's Cargo.toml: `0.4.8` or `0.4.8-rc.1`. */
+val goattyVersion: String = providers.fileContents(layout.projectDirectory.file("../../../Cargo.toml")).asText.get()
+    .substringAfter("[workspace.package]").let { Regex("(?m)^version = \"([^\"]+)\"").find(it)!!.groupValues[1] }
+
+/** Rises with every version, a pre-release below its release: 0.4.8-rc.1 is 40801, 0.4.8 is 40899. As in ios-assets.py. */
+fun versionCodeOf(version: String): Int {
+    val (major, minor, patch, rc) = Regex("""(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?""").matchEntire(version)?.destructured
+        ?: error("no version code for $version: it's neither X.Y.Z nor X.Y.Z-rc.N")
+    val parts = listOf(minor.toInt(), patch.toInt(), if (rc.isEmpty()) 99 else rc.toInt())
+    check(parts.take(2).all { it < 100 } && (rc.isEmpty() || parts[2] < 99)) { "no version code for $version" }
+    return parts.fold(major.toInt()) { code, part -> code * 100 + part }
+}
+
+/** The key of published releases (docs/releasing.md), if this build has it. */
+val releaseKeystore: String? = providers.environmentVariable("ANDROID_KEYSTORE").orNull?.ifEmpty { null }
+
 android {
     namespace = "dev.goatty.mobile"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -11,8 +27,8 @@ android {
         applicationId = "dev.goatty.mobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = versionCodeOf(goattyVersion)
+        versionName = goattyVersion
         // Only what `:core` builds: JNA ships more, and the app can't start there.
         ndk.abiFilters += providers.gradleProperty("abis").orElse("arm64-v8a").get().split(",")
     }
@@ -24,6 +40,16 @@ android {
         compose = true
         buildConfig = true
     }
+    signingConfigs {
+        releaseKeystore?.let {
+            create("release") {
+                storeFile = file(it)
+                storePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").get()
+                keyAlias = "goatty"
+                keyPassword = storePassword
+            }
+        }
+    }
     buildTypes {
         debug {
             // -Pbeside=.check installs next to a debug app that another machine built and signed.
@@ -33,8 +59,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // A key of this computer's until there's a real one for releases.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the key of the published releases, one of this computer's.
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
     androidResources {

@@ -195,6 +195,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The tests that install goattyd need the release of this version, and
+      # are skipped while there's none.
+      - run: mobile/scripts/pin-goattyd.py --if-released
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: cargo build --locked -p goatty-daemon
       - run: mobile/testhost/run.sh up && mobile/testhost/run.sh goattyd target/debug/goattyd
       - run: cargo test --locked -p goatty-ssh -p goatty-plain -p gm-cli -- --ignored --test-threads=1
