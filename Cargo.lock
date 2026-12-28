@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-app"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2341,7 +2341,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-client"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anyhow",
  "flume",
@@ -2357,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-config"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anstream",
  "anstyle",
@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-daemon"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2401,7 +2401,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-net"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-plugin"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anstream",
  "anstyle",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-proto"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anyhow",
  "postcard",
@@ -2461,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-shell"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-term"
-version = "0.4.7"
+version = "0.4.8-rc.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
