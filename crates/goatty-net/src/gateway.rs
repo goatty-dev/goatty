@@ -673,14 +673,15 @@ impl Gateway {
         self.accept_with_io(stream, require_encryption, || {})
     }
 
-    /// Like [`Self::accept_with`], invoking `on_wait_done` right after a human
-    /// pairing approval wait ends so callers using an absolute I/O deadline
-    /// can grant a fresh write deadline for the final `Answer::Paired` reply.
+    /// Like [`Self::accept_with`], invoking `before_answer` right before a
+    /// six-digit pairing's final answer is sent, so callers using an absolute
+    /// I/O deadline can grant a fresh one. Not earlier: neither the human's
+    /// wait nor a slow write of `devices.json` may use it up.
     pub(crate) fn accept_with_io(
         &self,
         stream: &mut impl ClientStream,
         require_encryption: bool,
-        on_wait_done: impl FnMut(),
+        before_answer: impl FnMut(),
     ) -> Result<Accepted> {
         let nonce = hex(&crate::random::<32>()?);
         let pair_nonce = hex(&crate::random::<32>()?);
@@ -764,7 +765,7 @@ impl Gateway {
             }
             Hello::Pair { key, nonce: client_nonce, name, sig } => {
                 let nonces = Nonces { auth: &nonce, pair: &pair_nonce, client: &client_nonce };
-                self.pair(stream, &host_key, nonces, &key, &name, &sig, on_wait_done)?;
+                self.pair(stream, &host_key, nonces, &key, &name, &sig, before_answer)?;
                 Ok(Accepted::Done)
             }
             Hello::PairToken { key, nonce: client_nonce, name, sig, proof } => {
@@ -1028,7 +1029,7 @@ impl Gateway {
         key: &str,
         name: &str,
         sig: &str,
-        mut on_wait_done: impl FnMut(),
+        mut before_answer: impl FnMut(),
     ) -> Result<()> {
         if identity::verify(key, &transcript(PAIR, host_key, n.auth, key, n.client), sig).is_err() {
             refuse(stream, Refusal::BadRequest, "bad signature")?;
@@ -1065,11 +1066,10 @@ impl Gateway {
         let outcome = match send(stream, &Answer::Confirm { reveal: n.pair.into(), sig }) {
             Ok(()) => {
                 let decided = self.wait_for_decision(stream, id);
-                on_wait_done();
                 match decided {
                     Outcome::Paired => {
                         let device = Device { key: key.into(), name: name.clone(), paired_unix: crate::now_unix() };
-                        self.save_and_tell(stream, device, epoch)
+                        self.save_and_tell(stream, device, epoch, &mut before_answer)
                     }
                     other => Ok(other),
                 }
@@ -1080,7 +1080,10 @@ impl Gateway {
         match outcome? {
             Outcome::Paired => log::info!("paired with {name} ({})", identity::short(key)),
             Outcome::Withdrawn => log::info!("{name} ({}) cancelled the pairing", identity::short(key)),
-            Outcome::Rejected => refuse(stream, Refusal::Rejected, "the pairing wasn't confirmed on the host")?,
+            Outcome::Rejected => {
+                before_answer();
+                refuse(stream, Refusal::Rejected, "the pairing wasn't confirmed on the host")?;
+            }
         }
         Ok(())
     }
@@ -1114,7 +1117,13 @@ impl Gateway {
     ///
     /// What can't be known here is whether the client read the answer: if the
     /// connection breaks after `Paired` went out, the device stays saved.
-    fn save_and_tell(&self, stream: &mut impl ClientStream, device: Device, epoch: u64) -> Result<Outcome> {
+    fn save_and_tell(
+        &self,
+        stream: &mut impl ClientStream,
+        device: Device,
+        epoch: u64,
+        before_answer: &mut impl FnMut(),
+    ) -> Result<Outcome> {
         let current = self.devices.lock();
         // Everything was forgotten meanwhile (`Leave`): this approval goes too.
         if *current != epoch {
@@ -1127,6 +1136,7 @@ impl Gateway {
         let mut after = before.clone();
         after.add(device);
         after.save(&self.paths.devices())?;
+        before_answer();
         if stream.hung_up() || send(stream, &Answer::Paired).is_err() {
             before.save(&self.paths.devices()).context("couldn't take back a pairing whose device was gone")?;
             return Ok(Outcome::Withdrawn);
@@ -1707,15 +1717,19 @@ mod tests {
             ("as it's told", Fading { there: 9, writes: 0 }),
         ];
         for (when, mut client) in gone {
-            assert_eq!(g.save_and_tell(&mut client, phone("phone", 1), 0).unwrap(), Outcome::Withdrawn, "{when}");
+            assert_eq!(g.save_and_tell(&mut client, phone("phone", 1), 0, &mut || {}).unwrap(), Outcome::Withdrawn, "{when}");
             assert_eq!(g.devices().unwrap(), std::slice::from_ref(&other), "{when}");
         }
         let mut client = Fading { there: 9, writes: 9 };
-        assert_eq!(g.save_and_tell(&mut client, phone("phone", 1), 0).unwrap(), Outcome::Paired);
+        // The answer's deadline starts once the slow part, the save, is done.
+        let mut saved = Vec::new();
+        let told = g.save_and_tell(&mut client, phone("phone", 1), 0, &mut || saved = g.devices().unwrap());
+        assert_eq!(told.unwrap(), Outcome::Paired);
+        assert_eq!(saved, [other.clone(), phone("phone", 1)]);
         assert_eq!(g.devices().unwrap(), [other.clone(), phone("phone", 1)]);
         // A paired device that pairs again and goes keeps the pairing it had.
         let mut client = Fading { there: 2, writes: 9 };
-        assert_eq!(g.save_and_tell(&mut client, phone("new name", 2), 0).unwrap(), Outcome::Withdrawn);
+        assert_eq!(g.save_and_tell(&mut client, phone("new name", 2), 0, &mut || {}).unwrap(), Outcome::Withdrawn);
         assert_eq!(g.devices().unwrap(), [other, phone("phone", 1)]);
     }
 
