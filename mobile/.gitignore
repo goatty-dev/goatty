@@ -1,0 +1,13 @@
+target/
+.gradle/
+build/
+.idea/
+*.iml
+local.properties
+.DS_Store
+.kotlin/
+android/app/src/main/jniLibs/
+android/core/src/main/jniLibs/
+captures/
+# Local builds against a goatty checkout, see docs/development.md
+core/.cargo/

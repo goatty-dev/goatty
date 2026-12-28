@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only settings and the key bar leave the phone: no computers, no known
+     host keys, no secrets (those are in the no-backup directory anyway). -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="core/settings.json" />
+        <include domain="file" path="core/mobile.json" />
+        <include domain="file" path="core/themes" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="core/settings.json" />
+        <include domain="file" path="core/mobile.json" />
+        <include domain="file" path="core/themes" />
+    </device-transfer>
+</data-extraction-rules>

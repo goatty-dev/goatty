@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="terminal_find">Find</string>
+    <string name="terminal_share">Share</string>
+    <string name="terminal_more">More</string>
+    <string name="terminal_name">Terminal</string>
+    <string name="terminal_line">Line %1$d</string>
+</resources>

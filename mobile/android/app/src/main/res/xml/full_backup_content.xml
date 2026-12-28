@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="file" path="core/settings.json" />
+    <include domain="file" path="core/mobile.json" />
+    <include domain="file" path="core/themes" />
+</full-backup-content>
