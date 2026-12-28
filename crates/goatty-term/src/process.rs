@@ -757,6 +757,63 @@ mod tests {
         }
     }
 
+    /// Threads that exit while the tree is read don't hide a child that a
+    /// later thread started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_a_child_while_threads_exit() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let me = Process(std::process::id());
+        let (mut missed, mut reads) = (0, 0);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            // These exit one after another once `go` is dropped.
+            let (go, threads): (Vec<_>, Vec<_>) = (0..64u64)
+                .map(|i| {
+                    let (tx, rx) = mpsc::channel::<()>();
+                    let exit = move || {
+                        rx.recv().ok();
+                        std::thread::sleep(Duration::from_micros(i * 50));
+                    };
+                    (tx, std::thread::spawn(exit))
+                })
+                .unzip();
+            // The child belongs to the thread that started it, which stays.
+            let (started, child) = mpsc::channel();
+            let (done, wait) = mpsc::channel::<()>();
+            let parent = std::thread::spawn(move || {
+                let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+                started.send(child.id()).unwrap();
+                wait.recv().ok();
+                child.kill().ok();
+                child.wait().ok();
+            });
+            let child = Process(child.recv().unwrap());
+            drop(go);
+            while threads.iter().any(|t| !t.is_finished()) {
+                reads += 1;
+                missed += usize::from(!me.tree(4096).contains(&child));
+            }
+            drop(done);
+            parent.join().unwrap();
+            threads.into_iter().for_each(|t| t.join().unwrap());
+        }
+        assert_eq!(missed, 0, "of {reads} reads");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_children_by_parent() {
+        assert_eq!(sys::parent(b"12 (a) R 9 (b\xff) S 34 12 12 0"), Some(34));
+        assert_eq!(sys::parent(b"12 (cut"), None);
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let found = sys::children_by_parent(std::process::id());
+        child.kill().ok();
+        child.wait().ok();
+        assert!(found.contains(&child.id()), "{found:?}");
+    }
+
     #[test]
     fn names() {
         assert_eq!(display_name("nvim", b"nvim\0file.rs\0").as_deref(), Some("nvim"));
