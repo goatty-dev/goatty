@@ -464,6 +464,9 @@ pub struct Workspace {
     /// The active tab's highlight gliding there and its panes fading in
     /// (`tab_motion`), and the tab they were for on the last frame.
     tab_motion: tab_motion::Motion,
+    /// The strip's tabs sliding to their places when some open, close or
+    /// move (`tab_motion`).
+    strip_motion: tab_motion::Strip,
     shown_tab: Option<u64>,
     /// The active tab's floating panes zooming in, morphing to and from
     /// their pills, and new split panes sliding in (`pane_motion`).
@@ -506,9 +509,6 @@ pub struct Workspace {
     menu: Option<menu::OpenMenu>,
     /// Where the panes were last painted, for sizes in cells.
     panes_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
-    /// Where the active tab was laid out this frame, for the see-through
-    /// tab bar's fill (`backdrop`).
-    active_tab_slot: backdrop::TabSlot,
     /// Where the workspace chip was laid out, for placing the switcher under it.
     chip_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The host groups folded down to their label.
@@ -727,6 +727,7 @@ impl Workspace {
             save_window: None,
             tab_scroll: SmoothScroll::timed(tab_bar::STRIP_GLIDE),
             tab_motion: tab_motion::Motion::default(),
+            strip_motion: tab_motion::Strip::default(),
             shown_tab: None,
             pane_motion: pane_motion::Motion::default(),
             wheel: WheelSwitch::default(),
@@ -745,7 +746,6 @@ impl Workspace {
             save_sidebar: None,
             menu: None,
             panes_bounds: Rc::default(),
-            active_tab_slot: Rc::default(),
             chip_bounds: Rc::default(),
             folded: Vec::new(),
             group_focus: Vec::new(),
@@ -2891,11 +2891,13 @@ impl Workspace {
         if from == to {
             return;
         }
-        // Snapshot current visual tab positions for smooth FLIP swap animation.
+        // Snapshot the sidebar rows' positions for a smooth FLIP swap
+        // animation (the strip slides its tabs itself: `tab_motion::Strip`).
         let before: Vec<(u64, f32, f32)> = self
             .tab_rects
             .borrow()
             .iter()
+            .filter(|(_, _, axis)| *axis == tab_bar::Axis::Column)
             .map(|(tid, b, axis)| match axis {
                 tab_bar::Axis::Row => (*tid, f32::from(b.left()), f32::from(b.right())),
                 tab_bar::Axis::Column => (*tid, f32::from(b.top()), f32::from(b.bottom())),
@@ -5198,15 +5200,15 @@ impl Render for Workspace {
                 }
             }
         }
-        self.tab_rects.borrow_mut().clear();
+        // Whether tabs of the last frame are still here.
+        let stay = self.tab_rects.borrow_mut().drain(..).any(|(id, _, _)| self.tab_index(id).is_some());
         let now = std::time::Instant::now();
         // Another tab is active than on the last frame, however it got there:
         // its highlight glides there and its panes fade in (#659).
         let active_id = self.tabs.get(self.active).map(|t| t.id);
         let before = std::mem::replace(&mut self.shown_tab, active_id);
-        let switched = before.is_some() && active_id.is_some() && before != active_id;
-        let glide = before.is_some_and(|id| self.tab_index(id).is_some());
-        self.tab_motion.begin(switched, glide, cx.reduce_motion(), now);
+        let switch = before.filter(|_| active_id.is_some() && before != active_id).map(|from| tab_motion::Switch { from, glide: stay });
+        self.tab_motion.begin(switch, cx.reduce_motion(), now);
         // Floating panes opening, minimized or shown, and new split panes.
         let shows = self.tabs.get(self.active).filter(|t| t.connecting.is_none() && !t.panes.is_empty()).map(|t| {
             let tiled = if t.zoomed { vec![(t.tiled_focused(), Rect::FULL)] } else { t.tree.layout(Rect::FULL).0 };
