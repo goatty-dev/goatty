@@ -628,7 +628,11 @@ pub fn theme(cmd: ThemeCmd) -> Result<()> {
                 if t.follow_system && e.id == t.dark {
                     marks.push("dark");
                 }
-                let kind = if e.user { "mine" } else { "built-in" };
+                let kind = match e.user {
+                    true => "mine",
+                    false if e.from_desktop() => "desktop",
+                    false => "built-in",
+                };
                 println!("{:<22} {:<24} {kind:<8} {}", e.id, e.name, marks.join(", "));
             }
             Ok(())

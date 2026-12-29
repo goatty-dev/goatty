@@ -51,7 +51,7 @@ pub struct AppSettings {
     /// Problems an edit cleared that didn't reach the disk (a failed save):
     /// the all-clear for them waits until a save works.
     owed_all_clear: Vec<Issue>,
-    /// Built-in plus user themes (`themes/*.json`).
+    /// Built-in plus user themes (`themes/*.json`), and the desktop's on Omarchy.
     pub themes: Arc<ThemeLibrary>,
     themes_stamp: Vec<(PathBuf, FileStamp)>,
     /// The desktop prefers dark (portal `color-scheme`); picks
@@ -107,7 +107,7 @@ impl AppSettings {
         for issue in &themes.issues {
             log::warn!("themes: {issue}");
         }
-        let themes_stamp = themes.dir.as_deref().map(ThemeLibrary::stamp).unwrap_or_default();
+        let themes_stamp = themes.stamp();
         let mut s = Self {
             themes: Arc::new(themes),
             themes_stamp,
@@ -205,12 +205,13 @@ impl AppSettings {
         cx.set_global(s);
     }
 
-    /// Re-read `themes/` (after the editor saved or deleted a theme).
+    /// Re-read the themes (after the editor saved or deleted one, or the
+    /// desktop's changed).
     pub fn reload_themes(cx: &mut App) {
         let mut s = cx.global::<Self>().clone();
-        let themes = ThemeLibrary::load_default();
-        s.themes_stamp = themes.dir.as_deref().map(ThemeLibrary::stamp).unwrap_or_default();
-        s.themes = Arc::new(themes);
+        // The stamp first: a change while reading is then seen by the next poll.
+        s.themes_stamp = s.themes.stamp();
+        s.themes = Arc::new(s.themes.reload());
         s.recompute();
         if s.theme_base.is_none() {
             s.committed_colors = s.colors;
@@ -372,12 +373,10 @@ impl AppSettings {
     }
 
     /// Pick up edits made outside goatty (an editor on settings.json, a
-    /// theme dropped into themes/).
+    /// theme dropped into themes/, another Omarchy theme).
     fn reload_if_changed(cx: &mut App) {
         let s = cx.global::<Self>();
-        if let Some(dir) = s.themes.dir.as_deref()
-            && ThemeLibrary::stamp(dir) != s.themes_stamp
-        {
+        if s.themes.stamp() != s.themes_stamp {
             log::info!("themes changed on disk; reloading");
             Self::reload_themes(cx);
             for issue in &cx.global::<Self>().themes.issues {

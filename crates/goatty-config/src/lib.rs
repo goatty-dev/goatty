@@ -38,6 +38,7 @@ pub mod command_history;
 mod host;
 pub mod host_ids;
 pub mod keys;
+mod omarchy;
 pub mod profile;
 pub mod prompt;
 pub mod shared;
@@ -65,6 +66,7 @@ pub use host::{
     WslSettings, ZshSettings, alias_name_problem, is_alias_name, is_program_name, is_snippet_id, is_suffix_name, is_windows_abs_path,
     normalize_path_entry, path_entry_problem, path_entry_problem_for, suffix_name_problem,
 };
+pub use omarchy::OMARCHY_THEME;
 pub use prompt::{IconsElsewhere, PromptSettings, PromptStyle};
 pub use store::{Document, FileStamp, Issue, Loaded};
 pub use theme::{

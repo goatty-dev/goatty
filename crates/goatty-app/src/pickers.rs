@@ -61,6 +61,9 @@ fn theme_items(themes: &[ThemeEntry], current: &str) -> Vec<Suggestion> {
             if t.user {
                 detail.push("yours");
             }
+            if t.from_desktop() {
+                detail.push("follows the desktop");
+            }
             if t.id == current {
                 detail.push("current");
             }

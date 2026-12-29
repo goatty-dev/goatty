@@ -118,6 +118,35 @@ fn settings_set_show_validate() {
     assert!(!std::fs::read_to_string(&file).unwrap().contains("nope"));
 }
 
+/// The desktop's theme on Omarchy is one to pick, and only there.
+#[cfg(target_os = "linux")]
+#[test]
+fn omarchy_theme() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    assert!(!out(&ok(goatty(home, &["theme", "list"]))).contains("omarchy"));
+    assert!(!goatty(home, &["theme", "set", "omarchy"]).status.success());
+
+    let theme = home.join(".local/state/omarchy/current/theme");
+    std::fs::create_dir_all(&theme).unwrap();
+    let mut colors = String::from("background = \"#101112\"\nforeground = \"#e0e1e2\"\n");
+    for name in ["red", "green", "yellow", "blue", "magenta", "cyan"] {
+        colors += &format!("{name} = \"#808182\"\n");
+    }
+    std::fs::write(theme.join("colors.toml"), colors).unwrap();
+    ok(goatty(home, &["theme", "set", "omarchy"]));
+    let list = out(&ok(goatty(home, &["theme", "list"])));
+    let line = list.lines().find(|l| l.starts_with("omarchy")).unwrap();
+    assert!(line.contains("desktop") && line.contains("active"), "{list}");
+    assert!(out(&ok(goatty(home, &["theme", "export", "omarchy"]))).contains("#101112"));
+    ok(goatty(home, &["settings", "validate"]));
+
+    // The same settings on another computer.
+    std::fs::remove_dir_all(home.join(".local/state/omarchy")).unwrap();
+    let o = goatty(home, &["settings", "validate"]);
+    assert!(!o.status.success() && err(&o).contains("no Omarchy theme"), "{}", err(&o));
+}
+
 #[test]
 fn themes_import_set_export_delete() {
     let tmp = tempfile::tempdir().unwrap();

@@ -411,7 +411,7 @@ pub enum ThemeFor {
 
 #[derive(Debug, Subcommand)]
 pub enum ThemeCmd {
-    /// Built-in and your own themes.
+    /// Built-in and your own themes, and `omarchy` (the desktop's theme) on Omarchy.
     List,
     /// Import color schemes (base16 YAML/JSON, iTerm2 .itermcolors, Windows Terminal, goatty).
     Import {
