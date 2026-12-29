@@ -185,7 +185,7 @@ jobs:
           code_changed=false
           website=false
           if grep -qv '^website/' <<<"$files"; then code_changed=true; fi
-          if grep -Eq '^(website/|\.github/workflows/(ci|website)\.yml)' <<<"$files"; then website=true; fi
+          if grep -Eq '^(website/|Cargo\.toml$|scripts/changelog\.sh$|\.github/workflows/(ci|website)\.yml)' <<<"$files"; then website=true; fi
           echo "code=$code_changed" >> "$GITHUB_OUTPUT"
           echo "website=$website" >> "$GITHUB_OUTPUT"
           # What the mobile apps are built from (`cargo tree -p goatty-mobile-ffi`),
@@ -269,6 +269,8 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      - name: Changelog is written
+        run: ../scripts/changelog.sh check
       - name: Biome
         run: bunx biome ci .
       - run: bun run check
@@ -354,7 +356,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: shellcheck -s sh scripts/get-goatty.sh scripts/gui-smoke.sh
-      - run: shellcheck scripts/package-macos.sh scripts/version.sh
+      - run: shellcheck scripts/package-macos.sh scripts/version.sh scripts/changelog.sh scripts/bump-version.sh
       - name: Install into a sandboxed HOME
         run: |
           export HOME="$RUNNER_TEMP/home" && unset XDG_DATA_HOME && mkdir -p "$HOME"

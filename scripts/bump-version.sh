@@ -41,8 +41,19 @@ rm -f "$tmp"
 # Only the workspace crates' entries change in the lockfile.
 cargo update --workspace --offline --quiet 2>/dev/null || cargo update --workspace --quiet
 
+# A stable release gets a changelog, to be written in the pull request.
+changelog='' todo=''
+if [[ $version != *-* ]]; then
+    changelog="website/src/content/changelog/$version.md"
+    scripts/changelog.sh draft "$version" >/dev/null
+    git add "$changelog"
+    todo="
+
+**Before merging:** write \`$changelog\` on this branch, for the website and the top of the release notes. It starts with the list of merged pull requests, and the website check fails until it's written."
+fi
+
 [ "$(scripts/version.sh)" = "$version" ] || { echo "failed to set the version in Cargo.toml" >&2; exit 1; }
-unexpected=$(git diff --name-only | grep -vxE 'Cargo\.(toml|lock)' || true)
+unexpected=$(git diff --name-only HEAD | grep -vxF "${changelog:-Cargo.toml}" | grep -vxE 'Cargo\.(toml|lock)' || true)
 [ -z "$unexpected" ] || { echo "unexpected changes: $unexpected" >&2; exit 1; }
 
 kind=release
@@ -52,6 +63,7 @@ git push --quiet -u origin "$branch"
 gh pr create --base main --head "$branch" --title "Release $tag" --body "$(cat <<EOF
 Sets the workspace version to $version (was $current).
 
-Merging this makes the Release workflow tag \`$tag\` on the merge commit and publish it as a GitHub $kind: the Linux archive, .deb, .rpm and Arch packages and the static goattyds. The release notes list the pull requests merged since the previous release.
+Merging this makes the Release workflow tag \`$tag\` on the merge commit and publish it as a GitHub $kind: the Linux archive, .deb, .rpm and Arch packages and the static goattyds. The release notes list the pull requests merged since the previous release.$todo
 EOF
 )"
+[ -z "$changelog" ] || echo "Now write $changelog on $branch, then merge."

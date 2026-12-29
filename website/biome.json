@@ -12,7 +12,8 @@
       "!.astro",
       "!.wrangler",
       "!node_modules",
-      "!.claude"
+      "!.claude",
+      "!src/content/changelog"
     ]
   },
   "formatter": {

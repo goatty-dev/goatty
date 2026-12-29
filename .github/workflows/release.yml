@@ -603,6 +603,8 @@ jobs:
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
       MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
     steps:
+      # For the changelog.
+      - uses: actions/checkout@v7
       # Not windows-upgrade-test: that's only for test-windows, nor
       # remote-goattyd-*: the macos job's goattyd-<arch>-macos are signed.
       - uses: actions/download-artifact@v8
@@ -634,7 +636,15 @@ jobs:
           msi=$(echo goatty-*-windows.msi) zip=$(echo goatty-*-windows.zip)
           dmg=$(echo goatty-*-macos.dmg) maczip=$(echo goatty-*-macos.zip)
           url="https://github.com/$GH_REPO/releases/download/$TAG"
+          whatsnew=
+          if [ "$PRERELEASE" != true ]; then
+            whatsnew=$("$GITHUB_WORKSPACE/scripts/changelog.sh" notes "$VERSION") ||
+              echo "::warning::No changelog for $VERSION: the release notes only list pull requests (docs/releasing.md)."
+          fi
           {
+            if [ -n "$whatsnew" ]; then
+              printf '## What'"'"'s new\n\n%s\n\n' "$whatsnew"
+            fi
             echo "## Install (Linux x86_64 and aarch64)"
             echo
             echo "- **Terminal, no root**: \`curl -fsSL https://raw.githubusercontent.com/$GH_REPO/main/scripts/get-goatty.sh | sh\` installs into \`~/.local\`"
