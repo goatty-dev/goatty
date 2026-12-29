@@ -856,6 +856,58 @@ fn reloads_on_request() {
     assert_eq!(svc.reload_shells().unwrap(), 0);
 }
 
+/// The reload signal can land in the middle of a pattern match (syntax
+/// highlighting and autosuggestions do many per key). A pattern the trap
+/// compiles then overwrites the interrupted one and crashes zsh (#694).
+#[test]
+fn reload_request_during_a_pattern_match() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    // The widget stands in for the plugins, which CI doesn't have. zsh
+    // compiles a function's patterns the first time they run, so it defines
+    // the trap again and again to make every signal count.
+    std::fs::create_dir_all(sb.dirs.user_zshrc().parent().unwrap()).unwrap();
+    std::fs::write(
+        sb.dirs.user_zshrc(),
+        r#"
+zmodload zsh/datetime zsh/parameter
+match-a-lot() {
+  # Never matches, so zsh backtracks for a while. In a variable, or zsh would
+  # keep the compiled pattern and not share the buffer.
+  local s=${(l:200::typed words :)} p='*(typed|other)*[0-9]' trap=$functions[TRAPURG]
+  float end=$((EPOCHREALTIME + 2))
+  while (( EPOCHREALTIME < end )); do
+    functions[TRAPURG]=$trap
+    [[ $s == $~p ]]
+  done
+  BUFFER="print -r -- survived"
+}
+zle -N match-a-lot
+bindkey '^X^G' match-a-lot
+"#,
+    )
+    .unwrap();
+    let launch = sb.launch(ZshSettings::default(), None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    let pid = sh.pty.pid().unwrap() as libc::pid_t;
+    let n = sh.prompts();
+    let offset = sh.out.len();
+    sh.input.write(b"typed").unwrap();
+    sh.wait_for_from(offset, b"typed");
+    sh.input.write(b"\x18\x07").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        // SAFETY: plain kill(2) on our own child, which isn't reaped before
+        // `sh` is dropped, so the pid can't have been reused.
+        unsafe { libc::kill(pid, libc::SIGURG) };
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    sh.wait_for_from(offset, b"survived");
+    assert_eq!(sh.prompts(), n, "no reload while typing");
+    sh.run("");
+    assert!(sh.text().contains("\x1b]133;C\x07survived\r\n"), "{}", sh.text());
+}
+
 /// Installed plugins load in a real managed shell: aliases with setting
 /// arguments, variables, a generated config file, the plugin's own code
 /// (seeing its settings), and `goatty-status` reporting them, including a
