@@ -62,8 +62,14 @@ const SIZE: WinSize = WinSize { cols: 60, rows: 12, cell_width: 8, cell_height: 
 const TSIZE: TermSize = TermSize { cols: 60, rows: 12, cell_width: 8, cell_height: 16 };
 
 fn proxy_endpoint(sock: &Path) -> Endpoint {
-    let script = format!("GOATTY_SOCKET='{}' '{}' proxy", sock.display(), env!("CARGO_BIN_EXE_goattyd"));
-    Endpoint::Command { label: "test-proxy".into(), program: "/bin/sh".into(), args: vec!["-c".into(), script] }
+    // Use `env` (which execs `goattyd proxy` directly without a `/bin/sh`
+    // subshell that on `dash` would fork and leave `goattyd proxy` holding
+    // stdout open after `Closer::close()` kills the direct child).
+    Endpoint::Command {
+        label: "test-proxy".into(),
+        program: "env".into(),
+        args: vec![format!("GOATTY_SOCKET={}", sock.display()), env!("CARGO_BIN_EXE_goattyd").into(), "proxy".into()],
+    }
 }
 
 struct TestSink {
