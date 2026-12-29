@@ -27,6 +27,7 @@ mod paste_confirm;
 mod pickers;
 mod plugin_commands;
 mod plugin_updates;
+mod program;
 mod prompt_theme_sync;
 mod routes;
 mod session;
@@ -107,11 +108,8 @@ fn main() -> Result<()> {
         if matches!(cmd, cli::Command::Host(_)) {
             return forward::run(&args[1..]);
         }
-        if cli.smoke_test {
-            anyhow::bail!("--smoke-test only applies when opening a terminal window");
-        }
-        if cli.plain {
-            anyhow::bail!("--plain only applies when opening a terminal window");
+        if let Some(option) = cli.window_option() {
+            anyhow::bail!("{option} only applies when opening a terminal window");
         }
         let remote = !cli.remote.is_empty();
         match cmd {
@@ -247,10 +245,17 @@ fn main() -> Result<()> {
         }
     } else if let Some(word) = cli.urls.first().filter(|u| !u.contains(':')) {
         // clap takes a word it has no command for as a link.
-        anyhow::bail!("goatty has no command `{word}` (see `goatty --help`, and `goattyd --help` for running the daemon)");
+        anyhow::bail!(
+            "goatty has no command `{word}` (see `goatty --help`, and `goattyd --help` for running the daemon); to run a program in a new window: `goatty -e {word}`"
+        );
     } else if !cli.urls.is_empty() {
         if cli.plain || !cli.remote.is_empty() {
             anyhow::bail!("--ssh, --via, --tailnet, and --plain don't apply when opening a goatty:// link");
+        }
+        if !cli.smoke_test
+            && let Some(option) = cli.window_option()
+        {
+            anyhow::bail!("{option} doesn't apply when opening a goatty:// link");
         }
         pending_urls = cli.urls.clone();
     }
@@ -289,11 +294,26 @@ fn main() -> Result<()> {
     // ask it to open the window directly (reusing its warm GPU/fonts/pool).
     let env_overrides = goatty_config::ClientSettings::env_overrides(|k| std::env::var(k).ok());
     let endpoint = cli.endpoint()?;
-    if env_overrides.is_empty()
-        && !cli.smoke_test
+    let options = goatty_config::RunOptions::parse(&cli.options).map_err(|e| anyhow::anyhow!("--option: {e}"))?;
+    let start_dir = cli.start_dir()?;
+    let look = program::WindowLook::from_cli(&cli);
+    // A process with settings of its own opens its windows itself.
+    let hand_off = env_overrides.is_empty() && options.is_empty() && !cli.smoke_test;
+    let program = program::Program::from_cli(&cli, start_dir.clone());
+    if let Some(program) = program.clone().filter(|_| hand_off)
+        && let Some(running) = links::send_program(links::ProgramLaunch { program, look: look.clone() })?
+    {
+        #[cfg(windows)]
+        if parent_console {
+            detach_parent_console();
+        }
+        std::process::exit(running.wait());
+    }
+    if hand_off
+        && program.is_none()
         && initial_links.is_empty()
         && let Some(ep) = endpoint.as_ref()
-        && let Some(req) = links::WindowLaunch::from_cli_fast(&cli, ep)
+        && let Some(req) = links::WindowLaunch::from_cli_fast(&cli, ep, start_dir.clone())
         && links::send_open_window(req) == links::SendOutcome::Delivered
     {
         return Ok(());
@@ -322,12 +342,21 @@ fn main() -> Result<()> {
         settings_path.as_deref().map(goatty_config::store::load).unwrap_or_default();
     let mut client = loaded_settings.value.clone();
     client.apply_env(|k| std::env::var(k).ok());
+    options.apply(&mut client);
     let on_launch = client.workspace.on_launch;
     let is_transparent = client.terminal.is_transparent();
+    // Before the GPU threads start: a program that doesn't exist ends goatty here.
+    let program = program.map(program::start_own).transpose()?;
     // Start Vulkan pre-initialization before reading/locking `windows.json`
     // so driver init overlaps reopen state I/O too.
     prepare_gui_process(is_transparent);
 
+    let run_for = app::RunFor { look, options };
+    if let Some(window) = program {
+        app::run(Initial::Program(window), run_for, Vec::new(), initial_links, Some((settings_path, loaded_settings)));
+        smoke::finish();
+        program::exit(program::own_exit_status());
+    }
     let mode = cli.attach_mode(on_launch == OnLaunch::New);
     // Plain `goatty`: every window of the last run, with its tabs on every
     // host (#252). `--ssh`, `--new` and `--attach` ask for something else.
@@ -347,6 +376,7 @@ fn main() -> Result<()> {
         let first = Initial::Reopen(reopen.remove(0), Vec::new());
         app::run(
             first,
+            run_for,
             reopen.into_iter().map(|r| Initial::Reopen(r, Vec::new())).collect(),
             initial_links,
             Some((settings_path, loaded_settings)),
@@ -362,7 +392,7 @@ fn main() -> Result<()> {
             let daemon = goatty_client::sibling(daemon_name);
             let host = Arc::new(HostService::from_env(daemon));
             log::info!("backend: local pty");
-            let session = Session::local(TermSize::new(100, 30), &host, None)?;
+            let session = Session::local(TermSize::new(100, 30), &host, start_dir)?;
             Initial::Ready { startup: Startup::Session(session), spawner: Spawner::Local(host) }
         }
         // Connecting (and creating or attaching the session) happens in the
@@ -387,10 +417,11 @@ fn main() -> Result<()> {
                 join: None,
                 active_tab: None,
                 run: None,
+                cwd: start_dir,
             })
         }
     };
-    app::run(initial, Vec::new(), initial_links, Some((settings_path, loaded_settings)));
+    app::run(initial, run_for, Vec::new(), initial_links, Some((settings_path, loaded_settings)));
     smoke::finish();
     Ok(())
 }
@@ -425,7 +456,13 @@ fn try_fast_window_handoff() -> bool {
     if !goatty_config::ClientSettings::env_overrides(|k| std::env::var(k).ok()).is_empty() {
         return false;
     }
-    let req = links::WindowLaunch { mode, endpoint: links::LaunchEndpoint::Local, settings: None };
+    let req = links::WindowLaunch {
+        mode,
+        endpoint: links::LaunchEndpoint::Local,
+        settings: None,
+        cwd: session::launch_dir(),
+        look: Default::default(),
+    };
     links::send_open_window(req) == links::SendOutcome::Delivered
 }
 

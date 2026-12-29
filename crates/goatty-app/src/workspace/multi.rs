@@ -436,6 +436,7 @@ impl Workspace {
                         join: None,
                         active_tab: None,
                         run: None,
+                        cwd: None,
                     };
                     let at = self.tabs.len();
                     self.open_connect_tab_at(plan, at, window, cx);
@@ -456,6 +457,7 @@ impl Workspace {
                 join: None,
                 active_tab: None,
                 run: None,
+                cwd: None,
             };
             let at = self.tabs.len();
             self.open_connect_tab_at(plan, at, window, cx);
@@ -975,6 +977,7 @@ impl Workspace {
                 join: None,
                 active_tab,
                 run: None,
+                cwd: None,
             })
         } else if let Some(saved) = summary.saved_hosts.first() {
             crate::app::Initial::Connect(ConnectPlan {
@@ -986,6 +989,7 @@ impl Workspace {
                 join: None,
                 active_tab: None,
                 run: None,
+                cwd: None,
             })
         } else {
             return;
@@ -1310,6 +1314,7 @@ impl Workspace {
                 join: None,
                 active_tab: None,
                 run: None,
+                cwd: None,
             };
             self.open_connect_tab(plan, window, cx);
         } else {

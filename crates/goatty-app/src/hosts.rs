@@ -438,6 +438,7 @@ pub fn open(cx: &mut App, req: OpenRequest) {
         join: None,
         active_tab: None,
         run: None,
+        cwd: None,
     };
     open_plan(cx, plan, req.place);
 }
@@ -456,6 +457,7 @@ pub fn open_command(cx: &mut App, argv: Vec<String>, place: OpenIn) {
         join: None,
         active_tab: None,
         run: Some(argv),
+        cwd: None,
     };
     open_plan(cx, plan, place);
 }

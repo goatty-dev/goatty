@@ -476,11 +476,18 @@ pub struct Join {
     /// The window's active multi-host workspace. `None` until the window shows
     /// its first workspace (or initialized from a reopened `WindowRecord`).
     pub current: Arc<parking_lot::Mutex<Option<WorkspaceTarget>>>,
+    /// Where the shell opens that joining starts, if it does (`ConnectPlan::cwd`).
+    pub cwd: Option<String>,
 }
 
 impl Join {
     pub fn new(view: ViewId, sink: Arc<dyn WorkspaceSink>) -> Self {
-        Self { view, sink, current: Arc::default() }
+        Self { view, sink, current: Arc::default(), cwd: None }
+    }
+
+    /// This, with a fresh shell opening in `cwd`.
+    pub fn starting_in(&self, cwd: Option<String>) -> Self {
+        Self { cwd, ..self.clone() }
     }
 
     /// The window's current workspace target.
@@ -605,7 +612,7 @@ pub fn startup(
             return Ok(Startup::Nothing);
         };
         let (info, wl) = conn.join_workspace(join.view, Some(w.id), join.sink.clone())?;
-        return match joined(conn, size, mode, info, wl, made, &mut held) {
+        return match joined(conn, size, mode, info, wl, made, join.cwd.clone(), &mut held) {
             Ok(j) if j.is_empty() => {
                 conn.leave_workspace(join.view);
                 Ok(Startup::Nothing)
@@ -646,7 +653,7 @@ pub fn startup(
             _ => conn.join_workspace(join.view, target, join.sink.clone())?,
         }
     };
-    match joined(conn, size, mode, info, wl, made, &mut held) {
+    match joined(conn, size, mode, info, wl, made, join.cwd.clone(), &mut held) {
         Ok(j) => {
             held.take();
             Ok(Startup::Joined(Box::new(j)))
@@ -659,6 +666,7 @@ pub fn startup(
 }
 
 /// [`startup`] once joined: attach what the window shows.
+#[allow(clippy::too_many_arguments)]
 fn joined(
     conn: &Arc<Connection>,
     size: TermSize,
@@ -666,6 +674,7 @@ fn joined(
     info: WorkspaceInfo,
     wl: goatty_proto::WorkspaceLayout,
     made: Option<(Arc<Session>, Option<String>)>,
+    cwd: Option<String>,
     held: &mut Held,
 ) -> Result<Joined> {
     // Listed after joining: it counts this window.
@@ -716,7 +725,7 @@ fn joined(
         || (matches!(mode, AttachMode::Join(_) | AttachMode::JoinUid(_)) && show.tabs.is_empty() && extra.is_empty())
         || restored_empty;
     if fresh {
-        let s = Session::daemon(conn.clone(), size, None, None)?;
+        let s = Session::daemon(conn.clone(), size, None, cwd)?;
         held.keep(&s);
         extra.push((s, None));
     }

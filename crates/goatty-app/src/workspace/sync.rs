@@ -1339,6 +1339,7 @@ impl Workspace {
             join: None,
             active_tab: None,
             run: None,
+            cwd: None,
         };
         self.open_connect_tab_at(plan, pos, window, cx);
     }
@@ -1793,6 +1794,7 @@ impl Workspace {
                 join: None,
                 active_tab: None,
                 run: None,
+                cwd: None,
             };
             self.open_connect_tab_at(plan, pos, window, cx);
             return;

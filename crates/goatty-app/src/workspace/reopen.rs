@@ -516,6 +516,12 @@ pub fn window_closed(cx: &mut App, id: WindowId) {
     }
 }
 
+/// Whether this process has no window open that it would reopen (one of
+/// `goatty -e` isn't).
+pub fn none_open(cx: &App) -> bool {
+    cx.try_global::<Windows>().is_none_or(|w| w.open.is_empty())
+}
+
 /// Take the saved record(s) of the last closed window(s) while this process
 /// is in zero-window warm standby, moving them to `reserved` until the
 /// reopened window records itself.

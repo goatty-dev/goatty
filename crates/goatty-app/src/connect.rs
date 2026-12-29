@@ -97,6 +97,9 @@ pub struct ConnectPlan {
     /// of a shell (Command Prompt, Windows PowerShell): an ordinary tab on
     /// this computer. Only with [`Endpoint::Local`].
     pub run: Option<Vec<String>>,
+    /// Where a shell this starts opens (`goatty --working-directory`, or
+    /// where goatty was run); a path on the endpoint's host.
+    pub cwd: Option<String>,
 }
 
 /// Join the workspace `mode` asks for on `conn` (or, without `join`, just

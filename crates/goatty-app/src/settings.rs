@@ -24,6 +24,8 @@ pub struct AppSettings {
     /// The file as loaded (what the settings window edits).
     pub file: Loaded<ClientSettings>,
     pub env_overrides: Vec<&'static str>,
+    /// `goatty -o KEY=VALUE`: over the file and the variables, never saved.
+    pub run_options: goatty_config::RunOptions,
     pub path: Option<PathBuf>,
     stamp: FileStamp,
     /// Font families goatty can use (installed plus bundled), sorted.
@@ -83,7 +85,7 @@ impl AppSettings {
     /// Load the settings, bind keys, and start watching the file.
     /// `preloaded`: client settings already loaded in `main` to avoid reading
     /// and parsing `settings.json` twice at startup.
-    pub fn init(cx: &mut App, preloaded: Option<(Option<PathBuf>, Loaded<ClientSettings>)>) {
+    pub fn init(cx: &mut App, preloaded: Option<(Option<PathBuf>, Loaded<ClientSettings>)>, run_options: goatty_config::RunOptions) {
         let (path, file) = match preloaded {
             Some(loaded) => loaded,
             None => {
@@ -119,6 +121,7 @@ impl AppSettings {
             client: Arc::new(ClientSettings::default()),
             file,
             env_overrides: ClientSettings::env_overrides(|k| std::env::var(k).ok()),
+            run_options,
             path,
             stamp,
             fonts: Arc::new(fonts),
@@ -178,6 +181,7 @@ impl AppSettings {
     fn recompute(&mut self) {
         let mut v = self.file.value.clone();
         v.apply_env(|k| std::env::var(k).ok());
+        self.run_options.apply(&mut v);
         self.env_issues = v.check_environment(&self.fonts, has_program);
         v.font.family = Some(v.font.resolve_family(&self.system_fonts));
         let ui = v.font.resolve_ui_family(&self.fonts);

@@ -109,6 +109,7 @@ use crate::command_palette::{Ask, CommandPalette, Field, PaletteEvent, Scope};
 use crate::connect::{ConnectEvent, ConnectPlan, ConnectView, Preconnect, PreconnectResult};
 use crate::hosts::HostRef;
 use crate::paste_confirm::{PasteConfirm, PasteConfirmEvent};
+use crate::program::ProgramWindow;
 use crate::session::AttachMode;
 use crate::session::{Session, Spawner};
 use crate::settings::AppSettings;
@@ -522,6 +523,8 @@ pub struct Workspace {
     notices: notices::Notices,
     /// This window, for its `reopen` record.
     window_id: gpui::WindowId,
+    /// `goatty --title`: the window keeps this title.
+    fixed_title: Option<gpui::SharedString>,
     reopen_key: u64,
     /// Tabs still connecting to restore a host's tabs (reopened windows,
     /// "Restore tabs" in the sessions picker): their host stays in the
@@ -585,7 +588,7 @@ impl PrestartedWindow {
     /// Start background daemon connections for `initial` before GPUI starts.
     pub fn start(initial: &Initial) -> Option<Self> {
         match initial {
-            Initial::Ready { .. } | Initial::Moved(..) => None,
+            Initial::Ready { .. } | Initial::Program(_) | Initial::Moved(..) => None,
             Initial::Connect(plan) => {
                 if plan.plain || plan.conn.is_some() || plan.run.is_some() {
                     return None;
@@ -593,7 +596,7 @@ impl PrestartedWindow {
                 let reopen_key = reopen::new_key();
                 let (events_tx, events_rx) = flume::unbounded();
                 let join = saved::Join::new(reopen_key, Arc::new(sync::WindowSink(events_tx)));
-                let pre = Preconnect::start(plan.endpoint.clone(), plan.mode, Some(join.clone()));
+                let pre = Preconnect::start(plan.endpoint.clone(), plan.mode, Some(join.starting_in(plan.cwd.clone())));
                 Some(Self { reopen_key, join, events_rx, preconnects: vec![Some(pre)] })
             }
             Initial::Reopen(record, _) => {
@@ -631,6 +634,7 @@ impl Workspace {
     pub fn new(
         initial: Initial,
         prestarted: Option<PrestartedWindow>,
+        title: Option<String>,
         show_welcome: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -763,6 +767,7 @@ impl Workspace {
             host_epochs: Vec::new(),
             notices: Default::default(),
             window_id: window.window_handle().window_id(),
+            fixed_title: title.map(Into::into),
             reopen_key,
             restoring: Vec::new(),
             recently_detached: Vec::new(),
@@ -788,7 +793,10 @@ impl Workspace {
             this.refresh_peers(window, cx);
             this.publish_peers(cx);
         }));
-        reopen::window_opened(cx, this.window_id);
+        // The window of a program is gone with it.
+        if !matches!(initial, Initial::Program(_)) {
+            reopen::window_opened(cx, this.window_id);
+        }
         this._subscriptions.push(cx.on_release(|this: &mut Self, cx| this.released(cx)));
         if show_welcome {
             this.open_welcome(true, window, cx);
@@ -802,6 +810,14 @@ impl Workspace {
                     Startup::Joined(j) => this.show_joined(0, j, spawner, None, true, window, cx),
                     Startup::Nothing => {}
                 }
+            }
+            Initial::Program(ProgramWindow { session, host }) => {
+                let spawner = Spawner::Local(host);
+                this.home = Some(spawner.clone());
+                // Its tab says what the window does, also where goatty draws the title bar.
+                let tab_title = this.fixed_title.as_ref().map(|t| t.to_string());
+                let opts = InsertPaneOpts { return_focus: None, launched: None, tab_title, keep_open: false, focus: true };
+                this.insert_pane_opts(session, Placement::NewTab, spawner, None, opts, window, cx);
             }
             Initial::Connect(plan) => {
                 let pre = preconnects.pop().flatten();
@@ -872,8 +888,18 @@ impl Workspace {
         if let Some((view, _)) = self.welcome.take() {
             view.update(cx, |v, cx| v.on_close(cx));
         }
+        let mut local = Vec::new();
         for p in self.tabs.iter().flat_map(|t| t.panes.iter()) {
-            p.view.read(cx).session().release_view();
+            let session = p.view.read(cx).session();
+            if session.can_detach() {
+                session.release_view();
+            } else {
+                // Nobody else has it, and this process may go on.
+                local.push(session.clone());
+            }
+        }
+        if !local.is_empty() {
+            cx.background_executor().spawn(async move { local.iter().for_each(|s| s.kill()) }).detach();
         }
         self.leave_all(cx);
     }
@@ -925,6 +951,7 @@ impl Workspace {
                 join: None,
                 active_tab: h.active_tab,
                 run: None,
+                cwd: None,
             };
             let before_len = self.tabs.len();
             let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
@@ -1094,6 +1121,10 @@ impl Workspace {
             window.set_window_title(crate::welcome::TITLE);
             return;
         }
+        if let Some(title) = &self.fixed_title {
+            window.set_window_title(title);
+            return;
+        }
         let Some(tab) = self.active_tab() else { return };
         if let Some((view, _)) = &tab.connecting {
             window.set_window_title(&view.read(cx).title());
@@ -1242,7 +1273,7 @@ impl Workspace {
         if local_program && crate::hosts::pool::live(&goatty_client::Endpoint::Local).is_some_and(|l| self.shown_index(&l).is_some()) {
             plan.join = None;
         } else if plan.join.is_none() {
-            plan.join = Some(self.join.clone());
+            plan.join = Some(self.join.starting_in(plan.cwd.clone()));
         }
         let at = at.min(self.tabs.len());
         if let Some(mut pre) = preconnect.take() {
@@ -2612,6 +2643,7 @@ impl Workspace {
                         join: None,
                         active_tab: None,
                         run: None,
+                        cwd: None,
                     };
                     self.open_connect_tab(plan, window, cx);
                 }
@@ -2848,7 +2880,7 @@ impl Workspace {
             }
             TerminalEvent::Exited => {
                 if let Some((_, pane)) = self.find_pane(id)
-                    && pane.keep_open
+                    && (pane.keep_open || pane.view.read(cx).session().holds())
                 {
                     let session = pane.view.read(cx).session();
                     let status = match session.exit_code() {
@@ -3235,6 +3267,7 @@ impl Workspace {
                                 join: None,
                                 active_tab: None,
                                 run: None,
+                                cwd: None,
                             };
                             this.open_connect_tab(plan, window, cx);
                         }
@@ -3287,6 +3320,7 @@ impl Workspace {
                 join: None,
                 active_tab: None,
                 run: None,
+                cwd: None,
             };
             cx.defer(move |cx| crate::app::open_terminal_window(cx, Initial::Connect(plan), Vec::new()));
             return;
@@ -3342,6 +3376,7 @@ impl Workspace {
             join: None,
             active_tab: None,
             run: None,
+            cwd: None,
         };
         self.open_connect_tab(plan, window, cx);
     }
@@ -3358,6 +3393,7 @@ impl Workspace {
             join: None,
             active_tab: None,
             run: Some(argv),
+            cwd: None,
         };
         self.open_connect_tab(plan, window, cx);
     }

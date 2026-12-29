@@ -2335,7 +2335,7 @@ mod snapshots {
     fn palette_footer_corners() {
         let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::ui::icons::Assets), gpui_platform::current_headless_renderer);
-        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default()))));
+        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default())), Default::default()));
         let window_w = WIDTH + 2. * PAD;
         let w = cx
             .open_window(size(px(window_w), px(400.)), |window, cx| {

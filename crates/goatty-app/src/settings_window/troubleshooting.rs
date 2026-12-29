@@ -133,15 +133,17 @@ impl SettingsWindow {
         page.children(self.overrides_section(ui, Some(s), cx)).into_any_element()
     }
 
-    /// `GOATTY_*` variables replacing settings: this computer's (for this
-    /// run) and goattyd's on the host.
+    /// `GOATTY_*` variables and `goatty -o` replacing settings: this
+    /// computer's (for this run) and goattyd's on the host.
     fn overrides_section(&self, ui: Ui, s: Option<&Status>, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let client = &cx.global::<crate::settings::AppSettings>().env_overrides;
+        let app = cx.global::<crate::settings::AppSettings>();
+        let mut client: Vec<String> = app.env_overrides.iter().map(|v| v.to_string()).collect();
+        client.extend(app.run_options.keys().map(|k| format!("--option {k}")));
         let host = s.map_or(&[][..], |s| s.env_overrides.as_slice());
         if client.is_empty() && host.is_empty() {
             return None;
         }
-        let mut sec = section(ui, "Overrides").desc("Environment variables that replace settings");
+        let mut sec = section(ui, "Overrides").desc("Environment variables and options that replace settings");
         if !client.is_empty() {
             sec = sec.child(row(ui, "Overridden for this run").icon(Icon::Info).desc(client.join(", ")));
         }

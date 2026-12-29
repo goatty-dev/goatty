@@ -105,7 +105,7 @@ pub use local::LocalProblem;
 pub use remote::RemoteProblem;
 pub use transport::{
     EmbeddedTailnet, Endpoint, RemoteProcess, RemoteProcessControl, RemoteShell, SshTarget, TailnetDialer, TailnetTarget, Via,
-    connect_or_spawn_daemon, ssh_program,
+    connect_or_spawn_daemon, split_words, ssh_program,
 };
 
 /// Receives one session's terminal stream. Called on the connection's

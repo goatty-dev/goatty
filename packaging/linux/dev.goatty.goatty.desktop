@@ -9,3 +9,8 @@ Terminal=false
 Categories=System;TerminalEmulator;
 StartupWMClass=dev.goatty.goatty
 MimeType=x-scheme-handler/goatty;
+X-TerminalArgExec=-e
+X-TerminalArgDir=--working-directory=
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgHold=--hold

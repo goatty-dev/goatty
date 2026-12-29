@@ -51,6 +51,11 @@ Terminal=false
 Categories=System;TerminalEmulator;
 StartupWMClass=dev.goatty.goatty
 MimeType=x-scheme-handler/goatty;
+X-TerminalArgExec=-e
+X-TerminalArgDir=--working-directory=
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgHold=--hold
 EOF
 
 if command -v update-desktop-database >/dev/null 2>&1; then

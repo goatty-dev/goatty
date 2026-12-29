@@ -414,7 +414,20 @@ impl Launcher {
     /// `PATH` (imported folders, daemon `PATH`, `shell.path`, and goatty
     /// plugin binaries in `bin/`), imported shell variables, and active
     /// plugins' environment/config variables (#241).
-    pub fn launch_command(&self, host: &Effective<HostSettings>, mut argv: Vec<String>, cwd: Option<&str>) -> Result<Launch> {
+    pub fn launch_command(&self, host: &Effective<HostSettings>, argv: Vec<String>, cwd: Option<&str>) -> Result<Launch> {
+        self.launch_command_from(host, argv, cwd, None)
+    }
+
+    /// [`Self::launch_command`] for a caller with a `PATH` of its own
+    /// (`goatty -e`, handed to a goatty that runs already): `caller_path`
+    /// stands in for this process's.
+    pub fn launch_command_from(
+        &self,
+        host: &Effective<HostSettings>,
+        mut argv: Vec<String>,
+        cwd: Option<&str>,
+        caller_path: Option<&str>,
+    ) -> Result<Launch> {
         anyhow::ensure!(!argv.is_empty(), "nothing to run");
         let raw_program = argv.remove(0);
         let mut env_map = std::collections::BTreeMap::<String, String>::new();
@@ -465,12 +478,12 @@ impl Launcher {
                         }
                     }
                 }
-                let base = self.refreshed_windows_path().or_else(|| std::env::var("PATH").ok());
+                let base = caller_path.map(str::to_owned).or_else(|| self.refreshed_windows_path()).or_else(|| std::env::var("PATH").ok());
                 let managed = crate::snippets::managed_path_with(dirs, settings, base.as_deref());
                 env_map.insert("PATH".into(), managed.clone());
                 (managed, true)
             }
-            None => (std::env::var("PATH").unwrap_or_default(), false),
+            None => (caller_path.map(str::to_owned).or_else(|| std::env::var("PATH").ok()).unwrap_or_default(), false),
         };
         let resolved = crate::snippets::find_in_with_cwd(&path, &raw_program, cwd)
             .with_context(|| format!("{raw_program:?} isn't installed on this host (not found on PATH)"))?;
@@ -1025,6 +1038,15 @@ mod tests {
 
         let launch2 = l.launch_command(&eff, vec!["goatty-extra-tool".into()], None).unwrap();
         assert_eq!(launch2.program, extra_tool.to_string_lossy());
+
+        // A caller's own PATH stands in for this process's.
+        let theirs = tmp.path().join("their-bin");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::copy(&extra_tool, theirs.join("goatty-their-tool")).unwrap();
+        let argv = || vec!["goatty-their-tool".to_string()];
+        assert!(l.launch_command(&eff, argv(), None).is_err());
+        let launch = l.launch_command_from(&eff, argv(), None, theirs.to_str()).unwrap();
+        assert_eq!(launch.program, theirs.join("goatty-their-tool").to_string_lossy());
 
         // Relative path resolves against cwd.
         let launch3 = l.launch_command(&eff, vec!["./goatty-extra-tool".into()], Some(extra_dir.to_str().unwrap())).unwrap();
