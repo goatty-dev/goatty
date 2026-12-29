@@ -569,24 +569,10 @@ fn completion_dump_is_trusted_under_a_umask_of_002() {
     let sb = Sandbox::new(zsh);
     sb.file(".zshenv", "umask 002\n");
     let launch = sb.launch_with(no_highlighting(), None);
-    let dump = |sb: &Sandbox| {
-        std::fs::read_dir(&sb.dirs.cache).ok()?.flatten().map(|e| e.path()).find(|p| {
-            let name = p.file_name().unwrap().to_string_lossy();
-            name.starts_with("zcompdump-") && !name.contains(".tmp.") && !name.ends_with(".fpath") && !name.ends_with(".zwc")
-        })
-    };
-
     // A cold interactive shell builds the dump in the background.
     let out = pty_session(&sb, &launch, &["print -r -- umask=$(umask) deferred=${+functions[_goatty_finish_compinit]}"]);
     assert!(out.contains("umask=002 deferred=1"), "{out:?}");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let path = loop {
-        if let Some(p) = dump(&sb).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)) {
-            break p;
-        }
-        assert!(Instant::now() < deadline, "no zcompdump in {}", sb.dirs.cache.display());
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let path = wait_for_dump(&sb);
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o022, 0, "{} is {mode:o}", path.display());
 
@@ -600,6 +586,115 @@ fn completion_dump_is_trusted_under_a_umask_of_002() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o022, 0, "{} is {mode:o} after a foreground build", path.display());
+}
+
+/// The completion dump in the sandbox's cache, once a build published it.
+fn wait_for_dump(sb: &Sandbox) -> PathBuf {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = std::fs::read_dir(&sb.dirs.cache).into_iter().flatten().flatten().map(|e| e.path()).find(|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            name.starts_with("zcompdump-") && !name.contains(".tmp.") && !name.ends_with(".fpath") && !name.ends_with(".zwc")
+        });
+        // The stamp comes last.
+        if let Some(p) = found.filter(|p| p.with_file_name(format!("{}.fpath", p.file_name().unwrap().to_string_lossy())).exists()) {
+            return p;
+        }
+        assert!(Instant::now() < deadline, "no zcompdump in {}", sb.dirs.cache.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// #704: a reload keeps the shell's pid (exec), so a shell reloaded while its
+/// background build of the completion dump still ran started a second build
+/// under the same `$$`. Both wrote one temporary file: the second emptied it,
+/// the first went on at its old offset, and the hole of NUL bytes between was
+/// published and compiled.
+#[test]
+fn a_reload_during_the_completion_build_leaves_a_whole_dump() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    // zsh's compdump, with the overlap made certain: the first build stops
+    // half way until the second has opened its file, and the second writes
+    // nothing until the test has looked at what the first published.
+    sb.file(
+        "fns/compdump",
+        r##"emulate -L zsh
+local f=${_comp_dumpfile}.$HOST.$$ fd
+wait_for() { while [[ ! -e $HOME/$1 ]]; do /bin/sleep 0.01; done }
+if command mkdir $HOME/first 2>/dev/null; then
+  exec {fd}>$f
+  print -u $fd "#files: 1\tversion: $ZSH_VERSION\n# ${(l:9000::x:)}"
+  : >| $HOME/first-half
+  wait_for second-open
+else
+  exec {fd}>$f
+  : >| $HOME/second-open
+  wait_for go
+fi
+print -u $fd "autoload -Uz _complete _main_complete"
+exec {fd}>&-
+mv -f -- $f ${f%.$HOST.$$}
+"##,
+    );
+    sb.file(".zshenv", "fpath=($HOME/fns $fpath)\n");
+    let launch = sb.launch_with(no_highlighting(), None);
+    let mut sh = PtyShell::start(&sb, &launch);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sb.home.join("first-half").exists() {
+        assert!(Instant::now() < deadline, "the background build never started:\n{}", sh.text());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Not `run`: its next prompt is the reloaded shell's.
+    let n = sh.prompts();
+    sh.input.write(b"goatty-reload\r").unwrap();
+    sh.wait_for_prompts(n + 1);
+    let dump = wait_for_dump(&sb);
+    let bytes = std::fs::read(&dump).unwrap();
+    sb.file("go", "");
+    assert!(!bytes.contains(&0), "{} NUL bytes in {}", bytes.iter().filter(|b| **b == 0).count(), dump.display());
+    let _ = sh.input.write(b"exit\r");
+}
+
+/// #704: a damaged dump that looks current broke completion in every new
+/// shell until it was a day old. Such a shell rebuilds it instead, silently.
+#[test]
+fn a_damaged_completion_dump_is_rebuilt() {
+    let Some(zsh) = zsh() else { return };
+    let sb = Sandbox::new(zsh);
+    let launch = sb.launch_with(no_highlighting(), None);
+    let probe = "print -r -- complete=${+functions[_complete]} comps=$(( ${#_comps} > 100 ))";
+    let out = sb.run(&launch, probe);
+    assert!(stdout(&out).contains("complete=1 comps=1"), "{out:?}");
+    let dump = wait_for_dump(&sb);
+
+    // The bytes the issue had: NULs in place of the autoloads. The compiled
+    // copy has them too, and zsh reads that one, whatever the text says.
+    let whole = std::fs::read(&dump).unwrap();
+    let at = whole.windows(13).position(|w| w == b"\nautoload -Uz").unwrap() + 1;
+    let mut bad = whole.clone();
+    bad[at..].fill(0);
+    let name = dump.file_name().unwrap().to_string_lossy().into_owned();
+    std::fs::write(&dump, &bad).unwrap();
+    let _ = std::fs::remove_file(dump.with_file_name(format!("{name}.zwc")));
+    let compiled = Command::new(&sb.zsh).args(["-fc", "zcompile -U -- $1", "zsh"]).arg(&dump).status().unwrap();
+    assert!(compiled.success());
+    std::fs::write(&dump, &whole).unwrap();
+    let zwc = std::fs::File::open(dump.with_file_name(format!("{name}.zwc"))).unwrap();
+    zwc.set_modified(SystemTime::now()).unwrap();
+
+    for _ in 0..2 {
+        let out = pty_session(&sb, &launch, &[probe]);
+        assert!(out.contains("complete=1 comps=1"), "{out:?}");
+        assert!(!out.contains("command too long"), "{out:?}");
+    }
+    // Repaired for shells that don't check, too.
+    let direct = Command::new(&sb.zsh)
+        .args(["-fc", "zmodload zsh/complist; source $1; print -r -- complete=${+functions[_complete]}", "zsh"])
+        .arg(&dump)
+        .output()
+        .unwrap();
+    assert!(stdout(&direct).contains("complete=1"), "{direct:?}");
 }
 
 #[test]

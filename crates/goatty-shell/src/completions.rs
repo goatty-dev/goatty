@@ -212,12 +212,14 @@ fn check(name: &str, script: &str) -> Result<()> {
 }
 
 /// Delete the completion dumps (`zcompdump-<zsh version>` and its compiled
-/// `.zwc`), so the next `compinit` scans `fpath` again.
+/// `.zwc`), so the next `compinit` scans `fpath` again. The directory of a
+/// build still running goes too: what it scanned is out of date.
 fn invalidate_dump(dirs: &Dirs) {
     let Ok(entries) = std::fs::read_dir(&dirs.cache) else { return };
     for e in entries.flatten() {
         if e.file_name().to_string_lossy().starts_with("zcompdump") {
-            let _ = std::fs::remove_file(e.path());
+            let _ =
+                if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
         }
     }
 }
@@ -233,6 +235,9 @@ mod tests {
         std::fs::create_dir_all(&dirs.cache).unwrap();
         let dump = dirs.cache.join("zcompdump-5.9");
         std::fs::write(&dump, "").unwrap();
+        let building = dirs.cache.join("zcompdump-5.9.tmp.1.2.3");
+        std::fs::create_dir(&building).unwrap();
+        std::fs::write(building.join("zcompdump-5.9"), "").unwrap();
 
         let script = if cfg!(windows) {
             "Register-ArgumentCompleter -CommandName 'goattyd' -ScriptBlock {}\n"
@@ -241,6 +246,7 @@ mod tests {
         };
         assert!(write(&dirs, "goattyd", script).unwrap());
         assert!(!dump.exists(), "a new function rebuilds the dump");
+        assert!(!building.exists(), "a build under way is out of date");
         assert_eq!(std::fs::read_to_string(file(&dirs, "goattyd")).unwrap(), script);
 
         std::fs::write(&dump, "").unwrap();
