@@ -3,12 +3,13 @@
 use std::path::PathBuf;
 
 use goatty_config::{ClientSettings, Loaded};
-use gpui::{App, AppContext, Bounds, Global, Pixels, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, Global, Pixels, WindowOptions, px, size};
 
 use crate::actions::{OpenSettings, ReloadShells};
 use crate::command_palette;
 use crate::connect::ConnectPlan;
 use crate::links::{self, AppListener, Link, LinkInbox};
+use crate::program::{ProgramWindow, WindowLook};
 use crate::session::Spawner;
 use crate::settings::AppSettings;
 use crate::settings_window;
@@ -34,6 +35,8 @@ struct Standby {
 impl Global for Standby {}
 
 /// What a terminal window starts with.
+// One per window, moved a few times while it opens: not worth a box.
+#[allow(clippy::large_enum_variant)]
 pub enum Initial {
     /// A session to show right away (`--local`).
     Ready { startup: Startup, spawner: Spawner },
@@ -44,18 +47,36 @@ pub enum Initial {
     /// The second field: initial links (`--settings[=PAGE]`, `goatty open`),
     /// applied once the active tab's host is there.
     Reopen(crate::workspace::reopen::WindowRecord, Vec<Link>),
+    /// The program of `goatty -e` (#697).
+    Program(ProgramWindow),
     /// A tab dragged out of another window (#463), and where the window goes.
     Moved(Box<crate::workspace::MovedTab>, Bounds<Pixels>),
+}
+
+/// What this process is for, from its command line.
+#[derive(Default)]
+pub struct RunFor {
+    /// How the first window looks.
+    pub look: WindowLook,
+    /// `goatty -o`.
+    pub options: goatty_config::RunOptions,
 }
 
 /// `more`: further windows to open (the other windows of the last run).
 pub fn run(
     initial: Initial,
+    run_for: RunFor,
     more: Vec<Initial>,
     initial_links: Vec<Link>,
     preloaded_settings: Option<(Option<PathBuf>, Loaded<ClientSettings>)>,
 ) {
     let is_local_pty = matches!(initial, Initial::Ready { .. });
+    let one_program = matches!(initial, Initial::Program(_));
+    let RunFor { look, options } = run_for;
+    // This process ends with its own windows: no other goatty opens one here,
+    // which would keep whoever ran `goatty -e` waiting for it, or give it the
+    // settings of `-o`.
+    let own = one_program || !options.is_empty();
     // Start connecting to goattyd and joining/attaching workspaces BEFORE
     // GPUI initializes Wayland, fontdb, and Vulkan/wgpu, so daemon work runs
     // in parallel with GPU setup and Frame 1 renders the live terminal.
@@ -81,7 +102,7 @@ pub fn run(
     app.run(move |cx: &mut App| {
         // Before anything can save settings.json without the old sync choices (#313).
         crate::shared_sync::migrate_once();
-        AppSettings::init(cx, preloaded_settings);
+        AppSettings::init(cx, preloaded_settings, options);
         // Prewarm cosmic-text's font matching cache on a background thread so
         // it overlaps with open_window()'s Vulkan device & pipeline init
         // instead of stalling the first frame (~20 ms).
@@ -111,7 +132,7 @@ pub fn run(
         crate::workspace::store::init(cx);
         crate::routes::init(cx);
         links::init_active_writer(cx);
-        let has_listener = match AppListener::bind(inbox.clone()) {
+        let has_listener = match AppListener::bind(inbox.clone(), !own) {
             Ok(listener) => {
                 cx.set_global(LinkServer(Some(listener)));
                 true
@@ -121,7 +142,7 @@ pub fn run(
                 false
             }
         };
-        let standby_enabled = !cfg!(target_os = "macos") && !crate::smoke::enabled() && !is_local_pty && has_listener;
+        let standby_enabled = !cfg!(target_os = "macos") && !crate::smoke::enabled() && !is_local_pty && !own && has_listener;
         crate::hosts::pool::set_keep_local(standby_enabled);
         cx.set_global(Standby { enabled: standby_enabled, conn: None, watch_gen: 0 });
         cx.on_app_quit(|cx| {
@@ -146,11 +167,13 @@ pub fn run(
                 let standby_exit = drain_inbox.take_standby_exit();
                 let incoming_links = drain_inbox.drain();
                 let incoming_windows = drain_inbox.drain_windows();
+                let incoming_programs = drain_inbox.drain_programs();
                 let incoming_panes = drain_inbox.drain_panes();
                 let incoming_asks = drain_inbox.drain_asks();
                 if !standby_exit
                     && incoming_links.is_empty()
                     && incoming_windows.is_empty()
+                    && incoming_programs.is_empty()
                     && incoming_panes.is_empty()
                     && incoming_asks.is_empty()
                 {
@@ -163,15 +186,21 @@ pub fn run(
                     if standby_exit
                         && cx.windows().is_empty()
                         && incoming_windows.is_empty()
+                        && incoming_programs.is_empty()
                         && incoming_links.is_empty()
                         && incoming_panes.is_empty()
                     {
                         cx.quit();
                         return;
                     }
-                    for req in incoming_windows {
+                    for (program, look) in incoming_programs {
+                        open_terminal_window_with(cx, Initial::Program(program), None, Vec::new(), look, false, true);
+                        cx.activate(true);
+                    }
+                    for mut req in incoming_windows {
+                        let look = std::mem::take(&mut req.look);
                         let on_launch = cx.global::<AppSettings>().client.workspace.on_launch;
-                        if cx.windows().is_empty()
+                        if crate::workspace::reopen::none_open(cx)
                             && req.mode == links::LaunchMode::Default
                             && matches!(req.endpoint, links::LaunchEndpoint::Local)
                             && on_launch == goatty_config::OnLaunch::Reattach
@@ -189,9 +218,9 @@ pub fn run(
                                 let pre_first = PrestartedWindow::start(&first);
                                 let more: Vec<Initial> = records.into_iter().map(|r| Initial::Reopen(r, Vec::new())).collect();
                                 let pre_more: Vec<Option<PrestartedWindow>> = more.iter().map(PrestartedWindow::start).collect();
-                                open_terminal_window_with(cx, first, pre_first, first_links, false, true);
+                                open_terminal_window_with(cx, first, pre_first, first_links, look, false, true);
                                 for (initial, pre) in more.into_iter().zip(pre_more) {
-                                    open_terminal_window_with(cx, initial, pre, Vec::new(), false, true);
+                                    open_terminal_window_with(cx, initial, pre, Vec::new(), WindowLook::default(), false, true);
                                 }
                                 cx.activate(true);
                                 continue;
@@ -200,7 +229,7 @@ pub fn run(
                         let (plan, win_links) = req.into_plan_with(&cx.global::<AppSettings>().client);
                         let initial = Initial::Connect(plan);
                         let pre = PrestartedWindow::start(&initial);
-                        open_terminal_window_with(cx, initial, pre, win_links, false, true);
+                        open_terminal_window_with(cx, initial, pre, win_links, look, false, true);
                         cx.activate(true);
                     }
                     for pending in incoming_panes {
@@ -270,15 +299,18 @@ pub fn run(
         crate::snippets::init(cx);
 
         let show_welcome = crate::welcome::should_show_first_run(allow_auto_onboarding(&initial, &more, &initial_links));
-        open_terminal_window_with(cx, initial, prestarted_first, initial_links, show_welcome, false);
+        open_terminal_window_with(cx, initial, prestarted_first, initial_links, look, show_welcome, false);
         for (initial, pre) in more.into_iter().zip(prestarted_more) {
-            open_terminal_window_with(cx, initial, pre, Vec::new(), false, false);
+            open_terminal_window_with(cx, initial, pre, Vec::new(), WindowLook::default(), false, false);
         }
         // Start background maintenance after `open_window()` has committed the
         // initial surface so it overlaps compositor/DWM present instead of
         // delaying Frame 1.
-        crate::plugin_updates::init(cx);
-        crate::update::init(cx);
+        // Not for a window that's only there for one program.
+        if !one_program {
+            crate::plugin_updates::init(cx);
+            crate::update::init(cx);
+        }
         // Which hosts are the same computer.
         crate::hosts::read_ssh_config(cx);
         // The WSL distributions, for the new-tab menu and the palette. Delay
@@ -297,9 +329,23 @@ pub fn run(
         // Quit with the last window unless warm standby keeps this process
         // ready while the local `goattyd` is running. macOS apps always keep
         // running without windows (the Dock icon or menu bar opens one again).
-        cx.on_window_closed(|cx, id| {
+        cx.on_window_closed(move |cx, id| {
             crate::workspace::reopen::window_closed(cx, id);
-            if cx.windows().is_empty() && !cfg!(target_os = "macos") {
+            if cx.windows().is_empty() && own {
+                if cfg!(target_os = "macos") {
+                    // Quitting ends the process there without coming back
+                    // to `main`, and with status 0.
+                    let status = crate::program::own_exit_status();
+                    if status != 0 {
+                        if cx.has_global::<LinkServer>() {
+                            drop(cx.global_mut::<LinkServer>().0.take());
+                        }
+                        crate::terminal::cleanup_remote_cache();
+                        crate::program::exit(status);
+                    }
+                }
+                cx.quit();
+            } else if cx.windows().is_empty() && !cfg!(target_os = "macos") {
                 let standby_ok = cx.try_global::<Standby>().is_some_and(|s| s.enabled);
                 if standby_ok
                     && let Some(conn) = crate::hosts::pool::live(&goatty_client::Endpoint::Local)
@@ -357,7 +403,7 @@ pub(crate) fn allow_auto_onboarding(initial: &Initial, more: &[Initial], initial
 /// (`--settings[=PAGE]`, `goatty open <URL>`) are applied once the window's
 /// host is known.
 pub fn open_terminal_window(cx: &mut App, initial: Initial, initial_links: Vec<Link>) {
-    open_terminal_window_with(cx, initial, None, initial_links, false, false);
+    open_terminal_window_with(cx, initial, None, initial_links, WindowLook::default(), false, false);
 }
 
 fn open_terminal_window_with(
@@ -365,6 +411,7 @@ fn open_terminal_window_with(
     initial: Initial,
     prestarted: Option<PrestartedWindow>,
     initial_links: Vec<Link>,
+    look: WindowLook,
     show_welcome: bool,
     activate_window: bool,
 ) {
@@ -400,8 +447,8 @@ fn open_terminal_window_with(
     let title_bar = cx.global::<AppSettings>().client.window.title_bar;
     let opened = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            app_id: Some("dev.goatty.goatty".into()),
+            window_bounds: Some(look.bounds(bounds)),
+            app_id: Some(look.app_id()),
             titlebar: Some(crate::workspace::titlebar_options(title_bar)),
             window_background: crate::window_effects::WindowEffects::current(cx)
                 .background_appearance(&cx.global::<AppSettings>().client.terminal),
@@ -412,12 +459,12 @@ fn open_terminal_window_with(
             ..Default::default()
         },
         |window, cx| {
-            window.set_window_title("goatty");
+            window.set_window_title(look.title.as_deref().unwrap_or("goatty"));
             crate::smoke::watch(window);
             if activate_window {
                 window.activate_window();
             }
-            cx.new(|cx| Workspace::new(initial, prestarted, show_welcome, window, cx))
+            cx.new(|cx| Workspace::new(initial, prestarted, look.title, show_welcome, window, cx))
         },
     );
     if let Err(e) = opened {
@@ -488,6 +535,7 @@ mod tests {
             join: None,
             active_tab: None,
             run: None,
+            cwd: None,
         }
     }
 

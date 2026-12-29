@@ -53,9 +53,9 @@ pub use client::{
     ClientSettings, ClipboardSettings, CloseRunning, CommandOpenIn, CommandSettings, CtrlBackspace, CtrlDelete, CursorShape, DebugSettings,
     FontSettings, HostColor, KeyboardSettings, LinkClick, LinkSettings, LocalEcho, MiddleClick, MouseSettings, NotificationSettings,
     NotifyWhen, OnLaunch, OpenIn, Padding, PaneSettings, PasteConfirm, PasteSettings, PluginNotifySettings, ProgramCopy, RemoteFileOpen,
-    Renderer, RightClick, RoutePreference, SelectionSettings, SshHost, SshSettings, TabActivity, TabBarShow, TabSettings, TabStyle,
-    TailnetSettings, TerminalSettings, TitleBar, UpdateChannel, UpdateMode, UpdateSettings, UserCommand, WindowSettings, WorkspaceSettings,
-    split_command_words, ssh_host_problem,
+    Renderer, RightClick, RoutePreference, RunOptions, SelectionSettings, SshHost, SshSettings, TabActivity, TabBarShow, TabSettings,
+    TabStyle, TailnetSettings, TerminalSettings, TitleBar, UpdateChannel, UpdateMode, UpdateSettings, UserCommand, WindowSettings,
+    WorkspaceSettings, split_command_words, ssh_host_problem,
 };
 pub use color_history::ColorHistory;
 pub use colorspace::ColorFormat;

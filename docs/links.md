@@ -59,6 +59,7 @@ Each goatty GUI process is its own process with its own windows, so link handoff
 - On the receiving process, a listener thread parses incoming links into `LinkInbox` and wakes the UI thread through the coalescing `Waker` so the UI thread never blocks on I/O.
 - On **macOS**, `gpui::Application::on_open_urls` feeds the exact same `LinkInbox`, and the OS handles single-instance URL delivery.
 - The same socket takes ssh's questions from goatty's askpass program: `{"ask":{"prompt":…,"kind":"secret"|"host_key"|"confirm"}}\n`, sent only to the pid the ssh goatty started names (`GOATTY_ASKPASS`), answered once the user did with `{"ok":true,"answer":{"accepted":…,"secret":…}}\n`, or `{"ok":false}` when no terminal window could show it ([`remote-architecture.md`](remote-architecture.md) §5b). Each question gets its own thread, so the listener stays free while the dialog is open.
+- A new window goes the same way, and so does the window of `goatty -e` ([`default-terminal.md`](default-terminal.md)): the request carries the program, its directory, the caller's environment and the window's look. That connection stays open until the program ended or the window closed, and the last line on it is the exit status. A process that was started for one program refuses to take plain windows over, because it ends with that program.
 
 ### Scheme registration
 

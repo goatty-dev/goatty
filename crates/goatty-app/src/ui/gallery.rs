@@ -36,7 +36,7 @@ pub const PAGE: (f32, f32) = (1240., 2240.);
 
 pub fn run() -> ! {
     gpui_platform::application().with_assets(crate::ui::icons::Assets).run(|cx: &mut App| {
-        AppSettings::init(cx, None);
+        AppSettings::init(cx, None, Default::default());
         let bounds = Bounds::centered(None, size(px(PAGE.0), px(1000.)), cx);
         let opened = cx.open_window(
             WindowOptions {
@@ -439,7 +439,7 @@ mod snapshots {
     fn ui_gallery() {
         let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::ui::icons::Assets), gpui_platform::current_headless_renderer);
-        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default()))));
+        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default())), Default::default()));
         let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery");
         std::fs::create_dir_all(&out).unwrap();
         let w = cx.open_window(size(px(PAGE.0), px(PAGE.1)), |window, cx| cx.new(|cx| Gallery::new(window, cx))).unwrap();
@@ -768,7 +768,7 @@ mod snapshots {
     fn ghost_peer_pills_preview() {
         let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::ui::icons::Assets), gpui_platform::current_headless_renderer);
-        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default()))));
+        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default())), Default::default()));
         let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery");
         std::fs::create_dir_all(&out).unwrap();
         for theme in ["goatty-night", "goatty-day"] {

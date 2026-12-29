@@ -37,6 +37,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::askpass::{Answer, PendingAsk, Question};
+use crate::program::{Program, ProgramWindow, WindowLook};
 use crate::session::{WakeListener, Waker};
 use crate::settings_window::{self, Page};
 use crate::toast::{self, Toast};
@@ -49,6 +50,9 @@ pub const MAX_URL_LEN: usize = 2048;
 
 /// Maximum IPC JSON request/reply line size in bytes.
 const MAX_IPC_LINE: u64 = 16 * 1024;
+
+/// The same for requests: `goatty -e` sends its caller's environment along.
+const MAX_IPC_REQUEST: u64 = 1024 * 1024;
 
 /// Read/write timeout on the local GUI-to-GUI socket.
 const IPC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -324,6 +328,7 @@ pub struct LinkInbox {
     queue: Mutex<VecDeque<Link>>,
     windows: Mutex<VecDeque<WindowLaunch>>,
     panes: Mutex<VecDeque<PendingPaneLaunch>>,
+    programs: Mutex<VecDeque<(ProgramWindow, WindowLook)>>,
     asks: Mutex<VecDeque<PendingAsk>>,
     standby_exit: AtomicBool,
     waker: Waker,
@@ -335,6 +340,7 @@ impl LinkInbox {
             queue: Mutex::new(VecDeque::new()),
             windows: Mutex::new(VecDeque::new()),
             panes: Mutex::new(VecDeque::new()),
+            programs: Mutex::new(VecDeque::new()),
             asks: Mutex::new(VecDeque::new()),
             standby_exit: AtomicBool::new(false),
             waker: Waker::default(),
@@ -358,6 +364,17 @@ impl LinkInbox {
     pub fn push_pane(&self, req: PendingPaneLaunch) {
         self.panes.lock().push_back(req);
         self.waker.wake();
+    }
+
+    /// Push a program `goatty -e` started, for a window of its own.
+    pub fn push_program(&self, program: ProgramWindow, look: WindowLook) {
+        self.programs.lock().push_back((program, look));
+        self.waker.wake();
+    }
+
+    /// Take every program waiting for its window in arrival order.
+    pub fn drain_programs(&self) -> Vec<(ProgramWindow, WindowLook)> {
+        self.programs.lock().drain(..).collect()
     }
 
     /// Push a question from ssh (goatty's askpass program) and wake the UI thread.
@@ -503,6 +520,11 @@ pub struct WindowLaunch {
     pub endpoint: LaunchEndpoint,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<String>,
+    /// Where a shell started for it opens (`ConnectPlan::cwd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub look: WindowLook,
 }
 
 impl WindowLaunch {
@@ -527,15 +549,17 @@ impl WindowLaunch {
     /// Fast-path CLI conversion that avoids loading `settings.json` before
     /// handing off to an already-running GUI process (which already has
     /// `AppSettings` loaded in memory).
-    pub fn from_cli_fast(cli: &crate::cli::Cli, endpoint: &goatty_client::Endpoint) -> Option<Self> {
+    /// `cwd`: [`crate::cli::Cli::start_dir`].
+    pub fn from_cli_fast(cli: &crate::cli::Cli, endpoint: &goatty_client::Endpoint, cwd: Option<String>) -> Option<Self> {
         let mode = if let Some(id) = cli.attach {
             LaunchMode::Attach { id }
-        } else if cli.new {
+        } else if cli.new || cli.working_directory.is_some() {
             LaunchMode::New
         } else {
             LaunchMode::Default
         };
-        Self::with_endpoint(endpoint, mode, cli.plain, cli.settings.clone())
+        let req = Self::with_endpoint(endpoint, mode, cli.plain, cli.settings.clone())?;
+        Some(Self { cwd, look: WindowLook::from_cli(cli), ..req })
     }
 
     fn with_endpoint(endpoint: &goatty_client::Endpoint, mode: LaunchMode, plain: bool, settings: Option<String>) -> Option<Self> {
@@ -546,7 +570,7 @@ impl WindowLaunch {
             goatty_client::Endpoint::Wsl(t) => LaunchEndpoint::Wsl { distro: t.host.clone(), remote_daemon: t.remote_daemon.clone() },
             goatty_client::Endpoint::Command { .. } => return None,
         };
-        Some(Self { mode, endpoint, settings })
+        Some(Self { mode, endpoint, settings, cwd: None, look: WindowLook::default() })
     }
 
     /// Turn this request into a [`crate::connect::ConnectPlan`] + initial links
@@ -600,6 +624,7 @@ impl WindowLaunch {
                 join: None,
                 active_tab: None,
                 run: None,
+                cwd: self.cwd,
             },
             initial_links,
         )
@@ -647,9 +672,24 @@ pub struct PendingPaneLaunch {
     pub reply: mpsc::SyncSender<Result<Option<u64>, String>>,
 }
 
+/// Request from `goatty -e` to run its program in a window of a running
+/// goatty. Delivered only over the owner-verified local app socket (never via
+/// `goatty://` URLs), like [`PaneLaunch`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramLaunch {
+    pub program: Program,
+    pub look: WindowLook,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 enum IpcRequest {
+    /// Answered with an [`OpenReply`] once the program runs, and with an
+    /// [`ExitReply`] once it's over.
+    RunProgram {
+        run_program: ProgramLaunch,
+        identity: AppIdentity,
+    },
     OpenWindow {
         open_window: WindowLaunch,
         identity: AppIdentity,
@@ -685,6 +725,12 @@ struct OpenReply {
     mismatch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_id: Option<u64>,
+}
+
+/// The second reply to [`IpcRequest::RunProgram`].
+#[derive(Debug, Serialize, Deserialize)]
+struct ExitReply {
+    exit: i32,
 }
 
 // ---- Socket paths & `app-active` --------------------------------------------
@@ -793,17 +839,26 @@ pub struct AppListener {
 
 impl AppListener {
     /// Bind the app socket for this process in `goatty_proto::runtime_dir()`.
-    pub fn bind(inbox: Arc<LinkInbox>) -> Result<Self> {
-        Self::bind_in(&goatty_proto::runtime_dir(), std::process::id(), inbox)
+    /// `takes_windows`: open windows for other goatty invocations
+    /// ([`Server::takes_windows`]).
+    pub fn bind(inbox: Arc<LinkInbox>, takes_windows: bool) -> Result<Self> {
+        let server = Server { identity: AppIdentity::current(), takes_windows };
+        Self::bind_server(&goatty_proto::runtime_dir(), std::process::id(), inbox, server)
     }
 
     /// Bind an app socket for `pid` inside `dir` (sandboxable for tests).
+    #[cfg(test)]
     pub fn bind_in(dir: &Path, pid: u32, inbox: Arc<LinkInbox>) -> Result<Self> {
         Self::bind_in_with_identity(dir, pid, inbox, AppIdentity::current())
     }
 
     /// Bind an app socket with an explicit [`AppIdentity`] (tests).
+    #[cfg(test)]
     pub fn bind_in_with_identity(dir: &Path, pid: u32, inbox: Arc<LinkInbox>, identity: AppIdentity) -> Result<Self> {
+        Self::bind_server(dir, pid, inbox, Server { identity, takes_windows: true })
+    }
+
+    fn bind_server(dir: &Path, pid: u32, inbox: Arc<LinkInbox>, server: Server) -> Result<Self> {
         ensure_runtime_dir(dir).with_context(|| format!("create {}", dir.display()))?;
         let path = socket_path_in(dir, pid);
         #[cfg(unix)]
@@ -834,7 +889,7 @@ impl AppListener {
         let stop_loop = stop.clone();
         let thread = std::thread::Builder::new()
             .name(format!("link-listener-{pid}"))
-            .spawn(move || accept_loop(listener, inbox, identity, stop_loop))
+            .spawn(move || accept_loop(listener, inbox, server, stop_loop))
             .context("spawn link-listener thread")?;
 
         Ok(Self { dir: dir.to_path_buf(), pid, path, stop, thread: Some(thread) })
@@ -854,7 +909,7 @@ impl Drop for AppListener {
     }
 }
 
-fn accept_loop(listener: LocalListener, inbox: Arc<LinkInbox>, identity: AppIdentity, stop: Arc<AtomicBool>) {
+fn accept_loop(listener: LocalListener, inbox: Arc<LinkInbox>, server: Server, stop: Arc<AtomicBool>) {
     for stream in listener.incoming() {
         if stop.load(Ordering::Acquire) {
             break;
@@ -869,17 +924,69 @@ fn accept_loop(listener: LocalListener, inbox: Arc<LinkInbox>, identity: AppIden
                 continue;
             }
         };
-        if let Err(e) = handle_client(stream, &inbox, &identity) {
+        if let Err(e) = handle_client(stream, &inbox, &server) {
             log::debug!("app socket request failed: {e:#}");
         }
     }
 }
 
-fn handle_client(mut stream: LocalStream, inbox: &Arc<LinkInbox>, server_identity: &AppIdentity) -> Result<()> {
+/// The process behind an app socket, for deciding what it takes.
+struct Server {
+    identity: AppIdentity,
+    /// Opens windows for other goatty invocations. Not a process that's
+    /// there for one program or has settings of its own (`goatty -e`, `-o`).
+    takes_windows: bool,
+}
+
+impl Server {
+    /// Whether a window wanted by `caller` opens here; `false` sends the
+    /// caller on to the next goatty, or to a process of its own.
+    fn takes_window_of(&self, caller: &AppIdentity, inbox: &LinkInbox) -> bool {
+        if !self.takes_windows {
+            return false;
+        }
+        // Same environment but a different/updated binary: if this process is
+        // sitting idle in zero-window standby, let it exit cleanly so the new
+        // binary takes over.
+        if caller.same_env(&self.identity) && caller.exe_stamp != self.identity.exe_stamp {
+            inbox.request_standby_exit();
+        }
+        *caller == self.identity
+    }
+}
+
+fn mismatch() -> OpenReply {
+    OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true, session_id: None }
+}
+
+fn send_line(stream: &mut LocalStream, reply: &impl Serialize) -> Result<()> {
+    let mut encoded = serde_json::to_string(reply)?;
+    encoded.push('\n');
+    stream.write_all(encoded.as_bytes())?;
+    stream.flush()?;
+    Ok(())
+}
+
+/// Start the program of a `goatty -e` for a window here, and tell the caller
+/// how that went and, when it's over, its exit status.
+fn serve_program(mut stream: LocalStream, req: ProgramLaunch, inbox: &LinkInbox) -> Result<()> {
+    let (done, over) = mpsc::sync_channel(1);
+    match req.program.start(done) {
+        Ok(window) => inbox.push_program(window, req.look),
+        Err(e) => {
+            return send_line(&mut stream, &OpenReply { ok: false, error: Some(format!("{e:#}")), mismatch: false, session_id: None });
+        }
+    }
+    send_line(&mut stream, &OpenReply { ok: true, error: None, mismatch: false, session_id: None })?;
+    let exit = over.recv().unwrap_or(0);
+    send_line(&mut stream, &ExitReply { exit })
+}
+
+fn handle_client(mut stream: LocalStream, inbox: &Arc<LinkInbox>, server: &Server) -> Result<()> {
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
     let mut line = String::new();
-    let n = BufReader::new((&mut stream).take(MAX_IPC_LINE)).read_line(&mut line)?;
+    let n = BufReader::new((&mut stream).take(MAX_IPC_REQUEST)).read_line(&mut line)?;
     if n == 0 {
         return Ok(());
     }
@@ -905,21 +1012,31 @@ fn handle_client(mut stream: LocalStream, inbox: &Arc<LinkInbox>, server_identit
             Err(e) => OpenReply { ok: false, error: Some(e.to_string()), mismatch: false, session_id: None },
         },
         Ok(IpcRequest::OpenWindow { open_window, identity }) => {
-            if identity == *server_identity {
+            if server.takes_window_of(&identity, inbox) {
                 inbox.push_window(open_window);
                 OpenReply { ok: true, error: None, mismatch: false, session_id: None }
             } else {
-                // Same environment but a different/updated binary: if this
-                // process is sitting idle in zero-window standby, let it exit
-                // cleanly so the new binary takes over.
-                if identity.same_env(server_identity) && identity.exe_stamp != server_identity.exe_stamp {
-                    inbox.request_standby_exit();
-                }
-                OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true, session_id: None }
+                mismatch()
             }
         }
+        Ok(IpcRequest::RunProgram { run_program, identity }) => {
+            if server.takes_window_of(&identity, inbox) {
+                // For as long as the program runs: off the accept loop.
+                let inbox = inbox.clone();
+                std::thread::Builder::new()
+                    .name("program".into())
+                    .spawn(move || {
+                        if let Err(e) = serve_program(stream, run_program, &inbox) {
+                            log::debug!("goatty -e: {e:#}");
+                        }
+                    })
+                    .context("spawn program thread")?;
+                return Ok(());
+            }
+            mismatch()
+        }
         Ok(IpcRequest::RunPane { run_pane, identity }) => {
-            if identity.same_env(server_identity) {
+            if identity.same_env(&server.identity) {
                 let (tx, rx) = mpsc::sync_channel(1);
                 inbox.push_pane(PendingPaneLaunch { req: run_pane, reply: tx });
                 let _ = stream.set_write_timeout(Some(RUN_IPC_TIMEOUT));
@@ -934,16 +1051,12 @@ fn handle_client(mut stream: LocalStream, inbox: &Arc<LinkInbox>, server_identit
                     },
                 }
             } else {
-                OpenReply { ok: false, error: Some("environment mismatch".into()), mismatch: true, session_id: None }
+                mismatch()
             }
         }
         Err(e) => OpenReply { ok: false, error: Some(format!("invalid request: {e}")), mismatch: false, session_id: None },
     };
-    let mut encoded = serde_json::to_string(&reply)?;
-    encoded.push('\n');
-    stream.write_all(encoded.as_bytes())?;
-    stream.flush()?;
-    Ok(())
+    send_line(&mut stream, &reply)
 }
 
 /// Show `ask` in a window of this process and send back the answer, or
@@ -1028,7 +1141,7 @@ pub fn send_to_running(url: &str) -> Result<SendOutcome> {
 /// skipped so a process never sends to itself.
 pub fn send_to_running_in(dir: &Path, url: &str, self_pid: u32) -> Result<SendOutcome> {
     parse(url)?;
-    send_request_in(dir, &IpcRequest::Open { open: url.to_owned() }, self_pid, IPC_TIMEOUT).map(|(o, _)| o)
+    send_request_in(dir, &IpcRequest::Open { open: url.to_owned() }, self_pid, IPC_TIMEOUT).map(outcome)
 }
 
 /// Try to ask an already-running goatty GUI process in the same environment
@@ -1045,7 +1158,40 @@ pub fn send_open_window(req: WindowLaunch) -> SendOutcome {
 
 /// [`send_open_window`] scoped to `dir` and `identity` (for sandboxed tests).
 pub fn send_open_window_in(dir: &Path, req: WindowLaunch, identity: AppIdentity, self_pid: u32) -> Result<SendOutcome> {
-    send_request_in(dir, &IpcRequest::OpenWindow { open_window: req, identity }, self_pid, IPC_TIMEOUT).map(|(o, _)| o)
+    send_request_in(dir, &IpcRequest::OpenWindow { open_window: req, identity }, self_pid, IPC_TIMEOUT).map(outcome)
+}
+
+fn outcome(delivered: Option<Delivered>) -> SendOutcome {
+    if delivered.is_some() { SendOutcome::Delivered } else { SendOutcome::NoRunningApp }
+}
+
+/// The program of a `goatty -e`, running in a window of another goatty.
+pub struct RemoteProgram(BufReader<io::Take<LocalStream>>);
+
+impl RemoteProgram {
+    /// Wait until it's over; its exit status. 0 when that goatty went away.
+    pub fn wait(mut self) -> i32 {
+        let _ = self.0.get_ref().get_ref().set_read_timeout(None);
+        let mut line = String::new();
+        let _ = self.0.read_line(&mut line);
+        serde_json::from_str::<ExitReply>(line.trim_end()).map_or(0, |r| r.exit)
+    }
+}
+
+/// Ask a running goatty in the same environment to run `req` in a window of
+/// its own. `None` without one; an error when the program can't be started.
+pub fn send_program(req: ProgramLaunch) -> Result<Option<RemoteProgram>> {
+    send_program_in(&goatty_proto::runtime_dir(), req, AppIdentity::current(), std::process::id())
+}
+
+/// [`send_program`] scoped to `dir` and `identity` (for sandboxed tests).
+pub fn send_program_in(dir: &Path, req: ProgramLaunch, identity: AppIdentity, self_pid: u32) -> Result<Option<RemoteProgram>> {
+    let req = IpcRequest::RunProgram { run_program: req, identity };
+    if serde_json::to_string(&req)?.len() as u64 >= MAX_IPC_REQUEST {
+        // More arguments or environment than the socket takes: a process of its own.
+        return Ok(None);
+    }
+    Ok(send_request_in(dir, &req, self_pid, RUN_IPC_TIMEOUT)?.map(|d| RemoteProgram(d.reader)))
 }
 
 /// Ask a running goatty GUI process in the same environment to open a tab,
@@ -1057,17 +1203,26 @@ pub fn send_run_pane(req: PaneLaunch) -> Result<Option<u64>> {
 
 /// [`send_run_pane`] scoped to `dir` and `identity` (for sandboxed tests).
 pub fn send_run_pane_in(dir: &Path, req: PaneLaunch, identity: AppIdentity, self_pid: u32) -> Result<Option<u64>> {
-    let (outcome, session_id) = send_request_in(dir, &IpcRequest::RunPane { run_pane: req, identity }, self_pid, RUN_IPC_TIMEOUT)?;
-    match outcome {
-        SendOutcome::Delivered => Ok(session_id),
-        SendOutcome::NoRunningApp => bail!("no running goatty window found in this environment; open goatty first"),
+    let delivered = send_request_in(dir, &IpcRequest::RunPane { run_pane: req, identity }, self_pid, RUN_IPC_TIMEOUT)?;
+    match delivered {
+        Some(d) => Ok(d.session_id),
+        None => bail!("no running goatty window found in this environment; open goatty first"),
     }
 }
 
-fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32, timeout: Duration) -> Result<(SendOutcome, Option<u64>)> {
+/// A request a goatty took, and the connection for what it says later.
+struct Delivered {
+    session_id: Option<u64>,
+    reader: BufReader<io::Take<LocalStream>>,
+}
+
+fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32, timeout: Duration) -> Result<Option<Delivered>> {
     if !dir.exists() {
-        return Ok((SendOutcome::NoRunningApp, None));
+        return Ok(None);
     }
+    // Without an answer the program may run all the same: asking the next
+    // goatty would run it twice.
+    let once = matches!(req, IpcRequest::RunProgram { .. });
     let mut payload = serde_json::to_string(req)?;
     payload.push('\n');
 
@@ -1078,8 +1233,8 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32, timeout: Duratio
     if let Some(pid) = active_pid {
         let p = socket_path_in(dir, pid);
         if p.exists() {
-            match send_one(&p, payload.as_bytes(), timeout) {
-                SendAttempt::Delivered(sid) => return Ok((SendOutcome::Delivered, sid)),
+            match send_one(&p, payload.as_bytes(), timeout, once) {
+                SendAttempt::Delivered(d) => return Ok(Some(d)),
                 SendAttempt::Rejected(msg) => bail!("{msg}"),
                 SendAttempt::Stale => {
                     let _ = std::fs::remove_file(&p);
@@ -1110,8 +1265,8 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32, timeout: Duratio
     others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
     for (_, _pid, path) in others {
-        match send_one(&path, payload.as_bytes(), timeout) {
-            SendAttempt::Delivered(sid) => return Ok((SendOutcome::Delivered, sid)),
+        match send_one(&path, payload.as_bytes(), timeout, once) {
+            SendAttempt::Delivered(d) => return Ok(Some(d)),
             SendAttempt::Rejected(msg) => bail!("{msg}"),
             SendAttempt::Stale => {
                 let _ = std::fs::remove_file(&path);
@@ -1126,11 +1281,11 @@ fn send_request_in(dir: &Path, req: &IpcRequest, self_pid: u32, timeout: Duratio
         remove_active_if_pid(dir, pid);
     }
 
-    Ok((SendOutcome::NoRunningApp, None))
+    Ok(None)
 }
 
 enum SendAttempt {
-    Delivered(Option<u64>),
+    Delivered(Delivered),
     Rejected(String),
     Stale,
     Unreachable(anyhow::Error),
@@ -1143,7 +1298,7 @@ fn is_stale_connect_error(err: &io::Error) -> bool {
     )
 }
 
-fn send_one(path: &Path, payload: &[u8], timeout: Duration) -> SendAttempt {
+fn send_one(path: &Path, payload: &[u8], timeout: Duration, once: bool) -> SendAttempt {
     let mut stream = match LocalStream::connect(path) {
         Ok(s) => s,
         Err(e) if is_stale_connect_error(&e) => return SendAttempt::Stale,
@@ -1180,10 +1335,12 @@ fn send_one(path: &Path, payload: &[u8], timeout: Duration) -> SendAttempt {
     }
 
     let mut line = String::new();
-    match BufReader::new((&mut stream).take(MAX_IPC_LINE)).read_line(&mut line) {
+    let mut reader = BufReader::new(stream.take(MAX_IPC_LINE));
+    match reader.read_line(&mut line) {
+        Err(e) if once => SendAttempt::Rejected(format!("the running goatty didn't answer: {e}")),
         Ok(0) => SendAttempt::Unreachable(anyhow::anyhow!("running goatty closed the connection without replying")),
         Ok(_) => match serde_json::from_str::<OpenReply>(line.trim_end_matches(['\r', '\n'])) {
-            Ok(reply) if reply.ok => SendAttempt::Delivered(reply.session_id),
+            Ok(reply) if reply.ok => SendAttempt::Delivered(Delivered { session_id: reply.session_id, reader }),
             Ok(reply) if reply.mismatch => {
                 SendAttempt::Unreachable(anyhow::anyhow!("{}", reply.error.unwrap_or_else(|| "environment mismatch".into())))
             }
@@ -1743,7 +1900,13 @@ mod tests {
         let id_b = AppIdentity { socket: "/tmp/b/goattyd.sock".into(), ..id_a.clone() };
         let _listener = AppListener::bind_in_with_identity(dir.path(), 2001, inbox.clone(), id_a.clone()).unwrap();
 
-        let req = WindowLaunch { mode: LaunchMode::New, endpoint: LaunchEndpoint::Local, settings: Some("appearance".into()) };
+        let req = WindowLaunch {
+            mode: LaunchMode::New,
+            endpoint: LaunchEndpoint::Local,
+            settings: Some("appearance".into()),
+            cwd: Some("/src".into()),
+            look: WindowLook { title: Some("t".into()), ..Default::default() },
+        };
 
         // Different environment identity: declined cleanly without delivering.
         assert_eq!(send_open_window_in(dir.path(), req.clone(), id_b, 9999).unwrap(), SendOutcome::NoRunningApp);
@@ -1842,7 +2005,13 @@ mod tests {
 
     #[test]
     fn window_launch_default_mode_respects_on_launch_setting() {
-        let req = WindowLaunch { mode: LaunchMode::Default, endpoint: LaunchEndpoint::Local, settings: None };
+        let req = WindowLaunch {
+            mode: LaunchMode::Default,
+            endpoint: LaunchEndpoint::Local,
+            settings: None,
+            cwd: None,
+            look: WindowLook::default(),
+        };
 
         let mut reattach = goatty_config::ClientSettings::default();
         reattach.workspace.on_launch = goatty_config::OnLaunch::Reattach;
@@ -1870,11 +2039,61 @@ mod tests {
         let _listener = AppListener::bind_in_with_identity(dir.path(), 1001, inbox.clone(), old_id).unwrap();
         write_active_in(dir.path(), 1001).unwrap();
 
-        let req = WindowLaunch { mode: LaunchMode::Default, endpoint: LaunchEndpoint::Local, settings: None };
+        let req = WindowLaunch {
+            mode: LaunchMode::Default,
+            endpoint: LaunchEndpoint::Local,
+            settings: None,
+            cwd: None,
+            look: WindowLook::default(),
+        };
         let outcome = send_open_window_in(dir.path(), req, new_id, 2002).unwrap();
         assert_eq!(outcome, SendOutcome::NoRunningApp);
         assert!(inbox.take_standby_exit(), "mismatched exe_stamp in same env must ask standby to exit");
         assert!(inbox.drain_windows().is_empty(), "window request must not be accepted by older binary");
+    }
+
+    /// `goatty -e` while goatty runs: the program starts in the running one
+    /// with the caller's environment, and the caller gets its exit status.
+    #[cfg(unix)]
+    #[test]
+    fn program_ipc_waits_for_the_exit_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = |socket: &str| AppIdentity {
+            socket: socket.into(),
+            config: None,
+            wayland_display: None,
+            display: Some(":0".into()),
+            exe_stamp: Some("build-1".into()),
+        };
+        let launch = |argv: &[&str]| ProgramLaunch {
+            program: Program {
+                argv: argv.iter().map(|s| s.to_string()).collect(),
+                cwd: None,
+                env: vec![("PATH".into(), std::env::var("PATH").unwrap()), ("CODE".into(), "9".into())],
+                hold: false,
+            },
+            look: WindowLook { app_id: Some("org.example.app".into()), ..Default::default() },
+        };
+        // One that's there for its own program only is passed over.
+        let own = LinkInbox::new();
+        let server = Server { identity: id("a"), takes_windows: false };
+        let _own = AppListener::bind_server(dir.path(), 3101, own.clone(), server).unwrap();
+        write_active_in(dir.path(), 3101).unwrap();
+        assert!(send_program_in(dir.path(), launch(&["true"]), id("a"), 4002).unwrap().is_none());
+
+        let inbox = LinkInbox::new();
+        let _listener = AppListener::bind_in_with_identity(dir.path(), 3102, inbox.clone(), id("a")).unwrap();
+        let running = send_program_in(dir.path(), launch(&["sh", "-c", "exit $CODE"]), id("a"), 4002).unwrap().expect("delivered");
+        assert_eq!(running.wait(), 9);
+        let windows = inbox.drain_programs();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].1.app_id(), "org.example.app");
+        assert!(own.drain_programs().is_empty());
+
+        let err = send_program_in(dir.path(), launch(&["goatty-no-such-program"]), id("a"), 4002).err().unwrap();
+        assert!(err.to_string().contains("goatty-no-such-program"), "{err:#}");
+        assert!(send_program_in(dir.path(), launch(&["true"]), id("b"), 4002).unwrap().is_none(), "another environment");
+        assert!(inbox.drain_programs().is_empty());
     }
 
     #[test]

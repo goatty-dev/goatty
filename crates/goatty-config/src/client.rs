@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::keys;
-use crate::store::{Document, Issue, Migration};
+use crate::store::{self, Document, Issue, Migration};
 use crate::theme::{DEFAULT_LIGHT_THEME, DEFAULT_THEME, ThemeSettings};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1706,6 +1706,48 @@ pub(crate) fn clamp(v: &mut f32, lo: f32, hi: f32, path: &str, issues: &mut Vec<
     }
 }
 
+/// Settings for one run (`goatty -o KEY=VALUE`), over the file and the
+/// `GOATTY_*` variables. Never saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunOptions(Vec<(String, String)>);
+
+impl RunOptions {
+    /// Read `KEY=VALUE` arguments. Unknown settings and values that don't
+    /// fit are errors.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut out = Vec::new();
+        for arg in args {
+            let (key, value) = arg.split_once('=').ok_or_else(|| format!("{arg:?} isn't KEY=VALUE"))?;
+            let (key, value) = (key.trim(), value.trim());
+            store::set_key::<ClientSettings>("", key, value)?;
+            out.push((key.to_string(), value.to_string()));
+        }
+        // Like GOATTY_THEME: a theme by name wins over following the system.
+        if out.iter().any(|(k, _)| k == "theme.name") && !out.iter().any(|(k, _)| k == "theme.follow_system") {
+            out.push(("theme.follow_system".into(), "false".into()));
+        }
+        Ok(Self(out))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The settings they replace.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(k, _)| k.as_str())
+    }
+
+    pub fn apply(&self, settings: &mut ClientSettings) {
+        for (key, value) in &self.0 {
+            // `parse` tried each of them.
+            if let Ok(l) = store::set_key::<ClientSettings>(&store::to_json(settings, &[]), key, value) {
+                *settings = l.value;
+            }
+        }
+    }
+}
+
 impl ClientSettings {
     /// Apply `GOATTY_*` overrides read through `var`. Unparsable values are
     /// ignored so a typo never prevents the terminal from starting.
@@ -2016,6 +2058,23 @@ mod tests {
         assert!(s.debug.stats);
         assert_eq!(with(&[("GOATTY_THEME", "nord")]).theme.name, "nord");
         assert!(!with(&[("GOATTY_THEME", "nord")]).theme.follow_system, "an explicit theme wins over following the system");
+    }
+
+    #[test]
+    fn run_options() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let o = RunOptions::parse(&args(&["font.size=15", "theme.name = nord", "font.family=JetBrains Mono"])).unwrap();
+        let mut s = ClientSettings::default();
+        s.tabs.style = TabStyle::Vertical;
+        o.apply(&mut s);
+        assert_eq!((s.font.size, s.theme.name.as_str(), s.theme.follow_system), (15.0, "nord", false));
+        assert_eq!(s.font.family.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(s.tabs.style, TabStyle::Vertical, "the rest stays");
+        assert_eq!(o.keys().collect::<Vec<_>>(), ["font.size", "theme.name", "font.family", "theme.follow_system"]);
+        for bad in ["font.size", "font.sice=15", "font.size=huge", "=1"] {
+            assert!(RunOptions::parse(&args(&[bad])).is_err(), "{bad}");
+        }
+        assert!(RunOptions::parse(&[]).unwrap().is_empty());
     }
 
     #[test]

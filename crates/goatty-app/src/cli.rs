@@ -73,6 +73,51 @@ pub struct Cli {
     #[arg(long, requires = "ssh", conflicts_with_all = ["new", "attach", "remote_daemon"])]
     pub plain: bool,
 
+    /// Run COMMAND in a window of its own, which closes when it ends (must be
+    /// the last option: everything after it belongs to COMMAND). goatty waits
+    /// for it and exits with its status. The window isn't part of a
+    /// workspace, and closing it ends COMMAND.
+    #[arg(
+        short = 'e',
+        long = "command",
+        value_name = "COMMAND",
+        num_args = 1..,
+        allow_hyphen_values = true,
+        conflicts_with_all = ["new", "attach", "ssh", "via", "tailnet", "wsl", "plain", "settings"]
+    )]
+    pub exec: Vec<String>,
+
+    /// Start the shell (or the command of -e) in DIR, in a new tab. With
+    /// --ssh and the like, DIR is a folder on that host.
+    #[arg(short = 'd', long, visible_aliases = ["directory", "cwd"], value_name = "DIR", conflicts_with_all = ["attach", "plain"])]
+    pub working_directory: Option<PathBuf>,
+
+    /// Title of the window, in place of the ones its programs set.
+    #[arg(short = 'T', long, value_name = "TITLE")]
+    pub title: Option<String>,
+
+    /// Wayland app id and X11 window class, for the desktop's window rules
+    /// (no effect on Windows and macOS).
+    #[arg(long, visible_alias = "class", value_name = "ID")]
+    pub app_id: Option<String>,
+
+    /// With -e: keep the window open after COMMAND ends.
+    #[arg(long, visible_aliases = ["keep-open", "wait-after-command"], requires = "exec")]
+    pub hold: bool,
+
+    /// Open the window maximized.
+    #[arg(long, visible_alias = "maximize", conflicts_with = "fullscreen")]
+    pub maximized: bool,
+
+    /// Open the window in full screen.
+    #[arg(long)]
+    pub fullscreen: bool,
+
+    /// Use VALUE for a setting in this window only, without saving it, e.g.
+    /// `-o font.size=15` (repeatable; the keys are those of `goatty settings show --all`).
+    #[arg(short = 'o', long = "option", visible_alias = "override", value_name = "KEY=VALUE")]
+    pub options: Vec<String>,
+
     /// Also open the settings window, optionally at a page (appearance,
     /// shell, path, prompt, history, aliases, plugins, shortcuts, workspace, profile).
     #[arg(long, value_name = "PAGE", num_args = 0..=1, default_missing_value = "appearance")]
@@ -91,7 +136,7 @@ pub struct Cli {
     pub ui_gallery: bool,
 
     /// `goatty://` link(s) to open (shorthand for `goatty open <URL>`).
-    #[arg(value_name = "URL")]
+    #[arg(value_name = "URL", conflicts_with = "exec")]
     pub urls: Vec<String>,
 
     #[command(subcommand)]
@@ -460,11 +505,43 @@ fn merge_opt<'a>(a: Option<&'a str>, b: Option<&'a str>, flag: &str) -> Result<O
 impl Cli {
     /// `prefer_new`: the workspace setting asks for a new session by default.
     pub fn attach_mode(&self, prefer_new: bool) -> AttachMode {
-        match (self.new, self.attach) {
+        // A folder to start in is for a shell that starts now.
+        match (self.new || self.working_directory.is_some(), self.attach) {
             (true, _) => AttachMode::New,
             (false, Some(id)) => AttachMode::Id(id),
             (false, None) if prefer_new => AttachMode::New,
             (false, None) => AttachMode::Join(None),
+        }
+    }
+
+    /// The first option given that is about a terminal window, for the
+    /// commands that open none.
+    pub fn window_option(&self) -> Option<&'static str> {
+        [
+            (!self.exec.is_empty(), "-e"),
+            (self.working_directory.is_some(), "--working-directory"),
+            (self.title.is_some(), "--title"),
+            (self.app_id.is_some(), "--app-id"),
+            (self.maximized, "--maximized"),
+            (self.fullscreen, "--fullscreen"),
+            (!self.options.is_empty(), "--option"),
+            (self.smoke_test, "--smoke-test"),
+            (self.plain, "--plain"),
+        ]
+        .into_iter()
+        .find_map(|(given, name)| given.then_some(name))
+    }
+
+    /// Where the window's shell or program starts: `--working-directory`,
+    /// checked when it's a folder of this computer, else on this computer
+    /// where goatty was run.
+    pub fn start_dir(&self) -> Result<Option<String>> {
+        let here = self.remote.is_empty();
+        match &self.working_directory {
+            Some(dir) if here => crate::program::working_directory(dir).map(Some),
+            Some(dir) => Ok(Some(dir.to_string_lossy().into_owned())),
+            None if here => Ok(crate::session::launch_dir()),
+            None => Ok(None),
         }
     }
 
@@ -622,6 +699,58 @@ mod tests {
         assert!(matches!(cli.cmd, Some(Command::CustomCmd(CommandCmd::Add { .. }))));
         let cli = Cli::parse_from(["goatty", "keybind", "set", "custom.lazygit", "ctrl-alt-g"]);
         assert!(matches!(cli.cmd, Some(Command::Keybind(KeybindCmd::Set { .. }))));
+    }
+
+    #[test]
+    fn windows_like_other_terminals_open_them() {
+        let exec = |args: &[&str]| Cli::parse_from([&["goatty"], args].concat()).exec;
+        // Everything after `-e` is the command's, also what goatty knows.
+        assert_eq!(exec(&["-e", "bash", "-c", "ls; read"]), ["bash", "-c", "ls; read"]);
+        assert_eq!(exec(&["-e", "goattyd", "list", "--new", "-e", "x"]), ["goattyd", "list", "--new", "-e", "x"]);
+        assert_eq!(exec(&["-e", "list"]), ["list"]);
+        assert_eq!(exec(&["-e", "ssh", "box", "--", "ls", "--", "-l"]), ["ssh", "box", "--", "ls", "--", "-l"]);
+        assert_eq!(exec(&["--local", "--command", "htop"]), ["htop"]);
+
+        // The launchers' forms (`X-TerminalArg…` in the .desktop file).
+        let cli =
+            Cli::parse_from(["goatty", "--app-id=org.omarchy.btop", "--title=btop", "--working-directory=/tmp", "--hold", "-e", "btop"]);
+        assert_eq!((cli.app_id.as_deref(), cli.title.as_deref(), cli.hold), (Some("org.omarchy.btop"), Some("btop"), true));
+        assert_eq!(cli.working_directory.as_deref(), Some(std::path::Path::new("/tmp")));
+        assert_eq!(cli.exec, ["btop"]);
+        assert_eq!(cli.window_option(), Some("-e"));
+
+        // Other terminals' spellings.
+        let cli = Cli::parse_from([
+            "goatty",
+            "--class",
+            "a,b",
+            "-T",
+            "t",
+            "-d",
+            "/tmp",
+            "--maximize",
+            "-o",
+            "font.size=15",
+            "-o",
+            "theme.name=nord",
+        ]);
+        assert_eq!(crate::program::WindowLook::from_cli(&cli).app_id(), "a");
+        assert!(cli.maximized && cli.options.len() == 2);
+        assert!(Cli::parse_from(["goatty", "--directory", "/tmp"]).working_directory.is_some());
+        assert_eq!(crate::program::WindowLook::default().app_id(), crate::program::APP_ID);
+
+        // A folder asks for a shell there, not for the tabs of the last run.
+        assert!(matches!(Cli::parse_from(["goatty", "-d", "/tmp"]).attach_mode(false), AttachMode::New));
+        assert!(Cli::parse_from(["goatty", "-d", "/no/such/folder"]).start_dir().is_err());
+        let there = Cli::parse_from(["goatty", "--ssh", "box", "-d", "~/src"]).start_dir().unwrap();
+        assert_eq!(there.as_deref(), Some("~/src"));
+        assert_eq!(Cli::parse_from(["goatty", "--ssh", "box"]).start_dir().unwrap(), None);
+
+        assert!(Cli::try_parse_from(["goatty", "-e"]).is_err());
+        assert!(Cli::try_parse_from(["goatty", "--hold"]).is_err());
+        assert!(Cli::try_parse_from(["goatty", "--ssh", "box", "-e", "ls"]).is_err());
+        assert!(Cli::try_parse_from(["goatty", "--attach", "3", "-d", "/tmp"]).is_err());
+        assert_eq!(Cli::parse_from(["goatty", "run", "--title", "x", "ls"]).window_option(), None);
     }
 
     /// goatty has every command of `HostCommand`, down to the flags, in its

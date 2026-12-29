@@ -662,7 +662,7 @@ impl Endpoint {
 /// `cmdline` split into words without a shell: whitespace separates them,
 /// `'…'` and `"…"` group (and may be part of a word), nothing else is
 /// special, so Windows paths keep their backslashes.
-fn split_words(cmdline: &str) -> Result<Vec<String>> {
+pub fn split_words(cmdline: &str) -> Result<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut quote: Option<char> = None;
@@ -679,7 +679,7 @@ fn split_words(cmdline: &str) -> Result<Vec<String>> {
         }
     }
     if let Some(q) = quote {
-        bail!("unclosed {q} in the --via command");
+        bail!("unclosed {q} in the command");
     }
     words.extend(word);
     Ok(words)

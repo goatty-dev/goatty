@@ -206,6 +206,7 @@ goatty splits the terminal in two. The window you see only draws. The shells bel
 - **Workspaces.** A workspace is a named set of tabs that the daemon keeps, like a tmux session. Several windows can show the same workspace, and <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> switches between them.
 - **Restarts and upgrades.** On Linux and macOS, sessions survive restarts and upgrades of `goattyd`. On Windows an upgrade ends them, so goatty asks first. After that or a reboot, goatty restores the layout and starts fresh shells.
 - **Scriptable.** `goatty run -- npm run dev` opens a command in a new tab (`--split right` and `--float` work too), `goatty list` shows your sessions, `goatty send 1 'make\r'` types into one, and `goatty --attach ID` opens it.
+- **Works where other terminals do.** `goatty -e htop` opens a window for one program that closes with it, and `--working-directory`, `--title`, `--app-id`, `--hold` and `-o KEY=VALUE` do what they do in kitty, Ghostty and Alacritty. Launchers and scripts can use goatty as their terminal on Linux, macOS and Windows ([how](docs/default-terminal.md)).
 
 ### 🐚 A shell that works on the first command
 
@@ -366,6 +367,10 @@ goatty --wsl Ubuntu         # Windows: goattyd in a WSL distribution
 goatty --via 'docker exec -i box goattyd proxy'
 goatty --local              # no daemon: the window owns the shell (debugging)
 goatty --settings plugins   # also open the settings at a page
+goatty -d ~/code            # a fresh tab in that directory (--working-directory)
+goatty -e htop              # a window for one program: closes with it, exits with its status
+goatty --hold -e make       # the same, but the window stays open afterwards
+goatty -o font.size=16      # settings for this run only
 
 # this computer's sessions and shell
 goatty run -- npm run dev   # run a command in a new tab (--split right, --float)

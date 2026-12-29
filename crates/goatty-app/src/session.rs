@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -19,6 +20,8 @@ use goatty_term::process::ForegroundWatch;
 use goatty_term::pty::{Pty, PtyInput, ShellCommand};
 use goatty_term::{Frame, HistoryRows, Palette, TermMode, TermSize, Terminal, UiEvent};
 use parking_lot::Mutex;
+
+use crate::program::{self, Program};
 
 /// One view's wake-ups: many output chunks → one UI notification per frame.
 pub struct WakeListener {
@@ -195,6 +198,12 @@ enum Backend {
     },
 }
 
+/// What happens when the program of `goatty -e` ends.
+struct ProgramExit {
+    hold: bool,
+    done: Mutex<Option<SyncSender<i32>>>,
+}
+
 pub struct Session {
     pub terminal: Terminal,
     backend: Backend,
@@ -210,6 +219,8 @@ pub struct Session {
     /// out first), so two views of different sizes don't take turns.
     size_owner: AtomicU64,
     pub exited: AtomicBool,
+    /// Set for the program of `goatty -e`.
+    program: Option<ProgramExit>,
     /// The connection came back after a drop (the view exchanges the shared
     /// shell config again, #313).
     pub reconnected: AtomicBool,
@@ -482,6 +493,7 @@ impl Session {
             ui_started: AtomicBool::new(false),
             size_owner: AtomicU64::new(0),
             exited: AtomicBool::new(false),
+            program: None,
             reconnected: AtomicBool::new(false),
             exit_code: Mutex::new(None),
             bytes_in: AtomicU64::new(0),
@@ -533,8 +545,38 @@ impl Session {
         Self::local_pty(size, cmd, None)
     }
 
+    /// The program of `goatty -e` (#697) in a PTY owned by this process, in
+    /// its caller's directory and environment. `done` gets its exit status
+    /// ([`Self::program_done`]).
+    pub fn program(size: TermSize, host: &HostService, program: Program, done: SyncSender<i32>) -> Result<Arc<Self>> {
+        let Program { argv, cwd, env, hold } = program;
+        let settings = host.settings();
+        let launch = |argv: Vec<String>| host.launcher.launch_command_from(&settings, argv, cwd.as_deref(), program::var(&env, "PATH"));
+        let launch = match program::as_command_line(&argv) {
+            Some(line) => launch(argv).or_else(|_| launch(line))?,
+            None => launch(argv)?,
+        };
+        let own = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok());
+        let (env, env_remove) = program::merge_env(env, launch.env, own);
+        let mut cmd = ShellCommand::new(launch.program, launch.args, env);
+        cmd.env_remove = env_remove;
+        if let Some(cwd) = cwd {
+            anyhow::ensure!(Path::new(&cwd).is_dir(), "there is no folder {cwd}");
+            cmd.cwd = Some(cwd.into());
+        }
+        if let Some((k, v)) = program::pwd(cmd.cwd.as_ref()) {
+            cmd.env.retain(|(name, _)| *name != k);
+            cmd.env.push((k, v));
+        }
+        Self::local_pty_for(size, cmd, None, Some(ProgramExit { hold, done: Mutex::new(Some(done)) }))
+    }
+
     /// `managed`: goatty's zsh, tracked by `host` for reloads.
     fn local_pty(size: TermSize, cmd: ShellCommand, managed: Option<&HostService>) -> Result<Arc<Self>> {
+        Self::local_pty_for(size, cmd, managed, None)
+    }
+
+    fn local_pty_for(size: TermSize, cmd: ShellCommand, managed: Option<&HostService>, program: Option<ProgramExit>) -> Result<Arc<Self>> {
         #[cfg(target_os = "linux")]
         let cmd = {
             let mut cmd = cmd;
@@ -551,7 +593,9 @@ impl Session {
         }
         let input = Mutex::new(pty.input().context("duplicate the PTY for input")?);
         let (terminal, chans) = Terminal::new(size, true, Arc::new(Palette::default()));
-        let s = Arc::new(Self::new(terminal, chans.ui, Backend::Local { pty: Mutex::new(pty), input }, None, None));
+        let mut s = Self::new(terminal, chans.ui, Backend::Local { pty: Mutex::new(pty), input }, None, None);
+        s.program = program;
+        let s = Arc::new(s);
         let probe = {
             let weak = Arc::downgrade(&s);
             move || match &weak.upgrade()?.backend {
@@ -611,6 +655,9 @@ impl Session {
                 *s2.exit_code.lock() = code;
             }
             s2.exited.store(true, Ordering::Release);
+            if !s2.holds() {
+                s2.program_done();
+            }
             s2.waker.wake();
         })?;
         Ok(s)
@@ -1010,12 +1057,31 @@ impl Session {
     /// call it off the UI thread.
     pub fn kill(&self) {
         match &self.backend {
-            Backend::Local { pty, .. } => pty.lock().kill(),
+            Backend::Local { pty, .. } => {
+                self.program_done();
+                // A program that ended is reaped: its pid may be another's by now.
+                if !self.exited.load(Ordering::Acquire) {
+                    pty.lock().kill();
+                }
+            }
             Backend::Daemon { conn, id, .. } => {
                 if let Err(e) = conn.kill(id.load(Ordering::Relaxed)) {
                     log::warn!("closing session: {e:#}");
                 }
             }
+        }
+    }
+
+    /// `goatty -e --hold`: its pane stays when the program ends.
+    pub fn holds(&self) -> bool {
+        self.program.as_ref().is_some_and(|p| p.hold)
+    }
+
+    /// Tell who ran `goatty -e` that it's over, once: with the program's exit
+    /// status, or 0 when its window closed before it ended.
+    fn program_done(&self) {
+        if let Some(done) = self.program.as_ref().and_then(|p| p.done.lock().take()) {
+            let _ = done.try_send(self.exit_code().map_or(0, |c| i32::try_from(c).unwrap_or(1)));
         }
     }
 
@@ -1087,7 +1153,7 @@ impl Session {
 /// Start menu, a desktop launcher or Finder gets a directory nobody chose
 /// (`C:\Windows\System32` on Windows, `/` elsewhere); then `None` lets the
 /// daemon start the shell in home instead (#441).
-fn launch_dir() -> Option<String> {
+pub(crate) fn launch_dir() -> Option<String> {
     let dir = std::env::current_dir().ok()?;
     let system_root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from);
     is_chosen_dir(&dir, system_root.as_deref()).then(|| dir.to_string_lossy().into_owned())

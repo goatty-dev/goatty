@@ -18,8 +18,13 @@ use crate::ui::controls::{ButtonKind, button_with};
 use crate::ui::icons::Icon;
 use crate::ui::style::Ui;
 
-/// `GOATTY_*` variables in effect, with the settings each one replaces.
-type Overrides = Vec<(String, &'static [&'static str])>;
+/// `GOATTY_*` variables and `goatty -o` in effect, with the settings each one
+/// replaces.
+type Overrides = Vec<(String, Vec<String>)>;
+
+fn replaced(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|k| k.to_string()).collect()
+}
 
 fn uninstalled_plugin_issue_id(path: &str) -> Option<&str> {
     let id = path.strip_prefix("plugins.")?;
@@ -83,12 +88,18 @@ impl SettingsWindow {
     }
 
     fn host_overrides(&self) -> Overrides {
-        self.host.as_ref().map_or_else(Vec::new, |h| h.env_overrides.iter().map(|v| (v.clone(), HostSettings::env_keys(v))).collect())
+        self.host
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.env_overrides.iter().map(|v| (v.clone(), replaced(HostSettings::env_keys(v)))).collect())
     }
 
     fn client_problems(cx: &App) -> (Vec<Issue>, Overrides) {
         let app = cx.global::<AppSettings>();
-        (app.issues(), app.env_overrides.iter().map(|v| (v.to_string(), ClientSettings::env_keys(v))).collect())
+        let mut overrides: Overrides = app.env_overrides.iter().map(|v| (v.to_string(), replaced(ClientSettings::env_keys(v)))).collect();
+        if !app.run_options.is_empty() {
+            overrides.push(("goatty --option".into(), app.run_options.keys().map(str::to_owned).collect()));
+        }
+        (app.issues(), overrides)
     }
 
     /// What each row of the current page should say, by label. A page can
@@ -110,8 +121,12 @@ impl SettingsWindow {
         let keys: Vec<&str> =
             INDEX.iter().filter(|e| e.page == page && e.host && e.matches_platform(windows)).flat_map(|e| e.keys.iter().copied()).collect();
         let issues = self.host_issues().into_iter().filter(|i| !keys.iter().any(|k| i.concerns(k))).map(|i| i.to_string()).collect();
-        let vars =
-            self.host_overrides().into_iter().filter(|(_, replaced)| !replaced.iter().any(|k| keys.contains(k))).map(|(v, _)| v).collect();
+        let vars = self
+            .host_overrides()
+            .into_iter()
+            .filter(|(_, replaced)| !replaced.iter().any(|k| keys.contains(&k.as_str())))
+            .map(|(v, _)| v)
+            .collect();
         (issues, vars)
     }
 
@@ -227,7 +242,7 @@ fn notes(page: Page, client: (&[Issue], &Overrides), host: (&[Issue], &Overrides
             .map(SharedString::from)
             .collect();
         let overridden_by =
-            overrides.iter().find(|(_, replaced)| replaced.iter().any(|k| e.keys.contains(k))).map(|(v, _)| v.clone().into());
+            overrides.iter().find(|(_, replaced)| replaced.iter().any(|k| e.keys.contains(&k.as_str()))).map(|(v, _)| v.clone().into());
         if !problems.is_empty() || overridden_by.is_some() {
             out.insert(SharedString::from(e.label), RowNote { problems, overridden_by, scope: None });
         }
@@ -255,7 +270,7 @@ mod tests {
             Issue::new("keybindings.ctrl-k", "unknown action"),
             Issue::new("tabs.style", "unknown variant"),
         ];
-        let overrides: Overrides = vec![("GOATTY_THEME".into(), ClientSettings::env_keys("GOATTY_THEME"))];
+        let overrides: Overrides = vec![("GOATTY_THEME".into(), replaced(ClientSettings::env_keys("GOATTY_THEME")))];
         let none: Overrides = Vec::new();
         let n = notes(Page::Appearance, (&issues, &overrides), (&[], &none), false);
         assert_eq!(n["Size"].problems, [SharedString::from("400 is outside 6–48; using 48")]);
@@ -266,8 +281,8 @@ mod tests {
         assert!(!notes(Page::Tabs, (&issues, &overrides), (&[], &none), false).contains_key("Style"));
 
         let host: Overrides = vec![
-            ("GOATTY_SHELL".into(), HostSettings::env_keys("GOATTY_SHELL")),
-            ("GOATTY_SHELL_MANAGED".into(), HostSettings::env_keys("GOATTY_SHELL_MANAGED")),
+            ("GOATTY_SHELL".into(), replaced(HostSettings::env_keys("GOATTY_SHELL"))),
+            ("GOATTY_SHELL_MANAGED".into(), replaced(HostSettings::env_keys("GOATTY_SHELL_MANAGED"))),
         ];
         let unix = notes(Page::Shell, (&[], &none), (&[Issue::new("shell.program", "\"fish\" isn't installed")], &host), false);
         assert_eq!(unix["Shell"].overridden_by.as_ref().map(|s| s.as_ref()), Some("GOATTY_SHELL"));
