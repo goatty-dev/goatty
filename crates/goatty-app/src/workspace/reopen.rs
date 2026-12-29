@@ -14,14 +14,18 @@
 //!
 //! Like a browser's session restore: closing one window while others stay
 //! open forgets it (its workspaces stay on their hosts); closing the last
-//! window (quitting) keeps every window that was still open. A window whose
-//! tabs were all closed or detached has nothing to record.
+//! window (quitting) keeps every window that was still open. That counts
+//! every goatty process of this user: the last window of one process is
+//! recorded as [`WindowRecord::closed`], and only while no other process has a
+//! window open, or opens one later. A window whose tabs were all closed or
+//! detached has nothing to record.
 //!
 //! State, not a setting: `$XDG_STATE_HOME/goatty/windows.json`. Several
 //! goatty processes share the file: each one rewrites only its own records
 //! (by pid, under a lock on `windows.json.lock`), and a record is reopened
 //! only once its process is gone. Writes happen off the UI thread; quitting
-//! waits (briefly) for the last one.
+//! waits (briefly) for the last one. Every write is on the disk before the
+//! next one, so a power cut doesn't bring closed windows back.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +69,10 @@ pub struct WindowRecord {
     pub active: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<SavedWindow>,
+    /// It was closed, as the last window: reopened by the next launch unless
+    /// a window opens before that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 /// A host a window has tabs on: the workspace it shows there, and the tab
@@ -189,10 +197,7 @@ impl OpenWindows {
         let tmp = path.with_extension("json.tmp");
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(text.as_bytes())?;
-        f.flush()?;
-        drop(f);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        goatty_config::store::replace_durably(f, &tmp, path)
     }
 
     /// Load, change and save the file at `path`, holding the lock that
@@ -242,16 +247,26 @@ impl OpenWindows {
         let mut taken = self.take_dead(alive);
         for w in &mut taken {
             w.pid = pid;
+            w.closed = false;
         }
         self.windows.extend(taken.iter().cloned());
         taken
     }
 
-    /// Replace process `pid`'s records with `mine`.
-    fn replace_own(&mut self, pid: u32, mine: impl IntoIterator<Item = WindowRecord>) {
+    fn keys_of(&self, pid: u32) -> Vec<u64> {
+        self.windows.iter().filter(|w| w.pid == pid).map(|w| w.key).collect()
+    }
+
+    /// Replace process `pid`'s records with `mine`. A window closed as its
+    /// process's last one is only kept while no process has one open.
+    fn replace_own(&mut self, pid: u32, mine: impl IntoIterator<Item = WindowRecord>, alive: impl Fn(u32) -> bool) {
         self.version = VERSION;
         self.windows.retain(|w| w.pid != pid);
+        let others_open = self.windows.iter().any(|w| !w.closed && alive(w.pid));
         self.windows.extend(mine.into_iter().filter(|w| !w.hosts.is_empty()));
+        if others_open || self.windows.iter().any(|w| w.pid == pid && !w.closed) {
+            self.windows.retain(|w| !w.closed);
+        }
     }
 }
 
@@ -418,7 +433,7 @@ impl Windows {
                         }
                     }
                     if let (Some(mine), Some(path)) = (pending.take(), &path)
-                        && let Err(e) = OpenWindows::edit(path, |file| file.replace_own(std::process::id(), mine))
+                        && let Err(e) = OpenWindows::edit(path, |file| file.replace_own(std::process::id(), mine, alive))
                     {
                         log::warn!("saving {}: {e}", path.display());
                     }
@@ -427,8 +442,28 @@ impl Windows {
                     }
                 }
             });
+            if let Ok(mut w) = WRITER.lock() {
+                *w = Some(tx.clone());
+            }
             tx
         })
+    }
+
+    /// Window `id` closed. True when that changes what's recorded.
+    fn close(&mut self, id: WindowId) -> bool {
+        if !self.open.contains(&id) {
+            return false;
+        }
+        self.open.retain(|&o| o != id);
+        if self.quitting {
+            return false;
+        }
+        if self.open.is_empty() {
+            // The last one: the next launch reopens it, unless another
+            // goatty has a window open (`OpenWindows::replace_own`).
+            return self.records.get_mut(&id).is_some_and(|r| !std::mem::replace(&mut r.closed, true));
+        }
+        self.records.remove(&id).is_some()
     }
 
     /// Write this process's records, off the UI thread, in order.
@@ -502,18 +537,41 @@ pub fn update(cx: &mut App, id: WindowId, key: u64, record: Option<WindowRecord>
     }
 }
 
-/// Terminal window `id` closed: forgotten unless it was the last one (then
-/// goatty either quits or enters warm standby, and the next launch reopens it).
+/// Terminal window `id` closed: forgotten unless it was the last one of any
+/// goatty (then goatty either quits or enters warm standby, and the next
+/// launch reopens it).
 pub fn window_closed(cx: &mut App, id: WindowId) {
-    let Some(w) = cx.try_global::<Windows>() else { return };
-    if !w.open.contains(&id) {
+    if !cx.has_global::<Windows>() {
         return;
     }
     let w = cx.global_mut::<Windows>();
-    w.open.retain(|&o| o != id);
-    if !w.quitting && !w.open.is_empty() && w.records.remove(&id).is_some() {
+    if w.close(id) {
         w.write();
     }
+}
+
+/// The writer of this process, for [`wait_written`].
+static WRITER: std::sync::Mutex<Option<mpsc::Sender<Write>>> = std::sync::Mutex::new(None);
+
+/// The app is over: wait for the last write. GPUI gives quitting less time
+/// than a busy disk may need, and the old file would bring back windows that
+/// were closed.
+pub fn wait_written() {
+    let writer = WRITER.lock().ok().and_then(|mut w| w.take());
+    if let Some(writer) = writer {
+        let (tx, rx) = flume::bounded(1);
+        if writer.send(Write::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
+        }
+    }
+}
+
+/// The keys of this process's windows the file still has: another goatty
+/// opening a window drops the one closed here last. `None` when the file
+/// can't tell. Reads the file, so not on the UI thread.
+pub fn recorded_keys() -> Option<Vec<u64>> {
+    let file: OpenWindows = serde_json::from_slice(&std::fs::read(state_file()?).ok()?).ok()?;
+    (file.version == VERSION).then(|| file.keys_of(std::process::id()))
 }
 
 /// Whether this process has no window open that it would reopen (one of
@@ -524,14 +582,19 @@ pub fn none_open(cx: &App) -> bool {
 
 /// Take the saved record(s) of the last closed window(s) while this process
 /// is in zero-window warm standby, moving them to `reserved` until the
-/// reopened window records itself.
-pub fn take_standby_records(cx: &mut App) -> Vec<WindowRecord> {
+/// reopened window records itself. `recorded`: [`recorded_keys`].
+pub fn take_standby_records(cx: &mut App, recorded: Option<&[u64]>) -> Vec<WindowRecord> {
     let Some(w) = cx.try_global::<Windows>() else { return Vec::new() };
     if !w.open.is_empty() {
         return Vec::new();
     }
     let w = cx.global_mut::<Windows>();
-    let records: Vec<WindowRecord> = w.records.drain().map(|(_, r)| r).filter(|r| !r.hosts.is_empty()).collect();
+    let records: Vec<WindowRecord> = w
+        .records
+        .drain()
+        .map(|(_, r)| WindowRecord { closed: false, ..r })
+        .filter(|r| !r.hosts.is_empty() && recorded.is_none_or(|keys| keys.contains(&r.key)))
+        .collect();
     if !records.is_empty() {
         for r in &records {
             w.reserved.retain(|e| e.key != r.key);
@@ -558,7 +621,74 @@ mod tests {
             hosts: hosts.iter().map(|(h, w)| HostRecord { host: h.clone(), workspace: *w, active_tab: None }).collect(),
             active: 0,
             window: None,
+            closed: false,
         }
+    }
+
+    fn pids(file: &OpenWindows) -> Vec<u32> {
+        file.windows.iter().map(|w| w.pid).collect()
+    }
+
+    fn closed(pid: u32) -> WindowRecord {
+        WindowRecord { closed: true, ..rec(pid, &[(SavedHost::Local, 1)]) }
+    }
+
+    #[test]
+    fn a_window_closed_while_another_goatty_has_one_open_is_forgotten() {
+        let open = |pid| rec(pid, &[(SavedHost::Local, 1)]);
+        let mut file = OpenWindows::default();
+        file.replace_own(1, [open(1)], |_| true);
+        file.replace_own(2, [open(2)], |_| true);
+        // Process 1's last window closes while process 2 has one.
+        file.replace_own(1, [closed(1)], |_| true);
+        assert_eq!(pids(&file), [2]);
+        // The power goes: only 2's window comes back.
+        assert_eq!(file.reserve_dead(3, |_| false).len(), 1);
+    }
+
+    #[test]
+    fn the_last_window_closed_comes_back_unless_one_opens_first() {
+        let open = |pid| rec(pid, &[(SavedHost::Local, 1)]);
+        let mut file = OpenWindows::default();
+        file.replace_own(1, [open(1)], |_| true);
+        file.replace_own(1, [closed(1)], |_| true);
+        let taken = file.clone().reserve_dead(2, |_| false);
+        assert_eq!(taken.len(), 1);
+        assert!(!taken[0].closed, "it's open again");
+        // A window of another process, whether 1 is in standby or gone.
+        for one_runs in [true, false] {
+            let mut file = file.clone();
+            file.replace_own(2, [open(2)], |pid| pid == 2 || one_runs);
+            assert_eq!(pids(&file), [2]);
+            assert!(file.keys_of(1).is_empty(), "standby doesn't reopen it");
+        }
+        // Another one's closed window isn't an open one, and the windows of
+        // a goatty that quit with them open aren't either.
+        file.replace_own(2, [closed(2)], |_| true);
+        assert_eq!(pids(&file), [1, 2]);
+        let mut file = OpenWindows::default();
+        file.replace_own(1, [open(1)], |_| true);
+        file.replace_own(2, [closed(2)], |pid| pid == 2);
+        assert_eq!(pids(&file), [1, 2]);
+    }
+
+    #[test]
+    fn closing_windows_of_one_process() {
+        let (a, b) = (WindowId::from(1), WindowId::from(2));
+        let mut w = Windows { open: vec![a, b], ..Default::default() };
+        w.records.insert(a, rec(1, &[(SavedHost::Local, 1)]));
+        w.records.insert(b, rec(1, &[(SavedHost::Local, 1)]));
+        assert!(w.close(a));
+        assert!(!w.records.contains_key(&a), "others stay open: forgotten");
+        assert!(!w.records[&b].closed);
+        assert!(w.close(b));
+        assert!(w.records[&b].closed, "the last one");
+        assert!(!w.close(b));
+        // Quitting closes windows that stay recorded as open.
+        let mut w = Windows { open: vec![a], quitting: true, ..Default::default() };
+        w.records.insert(a, rec(1, &[(SavedHost::Local, 1)]));
+        assert!(!w.close(a));
+        assert!(!w.records[&a].closed);
     }
 
     #[test]
@@ -574,6 +704,7 @@ mod tests {
         let json = serde_json::to_string(&file).unwrap();
         assert!(json.contains(r#"{"host":{"kind":"ssh","host":"prod"},"workspace":2}"#), "{json}");
         assert!(json.contains(r#""workspace":3,"active_tab":9"#), "{json}");
+        assert!(!json.contains("closed"), "{json}");
         assert!(json.contains(r#"{"kind":"local"}"#) && json.contains(r#""kind":"tailnet","dns":"pi.ts.net","name":"pi""#), "{json}");
         assert_eq!(serde_json::from_str::<OpenWindows>(&json).unwrap(), file);
     }
@@ -584,13 +715,13 @@ mod tests {
         let path = dir.path().join("state/windows.json");
         let mut file = OpenWindows::load(&path);
         assert_eq!(file, OpenWindows::default());
-        file.replace_own(1, [rec(1, &[(SavedHost::Local, 5)]), rec(1, &[])]);
-        file.replace_own(2, [rec(2, &[(SavedHost::Ssh { host: "box".into() }, 6)])]);
+        file.replace_own(1, [rec(1, &[(SavedHost::Local, 5)]), rec(1, &[])], |_| true);
+        file.replace_own(2, [rec(2, &[(SavedHost::Ssh { host: "box".into() }, 6)])], |_| true);
         file.save(&path).unwrap();
         let mut file = OpenWindows::load(&path);
         assert_eq!(file.windows.len(), 2, "a window without hosts isn't recorded");
         // Process 1 updates its windows; 2's stay.
-        file.replace_own(1, [rec(1, &[(SavedHost::Local, 8)])]);
+        file.replace_own(1, [rec(1, &[(SavedHost::Local, 8)])], |_| true);
         assert_eq!(file.windows.iter().map(|w| (w.pid, w.hosts[0].workspace)).collect::<Vec<_>>(), [(2, 6), (1, 8)]);
         // Process 2 is still running: only 1's window is reopened, by 3,
         // which holds it now (so nobody else reopens it, and it's kept if 3
@@ -624,7 +755,7 @@ mod tests {
         std::fs::write(&path, r#"{"version":99,"windows":[{"pid":1,"key":1,"hosts":[{"host":{"kind":"local"},"workspace":1}]}]}"#).unwrap();
         assert_eq!(OpenWindows::load(&path), OpenWindows::default());
         // ... and not overwritten.
-        assert!(OpenWindows::edit(&path, |f| f.replace_own(1, [])).is_err());
+        assert!(OpenWindows::edit(&path, |f| f.replace_own(1, [], |_| true)).is_err());
         assert!(std::fs::read_to_string(&path).unwrap().contains(r#""version":99"#));
         // A file from before workspaces (window layouts) is dropped.
         std::fs::write(&path, r#"{"version":1,"windows":[{"pid":1,"key":1,"hosts":[{"host":{"kind":"local"},"layout":1}]}]}"#).unwrap();

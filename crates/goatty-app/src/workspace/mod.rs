@@ -1008,6 +1008,7 @@ impl Workspace {
             hosts,
             active,
             window: Some(self.window),
+            closed: false,
         });
         reopen::update(cx, self.window_id, self.reopen_key, record);
     }
