@@ -22,7 +22,7 @@ typealias Resume = GoattyCore.Resume
 typealias Target = GoattyCore.Target
 typealias Progress = GoattyCore.Progress
 
-/// The host inside the app, to look around without one.
+/// The host inside the app, to test without a computer. Only debug builds offer it.
 let DEMO = "demo"
 
 extension HostView: Identifiable { public var id: String { host.id } }

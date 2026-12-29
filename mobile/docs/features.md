@@ -126,8 +126,8 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **New · M4** Section: hosts, with new shell in one tap
 - [x] **New · M4** Search everything
 - [x] **New · M4** Pin a place as the start
-- [x] **Adapted · M4** First-run setup for a phone: scan, SSH, look around
-- [x] **New · M4** Offline demo
+- [x] **Adapted · M4** First-run setup for a phone: scan, SSH
+- [x] **New · M4** Offline demo, in debug builds only
 
 ### Tabs
 
@@ -579,6 +579,7 @@ New. Names of later milestones are proposals. Built ones have the name they have
 - [ ] **New · M7** `keybar.per_host` Layouts by host. Rows for programs are there already
 - [x] **New · M3** `haptics`, `key_repeat_ms` Feel
 - [x] **New · M3** `input_mode` `direct` (default), `composing`, `composer`
+- [x] **New · M3** `incognito_keyboard` Off by default: with it Gboard hides its clipboard. Android only
 - [x] **New · M3** `composer_enter` Send with or without Enter
 - [x] **New · M3** `composer_for_agents` Off by default
 - [x] **New · M3** `link_tap` `ask` (default), `open`, `off`

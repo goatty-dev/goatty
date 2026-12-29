@@ -364,7 +364,7 @@ Terminals fail on Android mostly here, so it gets its own spike (M0.5).
 - [x] Direct mode compares what the IME changed with what was sent, and sends the difference (Termix calls this `ImeShadow`). Backspace, autocorrect and Samsung keyboard replacements then stay correct.
 - [x] Composer text survives a lost connection and an app restart.
 - [x] The composer opens by itself for agents only if the user turns that on.
-- [x] Passwords: Direct mode always tells the keyboard not to learn or suggest. goatty's prediction already stays hidden until the host echoes, so a password is never shown. A client cannot see that echo is off, so the composer has its own "Hide text" switch.
+- [x] Passwords: Direct mode always tells the keyboard not to suggest or correct, by the type of its field. **Incognito keyboard** also asks it to learn nothing, in every mode. That's off at first, because Gboard then neither keeps nor offers what was copied. Text with line breaks from the keyboard's clipboard is a paste, with the same questions. goatty's prediction already stays hidden until the host echoes, so a password is never shown. A client cannot see that echo is off, so the composer has its own "Hide text" switch.
 
 ### Key bar
 
@@ -501,11 +501,12 @@ A host's color comes from its name, as in goatty on a computer, or is picked on 
 
 ### First run
 
-Three ways in, best first:
+Two ways in, best first:
 
 1. **Scan a code** (M6). Choose **Pair a phone** in goatty's settings on the computer, or run one command there, and point the camera at it (section 10). The first button on the start screen.
 2. **Connect with SSH.** Host, user, password once. The app then offers to set up its own key.
-3. **Look around.** An offline demo with a recorded session. App store reviewers need this too.
+
+Debug builds also have **Look around first**, an offline demo for tests and for AI agents without a host. Releases leave it out: it only confuses, and without the managed zsh it shows little of goatty.
 
 ### Phone layout: one pane at a time
 
@@ -911,8 +912,8 @@ The debug build on the same phone: 9 / 12 / 13 / 17 ms while flinging with 0.48 
 ### Release
 
 - [ ] Google Play: internal test track from M2, closed test from M5.
-- [ ] GitHub releases with signed APKs. F-Droid later, with a build that has no Google services.
-- [ ] App Store: TestFlight from M8. Reviewers get the demo mode.
+- [x] GitHub releases with signed APKs, which Obtainium installs and updates. F-Droid later, with a build that has no Google services.
+- [ ] App Store: TestFlight from M8. Reviewers need a test host to log in to: releases have no demo.
 - [ ] Encryption export questions answered for both stores.
 
 ## 17. Implementation plan
@@ -1019,7 +1020,7 @@ Decided while building:
 
 - goattyd before 0.4.0 has no workspaces a phone can share. The app says that it needs an update instead of working halfway.
 - Joining a workspace that is gone makes goattyd show the one used last. The app checks which one it got, and leaves it alone.
-- The demo is a host inside the app, with its own small goattyd. Everything the app does with a host works there, without a network.
+- The demo is a host inside the app, with its own small goattyd. Only debug builds offer it. Everything the app does with a host works there, without a network.
 - `goatty://` links only lead to settings pages. Unknown ones say so.
 
 ### M5: Cellular, background, notifications (L)

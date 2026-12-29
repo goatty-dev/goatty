@@ -7,6 +7,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings.Global
+import dev.goatty.mobile.BuildConfig
+import dev.goatty.mobile.ui.hosts.DEMO
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -44,7 +46,10 @@ class Core(val context: Context) : Platform {
     val prefs: SharedPreferences = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 
     val dir = File(context.filesDir, "core")
-    val app = App(AppConfig(dir.path, deviceName(context)), this)
+    val app = App(AppConfig(dir.path, deviceName(context)), this).also {
+        // Earlier builds offered the demo, and it may still be among the hosts.
+        if (!BuildConfig.DEBUG) runCatching { it.forgetHost(DEMO) }
+    }
 
     private val hostsState = MutableStateFlow(app.hosts())
     private val panesState = MutableStateFlow(app.panes())

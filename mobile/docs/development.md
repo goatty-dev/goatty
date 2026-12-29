@@ -81,6 +81,8 @@ Gradle builds the Rust library and the bindings itself.
 - To connect a phone on USB to the test host: `adb reverse tcp:2200 tcp:2200`, then add `dev@127.0.0.1:2200` with the password `goatty-test`.
 - **Settings, Troubleshooting, Show drawing times** puts frame times and typing latency over the terminal.
 
+Only debug builds have the demo host: **Look around first** on the start screen. It needs no computer, so it's the quickest way to try the terminal.
+
 The debug app has its own id (`dev.goatty.mobile.debug`), so it can be installed next to a release. If one from another machine is on the phone already, `-Pbeside=.check` gives yours a further id instead of replacing it.
 
 The emulator reports a hardware keyboard, which hides the key bar: **Settings, Key bar, Hide the key bar** brings it back.

@@ -41,7 +41,14 @@ internal class TerminalConnection(private val view: TerminalView, private val sh
         super.closeConnection()
     }
 
-    override fun commitText(text: CharSequence, newCursorPosition: Int) = edit { commit(text, newCursorPosition) }
+    override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+        if (!isPasted(text)) return edit { commit(text, newCursorPosition) }
+        // It takes the place of what's being composed.
+        shadow.commit("")
+        view.imeChanged()
+        view.imePaste(text.toString())
+        return true
+    }
 
     override fun setComposingText(text: CharSequence, newCursorPosition: Int) = edit { compose(text, newCursorPosition) }
 
@@ -119,7 +126,10 @@ internal class TerminalConnection(private val view: TerminalView, private val sh
     }
 
     companion object {
-        fun describe(info: EditorInfo, composing: Boolean) {
+        /** Nobody types a line break or a tab together with text: it's from the keyboard's clipboard. */
+        fun isPasted(text: CharSequence) = text.any { it.isISOControl() } && text.any { !it.isISOControl() }
+
+        fun describe(info: EditorInfo, composing: Boolean, incognito: Boolean) {
             info.inputType = if (composing) {
                 InputType.TYPE_CLASS_TEXT
             } else {
@@ -127,7 +137,9 @@ internal class TerminalConnection(private val view: TerminalView, private val sh
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
             info.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_ENTER_ACTION or EditorInfo.IME_FLAG_NO_FULLSCREEN or
-                EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            // Gboard's incognito mode: it neither keeps nor offers what was copied.
+            if (incognito) info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
     }
 }

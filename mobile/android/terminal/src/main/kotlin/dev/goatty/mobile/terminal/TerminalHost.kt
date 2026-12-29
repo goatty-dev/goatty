@@ -45,6 +45,9 @@ interface TerminalHost {
     /** One of the app's or goatty's actions, by name. */
     fun onAction(action: String): Boolean
 
+    /** The keyboard app put in a text of several lines, as from its clipboard. */
+    fun onPaste(text: String)
+
     /** goatty's shortcut for a key press, by its action. */
     fun shortcut(key: KeyInput): String?
 
@@ -92,6 +95,8 @@ data class TerminalOptions(
     val padding: Float = 6f,
     val cursorBlink: Boolean = true,
     val composing: Boolean = false,
+    /** The keyboard app shall learn nothing. It then hides its clipboard too. */
+    val incognito: Boolean = false,
     val pinchZoom: Boolean = true,
     val swipe: Boolean = true,
     /** Taps and drags go to programs that use the mouse. */

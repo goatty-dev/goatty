@@ -82,6 +82,10 @@ final class Core: Platform, @unchecked Sendable {
         try files.createDirectory(at: dir, withIntermediateDirectories: true)
         let ready = Ready()
         let app = try CoreApp(config: AppConfig(dir: dir.path, device: UIDevice.current.name), platform: ready)
+        #if !DEBUG
+        // Earlier builds offered the demo, and it may still be among the hosts.
+        try? app.forgetHost(id: DEMO)
+        #endif
         settings = app.settings()
         colors = app.colors()
         keyLayout = app.keyLayout()

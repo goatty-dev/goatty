@@ -252,6 +252,9 @@ pub struct Settings {
     // the phone's
     pub font_size: f32,
     pub input_mode: InputMode,
+    /// Android: ask the keyboard app to learn nothing. It then also keeps its
+    /// clipboard to itself.
+    pub incognito_keyboard: bool,
     pub link_tap: LinkTap,
     /// Open the composer when a coding agent comes to the front.
     pub composer_for_agents: bool,
@@ -352,6 +355,9 @@ pub const MAX_FONT_SIZE: f32 = 48.0;
 pub struct Mobile {
     pub font_size: f32,
     pub input_mode: InputMode,
+    /// Android: ask the keyboard app to learn nothing. It then also keeps its
+    /// clipboard to itself.
+    pub incognito_keyboard: bool,
     pub link_tap: LinkTap,
     /// Open the composer when a coding agent comes to the front.
     pub composer_for_agents: bool,
@@ -398,6 +404,7 @@ impl Default for Mobile {
         Self {
             font_size: 12.0,
             input_mode: InputMode::default(),
+            incognito_keyboard: false,
             link_tap: LinkTap::default(),
             composer_for_agents: false,
             key_repeat_ms: 50,
@@ -651,6 +658,7 @@ impl Store {
             },
             font_size: m.font_size,
             input_mode: m.input_mode,
+            incognito_keyboard: m.incognito_keyboard,
             link_tap: m.link_tap,
             composer_for_agents: m.composer_for_agents,
             key_repeat_ms: m.key_repeat_ms,
@@ -800,6 +808,7 @@ impl Store {
         let m = &mut self.mobile;
         m.font_size = s.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         m.input_mode = s.input_mode;
+        m.incognito_keyboard = s.incognito_keyboard;
         m.link_tap = s.link_tap;
         m.composer_for_agents = s.composer_for_agents;
         m.key_repeat_ms = s.key_repeat_ms.clamp(20, 200);
@@ -849,6 +858,7 @@ mod tests {
             ctrl_delete_alt_d: true,
             font_size: 99.0,
             input_mode: InputMode::Composer,
+            incognito_keyboard: true,
             haptics: false,
             menu_click: MenuClick::Paste,
             middle_click_pastes: false,
