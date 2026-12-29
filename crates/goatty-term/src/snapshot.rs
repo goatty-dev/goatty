@@ -50,6 +50,12 @@ impl Terminal {
         self.full_snapshot(max_history, true)
     }
 
+    /// Reattach snapshot with configurable scrollback depth and optional image
+    /// deferral (`images: false` avoids shipping multi-MB inline images on 3G).
+    pub fn reattach_snapshot_opts(&self, max_history: usize, images: bool) -> Vec<u8> {
+        self.full_snapshot(max_history, images)
+    }
+
     fn full_snapshot(&self, max_history: usize, images: bool) -> Vec<u8> {
         // The shell state changes with the terminal locked: read it locked.
         self.with_term(|t| {
@@ -78,13 +84,36 @@ impl Terminal {
     /// (rio's `ED 2` on the primary screen pushes the viewport up) and the
     /// skipped lines are simply absent. Small: one screen plus modes.
     pub fn resync_snapshot(&self) -> Vec<u8> {
+        self.resync_snapshot_opts(true)
+    }
+
+    /// Catch-up snapshot with optional image deferral (`images: false` avoids
+    /// shipping multi-MB inline images on 3G / Data Saver).
+    pub fn resync_snapshot_opts(&self, images: bool) -> Vec<u8> {
         self.with_term(|t| {
-            let mut images = Images::new(self);
-            let mut out = resync(t, self.shell_info(), self.primary_kitty(), self.win32_input(), &mut images);
+            let mut images = images.then(|| Images::new(self));
+            let mut out = resync(t, self.shell_info(), self.primary_kitty(), self.win32_input(), images.as_mut());
             self.write_status(true, &mut out);
             self.write_git(true, &mut out);
             out.into_bytes()
         })
+    }
+
+    /// The program status records and git branch encoded as minimal VT
+    /// sequences, for out-of-band delivery (`TermEventKind::StatusVt`) when
+    /// raw PTY output is not being streamed.
+    pub fn status_vt_snapshot(&self) -> String {
+        self.status_vt_event(None)
+    }
+
+    /// Live status VT snapshot: when `news_seq` is `Some(seq)`, the matching
+    /// record is emitted without `:goatty=restore` so clients fire live
+    /// notifications for newly blocked/done/errored agents in `StatusOnly` mode.
+    pub fn status_vt_event(&self, news_seq: Option<u64>) -> String {
+        let mut out = String::new();
+        self.inner.status.lock().write_snapshot_live(true, news_seq, &mut out);
+        self.write_git(true, &mut out);
+        out
     }
 
     /// The program status records, after the rows (whose prompt marks would
@@ -113,7 +142,7 @@ impl Terminal {
 
     /// The primary screen's kitty keyboard flags as of its last switch to
     /// the alternate screen (only meaningful while that is active).
-    fn primary_kitty(&self) -> u8 {
+    pub(crate) fn primary_kitty(&self) -> u8 {
         self.inner.primary_kitty.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
@@ -149,7 +178,7 @@ impl Drop for Images<'_> {
 
 /// `primary`: the primary screen's kitty keyboard flags, used while the
 /// alternate screen is active (each screen has its own).
-fn resync(t: &mut Term, shell: ShellInfo, primary: u8, win32_input: bool, images: &mut Images<'_>) -> String {
+fn resync(t: &mut Term, shell: ShellInfo, primary: u8, win32_input: bool, images: Option<&mut Images<'_>>) -> String {
     let mut mode = TermMode::of(t);
     if win32_input {
         mode |= TermMode::WIN32_INPUT_MODE;
@@ -168,11 +197,13 @@ fn resync(t: &mut Term, shell: ShellInfo, primary: u8, win32_input: bool, images
         out.push_str("\x1b[?1049h");
     }
     // The client may have missed placements and deletes: its images on
-    // this screen go, the session's come back.
+    // this screen go, the session's come back (when images are enabled).
     out.push_str("\x1b_Ga=d,d=A,q=2\x1b\\");
-    let mut replay = images.replay(t, 0);
-    out.push_str(&replay.prelude);
-    write_screen(t, true, &mut out, Some(&mut replay));
+    let mut replay = images.map(|i| i.replay(t, 0));
+    if let Some(r) = &replay {
+        out.push_str(&r.prelude);
+    }
+    write_screen(t, true, &mut out, replay.as_mut());
     write_shell_state(shell, &mut out);
     // Mouse protocols are one setting in rio: reset, then set what's active.
     out.push_str("\x1b[?1000l\x1b[?1005l\x1b[?1006l");
@@ -298,7 +329,7 @@ fn write_rows_with(t: &Term, lines: std::ops::Range<i32>, newline_after_last: bo
 /// still one).
 /// Then whether the command-line widgets are there (both ways: a resync
 /// may have to clear it).
-fn write_shell_state((shell, started, zle): ShellInfo, out: &mut String) {
+pub(crate) fn write_shell_state((shell, started, zle): ShellInfo, out: &mut String) {
     let state = match shell {
         ShellState::Prompt => "prompt",
         ShellState::Running => "run",
@@ -317,7 +348,7 @@ fn write_mark(t: &Term, line: Line, out: &mut String) {
 }
 
 /// Modes that change how the client must encode input, plus the title.
-fn write_modes(t: &Term, mode: TermMode, out: &mut String) {
+pub(crate) fn write_modes(t: &Term, mode: TermMode, out: &mut String) {
     let set = |out: &mut String, on: bool, n: u16| {
         let _ = write!(out, "\x1b[?{n}{}", if on { 'h' } else { 'l' });
     };
@@ -356,7 +387,7 @@ fn write_modes(t: &Term, mode: TermMode, out: &mut String) {
 /// flags. The levels below the top aren't readable from rio-vt, so an
 /// application that pops later lands on no flags here; it pushed over the
 /// shell's, which are normally none.
-fn write_kitty_flags(flags: u8, out: &mut String) {
+pub(crate) fn write_kitty_flags(flags: u8, out: &mut String) {
     out.push_str("\x1b[<99u");
     if flags != 0 {
         let _ = write!(out, "\x1b[>{flags}u");
@@ -376,7 +407,7 @@ fn last_content_col(t: &Term, line: Line, cols: usize) -> Option<usize> {
 
 /// Write a row's text with its styles and hyperlinks; `full` keeps
 /// trailing blanks. Returns how many cells it wrote.
-fn write_row(t: &Term, line: Line, cols: usize, full: bool, current: &mut Style, out: &mut String) -> usize {
+pub(crate) fn write_row(t: &Term, line: Line, cols: usize, full: bool, current: &mut Style, out: &mut String) -> usize {
     let row = &t.grid[line];
     let last = if full { Some(cols - 1) } else { last_content_col(t, line, cols) };
     let Some(last) = last else { return 0 };

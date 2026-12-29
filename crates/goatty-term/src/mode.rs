@@ -63,6 +63,10 @@ impl TermMode {
         self.0
     }
 
+    pub const fn from_bits_truncate(bits: u32) -> Self {
+        Self(bits)
+    }
+
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }

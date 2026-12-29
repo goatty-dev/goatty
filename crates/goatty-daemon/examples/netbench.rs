@@ -10,6 +10,8 @@
 //!   cargo run --release -p goatty-daemon --example netbench -- proxy   # same, through `goattyd proxy` (remote code path)
 //!   cargo run --release -p goatty-daemon --example netbench -- delay 50 # proxy with 50 ms simulated RTT
 //!   cargo run --release -p goatty-daemon --example netbench -- slow 2m  # proxy throttled to 2 MB/s by `pv -L`
+//!   cargo run --release -p goatty-daemon --example netbench -- train    # simulated 3G train (350 ms RTT, 31 KB/s, TUI redraw workload)
+//!   cargo run --release -p goatty-daemon --example netbench -- mixed    # local flood + concurrent slow remote client (M4 gate)
 //!   cargo run --release -p goatty-daemon --example netbench -- ssh HOST
 //!   cargo run --release -p goatty-daemon --example netbench -- wsl DISTRO [REMOTE_DAEMON]
 //!   cargo run --release -p goatty-daemon --example netbench -- tailnet HOST.TAILNET.ts.net   # a paired tailnet host
@@ -29,8 +31,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use goatty_client::{AttachRequest, Connection, Endpoint, PaneEvent, PaneSink};
-use goatty_proto::{SessionId, WinSize};
+use goatty_client::{AttachRequest, CompressionMode, Connection, Endpoint, PaneEvent, PaneSink, ScreenPatchData, StreamMode};
+use goatty_proto::{STREAM_ZSTD_WINDOW_LOG, SemanticPromptKind, SessionId, WinSize};
+use goatty_term::patch::{CursorPatch, RowMark, RowPatch, ScreenPatch};
 use goatty_term::{Palette, TermSize, Terminal};
 use parking_lot::Mutex;
 
@@ -46,6 +49,7 @@ impl Drop for Guard {
 struct Sink {
     term: Terminal,
     bytes: AtomicU64,
+    patches: AtomicU64,
     resyncs: AtomicU64,
     skipped: AtomicU64,
     tail: Mutex<Vec<u8>>,
@@ -54,7 +58,7 @@ struct Sink {
 impl Sink {
     fn new(size: TermSize) -> Arc<Self> {
         let (term, _ch) = Terminal::new(size, false, Arc::new(Palette::default()));
-        Arc::new(Self { term, bytes: 0.into(), resyncs: 0.into(), skipped: 0.into(), tail: Mutex::new(Vec::new()) })
+        Arc::new(Self { term, bytes: 0.into(), patches: 0.into(), resyncs: 0.into(), skipped: 0.into(), tail: Mutex::new(Vec::new()) })
     }
 
     fn wait_tail(&self, needle: &[u8], timeout: Duration) -> bool {
@@ -84,14 +88,61 @@ impl PaneSink for Sink {
             self.skipped.fetch_add(skipped, Ordering::Relaxed);
         }
     }
+    fn screen_patch(&self, w: ScreenPatchData) {
+        self.patches.fetch_add(1, Ordering::Relaxed);
+        let patch = ScreenPatch {
+            epoch: w.epoch,
+            base_generation: w.base_generation,
+            generation: w.generation,
+            cols: w.cols,
+            rows: w.rows,
+            alt_screen: w.alt_screen,
+            top_line: w.top_line,
+            scroll_up: w.scroll_up,
+            dirty_rows: w
+                .dirty_rows
+                .into_iter()
+                .map(|r| RowPatch {
+                    row: r.row,
+                    wrap: r.wrap,
+                    mark: match r.mark {
+                        SemanticPromptKind::None => RowMark::None,
+                        SemanticPromptKind::Prompt => RowMark::Prompt,
+                        SemanticPromptKind::Input => RowMark::Input,
+                        SemanticPromptKind::Output => RowMark::Output,
+                    },
+                    vt: r.vt,
+                })
+                .collect(),
+            cursor: CursorPatch {
+                row: w.cursor.row,
+                col: w.cursor.col,
+                visible: w.cursor.visible,
+                shape: w.cursor.shape,
+                blinking: w.cursor.blinking,
+            },
+            mode_bits: w.mode_bits,
+            kitty_flags: w.kitty_flags,
+            primary_kitty_flags: w.primary_kitty_flags,
+            title: w.title,
+            extra_vt: w.extra_vt,
+        };
+        let mut t = self.tail.lock();
+        for r in &patch.dirty_rows {
+            t.extend_from_slice(&r.vt);
+        }
+        let excess = t.len().saturating_sub(4096);
+        t.drain(..excess);
+        drop(t);
+        self.term.apply_screen_patch(&patch);
+    }
 }
 
-/// Internal stdio relay used by `delay <RTT_MS>`: forwards raw bytes between
-/// stdin/stdout and the daemon socket with a timestamped FIFO one-way
-/// propagation delay in each direction, so pipelined bursts travel back-to-back
-/// just like over a real WAN link.
+/// Internal stdio relay used by `delay <RTT_MS>` and `train`: forwards raw
+/// bytes between stdin/stdout and the daemon socket with one-way propagation
+/// delay and optional bytes/sec rate cap (`rate_bps > 0`).
 #[cfg(unix)]
-fn run_delay_proxy(sock: &Path, one_way: Duration) -> anyhow::Result<()> {
+fn run_delay_proxy(sock: &Path, one_way: Duration, rate_bps: u64) -> anyhow::Result<()> {
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     use std::os::unix::net::UnixStream;
@@ -124,11 +175,12 @@ fn run_delay_proxy(sock: &Path, one_way: Duration) -> anyhow::Result<()> {
         mut from: impl Read + Send + 'static,
         mut to: impl Write + Send + 'static,
         delay: Duration,
+        rate_bps: u64,
         shutdown: Option<UnixStream>,
     ) {
         let (tx, rx) = flume::unbounded::<(Instant, Vec<u8>)>();
         std::thread::spawn(move || {
-            let mut buf = vec![0u8; 64 << 10];
+            let mut buf = vec![0u8; if rate_bps > 0 { 4096 } else { 64 << 10 }];
             loop {
                 match from.read(&mut buf) {
                     Ok(0) => break,
@@ -142,8 +194,18 @@ fn run_delay_proxy(sock: &Path, one_way: Duration) -> anyhow::Result<()> {
                 }
             }
         });
+        let mut next_wire_slot = Instant::now();
         while let Ok((deliver_at, chunk)) = rx.recv() {
-            if let Some(wait) = deliver_at.checked_duration_since(Instant::now()) {
+            let now = Instant::now();
+            let send_at = if rate_bps > 0 {
+                let start = deliver_at.max(next_wire_slot);
+                let tx_dur = Duration::from_secs_f64(chunk.len() as f64 / rate_bps as f64);
+                next_wire_slot = start + tx_dur;
+                start + tx_dur
+            } else {
+                deliver_at
+            };
+            if let Some(wait) = send_at.checked_duration_since(now) {
                 std::thread::sleep(wait);
             }
             if to.write_all(&chunk).is_err() {
@@ -156,8 +218,8 @@ fn run_delay_proxy(sock: &Path, one_way: Duration) -> anyhow::Result<()> {
     }
 
     let up_shutdown = to_daemon.try_clone()?;
-    let up = std::thread::spawn(move || delay_pipe(stdin, to_daemon, one_way, Some(up_shutdown)));
-    delay_pipe(from_daemon, stdout, one_way, None);
+    let up = std::thread::spawn(move || delay_pipe(stdin, to_daemon, one_way, rate_bps, Some(up_shutdown)));
+    delay_pipe(from_daemon, stdout, one_way, rate_bps, None);
     drop(up);
     Ok(())
 }
@@ -487,7 +549,8 @@ fn main() -> anyhow::Result<()> {
     if args.first().map(String::as_str) == Some("__delay-proxy") {
         let sock = Path::new(args.get(1).expect("sock path"));
         let one_way_us: u64 = args.get(2).expect("one-way delay us").parse()?;
-        return run_delay_proxy(sock, Duration::from_micros(one_way_us));
+        let rate_bps: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
+        return run_delay_proxy(sock, Duration::from_micros(one_way_us), rate_bps);
     }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error,rio_vt=error")).init();
@@ -521,8 +584,8 @@ fn main() -> anyhow::Result<()> {
         }
         mode => {
             #[cfg(not(unix))]
-            if matches!(mode, Some("slow" | "delay")) {
-                anyhow::bail!("`netbench slow` and `netbench delay` require Unix");
+            if matches!(mode, Some("slow" | "delay" | "train" | "mixed")) {
+                anyhow::bail!("`netbench slow|delay|train|mixed` require Unix");
             }
             let mut cmd = Command::new(&goattyd);
             cmd.arg("serve").env("GOATTY_SOCKET", &sock).env("RUST_LOG", "error").stdout(Stdio::null());
@@ -535,7 +598,125 @@ fn main() -> anyhow::Result<()> {
             // SAFETY: single-threaded at this point.
             unsafe { std::env::set_var("GOATTY_SOCKET", &sock) };
             private_local = true;
-            if mode == Some("slow") {
+            if mode == Some("mixed") {
+                // Mixed local + slow-remote contention gate (M4): local desktop
+                // client floods 200 MB while a throttled 3G remote client
+                // attaches, triggers resyncs, and watches the same session.
+                let size = TermSize::new(200, 50);
+                let ws = WinSize { cols: 200, rows: 50, cell_width: 8, cell_height: 16 };
+                let local = Connection::open(Endpoint::Local, "netbench-local")?;
+                let local_sink = Sink::new(size);
+                let id = local.create(ws, None, local_sink.clone())?;
+                local.input(id, b"echo READY-$((1+1))\r");
+                anyhow::ensure!(local_sink.wait_tail(b"READY-2", Duration::from_secs(10)), "shell did not start");
+
+                let slow_ep = Endpoint::Command {
+                    label: "train-3g remote".into(),
+                    program: exe.to_string_lossy().into_owned(),
+                    args: vec!["__delay-proxy".into(), sock.to_string_lossy().into_owned(), "175000".into(), "31250".into()],
+                };
+                let remote = Connection::open(slow_ep, "netbench-remote")?;
+                remote.set_stream_policy(CompressionMode::Stream { window_log: STREAM_ZSTD_WINDOW_LOG }, false);
+                let remote_sink = Sink::new(size);
+                remote.attach(id, ws, remote_sink.clone())?;
+                remote.set_stream_mode(id, StreamMode::StateSync);
+                // Wait for the initial StateSync patch so StateSync + streaming zstd
+                // is genuinely active on the daemon before the local flood begins.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while remote_sink.patches.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                anyhow::ensure!(remote_sink.patches.load(Ordering::Relaxed) > 0, "remote did not enter StateSync");
+
+                let t_flood = Instant::now();
+                local.input(id, format!("head -c {}000000 /dev/zero | tr '\\0' x; echo; echo MIXED-$((40+2))\r", flood_mb).as_bytes());
+                anyhow::ensure!(local_sink.wait_tail(b"MIXED-42", Duration::from_secs(60)), "local flood timeout");
+                let elapsed = t_flood.elapsed();
+                println!(
+                    "mixed local+3G StateSync ({flood_mb} MB)  {:.2} s → {:.0} MB/s local (remote patches: {}, resyncs: {}, window: {} KiB)",
+                    elapsed.as_secs_f64(),
+                    flood_mb as f64 / elapsed.as_secs_f64(),
+                    remote_sink.patches.load(Ordering::Relaxed),
+                    remote_sink.resyncs.load(Ordering::Relaxed),
+                    remote.flow_window() >> 10,
+                );
+                let _ = local.kill(id);
+                drop(remote);
+                drop(local);
+                drop(daemon);
+                return Ok(());
+            } else if mode == Some("train") {
+                // Simulated 3G train: 350 ms RTT (175 ms each way), 250 kbps (31.25 KB/s),
+                // running a 20 fps ANSI TUI redraw workload (full-screen SGR chrome +
+                // spinning status line). Compares legacy Raw vs v21 StateSync + streaming zstd!
+                let size = TermSize::new(120, 40);
+                let ws = WinSize { cols: 120, rows: 40, cell_width: 8, cell_height: 16 };
+                let tui_cmd = concat!(
+                    "awk 'BEGIN{",
+                    "for(f=1;f<=100;f++){",
+                    "printf \"\\033[?2026h\\033[H\";",
+                    "for(r=1;r<=38;r++) printf \"\\033[38;2;180;190;254m\\033[48;2;30;30;46m%02d | static tui panel row with styled border and code text %-48s\\033[K\\r\\n\", r, \"src/main.rs\";",
+                    "printf \"\\033[38;2;166;227;161mspinner frame=%03d  status=working  tokens=%d\\033[0m\\033[K\\033[?2026l\", f, f*17;",
+                    "fflush(); system(\"sleep 0.05\");",
+                    "} printf \"\\r\\nTUI-DONE-%d\\r\\n\", 42; fflush();",
+                    "}'\r"
+                );
+                let run_variant = |label: &str, mode: StreamMode, compression: CompressionMode| -> anyhow::Result<u64> {
+                    let wire_rx = Arc::new(AtomicU64::new(0));
+                    let wire_tx = Arc::new(AtomicU64::new(0));
+                    let train_ep = Endpoint::Command {
+                        label: format!("train-3g {label}"),
+                        program: exe.to_string_lossy().into_owned(),
+                        args: vec!["__delay-proxy".into(), sock.to_string_lossy().into_owned(), "175000".into(), "31250".into()],
+                    };
+                    let conn = Connection::open(train_ep, "netbench-train")?;
+                    conn.set_stream_policy(compression, false);
+                    let (rx_c, tx_c) = (wire_rx.clone(), wire_tx.clone());
+                    conn.set_byte_counter(Some(Arc::new(move |r, t| {
+                        rx_c.fetch_add(r as u64, Ordering::Relaxed);
+                        tx_c.fetch_add(t as u64, Ordering::Relaxed);
+                    })));
+                    let sink = Sink::new(size);
+                    let id = conn.create(ws, None, sink.clone())?;
+                    conn.input(id, b"echo READY-$((1+1))\r");
+                    anyhow::ensure!(sink.wait_tail(b"READY-2", Duration::from_secs(15)), "train shell did not start");
+                    if mode != StreamMode::Raw {
+                        conn.set_stream_mode(id, mode);
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    let rx0 = wire_rx.load(Ordering::Relaxed);
+                    let t0 = Instant::now();
+                    conn.input(id, tui_cmd.as_bytes());
+                    anyhow::ensure!(sink.wait_tail(b"TUI-DONE-42", Duration::from_secs(60)), "train TUI workload timed out ({label})");
+                    let dur = t0.elapsed();
+                    let rx_bytes = wire_rx.load(Ordering::Relaxed) - rx0;
+                    println!(
+                        "train-3g TUI [{label:20}]  {:.2} s (ideal ~5.4 s), wire {:>6.1} KB ({:>5.2} KB/s), patches {}, resyncs {}, window {} KiB, rtt {:?}",
+                        dur.as_secs_f64(),
+                        rx_bytes as f64 / 1024.0,
+                        rx_bytes as f64 / 1024.0 / dur.as_secs_f64(),
+                        sink.patches.load(Ordering::Relaxed),
+                        sink.resyncs.load(Ordering::Relaxed),
+                        conn.flow_window() >> 10,
+                        conn.rtt(),
+                    );
+                    let _ = conn.kill(id);
+                    drop(conn);
+                    Ok(rx_bytes)
+                };
+
+                let raw_bytes = run_variant("raw (legacy)", StreamMode::Raw, CompressionMode::Snapshots)?;
+                let sync_bytes =
+                    run_variant("StateSync+zstd", StreamMode::StateSync, CompressionMode::Stream { window_log: STREAM_ZSTD_WINDOW_LOG })?;
+                println!(
+                    "train-3g reduction         {:.1}× smaller wire traffic ({:.1} KB → {:.1} KB)",
+                    raw_bytes as f64 / sync_bytes.max(1) as f64,
+                    raw_bytes as f64 / 1024.0,
+                    sync_bytes as f64 / 1024.0,
+                );
+                drop(daemon);
+                return Ok(());
+            } else if mode == Some("slow") {
                 let rate = args.get(1).map(String::as_str).unwrap_or("2m");
                 let script = format!("GOATTY_SOCKET={} {} proxy | pv -q -L {rate}", sock.display(), goattyd.display());
                 Endpoint::Command { label: format!("proxy throttled to {rate}B/s"), program: "sh".into(), args: vec!["-c".into(), script] }
@@ -545,7 +726,7 @@ fn main() -> anyhow::Result<()> {
                 Endpoint::Command {
                     label: format!("proxy with {rtt_ms} ms RTT"),
                     program: exe.to_string_lossy().into_owned(),
-                    args: vec!["__delay-proxy".into(), sock.to_string_lossy().into_owned(), one_way_us.to_string()],
+                    args: vec!["__delay-proxy".into(), sock.to_string_lossy().into_owned(), one_way_us.to_string(), "0".into()],
                 }
             } else if mode == Some("proxy") {
                 let args = vec![format!("GOATTY_SOCKET={}", sock.display()), goattyd.display().to_string(), "proxy".into()];

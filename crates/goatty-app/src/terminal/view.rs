@@ -29,15 +29,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use goatty_client::{Endpoint, RemotePathInfo};
+use goatty_client::{Endpoint, InputFlags, RemotePathInfo};
 use goatty_config::{
     ClientSettings, CtrlBackspace, CtrlDelete, CursorShape, FontSettings, LinkClick, MiddleClick, PasteConfirm, ProgramCopy,
     RemoteFileOpen, Renderer, RightClick,
 };
 use goatty_plugin::commands::{KeyName, Stroke};
 use goatty_term::input::{
-    Key, KeyEvent, KeyKind, KeyOptions, LineEdit, Mods, MouseAction, MouseButton, encode_key, encode_key_event_with, encode_mouse,
-    encode_paste,
+    Key, KeyEvent, KeyKind, KeyOptions, LineEdit, Mods, MouseAction, MouseButton, encode_key, encode_key_event_with, encode_key_id,
+    encode_mouse, encode_paste, encode_release_from_key_id,
 };
 use goatty_term::paste::{self, PasteRisk};
 use goatty_term::{CursorKind, Frame, Link, LinkKind, ProgramStatus, PromptJump, PromptJumped, SelectKind, TermMode, UiEvent};
@@ -383,9 +383,10 @@ pub struct TerminalView {
     /// The cell a right click opened the menu on (for its link).
     menu_cell: Option<(usize, usize)>,
     /// Keys whose press went to the program while it asked for key
-    /// releases (kitty protocol): only their releases go there too, not
-    /// those of keys a shortcut took.
-    keys_down: Vec<String>,
+    /// releases (kitty/win32 protocol): only their releases go there too, not
+    /// those of keys a shortcut took. Stores `(key_name, key_id)` so focus-out
+    /// can freshly synthesize releases against the terminal's current `TermMode`.
+    keys_down: Vec<(String, Option<u32>)>,
     /// A right press went to the program: its release goes there too.
     right_to_program: bool,
     /// Left and middle presses that went to the program (bits 0 and 1):
@@ -452,7 +453,11 @@ impl TerminalView {
             cx.notify();
         })
         .detach();
-        cx.on_focus_out(&focus, window, |_: &mut Self, _, _, cx| cx.notify()).detach();
+        cx.on_focus_out(&focus, window, |view: &mut Self, _, _, cx| {
+            view.release_held_keys();
+            cx.notify();
+        })
+        .detach();
         cx.on_release(|view: &mut Self, cx| {
             view.session.disown_size(view.token);
             view.images.borrow_mut().clear(cx);
@@ -828,10 +833,30 @@ impl TerminalView {
     }
 
     fn send(&mut self, bytes: &[u8], cx: &mut Context<'_, Self>) {
+        self.send_v2(bytes, InputFlags::NONE, None, cx);
+    }
+
+    fn send_v2(&mut self, bytes: &[u8], flags: InputFlags, key_id: Option<u32>, cx: &mut Context<'_, Self>) {
         self.prompt_jump_pending = false;
         self.session.terminal.scroll_to_bottom();
-        self.session.write(bytes);
+        self.session.write_v2(bytes, flags, key_id);
         self.arm_expiry(cx);
+    }
+
+    /// Release any Kitty/Win32 keys still marked held (e.g. on focus loss) by
+    /// freshly encoding their release against the terminal's *current* mode.
+    fn release_held_keys(&mut self) {
+        if self.keys_down.is_empty() {
+            return;
+        }
+        let mode = self.session.terminal.mode();
+        for (_, kid) in self.keys_down.drain(..) {
+            if let Some(id) = kid
+                && let Some(bytes) = encode_release_from_key_id(id, mode)
+            {
+                self.session.write_v2(&bytes, InputFlags::RELEASE, Some(id));
+            }
+        }
     }
 
     /// Predicted echo (#16) the host doesn't confirm in time disappears:
@@ -2460,16 +2485,23 @@ impl TerminalView {
             self.end_composition(cx);
             self.pending_open = None;
             self.session.terminal.selection_clear();
-            self.send(&bytes, cx);
-            window.invalidate_character_coordinates();
             let wants_release = mode.contains(TermMode::KITTY_EVENT_TYPES) || mode.contains(TermMode::WIN32_INPUT_MODE);
-            if wants_release && !self.keys_down.contains(&ev.keystroke.key) {
+            let key_id = wants_release.then(|| encode_key_id(&key.key, key.mods, key.base)).flatten();
+            let mut flags = if ev.is_held { InputFlags::REPEAT } else { InputFlags::NONE };
+            let urgent =
+                matches!(bytes.as_slice(), b"\x03" | b"\x1a") || (key.mods.ctrl && matches!(key.key, Key::Text("c" | "C" | "z" | "Z")));
+            if urgent {
+                flags = flags.union(InputFlags::URGENT);
+            }
+            self.send_v2(&bytes, flags, key_id, cx);
+            window.invalidate_character_coordinates();
+            if wants_release && !self.keys_down.iter().any(|(k, _)| k == &ev.keystroke.key) {
                 // Bounded: a release can come under another name (Shift let
                 // go first turns `!` into `1`) and never match.
                 if self.keys_down.len() >= 16 {
                     self.keys_down.clear();
                 }
-                self.keys_down.push(ev.keystroke.key.clone());
+                self.keys_down.push((ev.keystroke.key.clone(), key_id));
             }
         }
     }
@@ -2477,16 +2509,17 @@ impl TerminalView {
     /// Key releases go to the program if it asked for them (kitty
     /// protocol) and had the press.
     fn on_key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(i) = self.keys_down.iter().position(|k| *k == ev.keystroke.key) else { return };
-        self.keys_down.swap_remove(i);
+        let Some(i) = self.keys_down.iter().position(|(k, _)| *k == ev.keystroke.key) else { return };
+        let (_, tracked_id) = self.keys_down.swap_remove(i);
         // The press went to the program, so the release does too, even
         // with Super held now (`terminal_key` leaves Super combos alone).
         let mut ks = ev.keystroke.clone();
         let logo = std::mem::take(&mut ks.modifiers.platform);
         let Some(mut key) = terminal_key(&ks, KeyKind::Release, KeyOs::current(self.option_as_meta)) else { return };
         key.mods.logo = logo;
+        let key_id = tracked_id.or_else(|| encode_key_id(&key.key, key.mods, key.base));
         if let Some(bytes) = encode_key_event_with(&key, self.session.terminal.mode(), self.key_options) {
-            self.session.write(&bytes);
+            self.session.write_v2(&bytes, InputFlags::RELEASE, key_id);
             cx.notify();
         }
     }
@@ -2497,7 +2530,8 @@ impl TerminalView {
 
     fn report_mouse(&self, button: MouseButton, action: MouseAction, col: usize, row: usize, m: &gpui::Modifiers) {
         if let Some(b) = encode_mouse(button, action, col, row, mods(m), self.session.terminal.mode()) {
-            self.session.write(&b);
+            let flags = if action == MouseAction::Motion { InputFlags::REPEAT } else { InputFlags::NONE };
+            self.session.write_v2(&b, flags, None);
         }
     }
 

@@ -140,6 +140,85 @@ pub fn encode_key_event_with(ev: &KeyEvent<'_>, mode: TermMode, opts: KeyOptions
     }
 }
 
+const KEY_ID_FUNC_BASE: u32 = 0x11_0000;
+
+/// Pack a key press/release into a compact `u32` identifier (v21 `InputV2::key_id`)
+/// so the daemon can track held Kitty/Win32 keys per connection and freshly
+/// synthesize a `Release` against the session's live [`TermMode`] on disconnect
+/// or eviction (never emitting raw escape bytes if the app already left
+/// `KITTY_EVENT_TYPES` / `WIN32_INPUT_MODE`).
+pub fn encode_key_id(key: &Key<'_>, mods: Mods, base: Option<char>) -> Option<u32> {
+    let code = match key {
+        Key::Text(s) => {
+            let c = base.or_else(|| {
+                let mut chars = s.chars();
+                let first = chars.next()?;
+                chars.next().is_none().then(|| first.to_lowercase().next().unwrap_or(first))
+            })?;
+            u32::from(c)
+        }
+        Key::Enter => KEY_ID_FUNC_BASE,
+        Key::Backspace => KEY_ID_FUNC_BASE + 1,
+        Key::Tab => KEY_ID_FUNC_BASE + 2,
+        Key::Escape => KEY_ID_FUNC_BASE + 3,
+        Key::Space => KEY_ID_FUNC_BASE + 4,
+        Key::Up => KEY_ID_FUNC_BASE + 5,
+        Key::Down => KEY_ID_FUNC_BASE + 6,
+        Key::Left => KEY_ID_FUNC_BASE + 7,
+        Key::Right => KEY_ID_FUNC_BASE + 8,
+        Key::Home => KEY_ID_FUNC_BASE + 9,
+        Key::End => KEY_ID_FUNC_BASE + 10,
+        Key::PageUp => KEY_ID_FUNC_BASE + 11,
+        Key::PageDown => KEY_ID_FUNC_BASE + 12,
+        Key::Insert => KEY_ID_FUNC_BASE + 13,
+        Key::Delete => KEY_ID_FUNC_BASE + 14,
+        Key::F(n @ 1..=35) => KEY_ID_FUNC_BASE + 15 + u32::from(n - 1),
+        Key::F(_) => return None,
+    };
+    let m = (mods.shift as u32) | ((mods.alt as u32) << 1) | ((mods.ctrl as u32) << 2) | ((mods.logo as u32) << 3);
+    Some((m << 24) | (code & 0x00ff_ffff))
+}
+
+/// Freshly encode a synthetic `KeyKind::Release` for `key_id` against the
+/// terminal's *current* `mode`. Returns `None` if the terminal is no longer
+/// asking for release events (`KITTY_EVENT_TYPES` or `WIN32_INPUT_MODE`).
+pub fn encode_release_from_key_id(key_id: u32, mode: TermMode) -> Option<Vec<u8>> {
+    if !mode.intersects(TermMode::KITTY_EVENT_TYPES | TermMode::WIN32_INPUT_MODE) {
+        return None;
+    }
+    let m = (key_id >> 24) & 0x0f;
+    let mods = Mods { shift: m & 1 != 0, alt: m & 2 != 0, ctrl: m & 4 != 0, logo: m & 8 != 0 };
+    let code = key_id & 0x00ff_ffff;
+    let mut text_buf = [0u8; 4];
+    let (key, base) = if code < KEY_ID_FUNC_BASE {
+        let ch = char::from_u32(code)?;
+        let s = ch.encode_utf8(&mut text_buf);
+        (Key::Text(s), Some(ch))
+    } else {
+        let key = match code - KEY_ID_FUNC_BASE {
+            0 => Key::Enter,
+            1 => Key::Backspace,
+            2 => Key::Tab,
+            3 => Key::Escape,
+            4 => Key::Space,
+            5 => Key::Up,
+            6 => Key::Down,
+            7 => Key::Left,
+            8 => Key::Right,
+            9 => Key::Home,
+            10 => Key::End,
+            11 => Key::PageUp,
+            12 => Key::PageDown,
+            13 => Key::Insert,
+            14 => Key::Delete,
+            n @ 15..=49 => Key::F((n - 15 + 1) as u8),
+            _ => return None,
+        };
+        (key, None)
+    };
+    encode_key_event(&KeyEvent { key, mods, kind: KeyKind::Release, base }, mode)
+}
+
 /// The xterm encoding.
 fn encode_legacy(key: &Key<'_>, mods: Mods, mode: TermMode, opts: KeyOptions) -> Option<Vec<u8>> {
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
@@ -1019,5 +1098,24 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), LineEdit::ALL.len(), "two edits share a PowerShell key");
+    }
+
+    #[test]
+    fn key_id_synthesizes_release_only_when_mode_requests_it() {
+        let id = encode_key_id(&Key::Down, NONE, None).expect("Down key_id");
+        // Plain mode: never injects stray release escape sequences into a shell.
+        assert_eq!(encode_release_from_key_id(id, TermMode::empty()), None);
+        // Kitty DISAMBIGUATE only (no EVENT_TYPES): still None.
+        assert_eq!(encode_release_from_key_id(id, kitty(1)), None);
+        // Kitty EVENT_TYPES: emits exact Kitty release sequence.
+        let rel = encode_release_from_key_id(id, kitty(2)).expect("kitty release");
+        assert_eq!(rel, encode_key_event(&ev(Key::Down, NONE, KeyKind::Release), kitty(2)).unwrap());
+        // Modified text key with Kitty EVENT_TYPES + ALL_KEYS.
+        let id_c = encode_key_id(&Key::Text("j"), CTRL, Some('j')).expect("Ctrl+j key_id");
+        let rel_c = encode_release_from_key_id(id_c, kitty(2 | 8)).expect("kitty Ctrl+j release");
+        assert_eq!(rel_c, encode_key_event(&ev(Key::Text("j"), CTRL, KeyKind::Release), kitty(2 | 8)).unwrap());
+        // Win32 input mode: emits Kd=0 release sequence.
+        let rel_w = encode_release_from_key_id(id, TermMode::WIN32_INPUT_MODE).expect("win32 release");
+        assert_eq!(rel_w, encode_key_event(&ev(Key::Down, NONE, KeyKind::Release), TermMode::WIN32_INPUT_MODE).unwrap());
     }
 }

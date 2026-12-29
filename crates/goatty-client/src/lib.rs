@@ -39,9 +39,14 @@ pub mod tailnet;
 pub mod transport;
 pub mod wsl;
 
-pub use connection::{AttachRequest, Connection, HostSettingsApplied, HostSettingsReply, ReplyLost, WorkspaceEvent, WorkspaceSink};
+pub use connection::{
+    AttachRequest, ByteCounter, Connection, HostSettingsApplied, HostSettingsReply, ReplyLost, SessionsCallback, WorkspaceEvent,
+    WorkspaceSink, WorkspacesCallback,
+};
 pub use control::Control;
-pub use goatty_proto::{RemotePathInfo, TopLineCause};
+pub use goatty_proto::{
+    CompressionMode, InputFlags, LOW_NET_SINCE, RemotePathInfo, ScreenPatchData, StreamMode, TermEventKind, TopLineCause,
+};
 pub use ipc::{LocalListener, LocalStream};
 
 /// This executable's path with symlinks resolved. Programs look for their
@@ -122,6 +127,13 @@ pub trait PaneSink: Send + Sync + 'static {
     /// (the link dropped, or the daemon refused). Called on the reader
     /// thread, in order with `feed`.
     fn history(&self, _history: Option<History>) {}
+    /// v21: reliable out-of-band terminal event delivered in `StateSync` and
+    /// `StatusOnly` modes where raw PTY bytes aren't streamed.
+    fn term_event(&self, _event: TermEventKind) {}
+    /// v21: daemon acknowledged `InputV2` up to `ack_seq` after echo settled.
+    fn input_ack(&self, _ack_seq: u64) {}
+    /// v21: incremental semantic screen patch in `StateSync` mode.
+    fn screen_patch(&self, _patch: ScreenPatchData) {}
 }
 
 /// Scrollback from the daemon ([`Connection::fetch_history`]): the rows

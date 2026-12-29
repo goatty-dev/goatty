@@ -16,8 +16,59 @@ use std::io::{BufWriter, Write};
 
 use flume::TryRecvError;
 use goatty_client::LocalStream;
+use goatty_proto::{CompressionMode, ServerMsg, StreamEncoder, clamp_window_log, encode, encode_server};
 
-use crate::client::{Lane, Outbound};
+use crate::client::{Lane, Outbound, Payload};
+
+/// Underlying wire sink for a connection's writer thread.
+/// Direct/local links stay in `Plain` permanently with zero compression overhead.
+enum WireSink<'a> {
+    Plain(BufWriter<&'a LocalStream>),
+    Zstd(StreamEncoder<BufWriter<&'a LocalStream>>),
+}
+
+impl<'a> WireSink<'a> {
+    fn is_streaming(&self) -> bool {
+        matches!(self, Self::Zstd(_))
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Plain(w) => w.write_all(buf),
+            Self::Zstd(z) => z.write_all(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(w) => w.flush(),
+            Self::Zstd(z) => z.flush(),
+        }
+    }
+
+    /// Emit `ServerMsg::StreamPolicy` on the *current* compression mode, flush
+    /// it, and transition to `next` at the exact byte boundary so the client's
+    /// reader switches in lockstep.
+    fn switch(mut self, next: CompressionMode) -> std::io::Result<Self> {
+        let clamped = match next {
+            CompressionMode::Stream { window_log } => CompressionMode::Stream { window_log: clamp_window_log(window_log) },
+            other => other,
+        };
+        let marker = encode(&ServerMsg::StreamPolicy { compression: clamped })?;
+        self.write_all(&marker)?;
+        self.flush()?;
+
+        // Unwrap back to the raw `BufWriter` first if currently streaming.
+        let raw = match self {
+            Self::Plain(w) => w,
+            Self::Zstd(z) => z.finish()?,
+        };
+        match clamped {
+            CompressionMode::Stream { window_log } => Ok(Self::Zstd(StreamEncoder::new(raw, window_log)?)),
+            CompressionMode::None | CompressionMode::Snapshots => Ok(Self::Plain(raw)),
+        }
+    }
+}
 
 /// A frame and its place in line: (virtual finish time, arrival order).
 type Tag = (u64, u64);
@@ -54,7 +105,7 @@ impl Lanes {
             }
         };
         let q = &mut self.queues[i];
-        q.finish = q.finish.max(self.now) + out.frame.len() as u64;
+        q.finish = q.finish.max(self.now) + out.payload.tag_len();
         q.frames.push_back(((q.finish, self.seq), out));
     }
 
@@ -78,13 +129,15 @@ impl Lanes {
 /// stop. An empty frame is a barrier: everything queued before it is
 /// written and flushed, then `flushed` hears of it.
 pub(crate) fn run(rx: &flume::Receiver<Outbound>, stream: &LocalStream, flushed: &flume::Sender<()>) {
-    let mut w = BufWriter::with_capacity(128 << 10, stream);
+    let mut w = WireSink::Plain(BufWriter::with_capacity(128 << 10, stream));
     let mut lanes = Lanes::default();
     let mut barrier = false;
+    let mut pending_compression: Option<CompressionMode> = None;
     let mut open = true;
     loop {
-        // Take everything queued, up to a barrier; block only when idle.
-        while open && !barrier {
+        // Take everything queued, up to a barrier or compression transition;
+        // block only when idle.
+        while open && !barrier && pending_compression.is_none() {
             let next = if lanes.is_empty() { rx.recv().map_err(|_| TryRecvError::Disconnected) } else { rx.try_recv() };
             let out = match next {
                 Ok(out) => out,
@@ -97,14 +150,27 @@ pub(crate) fn run(rx: &flume::Receiver<Outbound>, stream: &LocalStream, flushed:
             if out.stop {
                 return;
             }
-            if out.frame.is_empty() {
-                barrier = true;
-            } else {
-                lanes.push(out);
+            match out.payload {
+                Payload::Barrier => barrier = true,
+                Payload::SetCompression(mode) => pending_compression = Some(mode),
+                _ => lanes.push(out),
             }
         }
         if let Some((out, jumped)) = lanes.pop() {
-            if w.write_all(&out.frame).is_err() {
+            let streaming = w.is_streaming();
+            let write_res = match &out.payload {
+                Payload::Frame(f) => w.write_all(f),
+                Payload::Encode { msg, zstd } => {
+                    // Never double-compress when streaming zstd is active.
+                    let one_shot = *zstd && !streaming;
+                    match encode_server(msg, one_shot) {
+                        Ok(f) => w.write_all(&f),
+                        Err(_) => Ok(()),
+                    }
+                }
+                Payload::Barrier | Payload::SetCompression(_) => Ok(()),
+            };
+            if write_res.is_err() {
                 return;
             }
             // Drop `out` (and any `ByteGuard`) as soon as it is written.
@@ -115,6 +181,11 @@ pub(crate) fn run(rx: &flume::Receiver<Outbound>, stream: &LocalStream, flushed:
             if (jumped || lanes.is_empty() && rx.is_empty()) && w.flush().is_err() {
                 return;
             }
+        } else if let Some(mode) = pending_compression.take() {
+            w = match w.switch(mode) {
+                Ok(next) => next,
+                Err(_) => return,
+            };
         } else if barrier {
             if w.flush().is_err() {
                 return;
@@ -140,7 +211,12 @@ mod tests {
     }
 
     fn order(lanes: &mut Lanes) -> Vec<u8> {
-        std::iter::from_fn(|| lanes.pop()).map(|(o, _)| o.frame[0]).collect()
+        std::iter::from_fn(|| lanes.pop())
+            .map(|(o, _)| match o.payload {
+                Payload::Frame(f) => f[0],
+                _ => 0,
+            })
+            .collect()
     }
 
     #[test]
@@ -180,7 +256,8 @@ mod tests {
         let mut sent = Vec::new();
         for _ in 0..8 {
             lanes.push(Outbound::session(frame(1, 64 << 10), 1));
-            sent.push(lanes.pop().unwrap().0.frame[0]);
+            let Payload::Frame(f) = lanes.pop().unwrap().0.payload else { panic!("expected frame") };
+            sent.push(f[0]);
         }
         assert!(sent.contains(&9), "the snapshot waited behind the whole flood: {sent:?}");
     }
@@ -202,7 +279,7 @@ mod tests {
             tx.send(Outbound::session(frame(b'x', 64 << 10), 1)).unwrap();
         }
         tx.send(Outbound::session(frame(b'e', 1), 2)).unwrap();
-        tx.send(Outbound::from(Frame::from(&[][..]))).unwrap();
+        tx.send(Outbound::barrier()).unwrap();
         let (flushed_tx, flushed_rx) = flume::bounded(1);
         let writer = std::thread::spawn(move || run(&rx, &a, &flushed_tx));
         let mut first = [0u8; 1];

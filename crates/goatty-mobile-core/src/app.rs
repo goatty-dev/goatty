@@ -851,6 +851,9 @@ impl App {
         if self.core.ctx.foreground.swap(on, Ordering::AcqRel) == on {
             return;
         }
+        for conn in self.core.conns.lock().values() {
+            conn.apply_policy();
+        }
         self.core.ctx.send(Event::Foreground(on));
         let mut left = self.left.lock();
         if !on {
@@ -892,6 +895,9 @@ impl App {
             }
         }
         if before.metered != state.metered {
+            for conn in self.core.conns.lock().values() {
+                conn.apply_policy();
+            }
             self.core.sync_panes();
         }
     }
@@ -921,6 +927,9 @@ impl App {
                 self.core.ctx.send(Event::Lists { host: host.clone() });
             }
             self.core.ctx.changed(Topic::Hosts);
+        }
+        for conn in self.core.conns.lock().values() {
+            conn.apply_policy();
         }
         self.settings_changed();
         Ok(())

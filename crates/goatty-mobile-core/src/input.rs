@@ -153,6 +153,40 @@ pub fn encode_key(key: &KeyInput, mode: TermMode, opts: KeyOptions) -> Option<Ve
     input::encode_key_event_with(&KeyEvent { key: k, mods, kind, base }, mode, opts)
 }
 
+/// Compact `u32` key identifier for v21 `InputV2::key_id` held-key tracking.
+pub fn key_id(key: &KeyInput) -> Option<u32> {
+    let mods = Mods::from(key.mods);
+    let k = match &key.code {
+        KeyCode::Text { text } => match text.as_str() {
+            "" => return None,
+            " " => Key::Space,
+            t => Key::Text(t),
+        },
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Escape => Key::Escape,
+        KeyCode::Space => Key::Space,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Insert => Key::Insert,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::F { number } => Key::F(*number),
+    };
+    let base = match (&k, &key.base) {
+        (Key::Text(_), Some(b)) => single(b),
+        (Key::Text(t), None) => single(t).map(|c| c.to_lowercase().next().unwrap_or(c)),
+        _ => None,
+    };
+    input::encode_key_id(&k, mods, base)
+}
+
 /// A key without a release of its own (soft keyboards, the key bar): the
 /// press, and the release right after it for programs that wait for one.
 pub fn encode_tap(key: &KeyInput, mode: TermMode, opts: KeyOptions) -> Vec<u8> {

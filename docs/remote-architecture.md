@@ -1,6 +1,6 @@
 # Remote goattyd: architecture and plan
 
-**Status:** R0–R3 implemented (SSH/stdio and tailnet transports, flow control, reconnect, version negotiation and auto-install, askpass, lazy history, compression, size policy, local echo prediction). Open work is in the [R1 milestone](https://github.com/goatty-dev/goatty/milestone/1).
+**Status:** R0–R3 + v21 low-network resilience implemented (SSH/stdio, tailnet, LAN, WSL `AF_HYPERV`/`AF_VSOCK`, adaptive flow control, reconnect, version negotiation and auto-install, askpass, lazy history, streaming zstd & `ScreenPatch` state sync, `StatusOnly` background panes, `InputV2` sticky-key guard & blackout replay, hedged reconnect, size policy, Mosh++ local echo prediction). Open work is in the [R1 milestone](https://github.com/goatty-dev/goatty/milestone/1).
 
 **Goal:** the GUI connects to *any* goattyd: on this machine, on a home server over Tailscale, on a cloud box over SSH, or in a container. Rendering stays local on the GPU. Sessions live on the host and survive the client. Local performance must not regress, and remote must stay usable on poor links.
 
@@ -142,6 +142,22 @@ Covered by `crates/goatty-daemon/tests/size_control.rs`.
 ## 4d. The shared shell config (v18, #313)
 
 `ClientMsg::Shared` / `ServerMsg::Shared` carry `goatty_shell::shared::api` JSON (status, pull, push, trust, apply), so new operations need no version bump. A client exchanges when a tab connects to a goattyd, when a connection comes back after a drop, after an edit, and on "Sync now": it pulls from each daemon it reaches what it lacks (by version vector, in pages that fit a frame), then pushes to each what that daemon lacks. An exchange with nothing new transfers no entries: a `Trust`, a `Status` (version vector, membership, trust, last apply) and an empty `Pull` per daemon. Daemons still never talk to each other or open a network socket (D5). Entries are signed per device and verified by every receiver, so relaying through a host gives it no way to change another machine's settings. Clients don't send `Shared` to a daemon that agreed on v17 or older; those get the push sync (#159). Details: [`profiles.md`](profiles.md).
+
+## 4e. Low-network & cellular resilience (v21)
+
+Protocol v21 (`LOW_NET_SINCE = 21`, `MIN_PROTOCOL_VERSION = 20`, append-only) adds cellular/3G-grade wire reduction, sticky-key prevention, blackout recovery, and push-based background monitoring while keeping direct local/WSL sessions (`Endpoint::is_direct()`) on the zero-overhead `Raw` fast path:
+
+- **Per-subscriber `StreamMode` (`Raw | StateSync | StatusOnly`):**
+  - `Raw` (default on `Local`, `Wsl`, and fast LAN/proxy): unchanged encode-once byte stream, zero extra state or locks.
+  - `StateSync` (auto-enabled on mobile and slow remote desktop links with RTT ≥ 60 ms or window ≤ 128 KiB): a single lazy daemon-wide `"state-sync"` scheduler samples dirty rows via `goatty_term::patch::StateTracker` (using `rio-vt`'s row dirty flags + resolved-style hashes), honors DEC mode 2026 synchronized output up to 32 ms, coalesces bursts at 32 ms, paces at `MAX_STATE_IN_FLIGHT = 2` via `ClientMsg::StateAck`, and sends cumulative `ServerMsg::ScreenPatch` frames. On the client, `Terminal::apply_screen_patch` updates rows without resetting scrollback or `LineMap`.
+  - `StatusOnly` (used for hidden mobile tabs/panes): suppresses all PTY byte/patch output (`0 B/s`) while still pushing out-of-band `ServerMsg::TermEvent`s (bell, title, OSC notifications, command finish/line, OSC 52 clipboard, agent status VT). Switching back to `Raw` or `StateSync` catches up with one `Resync` or `ScreenPatch`.
+- **Streaming zstd (`ClientMsg::SetStreamPolicy` / `ServerMsg::StreamPolicy`):** persistent `zstd` level 1 stream (`window_log` clamped `14..=17`, default 64 KiB) with immediate `flush()` per frame batch and exact in-band transition on `StreamPolicy`. Replaces one-shot zstd when active (no double compression) and skips adaptive `FlowControl` bandwidth inflation for compressed frames. Fast LAN/proxy links default to `CompressionMode::Snapshots` so lossless floods still ramp to 8 MiB uncompressed; mobile and slow remote desktop links upgrade to `Stream`.
+- **Unified connection policy & push session list (`ClientMsg::WatchSessions` → `ServerMsg::SessionsChanged`):** mobile applies identical byte counting, adaptive heartbeats (5 s fg / 44 s bg), Data Saver history cap (300 lines), and streaming compression across SSH, Tailscale, and LAN via `goatty_client::Connection`, replacing 5 s/15 s `ListSessions` polling with debounced daemon pushes.
+- **Sticky-key guard, `InputV2` / `InputAck`, and blackout replay:** remote v21 clients send `InputV2 { session, seq, flags, key_id, data }` (`REPEAT`, `RELEASE`, `URGENT`). An RTT-aware client gate caps in-flight key repeats (`ceil(srtt / interval).clamp(2, 16) + 2`) and freezes repeats when an ack is overdue; the daemon sheds queued `REPEAT`s on `URGENT` (Ctrl+C / Ctrl+Z) without dropping typed text, emits coalesced `InputAck` after 50 ms echo delay, and synthesizes fresh `Release` bytes against live `TermMode` (only when `KITTY_EVENT_TYPES | WIN32_INPUT_MODE` is active) on disconnect or focus loss. Non-repeat typed input (up to 64 KiB) buffers across blackouts and auto-replays exactly-once on reconnect via `EvictConnection` lineage transfer + per-session `seq` deduplication.
+- **Stateless resume & hedged reconnect (`ClientMsg::AttachResume` → `ServerMsg::Resumed`, `EvictConnection`):** on foreground stalls (`silent ≥ clamp(4 × srtt, 2.5 s, 6 s)`) or mobile network switches, the client dials a parallel replacement connection without tearing down the active link first. If the hedge wins, it swaps in with 0 ms backoff, evicts the old link (inheriting its input-dedup lineage), and resumes each pane from `(last_epoch, last_generation)` with a minimal cumulative diff when the screen epoch and size still match.
+- **Mosh++ predictive echo (`goatty-term/src/predict.rs`):** integrates `InputAck` so 3G jitter no longer trips premature wall-clock glitches, adds Backspace-into-confirmed-cell and Left/Right cursor prediction, and extends tentative prediction into TUIs (`ALT_SCREEN` / Kitty keyboard CSI-u) strictly when `TermMode::SHOW_CURSOR` is active while preserving `spoiled_prompt` password protection.
+
+Covered by `crates/goatty-daemon/tests/low_net.rs`, `crates/goatty-term/src/{patch,predict,input}.rs`, and `crates/goatty-daemon/src/flow.rs`. Full design notes: [`low-network-performance-plan.md`](low-network-performance-plan.md).
 
 ## 5. Transports
 
@@ -359,6 +375,18 @@ Over simulated WAN links, the attach phase scales with 1 RTT instead of N (~8× 
 | Insert 1000 fetched lines above 2000 / 8000 (client) | 1.9 / 4.4 ms | |
 
 Compression costs far less than sending the bytes over any remote link (25 KB less is 12 ms at 2 MB/s). Inserting rebuilds the whole grid, so it grows with the mirror's scrollback; at the 10 000-line cap it stays a few milliseconds per 1000 fetched lines, on the reader thread.
+
+### v21 low-network & zero-regression verification (`netbench [local | proxy | mixed | train]`)
+
+Measured with `target/release/examples/netbench` (200×50, `/bin/sh`; `local` vs `mixed` medians of 3 interleaved 200 MB rounds):
+
+| Scenario | Result | Notes |
+|---|---|---|
+| `local` (Unix socket, fixed 8 MiB, `Raw`) | **`215–221 MB/s`** (200 MB in `0.90–0.93 s`, 0 resyncs), echo p50 `0.256 ms` | Zero local regression; lock-free fast path |
+| `proxy` (`goattyd proxy`, `256 → 8192 KiB`, `Snapshots`) | `174–235 MB/s` (200 MB), echo p50 `0.260 ms` | Fast links still ramp to 8 MiB uncompressed |
+| `mixed` (local 200 MB flood + concurrent 3G `StateSync`+zstd client on same session) | **`215–228 MB/s` local (100% of solo local)**, remote `5–6 patches`, `0 resyncs` | Pacing checked before sampling; local client is completely isolated from slow `StateSync` subscriber |
+| `train` (350 ms RTT, 250 kbps 3G, 100f@20fps styled TUI redraw) — `raw (legacy)` | `9.43 s`, **`265.5 KB`** (`28.17 KB/s`), `1 resync`, window `64 KiB`, RTT `3.80 s` | Saturates 3G link, triggers bufferbloat and resync |
+| `train` (same 3G TUI) — `StateSync + streaming zstd` | `5.74 s`, **`1.3 KB`** (`0.22 KB/s`), `33 patches`, **`0 resyncs`**, RTT `351.4 ms` | **`207.2×` smaller wire traffic**, flat RTT |
 
 ### Budget
 

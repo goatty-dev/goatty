@@ -43,7 +43,6 @@ pub mod shapes;
 pub mod sync;
 pub mod tailnet;
 pub mod theme;
-mod wire;
 pub mod workspace;
 
 use std::path::PathBuf;

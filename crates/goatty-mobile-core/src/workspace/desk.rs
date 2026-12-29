@@ -1195,18 +1195,43 @@ impl Shared {
             let find = |s: &Session| panes.iter().find(|p| p.host.id == s.0 && p.session() == s.1);
             d.left.retain(|_, t| t.elapsed() < GRACE);
             let first = d.wanted_first();
+            let mut mode_updates: Vec<(Arc<Pane>, goatty_client::StreamMode)> = Vec::new();
             for (open, s) in d.open.iter().flat_map(|o| o.sessions().into_iter().map(move |s| (o, s))) {
                 let joined = open.host(&s.0).is_some_and(|h| h.joined);
                 let shown = first.contains(&s);
-                // Away, only agents still have something to tell.
+                let low_net = self.conns.lock().get(&s.0).and_then(|c| c.connection()).is_some_and(|l| l.supports_low_net());
                 let agent = || {
                     find(&s)
                         .is_some_and(|p| matches!(p.view().icon, ProgramIcon::Agent { .. } | ProgramIcon::Bot) || p.view().report.is_some())
                 };
-                let keep = !saves || if away { agent() } else { shown || d.left.contains_key(&s) };
-                if keep && (joined || shown || find(&s).is_some()) {
-                    wanted.insert(s);
+                if low_net {
+                    // v21 (U3 + StateSync):
+                    // - Normal mode (`!saves`): keep all workspace panes
+                    //   attached, streaming the visible foreground pane in
+                    //   `StateSync` and hidden/background panes in `StatusOnly`
+                    //   (0 B/s output, live agent alerts/bells/titles).
+                    // - Data Saver (`saves`): detach aged-out non-agent hidden
+                    //   tabs completely, keeping visible panes in `StateSync`
+                    //   and grace-period / agent panes in `StatusOnly`.
+                    let keep = !saves || if away { agent() } else { shown || d.left.contains_key(&s) || agent() };
+                    if keep && (joined || shown || find(&s).is_some()) {
+                        wanted.insert(s.clone());
+                        if let Some(p) = find(&s) {
+                            let mode =
+                                if !away && shown { goatty_client::StreamMode::StateSync } else { goatty_client::StreamMode::StatusOnly };
+                            mode_updates.push((p.clone(), mode));
+                        }
+                    }
+                } else {
+                    // v20 fallback: detach hidden tabs on data saver / background.
+                    let keep = !saves || if away { agent() } else { shown || d.left.contains_key(&s) };
+                    if keep && (joined || shown || find(&s).is_some()) {
+                        wanted.insert(s);
+                    }
                 }
+            }
+            for (pane, mode) in mode_updates {
+                pane.set_stream_mode(mode);
             }
             for s in &wanted {
                 let Some(link) = self.conns.lock().get(&s.0).and_then(|c| c.connection()).filter(|l| l.is_connected()) else { continue };
@@ -1256,8 +1281,20 @@ impl Shared {
                             d.managed.remove(&old.id());
                         }
                         d.managed.insert(pane.id());
-                        pane.set_on_screen(d.is_visible(host, session));
-                        if d.is_visible(host, session) {
+                        let visible = d.is_visible(host, session);
+                        pane.set_on_screen(visible);
+                        // Immediately enter StateSync (visible fg) or StatusOnly
+                        // (hidden/bg) on v21 daemons instead of waiting up to
+                        // 5–30 s for the next sync pass (M-h).
+                        if link.supports_low_net() {
+                            let mode = if self.ctx.foreground.load(Ordering::Acquire) && visible {
+                                goatty_client::StreamMode::StateSync
+                            } else {
+                                goatty_client::StreamMode::StatusOnly
+                            };
+                            pane.set_stream_mode(mode);
+                        }
+                        if visible {
                             self.first_look(&pane);
                         }
                         panes.push(pane);

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
-use goatty_client::{AttachRequest, Connection, History, PaneSink, TopLineCause};
+use goatty_client::{AttachRequest, Connection, History, InputFlags, PaneSink, ScreenPatchData, StreamMode, TermEventKind, TopLineCause};
 use goatty_config::{LocalEcho, PasteConfirm, ProgramCopy};
 use goatty_proto::WinSize;
 use goatty_term::input::{self, LineEdit, MouseAction, MouseButton};
@@ -320,6 +320,11 @@ pub struct Pane {
     held: Mutex<Option<Instant>>,
     focused: AtomicBool,
     seen: Mutex<Seen>,
+    /// Held hardware Kitty/Win32 keys on this pane, released on focus-out.
+    held_keys: Mutex<Vec<u32>>,
+    /// Timestamp of the last Android/iOS soft-keyboard backspace so continuous
+    /// held-delete bursts can be tagged `InputFlags::REPEAT` and gated on 3G.
+    last_soft_delete: Mutex<Option<Instant>>,
 }
 
 /// What the user has seen of a pane, for the marks on its tab.
@@ -368,6 +373,26 @@ impl PaneSink for Sink {
         p.fetching.store(false, Ordering::Release);
         // The next frame asks for more if the view is still near a gap.
         p.wake();
+    }
+
+    fn term_event(&self, event: TermEventKind) {
+        if let Some(p) = self.0.upgrade() {
+            p.handle_term_event(event);
+        }
+    }
+
+    fn screen_patch(&self, patch: ScreenPatchData) {
+        if let Some(p) = self.0.upgrade() {
+            p.apply_screen_patch(patch);
+        }
+    }
+
+    fn input_ack(&self, ack_seq: u64) {
+        if let Some(p) = self.0.upgrade()
+            && p.predictor.lock().on_input_ack(&p.terminal, ack_seq, Instant::now())
+        {
+            p.wake();
+        }
     }
 }
 
@@ -437,6 +462,8 @@ impl Pane {
             held: Mutex::default(),
             focused: AtomicBool::new(false),
             seen: Mutex::new(Seen { quiet_until: Some(Instant::now() + QUIET), ..Seen::default() }),
+            held_keys: Mutex::default(),
+            last_soft_delete: Mutex::default(),
         });
         PANES.write().insert(id, Arc::downgrade(&pane));
         pane
@@ -505,6 +532,14 @@ impl Pane {
         let request = AttachRequest { session: self.session(), size: win(*self.size.lock()), sink: self.sink.clone() };
         if let Some(Err(e)) = self.conn.attach_many(vec![request]).pop() {
             log::info!("attaching session {} again: {e:#}", self.session());
+        } else if self.conn.supports_low_net() {
+            // Re-apply StateSync / StatusOnly immediately after reattach (M-h).
+            let mode = if self.ctx.foreground.load(Ordering::Acquire) && self.seen.lock().on_screen {
+                StreamMode::StateSync
+            } else {
+                StreamMode::StatusOnly
+            };
+            self.set_stream_mode(mode);
         }
     }
 
@@ -597,6 +632,12 @@ impl Pane {
         self.conn.detach_sink(self.session(), &self.sink);
     }
 
+    /// Switch how the daemon streams updates for this pane (`Raw`, `StateSync`,
+    /// or `StatusOnly`). No-op on v20 daemons.
+    pub(crate) fn set_stream_mode(&self, mode: StreamMode) -> bool {
+        self.conn.set_stream_mode(self.session(), mode)
+    }
+
     /// End the session. Blocks.
     pub(crate) fn kill(&self) -> Result<(), CoreError> {
         if !self.exited() {
@@ -685,6 +726,70 @@ impl Pane {
         changed
     }
 
+    /// Apply a v21 cumulative `ScreenPatch` onto the mirror terminal.
+    fn apply_screen_patch(&self, wire: ScreenPatchData) {
+        let est_bytes: usize = wire.dirty_rows.iter().map(|r| r.vt.len()).sum::<usize>() + wire.extra_vt.len();
+        self.bytes_in.fetch_add(est_bytes as u64, Ordering::Relaxed);
+        let before = (self.terminal.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN), self.terminal.line_editing());
+        let patch = wire_to_term_patch(wire);
+        let redraw = self.terminal.apply_screen_patch(&patch);
+        *self.held.lock() = None;
+        self.predictor.lock().output(&self.terminal, Instant::now());
+        let after = (self.terminal.mode().intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN), self.terminal.line_editing());
+        let marked = self.mark(Activity::Output);
+        if self.drain_events() || before != after {
+            self.state_changed();
+        } else if marked {
+            self.ctx.changed(Topic::Workspaces);
+        }
+        if redraw {
+            self.wake();
+        }
+    }
+
+    /// Handle a v21 out-of-band `TermEvent` (delivered in `StatusOnly` and
+    /// `StateSync` modes when raw PTY bytes are not being streamed).
+    fn handle_term_event(&self, event: TermEventKind) {
+        let tell = |e| self.ctx.platform.pane_event(self.id, e);
+        let mut changed = false;
+        match event {
+            TermEventKind::Bell => {
+                changed |= self.mark(Activity::Bell);
+                tell(PaneEvent::Bell);
+            }
+            TermEventKind::Title(t) => {
+                self.meta.lock().title = if t.is_empty() { None } else { Some(t) };
+                changed = true;
+            }
+            TermEventKind::Notification { title, body } => {
+                self.ctx.send(Event::Asked { pane: self.id, title, body });
+            }
+            TermEventKind::CommandFinished { exit_code } => {
+                self.mark(if exit_code.is_none_or(|e| e == 0) { Activity::Finished } else { Activity::Failed });
+                changed = true;
+            }
+            TermEventKind::CommandLine { line } => {
+                tell(PaneEvent::CommandLine { text: line });
+            }
+            TermEventKind::ClipboardStore { data, .. } => {
+                let text = String::from_utf8_lossy(&data).into_owned();
+                let allowed = self.ctx.settings.read().program_copy();
+                tell(match allowed {
+                    ProgramCopy::Deny => PaneEvent::CopyDenied,
+                    p => PaneEvent::Copy { text, notify: p == ProgramCopy::Notify },
+                });
+            }
+            TermEventKind::StatusVt(vt) => {
+                self.terminal.feed(vt.as_bytes());
+                let _ = self.drain_events();
+                changed = true;
+            }
+        }
+        if changed {
+            self.state_changed();
+        }
+    }
+
     fn link_event(&self, event: goatty_client::PaneEvent) {
         use goatty_client::PaneEvent as E;
         match event {
@@ -759,8 +864,13 @@ impl Pane {
 
     /// Input from the user. Whoever types sets the session's size.
     fn write(&self, bytes: &[u8]) {
+        self.write_v2(bytes, InputFlags::NONE, None);
+    }
+
+    /// v21 sequenced input with sticky-key repeat gating and blackout replay.
+    fn write_v2(&self, bytes: &[u8], flags: InputFlags, key_id: Option<u32>) -> Option<u64> {
         if bytes.is_empty() {
-            return;
+            return None;
         }
         self.claim_size();
         if *self.link.lock() == PaneLink::NeedsUser {
@@ -768,40 +878,69 @@ impl Pane {
             if bytes.contains(&b'\r') {
                 self.host.connect();
             }
-            return;
+            return None;
         }
-        self.predict(bytes);
-        self.conn.input(self.session(), bytes);
+        let seq = self.conn.input_v2(self.session(), bytes, flags, key_id);
+        if !flags.contains(InputFlags::RELEASE) && (seq.is_some() || !flags.contains(InputFlags::REPEAT)) {
+            self.predict(bytes, seq);
+        }
+        seq
     }
 
     /// Typing: also ends a selection and goes back to the prompt.
     fn typed(&self, bytes: &[u8]) {
+        self.typed_v2(bytes, InputFlags::NONE, None);
+    }
+
+    fn typed_v2(&self, bytes: &[u8], flags: InputFlags, key_id: Option<u32>) {
         if bytes.is_empty() {
             return;
         }
         self.terminal.selection_clear();
         self.terminal.scroll_to_bottom();
-        self.write(bytes);
+        self.write_v2(bytes, flags, key_id);
         self.wake();
+    }
+
+    fn release_held_keys(&self) {
+        let ids: Vec<u32> = std::mem::take(&mut *self.held_keys.lock());
+        if ids.is_empty() {
+            return;
+        }
+        let mode = self.terminal.mode();
+        for id in ids {
+            if let Some(bytes) = input::encode_release_from_key_id(id, mode) {
+                self.write_v2(&bytes, InputFlags::RELEASE, Some(id));
+            }
+        }
     }
 
     /// Guess the echo of input on its way there. See `Session::predict` in
     /// goatty-app.
-    fn predict(&self, bytes: &[u8]) {
+    fn predict(&self, bytes: &[u8], input_seq: Option<u64>) {
         let setting = self.ctx.settings.read().local_echo();
         let connected = *self.link.lock() == PaneLink::Connected;
         let mode = self.terminal.mode();
         let mut p = self.predictor.lock();
-        if setting == LocalEcho::Never || !connected || mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD) {
+        if setting == LocalEcho::Never {
             if p.deadline().is_some() {
                 p.reset();
             }
             return;
         }
+        // Fence and spoil prompt for offline (replaying) or hidden-cursor input
+        // so passwords typed after reconnect or cursor restore never leak (H4).
+        if !connected || !mode.contains(TermMode::SHOW_CURSOR) {
+            p.fence_unpredicted(&self.terminal, bytes);
+            return;
+        }
         let slow = self.conn.rtt().max(p.echo_delay());
         p.set_visible(setting.wanted(slow));
-        let timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);
-        p.input(&self.terminal, bytes, Instant::now(), timeout);
+        // When v21 `InputAck` drives mismatch clearing, give the wall-clock
+        // fallback generous headroom so 3G jitter never falsely triggers `glitch`.
+        let base_timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);
+        let timeout = if input_seq.is_some() { base_timeout.max(Duration::from_secs(8)) } else { base_timeout };
+        p.input_with_seq(&self.terminal, bytes, input_seq, Instant::now(), timeout);
     }
 
     // ---- lines for the prompt ----
@@ -915,7 +1054,7 @@ impl Pane {
             }
             left
         };
-        if held.is_none() && !d.frame.mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD) {
+        if held.is_none() && d.frame.mode.contains(TermMode::SHOW_CURSOR) {
             self.predictor.lock().overlay(&mut d.frame);
         }
         let bytes = self.bytes_in.load(Ordering::Relaxed);
@@ -1027,9 +1166,36 @@ impl Pane {
         if key.phase != crate::input::KeyPhase::Release {
             key.mods = key.mods.or(self.take_modifiers().0);
         }
-        match crate::input::encode_key(&key, self.terminal.mode(), self.key_options()) {
-            Some(bytes) if key.phase == crate::input::KeyPhase::Release => self.write(&bytes),
-            Some(bytes) => self.typed(&bytes),
+        let mode = self.terminal.mode();
+        let wants_release = mode.intersects(TermMode::KITTY_EVENT_TYPES | TermMode::WIN32_INPUT_MODE);
+        let kid = wants_release.then(|| crate::input::key_id(&key)).flatten();
+        match crate::input::encode_key(&key, mode, self.key_options()) {
+            Some(bytes) if key.phase == crate::input::KeyPhase::Release => {
+                if let Some(id) = kid {
+                    // Match on the low 24-bit base key code so releasing a
+                    // modifier (e.g. Ctrl) before the key still clears it.
+                    self.held_keys.lock().retain(|&k| (k & 0x00ff_ffff) != (id & 0x00ff_ffff));
+                }
+                self.write_v2(&bytes, InputFlags::RELEASE, kid);
+            }
+            Some(bytes) => {
+                let mut flags = if key.phase == crate::input::KeyPhase::Repeat { InputFlags::REPEAT } else { InputFlags::NONE };
+                let urgent = matches!(bytes.as_slice(), b"\x03" | b"\x1a")
+                    || (key.mods.ctrl && matches!(&key.code, KeyCode::Text { text } if matches!(text.as_str(), "c" | "C" | "z" | "Z")));
+                if urgent {
+                    flags = flags.union(InputFlags::URGENT);
+                }
+                if let Some(id) = kid {
+                    let mut held = self.held_keys.lock();
+                    if !held.contains(&id) {
+                        if held.len() >= 16 {
+                            held.clear();
+                        }
+                        held.push(id);
+                    }
+                }
+                self.typed_v2(&bytes, flags, kid);
+            }
             None => return false,
         }
         true
@@ -1047,7 +1213,20 @@ impl Pane {
         }
         let first = if delete == 0 { first } else { rest };
         out.extend(crate::input::encode_text(&text, first, rest, mode, opts));
-        self.typed(&out);
+        // Android/iOS soft keyboards emit rapid `text(1, "")` bursts when the
+        // user holds Backspace; gate consecutive deletes within 120 ms as REPEAT.
+        let mut flags = InputFlags::NONE;
+        let now = Instant::now();
+        if delete > 0 && text.is_empty() {
+            let mut last = self.last_soft_delete.lock();
+            if last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(120)) {
+                flags = InputFlags::REPEAT;
+            }
+            *last = Some(now);
+        } else {
+            *self.last_soft_delete.lock() = None;
+        }
+        self.typed_v2(&out, flags, None);
     }
 
     /// A key on the key bar, or one of its variants. `repeat`: it's held.
@@ -1058,7 +1237,12 @@ impl Pane {
                 if let Some(mut k) = chord::parse(&key) {
                     k.mods = k.mods.or(self.take_modifiers().0);
                     k.phase = if repeat { crate::input::KeyPhase::Repeat } else { crate::input::KeyPhase::Press };
-                    self.typed(&crate::input::encode_tap(&k, mode, opts));
+                    let bytes = crate::input::encode_tap(&k, mode, opts);
+                    let mut flags = if repeat { InputFlags::REPEAT } else { InputFlags::NONE };
+                    if matches!(bytes.as_slice(), b"\x03" | b"\x1a") {
+                        flags = flags.union(InputFlags::URGENT);
+                    }
+                    self.typed_v2(&bytes, flags, None);
                 }
             }
             KeyAction::Text { text } => {
@@ -1135,6 +1319,9 @@ impl Pane {
 
     /// The view got or lost the keyboard; some programs want to know.
     pub fn focus(&self, on: bool) {
+        if !on {
+            self.release_held_keys();
+        }
         if self.focused.swap(on, Ordering::AcqRel) != on && self.terminal.mode().contains(TermMode::FOCUS_IN_OUT) {
             self.conn.input(self.session(), if on { b"\x1b[I" } else { b"\x1b[O" });
         }
@@ -1160,7 +1347,8 @@ impl Pane {
         let mode = self.terminal.mode();
         match input::encode_mouse(button, action, at.col as usize, at.row.max(0) as usize, mods.into(), mode) {
             Some(bytes) => {
-                self.write(&bytes);
+                let flags = if phase == MousePhase::Move { InputFlags::REPEAT } else { InputFlags::NONE };
+                self.write_v2(&bytes, flags, None);
                 true
             }
             None => mode.intersects(TermMode::MOUSE_MODE),
@@ -1172,7 +1360,9 @@ impl Pane {
     pub fn scroll_at(&self, lines: i32, at: CellPos, mods: KeyMods) -> Scrolled {
         match self.wheel(lines, at, mods) {
             Some(bytes) => {
-                self.write(&bytes);
+                // Wheel/alternate-scroll steps act like repeated arrow presses:
+                // gate them via REPEAT when the link is congested.
+                self.write_v2(&bytes, InputFlags::REPEAT, None);
                 Scrolled::Program
             }
             None => self.scroll(lines),
@@ -1395,4 +1585,46 @@ fn marks(link: &goatty_term::Link) -> Vec<LinkMark> {
 #[uniffi::export]
 pub fn join_lines(text: &str) -> String {
     paste::join_lines(text)
+}
+
+fn wire_to_term_patch(w: ScreenPatchData) -> goatty_term::patch::ScreenPatch {
+    use goatty_proto::SemanticPromptKind;
+    use goatty_term::patch::{CursorPatch, RowMark, RowPatch, ScreenPatch};
+    ScreenPatch {
+        epoch: w.epoch,
+        base_generation: w.base_generation,
+        generation: w.generation,
+        cols: w.cols,
+        rows: w.rows,
+        alt_screen: w.alt_screen,
+        top_line: w.top_line,
+        scroll_up: w.scroll_up,
+        dirty_rows: w
+            .dirty_rows
+            .into_iter()
+            .map(|r| RowPatch {
+                row: r.row,
+                wrap: r.wrap,
+                mark: match r.mark {
+                    SemanticPromptKind::None => RowMark::None,
+                    SemanticPromptKind::Prompt => RowMark::Prompt,
+                    SemanticPromptKind::Input => RowMark::Input,
+                    SemanticPromptKind::Output => RowMark::Output,
+                },
+                vt: r.vt,
+            })
+            .collect(),
+        cursor: CursorPatch {
+            row: w.cursor.row,
+            col: w.cursor.col,
+            visible: w.cursor.visible,
+            shape: w.cursor.shape,
+            blinking: w.cursor.blinking,
+        },
+        mode_bits: w.mode_bits,
+        kitty_flags: w.kitty_flags,
+        primary_kitty_flags: w.primary_kitty_flags,
+        title: w.title,
+        extra_vt: w.extra_vt,
+    }
 }

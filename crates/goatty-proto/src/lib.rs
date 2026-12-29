@@ -28,6 +28,9 @@ mod msg;
 mod paths;
 pub mod process;
 
-pub use codec::{Frame, MAX_FRAME, ZSTD_LEVEL, encode, encode_server, read_msg, write_msg};
+pub use codec::{
+    Frame, MAX_FRAME, STREAM_ZSTD_LEVEL, STREAM_ZSTD_MAX_WINDOW_LOG, STREAM_ZSTD_MIN_WINDOW_LOG, STREAM_ZSTD_WINDOW_LOG, StreamDecoder,
+    StreamEncoder, ZSTD_LEVEL, clamp_window_log, encode, encode_server, read_msg, write_msg,
+};
 pub use msg::*;
 pub use paths::{default_windows_pipe_path, home_dir, home_dir_from, legacy_socket_path, runtime_dir, socket_path, windows_pipe_name};

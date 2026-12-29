@@ -43,6 +43,7 @@ case "${1:-}" in
     echo "sshd didn't start" >&2; exit 1 ;;
   down) docker rm -f "$name" >/dev/null ;;
   slow) in_host tc qdisc replace dev eth0 root netem delay 120ms 25ms loss 1% ;;
+  train-3g) in_host tc qdisc replace dev eth0 root netem delay 350ms 100ms loss 5% rate 250kbit ;;
   narrow) in_host tc qdisc replace dev eth0 root tbf rate 1mbit burst 16kb latency 400ms ;;
   outage) in_host tc qdisc replace dev eth0 root netem loss 100% ;;
   ok) in_host tc qdisc del dev eth0 root 2>/dev/null || true ;;
