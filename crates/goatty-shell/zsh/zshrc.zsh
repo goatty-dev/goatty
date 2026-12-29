@@ -1236,9 +1236,16 @@ _goatty_reload_requested() {
 # widget from a signal trap while zle-line-pre-redraw hooks (such as
 # zsh-syntax-highlighting) are running calls execzlefunc/doshfunc re-entrantly
 # and corrupts zsh's heap.
+# No pattern matching in the trap either (`[[ a == b ]]`, `case`, `${x#y}`…).
+# zsh runs traps in the middle of a match, and compiles a pattern the first
+# time it runs in the same static buffer the interrupted match is reading:
+# the shell crashes, typically in syntax highlighting or autosuggestions while
+# you type (#694). Hence the lookup instead of `$CONTEXT == start`.
+typeset -gA _goatty_reload_contexts
+_goatty_reload_contexts=(start 1)
 TRAPURG() {
   _goatty_reload_pending=1
-  if (( $+builtins[zle] )) && zle && [[ $CONTEXT == start && -z $BUFFER ]]; then
+  if (( $+builtins[zle] )) && zle && (( $+_goatty_reload_contexts[$CONTEXT] )) && [[ -z $BUFFER ]]; then
     zle .send-break
   fi
   return 0
