@@ -19,7 +19,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
-use goatty_proto::{ClientMsg, Frame, HostInfo, PROTOCOL_VERSION, ReqId, ServerMsg, SessionId, WinSize, encode, read_msg};
+use goatty_proto::{ClientMsg, Frame, HostInfo, ReqId, ServerMsg, SessionId, WinSize, encode, read_msg};
 use goatty_ssh::Size;
 use parking_lot::Mutex;
 
@@ -266,7 +266,10 @@ impl PlainHost {
         let refuse = |req: ReqId, why: String| reply(ServerMsg::Error { req: Some(req), message: why });
         match msg {
             ClientMsg::Hello { version, .. } => {
-                let version = goatty_proto::negotiate(version).unwrap_or(PROTOCOL_VERSION);
+                // Plain SSH shells don't run goattyd's v21 StateSync / StatusOnly /
+                // WatchSessions / streaming-zstd machinery; speak v20 cleanly.
+                let max_v = goatty_proto::LOW_NET_SINCE - 1;
+                let version = goatty_proto::negotiate(version.min(max_v)).unwrap_or(max_v);
                 reply(ServerMsg::Hello { version, daemon_pid: std::process::id(), host: self.info.clone() });
             }
             ClientMsg::ListSessions { req } => {

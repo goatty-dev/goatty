@@ -1648,6 +1648,7 @@ fn dispatch_output_chunk(s: &Session, media: &mut MediaRewriter, chunk: &[u8]) {
     let want_events = s.event_subs.load(Ordering::Relaxed) > 0;
     let mut out_events: Vec<TermEventKind> = Vec::new();
     let mut status_dirty = false;
+    let mut status_news_seq: Option<u64> = None;
     for ev in s.ui_events.try_iter() {
         match ev {
             UiEvent::CwdChanged => cwd_changed = true,
@@ -1676,12 +1677,17 @@ fn dispatch_output_chunk(s: &Session, media: &mut MediaRewriter, chunk: &[u8]) {
             UiEvent::ClipboardStore { primary, text } if want_events => {
                 out_events.push(TermEventKind::ClipboardStore { clipboard: if primary { b'p' } else { b'c' }, data: text.into_bytes() });
             }
-            UiEvent::Status { .. } if want_events => status_dirty = true,
+            UiEvent::Status { news } if want_events => {
+                status_dirty = true;
+                if let Some(r) = news {
+                    status_news_seq = Some(r.seq);
+                }
+            }
             _ => {}
         }
     }
     if status_dirty {
-        let vt = s.term.status_vt_snapshot();
+        let vt = s.term.status_vt_event(status_news_seq);
         if !vt.is_empty() {
             out_events.push(TermEventKind::StatusVt(vt));
         }

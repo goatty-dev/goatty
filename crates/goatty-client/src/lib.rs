@@ -41,7 +41,7 @@ pub mod wsl;
 
 pub use connection::{
     AttachRequest, ByteCounter, Connection, HostSettingsApplied, HostSettingsReply, ReplyLost, SessionsCallback, WorkspaceEvent,
-    WorkspaceSink,
+    WorkspaceSink, WorkspacesCallback,
 };
 pub use control::Control;
 pub use goatty_proto::{

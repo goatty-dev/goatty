@@ -103,8 +103,15 @@ impl Terminal {
     /// sequences, for out-of-band delivery (`TermEventKind::StatusVt`) when
     /// raw PTY output is not being streamed.
     pub fn status_vt_snapshot(&self) -> String {
+        self.status_vt_event(None)
+    }
+
+    /// Live status VT snapshot: when `news_seq` is `Some(seq)`, the matching
+    /// record is emitted without `:goatty=restore` so clients fire live
+    /// notifications for newly blocked/done/errored agents in `StatusOnly` mode.
+    pub fn status_vt_event(&self, news_seq: Option<u64>) -> String {
         let mut out = String::new();
-        self.write_status(true, &mut out);
+        self.inner.status.lock().write_snapshot_live(true, news_seq, &mut out);
         self.write_git(true, &mut out);
         out
     }

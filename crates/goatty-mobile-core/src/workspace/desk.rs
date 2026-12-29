@@ -1200,27 +1200,30 @@ impl Shared {
                 let joined = open.host(&s.0).is_some_and(|h| h.joined);
                 let shown = first.contains(&s);
                 let low_net = self.conns.lock().get(&s.0).and_then(|c| c.connection()).is_some_and(|l| l.supports_low_net());
+                let agent = || {
+                    find(&s)
+                        .is_some_and(|p| matches!(p.view().icon, ProgramIcon::Agent { .. } | ProgramIcon::Bot) || p.view().report.is_some())
+                };
                 if low_net {
-                    // v21 (U3 + StateSync): keep hidden workspace panes
-                    // attached in `StatusOnly` mode (0 B/s output, preserving
-                    // agent status, bells, titles, notifications), and stream
-                    // active panes via semantic `StateSync` (`ScreenPatch` +
-                    // streaming zstd) for 20–50× lower cellular traffic!
-                    if joined || shown || find(&s).is_some() {
+                    // v21 (U3 + StateSync):
+                    // - Normal mode (`!saves`): keep all workspace panes
+                    //   attached, streaming the visible foreground pane in
+                    //   `StateSync` and hidden/background panes in `StatusOnly`
+                    //   (0 B/s output, live agent alerts/bells/titles).
+                    // - Data Saver (`saves`): detach aged-out non-agent hidden
+                    //   tabs completely, keeping visible panes in `StateSync`
+                    //   and grace-period / agent panes in `StatusOnly`.
+                    let keep = !saves || if away { agent() } else { shown || d.left.contains_key(&s) || agent() };
+                    if keep && (joined || shown || find(&s).is_some()) {
                         wanted.insert(s.clone());
                         if let Some(p) = find(&s) {
-                            let active = !away && (!saves || shown || d.left.contains_key(&s));
-                            let mode = if active { goatty_client::StreamMode::StateSync } else { goatty_client::StreamMode::StatusOnly };
+                            let mode =
+                                if !away && shown { goatty_client::StreamMode::StateSync } else { goatty_client::StreamMode::StatusOnly };
                             mode_updates.push((p.clone(), mode));
                         }
                     }
                 } else {
                     // v20 fallback: detach hidden tabs on data saver / background.
-                    let agent = || {
-                        find(&s).is_some_and(|p| {
-                            matches!(p.view().icon, ProgramIcon::Agent { .. } | ProgramIcon::Bot) || p.view().report.is_some()
-                        })
-                    };
                     let keep = !saves || if away { agent() } else { shown || d.left.contains_key(&s) };
                     if keep && (joined || shown || find(&s).is_some()) {
                         wanted.insert(s);

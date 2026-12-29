@@ -487,6 +487,14 @@ impl Store {
     /// terminal, with their sequence numbers. `replace`: the client may have
     /// a progress bar already (a resync); its records are cleared anyway.
     pub(crate) fn write_snapshot(&self, replace: bool, out: &mut String) {
+        self.write_snapshot_live(replace, None, out);
+    }
+
+    /// Like [`Self::write_snapshot`], except when `news_seq` matches a record's
+    /// `seq`, that record is emitted without `:goatty=restore` so a live
+    /// out-of-band `TermEventKind::StatusVt` triggers `Applied::News` (and
+    /// in-app/system notifications) on `StatusOnly` / `StateSync` clients.
+    pub(crate) fn write_snapshot_live(&self, replace: bool, news_seq: Option<u64>, out: &mut String) {
         let _ = write!(out, "\x1b]7501;state=clear:goatty=restore.{}\x1b\\", self.seq);
         for r in &self.records {
             let _ = write!(out, "\x1b]7501;state={}", r.state.name());
@@ -508,7 +516,11 @@ impl Store {
                     base64_encode(text.as_bytes(), out);
                 }
             }
-            let _ = write!(out, ":goatty=restore.{}\x1b\\", r.seq);
+            if news_seq == Some(r.seq) {
+                out.push_str("\x1b\\");
+            } else {
+                let _ = write!(out, ":goatty=restore.{}\x1b\\", r.seq);
+            }
         }
         match self.progress {
             Some(Progress { state, percent }) => {
@@ -830,5 +842,36 @@ mod tests {
         assert_eq!(base64_decode(b"Zm9vYg="), None, "padding must complete the group");
         assert_eq!(base64_decode(b"Zm=9"), None);
         assert_eq!(base64_decode(b"Z"), None);
+    }
+
+    #[test]
+    fn status_vt_event_fires_news_only_for_live_record() {
+        use crate::UiEvent;
+        let (daemon, d_ch) = terminal(true);
+        let (client, c_ch) = terminal(false);
+
+        daemon.feed(b"\x1b]7501;state=blocked:kind=permission:app=claude-code:title=UnVuIHRlc3Rz\x07");
+        let news_seq = d_ch.ui.try_iter().find_map(|ev| match ev {
+            UiEvent::Status { news: Some(r) } => Some(r.seq),
+            _ => None,
+        });
+        assert!(news_seq.is_some());
+
+        // Snapshot restore (`None`) updates status without firing news.
+        let snap = daemon.status_vt_snapshot();
+        client.feed(snap.as_bytes());
+        assert!(!c_ch.ui.try_iter().any(|ev| matches!(ev, UiEvent::Status { news: Some(_) })));
+
+        // Live event (`Some(seq)`) fires `UiEvent::Status { news: Some(r) }` on mirror.
+        let live = daemon.status_vt_event(news_seq);
+        client.feed(live.as_bytes());
+        let got = c_ch.ui.try_iter().find_map(|ev| match ev {
+            UiEvent::Status { news: Some(r) } => Some(r),
+            _ => None,
+        });
+        let got = got.expect("live StatusVt must deliver news");
+        assert_eq!(got.state, State::Blocked);
+        assert_eq!(got.kind, Some(BlockedKind::Permission));
+        assert_eq!(got.title.as_deref(), Some("Run tests"));
     }
 }

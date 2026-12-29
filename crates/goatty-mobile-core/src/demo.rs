@@ -484,7 +484,9 @@ impl World {
     fn answer(&mut self, msg: ClientMsg) {
         match msg {
             ClientMsg::Hello { version, .. } => self.send(&ServerMsg::Hello {
-                version: version.min(goatty_proto::PROTOCOL_VERSION),
+                // Demo is an in-process fake host that doesn't implement v21
+                // StateSync/StatusOnly/WatchSessions/streaming-zstd; speak v20.
+                version: version.min(goatty_proto::LOW_NET_SINCE - 1),
                 daemon_pid: std::process::id(),
                 host: HostInfo {
                     hostname: "demo".into(),
@@ -522,6 +524,10 @@ impl World {
                 }
             }
             ClientMsg::Input { session, data } => self.input(session, &data),
+            ClientMsg::InputV2 { session, seq, data, .. } => {
+                self.input(session, &data);
+                self.send(&ServerMsg::InputAck { session, ack_seq: seq });
+            }
             ClientMsg::Resize { session, size } => {
                 if let Some(s) = self.session(session) {
                     s.size = size;

@@ -931,14 +931,22 @@ impl HostConn {
             })));
         }
         self.apply_policy();
-        // v21: subscribe to push session-list updates so `watch_link` doesn't
-        // need to poll `list_sessions()` every 5–15 seconds.
+        // v21: subscribe to push session-list and workspace-list updates so
+        // `watch_link` doesn't need to poll `list_sessions()`/`list_workspaces()`
+        // every 5–15 seconds while staying immediately in sync across devices.
         {
             let weak = Arc::downgrade(self);
             let conn_weak = Arc::downgrade(&conn);
             conn.watch_sessions(Arc::new(move |_seq, sessions| {
                 let (Some(host), Some(c)) = (weak.upgrade(), conn_weak.upgrade()) else { return };
                 host.apply_sessions_push(&c, sessions);
+            }));
+        }
+        {
+            let weak = Arc::downgrade(self);
+            conn.watch_workspaces(Arc::new(move |_seq, _list| {
+                let Some(host) = weak.upgrade() else { return };
+                host.in_background("goatty-ws-refresh", |h| h.refresh());
             }));
         }
         self.ctx.send(Event::Up { host: self.id.clone() });
@@ -963,19 +971,27 @@ impl HostConn {
     }
 
     /// Apply a v21 `ServerMsg::SessionsChanged` push update without polling.
-    fn apply_sessions_push(&self, conn: &Arc<Connection>, sessions: Vec<goatty_proto::SessionInfo>) {
+    /// If the set of session IDs changed (created or exited), refreshes the
+    /// workspace catalog in the background so newly created workspaces appear
+    /// immediately without waiting for any polling timer.
+    fn apply_sessions_push(self: &Arc<Self>, conn: &Arc<Connection>, sessions: Vec<goatty_proto::SessionInfo>) {
         if !self.connection().is_some_and(|c| Arc::ptr_eq(&c, conn)) {
             return;
         }
-        let changed = {
+        let (changed, ids_changed) = {
             let mut s = self.state.lock();
             s.sessions_at = Some(now_unix());
             let changed = s.sessions != sessions;
+            let ids_changed =
+                !s.listed || s.sessions.len() != sessions.len() || s.sessions.iter().zip(&sessions).any(|(a, b)| a.id != b.id);
             s.sessions = sessions;
-            changed
+            (changed, ids_changed)
         };
         if changed {
             self.ctx.changed(Topic::Hosts);
+        }
+        if ids_changed {
+            self.in_background("goatty-sess-refresh", |h| h.refresh());
         }
     }
 

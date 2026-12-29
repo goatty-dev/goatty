@@ -188,6 +188,10 @@ pub type ByteCounter = Arc<dyn Fn(usize, usize) + Send + Sync>;
 /// Callback invoked when the daemon pushes `ServerMsg::SessionsChanged`.
 pub type SessionsCallback = Arc<dyn Fn(u64, Vec<SessionInfo>) + Send + Sync>;
 
+/// Callback invoked when the daemon pushes `ServerMsg::WorkspacesChanged`
+/// (even when this connection currently has no joined workspace views).
+pub type WorkspacesCallback = Arc<dyn Fn(u64, Vec<WorkspaceInfo>) + Send + Sync>;
+
 /// A request was sent to `goattyd`, but the link dropped or timed out before a
 /// reply arrived. For state-changing requests, the daemon may still have applied
 /// the change.
@@ -484,6 +488,8 @@ struct Shared {
     watching_sessions: AtomicBool,
     /// v21: callbacks notified on `ServerMsg::SessionsChanged`.
     sessions_watchers: Mutex<Vec<SessionsCallback>>,
+    /// Callbacks notified on `ServerMsg::WorkspacesChanged` (even without a joined view).
+    workspaces_watchers: Mutex<Vec<WorkspacesCallback>>,
     /// v21: explicit stream policy override `(compression, defer_images)`; when
     /// `None`, non-direct v21 links default to `Snapshots, false`.
     stream_policy: Mutex<Option<(CompressionMode, bool)>>,
@@ -942,6 +948,7 @@ impl Connection {
             conn_token: Mutex::new(None),
             watching_sessions: AtomicBool::new(false),
             sessions_watchers: Mutex::default(),
+            workspaces_watchers: Mutex::default(),
             stream_policy: Mutex::new(None),
             hedge_in_flight: AtomicBool::new(false),
             hedge_closer: Mutex::new(None),
@@ -1612,6 +1619,13 @@ impl Connection {
             self.shared.send(&ClientMsg::WatchSessions { enabled: true });
         }
         supported
+    }
+
+    /// Subscribe to push `ServerMsg::WorkspacesChanged` updates on this
+    /// connection (fired whenever any peer creates, renames, saves, or closes
+    /// a workspace, even when no workspace view is currently joined).
+    pub fn watch_workspaces(&self, cb: WorkspacesCallback) {
+        self.shared.workspaces_watchers.lock().push(cb);
     }
 
     /// Configure connection-level wire compression and snapshot image deferral
@@ -2863,6 +2877,10 @@ fn dispatch(s: &Shared, msg: ServerMsg) {
             for sink in sinks {
                 sink.workspace(s as *const Shared as usize, WorkspaceEvent::List { seq, list: list.clone() });
             }
+            let watchers = s.workspaces_watchers.lock().clone();
+            for cb in watchers {
+                cb(seq, list.clone());
+            }
         }
         ServerMsg::RetiredLayout | ServerMsg::RetiredLayouts => log::warn!("goattyd sent a retired layout message"),
         ServerMsg::Error { req: None, message } => log::error!("goattyd: {message}"),
@@ -3135,6 +3153,7 @@ mod tests {
             conn_token: Mutex::new(None),
             watching_sessions: AtomicBool::new(false),
             sessions_watchers: Mutex::default(),
+            workspaces_watchers: Mutex::default(),
             stream_policy: Mutex::new(None),
             hedge_in_flight: AtomicBool::new(false),
             hedge_closer: Mutex::new(None),
@@ -3256,6 +3275,7 @@ mod tests {
             conn_token: Mutex::new(None),
             watching_sessions: AtomicBool::new(false),
             sessions_watchers: Mutex::default(),
+            workspaces_watchers: Mutex::default(),
             stream_policy: Mutex::new(None),
             hedge_in_flight: AtomicBool::new(false),
             hedge_closer: Mutex::new(None),
