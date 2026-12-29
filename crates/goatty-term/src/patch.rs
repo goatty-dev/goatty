@@ -335,11 +335,11 @@ impl StateTracker {
             // Always hash every visible row unconditionally — rio-vt does not
             // set `Row::dirty` on full-screen or scroll-region scrolls (C6).
             let mut changed_rows: Vec<(usize, u64, RowPatch)> = Vec::new();
-            for r in 0..rows_usize {
+            for (r, &prev_hash) in self.row_hashes.iter().enumerate().take(rows_usize) {
                 let line = Line(r as i32);
                 let h = hash_row(t, line, cols as usize);
                 t.grid[line].dirty = false;
-                if self.row_hashes[r] == 0 || h != self.row_hashes[r] {
+                if prev_hash == 0 || h != prev_hash {
                     let patch = encode_row_patch(t, line, r as u16, cols as usize);
                     changed_rows.push((r, h, patch));
                 }
