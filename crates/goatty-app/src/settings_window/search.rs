@@ -139,7 +139,7 @@ pub const INDEX: &[Entry] = &[
         Page::Appearance,
         "Theme",
         "Light and dark",
-        "theme follow the system mode color scheme gallery custom customize copy palette color editor ansi background foreground \
+        "theme follow the system mode omarchy desktop color scheme gallery custom customize copy palette color editor ansi background foreground \
          cursor accent primary add new import paste iterm windows terminal base16 export rename duplicate delete",
     )
     .keys(&["theme.follow_system", "theme.name", "theme.light", "theme.dark", "theme.overrides"]),

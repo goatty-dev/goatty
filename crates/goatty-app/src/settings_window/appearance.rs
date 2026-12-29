@@ -343,7 +343,8 @@ impl SettingsWindow {
         ))
     }
 
-    /// Built-in themes and the user's own, with a filter once there are many.
+    /// The desktop's theme (on Omarchy), the built-in ones and the user's
+    /// own, with a filter once there are many.
     fn theme_gallery(&self, ui: Ui, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = cx.global::<AppSettings>();
         let t = &app.file.value.theme;
@@ -373,9 +374,10 @@ impl SettingsWindow {
             }
             self.theme_card(ui, entry, e.id == selected_id, tags, cx)
         };
-        let (mine, builtin): (Vec<ThemeEntry>, Vec<ThemeEntry>) = all.iter().cloned().partition(|e| e.user);
+        let (mine, rest): (Vec<ThemeEntry>, Vec<ThemeEntry>) = all.iter().cloned().partition(|e| e.user);
+        let (desktop, builtin): (Vec<ThemeEntry>, Vec<ThemeEntry>) = rest.into_iter().partition(ThemeEntry::from_desktop);
         let shown = |list: &[ThemeEntry]| list.iter().filter(|e| filter.keeps(e)).map(card).collect::<Vec<_>>();
-        let (builtin_cards, mine_cards) = (shown(&builtin), shown(&mine));
+        let (desktop_cards, builtin_cards, mine_cards) = (shown(&desktop), shown(&builtin), shown(&mine));
         let grid = |cards: Vec<AnyElement>| div().grid().grid_cols(5).gap(px(10.)).children(cards).into_any_element();
         let heading = |label: &'static str, n: usize| {
             div()
@@ -416,6 +418,11 @@ impl SettingsWindow {
             .gap(px(12.))
             .p(px(16.))
             .children(chips)
+            .when(!desktop_cards.is_empty(), |d| {
+                d.child(heading("Your desktop", desktop.len()))
+                    .child(grid(desktop_cards))
+                    .child(kit::hint(ui, "Always the desktop's current theme: switch it there and goatty follows"))
+            })
             .child(heading("Built in", builtin.len()))
             .child(if builtin_cards.is_empty() { none_match("built-in themes") } else { grid(builtin_cards) })
             .child(div().pt(px(8.)).child(heading("My themes", mine.len())))
@@ -1798,12 +1805,13 @@ impl SettingsWindow {
             self.scroll.reset();
         }
         AppSettings::reload_themes(cx);
+        // A user theme may have replaced a built-in one, or the desktop's, of
+        // the same id: then that one is back and the setting can stay.
+        let gone = cx.global::<AppSettings>().themes.get(id).is_none();
         let d = goatty_config::ThemeSettings::default();
         AppSettings::update(cx, |s| {
             s.theme.clear_overrides(id);
-            // A user theme may have replaced a built-in of the same id:
-            // then the built-in is back and the setting can stay.
-            if goatty_config::find_theme(id).is_none() {
+            if gone {
                 if s.theme.name == id {
                     s.theme.name = d.name.clone();
                 }

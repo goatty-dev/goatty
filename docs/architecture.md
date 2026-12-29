@@ -130,6 +130,7 @@ View tree: `Workspace` → tab bar (or, vertical, the sidebar beside the panes c
 | Prompt option, Starship module | model and catalog in `goatty-config/src/prompt/`, `goatty-shell/src/starship.rs`, a row in `settings_window/prompt.rs` (+ `search.rs`) |
 | A color setting | embed `Entity<ColorPicker>` (`ui/color_picker.rs`); parsing in `goatty-config/src/colorspace.rs` |
 | New theme import format | `goatty-config/src/theme_import.rs` |
+| A theme that follows a desktop's own (like Omarchy's) | `goatty-config/src/omarchy.rs`, read by `ThemeLibrary` |
 | Settings migration | bump `Document::VERSION`, add `(from, fn(&mut Value))` to `migrations()` |
 | Something that starts again after a reboot (#344) | `goatty-daemon/src/resurrect.rs`: a new agent is an arm in `detect` and `by_id` (how its session id is found from outside, its resume command, its "continue the last one" fallback); its session hook goes in `goatty-shell/src/agent_hooks.rs`; see `coding-agents.md` |
 | Something a session carries over a restart | `goatty-daemon/src/restore.rs`: a field in `SavedSession`/`State` (new fields need `#[serde(default)]`; a change older builds can't read bumps `STATE_VERSION`) |

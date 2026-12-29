@@ -11,11 +11,15 @@
 //! window's theme editor and `goatty theme import` write these files. A
 //! copy of a built-in made in the editor names it in `based_on` (for "Reset
 //! to …").
+//!
+//! On Omarchy there's one more, `omarchy`: the desktop's theme
+//! (the `omarchy` module).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::omarchy::{self, OMARCHY_THEME};
 use crate::store::{self, Issue};
 use crate::theme::{DEFAULT_THEME, THEMES, ThemeColors, ThemeSettings, find_theme};
 
@@ -55,6 +59,11 @@ impl ThemeEntry {
     pub fn file(&self) -> ThemeFile {
         ThemeFile { name: self.name.clone(), colors: self.colors, based_on: self.based_on.clone() }
     }
+
+    /// The desktop's own theme: its colors change when the desktop's do.
+    pub fn from_desktop(&self) -> bool {
+        !self.user && self.id == OMARCHY_THEME
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -62,6 +71,10 @@ pub struct ThemeLibrary {
     /// Where user themes live (`None`: no `$HOME`).
     pub dir: Option<PathBuf>,
     pub user: Vec<ThemeEntry>,
+    /// The home directory whose Omarchy theme is offered (`None`: don't look).
+    home: Option<PathBuf>,
+    /// Omarchy's current theme, on a desktop that has one.
+    omarchy: Option<ThemeEntry>,
     /// Theme files that couldn't be read.
     pub issues: Vec<Issue>,
 }
@@ -86,12 +99,41 @@ pub fn slugify(name: &str) -> String {
 }
 
 impl ThemeLibrary {
-    /// Built-ins plus the themes in [`themes_dir`].
+    /// Built-ins, the themes in [`themes_dir`] and the desktop's.
     pub fn load_default() -> Self {
-        match themes_dir() {
+        let lib = match themes_dir() {
             Some(d) => Self::load(&d),
             None => Self::default(),
+        };
+        match omarchy::home() {
+            Some(home) => lib.with_desktop(&home),
+            None => lib,
         }
+    }
+
+    /// Add the theme of the Omarchy desktop in `home`, if there's one.
+    pub fn with_desktop(mut self, home: &Path) -> Self {
+        self.home = Some(home.to_path_buf());
+        match omarchy::load(home) {
+            Some(Ok(theme)) => self.omarchy = Some(theme),
+            Some(Err(issue)) => self.issues.push(issue),
+            None => {}
+        }
+        self
+    }
+
+    /// Read everything again. While Omarchy's theme can't be read, the last
+    /// one stays: version 3 deletes the old theme before it moves the new one
+    /// in place, and that moment must not show the default theme.
+    pub fn reload(&self) -> Self {
+        let mut lib = self.dir.as_deref().map(Self::load).unwrap_or_default();
+        if let Some(home) = &self.home {
+            lib = lib.with_desktop(home);
+            if lib.omarchy.is_none() && omarchy::installed(home) {
+                lib.omarchy = self.omarchy.clone();
+            }
+        }
+        lib
     }
 
     /// Built-ins plus the `*.json` themes in `dir` (a missing dir is fine).
@@ -138,27 +180,25 @@ impl ThemeLibrary {
         out
     }
 
-    /// Every theme: built-ins (replaced by a user theme of the same id),
-    /// then the other user themes.
+    /// Every theme: the desktop's, built-ins (both replaced by a user theme
+    /// of the same id), then the other user themes.
     pub fn all(&self) -> Vec<ThemeEntry> {
-        let mut v: Vec<ThemeEntry> = THEMES
-            .iter()
-            .map(|t| {
-                self.user.iter().find(|u| u.id == t.id).cloned().unwrap_or(ThemeEntry {
-                    id: t.id.into(),
-                    name: t.name.into(),
-                    colors: t.colors,
-                    user: false,
-                    based_on: None,
-                })
+        let mut v: Vec<ThemeEntry> = self.omarchy.iter().filter(|o| !self.user.iter().any(|u| u.id == o.id)).cloned().collect();
+        v.extend(THEMES.iter().map(|t| {
+            self.user.iter().find(|u| u.id == t.id).cloned().unwrap_or(ThemeEntry {
+                id: t.id.into(),
+                name: t.name.into(),
+                colors: t.colors,
+                user: false,
+                based_on: None,
             })
-            .collect();
+        }));
         v.extend(self.user.iter().filter(|u| find_theme(&u.id).is_none()).cloned());
         v
     }
 
     pub fn get(&self, id: &str) -> Option<ThemeEntry> {
-        self.user.iter().find(|u| u.id == id).cloned().or_else(|| {
+        self.user.iter().chain(&self.omarchy).find(|t| t.id == id).cloned().or_else(|| {
             find_theme(id).map(|t| ThemeEntry { id: t.id.into(), name: t.name.into(), colors: t.colors, user: false, based_on: None })
         })
     }
@@ -175,10 +215,7 @@ impl ThemeLibrary {
         };
         let (base, issue) = match self.get(id) {
             Some(t) => (t.colors, None),
-            None => (
-                find_theme(DEFAULT_THEME).expect("default theme").colors,
-                Some(Issue::new(field, format!("unknown theme {id:?}; using the default"))),
-            ),
+            None => (find_theme(DEFAULT_THEME).expect("default theme").colors, Some(unknown(field, id))),
         };
         let colors = match s.overrides_for(id) {
             Some(o) => o.apply(base),
@@ -193,11 +230,7 @@ impl ThemeLibrary {
     pub fn check(&self, s: &ThemeSettings) -> Vec<Issue> {
         let fields: &[(&str, &str)] =
             if s.follow_system { &[("theme.light", &s.light), ("theme.dark", &s.dark)] } else { &[("theme.name", &s.name)] };
-        fields
-            .iter()
-            .filter(|(_, id)| self.get(id).is_none())
-            .map(|(field, id)| Issue::new(*field, format!("unknown theme {id:?}; using the default")))
-            .collect()
+        fields.iter().filter(|(_, id)| self.get(id).is_none()).map(|(field, id)| unknown(field, id)).collect()
     }
 
     /// An id for a new theme called `name` that doesn't clash with existing
@@ -252,18 +285,28 @@ impl ThemeLibrary {
         }
     }
 
-    /// Cheap change detection for polling the themes directory.
-    pub fn stamp(dir: &Path) -> Vec<(PathBuf, store::FileStamp)> {
-        let mut v: Vec<(PathBuf, store::FileStamp)> = std::fs::read_dir(dir)
-            .into_iter()
+    /// Cheap change detection for polling the themes directory and the
+    /// desktop's theme.
+    pub fn stamp(&self) -> Vec<(PathBuf, store::FileStamp)> {
+        let mut v: Vec<(PathBuf, store::FileStamp)> = self
+            .dir
+            .iter()
+            .filter_map(|d| std::fs::read_dir(d).ok())
             .flatten()
             .flatten()
             .map(|e| e.path())
+            .chain(self.home.iter().flat_map(|h| omarchy::watched(h)))
             .map(|p| (p.clone(), store::FileStamp::of(&p)))
             .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
     }
+}
+
+/// The problem with a setting that names a theme there isn't.
+fn unknown(field: &str, id: &str) -> Issue {
+    let what = if id == OMARCHY_THEME { "there's no Omarchy theme on this computer".into() } else { format!("unknown theme {id:?}") };
+    Issue::new(field, format!("{what}; using the default"))
 }
 
 #[cfg(test)]
@@ -330,6 +373,70 @@ mod tests {
 
         assert!(lib.delete("my-nord").unwrap());
         assert!(!lib.delete("my-nord").unwrap());
+    }
+
+    #[test]
+    fn follows_the_omarchy_theme() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, dir) = (tmp.path(), tmp.path().join("themes"));
+        let s = ThemeSettings { name: OMARCHY_THEME.into(), ..Default::default() };
+
+        // Not on Omarchy: no such theme, and a setting that names it says so.
+        let lib = ThemeLibrary::load(&dir).with_desktop(home);
+        assert_eq!(lib.all().len(), THEMES.len());
+        assert!(lib.issues.is_empty());
+        assert!(lib.check(&s)[0].to_string().contains("no Omarchy theme"), "{:?}", lib.check(&s));
+
+        // Omarchy sets a theme.
+        let current = home.join(".local/state/omarchy/current");
+        let set = |name: &str, colors: &str| {
+            std::fs::create_dir_all(current.join("theme")).unwrap();
+            std::fs::write(current.join("theme/colors.toml"), colors).unwrap();
+            std::fs::write(current.join("theme.name"), name).unwrap();
+        };
+        let before = lib.stamp();
+        set("tokyo-night", crate::omarchy::tests::V4);
+        assert_ne!(lib.stamp(), before);
+        let lib = lib.reload();
+        let first = &lib.all()[0];
+        assert!(first.from_desktop() && first.id == OMARCHY_THEME);
+        assert!(lib.check(&s).is_empty());
+        assert_eq!(lib.resolve(&s, true).0.background, Color(0x1a1b26));
+
+        // Another one: noticed, and in use after a reload.
+        let before = lib.stamp();
+        assert_eq!(lib.stamp(), before);
+        set("another-night", &crate::omarchy::tests::V4.replace("#1a1b26", "#000011"));
+        assert_ne!(lib.stamp(), before);
+        let lib = lib.reload();
+        assert_eq!(lib.resolve(&s, true).0.background, Color(0x000011));
+
+        // Halfway through a switch, or with a broken file, the last one stays.
+        std::fs::remove_dir_all(current.join("theme")).unwrap();
+        let lib = lib.reload();
+        assert!(lib.issues.is_empty());
+        assert_eq!(lib.resolve(&s, true).0.background, Color(0x000011));
+        set("broken", "background = \"#ffffff\"");
+        let lib = lib.reload();
+        assert_eq!(lib.issues.len(), 1);
+        assert_eq!(lib.resolve(&s, true).0.background, Color(0x000011));
+
+        // A user theme with its id replaces it, as with the built-in ones.
+        lib.save(OMARCHY_THEME, "Mine", &find_theme("nord").unwrap().colors).unwrap();
+        let lib = lib.reload();
+        assert_eq!(lib.all().iter().filter(|t| t.id == OMARCHY_THEME).count(), 1);
+        assert!(!lib.get(OMARCHY_THEME).unwrap().from_desktop());
+
+        // Omarchy is gone.
+        lib.delete(OMARCHY_THEME).unwrap();
+        std::fs::remove_dir_all(home.join(".local/state/omarchy")).unwrap();
+        assert!(lib.reload().get(OMARCHY_THEME).is_none());
+
+        // Version 3 keeps it below ~/.config.
+        let v3 = home.join(".config/omarchy/current/theme");
+        std::fs::create_dir_all(&v3).unwrap();
+        std::fs::write(v3.join("colors.toml"), crate::omarchy::tests::V4).unwrap();
+        assert!(lib.reload().get(OMARCHY_THEME).unwrap().from_desktop());
     }
 
     #[test]

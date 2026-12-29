@@ -105,6 +105,37 @@ Or download the package from the [latest release](https://github.com/goatty-dev/
 </details>
 
 <details>
+<summary><b>Omarchy</b></summary>
+
+<br>
+
+Install goatty from the AUR, with zsh, which Omarchy doesn't come with (or pick `goatty-bin` in the Omarchy menu under *Install › AUR*):
+
+```sh
+yay -S goatty-bin zsh
+```
+
+The AUR package is for x86_64. On other machines (Apple silicon, Snapdragon) use the one-line installer above.
+
+**Theme:** choose **Omarchy** under **Appearance** in goatty's settings, or run `goatty theme set omarchy`. goatty then has the colors of your Omarchy theme and changes with it.
+
+**Clipboard keys and window rules:** tell Omarchy that goatty is a terminal, so <kbd>Super</kbd>+<kbd>C</kbd> sends the terminal's copy shortcut and never interrupts a program. Add this to the end of `~/.config/hypr/hyprland.lua` (Omarchy 4):
+
+```lua
+o.window("dev\\.goatty\\.goatty", { tag = "+terminal" })
+```
+
+**<kbd>Super</kbd>+<kbd>Return</kbd>:** to open goatty with it, add this to `~/.config/hypr/bindings.lua`:
+
+```lua
+o.rebind("SUPER + RETURN", "Terminal", { launch = "goatty" })
+```
+
+Keep one of Omarchy's own terminals as the default (*Setup › Defaults › Terminal*): Omarchy opens its updates and terminal apps in the default terminal with options goatty doesn't have yet.
+
+</details>
+
+<details>
 <summary><b>Ubuntu 22.04+ / Debian 12+</b></summary>
 
 <br>
@@ -286,7 +317,7 @@ You can also [build it yourself](mobile/docs/development.md).
 
 ### ⚙️ A GUI for every setting
 
-<kbd>Ctrl</kbd>+<kbd>,</kbd> opens the settings: fonts, themes (follow the system's light/dark mode, or import your own), cursor, padding, opacity and blur, shortcuts, tab style, the shell, the prompt, `PATH`, history, aliases and plugins. Every row says in plain words what it does. Settings are saved as plain JSON under `~/.config/goatty`, so you can still read, edit and back them up by hand, or export them as a profile.
+<kbd>Ctrl</kbd>+<kbd>,</kbd> opens the settings: fonts, themes (follow the system's light/dark mode or your [Omarchy](https://omarchy.org) theme, or import your own), cursor, padding, opacity and blur, shortcuts, tab style, the shell, the prompt, `PATH`, history, aliases and plugins. Every row says in plain words what it does. Settings are saved as plain JSON under `~/.config/goatty`, so you can still read, edit and back them up by hand, or export them as a profile.
 
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> opens the **command palette**, a fuzzy search over every command goatty has.
 
