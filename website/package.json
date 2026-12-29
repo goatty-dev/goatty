@@ -1,0 +1,38 @@
+{
+  "name": "goatty-website",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Website for Goatty (Fast, batteries-included, opinionated GPU terminal)",
+  "scripts": {
+    "dev": "bun run fonts && bun --bun astro dev --port 4815",
+    "start": "bun run dev",
+    "fonts": "bun scripts/subset-fonts.ts",
+    "build": "bun run fonts && bun --bun astro build",
+    "preview": "bun --bun astro preview --port 4816",
+    "preview:worker": "wrangler dev --port 8795",
+    "check": "bun --bun astro check",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "ci:check": "biome ci . && bun --bun astro check && tsc --noEmit && bun run build && bash scripts/smoke.sh",
+    "smoke": "bash scripts/smoke.sh",
+    "deploy": "bun run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@astrojs/sitemap": "^3.7.5",
+    "@astrojs/starlight": "^0.43.1",
+    "astro": "^7.4.12",
+    "smol-toml": "^1.9.1",
+    "starlight-llms-txt": "0.12.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@biomejs/biome": "^2.6.8",
+    "iconoir": "^7.12.2",
+    "subset-font": "2.9.0",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.164.0"
+  }
+}

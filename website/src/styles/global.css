@@ -1,0 +1,371 @@
+/*
+ * JetBrains Mono Nerd Font, subset at build time (scripts/subset-fonts.ts)
+ * to the glyphs the site uses: ASCII, the hero's prompt icons and whatever
+ * the plugin showcases print, like eza's file icons. So terminal samples
+ * draw Nerd Font glyphs the way a real setup would.
+ * Licensed under the SIL OFL 1.1 (public/fonts/JetBrainsMono-OFL.txt).
+ */
+@font-face {
+  font-family: "JetBrainsMono Nerd Font";
+  src: url("/fonts/JetBrainsMonoNerdFont-Regular.subset.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrainsMono Nerd Font";
+  src: url("/fonts/JetBrainsMonoNerdFont-Bold.subset.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg-canvas: #080809;
+  --bg-surface: #0f0f12;
+  --bg-surface-hover: #141418;
+  --border-hairline: #202026;
+  --border-strong: #32323c;
+  --ink-primary: #f2f2f0;
+  --ink-secondary: #b2b2ba;
+  --ink-muted: #7a7a85;
+  --accent-orange: #ff5a00;
+  --accent-orange-press: #e85000;
+  --ink-on-accent: #160800;
+
+  /* goatty's default theme, goatty night: what a fresh install looks like */
+  --term-bg: #0c0c0f;
+  --term-fg: #ecece8;
+  --term-accent: #e08558;
+  --term-green: #82b384;
+  --term-red: #d6655c;
+  --term-cyan: #68b0ad;
+  --term-purple: #b688c9;
+  --term-yellow: #e0a958;
+  --term-blue: #6e9fd4;
+  --term-white: #c8c8c6;
+  --term-ghost: #6b6b76;
+
+  --radius-pill: 999px;
+  --radius-surface: 14px;
+  --radius-chip: 6px;
+
+  --font-sans: "Epilogue", system-ui, -apple-system, sans-serif;
+  --font-pixel: "Silkscreen", monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-term: "JetBrainsMono Nerd Font", var(--font-mono);
+
+  --container-max: 1160px;
+  --gutter: clamp(20px, 5vw, 48px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.6;
+  scroll-behavior: smooth;
+  /* Clear fixed floating pill navbar (16px top + 50px pill + 30px breathing room) */
+  scroll-padding-top: 96px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  position: relative;
+  /* clip (not hidden) avoids turning body into a scroll container, which breaks position: sticky on mobile. */
+  overflow-x: clip;
+}
+
+/* Subtle matte film grain across the canvas */
+.noise-layer {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  opacity: 0.042;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 180px 180px;
+}
+
+.container {
+  width: 100%;
+  max-width: var(--container-max);
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-orange);
+  outline-offset: 3px;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol {
+  margin: 0;
+}
+
+/*
+ * Buttons share the navbar's pill shape. Interactive things are pills,
+ * surfaces (the terminal window) use --radius-surface, small chips use
+ * --radius-chip, so the radius itself tells you what can be pressed.
+ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 46px;
+  padding-inline: 22px 24px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 120ms ease;
+}
+
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn-primary {
+  background-color: var(--accent-orange);
+  color: var(--ink-on-accent);
+}
+
+/* Hover darkens a touch instead of shifting hue, so every primary button
+   reads as the same orange whether or not the pointer is on it. */
+.btn-primary:hover {
+  background-color: var(--accent-orange-press);
+}
+
+.btn-secondary {
+  background-color: rgba(255, 255, 255, 0.045);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.btn-secondary:hover {
+  background-color: rgba(255, 255, 255, 0.09);
+  border-color: #4a4a56;
+}
+
+.btn-small {
+  height: 36px;
+  gap: 7px;
+  padding-inline: 14px 16px;
+  font-size: 0.875rem;
+}
+
+/*
+ * Terminal ink, shared by the hero demo and the feature samples. The
+ * prompt is Starship as goatty themes it: the accent on the directory and
+ * the prompt character, the theme's ANSI hues on everything else.
+ */
+.t-b {
+  font-weight: 700;
+}
+
+.t-ok {
+  color: var(--term-green);
+}
+
+.t-err {
+  color: var(--term-red);
+}
+
+.t-ghost {
+  color: var(--term-ghost);
+}
+
+.t-dim {
+  color: var(--ink-muted);
+}
+
+.t-os {
+  color: var(--term-white);
+}
+
+.t-dir {
+  color: var(--term-accent);
+  font-weight: 700;
+}
+
+.t-git {
+  color: var(--term-purple);
+}
+
+.t-warn {
+  color: var(--term-red);
+}
+
+.t-lang {
+  color: var(--term-red);
+}
+
+.t-pkg {
+  color: var(--term-accent);
+}
+
+.t-time {
+  color: var(--term-yellow);
+}
+
+.t-flag {
+  color: var(--term-cyan);
+}
+
+.t-snip {
+  color: var(--term-yellow);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.t-caret {
+  color: var(--term-accent);
+  font-weight: 700;
+}
+
+/*
+ * Plugin showcase output: the 16 ANSI colors (src/lib/showcase.ts) on the
+ * terminal palette above, so examples match the terminals around them.
+ */
+.ansi-c0 {
+  color: var(--term-ghost);
+}
+
+.ansi-c1,
+.ansi-c9 {
+  color: var(--term-red);
+}
+
+.ansi-c2,
+.ansi-c10 {
+  color: var(--term-green);
+}
+
+.ansi-c3,
+.ansi-c11 {
+  color: var(--term-yellow);
+}
+
+.ansi-c4,
+.ansi-c12 {
+  color: var(--term-blue);
+}
+
+.ansi-c5,
+.ansi-c13 {
+  color: var(--term-purple);
+}
+
+.ansi-c6,
+.ansi-c14 {
+  color: var(--term-cyan);
+}
+
+.ansi-c7 {
+  color: var(--term-white);
+}
+
+.ansi-c8 {
+  color: var(--ink-muted);
+}
+
+.ansi-c15 {
+  color: var(--ink-primary);
+}
+
+.ansi-b {
+  font-weight: 700;
+}
+
+.ansi-dim {
+  opacity: 0.6;
+}
+
+.ansi-i {
+  font-style: italic;
+}
+
+.ansi-u {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding-inline: 7px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  background-color: var(--bg-surface-hover);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.pixel-text {
+  font-family: var(--font-pixel);
+  letter-spacing: 0.02em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .btn {
+    transition: none;
+  }
+
+  .btn:active {
+    transform: none;
+  }
+}

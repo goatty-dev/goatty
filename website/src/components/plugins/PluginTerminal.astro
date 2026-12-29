@@ -1,0 +1,179 @@
+---
+/**
+ * A small goatty window showing a plugin's shell commands in use: the typed
+ * examples from its showcase.toml (prompt and command, the `# does`
+ * comment, then what the terminal prints back). Everything comes from the
+ * registry, so it never goes stale. A plugin without a showcase shows its
+ * aliases or programs instead.
+ *
+ * Only shell commands: palette entries, snippets and shortcuts show as
+ * badges (PluginFeatures), and a plugin with no shell command to show
+ * renders nothing here.
+ */
+import Icon from "@/components/Icon.astro";
+import {
+  type Example,
+  escapeHtml,
+  examplesOf,
+  type Plugin,
+} from "@/lib/registry";
+import { outputHtml } from "@/lib/showcase";
+
+interface Props {
+  plugin: Plugin;
+  /** The first two examples only, for the gallery's preview pane. */
+  compact?: boolean;
+}
+
+const { plugin, compact = false } = Astro.props;
+const examples = examplesOf(plugin, compact ? 2 : undefined);
+
+// Built as a string so the spacing between colored tokens is exact.
+function inputHtml(example: Example): string {
+  const [command, ...rest] = (example.type ?? "").split(" ");
+  const tone = example.fails ? "t-err" : "t-ok";
+  const args = rest.length ? ` ${escapeHtml(rest.join(" "))}` : "";
+  return `<span class="t-caret">❯</span> <span class="${tone}">${escapeHtml(command)}</span>${args}`;
+}
+---
+
+{examples.length > 0 && (
+  <figure class:list={["pt", { "is-compact": compact }]}>
+    <figcaption class="sr-only">
+      Shell commands from the {plugin.name} plugin in goatty.
+    </figcaption>
+    <div class="pt-bar" aria-hidden="true">
+      <span class="pt-tab">
+        <Icon name="terminal" size={14} />
+        {plugin.id}
+      </span>
+    </div>
+
+    <div class="pt-body" tabindex="0">
+      {examples.map((example) => (
+        <div class="pt-example">
+          <div class="pt-line">
+            <span class="pt-in" set:html={inputHtml(example)} />
+            {example.does && <span class="pt-note"># {example.does}</span>}
+          </div>
+          {example.output.length > 0 && (
+            <pre class="pt-out" set:html={outputHtml(example.output)} />
+          )}
+        </div>
+      ))}
+    </div>
+  </figure>
+)}
+
+<style>
+.pt {
+  margin: 0;
+  border-radius: var(--radius-surface);
+  border: 1px solid var(--border-strong);
+  background-color: #0b0b0d;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 40px 80px -30px rgba(0, 0, 0, 0.9);
+  overflow: hidden;
+}
+
+.pt-bar {
+  display: flex;
+  padding: 8px 10px 0;
+  background-color: #08080a;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pt-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding-inline: 14px 18px;
+  border-radius: 8px 8px 0 0;
+  background-color: #0b0b0d;
+  box-shadow:
+    1px 0 0 var(--border-hairline),
+    -1px 0 0 var(--border-hairline),
+    0 1px 0 #0b0b0d;
+  position: relative;
+  top: 1px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ink-primary);
+}
+
+.pt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px 24px 26px;
+  font-family: var(--font-term);
+  font-size: 0.875rem;
+  line-height: 1.75;
+  color: var(--ink-secondary);
+  /* Real output is up to 80 columns wide: the whole body scrolls as one,
+     rather than each output on its own */
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.pt-body:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The prompt, then the comment beside it, wrapping below when long */
+.pt-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 2.5ch;
+}
+
+.pt-in {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-primary);
+}
+
+.pt-note {
+  color: var(--term-ghost);
+}
+
+/* Output keeps its columns; wide output widens the scrolling body */
+.pt-out {
+  width: max-content;
+  min-width: 100%;
+  margin: 2px 0 0;
+  font: inherit;
+  /* The font's own height (ascent + descent), so rows touch like cells */
+  line-height: 1.32;
+  white-space: pre;
+  color: var(--ink-primary);
+}
+
+/*
+ * Box drawing (trees, tables, frames): JetBrains Mono draws these past
+ * their 600 by 1320 cell so they join up: 20 units on each side, but 100
+ * above and below (-400…1120), meant for a taller line than a terminal's.
+ * At this line height rows then overlap by 0.2em, and the anti-aliased
+ * edges add up into brighter, thicker joints. Squeezed to overshoot by 20
+ * above and below too (1360 / 1520), they join without the overlap. Not
+ * to an exact fit: rows land on fractional pixels and would show seams.
+ * The glyphs' center is the cell's, so the default origin is right.
+ */
+.pt-out :global(.ansi-box) {
+  display: inline-block;
+  transform: scaleY(0.8947);
+}
+
+.is-compact .pt-body {
+  padding: 18px 20px 22px;
+  font-size: 0.8125rem;
+}
+
+.is-compact .pt-out {
+  font-size: 0.75rem;
+}
+</style>
