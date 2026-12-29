@@ -179,6 +179,11 @@ pub fn run(
                 {
                     continue;
                 }
+                let recorded = if incoming_windows.is_empty() {
+                    None
+                } else {
+                    cx.background_executor().spawn(async { crate::workspace::reopen::recorded_keys() }).await
+                };
                 cx.update(|cx| {
                     for ask in incoming_asks {
                         crate::askpass::show(cx, ask);
@@ -205,7 +210,7 @@ pub fn run(
                             && matches!(req.endpoint, links::LaunchEndpoint::Local)
                             && on_launch == goatty_config::OnLaunch::Reattach
                         {
-                            let mut records = crate::workspace::reopen::take_standby_records(cx);
+                            let mut records = crate::workspace::reopen::take_standby_records(cx, recorded.as_deref());
                             if !records.is_empty() {
                                 let mut first_links = Vec::new();
                                 if let Some(page) = req.settings {
@@ -387,6 +392,8 @@ pub fn run(
         .detach();
         cx.activate(true);
     });
+    crate::workspace::reopen::wait_written();
+    crate::workspace::store::wait_written();
     crate::terminal::cleanup_remote_cache();
 }
 
@@ -585,6 +592,7 @@ mod tests {
                 hosts: Vec::new(),
                 active: 0,
                 window: None,
+                closed: false,
             },
             Vec::new(),
         );

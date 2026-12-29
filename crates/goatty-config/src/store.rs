@@ -370,6 +370,30 @@ fn replace(tmp: &Path, path: &Path) -> io::Result<()> {
     }
 }
 
+/// Finish an atomic replacement that a power cut mustn't undo: `file`,
+/// written at `tmp`, becomes `path`, and both the contents and the rename are
+/// on the disk when this returns. A rename alone can take the filesystem half
+/// a minute to write, and until then the old file would come back.
+/// Blocks on the disk: never call it on the UI thread.
+pub fn replace_durably(file: std::fs::File, tmp: &Path, path: &Path) -> io::Result<()> {
+    file.sync_all()?;
+    drop(file);
+    replace(tmp, path)?;
+    sync_parent(path);
+    Ok(())
+}
+
+/// Get a rename or removal of `path` onto the disk. Best effort: not every
+/// filesystem can, and Windows has no such call.
+pub fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 fn backup(path: &Path, old: &str) -> io::Result<PathBuf> {
     use std::io::Write;
 

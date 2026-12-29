@@ -965,6 +965,7 @@ impl Workspace {
                 hosts,
                 active: active_idx,
                 window: None,
+                closed: false,
             };
             crate::app::Initial::Reopen(record, Vec::new())
         } else if let Some((conn, w)) = members.first() {

@@ -338,6 +338,7 @@ impl Daemon {
                     }
                 }
                 log::info!("session {}: exited ({code:?})", s.id);
+                daemon.resurrect.ended(s.id, code);
                 daemon.sessions.lock().remove(&s.id);
                 #[cfg(unix)]
                 if crate::systemd::has_fd_store() {
@@ -520,6 +521,8 @@ impl Daemon {
             send(&frame, &|conn, _| conns.contains(&conn));
         }
         if changes.list {
+            // A closed workspace mustn't come back after a power cut either.
+            self.resurrect.wake();
             let (list, seq) = self.with_workspaces(|w, alive| (w.list(alive), w.version()));
             if let Ok(frame) = goatty_proto::encode(&goatty_proto::ServerMsg::WorkspacesChanged { seq, list }) {
                 send(&frame, &|_, live| live.watches_workspaces());

@@ -29,9 +29,11 @@
 //! learns the session ids through hooks it installs instead.
 //!
 //! `goattyd stop` keeps the record, so the next goattyd brings the tabs back
-//! too. Closing a tab (`Kill`) drops its session from the record right away;
-//! a shell that exits on its own is dropped after [`GRACE`], so the shells a
-//! shutdown ends one by one before goattyd itself stay in it.
+//! too. Closing a tab (`Kill`) or leaving its shell (`exit`) drops its
+//! session from the record right away, on the disk, so a power cut doesn't
+//! bring it back. A shell that may have been ended by a signal ([`left`]) is
+//! dropped after [`GRACE`], so the shells a shutdown ends one by one before
+//! goattyd itself stay in it.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -46,7 +48,7 @@ use goatty_config::RestoreSettings;
 use goatty_proto::{SessionId, WinSize};
 use goatty_shell::agent_hooks::{Report, read_report};
 use goatty_term::process::Process;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::server::Daemon;
@@ -57,7 +59,11 @@ use crate::workspaces::{SavedWorkspace, Workspaces};
 const VERSION: u32 = 1;
 /// How often the record is brought up to date.
 const EVERY: Duration = Duration::from_secs(5);
-/// How long a session whose shell exited on its own stays in the record.
+/// After a tab closed: how long to wait for the others closed with it (and
+/// the layout without them) before bringing the record up to date.
+const SETTLE: Duration = Duration::from_millis(100);
+/// How long a session whose shell may have been ended by a shutdown stays in
+/// the record ([`left`]).
 const GRACE: Duration = Duration::from_secs(15);
 /// How long a resurrected managed zsh may take to its first prompt before
 /// the command is typed anyway (zsh reads it once it's ready).
@@ -350,9 +356,13 @@ pub(crate) struct Keeper {
     /// Held while the record is built and written, so [`Keeper::stop`]
     /// waits for a write under way.
     state: Mutex<KeeperState>,
-    /// Sessions whose tab was closed: they leave the record right away. Its
-    /// own short lock, so closing a tab never waits for a write.
+    /// Sessions whose tab was closed or whose shell the user left: they leave
+    /// the record right away. Its own short lock, so closing a tab never
+    /// waits for a write.
     closed: Mutex<HashSet<SessionId>>,
+    /// Something the record mustn't keep is gone: update it now, not at the
+    /// next [`EVERY`] (a power cut in between would bring it back).
+    wake: (Mutex<bool>, Condvar),
     /// What brought-back tabs start again, until it runs (or [`PENDING`]
     /// passed): the shell is in the foreground meanwhile, and the record
     /// mustn't lose the command then.
@@ -380,6 +390,7 @@ impl Keeper {
             reports,
             state: Mutex::default(),
             closed: Mutex::default(),
+            wake: (Mutex::new(false), Condvar::new()),
             pending: Mutex::default(),
             stopped: AtomicBool::new(false),
         }
@@ -407,6 +418,20 @@ impl Keeper {
     /// The tab showing `id` was closed.
     pub(crate) fn closed(&self, id: SessionId) {
         self.closed.lock().insert(id);
+        self.wake();
+    }
+
+    /// Session `id`'s shell or program ended (call while it's still listed).
+    pub(crate) fn ended(&self, id: SessionId, code: Option<u32>) {
+        if left(code) {
+            self.closed(id);
+        }
+    }
+
+    /// Bring the record up to date now.
+    pub(crate) fn wake(&self) {
+        *self.wake.0.lock() = true;
+        self.wake.1.notify_one();
     }
 
     /// goattyd is stopping: the record stays as it is, for the next one.
@@ -427,7 +452,15 @@ impl Keeper {
                 if d.resurrect.stopped.load(Ordering::SeqCst) {
                     return;
                 }
-                std::thread::sleep(EVERY);
+                let (flag, wake) = &d.resurrect.wake;
+                let mut woken = flag.lock();
+                if !*woken {
+                    let _ = wake.wait_for(&mut woken, EVERY);
+                }
+                if std::mem::take(&mut *woken) {
+                    drop(woken);
+                    std::thread::sleep(SETTLE);
+                }
             }
         })?;
         Ok(())
@@ -439,29 +472,37 @@ impl Keeper {
             return;
         }
         let programs = daemon.host.settings().value.restore.programs;
+        // Before the sessions: one closed after this is still in both, and
+        // wakes the next update.
+        let closed = self.closed.lock().clone();
         // Lock order: `workspaces`, then `sessions`.
         let (workspaces, sessions) = {
             let w = daemon.workspaces.lock();
             let s = daemon.sessions.lock();
             (w.export(), s.values().cloned().collect::<Vec<Arc<Session>>>())
         };
-        let mut saved: Vec<Saved> = sessions.iter().map(|s| self.saved(s, &programs, now)).collect();
+        let mut saved: Vec<Saved> = sessions.iter().filter(|s| !closed.contains(&s.id)).map(|s| self.saved(s, &programs, now)).collect();
         saved.sort_by_key(|s| s.id);
-        let next = Record { version: VERSION, next_session: daemon.next_session.load(Ordering::SeqCst), sessions: saved, workspaces };
-        let closed = self.closed.lock().clone();
+        let mut next = Record { version: VERSION, next_session: daemon.next_session.load(Ordering::SeqCst), sessions: saved, workspaces };
         let KeeperState { written, missing } = &mut *state;
+        let mut waiting = false;
         if let Some(written) = written {
             let live: HashSet<SessionId> = next.sessions.iter().map(|s| s.id).collect();
-            let gone: Vec<SessionId> = written.sessions.iter().map(|s| s.id).filter(|id| !live.contains(id)).collect();
+            let gone: Vec<SessionId> =
+                written.sessions.iter().map(|s| s.id).filter(|id| !live.contains(id) && !closed.contains(id)).collect();
             missing.retain(|id, _| gone.contains(id));
-            let mut waiting = false;
             for id in gone {
                 let since = *missing.entry(id).or_insert(now);
-                waiting |= !closed.contains(&id) && now.duration_since(since) < GRACE;
+                waiting |= now.duration_since(since) < GRACE;
             }
-            // A shell that just exited may be the first of a shutdown's:
-            // keep the record as it was a little longer.
-            if waiting || *written == next {
+            // A shell that just ended may be the first of a shutdown's: keep
+            // the record as it was a little longer (windows drop the tabs of
+            // ended shells from the layouts too), but for what was closed.
+            if waiting {
+                next = written.clone();
+                next.sessions.retain(|s| !closed.contains(&s.id));
+            }
+            if *written == next {
                 return;
             }
         }
@@ -471,8 +512,13 @@ impl Keeper {
                 for gone in state.written.iter().flat_map(|w| &w.sessions).filter(|s| !live.contains(&s.id)) {
                     self.drop_report(gone.id);
                 }
-                self.closed.lock().retain(|id| live.contains(id));
-                state.missing.clear();
+                // Ids aren't used twice: one that's neither running nor in
+                // the record any more can't come back into it.
+                let running = daemon.live();
+                self.closed.lock().retain(|id| running.contains(id) || next.sessions.iter().any(|s| s.id == *id));
+                if !waiting {
+                    state.missing.clear();
+                }
                 state.written = Some(next);
             }
             Err(e) => log::warn!("couldn't save the sessions to bring back after a reboot: {e}"),
@@ -484,7 +530,11 @@ impl Keeper {
         if record.sessions.is_empty() {
             return match std::fs::remove_file(file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
+                Err(_) => Ok(()),
+                Ok(()) => {
+                    goatty_config::store::sync_parent(file);
+                    Ok(())
+                }
             };
         }
         make_private_dir(file.parent().expect("the record is in a directory"))?;
@@ -495,8 +545,7 @@ impl Keeper {
         open.mode(0o600);
         let mut f = open.open(&tmp)?;
         f.write_all(&serde_json::to_vec(record).map_err(std::io::Error::other)?)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, file)
+        goatty_config::store::replace_durably(f, &tmp, file)
     }
 }
 
@@ -529,6 +578,18 @@ impl Keeper {
         let resume = resume.or(pending.filter(|_| shell));
         Saved { id: s.id, cwd: s.current_cwd(), cols, rows, resume }
     }
+}
+
+/// Whether the user left the shell (`exit`, Ctrl+D) or its program was done,
+/// rather than a shutdown ending it. That gives 1 (what `Pty::try_wait` says
+/// after any signal, and how zsh answers SIGHUP) or 128 + the signal, and on
+/// Windows 1 or an NTSTATUS. Someone may leave a shell with 1 too: it can't
+/// be told apart, so it waits [`GRACE`] out.
+fn left(code: Option<u32>) -> bool {
+    const HUP: u32 = 128 + 1;
+    const KILL: u32 = 128 + 9;
+    const TERM: u32 = 128 + 15;
+    code.is_some_and(|c| c <= 255 && !matches!(c, 1 | HUP | KILL | TERM))
 }
 
 /// A folder only this user can read (0700 on Unix).
@@ -654,6 +715,17 @@ mod tests {
         );
         assert!(own_args(&args(&["node"])).is_empty());
         assert!(own_args(&[]).is_empty());
+    }
+
+    #[test]
+    fn leaving_a_shell_is_not_a_shutdown() {
+        for code in [0, 2, 127, 130] {
+            assert!(left(Some(code)), "{code}");
+        }
+        for code in [1, 129, 137, 143, 0xC000_013A] {
+            assert!(!left(Some(code)), "{code}");
+        }
+        assert!(!left(None), "unknown");
     }
 
     #[test]

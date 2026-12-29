@@ -249,3 +249,83 @@ fn nothing_comes_back_when_it_is_switched_off() {
     let _daemon = goattyd(home);
     assert!(list(home).is_empty());
 }
+
+/// The power goes: goattyd and its shells are gone at once. What the next
+/// goattyd brings back.
+fn after_power_loss(home: &Path, mut daemon: Daemon) -> Vec<u64> {
+    daemon.0.kill().unwrap();
+    daemon.0.wait().unwrap();
+    let _daemon = goattyd(home);
+    list(home).iter().map(|s| s.id).collect()
+}
+
+fn recorded(home: &Path, id: u64) -> bool {
+    record(home).is_some_and(|r| r.contains(&format!(r#""id":{id},"#)))
+}
+
+/// Well below the record's regular update (5 s) and the grace period for
+/// shells that were ended (15 s).
+const SOON: Duration = Duration::from_millis(1500);
+
+#[test]
+fn a_tab_closed_just_before_the_power_went_stays_closed() {
+    let dir = tempfile::Builder::new().prefix("goatty-test-").tempdir().unwrap();
+    let home = dir.path();
+    let daemon = goattyd(home);
+    let mut s = connect(home);
+    let (kept, closed) = (create(&mut s, 1, home), create(&mut s, 2, home));
+    wait_for(20, "the record", || recorded(home, kept) && recorded(home, closed));
+    send(&mut s, &ClientMsg::Kill { req: 3, session: closed });
+    std::thread::sleep(SOON);
+    assert_eq!(after_power_loss(home, daemon), [kept]);
+}
+
+#[test]
+fn a_shell_left_with_exit_just_before_the_power_went_stays_closed() {
+    let dir = tempfile::Builder::new().prefix("goatty-test-").tempdir().unwrap();
+    let home = dir.path();
+    let daemon = goattyd(home);
+    let mut s = connect(home);
+    let (kept, left) = (create(&mut s, 1, home), create(&mut s, 2, home));
+    wait_for(20, "the record", || recorded(home, kept) && recorded(home, left));
+    // With the status of its last command, as Ctrl+D would.
+    send(&mut s, &ClientMsg::Input { session: left, data: b"exit 3\r".to_vec() });
+    std::thread::sleep(SOON);
+    assert_eq!(after_power_loss(home, daemon), [kept]);
+}
+
+#[test]
+fn the_last_tab_closed_just_before_the_power_went_stays_closed() {
+    let dir = tempfile::Builder::new().prefix("goatty-test-").tempdir().unwrap();
+    let home = dir.path();
+    let daemon = goattyd(home);
+    let mut s = connect(home);
+    let only = create(&mut s, 1, home);
+    wait_for(20, "the record", || recorded(home, only));
+    send(&mut s, &ClientMsg::Kill { req: 2, session: only });
+    std::thread::sleep(SOON);
+    assert_eq!(after_power_loss(home, daemon), [0_u64; 0]);
+}
+
+/// A shutdown ends the shells first and goattyd a little later: those tabs
+/// weren't closed, also when another one was closed right before.
+#[test]
+fn shells_ended_by_a_shutdown_come_back_without_the_tab_closed_before_it() {
+    let dir = tempfile::Builder::new().prefix("goatty-test-").tempdir().unwrap();
+    let home = dir.path();
+    let daemon = goattyd(home);
+    let mut s = connect(home);
+    let (a, b, closed) = (create(&mut s, 1, home), create(&mut s, 2, home), create(&mut s, 3, home));
+    wait_for(20, "the record", || [a, b, closed].iter().all(|&id| recorded(home, id)));
+    let pids: Vec<i32> = list(home).iter().filter(|s| s.id != closed).filter_map(|s| s.pid).map(|p| p as i32).collect();
+    assert_eq!(pids.len(), 2);
+    for pid in pids {
+        // SAFETY: plain syscall; the pids are the sandboxed daemon's shells.
+        unsafe { libc::kill(pid, libc::SIGHUP) };
+    }
+    send(&mut s, &ClientMsg::Kill { req: 4, session: closed });
+    // Past a regular update.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(list(home).is_empty());
+    assert_eq!(after_power_loss(home, daemon), [a, b]);
+}

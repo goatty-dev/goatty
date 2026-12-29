@@ -172,10 +172,8 @@ impl SavedWorkspaces {
         let tmp = path.with_extension("json.tmp");
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(text.as_bytes())?;
-        f.flush()?;
-        drop(f);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        // On the disk: a power cut mustn't bring closed workspaces back.
+        goatty_config::store::replace_durably(f, &tmp, path)
     }
 
     fn save_locked(&self, path: &Path) -> std::io::Result<()> {
@@ -409,6 +407,9 @@ impl Store {
                     }
                 }
             });
+            if let Ok(mut w) = WRITER.lock() {
+                *w = Some(tx.clone());
+            }
             tx
         })
     }
@@ -638,6 +639,20 @@ fn once_each(hosts: &[SavedHost]) -> Vec<SavedHost> {
         }
     }
     out
+}
+
+/// The writer of this process, for [`wait_written`].
+static WRITER: std::sync::Mutex<Option<mpsc::Sender<Write>>> = std::sync::Mutex::new(None);
+
+/// The app is over: wait for the last write, like [`super::reopen::wait_written`].
+pub fn wait_written() {
+    let writer = WRITER.lock().ok().and_then(|mut w| w.take());
+    if let Some(writer) = writer {
+        let (tx, rx) = flume::bounded(1);
+        if writer.send(Write::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
+        }
+    }
 }
 
 /// Initialize the global store and flush pending writes on quit.

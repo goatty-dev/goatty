@@ -51,7 +51,7 @@ Colored logos are rasterized at exactly the size they're drawn in device pixels 
 
 ## Resuming after a reboot
 
-A restart of goattyd keeps the agents running (#131). When the shells ended with goattyd (a reboot, a crash, `goattyd stop`, `systemctl --user stop`, logging out), the next goattyd reopens every tab in its folder and resumes the agent's conversation there (#344, `goatty-daemon/src/resurrect.rs`; Settings → Shell → After a restart, `restore.*` in `host.json`). Which conversation, best first:
+A restart of goattyd keeps the agents running (#131). When the shells ended with goattyd (a reboot, a crash, `goattyd stop`, `systemctl --user stop`, logging out), the next goattyd reopens every tab in its folder and resumes the agent's conversation there (#344, `goatty-daemon/src/resurrect.rs`; Settings → Shell → After a restart, `restore.*` in `host.json`). A tab closed, or a shell left with `exit`, before that is taken out of the record at once and stays closed. Only a shell that ended with status 1 or by a signal waits 15 s, because a shutdown ends shells that way too. Which conversation, best first:
 
 1. **The agent's session hook**, when the user installed it (the "… hook" rows there, or `goattyd agent-hooks install [agent]`, which names the files and asks first; `goatty_shell::agent_hooks`). goattyd sets `GOATTY_AGENT_REPORT` in every session; the agent runs `goattyd agent-hook <agent>` when it starts, resumes or clears a conversation, and that writes the session id to the file the variable names. This works on every platform. The hook formats follow herdr's integrations:
 
