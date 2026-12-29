@@ -7,6 +7,12 @@ import { Aside } from "@astrojs/starlight/components";
 
 **First stop:** open [Settings → Troubleshooting](goatty://settings/troubleshooting) for a one-line summary, every problem in your settings files (with a **Show** button that jumps to the setting), and the active host's shell: tools, startup time, and errors. **Copy report** puts it all on your clipboard. [About](goatty://settings/about) shows a short version and connection summary.
 
+## Managed shell features aren't showing up
+
+goatty's suggestions, highlighting, prompt, and plugins need **zsh** on Linux (and inside WSL distributions) and **PowerShell 7.6+** on Windows. Without `zsh`, goatty starts your login shell as is.
+
+Open [Settings → Troubleshooting](goatty://settings/troubleshooting) (or run `goatty shell status`) to see what's missing and copy the install command for your system.
+
 ## A command isn't found
 
 A program works in your old terminal but not in goatty:
@@ -20,14 +26,14 @@ Remember to [reload running shells](/docs/using/managed-zsh#applying-changes--di
 ## An installed plugin says its tool is missing
 
 - Open [Settings → Plugins](goatty://settings/plugins) and click **Install missing tool** (or check [Troubleshooting](goatty://settings/troubleshooting)).
-- Or run `goattyd plugin repair` (or `goattyd plugin repair <id>`) on that host.
+- Or run `goatty plugin repair` (or `goattyd plugin repair <id>` on a remote host).
 - **macOS:** if a plugin has no standalone macOS download (like `eza`), install it with Homebrew (`brew install eza`) and goatty picks it up automatically. On Apple silicon, plugins with only an Intel build prompt if Rosetta 2 isn't installed yet.
 
 ## Tabs or coding agents didn't resume after a reboot
 
 - Check that [Reopen tabs](goatty://settings/tabs?setting=restore.sessions) and [Resume coding agents](goatty://settings/tabs?setting=restore.agents) are enabled on that host.
-- If a coding agent resumed the *wrong* conversation (or you had two tabs in the same repo), install its [agent session hook](/docs/using/coding-agents#agent-session-hooks) under [Settings → Tabs & panes → After a reboot](goatty://settings/tabs?setting=restore.agents) or run `goattyd agent-hooks install`.
-- If a hook row says **Update hook** (after moving or reinstalling `goattyd`), click it or re-run `goattyd agent-hooks install`.
+- If a coding agent resumed the *wrong* conversation (or you had two tabs in the same repo), install its [agent session hook](/docs/using/coding-agents#agent-session-hooks) under [Settings → Tabs & panes → After a reboot](goatty://settings/tabs?setting=restore.agents) or run `goatty agent-hooks install`.
+- If a hook row says **Update hook** (after moving or reinstalling `goattyd`), click it or re-run `goatty agent-hooks install`.
 - Interactive programs only restart if listed under [Programs to start again](goatty://settings/tabs?setting=restore.programs) — builds and arbitrary commands are skipped on purpose.
 
 ## Prompt icons show as boxes
@@ -48,24 +54,24 @@ If that resolves it, disable [plugins](goatty://settings/plugins) one by one or 
 
 - Shell settings stay in a draft until you click **Apply** (and reload open shells).
 - Rows labeled *Set by GOATTY_…* are temporarily overridden by an environment variable.
-- Invalid entries in `settings.json` or `host.json` fall back to defaults and are listed on [Backup & reset](goatty://settings/backup).
+- Invalid entries in `settings.json` or `host.json` fall back to defaults and are listed on [Troubleshooting](goatty://settings/troubleshooting).
 
 ## Connecting to a remote host fails
 
 goatty displays the exact error in the tab and offers a fix (**Install goattyd**, **Update and restart**, **Retry**, or **Plain SSH**). If it keeps failing:
 
-- Confirm plain `ssh myserver` works in a terminal (on a remote Mac, make sure *System Settings → General → Sharing → Remote Login* is turned on).
+- Confirm plain `ssh myserver` works in a terminal (on a remote Mac, make sure *System Settings → General → Sharing → Remote Login* is turned on; on a remote Windows PC, make sure *OpenSSH Server* is installed and running).
 - Try **Plain SSH** to separate SSH/network issues from `goattyd`.
 
 ## Outdated `goattyd`
 
 On Linux and macOS hosts — over SSH, WSL, or Tailscale — goatty updates and restarts an older `goattyd` automatically without interrupting your shells. If prompted (for very old daemons or Windows), use **Update and restart** or run `goattyd restart`. On Windows, upgrading stops `goattyd` during install, and your tabs/agents resume when it starts back up.
 
-## Tailscale pairing issues
+## Local network & Tailscale pairing issues
 
-- Tailscale must already be installed and logged in on both computers.
-- Sharing a computer needs one `tailscale serve` route, which Tailscale only lets root add. goatty shows the exact `sudo tailscale serve …` command to run once — it never runs `sudo` itself.
-- Host missing from discovery? Pair directly by hostname, MagicDNS name, or IP in [Settings → Network](goatty://settings/network) (or enable [Include tagged and shared devices](goatty://settings/network?setting=tailnet.all_devices)).
+- **Local network (LAN):** make sure both devices are on the same Wi-Fi/network, **Discoverable on local network (LAN)** is on for the computer you want to open, and [Find computers on your local network (LAN)](goatty://settings/network?setting=tailnet.discover_lan) is on. If discovery is blocked by your router or firewall, paste the full `goatty-pair:…` code under [Settings → Network → Add a computer](goatty://settings/network) instead.
+- **Tailscale:** Tailscale must already be installed and logged in on both devices. Sharing a computer over Tailscale needs one `tailscale serve` route, which Tailscale only lets an administrator add — goatty shows the exact `sudo tailscale serve …` command (or Administrator PowerShell command on Windows) to run once, and never elevates itself.
+- **Host missing from Tailscale discovery?** Pair directly by hostname, MagicDNS name, or IP in [Settings → Network](goatty://settings/network), or enable [Include tagged and shared devices](goatty://settings/network?setting=tailnet.all_devices).
 
 ## macOS Gatekeeper / Windows SmartScreen
 

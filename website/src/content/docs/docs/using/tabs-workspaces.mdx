@@ -7,7 +7,7 @@ import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 
 ```text
 workspace           named set of tabs, shared live across windows
- └─ tab             on any host: this computer, SSH, WSL, or Tailscale
+ └─ tab             on any host: this computer, local network, Tailscale, SSH, or WSL
      ├─ tiled panes     split layout
      └─ floating panes  resizable overlays above the tab
 ```
@@ -16,7 +16,7 @@ workspace           named set of tabs, shared live across windows
 
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> (<kbd>Cmd</kbd>+<kbd>T</kbd> on macOS) opens a tab in the current directory. Right-click **+** for another host, detached tabs, or a new window (on Windows it also lists your [WSL distributions](/docs/using/remote-hosts#wsl-distributions-windows), Command Prompt, and Windows PowerShell). Right-click any tab to rename, duplicate, detach, or close it.
 
-**Drag tabs between windows:** drop a tab onto another goatty window to move it there, or drop it anywhere outside goatty to give it a window of its own (also **Move to new window** in the tab's right-click menu). The shells inside keep running — nothing restarts or reconnects.
+**Drag tabs out of a window:** drag a tab anywhere outside its window to tear it off into a window of its own (also **Move to new window** in the tab's right-click menu). To move a tab to another workspace, drop it onto the workspace switcher or use **Move to workspace** in its menu. The shells inside keep running — nothing restarts or reconnects.
 
 | Linux & Windows | macOS | Does |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ Pick your tab bar under [Appearance → Tabs](goatty://settings/appearance?setti
 | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>←↑↓→</kbd> | Resize pane |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Zoom pane, and back |
 
-New panes open in the focused pane's folder on the same host. The palette also has split left/up, swap, rotate, equalize, move pane to another tab, and merge tab. Dim unfocused splits with [Fade inactive panes](goatty://settings/tabs?setting=panes.dim_inactive).
+New panes open in the focused pane's folder on the same host. The palette also has split left/up, swap, rotate, equalize, move pane to another tab, and merge tab. Dim unfocused splits with [Fade inactive panes](goatty://settings/tabs?setting=panes.dim_inactive), or turn on [Focus follows mouse](goatty://settings/tabs?setting=panes.focus_follows_mouse) so hovering over a split or floating pane focuses it automatically (it pauses while selecting text, dragging, or using menus).
 
 Closing a pane with a running program asks first and offers **Detach** to keep it alive. See [Sessions & resuming](/docs/using/sessions).
 

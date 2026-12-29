@@ -82,7 +82,7 @@ export default defineConfig({
         starlightLlmsTxt({
           projectName: "goatty",
           description:
-            "goatty is a fast, batteries-included GPU-rendered terminal for Linux, macOS, and Windows. It ships a managed zsh (autosuggestions, syntax highlighting, fuzzy search and a prompt work from the first command), a visual settings GUI instead of config files, tabs/panes/workspaces, remote hosts over SSH and Tailscale, plugins, and a daemon (goattyd) that keeps sessions running after the window closes.",
+            "goatty is a fast, batteries-included GPU-rendered terminal for Linux, macOS, and Windows, with Android and iOS companion apps. It ships a managed shell (autosuggestions, syntax highlighting, fuzzy search and a prompt work from the first command), a visual settings GUI instead of config files, tabs/panes/workspaces, remote hosts over the local network, Tailscale, SSH and WSL, plugins, and a daemon (goattyd) that keeps sessions running after the window closes.",
           details: [
             "- Install on Linux or macOS: `curl -fsSL " +
               new URL("/install.sh", site).href +
@@ -115,7 +115,7 @@ export default defineConfig({
               label: "Using goatty",
               paths: ["docs/using/**"],
               description:
-                "tabs, panes, workspaces, sessions, coding agents, managed shell, snippets and remote hosts",
+                "tabs, panes, workspaces, sessions, coding agents, managed shell, snippets, remote hosts and mobile apps",
             },
             {
               label: "Customize",
@@ -196,6 +196,7 @@ export default defineConfig({
             { label: "Managed shell", slug: "docs/using/managed-zsh" },
             { label: "Snippets & commands", slug: "docs/using/snippets" },
             { label: "Remote hosts", slug: "docs/using/remote-hosts" },
+            { label: "Mobile apps", slug: "docs/using/mobile" },
           ],
         },
         {

@@ -48,7 +48,7 @@ Plugins can also add entries to the command palette, right-click menu, and short
 ## Updates & repairing missing tools
 
 - **Updates:** goatty checks registries in the background and notifies you — never auto-installing. Minor bumps install in one click; updates that add permissions or change shell code open a changes-only review ([Tell me about plugin updates](goatty://settings/notifications?setting=plugins.notify_updates)).
-- **Missing tools:** if an installed plugin's binary goes missing or becomes outdated, [Settings → Plugins](goatty://settings/plugins) and [Troubleshooting](goatty://settings/troubleshooting) flag it and offer **Install missing tool** — or run `goattyd plugin repair` on that host.
+- **Missing tools:** if an installed plugin's binary goes missing or becomes outdated, [Settings → Plugins](goatty://settings/plugins) and [Troubleshooting](goatty://settings/troubleshooting) flag it and offer **Install missing tool** — or run `goatty plugin repair` (or `goattyd plugin repair` on a remote host).
 
 ## Linux, macOS & Windows support
 
@@ -64,14 +64,14 @@ Have a few scripts or helpers you use everywhere? Wrap them in a **personal plug
 1. Create one from scripts you already have (or start from a template script):
 
    ```bash
-   goattyd plugin create notes --script ~/bin/note
+   goatty plugin create notes --script ~/bin/note
    ```
 
    It lands in `~/.config/goatty/plugins/notes/` (`%APPDATA%\goatty\plugins\` on Windows), and you review it before it installs.
 
 2. Edit it there — **Open folder** on its page in [Settings → Plugins](goatty://settings/plugins) takes you to it.
 
-3. Click **Reload** (or run `goattyd plugin reload notes`) to review what changed and install the new version.
+3. Click **Reload** (or run `goatty plugin reload notes`) to review what changed and install the new version.
 </Steps>
 
 Personal plugins [sync](/docs/customize/sync) to your other hosts with the rest of your shell setup. Another host installs one on its own only once you've approved those exact files there; otherwise it waits for your review. Scripts are per OS, so a Windows host needs its own `.ps1` version.
@@ -92,24 +92,24 @@ Plugins declare concrete permissions (`binaries`, `shell-code`, `aliases`, `env`
 
 ## From the command line
 
-Run on the host:
+Run locally with `goatty` (or `goattyd` on a remote host):
 
 ```bash
-goattyd plugin search eza            # browse registries
-goattyd plugin info eza              # settings and permissions
-goattyd plugin install eza           # prints the plan, asks [y/N]
-goattyd plugin list                  # installed plugins, updates, problems
-goattyd plugin update                # install newer versions (same review)
-goattyd plugin repair                # download missing/outdated tools
-goattyd plugin set eza KEY VALUE     # change a plugin setting
-goattyd plugin disable eza           # keep installed, exclude from shell
-goattyd plugin create notes          # start a personal plugin
-goattyd plugin reload notes          # review and install your edits
+goatty plugin search eza            # browse registries
+goatty plugin info eza              # settings and permissions
+goatty plugin install eza           # prints the plan, asks [y/N]
+goatty plugin list                  # installed plugins, updates, problems
+goatty plugin update                # install newer versions (same review)
+goatty plugin repair                # download missing/outdated tools
+goatty plugin set eza KEY VALUE     # change a plugin setting
+goatty plugin disable eza           # keep installed, exclude from shell
+goatty plugin create notes          # start a personal plugin
+goatty plugin reload notes          # review and install your edits
 ```
 
 ## Publish to the registry
 
-Plugins are plain TOML manifests. Start from the [plugin template](https://github.com/goatty-dev/goatty-plugin-template) (includes a Claude Code skill), test locally with `goattyd plugin install --path ./my-plugin`, and submit to [goatty-registry](https://github.com/goatty-dev/goatty-registry). Full reference: [plugins technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/plugins.md).
+Plugins are plain TOML manifests. Start from the [plugin template](https://github.com/goatty-dev/goatty-plugin-template) (includes a Claude Code skill), test locally with `goatty plugin install --path ./my-plugin`, and submit to [goatty-registry](https://github.com/goatty-dev/goatty-registry). Full reference: [plugins technical docs](https://github.com/goatty-dev/goatty/blob/main/docs/plugins.md).
 
 ### Showcase
 

@@ -1,11 +1,65 @@
 ---
 title: Remote hosts
-description: Open Linux, macOS, and Windows machines over SSH or Tailscale, and WSL distributions on Windows — with sessions that stay alive and one shell setup everywhere.
+description: Open Linux, macOS, and Windows machines over your local network, Tailscale, or SSH, plus WSL distributions on Windows — with sessions that stay alive and one shell setup everywhere.
 ---
 
 import { Aside, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
 
 A **host** is any Linux, macOS, or Windows computer running `goattyd`. Open remote tabs right alongside local ones — with the same persistence, [workspaces](/docs/using/tabs-workspaces), inline images, and [managed shell](/docs/using/managed-zsh). Rendering stays on your local GPU so slow links stay responsive.
+
+## Pair on your local network or Tailscale
+
+Pair two computers (or your phone) without SSH keys or port forwarding.
+
+- **Local network (LAN):** computers sharing themselves on the same Wi-Fi or network show up automatically — no Tailscale or SSH needed, and every connection is end-to-end encrypted.
+- **Tailscale:** the same pairing works away from home using the Tailscale you already installed and logged in to. goatty never installs Tailscale, logs in, or runs `sudo`.
+
+[Settings → Network](goatty://settings/network) walks you through pairing:
+
+<Tabs>
+  <TabItem label="Same network or Tailscale" icon="laptop">
+    <Steps>
+    1. On the computer you want to open, go to [Settings → Network](goatty://settings/network) and click **Show pairing code** (this turns on sharing automatically).
+    2. On the computer you're using, click **Pair** next to it under **Your computers** and type the short code (`XXXX-XXXX`) — or leave it blank to confirm a matching 6-digit code on both screens.
+    </Steps>
+
+    If the other computer isn't discovered automatically, click **Add a computer** and paste the long pairing code instead.
+  </TabItem>
+
+  <TabItem label="Headless server / VPS" icon="seti:shell">
+    <Steps>
+    1. On the server, run `goattyd net pair` (add `--lan` if it doesn't use Tailscale). It prints both a short code and a one-time pairing code and copies it to your clipboard (press <kbd>C</kbd> then <kbd>Enter</kbd> to copy it again).
+    2. On your computer, paste it under [Settings → Network → Add a computer](goatty://settings/network), or run `goatty net pair` and paste it when asked.
+    </Steps>
+  </TabItem>
+
+  <TabItem label="Already reachable over SSH" icon="rocket">
+    No code needed: goatty sets up Tailscale Serve and pairs over your SSH connection. Click **Add a computer → Reach it with SSH instead?** on [Settings → Network](goatty://settings/network) (or **Open HOST without SSH → Pair** while a tab shows that host), or run:
+
+    ```bash
+    goatty net pair --ssh myserver
+    ```
+
+    Open tabs on that host switch over to Tailscale in place — the shells keep running, and SSH stays available as a fallback.
+  </TabItem>
+
+  <TabItem label="Phone or tablet" icon="mobile-android">
+    <Steps>
+    1. On the computer you want to open, click **Pair a phone** on [Settings → Network](goatty://settings/network) (or run `goattyd net pair --qr`, with `--lan` for local Wi-Fi only).
+    2. In the goatty mobile app, tap **Scan a code** and point the camera at the QR code.
+    </Steps>
+
+    See [Mobile apps](/docs/using/mobile) for installing the app and connecting away from home.
+  </TabItem>
+</Tabs>
+
+Once paired, connect from the host switcher (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) or `goatty --net myserver` (alias `--tailnet`). A pairing code works once and expires after five minutes.
+
+**Your computers** on [Settings → Network](goatty://settings/network) shows paired devices and discovered computers in one list. Pairing is one-way — the device that pairs can open the other — so each row says which way it works (*You can open it from here*, *It can open this computer*, or *Paired both ways*), and one **Unpair** click removes both directions. Toggle **Discoverable on local network (LAN)** under **Sharing**, and find ports and discovery options under **Advanced** (`goatty net list` / `goattyd net status` on the command line).
+
+<Aside type="note" title="Tailscale permission">
+  Sharing a computer over Tailscale adds one `tailscale serve` route, which Tailscale only lets an administrator add. goatty never elevates itself — it shows you the exact `sudo tailscale serve …` command (or Administrator PowerShell command on Windows) to run once.
+</Aside>
 
 ## Connect over SSH
 
@@ -13,14 +67,23 @@ Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</
 
 goatty uses your normal `ssh`, so `~/.ssh/config`, keys, `ssh-agent`, `ProxyJump`, and Tailscale SSH all work. Password, passphrase, and host-key prompts appear as a dialog in the goatty window you connected from.
 
-- **First connection (Linux, macOS & Windows):** if `goattyd` isn't installed on the host yet, goatty offers to copy its bundled daemon into `~/.local/share/goatty/bin` (`%LOCALAPPDATA%\goatty\bin` on Windows) — no `sudo`, nothing else touched. To reach another Mac over SSH, turn on *System Settings → General → Sharing → Remote Login* on that Mac.
-- **Automatic updates:** on Linux and macOS hosts, goatty updates and restarts an older `goattyd` automatically without interrupting your running shells — over SSH, WSL, and Tailscale alike.
+- **First connection (Linux, macOS & Windows):** if `goattyd` isn't installed on the host yet, goatty offers to copy its bundled daemon into `~/.local/share/goatty/bin` (`%LOCALAPPDATA%\goatty\bin` on Windows) — no `sudo`, nothing else touched. On a remote Mac, turn on *System Settings → General → Sharing → Remote Login*; on a remote Windows PC, enable Windows' *OpenSSH Server* under *Settings → System → Optional features*.
+- **Automatic updates:** on Linux and macOS hosts, goatty updates and restarts an older `goattyd` automatically without interrupting your running shells — over SSH, WSL, local network, and Tailscale alike. On Windows, upgrading `goattyd` stops sessions during the update and resumes them once it restarts.
 
 Manage saved hosts under [Settings → Hosts](goatty://settings/hosts):
 
 - Add hosts with display names and [tab colors](goatty://settings/hosts?setting=ssh.hosts).
 - [Include hosts from `~/.ssh/config`](goatty://settings/hosts?setting=ssh.discover).
 - Choose whether hosts [open in a new tab or window](goatty://settings/hosts?setting=ssh.open_in) (<kbd>Shift</kbd>+<kbd>Enter</kbd> in the picker uses the other).
+
+### One computer, several connections
+
+If you can reach the same machine in more than one way — for example paired on your local network or Tailscale, plus an SSH entry on your LAN and another over Tailscale — goatty groups them into **one computer** in the host list instead of showing duplicates.
+
+- **Automatic fallback:** goatty tries your preferred connection first and falls back to the others if a connection fails or drops while you're working.
+- **Set your preference:** choose which kind of connection to try first globally under [Settings → Hosts → Connecting → Try first](goatty://settings/hosts?setting=ssh.prefer_route), or pick a specific connection for one computer on [Settings → Hosts](goatty://settings/hosts).
+- **Switch by hand:** right-click the host's tab group → **Connection**, or run **SSH: Pick a host's connection…** from the command palette. Open tabs move onto the chosen connection without restarting your shells.
+- **Keep entries separate:** turn off [Show each computer once](goatty://settings/hosts?setting=ssh.merge_routes) if you prefer to see every route as its own host.
 
 ### Plain SSH & custom transports (`--via`)
 
@@ -38,53 +101,11 @@ On Windows, every WSL distribution is a host of its own. Pick one from the new-t
 The first time, goatty asks before installing `goattyd` inside the distribution. After that, WSL tabs work like any other host:
 
 - **Fast:** WSL 2 tabs connect directly to the distribution (no `wsl.exe` in between), so they open almost instantly and typing feels as quick as a local shell.
-- **Persistent:** tabs get goatty's [managed shell](/docs/using/managed-zsh) and keep running when you close the window.
+- **Persistent:** tabs get goatty's [managed shell](/docs/using/managed-zsh) (install `zsh` inside the distribution to get the full setup) and keep running when you close the window.
 - **Configurable from anywhere:** [Settings → Hosts](goatty://settings/hosts) lists your distributions with **Configure**, **Open**, and a tab color. Once a distribution [syncs](/docs/customize/sync), it appears as *Ubuntu (WSL)* in the **Applies to** picker like any other host.
 - **Lets WSL rest:** when a distribution has no tabs left, goatty lets it stop after 5 minutes, like any idle distribution — the next tab starts it again. Change or turn this off under [Idle distributions](goatty://settings/hosts?setting=wsl.release_when_idle).
 
 Prefer not to install anything? **Plain WSL** opens the distribution without it, just like Plain SSH. The same menu also opens **Command Prompt** and **Windows PowerShell** tabs, the way Windows Terminal does.
-
-## Connect over Tailscale
-
-Pair two machines on your tailnet without SSH. goatty uses your existing Tailscale installation — it never installs Tailscale, logs in, runs `sudo`, or opens its own network port.
-
-Pairing takes two steps, and [Settings → Network](goatty://settings/network) walks you through them (including a short checklist if Tailscale isn't set up yet):
-
-<Tabs>
-  <TabItem label="Two computers with screens" icon="laptop">
-    <Steps>
-    1. On the computer you want to open, go to [Settings → Network](goatty://settings/network) and click **Show pairing code**.
-    2. On the computer you're using, click **Add a computer** on the same page and paste the code. That's it — the first computer updates by itself.
-    </Steps>
-
-    Both computers already showing up in each other's list? Click **Pair** next to the name instead and confirm that both screens show the same 6-digit code.
-  </TabItem>
-
-  <TabItem label="Headless server / VPS" icon="seti:shell">
-    <Steps>
-    1. On the server, run `goattyd net pair`. It prints a one-time pairing code and copies it to your clipboard (press <kbd>C</kbd> then <kbd>Enter</kbd> to copy it again).
-    2. On your computer, paste it under [Settings → Network → Add a computer](goatty://settings/network), or run `goatty net pair` and paste it when asked.
-    </Steps>
-  </TabItem>
-
-  <TabItem label="Already reachable over SSH" icon="rocket">
-    No code needed: goatty sets up Tailscale Serve and pairs over your SSH connection. Click **Add a computer → Reach it with SSH instead?** on [Settings → Network](goatty://settings/network) (or **Open HOST without SSH → Pair** while a tab shows that host), or run:
-
-    ```bash
-    goatty net pair --ssh myserver
-    ```
-
-    Tabs you already have open on that host switch over to Tailscale in place — the shells keep running.
-  </TabItem>
-</Tabs>
-
-Once paired, connect from the host switcher or `goatty --tailnet myserver`.
-
-**Your computers** on [Settings → Network](goatty://settings/network) lists every computer you're connected with in one place. Pairing works one way — the computer where you paste the code can open the other — so each entry says which way it works (*You can open it from here*, *It can open this computer*, or *Paired both ways*), and one **Unpair** click removes both directions. Sharing, the port, and discovery live under **Advanced** (`goatty net list` / `goattyd net status` on the command line).
-
-<Aside type="note" title="One sudo command, once">
-  Sharing a computer adds one `tailscale serve` route, which Tailscale only lets root add. goatty shows the exact `sudo tailscale serve …` command to run once — it never runs `sudo` itself.
-</Aside>
 
 ## Working remotely
 

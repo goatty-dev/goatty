@@ -1,0 +1,122 @@
+---
+title: Mobile apps
+description: Open your goatty sessions and workspaces on Android and iOS — install the app, pair with a QR code, and use the terminal from your phone or tablet.
+---
+
+import { Aside, Card, CardGrid, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
+
+goatty's Android and iOS apps connect to your computers running `goattyd`, so you can pick up the same tabs, splits, workspaces, and coding agents from the sofa or the train. Plain SSH works too for servers without `goattyd`.
+
+Everything keeps running on the computer — closing the app or losing signal never stops your shells.
+
+## Install
+
+The mobile apps aren't in Google Play or the App Store yet.
+
+<Tabs>
+  <TabItem label="Android (10+)" icon="mobile-android">
+    Install with [Obtainium](https://github.com/ImranR98/Obtainium) so the app updates from GitHub Releases automatically:
+
+    <Steps>
+    1. In Obtainium, tap **Add App** and enter `https://github.com/goatty-dev/goatty`.
+    2. Turn on **Include prereleases** (the Android app currently ships with release candidates).
+    3. Tap **Add**, then **Install**.
+    </Steps>
+
+    Or download the `.apk` from [GitHub Releases](https://github.com/goatty-dev/goatty/releases) and open it on your phone. Manual `.apk` installs don't update themselves.
+  </TabItem>
+
+  <TabItem label="iPhone & iPad (iOS 17+)" icon="apple">
+    Install on your own device with an Apple ID (a free Apple ID runs the app for 7 days before you sign it again, keeping your hosts, keys, and settings; a paid Apple Developer account lasts a year):
+
+    - **From a finished `.ipa`:** download `goatty-ios` from the latest green run of the [macOS workflow](https://github.com/goatty-dev/goatty/actions/workflows/macos.yml?query=branch%3Amain+is%3Asuccess) (requires a GitHub login) and install `goatty.ipa` with [Sideloadly](https://sideloadly.io) or [AltStore](https://altstore.io).
+    - **From source:** build and run it in Xcode on a Mac.
+
+    Follow the step-by-step [iOS install guide](https://github.com/goatty-dev/goatty/blob/main/mobile/docs/ios-testing.md) for Developer Mode and signing instructions.
+  </TabItem>
+</Tabs>
+
+## Pair with a computer
+
+The fastest way to connect is a QR code — no IP addresses or SSH keys to type.
+
+<Steps>
+1. **Show the QR code on your computer.**
+
+   Open [Settings → Network](goatty://settings/network) and click **Pair a phone** (or run **Network: Pair a phone…** in the command palette).
+
+   On a headless server without the desktop app, run:
+
+   ```bash
+   goattyd net pair --qr          # over Tailscale (and local network if enabled)
+   goattyd net pair --lan --qr    # local Wi-Fi only, no Tailscale
+   ```
+
+2. **Scan it on your phone.**
+
+   In the goatty app, tap **Scan a code** and point the camera at the screen. Your phone pairs right away.
+</Steps>
+
+**Same Wi-Fi vs. away from home:** on the same network, pairing works on its own with end-to-end encryption — no SSH or Tailscale needed. To connect **from anywhere**, install the Tailscale app on both your computer and your phone, signed in to the same Tailscale network.
+
+### Other ways to add a host
+
+Tap **Add a host** to use any of these instead:
+
+- **In this network:** computers sharing themselves on your local Wi-Fi appear automatically. Tap one and enter its short code (`XXXX-XXXX`).
+- **Compare six digits:** pair with a computer without using the camera by confirming the same 6-digit code on both screens.
+- **SSH:** tap **Enter an address** for any SSH host (with keys stored in your phone's secure hardware, passwords, certificates, jump hosts, or plain SSH for servers without `goattyd`), or choose **Import from a computer** to load hosts from an `~/.ssh/config` file. You can also print an SSH QR code on a computer with `goatty ssh-code --qr` — the code holds no password or key, so you still sign in on the phone.
+
+<Aside type="tip">
+  A computer you add over more than one path (for example paired and SSH) shows up once and falls back between connections automatically. See [Remote hosts](/docs/using/remote-hosts#one-computer-several-connections).
+</Aside>
+
+## Everyday basics
+
+### Start screen & resuming
+
+When you reopen the app, it jumps back to your last session (adjust the window under *Settings → Tabs and panes → Go back to where I was*, or pin a workspace to open straight into it).
+
+The **Home** screen puts everything in one place:
+
+- **Agents that need you** — jump straight to a coding agent waiting for a decision.
+- **Workspaces** — shared live with every desktop window showing the same workspace.
+- **Still running** — detached sessions not in a workspace.
+- **Hosts** — start a fresh shell in one tap, or search across every host, workspace, and tab.
+
+### Typing & the key bar
+
+<CardGrid>
+  <Card title="Three ways to type" icon="pencil">
+    Pick under *Settings → Keyboard → Typing*: **Keys** sends every keystroke straight to the terminal, **Words** enables suggestions and swipe typing for any language, and **Composer** gives you a multi-line box with autocorrect, dictation, and saved drafts before sending (handy for writing prompts to coding agents).
+  </Card>
+  <Card title="Customizable key bar" icon="setting">
+    The bar above the keyboard gives you sticky and locked `Ctrl`/`Alt` modifiers, an arrow joystick, long-press variants, extra rows (F-keys and navigation), and keys tailored to the running program. Edit it under *Settings → Key bar*.
+  </Card>
+</CardGrid>
+
+- **Hardware keyboards** use goatty's [desktop shortcuts](/docs/reference/shortcuts) (`Cmd` shortcuts on iPhone and iPad, `Ctrl`/`Alt` on Android).
+- **Android keyboard clipboard:** keyboards can use their clipboard history in the terminal by default. Turn on **Incognito keyboard** under *Settings → Keyboard* if you don't want the keyboard to learn from terminal input.
+
+### Touch gestures
+
+- **Scroll** by dragging, or drag the thin scrollbar along the edge. A pill jumps back to the bottom when you've scrolled up.
+- **Select text** with a long press, double-tap, or triple-tap, then adjust with the handles and magnifier.
+- **Pinch** to change the text size, and **swipe** horizontally to switch tabs.
+- **Two-finger tap** opens the terminal menu (copy, paste, find, last command's output, split panes, and more).
+- **Tap a link** to see where it goes before opening or copying it.
+
+### Tabs, splits & terminal size
+
+- **Phones vs. tablets:** on a phone, split panes show one at a time with a split map so text stays readable, and floating panes open as a sheet. Tablets and wide screens show side-by-side splits with draggable dividers and a vertical tab sidebar.
+- **Sharing a session with your desk:** when a session is also open on a computer, goatty leaves the desktop's size alone by default so your desktop layout doesn't jump around. Tap **Fit to phone** on the banner whenever you want the terminal sized to your phone, or change the default under *Settings → Tabs and panes → Terminal size*.
+
+### Coding agents & notifications
+
+Tabs and the Home screen show live status for [coding agents](/docs/using/coding-agents) across all your hosts. While connected — including in the background for the time you pick under *Settings → Data and background → Stay connected for* — phone notifications alert you when an agent needs input or finishes. Tapping a notification opens that exact tab, and lock-screen notification text stays hidden by default.
+
+### Slow connections, settings & privacy
+
+- **Cellular & flaky links:** **Save data** (*Settings → Data and background*, on automatically over cellular) limits scrollback transfer and compresses traffic, while local echo keeps typing responsive. Switching between Wi-Fi and cellular reconnects automatically.
+- **Host settings from your phone:** once connected to a host running `goattyd`, you can view and edit its shell setup — prompt, aliases, snippets, expansions, plugins, and sync — right from the app's Settings.
+- **Security & privacy:** under *Settings → Security and privacy*, turn on **Lock goatty** (biometrics or device PIN), hide terminal content in the app switcher, or block screenshots.

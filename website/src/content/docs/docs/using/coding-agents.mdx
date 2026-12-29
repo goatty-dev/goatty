@@ -5,7 +5,7 @@ description: Live tab status, attention badges, notifications, reboot recovery, 
 
 import { Aside, Badge, Card, CardGrid, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
 
-goatty detects coding agents running in any tab — local or over SSH — shows what they're doing, notifies you when they need input or finish, and resumes their conversations after a reboot.
+goatty detects coding agents running in any tab — local, remote, or on [your phone](/docs/using/mobile) — shows what they're doing, notifies you when they need input or finish, and resumes their conversations after a reboot.
 
 ## Supported agents
 
@@ -85,13 +85,13 @@ How goatty picks the conversation:
   </TabItem>
 
   <TabItem label="Command line" icon="seti:shell">
-    Run on the host where the agents run (`claude`, `codex`, `copilot`, `agy`, or `opencode`):
+    Run locally with `goatty` (or `goattyd` on a remote host where the agents run — `claude`, `codex`, `copilot`, `agy`, or `opencode`):
 
     ```bash
-    goattyd agent-hooks status                # show detected agents and hook state
-    goattyd agent-hooks install               # install for every detected agent (asks first)
-    goattyd agent-hooks install claude        # install for one agent (--yes skips prompt)
-    goattyd agent-hooks remove [agent]        # remove goatty's hook cleanly
+    goatty agent-hooks status                # show detected agents and hook state
+    goatty agent-hooks install               # install for every detected agent (asks first)
+    goatty agent-hooks install claude        # install for one agent (--yes skips prompt)
+    goatty agent-hooks remove [agent]        # remove goatty's hook cleanly
     ```
   </TabItem>
 </Tabs>
@@ -111,14 +111,14 @@ goatty ships an **agent skill** that teaches your coding agent how to work with 
 
   <TabItem label="Command line" icon="seti:shell">
     ```bash
-    goattyd agent-skill status          # which agents have it
-    goattyd agent-skill install         # detects your agents and asks where
-    goattyd agent-skill remove
+    goatty agent-skill status          # which agents have it (`goattyd` on remote hosts)
+    goatty agent-skill install         # detects your agents and asks where
+    goatty agent-skill remove
     ```
   </TabItem>
 </Tabs>
 
-It works with Claude Code, Codex, Copilot CLI, Antigravity, OpenCode, Cursor, Gemini CLI, Pi, and the shared `~/.agents/skills` folder. With it, you can ask your agent to:
+Unchanged copies of goatty's skill stay up to date automatically when goatty upgrades; any file you edit yourself is left alone. It works with Claude Code, Codex, Copilot CLI, Antigravity, OpenCode, Cursor, Gemini CLI, Pi, and the shared `~/.agents/skills` folder. With it, you can ask your agent to:
 
 - **Run dev servers where you can see them.** Instead of a hidden background process, the agent opens a tab, split, or floating pane you can watch and stop with <kbd>Ctrl</kbd>+<kbd>C</kbd>:
 

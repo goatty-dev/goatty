@@ -47,7 +47,7 @@ To bring detached tabs back:
 
 ## How reboot recovery works
 
-When `goattyd` starts fresh without live sessions to take over, it restores your layout from a lightweight snapshot it updates every 5 seconds:
+When `goattyd` starts fresh without live sessions to take over, it restores your layout from a saved snapshot:
 
 <Steps>
 1. **Reopen shells in place.** Each saved tab and split reopens in its original folder with the same session ID, so your workspace layout fits right back together.
@@ -76,17 +76,19 @@ On a Linux server, also run `loginctl enable-linger $USER` so systemd doesn't st
 
 ## Without `goattyd` & CLI helpers
 
-`goatty --local` skips the daemon (the window owns its shell directly — mainly a debugging fallback).
+`goatty --local` skips the daemon (the window owns its shell directly — mainly a debugging fallback), and `goatty -e COMMAND` opens a dedicated window for one program that closes with it.
 
 ```bash
-goattyd list            # list sessions on this host
-goattyd workspaces      # list workspaces, tabs, and attached windows
-goattyd kill 3          # end session 3
+goatty list             # list sessions on this host
+goatty workspaces       # list workspaces, tabs, and attached windows
+goatty kill 3           # end session 3
 goatty --attach 3       # attach to session 3
-goattyd send 3 'ls\r'   # type into session 3 (\r = Enter)
+goatty send 3 'ls\r'    # type into session 3 (\r = Enter)
 goattyd restart         # upgrade/restart daemon while keeping live sessions
 goattyd stop            # stop daemon (tabs still resume on next start)
 ```
+
+On a remote server without the desktop app, run the same commands as `goattyd list`, `goattyd kill`, and so on.
 
 <Aside type="note">
   Only one `goattyd` runs per user and host. Multiple windows share it.

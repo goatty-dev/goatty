@@ -1,12 +1,12 @@
 ---
 title: Command line
-description: Every goatty and goattyd command, grouped by what you want to do.
+description: Everyday goatty commands, running programs with goatty -e, using goatty as your default terminal, and goattyd on hosts and servers.
 ---
 
 Two binaries ship with goatty:
 
-- **`goatty`** — the desktop app plus client-side commands (`run`, `settings`, `theme`, `command`, `keybind`, `net`, `sync`, `open`, `icat`, `update`).
-- **`goattyd`** — the background daemon on each host, handy locally and over SSH.
+- **`goatty`** — the desktop app and everyday commands for this computer (`run`, `list`, `workspaces`, `kill`, `send`, `shell`, `plugin`, `alias`, `snippet`, `expansion`, `agent-skill`, `agent-hooks`, `ssh-code`, `settings`, `theme`, `command`, `keybind`, `net`, `sync`, `open`, `icat`, `update`).
+- **`goattyd`** — the background daemon on each host. Use it to control the daemon (`restart`, `stop`, `service`), change this host's shell settings (`goattyd settings`), share this computer (`goattyd net`), or run any of the host commands above on a remote server that doesn't have the desktop app.
 
 Run either with `--help` for full flags. goatty's managed shell includes completions for both, and `goatty completions <shell>` / `goattyd completions <shell>` print scripts for zsh, bash, fish, elvish, and PowerShell.
 
@@ -15,17 +15,37 @@ Run either with `--help` for full flags. goatty's managed shell includes complet
 ```bash
 goatty                                             # restore windows (or start fresh), auto-starts goattyd
 goatty --new                                       # fresh tab in your most recent workspace
-goatty --attach 3                                  # attach to session 3 (see goattyd list)
+goatty -d ~/code                                   # fresh tab starting in ~/code (--working-directory)
+goatty --attach 3                                  # attach to session 3 (see goatty list)
 goatty --settings [PAGE]                           # open settings (e.g. --settings prompt)
 goatty --local                                     # no daemon: window owns its shell directly
 
+goatty --net myserver                              # connect to a paired LAN or Tailscale host (alias --tailnet)
 goatty --ssh myserver                              # goattyd over SSH (offers to install if missing)
 goatty --ssh myserver --plain                      # plain ssh inside a local session
 goatty --ssh myserver --remote-daemon PATH         # custom goattyd path on the remote
-goatty --tailnet myserver                          # connect to a paired Tailscale host
 goatty --via 'docker exec -i box goattyd proxy'    # any stdio command running goattyd proxy
 goatty --wsl Ubuntu                                # Windows: goattyd inside a WSL distribution
 ```
+
+## Run a program & default terminal (`goatty -e`)
+
+Launchers, file managers, and scripts can open goatty for a single program on Linux, macOS, and Windows:
+
+```bash
+goatty -e htop                                     # a window for htop; closes with it, exits with its status
+goatty --hold -e make test                         # keep the window open after the command ends
+goatty -d ~/code -T Notes -e nvim notes.md         # start in ~/code with a fixed window title
+goatty --app-id org.me.notes -e btop               # Wayland app id / X11 class for window rules (Linux)
+goatty -o font.size=16 -e btop                     # override a setting for this run only (repeatable)
+```
+
+Everything after `-e` (`--command`) belongs to the program, so goatty's own options (`--hold`, `-d`, `-T`, `--app-id`, `--maximized`, `--fullscreen`, `-o KEY=VALUE`) go before it.
+
+A `-e` window doesn't join a workspace and closes with the program — if you want a command that keeps running in a tab or split, use `goatty run --` instead.
+
+- **Linux default terminal:** desktops that support `xdg-terminal-exec` read goatty's options from its desktop file. Pick goatty with `echo dev.goatty.goatty.desktop > ~/.config/xdg-terminals.list`, or set `TERMINAL=goatty` (or `goatty -e` where a command follows).
+- **Windows note:** `goatty -e` works from any shell, but goatty can't be set as Windows' system *Default terminal application* setting.
 
 ## Open panes from scripts
 
@@ -38,26 +58,46 @@ goatty run --tab --no-focus --cwd ~/api -- cargo watch -x run
 
 Without a command, `goatty run` opens a shell. Inside a goatty tab it targets that tab's window.
 
-## Updates
+## Sessions, shell, plugins & coding agents (this computer)
+
+These act on this computer (on a remote server without the desktop app, run the same command with `goattyd`):
 
 ```bash
-goatty update                                      # install the latest release now
-goatty update --check                              # only check, install nothing
-goatty update --yes                                # Windows: don't ask before the installer ends sessions
+goatty list                                        # list sessions on this computer
+goatty workspaces                                  # workspaces, tabs, and attached windows
+goatty kill ID                                     # end a session
+goatty send ID 'ls\r'                              # type into a session (\r = Enter)
+
+goatty shell status                                # loaded tools, missing tools, startup time
+goatty shell install | update | uninstall [TOOL…]
+goatty shell generations | diff [N] | name N NAME… | rollback [N]
+goatty shell reload                                # reload running managed shells
+goatty shell import [--refresh]                    # inspect or re-harvest imported shell setup
+goatty shell everywhere on | off | status
+
+goatty alias list | add NAME CMD… | edit NAME | rm NAME… | enable | disable
+goatty alias add --suffix md bat                   # suffix alias: typing README.md runs `bat README.md`
+goatty expansion list | add SAY TO [--command|--anywhere] | rm ID… | enable | disable
+goatty snippet list | show ID | add TITLE LINE | enable | disable | rm ID… | export [FILE] | import FILE
+
+goatty plugin search [QUERY] [--refresh] | info ID | list
+goatty plugin install ID[@VERSION]… [--yes] | install --path DIR
+goatty plugin update [ID…] [--yes] | repair [ID…] [--yes] | uninstall ID… [--yes]
+goatty plugin enable ID | disable ID | set ID KEY VALUE | unset ID KEY
+goatty plugin set ID KEY -                         # a secret setting, read from stdin
+goatty plugin create ID [--script FILE…] | reload ID | share ID [--remove] | validate DIR
+goatty plugin registry list | refresh | add NAME URL --key HEX | remove NAME
+
+goatty agent-hooks status                          # detected coding agents and hook status
+goatty agent-hooks install [AGENT] [--yes]         # add session hook (claude|codex|copilot|agy|opencode)
+goatty agent-hooks remove [AGENT]                  # remove goatty's hook cleanly
+
+goatty agent-skill status | print                  # goatty's skill for coding agents
+goatty agent-skill install [AGENT…] [--dir DIR]    # detects agents and asks where when run bare
+goatty agent-skill remove
 ```
 
-## Images & deep links
-
-```bash
-goatty icat photo.jpg                              # show image inline (same as `goattyd icat` / `icat`)
-goatty icat -W 60 -H 24 chart.png                  # cap width/height in terminal cells
-cat diagram.png | goatty icat -                    # read image from stdin (--force skips probe)
-
-goatty open "goatty://settings/prompt"             # open a goatty:// link in the running app
-goatty "goatty://plugins/eza"                      # shorthand
-```
-
-## Settings, themes, commands, tailnet & sync (this computer)
+## Settings, themes, commands, network & sync
 
 ```bash
 goatty settings path | show [KEY] [--all] | validate [FILE]
@@ -67,11 +107,12 @@ goatty settings export FILE|- [--ssh HOST | --via CMD]
 goatty settings import FILE|- [--yes] [--ssh HOST | --via CMD]
 
 goatty theme list | import FILE… [--name NAME] | export ID [FILE]
-goatty theme set ID [--for light|dark] | delete ID
+goatty theme set ID [--for light|dark] | delete ID # `omarchy` follows the desktop theme on Omarchy
 
-goatty net list [--all] [--no-discover]
-goatty net pair [CODE|HOST[:PORT]] | --ssh myserver   # without a code, asks for one
+goatty net list [--all] [--no-discover]            # paired hosts and computers found on LAN / Tailscale
+goatty net pair [CODE|HOST[:PORT]] [--code XXXX-XXXX] | --ssh myserver
 goatty net forget HOST
+goatty ssh-code [--qr] [--public HOST]             # QR or text code for phones to reach this host over SSH
 
 goatty sync HOST… [--join [--keep] | --separate] [--trust DEVICE]
 
@@ -83,62 +124,41 @@ goatty keybind list [--changed] | set ACTION KEYS | unset ACTION | unbind ACTION
 
 `set` parses JSON values when possible (`true`, `5000`, `"#ff5a00"`), otherwise treats them as text.
 
-## `goattyd`: sessions, daemon & coding agents
+## Updates, images & deep links
 
 ```bash
-goattyd list                                       # list sessions on this host
-goattyd workspaces                                 # workspaces, tabs, and attached windows
-goattyd kill ID                                    # end a session
-goattyd send ID 'ls\r'                             # type into a session (\r = Enter)
-goattyd restart [--force]                          # restart daemon (keeps live sessions)
+goatty update                                      # install the latest release now
+goatty update --check                              # only check, install nothing
+goatty update --yes                                # Windows: don't ask before the installer ends sessions
+
+goatty icat photo.jpg                              # show image inline (same as `goattyd icat` / `icat`)
+goatty icat -W 60 -H 24 chart.png                  # cap width/height in terminal cells
+cat diagram.png | goatty icat -                    # read image from stdin (--force skips probe)
+
+goatty open "goatty://settings/prompt"             # open a goatty:// link in the running app
+goatty "goatty://plugins/eza"                      # shorthand
+```
+
+## `goattyd`: daemon control, host settings & sharing this computer
+
+`net`, `settings`, and `sync` exist in both binaries because they act on different sides: `goatty net` opens other computers, while `goattyd net` lets other devices open this one; `goatty settings` edits window settings, while `goattyd settings` edits shell settings.
+
+```bash
+goattyd restart [--force]                          # restart daemon (keeps live sessions on Linux & macOS)
 goattyd stop [--force]                             # stop daemon (tabs resume on next start)
 goattyd service install | uninstall | status       # user service (systemd / launchd / Scheduled Task)
 
-goattyd agent-hooks status                         # detected coding agents and hook status
-goattyd agent-hooks install [AGENT] [--yes]        # add session hook (claude|codex|copilot|agy|opencode)
-goattyd agent-hooks remove [AGENT]                 # remove goatty's hook cleanly
-
-goattyd agent-skill status | print                 # goatty's skill for coding agents
-goattyd agent-skill install [AGENT…] [--dir DIR]   # detects agents and asks where when run bare
-goattyd agent-skill remove
-```
-
-## `goattyd`: shell, settings, aliases, expansions & snippets
-
-```bash
-goattyd shell status                               # loaded tools, missing tools, startup time
-goattyd shell install | update | uninstall [TOOL…]
-goattyd shell generations | diff [N] | name N NAME… | rollback [N]
-goattyd shell reload                               # reload running managed shells
-goattyd shell import [--refresh]                   # inspect or re-harvest imported shell setup
-goattyd shell everywhere on | off | status
-
 goattyd settings path | show [KEY] [--all] | validate [FILE]
-goattyd settings set KEY VALUE [--shared | --host]
+goattyd settings set KEY VALUE [--shared | --host] # --shared for all synced hosts, --host (default) for this one
 goattyd settings unset KEY [--shared | --host]
-
-goattyd alias list | add NAME CMD… | edit NAME | rm NAME… | enable | disable
-goattyd alias add --suffix md bat                  # suffix alias: typing README.md runs `bat README.md`
-goattyd expansion list | add SAY TO [--command|--anywhere] | rm ID… | enable | disable
-goattyd snippet list | show ID | add TITLE LINE | enable | disable | rm ID… | export [FILE] | import FILE
-```
-
-Use `--shared` to change a setting for all [synced hosts](/docs/customize/sync), or `--host` (default) for a per-host override.
-
-## `goattyd`: plugins, sync & tailnet
-
-```bash
-goattyd plugin search [QUERY] [--refresh] | info ID | list
-goattyd plugin install ID[@VERSION]… [--yes] | install --path DIR
-goattyd plugin update [ID…] [--yes] | repair [ID…] [--yes] | uninstall ID… [--yes]
-goattyd plugin enable ID | disable ID | set ID KEY VALUE | unset ID KEY
-goattyd plugin set ID KEY -                         # a secret setting, read from stdin
-goattyd plugin create ID [--script FILE…] | reload ID | share ID [--remove] | validate DIR
-goattyd plugin registry list | refresh | add NAME URL --key HEX | remove NAME
 
 goattyd sync status [--json] | apply
 
-goattyd net status | enable | disable | pair | devices | revoke KEY | leave
+goattyd net status                                 # LAN & Tailscale availability, pairing window, devices
+goattyd net enable [--lan] [--tailscale] [--port N]
+goattyd net disable [--lan] [--tailscale]
+goattyd net pair [--lan] [--tailscale] [--qr] [--no-wait] [--token-only]
+goattyd net devices | revoke KEY | leave
 ```
 
 ## Helpers inside the managed shell

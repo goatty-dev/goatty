@@ -44,7 +44,7 @@ Destructive snippets show a red trash icon and warning. Snippets for missing too
 
 - **From your last command:** run **Snippets: Save the last command as a snippet…** from the command palette, then replace variable parts with `{name}` to make them fillable blanks.
 - **In Settings:** manage, edit, switch off, or customize copies of built-in snippets on [Settings → Snippets](goatty://settings/snippets?setting=snippets).
-- **From the CLI:** `goattyd snippet list | show | add | enable | disable | rm | export | import`.
+- **From the CLI:** `goatty snippet list | show | add | enable | disable | rm | export | import` (or `goattyd snippet …` on a remote host).
 
 ## Expansions
 
@@ -69,12 +69,12 @@ Open [Settings → Expansions](goatty://settings/expansions?setting=shell.expans
 - Choose where a rule expands: **Start of a command** (so a single word like `gc` expands in `gc` or `sudo gc`, never in `echo gc`) or **Anywhere** (for pipe helpers like `| top {n}` or `2null`).
 - Place `{cursor}` in the output and add typed placeholders (`{n}` for whole numbers, `{word}` for any word).
 
-From the CLI:
+From the CLI (or `goattyd expansion …` on a remote host):
 
 ```bash
-goattyd expansion list
-goattyd expansion add gc 'git commit -m "{cursor}"' --command
-goattyd expansion disable top --plugin basics
+goatty expansion list
+goatty expansion add gc 'git commit -m "{cursor}"' --command
+goatty expansion disable top --plugin basics
 ```
 
 <Aside type="tip">
