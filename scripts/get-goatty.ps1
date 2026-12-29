@@ -16,7 +16,7 @@
 # links. Running it
 # again upgrades. A file downloaded here has no mark of the web, so SmartScreen
 # doesn't stop the unsigned installer. The website's /install.ps1 redirects to
-# this file on main (goatty-website public/_redirects), so keep it working for
+# this file on main (website/public/_redirects), so keep it working for
 # every published release, in Windows PowerShell 5.1 too. scripts/get-goatty.sh
 # is the Linux and macOS counterpart.
 #

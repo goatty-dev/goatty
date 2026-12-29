@@ -1,0 +1,91 @@
+---
+title: Keyboard shortcuts
+description: Default shortcuts on Linux, Windows, and macOS for copying, tabs, split and floating panes, workspaces, search, and Settings.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Every shortcut can be rebound on [Settings → Keyboard](goatty://settings/keyboard): search an action, press new keys, or reset. Actions without a default key are always reachable from the command palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).
+
+<Aside type="tip" title="Keeping terminal apps happy">
+  - **Linux & Windows:** <kbd>Alt</kbd>+digit and <kbd>Alt</kbd>+arrow only trigger when that tab or pane exists, and workspace next/previous keys pass through when a host has only one workspace.
+  - **macOS:** shortcuts use <kbd>Cmd</kbd> so <kbd>Ctrl</kbd> and <kbd>Option</kbd> keep reaching your shell (<kbd>Ctrl</kbd>+<kbd>C</kbd> interrupts, <kbd>Ctrl</kbd>+<kbd>R</kbd> searches history). <kbd>Option</kbd> types characters by default; enable [Use Option as Meta](goatty://settings/keyboard?setting=keyboard.option_as_meta) for Emacs/readline. <kbd>Option</kbd>+arrows move by word and <kbd>Cmd</kbd>+arrows/Backspace jump to line ends either way.
+</Aside>
+
+## Everyday
+
+| Action | Linux & Windows | macOS |
+| --- | --- | --- |
+| Command palette | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> |
+| Settings | <kbd>Ctrl</kbd>+<kbd>,</kbd> | <kbd>Cmd</kbd>+<kbd>,</kbd> |
+| [Snippets](/docs/using/snippets) | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> |
+| Connect to host / pick session | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> |
+| Copy | <kbd>Ctrl</kbd>+<kbd>C</kbd> *(when selected)* / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | <kbd>Cmd</kbd>+<kbd>C</kbd> |
+| Paste | <kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | <kbd>Cmd</kbd>+<kbd>V</kbd> |
+| Context menu | <kbd>Menu</kbd> / <kbd>Shift</kbd>+<kbd>F10</kbd> | <kbd>Shift</kbd>+<kbd>F10</kbd> |
+
+## Output & scrolling
+
+| Action | Linux & Windows | macOS |
+| --- | --- | --- |
+| Find in output | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>F</kbd> |
+| View last command's output | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> |
+| Previous / next command | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>Cmd</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> |
+| Scroll back / forward one screen | <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> |
+| Clear screen & scrollback (keep typed command) | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>K</kbd> |
+| Clear everything, including typed command | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> |
+| Bigger / smaller / reset text size | <kbd>Ctrl</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> | <kbd>Cmd</kbd>+<kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> |
+
+## Tabs & windows
+
+| Action | Linux & Windows | macOS |
+| --- | --- | --- |
+| New tab | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | <kbd>Cmd</kbd>+<kbd>T</kbd> |
+| New window (same workspace) | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | <kbd>Cmd</kbd>+<kbd>N</kbd> |
+| Close pane (and tab with last pane) | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>W</kbd> |
+| Close tab | *(palette / bindable)* | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> |
+| Reattach last detached | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> |
+| Next tab | <kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>]</kbd> / <kbd>Ctrl</kbd>+<kbd>Tab</kbd> |
+| Previous tab | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>PgUp</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> |
+| Go to tab 1–8 / last tab | <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>8</kbd> / <kbd>Alt</kbd>+<kbd>9</kbd> | <kbd>Cmd</kbd>+<kbd>1</kbd>…<kbd>8</kbd> / <kbd>Cmd</kbd>+<kbd>9</kbd> |
+| Move tab left / right | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> |
+| Fold / unfold vertical tab sidebar | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> |
+
+## Panes & floating panes
+
+| Action | Linux & Windows | macOS |
+| --- | --- | --- |
+| Split right | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | <kbd>Cmd</kbd>+<kbd>D</kbd> |
+| Split down | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> |
+| Focus pane | <kbd>Alt</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>←↑↓→</kbd> |
+| Resize pane | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←↑↓→</kbd> | <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>←↑↓→</kbd> |
+| Zoom pane, and back | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> |
+| Toggle floating panes (open, focus, hide) | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>F</kbd> |
+| New floating pane | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> |
+
+## Workspaces
+
+| Action | Linux & Windows | macOS |
+| --- | --- | --- |
+| Switch workspace | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>W</kbd> | <kbd>Cmd</kbd>+<kbd>Option</kbd>+<kbd>W</kbd> |
+| Next / previous workspace | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | <kbd>Ctrl</kbd>+<kbd>Option</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> |
+
+## Inside Settings
+
+| Action | Linux & Windows | macOS |
+| --- | --- | --- |
+| Search settings | <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> | <kbd>/</kbd> or <kbd>Cmd</kbd>+<kbd>F</kbd> |
+| Next / previous page | <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> | <kbd>Ctrl</kbd>+<kbd>PgDn</kbd> / <kbd>PgUp</kbd> |
+| Close Settings | <kbd>Ctrl</kbd>+<kbd>W</kbd> or <kbd>Ctrl</kbd>+<kbd>,</kbd> | <kbd>Cmd</kbd>+<kbd>W</kbd> or <kbd>Cmd</kbd>+<kbd>,</kbd> |
+| Leave search | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
+
+## More bindable actions
+
+Bind any of these on [Settings → Keyboard](goatty://settings/keyboard) if you use them often:
+
+- **Tabs & hosts:** detach pane/tab/other tabs/host, rename or duplicate tab, move tab to a new window, toggle vertical tabs, switch between host groups.
+- **Panes:** split left or up, swap, rotate, equalize, move pane to a new or existing tab, merge tab, float/dock pane, minimize floating pane, take session size.
+- **Workspaces:** new, rename, or close workspace.
+- **Command line:** toggle `sudo`, copy/clear/save prompt line, open prompt in `$EDITOR`.
+- **Files:** open the pane's folder in your file manager.
+- **Notifications & custom commands:** dismiss or act on notifications, plus [your own custom commands](goatty://settings/commands?setting=commands.custom) and plugin commands.

@@ -25,6 +25,8 @@ It needs `git`, `cargo` and an authenticated `gh`. On Windows, `just` runs the s
 
 9. **mobile-android** and **mobile-ios** build the mobile apps with the checksums of this release's goattyds (**mobile-pins**), which is what the apps install on hosts, and **mobile-publish** adds them to the release afterwards. Neither holds the release up. If an app is missing (macOS runners are often short), re-run the failed jobs. The apps have goatty's version. The Android app is only published with the [signing key](#android-signing); the iOS app is unsigned, for sideloading.
 
+10. **website** deploys [the website](#website) from the released commit. Stable releases only.
+
 The checksums in the repository (`crates/goatty-mobile-core/src/install.rs`) are for apps built from a checkout. `mobile/scripts/pin-goattyd.py` updates them to the last release. An app built without the checksums of its own version offers no installation.
 
 Pushing a `v*` tag by hand also publishes, but only if the tag matches the version in `Cargo.toml`. Tags created by the workflow's token don't start other workflows, so the merge never triggers a second run.
@@ -50,9 +52,19 @@ On macOS, `goatty.app` goes into `/Applications` (drag it from the `.dmg`; `get-
 
 On Windows, the MSI installs into `%LOCALAPPDATA%\Programs\goatty` without an Administrator prompt: `goatty.exe`, `goattyd.exe`, the Linux and macOS goattyds in `remote\`, the licenses and the README. It adds that folder to the user's `PATH`, a Start Menu shortcut and a desktop shortcut (`msiexec /i goatty.msi DESKTOPSHORTCUT=0` leaves the desktop one out; upgrades, the in-app updater's too, keep the first install's choice, saved under `HKCU\Software\goatty`). Its last page has a checked "Start goatty" box, which starts goatty through `explorer.exe` so goatty and the goattyd it starts get the new `PATH` (msiexec's environment predates the install); `/passive` and `/qn` installs, the updater's included, never show that page. At the end of the install it runs `goatty shortcut-id`, which gives the shortcuts goatty's App User Model ID (`dev.goatty.goatty`, `crates/goatty-app/src/start_menu.rs`) so a pinned goatty and its windows share a taskbar button. The MSI doesn't set the ID with a `ShortcutProperty`: the Start menu often still has the new shortcut open, Windows Installer's write fails with a sharing violation, and the install stops on "Warning 1946". Toast notifications don't need the shortcut: gpui registers the ID under `HKCU\Software\Classes\AppUserModelId`. The `.zip` has the same files.
 
+## Website
+
+`website/` is the site with the user guides and the plugin gallery, served by the Cloudflare Worker `goatty`. `.github/workflows/website.yml` deploys it:
+
+- **A stable release** deploys the released commit, so the guides describe what people can install. Merging to `main` or a pre-release deploys nothing.
+- **A new plugin registry** (checked once a day) rebuilds the gallery. It rebuilds the commit that is live, which the site names in `/plugins.json`, so no unreleased guides get out with it.
+- **By hand**, for a fix that can't wait: Actions → Website → Run workflow deploys the branch you pick. `main` may already describe unreleased features; if it does, branch off the last stable tag, cherry-pick the fix and deploy that branch.
+
+It needs the secrets `CLOUDFLARE_API_TOKEN` (a token that may edit Workers) and `CLOUDFLARE_ACCOUNT_ID`. If a deploy fails, the release stays as it is: fix the cause and re-run the failed jobs.
+
 ## One-line installers
 
-`scripts/get-goatty.sh` (Linux and macOS) and `scripts/get-goatty.ps1` (Windows) install a published release for the current user: they read the release's `SHA256SUMS`, download the archive (`goatty-<version>-<arch>-<os>.tar.gz`) or the MSI it lists for this platform, check its checksum and run the archive's `install.sh` or the MSI. On a Mac, the shell script installs `goatty.app` from `goatty-<version>-<universal|arch>-macos.zip` instead (see above). They take the release from `releases/latest/download/`, so they need no GitHub API. The website's `/install.sh` and `/install.ps1` redirect to these files on `main` (goatty-website `public/_redirects`), so a change to them is live once merged and must keep working with every published release. CI (`installer-linux`, `installer-macos`, `installer-windows`) runs both against the published releases. A new platform needs no change to the shell script as long as its archive follows that name and contains an `install.sh`.
+`scripts/get-goatty.sh` (Linux and macOS) and `scripts/get-goatty.ps1` (Windows) install a published release for the current user: they read the release's `SHA256SUMS`, download the archive (`goatty-<version>-<arch>-<os>.tar.gz`) or the MSI it lists for this platform, check its checksum and run the archive's `install.sh` or the MSI. On a Mac, the shell script installs `goatty.app` from `goatty-<version>-<universal|arch>-macos.zip` instead (see above). They take the release from `releases/latest/download/`, so they need no GitHub API. The website's `/install.sh` and `/install.ps1` redirect to these files on `main` (`website/public/_redirects`), so a change to them is live once merged and must keep working with every published release. CI (`installer-linux`, `installer-macos`, `installer-windows`) runs both against the published releases. A new platform needs no change to the shell script as long as its archive follows that name and contains an `install.sh`.
 
 goatty finds the remote goattyds in `remote/`, `../lib/goatty/remote/` or (in `goatty.app`) `../Resources/remote/` next to its binary (`goatty_client::remote::find_bundled`).
 

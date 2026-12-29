@@ -1,0 +1,99 @@
+---
+title: Terminal basics
+description: Copy and paste, inline images with icat, clickable links, searching output, prompt edits, and keyboard tweaks.
+---
+
+import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
+
+## Command palette
+
+Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on macOS) to search every action, host, session, and plugin command. Each item shows its shortcut next to it, so if you only remember what something does, start here.
+
+## Copy and paste
+
+- **Linux & Windows:** <kbd>Ctrl</kbd>+<kbd>C</kbd> copies when text is selected (keeping your selection and showing a quick toast) and interrupts otherwise. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> always copies; <kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> paste.
+- **macOS:** <kbd>Cmd</kbd>+<kbd>C</kbd> copies and <kbd>Cmd</kbd>+<kbd>V</kbd> pastes, so <kbd>Ctrl</kbd>+<kbd>C</kbd> always interrupts your shell.
+- **Linux middle click:** selecting text fills the primary selection ([change this](goatty://settings/mouse?setting=selection.primary)).
+- **Copy on select:** turn on [Copy when you select](goatty://settings/mouse?setting=selection.auto_copy) (and optionally [Unselect after copying](goatty://settings/mouse?setting=selection.clear_after_copy)).
+- **Right click** opens goatty's menu (hold <kbd>Shift</kbd> in mouse-aware apps like vim or tmux). Prefer right-click copy/paste? [Change right click](goatty://settings/mouse?setting=mouse.right_click).
+
+### Paste protection
+
+goatty asks before pasting risky text: multi-line commands that would run immediately, hidden control characters, `curl … | sh`, or huge pastes. Adjust this under [Ask before pasting](goatty://settings/mouse?setting=paste.confirm).
+
+### Copy from any host
+
+`xclip`, `wl-copy`, and `pbcopy` can't reach your local clipboard from an SSH session. goatty's managed shell ships a `copy` helper that works on every host:
+
+```bash
+cat build.log | copy
+copy notes.txt
+copy -p notes.txt   # Linux primary selection
+```
+
+Programs like vim and tmux can also copy via OSC 52. goatty shows a toast when one does, and **never** lets programs read your clipboard ([When a program copies](goatty://settings/mouse?setting=clipboard.programs)).
+
+### Drop files into the terminal
+
+Drag files or folders from your file manager onto a pane and goatty types their paths at the cursor, quoted correctly for that shell (zsh, PowerShell, or Command Prompt). In a WSL tab, Windows paths turn into `/mnt/c/…` paths automatically.
+
+## Images & `icat`
+
+goatty displays images right inside the terminal — supporting **Kitty graphics** (including Unicode placeholders, so `yazi` previews work out of the box), **Sixel**, and **iTerm2** inline images on Linux, macOS, and Windows. Images work over SSH and survive reattaching.
+
+Use the built-in `icat` command in goatty's shell (or `goatty icat` / `goattyd icat` anywhere):
+
+```bash
+icat photo.jpg                  # display an image, scaled to fit
+icat -W 40 -H 20 diagram.png    # cap width and height in cells
+curl -s https://example.com/chart.png | icat -
+```
+
+Supports PNG, JPEG, GIF (first frame), WebP, BMP, TIFF, ICO, and PNM, with automatic EXIF rotation.
+
+## Clickable links
+
+<kbd>Ctrl</kbd>+click (<kbd>Cmd</kbd>+click on macOS) opens URLs, files, and folders printed in the terminal.
+
+- Switch to plain click under [Open links](goatty://settings/mouse?setting=links.open_on).
+- Pick your editor with [Open files with](goatty://settings/mouse?setting=links.file_opener), e.g. `code --goto {path}:{line}:{column}`.
+- Files on a [remote host](/docs/using/remote-hosts) open as a read-only local copy by default, or in your remote editor via [Remote files](goatty://settings/mouse?setting=links.remote_files).
+- Right-click a pane and choose **Open this folder in the file manager** to jump to the folder you're working in (local and WSL tabs).
+
+## Search, navigate & clear
+
+| Linux & Windows | macOS | Does |
+| --- | --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | <kbd>Cmd</kbd>+<kbd>F</kbd> | Search the pane's scrollback |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | View the last command's output |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | <kbd>Cmd</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | Jump to the previous / next command |
+| <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | <kbd>Shift</kbd>+<kbd>PgUp</kbd> / <kbd>PgDn</kbd> | Scroll by one screen |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>K</kbd> | Clear the screen and scrollback, keeping what you've typed |
+| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | Clear everything, including the typed command |
+
+Jumping between commands and viewing the last output rely on [shell integration](goatty://settings/shell?setting=shell.zsh.integration), on by default in the [managed shell](/docs/using/managed-zsh).
+
+## Edit the command you're typing
+
+In the managed shell, the right-click menu and command palette can act on your current prompt mid-edit:
+
+<CardGrid>
+  <Card title="Quick edits" icon="pencil">
+    Toggle `sudo` in front of the command, copy the line, clear it, or open it in `$EDITOR`.
+  </Card>
+  <Card title="Save as snippet" icon="add-document">
+    Turn the command into a reusable [snippet](/docs/using/snippets) with fillable blanks.
+  </Card>
+</CardGrid>
+
+## Text size, scrolling & keyboard tweaks
+
+- **Zoom:** <kbd>Ctrl</kbd>+<kbd>+</kbd>, <kbd>Ctrl</kbd>+<kbd>-</kbd>, and <kbd>Ctrl</kbd>+<kbd>0</kbd> reset (<kbd>Cmd</kbd> on macOS). Change the default under [Appearance → Size](goatty://settings/appearance?setting=font.size).
+- **Scroll speed:** set lines per wheel notch under [Wheel scrolls](goatty://settings/mouse?setting=mouse.scroll_lines).
+- **macOS Option key:** <kbd>Option</kbd> types characters by default (like Terminal.app). Turn on [Use Option as Meta](goatty://settings/keyboard?setting=keyboard.option_as_meta) if you want Emacs/readline Meta shortcuts. <kbd>Option</kbd>+arrows move by word and <kbd>Cmd</kbd>+arrows/Backspace jump to line ends either way.
+- **Word deletion:** tune what [Ctrl+Backspace](goatty://settings/keyboard?setting=keyboard.ctrl_backspace) and [Ctrl+Delete](goatty://settings/keyboard?setting=keyboard.ctrl_delete) send.
+- **Custom commands:** put tools like `lazygit` on a shortcut that opens them in a split or floating pane — see [Custom commands](/docs/using/snippets#custom-commands).
+
+<Aside type="note">
+  Links like [Open links](goatty://settings/mouse?setting=links.open_on) jump straight to that setting in your running goatty. See [goatty:// links](/docs/reference/links).
+</Aside>

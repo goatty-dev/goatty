@@ -683,6 +683,19 @@ jobs:
           gh release create "$TAG" --target "$GITHUB_SHA" --title "goatty $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" -- *
 
+  # The website (website/), with the docs of this release. Not for
+  # pre-releases: the docs describe what most people have installed.
+  website:
+    name: Website
+    needs: [plan, publish]
+    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.prerelease == 'false'
+    uses: ./.github/workflows/website.yml
+    with:
+      ref: ${{ github.sha }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
   # The mobile apps (mobile/), added to the release once it's out: they take
   # long, and neither a failure here nor a missing runner holds it up. Re-run
   # the failed jobs to add an app later.

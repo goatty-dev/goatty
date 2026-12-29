@@ -36,6 +36,9 @@
 
             just
 
+            # website/
+            bun
+
             # Native build tooling (see scripts/ci-deps.sh).
             pkg-config
             cmake
