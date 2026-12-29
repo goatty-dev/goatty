@@ -27,7 +27,7 @@ The sidebar is grouped by topic, so a setting is where you'd look for it:
     [Aliases](goatty://settings/aliases), [Expansions](goatty://settings/expansions), [Snippets](goatty://settings/snippets), and [Custom commands](goatty://settings/commands) — four ways to [save a command](/docs/using/snippets#which-one-to-use).
   </Card>
   <Card title="Connections" icon="laptop">
-    [Hosts](goatty://settings/hosts) (SSH and WSL), [Network](goatty://settings/network) (Tailscale), and [Sync](goatty://settings/sync) (one shell setup everywhere).
+    [Hosts](goatty://settings/hosts) (SSH, WSL & connection fallback), [Network](goatty://settings/network) (local network, Tailscale & phones), and [Sync](goatty://settings/sync) (one shell setup everywhere).
   </Card>
   <Card title="Maintenance" icon="information">
     [Troubleshooting](goatty://settings/troubleshooting), [Backup & reset](goatty://settings/backup), and [About](goatty://settings/about) (version and updates).
@@ -44,7 +44,7 @@ Settings are plain JSON in `~/.config/goatty/` (`%APPDATA%\goatty` on Windows). 
 
 ## Appearance & prompt
 
-- **Themes:** goatty's matte orange-black default plus a built-in gallery. Turn on [Follow the system](goatty://settings/appearance?setting=theme.follow_system) to pick one theme for light mode and one for dark. To change colors, choose **Customize a copy** on any theme — built-in themes never change, your copies appear under **My themes** with a color editor and contrast checks. Import base16 (YAML/JSON), iTerm2 `.itermcolors`, or Windows Terminal schemes.
+- **Themes:** goatty's matte orange-black default plus a built-in gallery. Turn on [Follow the system](goatty://settings/appearance?setting=theme.follow_system) to pick one theme for light mode and one for dark. On [Omarchy](https://omarchy.org), an **Omarchy** theme appears automatically (or run `goatty theme set omarchy`) and follows your desktop's theme whenever you switch it. To change colors, choose **Customize a copy** on any theme — built-in themes never change, your copies appear under **My themes** with a color editor and contrast checks. Import base16 (YAML/JSON), iTerm2 `.itermcolors`, or Windows Terminal schemes.
 - **Opacity & blur:** window opacity and blur work on Linux, macOS, and Windows; the tab bar and title bar match it ([Translucent chrome](goatty://settings/appearance?setting=terminal.translucent_chrome)).
 - **Corner roundness:** one [slider](goatty://settings/appearance?setting=window.roundness) rounds every corner goatty draws, from square to extra round.
 - **Tabs:** the [tab style](goatty://settings/appearance?setting=tabs.style) lives here too. See [Tabs, panes & workspaces](/docs/using/tabs-workspaces#tabs).
@@ -64,10 +64,10 @@ Settings for this computer take effect immediately. Shell settings stage into a 
 Every applied shell config is saved as a version (the last 10 are kept). On [Backup & reset](goatty://settings/backup), click a version to see what changed, name it, or **Go back to this version**:
 
 ```bash
-goattyd shell generations               # list versions
-goattyd shell diff 8                    # inspect version 8
-goattyd shell name 8 before trying fish
-goattyd shell rollback                  # go back to the previous version
+goatty shell generations               # list versions
+goatty shell diff 8                    # inspect version 8
+goatty shell name 8 before trying fish
+goatty shell rollback                  # go back to the previous version
 ```
 
 ## Export, import & reset

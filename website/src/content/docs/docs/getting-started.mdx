@@ -12,7 +12,17 @@ goatty is a fast GPU terminal for **Linux, macOS, and Windows**. It ships with a
 
 <InstallTabs />
 
-Every [GitHub release](https://github.com/goatty-dev/goatty/releases) also lists exact install commands and checksums.
+Every [GitHub release](https://github.com/goatty-dev/goatty/releases) also lists exact install commands and checksums. Want goatty on your phone or tablet? See [Mobile apps](/docs/using/mobile).
+
+### Shell requirements
+
+goatty's [managed shell](/docs/using/managed-zsh) runs on **zsh** on Linux and macOS, and **PowerShell 7.6 or newer** on Windows:
+
+- **macOS** already includes zsh.
+- **Linux:** install `zsh` with your package manager (`sudo apt install zsh`, `sudo dnf install zsh`, `sudo pacman -S zsh`, …). Without it, goatty starts your login shell as is — without suggestions, highlighting, plugins, or the prompt.
+- **Windows:** install PowerShell 7.6+ (`winget install --id Microsoft.PowerShell --source winget`). Inside WSL distributions, goatty runs on zsh, so install `zsh` in each distribution you use.
+
+The installers and the first-run setup check for this and give you the exact command to copy — goatty never installs a shell or runs `sudo` itself.
 
 ### Staying up to date
 
@@ -27,7 +37,7 @@ Choose between installing automatically, just notifying you, or off under [Setti
 
 2. **Take the 4-step welcome tour.**
 
-   On first start, goatty sets up your managed shell, imports your existing `PATH`, and lets you pick a theme and look & feel. Reopen it any time from the command palette: **Welcome and setup**.
+   On first start, goatty checks that your shell is ready (and shows how to install `zsh` or PowerShell 7.6+ if it's missing), sets up the managed shell, imports your existing `PATH`, and lets you pick a theme and look & feel. Reopen it any time from the command palette: **Welcome and setup**.
 
 3. **Start typing.**
 
@@ -51,8 +61,8 @@ Choose between installing automatically, just notifying you, or off under [Setti
   <Card title="goattyd (the daemon)" icon="rocket">
     A background process that starts automatically and owns your shells. Closing a window only *detaches* — reopen goatty and everything is still there.
   </Card>
-  <Card title="Hosts" icon="laptop">
-    Any computer running `goattyd` — this machine, Linux, macOS, and Windows machines over [SSH or Tailscale](/docs/using/remote-hosts), or a WSL distribution.
+  <Card title="Hosts & mobile" icon="laptop">
+    Any computer running `goattyd` — this machine, Linux, macOS, and Windows machines over your [local network, Tailscale, or SSH](/docs/using/remote-hosts), or a WSL distribution. Open the same sessions from your phone with the [mobile apps](/docs/using/mobile).
   </Card>
   <Card title="Reboot recovery" icon="approve-check-circle">
     Even after a reboot or crash, goatty reopens your tabs in their folders, resumes [coding agents](/docs/using/coding-agents), and restarts safe TUI tools.
@@ -94,7 +104,17 @@ Rebind any key on [Settings → Keyboard](goatty://settings/keyboard), or see th
   />
   <LinkCard
     title="Remote hosts"
-    description="Open Linux, macOS, and Windows hosts over SSH, Tailscale, or WSL."
+    description="Open Linux, macOS, and Windows hosts over your local network, Tailscale, SSH, or WSL."
     href="/docs/using/remote-hosts"
+  />
+  <LinkCard
+    title="Mobile apps"
+    description="Pair your phone or tablet with a QR code and pick up your sessions anywhere."
+    href="/docs/using/mobile"
+  />
+  <LinkCard
+    title="Managed shell"
+    description="Autosuggestions, syntax highlighting, fzf, Starship, and how your dotfiles fit in."
+    href="/docs/using/managed-zsh"
   />
 </CardGrid>

@@ -5,7 +5,9 @@ description: The ready-to-use shell goatty sets up on Linux, macOS (zsh), and Wi
 
 import { Aside, Badge, Steps, TabItem, Tabs } from "@astrojs/starlight/components";
 
-Every goatty pane starts a preconfigured shell: **zsh** on Linux and macOS, and **PowerShell** on Windows (PowerShell 7 if installed, otherwise Windows PowerShell 5.1). Your own dotfiles stay untouched.
+Every goatty pane starts a preconfigured shell: **zsh** on Linux, macOS, and WSL, and **PowerShell 7.6+** on Windows. Your own dotfiles stay untouched.
+
+If `zsh` isn't installed on Linux (or inside a WSL distribution), goatty starts your login shell as is without these features; on Windows, goatty works best with PowerShell 7.6 or newer (`winget install --id Microsoft.PowerShell --source winget`). The first-run setup and [Troubleshooting](goatty://settings/troubleshooting) check for this and show the install command.
 
 ## What you get
 
@@ -27,7 +29,7 @@ Shell integration (`OSC 133` / `OSC 7`) tells goatty where each prompt starts an
 
 - **Undo & redo:** <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes your last edit at the prompt and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redoes it. While a program runs, <kbd>Ctrl</kbd>+<kbd>Z</kbd> still suspends it as usual — and on an empty prompt it brings the suspended program back (`fg`).
 - **Typo fixes** <Badge text="Opt-in" variant="tip" />: turn on [Suggest a fix for mistyped commands](goatty://settings/shell?setting=shell.correct_commands) and a typo like `gti status` asks *goatty: did you mean git?* before running.
-- **Open files by typing their name:** with a suffix alias, typing just `README.md` runs the command you set for `.md` files — say, `bat`. Add them in their own section on [Settings → Aliases](goatty://settings/aliases), or with `goattyd alias add --suffix md bat`. Plugins can bring some too.
+- **Open files by typing their name:** with a suffix alias, typing just `README.md` runs the command you set for `.md` files — say, `bat`. Add them in their own section on [Settings → Aliases](goatty://settings/aliases), or with `goatty alias add --suffix md bat`. Plugins can bring some too.
 - **Your editor:** pick [Editor](goatty://settings/shell?setting=shell.editor) from the editors installed on the host (or type a command like `code --wait`). goatty sets `EDITOR` and `VISUAL`, so `git commit`, `crontab -e`, and editing the current command in your editor all use it.
 - **PowerShell like zsh:** <kbd>Ctrl</kbd>+<kbd>D</kbd> on an empty line exits, and history can be shared live between tabs too.
 
@@ -52,7 +54,7 @@ Shell *functions* and hooks (`nvm`, `conda activate`, `direnv`) aren't imported 
 
 ## goatty's shell in every terminal
 
-Optional and off by default (zsh on Linux & macOS). Enable **Use goatty's shell in every terminal** on [Settings → Shell](goatty://settings/shell) (or run `goattyd shell everywhere on`) to get goatty's managed zsh inside VS Code, other terminals, tmux, and SSH logins too.
+Optional and off by default (zsh on Linux & macOS). Enable **Use goatty's shell in every terminal** on [Settings → Shell](goatty://settings/shell) (or run `goatty shell everywhere on`) to get goatty's managed zsh inside VS Code, other terminals, tmux, and SSH logins too.
 
 It adds **one guarded line to `~/.zshenv`** (showing the exact change first, with a backup) and removes it cleanly when switched off. If something would keep other terminals from picking it up — say, your login shell is bash, not zsh — goatty tells you right under the switch and shows the command that fixes it (it never runs it for you). Prompt icons fall back automatically in terminals without a Nerd Font ([Icons in other terminals](goatty://settings/prompt?setting=prompt.icons_elsewhere)).
 
@@ -64,7 +66,7 @@ It adds **one guarded line to `~/.zshenv`** (showing the exact change first, wit
 
 ## Applying changes & diagnostics
 
-Shell edits stage into a draft so you can [preview the diff and roll back](/docs/customize/settings#preview-apply--go-back). Click **Reload running shells** when offered (or run `goattyd shell reload` / `goatty-reload`).
+Shell edits stage into a draft so you can [preview the diff and roll back](/docs/customize/settings#preview-apply--go-back). Click **Reload running shells** when offered (or run `goatty shell reload` / `goatty-reload`).
 
 <Steps>
 1. Open [Settings → Troubleshooting](goatty://settings/troubleshooting) (or run `goatty-status`).
