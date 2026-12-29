@@ -82,6 +82,7 @@ for file in \
   docs/index.html \
   docs/getting-started/index.html \
   plugins/index.html \
+  changelog/index.html \
   plugins.json \
   plugins/eza/index.html \
   fonts/JetBrainsMonoNerdFont-Regular.subset.woff2 \
@@ -126,6 +127,7 @@ expect_status /sitemap-index.xml 200
 expect_status /llms.txt 200
 expect_status /og.png 200
 expect_status /plugins 200
+expect_status /changelog 200
 expect_status /plugins/eza 200
 expect_status /plugins.json 200
 expect_status /does-not-exist 404
@@ -142,6 +144,7 @@ expect_body / "og:image"
 expect_body /llms.txt "# goatty"
 expect_body /does-not-exist "noindex"
 expect_body /plugins "goatty://plugins/eza"
+expect_body /changelog 'id="v0.4.7"'
 expect_body /plugins/eza "goattyd plugin install eza"
 expect_body /plugins/eza 'class="pt-out'
 expect_body /plugins.json '"sequence"'

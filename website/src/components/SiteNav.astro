@@ -5,7 +5,7 @@ import { REPO_URL } from "@/scripts/platform";
 
 interface Props {
   /** Which nav entry is the current page. */
-  current?: "plugins";
+  current?: "plugins" | "changelog";
 }
 
 const { current } = Astro.props;
@@ -29,6 +29,12 @@ const { current } = Astro.props;
         Plugins
       </a>
       <a href="/docs/getting-started">Docs</a>
+      <a
+        href="/changelog"
+        aria-current={current === "changelog" ? "page" : undefined}
+      >
+        Changelog
+      </a>
     </nav>
 
     <div class="pill-actions">

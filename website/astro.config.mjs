@@ -100,6 +100,11 @@ export default defineConfig({
               description: "architecture and internals in the goatty repo",
             },
             {
+              label: "Changelog",
+              url: new URL("/changelog", site).href,
+              description: "what changed in each release",
+            },
+            {
               label: "Releases",
               url: "https://github.com/goatty-dev/goatty/releases",
               description: "downloads and release notes",
@@ -217,6 +222,7 @@ export default defineConfig({
         {
           label: "Go deeper",
           items: [
+            { label: "Changelog", link: "/changelog" },
             {
               label: "Technical docs",
               link: "https://github.com/goatty-dev/goatty/tree/main/docs",
