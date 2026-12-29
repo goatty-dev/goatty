@@ -184,6 +184,8 @@ Defaults chosen here: emacs keymap (with navigation and word-deletion bindings i
 
 Adding or removing a function deletes `zcompdump-*`, so the next shell's `compinit` scans `fpath` again. A changed function needs nothing: zsh loads the file when the command is first completed.
 
+Each build of the dump works in its own `zcompdump-<version>.tmp.*` directory and moves the finished dump, its `.zwc` and the `fpath` stamp into place. Never name a file that a background job writes after `$$` alone: a reload execs, so the reloaded shell shares its pid with the previous one's background jobs, and both would write the same file (#704). A shell that loads a damaged dump (no `_complete` afterwards) deletes it and builds a new one.
+
 ## fzf: history, files, completion
 
 fzf is goatty's one fuzzy finder (#165), split over two built-in plugins:

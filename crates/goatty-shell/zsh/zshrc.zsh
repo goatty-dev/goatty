@@ -129,7 +129,7 @@ _goatty_min_version() {
 # Usage: _goatty_cached_init [-n] [-p POST_FN] NAME EXTRA CMD [ARGS...]
 builtin zmodload -F zsh/stat b:zstat 2>/dev/null
 builtin zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null
-builtin zmodload -F zsh/system b:zsystem 2>/dev/null
+builtin zmodload -F zsh/system b:zsystem p:sysparams 2>/dev/null
 builtin zmodload -F zsh/files b:zf_chmod 2>/dev/null
 _goatty_cached_init() {
   builtin emulate -L zsh
@@ -546,6 +546,56 @@ zmodload -i zsh/complist
 typeset -gi _goatty_comp_custom=$(( ${+functions[compinit]} ))
 autoload -Uz compinit
 typeset -gi _goatty_comp_pending=0
+
+# _goatty_comp_build DUMP STAMP FPATH: run compinit and publish its dump,
+# compiled, with the fpath it is for. Everything is made in a directory of
+# this build's own and moved into place whole. `$$` can't name it: a reload
+# execs, so the reloaded shell has the pid of the one whose background build
+# may still be running, and two builds in one file leave a hole of NUL bytes
+# in it (#704). compdump itself adds only $$ to the name it is given.
+_goatty_comp_build() {
+  local dump=$1 stamp=$2 cur_fpath=$3
+  local dir="$dump.tmp.${sysparams[pid]:-$$}.${EPOCHSECONDS:-0}.$RANDOM"
+  if ! command mkdir -m 0700 -- "$dir" 2>/dev/null; then
+    compinit -i -D
+    return
+  fi
+  # zsh finds a compiled file's code by the source's name: keep it.
+  local tmp="$dir/${dump:t}"
+  compinit -i -d "$tmp" 2>/dev/null
+  typeset -g _comp_dumpfile=$dump
+  if [[ -s $tmp && ! -L $tmp ]]; then
+    # The dump is only trusted when neither group nor others can write it
+    # (see the check below); a umask of 002 would make it untrusted.
+    command chmod go-w -- "$tmp" 2>/dev/null
+    (( $+builtins[zcompile] )) && builtin zcompile -U -- "$tmp" 2>/dev/null
+    { builtin print -r -- "$cur_fpath" >| "$tmp.fpath"; } 2>/dev/null
+    # The old compiled copy goes first: zsh compares whole seconds, so it
+    # would still be used with a new dump written in the same second.
+    command rm -f -- "$dump.zwc" 2>/dev/null
+    if command mv -f -- "$tmp" "$dump" 2>/dev/null; then
+      [[ -f $tmp.zwc ]] && command mv -f -- "$tmp.zwc" "$dump.zwc" 2>/dev/null
+      command mv -f -- "$tmp.fpath" "$stamp" 2>/dev/null
+    fi
+  fi
+  # And what builds that were killed left behind.
+  () {
+    builtin emulate -L zsh # the glob, whatever options the user set
+    command rm -rf -- "$dir" "$dump".tmp.*(Nmm+60) 2>/dev/null
+  }
+}
+
+# _goatty_comp_load DUMP STAMP FPATH: load completion from the dump. A damaged
+# one (a full disk, a crash, goatty before #704 was fixed) would break Tab in
+# every shell until it expires, so it is rebuilt instead.
+_goatty_comp_load() {
+  compinit -C -d "$1" 2>/dev/null
+  (( ${+functions[_main_complete]} && ${+functions[_complete]} && ${#_comps} )) && return 0
+  command rm -f -- "$1" "$1.zwc" "$2" 2>/dev/null
+  builtin unset _comps _services _patcomps _postpatcomps _compautos _comp_assocs
+  _goatty_comp_build "$@"
+}
+
 () {
   local dump="$_goatty_cache/zcompdump-$ZSH_VERSION"
   local fpath_stamp="$dump.fpath"
@@ -559,7 +609,11 @@ typeset -gi _goatty_comp_pending=0
      && [[ ! -L $fpath_stamp && -r $fpath_stamp ]] \
      && { IFS= builtin read -r saved_fpath < "$fpath_stamp"; } 2>/dev/null \
      && [[ $saved_fpath == "$cur_fpath" ]]; then
-    compinit -C -d "$dump"
+    if (( _goatty_comp_custom )); then
+      compinit -C -d "$dump"
+    else
+      _goatty_comp_load "$dump" "$fpath_stamp" "$cur_fpath"
+    fi
   elif (( ! _goatty_comp_custom )) && [[ -z ${ZSH_EXECUTION_STRING-} && -o zle ]]; then
     # Cold or stale zcompdump in an interactive terminal: build the dump in a
     # disowned background subshell so the first prompt appears right away
@@ -570,18 +624,7 @@ typeset -gi _goatty_comp_pending=0
     (
       builtin emulate -L zsh
       autoload -Uz compinit
-      local tmp="$dump.tmp.$$"
-      if compinit -i -d "$tmp" 2>/dev/null && [[ -f $tmp && ! -L $tmp ]]; then
-        # The dump is only trusted when neither group nor others can write it
-        # (see the check above); a umask of 002 would make it untrusted.
-        command chmod go-w -- "$tmp" 2>/dev/null
-        if command mv -f -- "$tmp" "$dump" 2>/dev/null; then
-          [[ ! -L $fpath_stamp ]] && { builtin print -r -- "$cur_fpath" >| "$fpath_stamp"; } 2>/dev/null
-          (( $+builtins[zcompile] )) && builtin zcompile -U -- "$dump" 2>/dev/null
-        else
-          command rm -f -- "$tmp" 2>/dev/null
-        fi
-      fi
+      _goatty_comp_build "$dump" "$fpath_stamp" "$cur_fpath"
     ) </dev/null >/dev/null 2>&1 &!
     # Until compinit runs, plugins and the user's files that call `compdef`
     # (docker's and tailscale's generated completions do) would fail with
@@ -596,14 +639,9 @@ typeset -gi _goatty_comp_pending=0
       if (( $+builtins[zstat] )) \
          && builtin zstat -L -H st -- "$_goatty_comp_dump" 2>/dev/null \
          && (( (st[mode] & 8#170000) == 8#100000 && st[uid] == EUID && (st[mode] & 8#0022) == 0 && st[size] > 0 )); then
-        compinit -C -d "$_goatty_comp_dump"
+        _goatty_comp_load "$_goatty_comp_dump" "$_goatty_comp_stamp" "$_goatty_comp_fpath"
       else
-        compinit -i -d "$_goatty_comp_dump"
-        if [[ -f $_goatty_comp_dump && ! -L $_goatty_comp_dump ]]; then
-          command chmod go-w -- "$_goatty_comp_dump" 2>/dev/null
-          [[ ! -L $_goatty_comp_stamp ]] && { builtin print -r -- "$_goatty_comp_fpath" >| "$_goatty_comp_stamp"; } 2>/dev/null
-          (( $+builtins[zcompile] )) && builtin zcompile -U -- "$_goatty_comp_dump" 2>/dev/null
-        fi
+        _goatty_comp_build "$_goatty_comp_dump" "$_goatty_comp_stamp" "$_goatty_comp_fpath"
       fi
       # compinit defined the real compdef: replay what was queued before it.
       local _goatty_c
@@ -613,7 +651,8 @@ typeset -gi _goatty_comp_pending=0
       builtin unset _goatty_compdef_queue
       (( ${+functions[enable-fzf-tab]} )) && enable-fzf-tab 2>/dev/null
       builtin unset _goatty_comp_dump _goatty_comp_stamp _goatty_comp_fpath
-      builtin unfunction _goatty_comp_precmd _goatty_finish_compinit _goatty_lazy_complete 2>/dev/null
+      builtin unfunction _goatty_comp_precmd _goatty_finish_compinit _goatty_lazy_complete \
+        _goatty_comp_build _goatty_comp_load 2>/dev/null
     }
     _goatty_comp_precmd() {
       (( _goatty_comp_pending )) || { precmd_functions=(${precmd_functions:#_goatty_comp_precmd}); return 0; }
@@ -633,16 +672,10 @@ typeset -gi _goatty_comp_pending=0
     }
     precmd_functions+=(_goatty_comp_precmd)
   else
-    compinit -i -d "$dump"
-    if [[ -f $dump && ! -L $dump ]]; then
-      command chmod go-w -- "$dump" 2>/dev/null
-      if [[ ! -L $fpath_stamp ]]; then
-        { builtin print -r -- "$cur_fpath" >| "$fpath_stamp"; } 2>/dev/null
-      fi
-      (( $+builtins[zcompile] )) && builtin zcompile -U -- "$dump" 2>/dev/null
-    fi
+    _goatty_comp_build "$dump" "$fpath_stamp" "$cur_fpath"
   fi
 }
+(( _goatty_comp_pending )) || builtin unfunction _goatty_comp_build _goatty_comp_load
 builtin unset _goatty_comp_custom
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=*' 'l:|=* r:|=*'
@@ -942,7 +975,8 @@ if (( ${+functions[_zsh_highlight_main__type]} )) \
       local fd
       exec {fd}< <(
         builtin emulate -L zsh
-        local tmp="$_goatty_wsl_mnt_cache.tmp.$$"
+        # Not $$: a reloaded shell has the same (see _goatty_comp_build).
+        local tmp="$_goatty_wsl_mnt_cache.tmp.${sysparams[pid]:-$$.$RANDOM}"
         local d f
         local -A seen
         for d in "${mnt_dirs[@]}"; do
